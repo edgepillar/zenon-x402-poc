@@ -208,6 +208,37 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(report["repliesMatched"], 0)
 
 
+    def test_reviewed_sources_include_the_runner_and_dependencies_outside_both_catalogs(self):
+        scope = runpy.run_path(str(HARNESS))
+        names = [scope[key] for key in (
+            "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PREFLIGHT", "CONTRACT", "LEDGER_CONTRACT",
+            "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
+            "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
+        )]
+        names.extend(f"src/{owner}-native-package-admission.js" for owner in ("api-credit", "issued-provider"))
+        supplements = ["src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
+        names.extend(supplements)
+        sources = {name: name.encode() for name in names}
+        read_counts = {}
+        for owner in ("api-credit", "issued-provider"):
+            as_row = {"path": scope["ENTRY"], **scope["pin"](sources[scope["ENTRY"]])}
+            sources[f"src/{owner}-module-catalog.json"] = json.dumps({"version": 1, "rows": [as_row]}).encode()
+        pins = [{"path": name, **scope["pin"](contents)} for name, contents in sources.items()]
+
+        def read_source(path, cap):
+            name = str(path.relative_to("/repo"))
+            read_counts[name] = read_counts.get(name, 0) + 1
+            if name.endswith("-module-catalog.json"):
+                self.assertEqual(cap, 262144)
+            return sources[name]
+
+        with patch.dict(scope["verify_sources"].__globals__, {"checked": read_source}):
+            scope["verify_sources"](Path("/repo"), pins)
+            self.assertEqual(read_counts, dict.fromkeys(sources, 1))
+            for missing in (scope["ACCEPTANCE_ENTRY"], *supplements):
+                with self.subTest(missing=missing), self.assertRaises(ValueError):
+                    scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ExchangeTests)
     result = unittest.TextTestRunner(verbosity=2).run(suite)

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import selectors
 import stat
 import subprocess
@@ -26,6 +27,7 @@ FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
          "providerActivation": "provider-activation.json", "providerTls": "provider-tls.bin", "negativeProfile": "negative-profile.json", "offerRefusalProfile": "offer-refusal-profile.json"}
 ENTRY = "src/api-credit-cli.js"
 PROVIDER_ENTRY = "src/issued-provider-cli.js"
+ACCEPTANCE_ENTRY = "qualification/api-credit-linux-acceptance.py"
 PREFLIGHT = "qualification/api-credit-linux-acceptance-preflight.mjs"
 CONTRACT = "qualification/api-credit-linux-acceptance-contract.mjs"
 SIGNER_CONTRACT = "qualification/api-credit-linux-signer-contract.mjs"
@@ -138,26 +140,31 @@ def save(path, value):
 
 def verify_sources(repo, rows):
     require(type(rows) is list and 3 <= len(rows) <= 1024)
-    seen = set(); pins = {}
+    catalog_paths = ("src/api-credit-module-catalog.json", "src/issued-provider-module-catalog.json")
+    catalogs = {}
+    pins = {}
     for row in rows:
         require(type(row) is dict and set(row) == {"path", "bytes", "sha256"})
         name = row["path"]
-        require(type(name) is str and name not in seen and "\\" not in name)
+        require(type(name) is str and name not in pins and "\\" not in name)
         parts = name.split("/")
         require(all(part not in ("", ".", "..") for part in parts) and not Path(name).is_absolute())
-        seen.add(name)
+        cap = 262144 if name in catalog_paths else 2097152
+        require(type(row["bytes"]) is int and 0 <= row["bytes"] <= cap
+                and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
         pins[name] = {"bytes": row["bytes"], "sha256": row["sha256"]}
-        data = checked(repo / name, 2097152)
-        require(pin(data) == {"bytes": row["bytes"], "sha256": row["sha256"]})
-    require({ENTRY, PROVIDER_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
-             PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT, "src/api-credit-native-package-admission.js", "src/api-credit-module-catalog.json",
-             "src/issued-provider-native-package-admission.js", "src/issued-provider-module-catalog.json"}.issubset(seen))
-    for catalog_path in ("src/api-credit-module-catalog.json", "src/issued-provider-module-catalog.json"):
-        catalog = json.loads(checked(repo / catalog_path, 262144))
+        data = checked(repo / name, cap)
+        require(pin(data) == pins[name])
+        if name in catalog_paths:
+            catalogs[name] = json.loads(data)
+    require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
+             PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
+             "src/api-credit-native-package-admission.js", "src/issued-provider-native-package-admission.js",
+             "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js", *catalog_paths}.issubset(pins))
+    for catalog in catalogs.values():
         require(catalog["version"] == 1 and type(catalog["rows"]) is list and len(catalog["rows"]) <= 1024)
         for row in catalog["rows"]:
             require(row["path"] in pins and pins[row["path"]] == {k: row[k] for k in ("bytes", "sha256")})
-
 
 def fixture_paths(scratch, data):
     # A future approved synthetic fixture may only select databases inside
@@ -611,6 +618,7 @@ def main():
     require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
     require(set(manifest["node"]) == {"path", "bytes", "sha256"})
     node = Path(manifest["node"]["path"]); repo = Path(manifest["repository"])
+    require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
     verify_sources(repo, manifest["sourcePins"])

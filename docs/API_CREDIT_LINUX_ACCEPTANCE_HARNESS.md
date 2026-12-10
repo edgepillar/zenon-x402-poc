@@ -198,10 +198,12 @@ The private manifest has exactly `version: 7`, `node`, `repository`,
 `sourcePins`, `fixturePins`, `bootstrapMs` and `totalMs`. `node` has an absolute
 path plus exact `bytes` and `sha256`; `repository` is the reviewed absolute
 ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
-`sha256` rows, including the CLI, fixed preflight, pure contract, admission,
-catalogs for both CLIs, fixed provider/ledger/spending/signer contracts/probe,
-the negative contract/reply/probe, offer-refusal contract and every
-source/package row in both catalogs. The manifest cannot
+`sha256` rows, including this runner, both CLIs, their catalogs and admission
+modules, the shared module source guard, and the service command codec. Pin
+the fixed preflight, provider, ledger, spending, and signer contracts and
+probes, the negative and offer-refusal modules, and every source and package
+row in both catalogs. The runner uses catalog rows from the bytes it just
+verified. The manifest cannot
 choose executable arguments, import conditions, a module or package resolver.
 Declared pins establish byte equality, not operator identity or authenticity.
 
