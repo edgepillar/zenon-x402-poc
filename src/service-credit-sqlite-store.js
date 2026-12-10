@@ -16,6 +16,7 @@ import {
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual, types as utilTypes } from 'node:util';
+import { canonicalJson } from './canonical.js';
 import {
   InMemoryServiceCreditModel,
   REQUEST_STATE,
@@ -78,7 +79,6 @@ const REFLECT_APPLY = Reflect.apply;
 const REGEXP_TEST = RegExp.prototype.test;
 const STRING_INCLUDES = String.prototype.includes;
 const ARRAY_INCLUDES = Array.prototype.includes;
-const ARRAY_SORT = Array.prototype.sort;
 const STRING_FROM = String;
 const SET_CONSTRUCTOR = Set;
 const SET_HAS = Set.prototype.has;
@@ -701,27 +701,6 @@ function exactKeys(value, expected) {
     if (!descriptor?.enumerable || !OBJECT_HAS_OWN(descriptor, 'value')) return false;
   }
   return true;
-}
-
-function canonicalJson(value) {
-  if (value === null || typeof value !== 'object') return JSON_STRINGIFY(value);
-  if (ARRAY_IS_ARRAY(value)) {
-    let output = '[';
-    for (let index = 0; index < value.length; index += 1) {
-      if (index > 0) output += ',';
-      output += canonicalJson(value[index]);
-    }
-    return `${output}]`;
-  }
-  const keys = OBJECT_KEYS(value);
-  REFLECT_APPLY(ARRAY_SORT, keys, []);
-  let output = '{';
-  for (let index = 0; index < keys.length; index += 1) {
-    if (index > 0) output += ',';
-    const key = keys[index];
-    output += `${JSON_STRINGIFY(key)}:${canonicalJson(value[key])}`;
-  }
-  return `${output}}`;
 }
 
 function sameLedgerState(state, restoredState, stateJson) {

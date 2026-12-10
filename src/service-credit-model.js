@@ -1,5 +1,5 @@
-import crypto from 'node:crypto';
 import { isDeepStrictEqual, types as utilTypes } from 'node:util';
+import { canonicalJson, sha256Hex } from './canonical.js';
 import { captureServiceCreditOriginalFundingIdentity, matchesServiceCreditOriginalFundingGrant,
   createServiceCreditOriginalFundingGrantResult } from './service-credit-original-funding-grant.js';
 
@@ -216,15 +216,8 @@ function snapshot(value) {
   return Object.freeze(Object.fromEntries(entries));
 }
 
-function canonicalJson(value) {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
-}
-
 function sha256Commitment(value) {
-  return `sha256:${crypto.createHash('sha256').update(canonicalJson(value)).digest('hex')}`;
+  return `sha256:${sha256Hex(value)}`;
 }
 
 function requestDigestInput(request, grant, costUnits) {

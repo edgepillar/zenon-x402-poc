@@ -2643,8 +2643,8 @@
     },
     {
       "path": "src/canonical.js",
-      "bytes": 967,
-      "sha256": "0d55ddf1727cafb0dcd46df2922305568615552a4d2ae34a5c30e90b9d8d998c",
+      "bytes": 1439,
+      "sha256": "112257ef8dddc52e967fbed6fb62a9dbb4eab6f36f4dd2879b970e6abb62aaf9",
       "format": "module"
     },
     {
@@ -2859,8 +2859,8 @@
     },
     {
       "path": "src/service-credit-model.js",
-      "bytes": 56872,
-      "sha256": "42e11565ad001ed510a382be86d08c93e70ea271cda2ae7b292cbfb3ce1dd13a",
+      "bytes": 56509,
+      "sha256": "b4f977d1642e7223d66d8f1f19272e9d4d417328e476cb703bb9bf673ca4da6f",
       "format": "module"
     },
     {
@@ -2931,8 +2931,8 @@
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 90945,
-      "sha256": "1db2dac357127e86e93d908c04b4aec38beb81825ee0990fe018055490255b91",
+      "bytes": 90297,
+      "sha256": "89cee9d57bbeafed37f42e71502dd386b57572426c6e392a327c0be5aa2a9cc7",
       "format": "module"
     },
     {

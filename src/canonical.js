@@ -1,11 +1,32 @@
 import crypto from 'node:crypto';
 
+const { isArray } = Array;
+const { keys } = Object;
+const { apply } = Reflect;
+const { stringify } = JSON;
+const sort = Array.prototype.sort;
+
 /** Deterministic JSON for objects composed of JSON-safe values. */
 export function canonicalJson(value) {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+  if (value === null || typeof value !== 'object') return stringify(value);
+  if (isArray(value)) {
+    let output = '[';
+    const length = value.length;
+    for (let index = 0; index < length; index += 1) {
+      if (index > 0) output += ',';
+      output += canonicalJson(value[index]) ?? '';
+    }
+    return output + ']';
+  }
+  const names = keys(value);
+  apply(sort, names, []);
+  let output = '{';
+  for (let index = 0; index < names.length; index += 1) {
+    if (index > 0) output += ',';
+    const name = names[index];
+    output += `${stringify(name)}:${canonicalJson(value[name])}`;
+  }
+  return output + '}';
 }
 
 export function sha256Hex(value) {
