@@ -10,7 +10,7 @@ not been executed. It is not Linux support, installation, native integration,
 economic acceptance, a deployment instruction or a completed G0/G1/G2 gate.
 Existing successful native records retain their original source/runtime scope.
 
-The entry uses Node 24.19.0 on Linux/macOS x64 or arm64, no Node flags and unset
+The entry accepts stable Node.js 24.x on Linux/macOS x64 or arm64, no Node flags and unset
 NODE_OPTIONS, NODE_PATH and NODE_PRESERVE_SYMLINKS. These metadata predicates are
 compatibility checks, not binary authentication. `--help` imports no native
 launcher, package admission, SDK, credential or file owner.

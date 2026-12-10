@@ -2445,14 +2445,14 @@
     },
     {
       "path": "src/api-credit-cli-invocation.js",
-      "bytes": 939,
-      "sha256": "f9bc799176ae9ef5e6f82a8a746df786914bbd3e297f7c47603905e9dfc203d6",
+      "bytes": 1078,
+      "sha256": "702b8dcd906b3d89e5d3ad3554aaea26f9df5e59f0b85e27d90d487a80685b36",
       "format": "module"
     },
     {
       "path": "src/api-credit-cli.js",
-      "bytes": 6488,
-      "sha256": "5268fe93b49c2faf634b7627de8cf1dee5312208d4720db57e16516d0d1c528c",
+      "bytes": 6492,
+      "sha256": "dcea8708a94a8f472aa58d04f9e1bb4682efc483c626c0cd218d75fcb9a48dd8",
       "format": "module"
     },
     {

@@ -49,7 +49,7 @@ Neither helper creates the FIFO objects or discovers a credential source.
 
 ## Runtime compatibility admission
 
-The fixed operator entry requires Node.js `24.19.0`, the `node` release name,
+The fixed operator entry accepts stable Node.js `24.x`, the `node` release name,
 and a Linux/macOS `x64` or `arm64` process. The same predicate applies to RUN
 and the explicit history and query modes. Valid operational arguments on another
 runtime produce `API_CREDIT_OPERATOR_RUNTIME_REFUSED` and exit status 1 before
@@ -60,7 +60,8 @@ The runtime policy is fixed source, not selected by argv, JSON or environment.
 This is a compatibility gate for the recorded candidate profile. Matching
 process metadata does not authenticate the Node binary, installed package
 bytes or module resolution, and does not qualify native execution on any host.
-The repository-wide `>=24` engine and other CLI modes keep their own contracts.
+The required CI job remains pinned to Node.js `24.19.0`. The repository-wide
+`>=24` engine and other CLI modes keep their own contracts.
 Installed dependency admission, the complete native application and Linux/G1/G2
 acceptance remain OPEN; the four process combinations are not a support claim.
 
