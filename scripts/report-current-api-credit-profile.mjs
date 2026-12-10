@@ -12,6 +12,7 @@ import {
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const MANIFEST = 'qualification/acceptance/api-credit-current.source-profile.json';
+const SOURCE_ONLY_MANIFEST = 'qualification/acceptance/api-credit-current.source-observation.json';
 const MAX_FILE = 1048576;
 let reads = 0, total = 0;
 function fail() { throw new TypeError('API_CREDIT_SOURCE_PROFILE_FILE_REFUSED'); }
@@ -72,12 +73,14 @@ function readRelative(name, exactBytes = null, root = ROOT, allowMissing = false
 try {
   const args = parseCurrentApiCreditSourceProfileArguments(process.argv.slice(2));
   if (args.help) {
-    process.stdout.write('Usage: node scripts/report-current-api-credit-profile.mjs --profile-sha256 HEX [--shard INDEX/COUNT | --merge-receipts qualification/receipts.json | --baseline-root ABSOLUTE_CHECKOUT]\nSource identities only; no application/package execution or acceptance promotion.\n');
+    process.stdout.write('Usage: node scripts/report-current-api-credit-profile.mjs (--profile-sha256 HEX | --source-only-sha256 HEX) [--shard INDEX/COUNT | --merge-receipts qualification/receipts.json | --baseline-root ABSOLUTE_CHECKOUT]\nSource identities only. The source-only profile carries zero prior DATA controls.\n');
   } else {
     const baseline = args.baselineRoot ?? ROOT;
     if (args.baselineRoot !== null && resolve(baseline) !== baseline) fail();
     const readSource = Object.freeze((name, size) => readRelative(name, size, baseline));
-    const plan = planCurrentApiCreditSourceProfile(readRelative(MANIFEST, null, baseline), args.profileSha256, readSource);
+    const manifest = args.sourceOnly ? SOURCE_ONLY_MANIFEST : MANIFEST;
+    const plan = planCurrentApiCreditSourceProfile(readRelative(manifest, null, baseline), args.profileSha256, readSource);
+    if (plan.profileVersion !== (args.sourceOnly ? 2 : 1)) fail();
     let result;
     if (args.baselineRoot !== null) {
       result = compareCurrentApiCreditSourceProfile(plan, Object.freeze(name => readRelative(name, null, ROOT, true)));
