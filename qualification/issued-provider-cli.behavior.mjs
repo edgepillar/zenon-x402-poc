@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
+import { issuedProviderDatabasePaths, issuedProviderDatabasePathsOverlap } from '../src/issued-provider-database-paths.js';
 import { captureServiceCreditHttpExecuteOriginalInput as captureBuyerWire } from '../src/service-credit-http-execute-dispatch.js';
 import { captureIssuedProviderCliInvocation as invocation } from '../src/issued-provider-cli-invocation.js';
 import { decodeIssuedProviderOperatorBootstrap as decode,readIssuedProviderOperatorBootstrap as read,bindIssuedProviderOperatorBootstrap as bind,captureIssuedProviderTlsFrame as tls } from '../src/issued-provider-operator-bootstrap.js';
@@ -91,6 +92,65 @@ check('provider-control-whole-close-budget-does-not-renew-between-owner-legs',as
 check('provider-control-cancel-failure-cannot-turn-a-completed-callback-into-clean-close',async()=>{const f=fixture({cancel:()=>true}),r=await f.owner.run();assert.equal(r.exitCode,4);assert.equal(f.s.trace.includes('provider-close'),true);assert.equal(f.s.trace.includes('channel-close'),true);});
 check('provider-control-timeout-keeps-late-success-held-with-no-new-output',async()=>{let resolve;const pending=new Promise(yes=>resolve=yes),f=fixture({input:[line('RESUME')],operation:()=>pending}),work=f.owner.run();await flush();const live=f.s.tokens.findLast(t=>!t.cancelled);assert.ok(live);live.callback();const result=await work;assert.equal(result.exitCode,4);const writes=f.s.writes.length;resolve(F({status:'SETTLED'}));await flush();assert.equal(f.owner.inspect().held,true);assert.equal(f.s.writes.length,writes);assert.deepEqual(f.s.operations,['RESUME']);});
 check('provider-control-explicit-close-is-idempotent-and-has-no-startup-acquisition',async()=>{const f=fixture(),a=f.owner.close(),b=f.owner.close();assert.equal(a,b);await a;assert.equal(f.s.trace.includes('start'),false);assert.equal(f.s.trace.filter(v=>v==='provider-close').length,1);assert.throws(()=>f.owner.run());});
+
+check('provider-cli-refuses-conflicting-store-paths-before-file-entry', () => {
+  for (const providerBootstrapVersion of [1, 3]) {
+    const selected = profile();
+    selected.providerBootstrapVersion = providerBootstrapVersion;
+    if (providerBootstrapVersion === 3) {
+      selected.funding.pendingObservationMode = 'JOURNAL_ONLY';
+      selected.executionSetup = {
+        ledgerId: 'provider.execution',
+        policy: { policyId: 'provider.policy', policyVersion: 1, maxDurationMs: 1000 },
+        capacity: 128,
+      };
+    }
+    const bound = bind(decode(canonicalJson(selected)), official(), material(), NOW, null);
+    const service = selected.serviceStore.databasePath;
+    const intake = selected.intakeStore.databasePath;
+    for (const [owner, conflictingPath] of [
+      ['serviceStore', intake + '-pending'],
+      ['serviceStore', intake + '-journal'],
+      ['intakeStore', service + '-journal'],
+      ['intakeStore', service + '-wal'],
+      ['intakeStore', service + '-shm'],
+    ]) {
+      const withPath = input => ({
+        ...input, [owner]: { ...input[owner], databasePath: conflictingPath },
+      });
+      assert.throws(() => decode(canonicalJson(withPath(selected))), /ISSUED_PROVIDER_OPERATOR_BOOTSTRAP/u);
+      assert.throws(() => captureOwned(withPath(bound)), /ISSUED_PROVIDER_OWNED_CONFIGURATION/u);
+    }
+    const nearby = {
+      ...bound, serviceStore: { ...bound.serviceStore, databasePath: intake + '.nearby' },
+    };
+    captureOwned(nearby).release();
+  }
+});
+
+check('provider-cli-active-owners-reserve-companions-and-intake-names-in-both-directions', () => {
+  const root = '/synthetic/provider/';
+  const paths = (service, intake) => {
+    const scope = issuedProviderDatabasePaths(
+      { databasePath: root + service }, { databasePath: root + intake },
+    );
+    assert.ok(scope);
+    return scope;
+  };
+  const primary = paths('service.sqlite', 'intake.sqlite');
+  for (const contender of [
+    paths('intake.sqlite-pending', 'other-intake.sqlite'),
+    paths('other-service.sqlite', 'service.sqlite-wal'),
+    paths('other-service.sqlite', 'intake.sqlite-older'),
+    paths('service.sqlite', 'intake-elsewhere.sqlite'),
+  ]) {
+    assert.equal(issuedProviderDatabasePathsOverlap(primary, contender), true);
+    assert.equal(issuedProviderDatabasePathsOverlap(contender, primary), true);
+  }
+  const independent = paths('intake.sqlite.nearby', 'service-elsewhere.sqlite');
+  assert.equal(issuedProviderDatabasePathsOverlap(primary, independent), false);
+  assert.equal(issuedProviderDatabasePathsOverlap(independent, primary), false);
+});
 
 export function issuedProviderCliPublicDataProfile(mode='FRESH'){return profile(mode);}
 export const issuedProviderCliDataFixture=fixture;

@@ -1,4 +1,5 @@
 // SOURCE/PARSER ONLY. Actual store/core/SDK/TLS acquisition is unexecuted.
+import { issuedProviderDatabasePaths, issuedProviderDatabasePathsOverlap } from './issued-provider-database-paths.js';
 import { createIssuedProviderExecutionSetupOwner } from './issued-provider-execution-setup.js';
 import { admitRetainedIssuedProviderFundingResource } from './issued-provider-funding-resource-admission.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord } from './service-credit-zenon-funding-provider-attestation.js';
@@ -17,7 +18,7 @@ const SERVICE=ServiceCreditSqliteStore.prototype,INTAKE=ZenonFundingIntakeSqlite
 const CREATE=D(ServiceCreditSqliteStore,'create').value,OPEN=D(ServiceCreditSqliteStore,'openExisting').value;
 const REGISTER=D(SERVICE,'registerOffer').value,GET=D(SERVICE,'getOffer').value,SCLOSE=D(SERVICE,'close').value,ICLOSE=D(INTAKE,'close').value;
 const SNAPSHOT=D(SERVICE,'getDurableExecutionSnapshot').value,INITIALIZE=D(SERVICE,'initializeDurableExecution').value,LOAD=D(INTAKE,'loadBound').value;
-const PATHS=new Map(),ACTIVE=new Set();
+const ACTIVE=new Set();
 function fail(){throw new TypeError('ISSUED_PROVIDER_OWNED_NATIVE_APPLICATION');}
 function brand(v,prototype,name,fn){if(v===null||typeof v!=='object'||types.isProxy(v)||Object.getPrototypeOf(v)!==prototype||Object.hasOwn(v,name)||D(prototype,name)?.value!==fn)fail();}
 
@@ -29,10 +30,13 @@ function brand(v,prototype,name,fn){if(v===null||typeof v!=='object'||types.isPr
 export function createOwnedIssuedFundingGrantNativeApplication(configuration){
  if(arguments.length!==1)fail();const lease=captureIssuedProviderOwnedConfiguration(configuration),c=lease.configuration;
  if(c.executionSetup===null){lease.release();fail();}
- const keys=F([c.serviceStore.databasePath,c.intakeStore.databasePath]),frame={service:null,executionSetup:null,intake:null,root:null,opening:null,claimed:false,released:false};
+ const paths = issuedProviderDatabasePaths(c.serviceStore, c.intakeStore);
+ if (paths === null) { lease.release(); fail(); }
+ const frame={paths,service:null,executionSetup:null,intake:null,root:null,opening:null,claimed:false,released:false};
  const port=F({
-  claim:F(()=>{if(frame.claimed||frame.released)fail();if(ACTIVE.size>=16||keys.some(k=>PATHS.has(k)))return 'REFUSED';
-   ACTIVE.add(frame);for(const k of keys)PATHS.set(k,frame);frame.claimed=true;return 'CLAIMED';}),
+  claim:F(()=>{if(frame.claimed||frame.released)fail();
+   if(ACTIVE.size>=16||[...ACTIVE].some(other=>issuedProviderDatabasePathsOverlap(frame.paths,other.paths)))return 'REFUSED';
+   ACTIVE.add(frame);frame.claimed=true;return 'CLAIMED';}),
   openServiceStore:F(()=>{
    if(!frame.claimed||frame.released||frame.service!==null||D(ServiceCreditSqliteStore,c.storageMode==='CREATE_NEW'?'create':'openExisting')?.value!==(c.storageMode==='CREATE_NEW'?CREATE:OPEN))fail();
    frame.service=A(c.storageMode==='CREATE_NEW'?CREATE:OPEN,ServiceCreditSqliteStore,[c.serviceStore]);
@@ -65,8 +69,9 @@ export function createOwnedIssuedFundingGrantNativeApplication(configuration){
   }),
   closeIntakeStore:F(store=>{if(store!==frame.intake||!frame.claimed||frame.released)fail();brand(store,INTAKE,'close',ICLOSE);return A(ICLOSE,store,[]);}),
   closeServiceStore:F(store=>{if(store!==frame.service||!frame.claimed||frame.released)fail();brand(store,SERVICE,'close',SCLOSE);return A(SCLOSE,store,[]);}),
-  release:F(()=>{if(frame.released)return;lease.release();if(frame.claimed){if(!ACTIVE.has(frame)||keys.some(k=>PATHS.get(k)!==frame))fail();
-    for(const k of keys)PATHS.delete(k);ACTIVE.delete(frame);frame.claimed=false;}frame.released=true;}),
+  release:F(()=>{if(frame.released)return;lease.release();
+   if(frame.claimed&&!ACTIVE.delete(frame))fail();
+   frame.claimed=false;frame.released=true;}),
  });
  try{return createIssuedProviderStoreOwner(F({methods:lease.methods,port}));}
  catch{lease.release();fail();}

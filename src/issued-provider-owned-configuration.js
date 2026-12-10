@@ -1,3 +1,4 @@
+import { issuedProviderDatabasePaths } from './issued-provider-database-paths.js';
 import { captureIssuedProviderExecutionSetup } from './issued-provider-execution-setup.js';
 import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
@@ -36,7 +37,8 @@ export function captureIssuedProviderOwnedConfiguration(options){
  if(typeof c.applicationMode!=='string'||!O(METHODS,c.applicationMode))fail();
  const s=fields(c.serviceStore,['databasePath','allowedRoot','deriveCost','now','busyTimeoutMs','maxStateBytes','maxOffers','maxGrants','maxRequests']);database(s);callable(s.deriveCost);callable(s.now);
  integer(s.busyTimeoutMs,1,60000);integer(s.maxStateBytes,512,16777216);if(s.maxOffers!==1||s.maxGrants!==1)fail();integer(s.maxRequests,100,10000);
- const i=fields(c.intakeStore,['databasePath','allowedRoot','ledgerDomain','maxChallenges']);database(i);text(i.ledgerDomain,128);integer(i.maxChallenges,1,16);if(s.databasePath===i.databasePath)fail();
+ const i=fields(c.intakeStore,['databasePath','allowedRoot','ledgerDomain','maxChallenges']);database(i);text(i.ledgerDomain,128);integer(i.maxChallenges,1,16);
+ if(issuedProviderDatabasePaths(s,i)===null)fail();
  const f=fields(c.funding,['intake','official','maxIntakeAttempts','closeBudgetMs']),fi=fields(f.intake,['authorityRecord','deriveFundingTerms','now','observerRoot','observerCatchUp','selection','resourceUrl']);
  text(fi.authorityRecord,65536);callable(fi.deriveFundingTerms);callable(fi.now);if(fi.now!==s.now)fail();path(fi.observerRoot);
  const selected=captureIssuedFundingPostServiceSelection(fi.selection),route=captureOfficialFundingPostHttpsRoute(fi.resourceUrl);

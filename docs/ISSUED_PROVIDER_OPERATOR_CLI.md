@@ -186,8 +186,11 @@ All top-level fields are required:
 - `serviceStore` has databasePath, allowedRoot, busyTimeoutMs, maxStateBytes,
   maxOffers=1, maxGrants=1 and maxRequests=100..10000. `intakeStore` has its distinct
   databasePath/allowedRoot, ledgerDomain and maxChallenges. Database paths are
-  canonical absolute direct children. Actual native owners repeat path, private
-  ownership and format admission; JSON admission is not filesystem proof.
+  canonical absolute direct children. Admission reserves the service database
+  and its SQLite companions, plus the intake database and every sibling starting
+  with its filename followed by a hyphen. The process-local owner checks these
+  same names against other active providers before either store opens. Actual
+  native owners repeat path, private ownership and format admission.
 - `offer` is the existing complete model-v1 fixed offer. `funding` contains the
   public authorityRecord, complete five-field fixed terms, observerRoot,
   observerCatchUp, exact offer/holder/capability selection, resourceUrl,
