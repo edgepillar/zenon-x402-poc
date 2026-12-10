@@ -55,10 +55,11 @@ local results never establish hosted CI success.
 
 ## Historical evidence stays historical
 
-Historical tests, recipes, source guards and result records remain unchanged.
-In particular, runner-receipt-qualification.yml retains its older 1+8+5 graph
-rather than silently relabeling its pass for newer modules. Running that recipe
-at a nonmatching source revision must refuse, not lower the guards.
+The [historical runner receipt recipe](../qualification/historical/runner-receipt-qualification.yml)
+preserves the exact 1+8+5 test selection and source guards. It is archived
+outside the Actions workflow directory. Its [successful historical run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/39588614607)
+used [commit 7d1c96f](https://github.com/edgepillar/zenon-x402-poc/commit/7d1c96fb43fb34b99658972e359c77da74dab87a).
+Reproduction requires the historical source and runtime selected by the recipe.
 
 npm run test:historical returns a fixed refusal and exit 2 without discovering
 or running tests. To reproduce historical evidence, select its exact retained
