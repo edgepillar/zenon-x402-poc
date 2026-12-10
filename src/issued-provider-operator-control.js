@@ -92,9 +92,20 @@ export function createIssuedProviderOperatorControl(options){
  });
  const run=F(function run(){if(arguments.length!==0||running!==null||closed||held)fail();running=cap();phase='STARTING';
   async function work(){let refused=false;
-   try{const started=await requireCall(p.startProvider,[],c.operationBudgetMs),view=inspect(p.inspectProvider);if(closed||started?.status!=='LISTENING'||view.phase!=='OPEN'||view.held!==false)fail();phase='OPEN';
-    await write({id:'startup',operation:'START'},F({status:'LISTENING'}));
-    while(!closed){const raw=A(p.readCommand,undefined,[]);if(!safe(raw))fail();pending.add(raw);let line;
+   try{const started=await requireCall(p.startProvider,[],c.operationBudgetMs),view=inspect(p.inspectProvider);
+    if (closed) fail();
+    if (started?.status === 'OFFER_MISMATCH') {
+     fields(started, ['status']);
+     if (c.mode === 'FRESH' || view.phase !== 'REFUSED' || view.closed !== true
+         || view.held !== false || view.claimed !== false || view.released !== true
+         || view.opening !== false || view.started !== false || view.activeOperations !== 0) fail();
+     refused = true;
+    } else {
+     if (started?.status !== 'LISTENING' || view.phase !== 'OPEN' || view.held !== false) fail();
+     phase = 'OPEN';
+     await write({id:'startup',operation:'START'},F({status:'LISTENING'}));
+    }
+    while(!closed&&!refused){const raw=A(p.readCommand,undefined,[]);if(!safe(raw))fail();pending.add(raw);let line;
      try{line=await raw;}finally{pending.delete(raw);}if(closed)break;if(line===null)break;
      let command;try{if(commands>=limits.maxCommands)fail();command=decodeIssuedProviderControlCommand(line,c.mode,limits.maxLineBytes);if(ids.has(command.id))fail();}catch{refused=true;break;}
      ids.add(command.id);commands++;let result;

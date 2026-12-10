@@ -1,4 +1,5 @@
 import { requireIssuedProviderClosedOwners } from './issued-provider-close-observation.js';
+import { isIssuedProviderServiceOfferRefusal } from './issued-provider-store-owner.js';
 import { enterIssuedProviderOriginalObserver } from './issued-provider-original-observer-admission.js';
 // SOURCE/PARSER ONLY: actual journal/SQL/core/SDK/TLS/FIFO use is unexecuted.
 import process,{hrtime} from 'node:process';
@@ -108,7 +109,16 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
   frame.appEntered=true;frame.app=createOwnedIssuedFundingGrantNativeApplication(configuration);frame.tls.release();guard();
   frame.commandsEntered=true;const streams=frame.pipes.adoptCommands(guard);frame.channelEntered=true;frame.channel=createBuyerCommandLineChannel({input:streams.input,output:streams.output,limits:frame.prepared.channelLimits});
   const invoke=F((name,a)=>{guard();const value=frame.app[name](...a);return value;});
-  const ports=F({startProvider:F(()=>{guard();return frame.app.start();}),inspectProvider:frame.app.snapshot,closeProvider:F(closeProvider),
+  const startProvider = F(async () => {
+   guard();
+   try {
+    return await frame.app.start();
+   } catch (error) {
+    if (isIssuedProviderServiceOfferRefusal(error)) return F({ status: 'OFFER_MISMATCH' });
+    throw error;
+   }
+  });
+  const ports=F({startProvider,inspectProvider:frame.app.snapshot,closeProvider:F(closeProvider),
    resumeOriginalSettlement:F(()=>invoke('resumeOriginalSettlement',[])),inspectOriginalCommittedServiceGrant:F(()=>invoke('inspectOriginalCommittedServiceGrant',[])),admitOriginalCommittedServiceGrant:F(()=>invoke('admitOriginalCommittedServiceGrant',[])),admitOriginalCommittedServiceGrantResults:F(()=>invoke('admitOriginalCommittedServiceGrantResults',[])),
    reconcileOriginalFunding:F(()=>invoke('reconcileOriginalFunding',[])),recoverOriginalFundingFirstResult:F(()=>invoke('recoverOriginalFundingFirstResult',[])),inspectOriginalFundingHistory:F(()=>invoke('inspectOriginalFundingHistory',[])),
    activateOriginalCommittedFunding:F(async argument=>{guard();

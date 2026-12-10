@@ -307,6 +307,12 @@ renews it. Both signal subscriptions are removed on the finalization path,
 including partial subscription failures. The entry never uses process.exit
 to manufacture release. Actual OS signal delivery is unqualified.
 
+When a restored profile selects an offer that differs from the existing
+ledger, the provider closes the service store and releases its paths before
+it opens the intake store. The operator can report `INPUT_REFUSED` after
+observing clean shutdown of the provider, auxiliary resources and channel.
+An uncertain offer read, store close or resource release retains `HELD`.
+
 Exit 0 means the observed control/provider/channel closure completed; exit 1
 means input was refused with known closure; exit 4 retains HELD/unknown. None
 proves physical release, native durability, G1/G2, current chain identity,

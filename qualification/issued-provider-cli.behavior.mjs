@@ -152,6 +152,43 @@ check('provider-cli-active-owners-reserve-companions-and-intake-names-in-both-di
   assert.equal(issuedProviderDatabasePathsOverlap(independent, primary), false);
 });
 
+function offerRefusalView(state, overrides = {}) {
+  if (state.providerClosed) return F({ phase: 'CLOSED', held: false, released: true, activeOperations: 0 });
+  return F({
+    phase: 'REFUSED', closed: true, held: false, claimed: false, released: true,
+    opening: false, started: false, activeOperations: 0, ...overrides,
+  });
+}
+
+check('provider-control-clean-recorded-offer-refusal-closes-without-starting-an-operator-session', async () => {
+  const f = fixture({
+    mode: 'RECORDED',
+    start: () => Promise.resolve(F({ status: 'OFFER_MISMATCH' })),
+    providerView: state => offerRefusalView(state),
+  });
+  const result = await f.owner.run();
+  assert.equal(result.status, 'INPUT_REFUSED');
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.commands, 0);
+  assert.deepEqual(f.s.writes, []);
+  assert.deepEqual(f.s.trace, ['start', 'provider-close', 'aux-close', 'channel-close']);
+});
+
+check('provider-control-unverified-offer-refusal-remains-held', async () => {
+  for (const [mode, overrides] of [['FRESH', {}], ['RECORDED', { released: false }]]) {
+    const f = fixture({
+      mode,
+      start: () => Promise.resolve(F({ status: 'OFFER_MISMATCH' })),
+      providerView: state => offerRefusalView(state, overrides),
+    });
+    const result = await f.owner.run();
+    assert.equal(result.status, 'HELD');
+    assert.equal(result.exitCode, 4);
+    assert.equal(result.commands, 0);
+    assert.deepEqual(f.s.writes, []);
+  }
+});
+
 export function issuedProviderCliPublicDataProfile(mode='FRESH'){return profile(mode);}
 export const issuedProviderCliDataFixture=fixture;
 
