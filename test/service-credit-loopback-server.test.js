@@ -1176,7 +1176,7 @@ test('source closure, active paths, output, package surface, and docs stay bound
     assert.equal(command.includes('service-credit-durable-loopback-demo'), false);
   }
   assert.equal(readdirSync(ROOT).includes('service-credit-loopback-server'), false);
-  for (const relativePath of ['README.md', 'SECURITY.md', 'docs/IMPLEMENTATION_PLAN.md']) {
+  for (const relativePath of ['PROJECT_REFERENCE.md', 'SECURITY_REFERENCE.md', 'docs/IMPLEMENTATION_PLAN.md']) {
     const document = readFileSync(join(ROOT, relativePath), 'utf8');
     for (const required of [
       'plaintext',
@@ -1195,8 +1195,8 @@ test('source closure, active paths, output, package surface, and docs stay bound
       assert.equal(document.includes(required), true);
     }
   }
-  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
-  const security = readFileSync(join(ROOT, 'SECURITY.md'), 'utf8');
+  const readme = readFileSync(join(ROOT, 'PROJECT_REFERENCE.md'), 'utf8');
+  const security = readFileSync(join(ROOT, 'SECURITY_REFERENCE.md'), 'utf8');
   const plan = readFileSync(join(ROOT, 'docs/IMPLEMENTATION_PLAN.md'), 'utf8');
   assert.equal(
     readme.includes('transport owner itself has no default or active CLI'),

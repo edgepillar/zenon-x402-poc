@@ -220,8 +220,8 @@ test('v4 quick-tunnel launch provenance stays private and source-only', () => {
     'utf8',
   );
   const documentation = [
-    readFileSync(new URL('../README.md', import.meta.url), 'utf8'),
-    readFileSync(new URL('../SECURITY.md', import.meta.url), 'utf8'),
+    readFileSync(new URL('../PROJECT_REFERENCE.md', import.meta.url), 'utf8'),
+    readFileSync(new URL('../SECURITY_REFERENCE.md', import.meta.url), 'utf8'),
     readFileSync(new URL('../docs/IMPLEMENTATION_PLAN.md', import.meta.url), 'utf8'),
   ];
   const packageText = readFileSync(new URL('../package.json', import.meta.url), 'utf8');
@@ -752,8 +752,8 @@ test('durable HTTPS router is inert and imported only by its test and default-of
   const focusedTest = readFileSync(focusedTestUrl, 'utf8');
   const pilotSource = readFileSync(pilotSourceUrl, 'utf8');
   const packageText = readFileSync(new URL('../package.json', import.meta.url), 'utf8');
-  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  const security = readFileSync(new URL('../SECURITY.md', import.meta.url), 'utf8');
+  const readme = readFileSync(new URL('../PROJECT_REFERENCE.md', import.meta.url), 'utf8');
+  const security = readFileSync(new URL('../SECURITY_REFERENCE.md', import.meta.url), 'utf8');
   const implementationPlan = readFileSync(
     new URL('../docs/IMPLEMENTATION_PLAN.md', import.meta.url),
     'utf8',
@@ -1044,8 +1044,8 @@ test('bounded Node HTTPS factory is inert and used by explicit owners', () => {
   const compositionTest = readFileSync(compositionTestUrl, 'utf8');
   const pilotSource = readFileSync(pilotSourceUrl, 'utf8');
   const packageText = readFileSync(new URL('../package.json', import.meta.url), 'utf8');
-  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  const security = readFileSync(new URL('../SECURITY.md', import.meta.url), 'utf8');
+  const readme = readFileSync(new URL('../PROJECT_REFERENCE.md', import.meta.url), 'utf8');
+  const security = readFileSync(new URL('../SECURITY_REFERENCE.md', import.meta.url), 'utf8');
   const implementationPlan = readFileSync(
     new URL('../docs/IMPLEMENTATION_PLAN.md', import.meta.url),
     'utf8',
@@ -1260,8 +1260,8 @@ test('Zenon HTTPS operator pilot is inert, single-use, default-off, and test-imp
   const compositionTest = readFileSync(compositionTestUrl, 'utf8');
   const dormantBoundaryTest = readFileSync(dormantBoundaryTestUrl, 'utf8');
   const packageText = readFileSync(new URL('../package.json', import.meta.url), 'utf8');
-  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  const security = readFileSync(new URL('../SECURITY.md', import.meta.url), 'utf8');
+  const readme = readFileSync(new URL('../PROJECT_REFERENCE.md', import.meta.url), 'utf8');
+  const security = readFileSync(new URL('../SECURITY_REFERENCE.md', import.meta.url), 'utf8');
   const implementationPlan = readFileSync(
     new URL('../docs/IMPLEMENTATION_PLAN.md', import.meta.url),
     'utf8',
@@ -1412,8 +1412,8 @@ test('bounded HTTPS owner is dormant and keeps TLS material and binding in one f
     new URL('../src/service-credit-zenon-https-operator-pilot.js', import.meta.url),
     'utf8',
   );
-  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  const security = readFileSync(new URL('../SECURITY.md', import.meta.url), 'utf8');
+  const readme = readFileSync(new URL('../PROJECT_REFERENCE.md', import.meta.url), 'utf8');
+  const security = readFileSync(new URL('../SECURITY_REFERENCE.md', import.meta.url), 'utf8');
   const implementationPlan = readFileSync(
     new URL('../docs/IMPLEMENTATION_PLAN.md', import.meta.url),
     'utf8',

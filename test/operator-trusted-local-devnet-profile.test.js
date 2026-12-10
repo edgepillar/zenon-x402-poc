@@ -676,8 +676,8 @@ test('four-node naming is an unverified external-workflow label in code and docu
   const requiredBoundary =
     '"Four-node" names the intended external operator workflow only; the artifact does not verify node count, roles, topology, or a topology digest.';
   for (const relativePath of [
-    '../README.md',
-    '../SECURITY.md',
+    '../PROJECT_REFERENCE.md',
+    '../SECURITY_REFERENCE.md',
     '../docs/IMPLEMENTATION_PLAN.md',
   ]) {
     const source = readFileSync(new URL(relativePath, import.meta.url), 'utf8');

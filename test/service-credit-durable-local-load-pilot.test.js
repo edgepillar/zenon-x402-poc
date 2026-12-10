@@ -159,8 +159,8 @@ test('package exposes the explicit non-default pilot command', () => {
 });
 
 test('documentation keeps the local-load pilot bounded and rollback-exact', () => {
-  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
-  const security = readFileSync(join(ROOT, 'SECURITY.md'), 'utf8');
+  const readme = readFileSync(join(ROOT, 'PROJECT_REFERENCE.md'), 'utf8');
+  const security = readFileSync(join(ROOT, 'SECURITY_REFERENCE.md'), 'utf8');
   const plan = readFileSync(join(ROOT, 'docs', 'IMPLEMENTATION_PLAN.md'), 'utf8');
 
   assert.match(readme, /#### Synthetic durable local-load pilot/);

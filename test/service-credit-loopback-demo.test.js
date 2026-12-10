@@ -772,7 +772,7 @@ test('source closure, package command, active paths, and documentation stay boun
       false,
     );
   }
-  for (const relativePath of ['README.md', 'SECURITY.md', 'docs/IMPLEMENTATION_PLAN.md']) {
+  for (const relativePath of ['PROJECT_REFERENCE.md', 'SECURITY_REFERENCE.md', 'docs/IMPLEMENTATION_PLAN.md']) {
     const document = readFileSync(join(ROOT, relativePath), 'utf8');
     for (const required of [
       'npm run --silent demo:service-credit-loopback',

@@ -1754,8 +1754,8 @@ test('CLI source is fixed-output only and package dependencies remain unchanged'
 
 test('public documentation bounds the synthetic durable loopback milestone', () => {
   const readDocument = relativePath => readFileSync(join(ROOT, relativePath), 'utf8');
-  const readme = readDocument('README.md');
-  const security = readDocument('SECURITY.md');
+  const readme = readDocument('PROJECT_REFERENCE.md');
+  const security = readDocument('SECURITY_REFERENCE.md');
   const plan = readDocument('docs/IMPLEMENTATION_PLAN.md');
 
   assert.match(readme, /npm run --silent demo:service-credit-durable-loopback/u);

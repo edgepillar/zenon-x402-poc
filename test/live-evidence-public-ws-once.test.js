@@ -5912,8 +5912,8 @@ test('reset-epoch facilitator worker uses a version-disjoint one-shot start fram
 
 test('reset-epoch Path-A documentation retains the source-only live no-go boundary', async () => {
   const documents = await Promise.all([
-    readFile(new URL('../README.md', import.meta.url), 'utf8'),
-    readFile(new URL('../SECURITY.md', import.meta.url), 'utf8'),
+    readFile(new URL('../PROJECT_REFERENCE.md', import.meta.url), 'utf8'),
+    readFile(new URL('../SECURITY_REFERENCE.md', import.meta.url), 'utf8'),
     readFile(new URL('../docs/IMPLEMENTATION_PLAN.md', import.meta.url), 'utf8'),
   ]);
   for (const document of documents) {
@@ -5937,8 +5937,8 @@ test('reset-epoch Path-A documentation retains the source-only live no-go bounda
 test('documentation and the operator-trusted record preserve the quarantined live boundary without weakening evidence v1',
   async () => {
     const [readme, security, plan, operatorRecordText] = await Promise.all([
-      readFile(new URL('../README.md', import.meta.url), 'utf8'),
-      readFile(new URL('../SECURITY.md', import.meta.url), 'utf8'),
+      readFile(new URL('../PROJECT_REFERENCE.md', import.meta.url), 'utf8'),
+      readFile(new URL('../SECURITY_REFERENCE.md', import.meta.url), 'utf8'),
       readFile(new URL('../docs/IMPLEMENTATION_PLAN.md', import.meta.url), 'utf8'),
       readFile(new URL(
         '../docs/evidence/gate-b-operator-trusted-observation-2026-09-04.json',

@@ -4836,7 +4836,7 @@ test('operator framing keeps current-testnet WSS phases version-closed', () => {
 test('documentation limits terminal recovery to exact Node controls and Boolean raw state',
   async () => {
     const documents = await Promise.all([
-      '../README.md', '../SECURITY.md', '../docs/IMPLEMENTATION_PLAN.md',
+      '../PROJECT_REFERENCE.md', '../SECURITY_REFERENCE.md', '../docs/IMPLEMENTATION_PLAN.md',
     ].map(file => readFile(new URL(file, import.meta.url), 'utf8')));
     for (const document of documents) {
       assert.doesNotMatch(document, /every catchable|exact restoration of (?:the )?(?:prior|original) terminal mode|prior terminal state must be exactly restored/i);
@@ -4853,7 +4853,7 @@ test('documentation limits terminal recovery to exact Node controls and Boolean 
 test('documentation distinguishes pre-run custody from the bounded Phase-3 exception',
   async () => {
     const documents = await Promise.all([
-      '../README.md', '../SECURITY.md', '../docs/IMPLEMENTATION_PLAN.md',
+      '../PROJECT_REFERENCE.md', '../SECURITY_REFERENCE.md', '../docs/IMPLEMENTATION_PLAN.md',
     ].map(file => readFile(new URL(file, import.meta.url), 'utf8')));
     for (const document of documents) {
       assert.match(document, /exactly `127\.0\.0\.1:41000` as an exclusive IPv4 listener/);

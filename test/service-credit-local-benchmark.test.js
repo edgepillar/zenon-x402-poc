@@ -1008,7 +1008,7 @@ test('package manifest preserves dependencies and the benchmark remains explicit
 });
 
 test('documentation states the descriptive benchmark boundary and exact rollback', () => {
-  for (const relativePath of ['README.md', 'SECURITY.md', 'docs/IMPLEMENTATION_PLAN.md']) {
+  for (const relativePath of ['PROJECT_REFERENCE.md', 'SECURITY_REFERENCE.md', 'docs/IMPLEMENTATION_PLAN.md']) {
     const document = readFileSync(join(ROOT, relativePath), 'utf8');
     for (const required of [
       'npm run --silent benchmark:service-credit-local',
@@ -1047,8 +1047,8 @@ test('documentation states the descriptive benchmark boundary and exact rollback
     'src/service-credit-local-benchmark-cli.js',
     'test/service-credit-local-benchmark.test.js',
     'package.json',
-    'README.md',
-    'SECURITY.md',
+    'PROJECT_REFERENCE.md',
+    'SECURITY_REFERENCE.md',
     'docs/IMPLEMENTATION_PLAN.md',
   ]) assert.equal(plan.includes(path), true);
 });

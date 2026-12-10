@@ -4606,7 +4606,7 @@ test('quick-tunnel source and documentation retain the privacy and nonclaim boun
     ];
     const [code, readme, plan] = await Promise.all([
       Promise.all(codePaths.map(path => readFile(path, 'utf8'))).then(parts => parts.join('\n')),
-      readFile(new URL('../README.md', import.meta.url), 'utf8'),
+      readFile(new URL('../PROJECT_REFERENCE.md', import.meta.url), 'utf8'),
       readFile(new URL('../docs/IMPLEMENTATION_PLAN.md', import.meta.url), 'utf8'),
     ]);
     assert.equal(/\b[0-9a-f]{64}\b/.test(code), false);
@@ -4623,8 +4623,8 @@ test('quick-tunnel source and documentation retain the privacy and nonclaim boun
 test('binding documentation fixes provenance, policy, cutover, rollback, and scope claims',
   async () => {
     const documents = await Promise.all([
-      readFile(new URL('../README.md', import.meta.url), 'utf8'),
-      readFile(new URL('../SECURITY.md', import.meta.url), 'utf8'),
+      readFile(new URL('../PROJECT_REFERENCE.md', import.meta.url), 'utf8'),
+      readFile(new URL('../SECURITY_REFERENCE.md', import.meta.url), 'utf8'),
       readFile(new URL('../docs/IMPLEMENTATION_PLAN.md', import.meta.url), 'utf8'),
     ]);
     for (const document of documents) {

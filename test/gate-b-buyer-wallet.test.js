@@ -1652,8 +1652,8 @@ test('hardening source and documentation retain chain-neutral and threat-boundar
   const [childSource, supervisorSource, readme, security, plan] = await Promise.all([
     readFile(new URL('../src/gate-b-buyer-wallet-child.js', import.meta.url), 'utf8'),
     readFile(new URL('../src/gate-b-buyer-wallet-supervisor.js', import.meta.url), 'utf8'),
-    readFile(new URL('../README.md', import.meta.url), 'utf8'),
-    readFile(new URL('../SECURITY.md', import.meta.url), 'utf8'),
+    readFile(new URL('../PROJECT_REFERENCE.md', import.meta.url), 'utf8'),
+    readFile(new URL('../SECURITY_REFERENCE.md', import.meta.url), 'utf8'),
     readFile(new URL('../docs/IMPLEMENTATION_PLAN.md', import.meta.url), 'utf8'),
   ]);
   assert.equal(childSource.includes('openGateBPublicWsPrivateWorkspace'), true);

@@ -257,8 +257,8 @@ test('durable execution owner exposes only the reviewed inert factory', () => {
 });
 
 test('documentation classifies the opt-in deadline runtime as implemented and narrows future gates', () => {
-  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  const security = readFileSync(new URL('../SECURITY.md', import.meta.url), 'utf8');
+  const readme = readFileSync(new URL('../PROJECT_REFERENCE.md', import.meta.url), 'utf8');
+  const security = readFileSync(new URL('../SECURITY_REFERENCE.md', import.meta.url), 'utf8');
   const plan = readFileSync(
     new URL('../docs/IMPLEMENTATION_PLAN.md', import.meta.url),
     'utf8',

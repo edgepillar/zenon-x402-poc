@@ -985,7 +985,7 @@ test('parent and Worker both reject the explicit WebSocket default port', async 
 
 test('documentation preserves readiness-only and Issue 45 boundaries', async () => {
   const documents = await Promise.all([
-    'README.md', 'SECURITY.md', 'docs/IMPLEMENTATION_PLAN.md',
+    'PROJECT_REFERENCE.md', 'SECURITY_REFERENCE.md', 'docs/IMPLEMENTATION_PLAN.md',
   ].map(path => readFile(join(ROOT, path), 'utf8')));
   for (const document of documents) {
     assert.match(document, /readiness/i);

@@ -1750,7 +1750,7 @@ test('v4 handoff and validator have no marker deletion or live-run authority', a
       new URL('../src/gate-b-reset-epoch-v4-fresh-input-owner.js', import.meta.url),
       'utf8',
     ),
-    readFile(new URL('../SECURITY.md', import.meta.url), 'utf8'),
+    readFile(new URL('../SECURITY_REFERENCE.md', import.meta.url), 'utf8'),
   ]);
   for (const source of [workspaceSource, ownerSource]) {
     assert.equal(/unlinkPendingMarker|commitResetEpochV4HandoffPendingMarker/u.test(source), false);

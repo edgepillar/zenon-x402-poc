@@ -125,8 +125,8 @@ test('package script and documentation preserve the isolated non-benchmark bound
   );
   assert.equal(demoSource.includes('const authorization = `ServiceCredit ${'), false);
   for (const path of [
-    join(ROOT, 'README.md'),
-    join(ROOT, 'SECURITY.md'),
+    join(ROOT, 'PROJECT_REFERENCE.md'),
+    join(ROOT, 'SECURITY_REFERENCE.md'),
     join(ROOT, 'docs', 'IMPLEMENTATION_PLAN.md'),
   ]) {
     const document = readFileSync(path, 'utf8');
