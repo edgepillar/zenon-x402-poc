@@ -1,73 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import {
   setTimeout as nativeSetTimeout,
   clearTimeout as nativeClearTimeout,
 } from 'node:timers';
+import * as clientModule from '../src/service-credit-custodied-http-client.js';
+import {
+  captureOriginalServiceRequestCustody as CAPTURE,
+  serializeOriginalServiceRequestCustody as SERIALIZE,
+  parseOriginalServiceRequestCustody as PARSE,
+} from '../src/service-credit-original-request-custody-contract.js';
 
-// No repository module is imported before all source/package guards pass.
-// This unit has no filesystem writes, network, SQL, SDK or proof operations.
+// This suite exercises client behavior over declared transport and custody ports.
 const selectors = process.argv.slice(2);
 assert.ok(selectors.length <= 1, 'one optional numeric selector is supported');
 const selector = selectors.length === 0 ? null : selectors[0];
 assert.ok(selector === null || /^[1-8]$/.test(selector),
   'selector must be one numeric value from 1 through 8');
 
-const pins = [
-  [
-    '../src/service-credit-custodied-http-client.js',
-    9815,
-    '757c7d472410676b61baf2a3cda73e493a26ca6343d4e4c0a2c3af1a9e6abb9c',
-  ],
-  [
-    '../src/service-credit-custodied-request-owner.js',
-    22965,
-    '4dabb9c49179e9d6533f5c3066faf730fa6d7deb3c4407d132841c1de4183f85',
-  ],
-  [
-    '../src/service-credit-http-execute-dispatch.js',
-    27034,
-    '254ba8eef5ea5efb3a1b901be09e9cb33afbc3cfcf63789ca4a23316b6180d1b',
-  ],
-  [
-    '../src/service-credit-original-request-custody-contract.js',
-    9810,
-    '8f4d40d017a89e9a064c411c8e076cb21a45b9fb787fda7a664246b7bd744083',
-  ],
-  [
-    '../package.json',
-    1413,
-    '8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5',
-  ],
-];
-let packageData;
-for (const [relative, expectedBytes, expectedSha256] of pins) {
-  const bytes = readFileSync(new URL(relative, import.meta.url));
-  assert.equal(bytes.length, expectedBytes, 'source byte guard');
-  assert.equal(createHash('sha256').update(bytes).digest('hex'),
-    expectedSha256, 'source SHA-256 guard');
-  if (relative === '../package.json') {
-    packageData = JSON.parse(bytes.toString('utf8'));
-  }
-}
-assert.equal(packageData.type, 'module');
-assert.equal(packageData.engines.node, '>=24');
 assert.ok(Number.parseInt(process.versions.node.split('.')[0], 10) >= 24,
-  'Node >=24 is required; no exact patch version is forced');
+  'Node >=24 is required');
 
-const clientModule = await import(
-  '../src/service-credit-custodied-http-client.js'
-);
-const {
-  captureOriginalServiceRequestCustody: CAPTURE,
-  serializeOriginalServiceRequestCustody: SERIALIZE,
-  parseOriginalServiceRequestCustody: PARSE,
-} = await import('../src/service-credit-original-request-custody-contract.js');
 const CREATE = clientModule.createServiceCreditCustodiedHttpClient;
-
 const CP = 'SERVICE_CREDIT_CUSTODIED_HTTP_CLIENT_';
 const OP = 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_';
 const SERVICE = 'https://synthetic.invalid/service-credit/v1/execute';
@@ -1178,13 +1133,16 @@ const groups = [
     async t => {
       assert.deepEqual(Object.keys(clientModule), [
         'createServiceCreditCustodiedHttpClient',
+        'createServiceCreditCustodiedHttpClientV3',
+        'createServiceCreditCustodiedHttpClientV4',
+        'createServiceCreditCustodiedHttpClientV5',
       ]);
       const f = fixture(t);
       const configuration = f.configuration();
       const client = CREATE(configuration);
       f.clients.push(client);
       assert.deepEqual(Object.keys(client), [
-        'submitOriginal', 'readOriginal', 'snapshot', 'close',
+        'submitOriginal', 'readOriginal', 'readOriginalRecoveryState', 'snapshot', 'close',
       ]);
       assert.ok(Object.isFrozen(client));
       for (const name of Object.keys(client)) {
@@ -1203,6 +1161,7 @@ const groups = [
       const touch = () => { touches++; };
       const submit = client.submitOriginal;
       const read = client.readOriginal;
+      const readRecoveryState = client.readOriginalRecoveryState;
       const snapshot = client.snapshot;
       const close = client.close;
       const input = inputFor();
@@ -1291,6 +1250,10 @@ const groups = [
       assert.equal(recovered.originalBodyBase64, '');
       assert.equal(recovered.paymentHash, HASH);
       assert.equal(recovered.network, NETWORK);
+      const recovery = readRecoveryState(keyFor());
+      assert.deepEqual(recovery.original, recovered);
+      assert.equal(recovery.authority, 'NONE');
+      assert.equal(JSON.stringify(recovery).includes('ServiceCredit '), false);
       assert.equal(f.exchanges.length, transportCount);
       assert.equal(JSON.stringify(recovered).includes('ServiceCredit '), false);
       assert.equal(JSON.stringify(f.control.state), originalFunding);

@@ -5,12 +5,10 @@ contract cases, one accepted-receipt case, seven abort/drain composition cases,
 seven dependency-text contract cases and 80 actual capacity-window component
 cases: **108 tests** over **22 selected source files**.
 
-The prior V1/V2 manifests, validators, launchers, tests, results and package
-scripts remain unchanged. npm test still selects the 27-control V2 lane.
-The main Test workflow explicitly selects V3 after a separate hosted-scope
-decision. It does not discover other tests or install dependencies. The retained
-local result below predates this workflow switch and does not prove hosted
-execution; each hosted outcome belongs to its own exact workflow commit.
+The local `npm test` command and the main Test workflow use the same V3
+launcher and restricted Node arguments. Run the selection on Node 24.19.0.
+V1 and V2 evidence is tied to its original revisions. The retained local
+result below predates the original hosted activation.
 
 ## Closed selection and actual local result
 
@@ -63,18 +61,18 @@ inspection is included in the 108 tests.
 
 ## Reproduction and hosted selection
 
-The [reviewed workflow diff](../qualification/current-p2-capacity-profile-v3.workflow.diff)
-contains the exact restricted Node argv used locally, with a portable node
-command in place of the verified local runtime path. Its allow-read paths and
-flags can be used from the repository root. Append --plan to inspect the
-selection without executing test entries. The runner accepts no case filter.
+From the repository root:
 
-The retained diff records the exact workflow switch applied after explicit
-approval of this 108-case CI scope. It replaces the one existing job's npm test
-command with the restricted V3 command, without an install, extra job, altered
-timeout, expanded permissions or action/runtime upgrade. Checkout/setup/clean-tree
-checks and action pins remain preserved. CI selection grants no native or pilot
-authority.
+```sh
+npm test
+npm run test:plan
+```
+
+The first command runs the 108 selected cases. The plan command validates the
+pinned inputs and prints the case selection. CI invokes the same test script
+with offline npm mode and automatic lifecycle hooks disabled.
+The [original workflow diff](../qualification/current-p2-capacity-profile-v3.workflow.diff)
+records the earlier V3 activation.
 
 The retained actual-local result is a pre-activation snapshot at main parent
 98cef878b41e7ee5814ea04d161e1c862855574b and development parent
