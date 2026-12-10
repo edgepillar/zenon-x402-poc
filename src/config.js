@@ -1,6 +1,5 @@
 import { types as utilTypes } from 'node:util';
 import { envInt } from './env.js';
-import { resolveZenonAsset } from './zenon-payment.js';
 import {
   EXPERIMENTAL_LIVE_NETWORK,
   MOCK_NETWORK,
@@ -33,6 +32,11 @@ function liveMinimumMomentumConfirmations(environment) {
   return Number(value);
 }
 
+async function resolveLiveAsset(asset) {
+  const { resolveZenonAsset } = await import('./zenon-payment.js');
+  return resolveZenonAsset(asset);
+}
+
 /**
  * Build the single payment option exposed by the PoC.
  *
@@ -42,7 +46,7 @@ function liveMinimumMomentumConfirmations(environment) {
  */
 export async function buildRequirement(
   mode = process.env.PAYMENT_MODE ?? 'mock',
-  { zenonChain, resolveAsset = resolveZenonAsset } = {},
+  { zenonChain, resolveAsset = resolveLiveAsset } = {},
   environment = process.env,
 ) {
   if (mode === 'mock') {

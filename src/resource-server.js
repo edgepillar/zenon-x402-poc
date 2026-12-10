@@ -1,6 +1,5 @@
 import http from 'node:http';
 import { types as utilTypes } from 'node:util';
-import { Address } from 'znn-typescript-sdk';
 import { paymentIntentDigest, sha256Hex } from './canonical.js';
 import {
   decodeB64Json,
@@ -320,13 +319,14 @@ function exactThresholdPendingDataSnapshot(value, fields) {
   return snapshot;
 }
 
-function submittedSettlementIdentity(paymentPayload, requirement, paymentRequired) {
+function submittedSettlementIdentity(paymentPayload, requirement, paymentRequired, addressType) {
   const transaction = paymentPayload.payload.transaction.hash;
   const intentDigest = paymentIntentDigest(paymentRequired, requirement);
   const resourceDigest = sha256Hex(paymentRequired.resource);
   return {
     network: requirement.network,
     acceptedNetwork: paymentPayload.accepted.network,
+    addressType,
     transaction,
     payer: paymentPayload.payload.transaction.address,
     authorizationKey: sha256Hex({
@@ -347,7 +347,7 @@ function positiveSettlementEvidence(value, submitted) {
       !POSITIVE_DELIVERY_STATES.has(evidence.deliveryState) ||
       evidence.network !== submitted.network || submitted.acceptedNetwork !== submitted.network ||
       evidence.transaction !== submitted.transaction || !HASH_HEX.test(evidence.transaction) ||
-      evidence.payer !== submitted.payer || !isCanonicalPayer(evidence.payer, submitted.network) ||
+      evidence.payer !== submitted.payer || !isCanonicalPayer(evidence.payer, submitted) ||
       evidence.authorizationKey !== submitted.authorizationKey ||
       !HASH_HEX.test(evidence.authorizationKey)) {
     return null;
@@ -494,7 +494,7 @@ function thresholdPendingEvidence(value, submitted, acceptedRequirement) {
       evidence.transaction !== submitted.transaction ||
       typeof evidence.transaction !== 'string' || !HASH_HEX.test(evidence.transaction) ||
       evidence.payer !== submitted.payer ||
-      !isCanonicalPayer(evidence.payer, submitted.network) ||
+      !isCanonicalPayer(evidence.payer, submitted) ||
       evidence.errorReason !== 'momentum_confirmation_threshold_pending' ||
       evidence.state !== 'MOMENTUM_INCLUDED' ||
       evidence.authorizationKey !== submitted.authorizationKey ||
@@ -511,10 +511,17 @@ async function authorizeAndDeliver({ facilitator, paymentPayload, requirement, p
   // frontier-sensitive checks, publication and Momentum-inclusion observation.
   // Calling verify() first would reject a safe retry after its frontier moved.
   const reservedAcceptedRequirement = snapshotActiveUpfrontRequirement(requirement);
+  let addressType;
+  if (reservedAcceptedRequirement.network === EXPERIMENTAL_LIVE_NETWORK) {
+    const { Address } = await import('znn-typescript-sdk');
+    if (typeof Address?.parse !== 'function') throw new Error('Invalid Zenon SDK Address export');
+    addressType = Address;
+  }
   const submittedIdentity = submittedSettlementIdentity(
     paymentPayload,
     reservedAcceptedRequirement,
     paymentRequired,
+    addressType,
   );
   const settlementResult = await facilitator.settle(
     structuredClone(paymentPayload),
@@ -697,7 +704,7 @@ function terminalReconciliationEvidence(settlement, submitted) {
       evidence.transaction !== submitted.transaction ||
       typeof evidence.transaction !== 'string' || !HASH_HEX.test(evidence.transaction) ||
       evidence.payer !== submitted.payer ||
-      !isCanonicalPayer(evidence.payer, submitted.network) ||
+      !isCanonicalPayer(evidence.payer, submitted) ||
       evidence.authorizationKey !== submitted.authorizationKey ||
       typeof evidence.authorizationKey !== 'string' || !HASH_HEX.test(evidence.authorizationKey)) {
     return MALFORMED_TERMINAL_RECONCILIATION;
@@ -728,8 +735,8 @@ function definiteRejectionEvidence(settlement, submitted) {
       typeof submitted.transaction !== 'string' || !HASH_HEX.test(submitted.transaction) ||
       evidence.transaction !== submitted.transaction ||
       typeof evidence.transaction !== 'string' || !HASH_HEX.test(evidence.transaction) ||
-      !isCanonicalPayer(submitted.payer, submitted.network) ||
-      !isCanonicalPayer(evidence.payer, submitted.network) ||
+      !isCanonicalPayer(submitted.payer, submitted) ||
+      !isCanonicalPayer(evidence.payer, submitted) ||
       evidence.payer !== submitted.payer) {
     return null;
   }
@@ -753,13 +760,13 @@ function definiteRejectionEvidence(settlement, submitted) {
   };
 }
 
-function isCanonicalPayer(value, network) {
+function isCanonicalPayer(value, { network, addressType }) {
   if (typeof value !== 'string' || !value || value.length > 128) return false;
   if (network === MOCK_NETWORK) return MOCK_PAYER.test(value);
   if (network !== EXPERIMENTAL_LIVE_NETWORK) return false;
   try {
-    const address = Address.parse(value);
-    return address.toString() === value && address.getBytes()[0] === Address.userByte;
+    const address = addressType.parse(value);
+    return address.toString() === value && address.getBytes()[0] === addressType.userByte;
   } catch {
     return false;
   }
