@@ -19,7 +19,7 @@ headings do not select the current application profile.
 
 | Record | Evidence and limits |
 | --- | --- |
-| Current source selection | [Current manifest](../qualification/acceptance/api-credit-current.source-profile.json) and [V93 source profile](../qualification/profiles/api-credit-application-source-v93.json). The supported runtime/entry and native acceptance fields remain unestablished. |
+| Current source selection | [Current status](../STATUS.md) and the [current source manifest](../qualification/acceptance/api-credit-current.source-profile.json) identify the selected candidate and record its acceptance state. |
 | V93 historical daily spending validation | [Contract](SPENDING_HISTORICAL_DAILY_VALIDATION.md), [result](../qualification/spending-day-events.actual-local-result.json), [proof](../qualification/spending-day-events.proof-manifest.json), [failure inventory](../qualification/spending-day-events.failure-inventory.json). Start/end aggregation preserves inclusive daily exposure and original record bytes. Local DATA does not establish native concurrency or restart behavior. |
 | V92 funded custody hold before grant lookup | [Contract](API_CREDIT_PREQUERY_CUSTODY_HOLD.md), [result](../qualification/prequery-custody-hold.actual-local-result.json), [proof](../qualification/prequery-custody-hold.proof-manifest.json), [failure inventory](../qualification/prequery-custody-hold.failure-inventory.json). Retains the failed original-source command and the corrected source scopes. |
 | Current hosted selection | [V3 contract](CURRENT_CAPACITY_QUALIFICATION_PROFILE_V3.md) and [manifest](../qualification/profiles/p0-current-p2-capacity-node24-v3.json). The existing 108-control/22-input lane requires its own exact-head hosted result. |
