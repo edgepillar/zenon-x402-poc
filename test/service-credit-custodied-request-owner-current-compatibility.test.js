@@ -1,51 +1,14 @@
 import test from 'node:test';
 import { equal as q, deepEqual as same, notEqual as ne, rejects, throws, ok } from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-// Historical scenarios retained; only the recorded versioned API golden differs.
-const specs = [
-  [
-    "../src/service-credit-custodied-request-owner.js",
-    35073,
-    938,
-    "6e7493a4859d48530820e68a4a19a513aad014ffc1048b42965a3ad36ae7c5f7"
-  ],
-  [
-    "../src/service-credit-original-request-custody-contract.js",
-    14051,
-    356,
-    "fd349de553a17abcc2e0567ba6640e6e3d5d26cfa79ee1e355928dc9fa8d3915"
-  ],
-  [
-    "../package.json",
-    1413,
-    40,
-    "8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5"
-  ]
-];
-const pins = specs.map(([relative, bytes, LF, sha]) => {
-  const url = new URL(relative, import.meta.url);
-  const raw = readFileSync(url);
-  q(raw.length, bytes, 'SOURCE_BYTES');
-  q(createHash('sha256').update(raw).digest('hex'), sha, 'SOURCE_SHA256');
-  const text = raw.toString('utf8');
-  q(/[^\x00-\x7f]/.test(text), false);
-  q(text.includes('\0'), false);
-  q(text.split('\n').length - 1, LF);
-  ok(text.endsWith('\n'));
-  return Object.freeze({ url: url.href, text });
-});
-const pkg = JSON.parse(pins[2].text);
-q(pkg.type, 'module');
-q(pkg.engines.node, '>=24');
-q(process.versions.node, '24.19.0', 'EXACT_NODE_VERSION_REQUIRED');
-q(process.argv.length, 2, 'ONE_FILE_PROCESS_REQUIRED');
+import { createServiceCreditCustodiedRequestOwner as createOwner } from '../src/service-credit-custodied-request-owner.js';
+import {
+  captureOriginalServiceRequestCustody as capture,
+  parseOriginalServiceRequestCustody as parse,
+  serializeOriginalServiceRequestCustody as serialize,
+} from '../src/service-credit-original-request-custody-contract.js';
+
 const selector = 'all';
-const { createServiceCreditCustodiedRequestOwner: createOwner } = await import(pins[0].url);
-const { captureOriginalServiceRequestCustody: capture,
-  parseOriginalServiceRequestCustody: parse,
-  serializeOriginalServiceRequestCustody: serialize } = await import(pins[1].url);
 
 const P = Promise, THEN = P.prototype.then, APPLY = Reflect.apply;
 const FUNDING = 'https://owner.example.test/funding';

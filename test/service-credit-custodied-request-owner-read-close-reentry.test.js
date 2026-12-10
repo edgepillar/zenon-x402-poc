@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import {
   setImmediate as immediate,
@@ -11,44 +10,46 @@ import {
 
 // Recovery-read output fences using actual owner and pure contract exports.
 // Declared synchronous Map data only; no delivery, durability or authority proof.
-assert.equal(process.versions.node, '24.19.0', 'EXACT_NODE_VERSION_REQUIRED');
-assert.equal(process.argv.length, 2, 'ONE_FILE_PROCESS_REQUIRED');
 const mode = process.env.SPV_CUSTODY_OWNER_READ_CLOSE_REENTRY_PARENT_CONTROL;
 if (mode !== undefined && mode !== '1') throw new Error('INVALID_PARENT_CONTROL');
-const parent = mode === '1';
-const specs = [
-  ['../src/service-credit-custodied-request-owner.js',
-    parent ? 22785 : 22965,
-    parent ? 630 : 635,
-    parent ? 'ab064ecc113730f7cd2676360b03000016677dd3e736987b9744124718ba9e9b'
-      : '4dabb9c49179e9d6533f5c3066faf730fa6d7deb3c4407d132841c1de4183f85'],
-  ['../src/service-credit-original-request-custody-contract.js', 9810, 272,
-    '8f4d40d017a89e9a064c411c8e076cb21a45b9fb787fda7a664246b7bd744083'],
-  ['../package.json', 1413, 40,
-    '8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5'],
-];
-const pins = specs.map(([relative, bytes, LF, sha256]) => {
-  const url = new URL(relative, import.meta.url);
-  const raw = readFileSync(url);
-  assert.equal(raw.length, bytes, 'SOURCE_BYTES');
-  assert.equal(createHash('sha256').update(raw).digest('hex'), sha256, 'SOURCE_SHA256');
-  const text = raw.toString('utf8');
-  assert.equal(/[^\x00-\x7f]/.test(text), false);
-  assert.equal(text.includes('\0'), false);
-  assert.equal(text.split('\n').length - 1, LF);
-  assert.ok(text.endsWith('\n'));
-  return Object.freeze({ url: url.href, text });
-});
-const pkg = JSON.parse(pins[2].text);
-assert.equal(pkg.type, 'module');
-assert.equal(pkg.engines.node, '>=24');
-// All three guards precede repository import; package remains DATA ONLY.
-const { createServiceCreditCustodiedRequestOwner: CREATE } = await import(pins[0].url);
+// The explicit historical comparison retains its exact source and runtime requirements.
+if (mode === '1') {
+  assert.equal(process.versions.node, '24.19.0', 'EXACT_NODE_VERSION_REQUIRED');
+  assert.equal(process.argv.length, 2, 'ONE_FILE_PROCESS_REQUIRED');
+  const { readFileSync } = await import('node:fs');
+  const specs = [
+    ['../src/service-credit-custodied-request-owner.js',
+      22785,
+      630,
+      'ab064ecc113730f7cd2676360b03000016677dd3e736987b9744124718ba9e9b'],
+    ['../src/service-credit-original-request-custody-contract.js', 9810, 272,
+      '8f4d40d017a89e9a064c411c8e076cb21a45b9fb787fda7a664246b7bd744083'],
+    ['../package.json', 1413, 40,
+      '8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5'],
+  ];
+  const pins = specs.map(([relative, bytes, LF, sha256]) => {
+    const url = new URL(relative, import.meta.url);
+    const raw = readFileSync(url);
+    assert.equal(raw.length, bytes, 'SOURCE_BYTES');
+    assert.equal(createHash('sha256').update(raw).digest('hex'), sha256, 'SOURCE_SHA256');
+    const text = raw.toString('utf8');
+    assert.equal(/[^\x00-\x7f]/.test(text), false);
+    assert.equal(text.includes('\0'), false);
+    assert.equal(text.split('\n').length - 1, LF);
+    assert.ok(text.endsWith('\n'));
+    return Object.freeze({ url: url.href, text });
+  });
+  const pkg = JSON.parse(pins[2].text);
+  assert.equal(pkg.type, 'module');
+  assert.equal(pkg.engines.node, '>=24');
+}
+
+const { createServiceCreditCustodiedRequestOwner: CREATE } = await import('../src/service-credit-custodied-request-owner.js');
 const {
   captureOriginalServiceRequestCustody: CAPTURE,
   serializeOriginalServiceRequestCustody: SERIALIZE,
   parseOriginalServiceRequestCustody: PARSE,
-} = await import(pins[1].url);
+} = await import('../src/service-credit-original-request-custody-contract.js');
 
 const P = Promise, THEN = P.prototype.then, APPLY = Reflect.apply;
 const FUNDING = 'https://owner.example.test/funding';
@@ -450,8 +451,13 @@ async function runCase(caseName) {
     f.owner = CREATE(f.config);
     f.c.owner = f.owner;
     assert.ok(Object.isFrozen(f.owner));
-    assert.deepEqual(Reflect.ownKeys(f.owner),
-      ['submitOriginal', 'readOriginal', 'snapshot', 'close']);
+    assert.deepEqual(Reflect.ownKeys(f.owner), [
+      'submitOriginal',
+      'readOriginal',
+      ...(mode === undefined ? ['readOriginalRecoveryState'] : []),
+      'snapshot',
+      'close',
+    ]);
     for (const fn of Object.values(f.owner)) assert.ok(Object.isFrozen(fn));
     assertSnapshot(f.owner.snapshot(), expectedSnapshot(0, 0), f);
     assert.deepEqual(f.c.log, []);

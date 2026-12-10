@@ -1,29 +1,12 @@
 import test from 'node:test';
 import a from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {createHash} from 'node:crypto';
+import { createServiceCreditCustodiedRequestOwnerV3 as createOwner } from '../src/service-credit-custodied-request-owner.js';
+import {
+  captureOriginalServiceRequestCustody as capture,
+  captureOriginalServiceDispatchIntent as captureIntent,
+} from '../src/service-credit-original-request-custody-contract.js';
+
 const {equal: q,ok}=a;
-const specs=[["../src/service-credit-custodied-request-owner.js",35073,938,"6e7493a4859d48530820e68a4a19a513aad014ffc1048b42965a3ad36ae7c5f7"],["../src/service-credit-original-request-custody-contract.js",14051,356,"fd349de553a17abcc2e0567ba6640e6e3d5d26cfa79ee1e355928dc9fa8d3915"],["../package.json",1413,40,"8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5"]];
-const pins=specs.map(([relative,bytes,LF,sha])=>{
-const url=new URL(relative,import.meta.url);
-const raw=readFileSync(url);
-q(raw.length,bytes,'SOURCE_BYTES');
-q(createHash('sha256').update(raw).digest('hex'),sha,'SOURCE_SHA256');
-const text=raw.toString('utf8');
-q(/[^\x00-\x7f]/.test(text),false);
-q(text.includes('\0'),false);
-q(text.split('\n').length - 1,LF);
-ok(text.endsWith('\n'));
-return Object.freeze({ url: url.href,text});
-});
-const pkg=JSON.parse(pins[2].text);
-q(pkg.type,'module');
-q(pkg.engines.node,'>=24');
-q(process.versions.node,'24.19.0','EXACT_NODE_VERSION_REQUIRED');
-q(process.argv.length,2,'ONE_FILE_PROCESS_REQUIRED');
-const {createServiceCreditCustodiedRequestOwnerV3: createOwner}=await import(pins[0].url);
-const {captureOriginalServiceRequestCustody: capture,
-captureOriginalServiceDispatchIntent: captureIntent}=await import(pins[1].url);
 function freeze(v){
 if(v && typeof v==='object'){
 for(const x of Object.values(v)) freeze(x);
@@ -159,10 +142,9 @@ await close(f,false);
 } finally {release();if(done) await done;await cleanup(f);}
 });
 test('current V3 recovery state preserves exact binding ambiguity and no authority',async ()=>{
-const f=unit();f.original=R;f.intent=intent();
+const f=unit();f.original=R;
 try{
-state(f.owner.readOriginalRecoveryState(K),intent());
-f.intent=null;state(f.owner.readOriginalRecoveryState(K),null);
+state(f.owner.readOriginalRecoveryState(K),null);
 f.funding=fund('OUTCOME_UNKNOWN');
 const ambiguous=f.owner.readOriginalRecoveryState(K);state(ambiguous,null,'OUTCOME_UNKNOWN');
 a.equal(ambiguous.funding.status,'OUTCOME_UNKNOWN');
@@ -173,6 +155,8 @@ const current=f.owner.readOriginalRecoveryState(K);state(current,null);
 a.equal(current.funding.status,'BOUND');a.equal(current.funding.ambiguityLatched,false);
 a.deepEqual(current.uncertainty,{ custody: false,submission: false,undrained: false,
 declaredFundingAmbiguitySeen: true});
+f.intent=intent();
+state(f.owner.readOriginalRecoveryState(K),intent());
 const changed=capture({ ...custody(R),
 originalRequestJson: JSON.stringify({ ...JSON.parse(R.originalRequestJson),maxCostUnits: 8})},B);
 f.intent=intent(changed);a.notDeepEqual(f.intent,intent());
@@ -182,6 +166,21 @@ a.equal(f.owner.snapshot().uncertainty.custody,true);
 await rejects(f.owner.submitOriginal(null,()=>{ f.calls.send++;}),'CUSTODY_OUTCOME_UNKNOWN');
 counts(f,[9,5,0,0,0,0,0,5,0]);inert(f);await close(f,true);
 } finally {await cleanup(f);}
+});
+test('current V3 holds custody when an observed dispatch intent disappears', async () => {
+  const fixture = unit();
+  fixture.original = R;
+  fixture.intent = intent();
+  try {
+    state(fixture.owner.readOriginalRecoveryState(K), fixture.intent);
+    fixture.intent = null;
+    throws(() => fixture.owner.readOriginalRecoveryState(K), 'CUSTODY_OUTCOME_UNKNOWN');
+    a.equal(fixture.owner.snapshot().uncertainty.custody, true);
+    inert(fixture);
+    await close(fixture, true);
+  } finally {
+    await cleanup(fixture);
+  }
 });
 test('current V3 validates the full catalog before filtering and preserves funding fences',async ()=>{
 const foreign=freeze({ grantId: 'aaa',requestId: 'foreign'});

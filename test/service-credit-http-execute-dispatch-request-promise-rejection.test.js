@@ -1,14 +1,13 @@
 /*
- * Source-pinned regression for rejected native requestImpl Promise returns.
+ * Regression for rejected native requestImpl Promise returns.
  *
  * No HTTP/TLS/socket implementation is imported or sent. Each actual adapter
  * receives a fresh canonical declared custody record and Authorization string.
  * Their SHA/checksum/proof fields are DATA, not authenticated payment authority.
  *
- * Default pins require the candidate. Only explicit
- * SPV_HTTP_DISPATCH_REJECTED_PROMISE_PARENT_CONTROL=1 selects current parent.
- * The same desired assertions run in both profiles; parent red is not a pass.
- * No implicit source-hash fallback, assertion inversion or historical BASE.
+ * Normal runs exercise the current source. SPV_HTTP_DISPATCH_REJECTED_PROMISE_PARENT_CONTROL=1
+ * checks the exact historical parent before running the same assertions.
+ * That negative control is expected to fail the original regression.
  *
  * Exact owned request Promises get no test rejection sink until finally,
  * after measurement or a preceding failure and after their declared settlement.
@@ -20,46 +19,48 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { setImmediate as nativeSetImmediate } from 'node:timers';
 
-assert.equal(process.versions.node, '24.19.0');
 const parentControl = process.env.SPV_HTTP_DISPATCH_REJECTED_PROMISE_PARENT_CONTROL;
 if (parentControl !== undefined && parentControl !== '1') {
   throw new Error('INVALID_CURRENT_PARENT_CONTROL_PROFILE');
 }
-const dispatchPin = parentControl === '1'
-  ? [25281, '044a7bd97a1344c1f95854a71dfb85eeb197c39fef2cd1b3c2b83b766a768008']
-  : [27034, '254ba8eef5ea5efb3a1b901be09e9cb33afbc3cfcf63789ca4a23316b6180d1b'];
-const pins = [
-  ['../src/service-credit-http-execute-dispatch.js', ...dispatchPin],
-  [
-    '../src/service-credit-original-request-custody-contract.js',
-    9810,
-    '8f4d40d017a89e9a064c411c8e076cb21a45b9fb787fda7a664246b7bd744083',
-  ],
-  [
-    '../package.json',
-    1413,
-    '8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5',
-  ],
-];
-let packageText;
-for (const [relative, bytes, sha256] of pins) {
-  const raw = readFileSync(new URL(relative, import.meta.url));
-  assert.equal(raw.length, bytes, 'complete source byte guard');
-  assert.equal(createHash('sha256').update(raw).digest('hex'), sha256,
-    'complete source SHA-256 guard');
-  const text = raw.toString('utf8');
-  assert.equal(/[^\x00-\x7f]/.test(text), false);
-  assert.equal(text.includes('\0'), false);
-  assert.ok(text.endsWith('\n'));
-  if (relative === '../package.json') packageText = text;
+// Only the explicitly requested historical comparison requires exact archived bytes.
+if (parentControl === '1') {
+  assert.equal(process.versions.node, '24.19.0');
+  const { readFileSync } = await import('node:fs');
+  const dispatchPin = [25281, '044a7bd97a1344c1f95854a71dfb85eeb197c39fef2cd1b3c2b83b766a768008'];
+  const pins = [
+    ['../src/service-credit-http-execute-dispatch.js', ...dispatchPin],
+    [
+      '../src/service-credit-original-request-custody-contract.js',
+      9810,
+      '8f4d40d017a89e9a064c411c8e076cb21a45b9fb787fda7a664246b7bd744083',
+    ],
+    [
+      '../package.json',
+      1413,
+      '8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5',
+    ],
+  ];
+  let packageText;
+  for (const [relative, bytes, sha256] of pins) {
+    const raw = readFileSync(new URL(relative, import.meta.url));
+    assert.equal(raw.length, bytes, 'complete source byte guard');
+    assert.equal(createHash('sha256').update(raw).digest('hex'), sha256,
+      'complete source SHA-256 guard');
+    const text = raw.toString('utf8');
+    assert.equal(/[^\x00-\x7f]/.test(text), false);
+    assert.equal(text.includes('\0'), false);
+    assert.ok(text.endsWith('\n'));
+    if (relative === '../package.json') packageText = text;
+  }
+  const packageData = JSON.parse(packageText);
+  assert.equal(packageData.type, 'module');
+  assert.equal(packageData.engines.node, '>=24');
 }
-const packageData = JSON.parse(packageText);
-assert.equal(packageData.type, 'module');
-assert.equal(packageData.engines.node, '>=24');
+
 const {
   createServiceCreditHttpExecuteDispatch: CREATE,
 } = await import('../src/service-credit-http-execute-dispatch.js');

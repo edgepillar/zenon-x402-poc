@@ -4,34 +4,19 @@ import {
   rejects, throws, ok,
 } from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { types as utilTypes } from 'node:util';
 
-const selector = process.argv[2] ?? 'all';
-if (process.argv.length > 3
+const selectorArguments = import.meta.main === false || process.execArgv.includes('--test')
+  ? [] : process.argv.slice(2);
+const selector = selectorArguments[0] ?? 'all';
+if (selectorArguments.length > 1
   || !['all','1','2','3','4','5','6','7'].includes(selector)
 ) throw new Error('INVALID_SCENARIO_SELECTOR');
 
-const specs = [
-  [new URL('../src/service-credit-durable-session-close.js', import.meta.url),
-    2470, '5aae36a7da39ce5b7b9a8da8e9fbda88465cb1e4853dc791520a1df0ab87ede7'],
-  [new URL('../src/service-credit-durable-http-session.js', import.meta.url),
-    13596, '1108d78981dddd3bfeba79d5fc235ff57f87ad8e72eb73681b3d274c9b36d1de'],
-];
-const pins = Object.freeze(specs.map(([url, bytes, sha]) => {
-  const raw = readFileSync(url);
-  q(raw.length, bytes);
-  q(createHash('sha256').update(raw).digest('hex'), sha);
-  const text = raw.toString('utf8');
-  q(/[^\x00-\x7f]/.test(text), false);
-  q(Buffer.byteLength(text, 'utf8'), bytes);
-  ok(text.endsWith('\n'));
-  return Object.freeze({ url: url.href, text });
-}));
-
-// Parent source is DATA ONLY; never import its SQL/owner graph.
-const parent = pins[1].text;
+const closeModuleUrl = new URL('../src/service-credit-durable-session-close.js', import.meta.url);
+// Read the parent wiring without importing the parent runtime.
+const parent = readFileSync(new URL('../src/service-credit-durable-http-session.js', import.meta.url), 'utf8');
 q(parent.split("} from './service-credit-durable-session-close.js';\n").length, 2);
 q(parent.split(
   'const CREATE_DURABLE_SESSION_CLOSE = createServiceCreditDurableSessionClose;\n',
@@ -66,7 +51,7 @@ for (const absent of [
 q(parent.split('  let admissionClosed = false;\n').length, 2);
 q(parent.split('!admissionClosed').length, 3);
 q(parent.split('  return OBJECT_FREEZE({ handle, close });\n').length, 2);
-q(/^\s*import\b/m.test(pins[0].text), false);
+q(/^\s*import\b/m.test(readFileSync(closeModuleUrl, 'utf8')), false);
 
 const NATIVE_PROMISE = Promise;
 const PROMISE_THEN = NATIVE_PROMISE.prototype.then;
@@ -78,7 +63,7 @@ const OBJECT_FREEZE = Object.freeze;
 const INVALID_INPUT = 'SERVICE_CREDIT_DURABLE_HTTP_SESSION_INVALID_INPUT';
 const CLOSE_FAILED = 'SERVICE_CREDIT_DURABLE_HTTP_SESSION_CLOSE_FAILED';
 
-const { createServiceCreditDurableSessionClose } = await import(pins[0].url);
+const { createServiceCreditDurableSessionClose } = await import('../src/service-credit-durable-session-close.js');
 
 function failure(code) {
   const error = new TYPE_ERROR(code);

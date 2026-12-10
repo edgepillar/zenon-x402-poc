@@ -8,29 +8,15 @@ import { createHash } from 'node:crypto';
 
 // Main-compatible pure-contract qualification: no store, wire, SDK or I/O backend.
 // The original V2 store-wiring unit remains separate and unchanged.
-const selector = process.argv[2] ?? 'all';
-if (process.argv.length > 3
+const selectorArguments = import.meta.main === false || process.execArgv.includes('--test')
+  ? [] : process.argv.slice(2);
+const selector = selectorArguments[0] ?? 'all';
+if (selectorArguments.length > 1
   || !['all','1','2','3','4','5','6','7','8','9','10'].includes(selector)
 ) throw new Error('INVALID_SCENARIO_SELECTOR');
 
-const specs = [
-  ['../src/service-credit-original-request-custody-contract.js',
-    14051, 'fd349de553a17abcc2e0567ba6640e6e3d5d26cfa79ee1e355928dc9fa8d3915'],
-];
-const pins = Object.freeze(specs.map(([path, bytes, sha]) => {
-  const url = new URL(path, import.meta.url);
-  const raw = readFileSync(url);
-  q(raw.length, bytes);
-  q(createHash('sha256').update(raw).digest('hex'), sha);
-  const text = raw.toString('utf8');
-  q(/[^\x00-\x7f]/.test(text), false);
-  q(Buffer.byteLength(text, 'utf8'), bytes);
-  ok(text.endsWith('\n'));
-  return Object.freeze({ url: url.href, text });
-}));
-
-// The sole repository import is the exact guarded pure custody contract.
-const contract = await import(pins[0].url);
+const contractSource = readFileSync(new URL('../src/service-credit-original-request-custody-contract.js', import.meta.url), 'utf8');
+const contract = await import('../src/service-credit-original-request-custody-contract.js');
 const {
   snapshotOriginalServiceRequestCustodyPolicy: policy,
   snapshotOriginalServiceRequestCustodyKey: key,
@@ -422,10 +408,10 @@ const scenarios = [
     ne(anotherDeclaration.checksum, original.checksum);
     q(original.originalBodyBase64, '');
     // Pure source-boundary assertions; this establishes no backend behavior.
-    q(pins[0].text.includes("from 'node:sqlite'"), false);
-    q(pins[0].text.includes("from 'node:fs'"), false);
-    q(pins[0].text.includes("from './service-credit-client.js'"), false);
-    q(pins[0].text.includes("from './service-credit-capability.js'"), false);
+    q(contractSource.includes("from 'node:sqlite'"), false);
+    q(contractSource.includes("from 'node:fs'"), false);
+    q(contractSource.includes("from './service-credit-client.js'"), false);
+    q(contractSource.includes("from './service-credit-capability.js'"), false);
   }],
 ];
 

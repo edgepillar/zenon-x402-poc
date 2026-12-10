@@ -1,47 +1,49 @@
 import test from 'node:test';
 import { equal as q, deepEqual as same, ok } from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { setImmediate as immediate } from 'node:timers';
 
 // Declared synchronous Map fixtures for actual owner/contract exports only.
 // No SQL, durability, recovery authority, dispatch or service qualification.
-q(process.versions.node, '24.19.0', 'EXACT_NODE_VERSION_REQUIRED');
-q(process.argv.length, 2, 'ONE_FILE_PROCESS_REQUIRED');
 const mode = process.env.SPV_CUSTODY_OWNER_REJECTED_STORE_PROMISE_PARENT_CONTROL;
 if (mode !== undefined && mode !== '1') throw new Error('INVALID_PARENT_CONTROL');
-const parent = mode === '1';
-const specs = [
-  ['../src/service-credit-custodied-request-owner.js',
-    parent ? 22239 : 22965,
-    parent ? 'fa8d8dbb34363140a4f087c2200cdcfd850d9be09ffcf939e576c08228e19e96'
-      : '4dabb9c49179e9d6533f5c3066faf730fa6d7deb3c4407d132841c1de4183f85'],
-  ['../src/service-credit-original-request-custody-contract.js', 9810,
-    '8f4d40d017a89e9a064c411c8e076cb21a45b9fb787fda7a664246b7bd744083'],
-  ['../package.json', 1413,
-    '8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5'],
-];
-const pins = specs.map(([path, bytes, sha]) => {
-  const url = new URL(path, import.meta.url);
-  const raw = readFileSync(url);
-  q(raw.length, bytes, 'SOURCE_BYTES');
-  q(createHash('sha256').update(raw).digest('hex'), sha, 'SOURCE_SHA256');
-  const text = raw.toString('utf8');
-  q(/[^\x00-\x7f]/.test(text), false);
-  q(text.includes('\0'), false);
-  ok(text.endsWith('\n'));
-  return Object.freeze({ url: url.href, text });
-});
-const pkg = JSON.parse(pins[2].text);
-q(pkg.type, 'module');
-q(pkg.engines.node, '>=24');
+// The explicit historical comparison retains its exact source and runtime requirements.
+if (mode === '1') {
+  q(process.versions.node, '24.19.0', 'EXACT_NODE_VERSION_REQUIRED');
+  q(process.argv.length, 2, 'ONE_FILE_PROCESS_REQUIRED');
+  const { readFileSync } = await import('node:fs');
+  const specs = [
+    ['../src/service-credit-custodied-request-owner.js',
+      22239,
+      'fa8d8dbb34363140a4f087c2200cdcfd850d9be09ffcf939e576c08228e19e96'],
+    ['../src/service-credit-original-request-custody-contract.js', 9810,
+      '8f4d40d017a89e9a064c411c8e076cb21a45b9fb787fda7a664246b7bd744083'],
+    ['../package.json', 1413,
+      '8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5'],
+  ];
+  const pins = specs.map(([path, bytes, sha]) => {
+    const url = new URL(path, import.meta.url);
+    const raw = readFileSync(url);
+    q(raw.length, bytes, 'SOURCE_BYTES');
+    q(createHash('sha256').update(raw).digest('hex'), sha, 'SOURCE_SHA256');
+    const text = raw.toString('utf8');
+    q(/[^\x00-\x7f]/.test(text), false);
+    q(text.includes('\0'), false);
+    ok(text.endsWith('\n'));
+    return Object.freeze({ url: url.href, text });
+  });
+  const pkg = JSON.parse(pins[2].text);
+  q(pkg.type, 'module');
+  q(pkg.engines.node, '>=24');
+}
+
 // Package is DATA ONLY. All three source guards precede actual module imports.
-const { createServiceCreditCustodiedRequestOwner: createOwner } = await import(pins[0].url);
+const { createServiceCreditCustodiedRequestOwner: createOwner } = await import('../src/service-credit-custodied-request-owner.js');
 const {
   captureOriginalServiceRequestCustody: capture,
   parseOriginalServiceRequestCustody: parse,
   serializeOriginalServiceRequestCustody: serialize,
-} = await import(pins[1].url);
+} = await import('../src/service-credit-original-request-custody-contract.js');
 
 const P = Promise, THEN = P.prototype.then, REJECT = P.reject, APPLY = Reflect.apply;
 const QUEUE_MICROTASK = queueMicrotask;
@@ -419,7 +421,13 @@ async function runCase(timing, path) {
   try {
     const owner = createOwner(config);
     ok(Object.isFrozen(owner));
-    same(Reflect.ownKeys(owner), ['submitOriginal', 'readOriginal', 'snapshot', 'close']);
+    same(Reflect.ownKeys(owner), [
+      'submitOriginal',
+      'readOriginal',
+      ...(mode === undefined ? ['readOriginalRecoveryState'] : []),
+      'snapshot',
+      'close',
+    ]);
     for (const fn of Object.values(owner)) ok(Object.isFrozen(fn));
     const pristine = owner.snapshot();
     same(pristine, {

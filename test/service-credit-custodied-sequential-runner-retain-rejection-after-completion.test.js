@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import {
   setImmediate as immediate,
@@ -11,56 +10,57 @@ import {
 
 // Declared borrowed-runner component checks; completion is callback-only.
 // Pristine native intrinsics are premises. No production implementation changes.
-assert.equal(process.versions.node, '24.19.0', 'EXACT_NODE_VERSION_REQUIRED');
-assert.equal(process.argv.length, 2, 'ONE_FILE_PROCESS_REQUIRED');
 const mode = process.env.SPV_CUSTODY_RUNNER_LATE_RETAIN_REJECTION_PARENT_CONTROL;
 if (mode !== undefined && mode !== '1') throw new Error('INVALID_PARENT_CONTROL');
-const parent = mode === '1';
-const pins = [
-  ['../src/service-credit-custodied-sequential-runner.js', 3487, 80,
-    'ab38aae9afadc37a1aa53adc691b7e3fcef61e996b168802d8692bf0b9796977'],
-  ['../src/service-credit-custodied-sequential-runner-core.js', 15208, 478,
-    '07b73745c1a85e049ea374f1fd054b75dba9c0cd46d64adf4cfe4d266c4bc5f1'],
-  ['../src/service-credit-custodied-http-client.js', 9815, 274,
-    '757c7d472410676b61baf2a3cda73e493a26ca6343d4e4c0a2c3af1a9e6abb9c'],
-  ['../src/service-credit-custodied-request-owner.js',
-    parent ? 22239 : 22965, parent ? 616 : 635,
-    parent ? 'fa8d8dbb34363140a4f087c2200cdcfd850d9be09ffcf939e576c08228e19e96'
-      : '4dabb9c49179e9d6533f5c3066faf730fa6d7deb3c4407d132841c1de4183f85'],
-  ['../src/service-credit-original-request-custody-contract.js', 9810, 272,
-    '8f4d40d017a89e9a064c411c8e076cb21a45b9fb787fda7a664246b7bd744083'],
-  ['../src/service-credit-http-execute-dispatch.js', 27034, 770,
-    '254ba8eef5ea5efb3a1b901be09e9cb33afbc3cfcf63789ca4a23316b6180d1b'],
-  ['../src/x402-wire.js', 39886, 934,
-    '5fba91af5a352f62d1a335c7176a45a604e2af5d92b1c4b0e53825c1f20d4e56'],
-  ['../package.json', 1413, 40,
-    '8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5'],
-];
-const guarded = pins.map(([relative, bytes, LF, sha256]) => {
-  const url = new URL(relative, import.meta.url);
-  const raw = readFileSync(url);
-  assert.equal(raw.length, bytes, 'SOURCE_BYTES');
-  assert.equal(createHash('sha256').update(raw).digest('hex'), sha256, 'SOURCE_SHA256');
-  const text = raw.toString('utf8');
-  assert.equal(/[^\x00-\x7f]/.test(text), false);
-  assert.equal(text.includes('\0'), false);
-  assert.equal(text.split('\n').length - 1, LF);
-  assert.ok(text.endsWith('\n'));
-  return Object.freeze({ url: url.href, text });
-});
-const pkg = JSON.parse(guarded[7].text);
-assert.equal(pkg.type, 'module');
-assert.equal(pkg.engines.node, '>=24');
-// All six runtime sources and package are guarded before repository imports.
-// x402-wire is DATA ONLY. Neither existing test unit is imported or selected.
+// The explicit historical comparison retains its exact source and runtime requirements.
+if (mode === '1') {
+  assert.equal(process.versions.node, '24.19.0', 'EXACT_NODE_VERSION_REQUIRED');
+  assert.equal(process.argv.length, 2, 'ONE_FILE_PROCESS_REQUIRED');
+  const { readFileSync } = await import('node:fs');
+  const pins = [
+    ['../src/service-credit-custodied-sequential-runner.js', 3487, 80,
+      'ab38aae9afadc37a1aa53adc691b7e3fcef61e996b168802d8692bf0b9796977'],
+    ['../src/service-credit-custodied-sequential-runner-core.js', 15208, 478,
+      '07b73745c1a85e049ea374f1fd054b75dba9c0cd46d64adf4cfe4d266c4bc5f1'],
+    ['../src/service-credit-custodied-http-client.js', 9815, 274,
+      '757c7d472410676b61baf2a3cda73e493a26ca6343d4e4c0a2c3af1a9e6abb9c'],
+    ['../src/service-credit-custodied-request-owner.js',
+      22239, 616,
+      'fa8d8dbb34363140a4f087c2200cdcfd850d9be09ffcf939e576c08228e19e96'],
+    ['../src/service-credit-original-request-custody-contract.js', 9810, 272,
+      '8f4d40d017a89e9a064c411c8e076cb21a45b9fb787fda7a664246b7bd744083'],
+    ['../src/service-credit-http-execute-dispatch.js', 27034, 770,
+      '254ba8eef5ea5efb3a1b901be09e9cb33afbc3cfcf63789ca4a23316b6180d1b'],
+    ['../src/x402-wire.js', 39886, 934,
+      '5fba91af5a352f62d1a335c7176a45a604e2af5d92b1c4b0e53825c1f20d4e56'],
+    ['../package.json', 1413, 40,
+      '8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5'],
+  ];
+  const guarded = pins.map(([relative, bytes, LF, sha256]) => {
+    const url = new URL(relative, import.meta.url);
+    const raw = readFileSync(url);
+    assert.equal(raw.length, bytes, 'SOURCE_BYTES');
+    assert.equal(createHash('sha256').update(raw).digest('hex'), sha256, 'SOURCE_SHA256');
+    const text = raw.toString('utf8');
+    assert.equal(/[^\x00-\x7f]/.test(text), false);
+    assert.equal(text.includes('\0'), false);
+    assert.equal(text.split('\n').length - 1, LF);
+    assert.ok(text.endsWith('\n'));
+    return Object.freeze({ url: url.href, text });
+  });
+  const pkg = JSON.parse(guarded[7].text);
+  assert.equal(pkg.type, 'module');
+  assert.equal(pkg.engines.node, '>=24');
+}
+
 const {
   createServiceCreditCustodiedSequentialRunner: CREATE,
-} = await import(guarded[0].url);
+} = await import('../src/service-credit-custodied-sequential-runner.js');
 const {
   captureOriginalServiceRequestCustody: CAPTURE,
   serializeOriginalServiceRequestCustody: SERIALIZE,
   parseOriginalServiceRequestCustody: PARSE,
-} = await import(guarded[4].url);
+} = await import('../src/service-credit-original-request-custody-contract.js');
 
 const P = Promise, THEN = P.prototype.then, REJECT = P.reject, APPLY = Reflect.apply;
 const QUEUE_MICROTASK = queueMicrotask;
