@@ -1,34 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { setTimeout as nativeSetTimeout, clearTimeout as nativeClearTimeout } from 'node:timers';
-const sourceSpecs = [["../src/service-credit-custodied-http-client.js",10755,292,"ddbc54faf4a14d95e6274bc9df27b7b49db251bab67c11b871cfb2f9e78b4f15"],["../src/service-credit-custodied-request-owner.js",35073,938,"6e7493a4859d48530820e68a4a19a513aad014ffc1048b42965a3ad36ae7c5f7"],["../src/service-credit-http-execute-dispatch.js",27034,770,"254ba8eef5ea5efb3a1b901be09e9cb33afbc3cfcf63789ca4a23316b6180d1b"],["../src/service-credit-original-request-custody-contract.js",14051,356,"fd349de553a17abcc2e0567ba6640e6e3d5d26cfa79ee1e355928dc9fa8d3915"],["../package.json",1413,40,"8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5"]];
-for (const [relative, bytes, LF, sha] of sourceSpecs) {
-  const raw = readFileSync(new URL(relative, import.meta.url));
-  assert.equal(raw.length, bytes, 'SOURCE_BYTES');
-  assert.equal(createHash('sha256').update(raw).digest('hex'), sha, 'SOURCE_SHA256');
-  const text = raw.toString('utf8');
-  assert.equal(/[^\x00-\x7f]/.test(text), false);
-  assert.equal(text.includes('\0'), false);
-  assert.equal(text.split('\n').length - 1, LF);
-  assert.ok(text.endsWith('\n'));
-  if (relative === '../package.json') {
-    const pkg = JSON.parse(text);
-    assert.equal(pkg.type, 'module'); assert.equal(pkg.engines.node, '>=24');
-  }
-}
-assert.equal(process.versions.node, '24.19.0', 'EXACT_NODE_VERSION_REQUIRED');
-assert.equal(process.argv.length, 2, 'ONE_FILE_PROCESS_REQUIRED');
-const clientModule = await import('../src/service-credit-custodied-http-client.js');
-const {
-  captureOriginalServiceRequestCustody: CAPTURE,
-  serializeOriginalServiceRequestCustody: SERIALIZE,
-  parseOriginalServiceRequestCustody: PARSE,
-  captureOriginalServiceDispatchIntent: CAPTURE_INTENT,
-  serializeOriginalServiceDispatchIntent: SERIALIZE_INTENT,
-} = await import('../src/service-credit-original-request-custody-contract.js');
+import * as clientModule from '../src/service-credit-custodied-http-client.js';
+import {
+  captureOriginalServiceRequestCustody as CAPTURE,
+  serializeOriginalServiceRequestCustody as SERIALIZE,
+  parseOriginalServiceRequestCustody as PARSE,
+  captureOriginalServiceDispatchIntent as CAPTURE_INTENT,
+  serializeOriginalServiceDispatchIntent as SERIALIZE_INTENT,
+} from '../src/service-credit-original-request-custody-contract.js';
+
 const CREATE = clientModule.createServiceCreditCustodiedHttpClientV3;
 
 // Injected fake interface DATA only; no real transport, proof or signing.

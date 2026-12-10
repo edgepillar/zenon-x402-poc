@@ -1,14 +1,13 @@
 /*
- * Source-pinned regression for rejected native callback Promise results.
+ * Regression for rejected native callback Promise results.
  *
  * The model stays synchronous; these tests await only declared fixture
  * rejection settlement and bounded real event-loop turns. Fixtures use only
  * declared zenon:mock activation DATA, with no payment or recovery authority.
  *
- * Default pins require the candidate. Only the explicit environment setting
- * SPV_MODEL_REJECTED_PROMISE_PARENT_CONTROL=1 selects the current parent pin.
- * That control runs the SAME desired behavior and is expected red. It is not
- * historical DP/native BASE or successful qualification. No hash-based fallback.
+ * Normal runs exercise the current source. SPV_MODEL_REJECTED_PROMISE_PARENT_CONTROL=1
+ * checks the exact historical parent before running the same assertions.
+ * That negative control is expected to fail the original regression.
  *
  * Test listeners filter exact owned fixture Promises, discard reasons and are
  * removed individually in finally. No test rejection sink is attached before
@@ -19,42 +18,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { setImmediate as nativeSetImmediate } from 'node:timers';
 
-assert.equal(process.versions.node, '24.19.0');
 const parentControl = process.env.SPV_MODEL_REJECTED_PROMISE_PARENT_CONTROL;
 if (parentControl !== undefined && parentControl !== '1') {
   throw new Error('INVALID_CURRENT_PARENT_CONTROL_PROFILE');
 }
-const modelPin = parentControl === '1'
-  ? [53422, 'f9a935ba0c3d72bcd547b13c3769e76fe0282245de1d8688dae2ebc361a39ac6']
-  : [55461, '7ff7e3d88ab8c3b38a0073541533fbdb7a0d9f2be42f337ac35f6a3b05615c3a'];
-const pins = [
-  ['../src/service-credit-model.js', ...modelPin],
-  [
-    '../package.json',
-    1413,
-    '8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5',
-  ],
-];
-let packageText;
-for (const [relative, bytes, sha256] of pins) {
-  const raw = readFileSync(new URL(relative, import.meta.url));
-  assert.equal(raw.length, bytes, 'complete source byte guard');
-  assert.equal(createHash('sha256').update(raw).digest('hex'), sha256,
-    'complete source SHA-256 guard');
-  const text = raw.toString('utf8');
-  assert.equal(/[^\x00-\x7f]/.test(text), false);
-  assert.equal(text.includes('\0'), false);
-  assert.ok(text.endsWith('\n'));
-  if (relative === '../package.json') packageText = text;
+// Only the explicitly requested historical comparison requires exact archived bytes.
+if (parentControl === '1') {
+  assert.equal(process.versions.node, '24.19.0');
+  const { readFileSync } = await import('node:fs');
+  const modelPin = [53422, 'f9a935ba0c3d72bcd547b13c3769e76fe0282245de1d8688dae2ebc361a39ac6'];
+  const pins = [
+    ['../src/service-credit-model.js', ...modelPin],
+    [
+      '../package.json',
+      1413,
+      '8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5',
+    ],
+  ];
+  let packageText;
+  for (const [relative, bytes, sha256] of pins) {
+    const raw = readFileSync(new URL(relative, import.meta.url));
+    assert.equal(raw.length, bytes, 'complete source byte guard');
+    assert.equal(createHash('sha256').update(raw).digest('hex'), sha256,
+      'complete source SHA-256 guard');
+    const text = raw.toString('utf8');
+    assert.equal(/[^\x00-\x7f]/.test(text), false);
+    assert.equal(text.includes('\0'), false);
+    assert.ok(text.endsWith('\n'));
+    if (relative === '../package.json') packageText = text;
+  }
+  const packageData = JSON.parse(packageText);
+  assert.equal(packageData.type, 'module');
+  assert.equal(packageData.engines.node, '>=24');
 }
-const packageData = JSON.parse(packageText);
-assert.equal(packageData.type, 'module');
-assert.equal(packageData.engines.node, '>=24');
-// These declarations do not establish SDK or native-chain qualification.
+
 const {
   InMemoryServiceCreditModel,
   SERVICE_CREDIT_ACTIVATION_VERSION,

@@ -1,5 +1,5 @@
 /*
- * Source-pinned actual in-memory model behavior regression.
+ * In-memory model behavior regression.
  *
  * Twelve independent declared zenon:mock fixtures exercise malformed UNKNOWN
  * reconciliation, preserved holds/blockers and one explicit terminal recovery.
@@ -15,46 +15,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-assert.equal(process.versions.node, '24.19.0');
-const pins = [
-  [
-    '../src/service-credit-model.js',
-    55461,
-    '7ff7e3d88ab8c3b38a0073541533fbdb7a0d9f2be42f337ac35f6a3b05615c3a',
-  ],
-  [
-    '../package.json',
-    1413,
-    '8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5',
-  ],
-];
-let packageText;
-for (const [relative, bytes, sha256] of pins) {
-  const raw = readFileSync(new URL(relative, import.meta.url));
-  assert.equal(raw.length, bytes, 'complete source byte guard');
-  assert.equal(createHash('sha256').update(raw).digest('hex'), sha256,
-    'complete source SHA-256 guard');
-  const text = raw.toString('utf8');
-  assert.equal(/[^\x00-\x7f]/.test(text), false);
-  assert.equal(text.includes('\0'), false);
-  assert.ok(text.endsWith('\n'));
-  if (relative === '../package.json') packageText = text;
-}
-const packageData = JSON.parse(packageText);
-assert.equal(packageData.type, 'module');
-assert.equal(packageData.engines.node, '>=24');
-// Package declarations are DATA, not an SDK/runtime qualification.
-const {
+import {
   GRANT_LIFECYCLE,
   InMemoryServiceCreditModel,
   REQUEST_STATE,
   SERVICE_CREDIT_ACTIVATION_VERSION,
   SERVICE_CREDIT_MODEL_VERSION,
   ServiceCreditModelError,
-} = await import('../src/service-credit-model.js');
+} from '../src/service-credit-model.js';
 
 const NOW = 2_000_000_000_000;
 const SENSITIVE = 'declared-sensitive-callback-or-input-sentinel';

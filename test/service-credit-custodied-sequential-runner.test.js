@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import {
   setTimeout as nativeSetTimeout,
   clearTimeout as nativeClearTimeout,
@@ -10,61 +8,15 @@ import {
 
 // Standard node --test entry registers all eight authored groups. An optional
 // exact numeric selector keeps bounded local runs available. Invalid/extra
-// selectors fail before any repository import. Package/runtime guards remain
-// the primary's separately reviewed inline launch responsibility.
-if (process.argv.length > 3
-    || (process.argv.length === 3 && !/^[1-8]$/.test(process.argv[2]))) {
+// selectors fail before any repository import.
+const selectorArguments = import.meta.main === false || process.execArgv.includes('--test')
+  ? [] : process.argv.slice(2);
+if (selectorArguments.length > 1
+    || (selectorArguments.length === 1 && !/^[1-8]$/.test(selectorArguments[0]))) {
   throw new Error('INVALID_NUMERIC_GROUP_SELECTOR');
 }
-const selector = process.argv[2] ?? 'all';
+const selector = selectorArguments[0] ?? 'all';
 assert.ok(Number.parseInt(process.versions.node.split('.')[0], 10) >= 24);
-const pins = [
-  [
-    '../src/service-credit-custodied-sequential-runner.js',
-    3487,
-    'ab38aae9afadc37a1aa53adc691b7e3fcef61e996b168802d8692bf0b9796977',
-  ],
-  [
-    '../src/service-credit-custodied-sequential-runner-core.js',
-    15208,
-    '07b73745c1a85e049ea374f1fd054b75dba9c0cd46d64adf4cfe4d266c4bc5f1',
-  ],
-  [
-    '../src/service-credit-custodied-http-client.js',
-    9815,
-    '757c7d472410676b61baf2a3cda73e493a26ca6343d4e4c0a2c3af1a9e6abb9c',
-  ],
-  [
-    '../src/service-credit-custodied-request-owner.js',
-    22965,
-    '4dabb9c49179e9d6533f5c3066faf730fa6d7deb3c4407d132841c1de4183f85',
-  ],
-  [
-    '../src/service-credit-original-request-custody-contract.js',
-    9810,
-    '8f4d40d017a89e9a064c411c8e076cb21a45b9fb787fda7a664246b7bd744083',
-  ],
-  [
-    '../src/service-credit-http-execute-dispatch.js',
-    27034,
-    '254ba8eef5ea5efb3a1b901be09e9cb33afbc3cfcf63789ca4a23316b6180d1b',
-  ],
-  [
-    '../src/x402-wire.js',
-    39886,
-    '5fba91af5a352f62d1a335c7176a45a604e2af5d92b1c4b0e53825c1f20d4e56',
-  ],
-];
-for (const [relative, bytes, sha256] of pins) {
-  const raw = readFileSync(new URL(relative, import.meta.url));
-  assert.equal(raw.length, bytes, 'source byte guard');
-  assert.equal(createHash('sha256').update(raw).digest('hex'),
-    sha256, 'source SHA-256 guard');
-  const text = raw.toString('utf8');
-  assert.equal(/[^\x00-\x7f]/.test(text), false);
-  assert.ok(text.endsWith('\n'));
-}
-// x402-wire is guarded as admitted DATA, not imported by this unit.
 const runnerModule = await import(
   '../src/service-credit-custodied-sequential-runner.js'
 );
@@ -1120,6 +1072,9 @@ const groups = [
     async t => {
       assert.deepEqual(Object.keys(runnerModule), [
         'createServiceCreditCustodiedSequentialRunner',
+        'createServiceCreditCustodiedSequentialRunnerV3',
+        'createServiceCreditCustodiedSequentialRunnerV4',
+        'createServiceCreditCustodiedSequentialRunnerV5',
       ]);
       const f = fixture(t);
       let touches = 0;

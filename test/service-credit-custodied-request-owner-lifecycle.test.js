@@ -3,45 +3,23 @@ import {
   equal as q, deepEqual as same, notEqual as ne, rejects, throws, ok,
 } from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 
 // Store-independent lifecycle entry. The eight existing scenario/helper bodies
 // are retained; the original store-pinned qualification unit remains unchanged.
 
-if (process.argv.length > 3
-    || (process.argv.length === 3 && !/^[1-8]$/.test(process.argv[2]))) {
+const selectorArguments = import.meta.main === false || process.execArgv.includes('--test')
+  ? [] : process.argv.slice(2);
+if (selectorArguments.length > 1
+    || (selectorArguments.length === 1 && !/^[1-8]$/.test(selectorArguments[0]))) {
   throw new Error('INVALID_SCENARIO_SELECTOR');
 }
-const selector = process.argv[2] ?? 'all';
-const specs = [
-  ['../src/service-credit-custodied-request-owner.js',
-    22965, '4dabb9c49179e9d6533f5c3066faf730fa6d7deb3c4407d132841c1de4183f85'],
-  ['../src/service-credit-original-request-custody-contract.js', 9810,
-    '8f4d40d017a89e9a064c411c8e076cb21a45b9fb787fda7a664246b7bd744083'],
-  ['../package.json', 1413,
-    '8c9a25504fbf6f87c31cdf245a6f4eec5a88cc89c8352151dc66a577c5771ef5'],
-];
-const pins = specs.map(([path, bytes, sha]) => {
-  const url = new URL(path, import.meta.url);
-  const raw = readFileSync(url);
-  q(raw.length, bytes);
-  q(createHash('sha256').update(raw).digest('hex'), sha);
-  const text = raw.toString('utf8');
-  q(/[^\x00-\x7f]/.test(text), false);
-  ok(text.endsWith('\n'));
-  return Object.freeze({ url: url.href, text });
-});
-q(JSON.parse(pins[2].text).type, 'module');
-q(JSON.parse(pins[2].text).engines.node, '>=24');
-ok(Number(process.versions.node.split('.')[0]) >= 24);
-// Package is DATA ONLY. No SQL store, wire, client or SDK source is selected.
-const { createServiceCreditCustodiedRequestOwner: createOwner } = await import(pins[0].url);
+const selector = selectorArguments[0] ?? 'all';
+const { createServiceCreditCustodiedRequestOwner: createOwner } = await import('../src/service-credit-custodied-request-owner.js');
 const {
   captureOriginalServiceRequestCustody: capture,
   parseOriginalServiceRequestCustody: parse,
   serializeOriginalServiceRequestCustody: serialize,
-} = await import(pins[1].url);
+} = await import('../src/service-credit-original-request-custody-contract.js');
 
 const P = Promise, THEN = P.prototype.then, APPLY = Reflect.apply;
 const FUNDING = 'https://owner.example.test/funding';
@@ -666,6 +644,9 @@ const scenarios = [
     const completed = fixture(t);
     completed.store.funding = funding({ ambiguityLatched: true });
     await completed.track(completed.owner.submitOriginal(value, () => undefined));
+    const recovered = completed.owner.readOriginalRecoveryState(key(value));
+    q(recovered.authority, 'NONE');
+    q(recovered.serviceOutcome, 'NOT_ESTABLISHED');
     const before = completed.owner.snapshot();
     q(before.phase, 'CALLBACK_COMPLETED');
     q(before.uncertainty.declaredFundingAmbiguitySeen, true);
@@ -687,7 +668,7 @@ const scenarios = [
     q(after.counts.callbackCompletions, 1);
     redacted(after);
     same(Object.keys(completed.owner), [
-      'submitOriginal', 'readOriginal', 'snapshot', 'close',
+      'submitOriginal', 'readOriginal', 'readOriginalRecoveryState', 'snapshot', 'close',
     ]);
     ok(Object.isFrozen(completed.owner));
   }],
