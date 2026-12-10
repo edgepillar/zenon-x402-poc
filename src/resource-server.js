@@ -43,6 +43,7 @@ const RECOVERY_STATES = new Set([
   'DELIVERY_PENDING',
 ]);
 const POSITIVE_DELIVERY_STATES = new Set(['NONE', 'DELIVERY_PENDING', 'DELIVERED']);
+const MOCK_ORIGIN = 'http://x402-demo.invalid';
 
 function shieldAuthorizationOutcome(outcome) {
   const descriptor = CREATE_OBJECT(null);
@@ -62,22 +63,84 @@ export function createResourceServer({
   advertisedBaseUrl,
   resourceHandler,
 }) {
+  let actualPort = port;
+  const handle = createResourceRequestHandler({
+    facilitator, requirement, resourceHandler,
+    baseUrl: () => advertisedBaseUrl ?? `http://${host}:${actualPort}`,
+  });
+  const server = http.createServer(handle);
+
+  return {
+    server,
+    async listen() {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, host, () => {
+          server.off('error', reject);
+          actualPort = server.address().port;
+          resolve();
+        });
+      });
+      return shieldAuthorizationOutcome({
+        host,
+        port: actualPort,
+        url: `http://${host}:${actualPort}`,
+      });
+    },
+    async close() {
+      if (!server.listening) return;
+      await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    },
+  };
+}
+
+export function createMockResourceFetch({ facilitator, requirement, resourceHandler }) {
+  const handle = createResourceRequestHandler({
+    facilitator, requirement, resourceHandler, baseUrl: () => MOCK_ORIGIN, mockOnly: true,
+  });
+
+  return {
+    url: `${MOCK_ORIGIN}/paid`,
+    async fetch(input, init) {
+      const request = new Request(input, init);
+      const target = new URL(request.url);
+      if (target.origin !== MOCK_ORIGIN) throw new Error('Request is outside the mock resource origin');
+      const headers = new Headers();
+      let body;
+      const response = {
+        statusCode: 200,
+        setHeader: (name, value) => headers.set(name, value),
+        removeHeader: name => headers.delete(name),
+        end: value => { body = value; },
+      };
+      await handle({
+        method: request.method,
+        url: target.pathname + target.search,
+        headers: { [HEADERS.PAYMENT_SIGNATURE]: request.headers.get(HEADERS.PAYMENT_SIGNATURE) ?? undefined },
+      }, response);
+      return new Response(body, { status: response.statusCode, headers });
+    },
+  };
+}
+
+function createResourceRequestHandler({ facilitator, requirement, resourceHandler, baseUrl, mockOnly = false }) {
   if (resourceHandler !== undefined && typeof resourceHandler !== 'function') {
     throw new Error('resourceHandler must be a function');
   }
   const configuredRequirement = snapshotActiveUpfrontRequirement(requirement);
-  let actualPort = port;
+  if (mockOnly && configuredRequirement.network !== MOCK_NETWORK) {
+    throw new Error('Mock resource requires the mock network');
+  }
   const inFlight = new Map();
 
-  const server = http.createServer(async (req, res) => {
+  return async (req, res) => {
     try {
       if (req.url === '/paid') setPaidResponsePolicy(res);
       if (req.method === 'GET' && req.url === '/health') return json(res, 200, { ok: true });
       if (req.method !== 'GET' || req.url !== '/paid') return json(res, 404, { error: 'not_found' });
 
-      const base = advertisedBaseUrl ?? `http://${host}:${actualPort}`;
       const paymentRequired = makePaymentRequired({
-        resourceUrl: `${base}/paid`,
+        resourceUrl: `${baseUrl()}/paid`,
         description: 'Zenon x402 PoC protected resource',
         mimeType: 'application/json',
         requirement: configuredRequirement,
@@ -159,29 +222,6 @@ export function createResourceServer({
     } catch {
       internalError(res);
     }
-  });
-
-  return {
-    server,
-    async listen() {
-      await new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(port, host, () => {
-          server.off('error', reject);
-          actualPort = server.address().port;
-          resolve();
-        });
-      });
-      return shieldAuthorizationOutcome({
-        host,
-        port: actualPort,
-        url: `http://${host}:${actualPort}`,
-      });
-    },
-    async close() {
-      if (!server.listening) return;
-      await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-    },
   };
 }
 
