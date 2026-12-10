@@ -6,6 +6,7 @@ import {
   assertX402PaymentMechanism,
 } from '../src/x402/payment-mechanism.js';
 import { ChainProfile } from '../src/zenon/chain-profile.js';
+import { createBoundedJsonRpcReadAdmission } from '../src/zenon/bounded-json-rpc-read-admission.js';
 import {
   WalletAdapter,
   assertWalletAdapter,
@@ -22,8 +23,6 @@ import {
   SettlementRepository,
   assertSettlementRepository,
 } from '../src/settlement/settlement-repository.js';
-import { SettlementJournal } from '../src/settlement-journal.js';
-import { ExactZenonFacilitator } from '../src/zenon-payment.js';
 import {
   sameRequirements,
   validatePaymentPayloadEnvelope,
@@ -135,6 +134,7 @@ test('SettlementRepository captures the existing journal operation surface', asy
   ].map(method => [method, async () => undefined]));
 
   assert.equal(assertSettlementRepository(repository), repository);
+  const { SettlementJournal } = await import('../src/settlement-journal.js');
   const currentJournal = new SettlementJournal();
   assert.equal(assertSettlementRepository(currentJournal), currentJournal);
   assert.throws(
@@ -378,7 +378,9 @@ test('exact-six native reset admission stays offline-only and cannot import live
     assert.doesNotMatch(frontEnd, /createReset.*Tty|reset.*createTtyInput/iu);
   });
 
-test('delivery claims carry the authenticated accepted requirement across every concrete boundary', () => {
+test('delivery claims carry the authenticated accepted requirement across every concrete boundary', async () => {
+  const { SettlementJournal } = await import('../src/settlement-journal.js');
+  const { ExactZenonFacilitator } = await import('../src/zenon-payment.js');
   assert.equal(
     SettlementRepository.prototype.markDeliveryPending.length,
     3,
@@ -396,7 +398,7 @@ test('delivery claims carry the authenticated accepted requirement across every 
   );
 });
 
-test('Zenon funding, signing, and external-holder handoff sources remain inactive', () => {
+test('standard buyer, server and demo entry points do not mount the opt-in service-credit owners', () => {
   const compositionNames = [
     'service-credit-zenon-funding-composition.js',
     'service-credit-zenon-durable-http-composition.js',
@@ -432,36 +434,44 @@ test('Zenon funding, signing, and external-holder handoff sources remain inactiv
   assert.equal(packageJson.bin, undefined);
   assert.equal(packageJson.exports, undefined);
 
-  const roots = new Set([
-    '../src/buyer.js',
-    '../src/resource-server.js',
-    '../src/zenon-payment.js',
-  ].map(path => new URL(path, import.meta.url).href));
-  for (const script of Object.values(packageJson.scripts)) {
-    if (script === 'node --test') continue;
-    const match = /^node (src\/[A-Za-z0-9._/-]+\.js)$/.exec(script);
-    assert.ok(match, 'every non-test package script must be an inspected Node CLI');
-    roots.add(new URL(`../${match[1]}`, import.meta.url).href);
-  }
+  const sourceRoot = new URL('../src/', import.meta.url);
+  const scriptEntries = ['buyer', 'server', 'demo'].map(name => {
+    const match = /^node (src\/[A-Za-z0-9._/-]+\.js)$/.exec(packageJson.scripts[name]);
+    assert.ok(match, `${name} must name a Node entry point`);
+    return new URL(`../${match[1]}`, import.meta.url).href;
+  });
+  const [buyerEntry] = scriptEntries;
 
   const visited = new Set();
-  const pending = [...roots];
+  const pending = [
+    ...scriptEntries,
+    ...['buyer.js', 'resource-server.js', 'zenon-payment.js'].map(name => new URL(name, sourceRoot).href),
+  ];
   while (pending.length > 0) {
     const href = pending.pop();
     if (visited.has(href)) continue;
     visited.add(href);
+    assert.ok(href.startsWith(sourceRoot.href), 'local imports must stay in src/');
     for (const compositionName of compositionNames) {
-      assert.equal(href.endsWith(`/${compositionName}`), false);
+      assert.equal(href.endsWith(`/${compositionName}`), false, `unexpected owner: ${compositionName}`);
     }
     const url = new URL(href);
-    if (!existsSync(url)) continue;
-    const source = readFileSync(url, 'utf8');
-    assert.doesNotMatch(source, /native\/provider-attestor|provider-attestor-release-candidate/);
-    for (const compositionName of compositionNames.slice(2)) {
-      assert.equal(source.includes(compositionName), false);
+    assert.ok(existsSync(url), 'a selected entry point or dependency is missing');
+    let source = readFileSync(url, 'utf8');
+    if (href === buyerEntry) {
+      const optIn = source.indexOf('export async function openBuyerOriginalFundingCommandSession(');
+      const launch = source.indexOf('async function launchBuyerCli(');
+      assert.ok(optIn > 0 && launch > optIn);
+      const startup = source.slice(launch);
+      assert.match(startup, /await runBuyerCli\(\);/);
+      // The ordinary CLI uses the prefix and startup. Named command-session
+      // exports between them have their own explicitly selected callers.
+      source = source.slice(0, optIn) + startup;
+      assert.doesNotMatch(source, /\b(?:openBuyer\w+Session|runBuyer\w+Commands)\s*\(/);
     }
+    assert.doesNotMatch(source, /native\/provider-attestor|provider-attestor-release-candidate/);
     for (const match of source.matchAll(
-      /(?:from\s+|import\s*(?:\(\s*)?)['"](\.[^'"]+)['"]/g,
+      /\b(?:from\s+|import\s*(?:\(\s*)?)['"](\.[^'"]+)['"]/g,
     )) {
       const dependency = new URL(match[1], url);
       if (dependency.pathname.endsWith('.js')) pending.push(dependency.href);
@@ -577,7 +587,12 @@ test('funding and Dynamic Plasma JSON-RPC adapters share only a bounded method-n
   }
   assert.deepEqual(importers.sort(), [
     fundingName,
+    'zenon/dynamic-plasma-account-frontier-read-transport.js',
+    'zenon/dynamic-plasma-account-frontier-read.js',
+    'zenon/dynamic-plasma-account-state-read-transport.js',
     'zenon/dynamic-plasma-json-rpc-read-transport.js',
+    'zenon/dynamic-plasma-user-send-balance-read.js',
+    'zenon/non-dp-observed-user-send-read-adapter.js',
   ]);
 });
 
@@ -595,7 +610,8 @@ test('closed Dynamic Plasma and funding HTTPS wrappers share one bounded socket 
   assert.equal(packageText.includes(coreName), false);
   assert.equal(packageText.includes(wrapperName), false);
   assert.equal(packageText.includes(fundingWrapperName), false);
-  assert.deepEqual([...core.matchAll(/from '([^']+)';/g)].map(match => match[1]), [
+  const coreImports = new Set([...core.matchAll(/from '([^']+)';/g)].map(match => match[1]));
+  const admittedCoreImports = new Set([
     'node:https',
     'node:http',
     'node:net',
@@ -606,7 +622,16 @@ test('closed Dynamic Plasma and funding HTTPS wrappers share one bounded socket 
     'node:util',
     'node:perf_hooks',
     'node:timers',
+    './bounded-json-rpc-read-admission.js',
+    './native-read-retired-error-latch.js',
+    './native-read-generation-handles-closed.js',
+    './native-read-loopback-qualification-configuration.js',
+    './native-public-https-read-route.js',
   ]);
+  assert.ok(coreImports.has('node:https'));
+  for (const specifier of coreImports) {
+    assert.ok(admittedCoreImports.has(specifier), `unexpected HTTPS exchange import: ${specifier}`);
+  }
   assert.deepEqual([...wrapper.matchAll(/from '([^']+)';/g)].map(match => match[1]), [
     'node:util',
     './bounded-json-rpc-https-exchange-owner.js',
@@ -628,7 +653,26 @@ test('closed Dynamic Plasma and funding HTTPS wrappers share one bounded socket 
   assert.doesNotMatch(fundingWrapper, /funding-observation-source-owner|funding-observation-producer/);
   assert.match(core, /const MAX_BODY = 1052672/);
   assert.match(core, /const MAX_REQUEST_BYTES = 1024/);
-  assert.match(core, /const MAX_ATTEMPTS = 13/);
+  assertSourceOrder(core, [
+    'admission = CREATE_ADMISSION(profileName)',
+    'const exchange = freeze(function exchange(body)',
+    'if (!admission.claim())',
+    'const outward = pending()',
+  ]);
+  for (const [profile, limit] of [
+    ['dynamic_plasma', 13],
+    ['zenon_funding', 13],
+    ['dynamic_plasma_retained_candidate', 78],
+    ['zenon_account_state_retained_candidate', 18],
+  ]) {
+    const admission = createBoundedJsonRpcReadAdmission(profile);
+    for (let attempt = 0; attempt < limit; attempt += 1) {
+      assert.equal(admission.claim(), true, profile);
+    }
+    assert.equal(admission.available(), false, profile);
+    assert.equal(admission.claim(), false, profile);
+    assert.deepEqual(admission.snapshot(), { consumed: limit, remaining: 0, maximumRequests: limit });
+  }
   assert.match(core, /const MAX_HEADER_BYTES = 16384/);
   assert.match(core, /const MAX_HEADER_PAIRS = 64/);
   const pending = [new URL('../src/', import.meta.url)];
@@ -650,33 +694,45 @@ test('closed Dynamic Plasma and funding HTTPS wrappers share one bounded socket 
   assert.deepEqual(importers.sort(), [
     fundingWrapperName,
     `zenon/${wrapperName}`,
+    'zenon/dynamic-plasma-retained-https-read-owners.js',
   ]);
 });
 
 test('bounded HTTPS owner import is process-global-observer-free', () => {
-  const source = readFileSync(
-    new URL('../src/service-credit-bounded-https-ingress-owner.js', import.meta.url),
-    'utf8',
-  );
+  const ownerUrl = new URL('../src/service-credit-bounded-https-ingress-owner.js', import.meta.url);
+  const source = readFileSync(ownerUrl, 'utf8');
   const importedModules = [...source.matchAll(/from '([^']+)';/g)]
     .map(match => match[1]);
-  assert.deepEqual(importedModules, ['node:events', 'node:http', 'node:net', 'node:util']);
-  assert.doesNotMatch(
-    source,
-    /node:(?:v8|async_hooks)|['"]async_hooks['"]|\bpromiseHooks\b|\bcreateHook\b|\bhook\.enable\b|\bhook\.disable\b|\bAsyncLocalStorage\b/,
-  );
-  assert.doesNotMatch(
-    source,
-    /\bprocess\s*\.\s*(?:on|once|addListener|prependListener|prependOnceListener)\s*\(/,
-  );
-  assert.doesNotMatch(
-    source,
-    /\bprocess\s*\[\s*['"](?:on|once|addListener|prependListener|prependOnceListener)['"]\s*\]\s*\(/,
-  );
-  assert.doesNotMatch(
-    source,
-    /unhandledRejection|rejectionHandled|multipleResolves|uncaughtExceptionMonitor/,
-  );
+  const admitted = new Set([
+    'node:events', 'node:http', 'node:net', 'node:util',
+    './service-credit-bounded-https-ingress-limits.js',
+    './service-credit-original-grant-http-binding.js',
+    './x402-issued-funding-grant-request-binding.js',
+    './x402-official-https-request-binding.js',
+  ]);
+  const sources = [source];
+  for (const specifier of importedModules) {
+    assert.ok(admitted.has(specifier), `unexpected HTTPS ingress import: ${specifier}`);
+    if (specifier.startsWith('./')) sources.push(readFileSync(new URL(specifier, ownerUrl), 'utf8'));
+  }
+  for (const inspected of sources) {
+    assert.doesNotMatch(
+      inspected,
+      /node:(?:v8|async_hooks)|['"]async_hooks['"]|\bpromiseHooks\b|\bcreateHook\b|\bhook\.enable\b|\bhook\.disable\b|\bAsyncLocalStorage\b/,
+    );
+    assert.doesNotMatch(
+      inspected,
+      /\bprocess\s*\.\s*(?:on|once|addListener|prependListener|prependOnceListener)\s*\(/,
+    );
+    assert.doesNotMatch(
+      inspected,
+      /\bprocess\s*\[\s*['"](?:on|once|addListener|prependListener|prependOnceListener)['"]\s*\]\s*\(/,
+    );
+    assert.doesNotMatch(
+      inspected,
+      /unhandledRejection|rejectionHandled|multipleResolves|uncaughtExceptionMonitor/,
+    );
+  }
 });
 
 test('durable HTTPS router is inert and imported only by its test and default-off pilot', () => {
@@ -909,12 +965,15 @@ test('fixed-POST Zenon funding HTTPS intake remains unmounted and BOUND-only', (
   ].sort());
 });
 
-test('payer recovery owner remains local, explicit, and test-imported only', () => {
+test('original funding delegates recovery and submission without granting replay authority', () => {
   const storeName = 'service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js';
   const ownerName = 'service-credit-zenon-funding-post-v1-payer-recovery-owner.js';
-  const focusedName = 'service-credit-zenon-funding-post-v1-payer-recovery.test.js';
   const storeSource = readFileSync(new URL(`../src/${storeName}`, import.meta.url), 'utf8');
   const ownerSource = readFileSync(new URL(`../src/${ownerName}`, import.meta.url), 'utf8');
+  const submissionSource = readFileSync(
+    new URL('../src/zenon/dynamic-plasma-original-funding-submission.js', import.meta.url),
+    'utf8',
+  );
   const packageText = readFileSync(new URL('../package.json', import.meta.url), 'utf8');
   const packageJson = JSON.parse(packageText);
   assert.equal(packageText.includes(storeName), false);
@@ -925,27 +984,11 @@ test('payer recovery owner remains local, explicit, and test-imported only', () 
     assert.equal(script.includes(storeName), false);
     assert.equal(script.includes(ownerName), false);
   }
-  assert.deepEqual(
-    [...ownerSource.matchAll(/from '([^']+)';/g)].map(match => match[1]),
-    [
-      'node:util',
-      './service-credit-zenon-funding-post-v1-client.js',
-      './service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js',
-      './zenon-payment.js',
-    ],
-  );
-  assert.deepEqual(
-    [...storeSource.matchAll(/from '([^']+)';/g)].map(match => match[1]),
-    [
-      'node:crypto',
-      'node:fs',
-      'node:path',
-      'node:sqlite',
-      'node:util',
-      './x402-wire.js',
-    ],
-  );
+  assert.ok(ownerSource.includes(`from './${storeName}'`));
+  assert.match(ownerSource, /from '\.\/service-credit-zenon-funding-post-v1-client\.js'/);
+  assert.match(storeSource, /from 'node:sqlite'/);
   for (const source of [storeSource, ownerSource]) {
+    assert.doesNotMatch(source, /['"](?:node:)?(?:http|https|http2|net|tls|dgram|child_process)['"]/);
     assert.doesNotMatch(
       source,
       /publishRawTransaction|prepareBlock|KeyPair|mnemonic|createServer|\.listen\s*\(|WebSocket/,
@@ -960,44 +1003,22 @@ test('payer recovery owner remains local, explicit, and test-imported only', () 
   assert.match(ownerSource, /recoverAfterRestart/);
   assert.match(ownerSource, /replayUnknown/);
 
-  const storeImporters = [];
-  const ownerImporters = [];
-  const pending = [
-    new URL('../src/', import.meta.url),
-    new URL('../test/', import.meta.url),
-  ];
-  while (pending.length > 0) {
-    const directory = pending.pop();
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const candidate = new URL(entry.name, directory);
-      if (entry.isDirectory()) {
-        pending.push(new URL(`${entry.name}/`, directory));
-        continue;
-      }
-      if (!entry.isFile() || !candidate.pathname.endsWith('.js')) continue;
-      const sourceRoot = new URL('../src/', import.meta.url).href;
-      const testRoot = new URL('../test/', import.meta.url).href;
-      const relative = candidate.href.startsWith(sourceRoot)
-        ? `src/${candidate.href.slice(sourceRoot.length)}`
-        : `test/${candidate.href.slice(testRoot.length)}`;
-      if (relative === 'test/architecture-boundaries.test.js') continue;
-      const source = readFileSync(candidate, 'utf8');
-      if (!relative.endsWith(`/${storeName}`) && source.includes(storeName)) {
-        storeImporters.push(relative);
-      }
-      if (!relative.endsWith(`/${ownerName}`) && source.includes(ownerName)) {
-        ownerImporters.push(relative);
-      }
-    }
-  }
-  assert.deepEqual(storeImporters.sort(), [
-    `src/${ownerName}`,
-    `test/${focusedName}`,
-  ].sort());
-  assert.deepEqual(ownerImporters, [`test/${focusedName}`]);
+  assert.ok(submissionSource.includes(`from '../${ownerName}'`));
+  assertSourceOrder(submissionSource, [
+    "retained(pins, 'PREPARED', 1)",
+    'await APPLY(RECOVER, PAYER_OWNER, [])',
+    "retained(pins, 'PREPARED', 1)",
+    "if (lifecycle !== 'OPEN')",
+    'await APPLY(SUBMIT, PAYER_OWNER, [])',
+  ]);
+  assert.doesNotMatch(
+    submissionSource,
+    /['"]replayUnknown['"]|^\s*replayUnknown\s*[:(,}]/m,
+    'original submission must not call or expose the payer replay operation',
+  );
 });
 
-test('bounded Node HTTPS factory is inert, constructor-fixed, and test-imported only', () => {
+test('bounded Node HTTPS factory is inert and used by explicit owners', () => {
   const sourceUrl = new URL(
     '../src/service-credit-bounded-node-https-server-factory.js',
     import.meta.url,
@@ -1208,6 +1229,8 @@ test('bounded Node HTTPS factory is inert, constructor-fixed, and test-imported 
     focusedTestUrl.href,
     fundingHttpsOwnerSourceUrl.href,
     pilotSourceUrl.href,
+    new URL('../src/x402-issued-funding-grant-native-application.js', import.meta.url).href,
+    new URL('../src/x402-issued-funding-grant-native-recovery-application.js', import.meta.url).href,
   ].sort());
 });
 
