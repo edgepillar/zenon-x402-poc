@@ -3617,6 +3617,7 @@ test('durable SQLite integration exposes only the reviewed inert store boundary'
     .filter(name => name === 'getDurableExecutionSnapshot' || name.includes('DurableExecution'))
     .sort();
   assert.deepEqual(durableMethods, [
+    'claimDurableExecutionOwnership',
     'completeDurableExecution',
     'getDurableExecutionSnapshot',
     'initializeDurableExecution',
