@@ -6,11 +6,20 @@ replay and recovery using the original payment and request.
 
 ## Current source and evidence
 
-The [current source manifest](qualification/acceptance/api-credit-current.source-profile.json)
-selects the [V98 application source candidate](qualification/profiles/api-credit-application-source-v98.json).
-The selected runtime versions are Node 24.19.0, SDK 1.0.5 and x402 core 2.23.0.
-The manifest records `supportedProfileEstablished: false`,
-`acceptedEntryCommand: null` and native qualification `NOT_EXECUTED`.
+The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
+pins the buyer and provider catalog inputs at `1da9c92b8f05464b966c14661f4d3b1aa3791258`.
+Verify the catalogs and their selected source files with the reviewed manifest digest.
+
+```sh
+node scripts/report-current-api-credit-profile.mjs \
+  --source-only-sha256 f6b828b785a9418b1d6e6ec6c5a7f739d39c1a7671397a1e4cd9a9d6471156ad
+```
+
+The source observation carries zero DATA controls. Its runtime selections are
+Node 24.19.0, SDK 1.0.5 and x402 core 2.23.0. Installed packages and native
+execution remain unqualified. The [retained source profile](qualification/acceptance/api-credit-current.source-profile.json)
+continues to select the [V98 application candidate](qualification/profiles/api-credit-application-source-v98.json)
+and its historical evidence.
 
 | Lane | Published scope and acceptance boundary |
 | --- | --- |

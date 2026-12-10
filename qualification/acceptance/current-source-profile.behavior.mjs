@@ -50,6 +50,11 @@ const cases=[];
 async function test(id, fn) { await fn(); cases.push({id,status:'PASS'}); }
 function refuses(fn, suffix) { assert.throws(fn, suffix ? new RegExp('API_CREDIT_SOURCE_PROFILE_'+suffix) : /API_CREDIT_SOURCE_PROFILE_/); }
 function manifestRefusal(mutator) { const f=fixture();f.sync();mutator(f);const raw=encode(f.m);refuses(()=>plan(raw,hash(raw),f.read)); }
+function selectSourceOnly(manifest) {
+  manifest.profileVersion = 2;
+  manifest.profileId = 'API_CREDIT_CURRENT_SOURCE_V2';
+  manifest.dataQualification = null;
+}
 
 await test('full-source-match-keeps-all-gates-open',()=>{
   const f=fixture(),p=f.start(),r=combine(p,[check(p,f.read)]);
@@ -61,6 +66,44 @@ await test('full-source-match-keeps-all-gates-open',()=>{
 await test('shards-combine-in-any-order-with-exact-union',()=>{
   const f=fixture(),p=f.start(),a=check(p,f.read,0,3),b=check(p,f.read,1,3),c=check(p,f.read,2,3);
   assert.equal(combine(p,[c,a,b]).checkedSources,7);assert.equal(a.kind,'API_CREDIT_SOURCE_CHECK_SHARD');
+});
+await test('source-only-check-verifies-the-selected-sources-without-reading-prior-evidence', () => {
+  const f = fixture();
+  selectSourceOnly(f.m);
+  const p = f.start();
+  const result = combine(p, [check(p, f.read, 1, 2), check(p, f.read, 0, 2)]);
+  assert.equal(p.profileVersion, 2);
+  assert.equal(result.checkedSources, 7);
+  assert.equal(result.sourceBoundControls, 0);
+  assert.equal(result.productAcceptance, 'NOT_ESTABLISHED');
+  assert.ok(result.gates.every(gate => gate.status === 'OPEN'));
+  assert.ok(f.reads.every(path => !path.startsWith('qualification/') && !path.startsWith('node_modules/')));
+});
+await test('source-only-manifest-refuses-historical-evidence-and-v1-still-requires-it', () => {
+  const f = fixture();
+  const priorEvidence = f.m.dataQualification;
+  selectSourceOnly(f.m);
+  f.m.dataQualification = priorEvidence;
+  refuses(() => f.start(), 'QUALIFICATION');
+  assert.deepEqual(f.reads, []);
+  const previous = fixture();
+  previous.m.dataQualification = null;
+  refuses(() => previous.start(), 'OBJECT');
+  assert.deepEqual(previous.reads, []);
+});
+await test('source-only-and-historical-receipts-cannot-be-reused-across-manifests', () => {
+  const previous = fixture();
+  const current = fixture();
+  selectSourceOnly(current.m);
+  const oldPlan = previous.start();
+  const newPlan = current.start();
+  const oldReceipt = check(oldPlan, previous.read);
+  const newReceipt = check(newPlan, current.read);
+  assert.equal(oldReceipt.sourceSetSha256, newReceipt.sourceSetSha256);
+  assert.equal(oldReceipt.sourceBoundControls, 2);
+  assert.equal(newReceipt.sourceBoundControls, 0);
+  refuses(() => combine(oldPlan, [newReceipt]), 'RECEIPT');
+  refuses(() => combine(newPlan, [oldReceipt]), 'RECEIPT');
 });
 await test('manifest-digest-mismatch-before-callback',()=>{const f=fixture();refuses(()=>plan(f.sync(),'0'.repeat(64),f.read),'MANIFEST_IDENTITY');assert.equal(f.reads.length,0);});
 await test('manifest-proxy-byte-input-no-hooks',()=>{let n=0;const p=new Proxy(Buffer.from('{}'),{get(){n++;throw Error();}});refuses(()=>plan(p,'0'.repeat(64),Object.freeze(()=>{})));assert.equal(n,0);});
@@ -212,6 +255,14 @@ await test('argument-baseline-root-is-an-exclusive-comparison-mode',()=>{
   refuses(()=>args(['--profile-sha256',d,'--baseline-root',root,'--shard','0/2']),'ARRAY');
 });
 await test('argument-full-and-shard-and-merge-modes',()=>{const d='a'.repeat(64);assert.equal(args(['--profile-sha256',d]).shardCount,1);assert.equal(args(['--profile-sha256',d,'--shard','1/8']).shardIndex,1);assert.equal(args(['--profile-sha256',d,'--merge-receipts','qualification/receipts.json']).receipts,'qualification/receipts.json');assert.equal(args(['--help']).help,true);});
+await test('argument-source-only-mode-is-explicit-and-still-requires-a-digest', () => {
+  const digest = 'a'.repeat(64);
+  assert.equal(args(['--profile-sha256', digest]).sourceOnly, false);
+  assert.equal(args(['--source-only-sha256', digest]).sourceOnly, true);
+  assert.equal(args(['--source-only-sha256', digest, '--shard', '1/2']).shardIndex, 1);
+  refuses(() => args(['--source-only-sha256', 'auto']), 'ARGUMENTS');
+  refuses(() => args(['--source-only-sha256', digest, '--profile-sha256', digest]), 'ARGUMENTS');
+});
 await test('argument-ambiguity-and-traversal-rejected',()=>{for(const v of [[],['--profile-sha256','auto'],['--profile-sha256','a'.repeat(64),'--shard','01/8'],['--profile-sha256','a'.repeat(64),'--shard','8/8'],['--profile-sha256','a'.repeat(64),'--merge-receipts','qualification/../private.json'],['--help','extra']])refuses(()=>args(v));});
 await test('prototype-json-hook-prevents-observation',()=>{const f=fixture(),raw=f.sync();let n=0;Object.defineProperty(Object.prototype,'toJSON',{configurable:true,value(){n++;throw Error();}});try{refuses(()=>plan(raw,hash(raw),f.read),'INPUT');assert.equal(n,0);}finally{delete Object.prototype.toJSON;}});
 

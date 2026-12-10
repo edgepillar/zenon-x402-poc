@@ -58,8 +58,10 @@ function qualification(v,q,read){const p=json(v.sourceProfile,262144),r=json(v.r
 }
 export function parseCurrentApiCreditSourceProfileArguments(args){
  const values=dense(args,4);if(values.length===1&&values[0]==='--help')return F({help:true});
- if(![2,4].includes(values.length)||values[0]!=='--profile-sha256'||typeof values[1]!=='string'||!SHA.test(values[1]))fail('ARGUMENTS');
- const out={help:false,profileSha256:values[1],shardIndex:0,shardCount:1,receipts:null,baselineRoot:null};
+ const sourceOnly = values[0] === '--source-only-sha256';
+ if (![2,4].includes(values.length) || (values[0] !== '--profile-sha256' && !sourceOnly)
+     || typeof values[1] !== 'string' || !SHA.test(values[1])) fail('ARGUMENTS');
+ const out={help:false,profileSha256:values[1],sourceOnly,shardIndex:0,shardCount:1,receipts:null,baselineRoot:null};
  if(values.length===4){
   if(values[2]==='--shard'&&typeof values[3]==='string'&&/^(?:0|[1-9][0-9]?)\/(?:[1-9]|1[0-6])$/.test(values[3])){
    const [index,total]=values[3].split('/').map(Number);if(index>=total)fail('ARGUMENTS');out.shardIndex=index;out.shardCount=total;
@@ -75,7 +77,10 @@ export function parseCurrentApiCreditSourceProfileArguments(args){
 export function planCurrentApiCreditSourceProfile(manifestBytes,expectedDigest,readSource){
  if(arguments.length!==3||!invariant()||typeof expectedDigest!=='string'||!SHA.test(expectedDigest))fail('INPUT');const raw=bytes(manifestBytes,262144);
  if(sha(raw)!==expectedDigest)fail('MANIFEST_IDENTITY');const m=fields(json(raw,262144),['profileVersion','profileId','sourceBaseline','application','catalogs','supplementalSources','dataQualification','runtime','acceptance']);
- if(m.profileVersion!==1||m.profileId!=='API_CREDIT_CURRENT_SOURCE_V1'||typeof m.sourceBaseline!=='string'||!/^[0-9a-f]{40}$/.test(m.sourceBaseline))fail('PROFILE');
+ const sourceOnly = m.profileVersion === 2;
+ const profileId = sourceOnly ? 'API_CREDIT_CURRENT_SOURCE_V2' : 'API_CREDIT_CURRENT_SOURCE_V1';
+ if ((!sourceOnly && m.profileVersion !== 1) || m.profileId !== profileId
+     || typeof m.sourceBaseline !== 'string' || !/^[0-9a-f]{40}$/.test(m.sourceBaseline)) fail('PROFILE');
  const app=fields(m.application,['buyerEntry','providerEntry']);if(app.buyerEntry!=='src/api-credit-cli.js'||app.providerEntry!=='src/issued-provider-cli.js')fail('ENTRY');
  const run=fields(m.runtime,['nodeVersion','sdkVersion','x402CoreVersion']);if(run.nodeVersion!=='24.19.0'||run.sdkVersion!=='1.0.5'||run.x402CoreVersion!=='2.23.0')fail('RUNTIME');
  const accept=fields(m.acceptance,['supportedProfileEstablished','acceptedEntryCommand','nativeQualification','installedNamespace','linuxProductAcceptance','G0G5']);
@@ -83,8 +88,15 @@ export function planCurrentApiCreditSourceProfile(manifestBytes,expectedDigest,r
  const cats=dense(m.catalogs,2);if(cats.length!==2)fail('CATALOGS');const selected=cats.map((v,i)=>{const c=fields(v,['role','path','bytes','sha256','sourceRows','packageRows','bareEdges']);
   if(c.role!==ROLES[i]||c.path!==CATALOGS[i])fail('CATALOG_ROLE');reference({path:c.path,bytes:c.bytes,sha256:c.sha256});count(c.sourceRows,1024);count(c.packageRows,1024);count(c.bareEdges,32);if(!c.sourceRows||!c.packageRows||!c.bareEdges)fail('COUNT');return c;});
  const extra=dense(m.supplementalSources,3).map(row);if(extra.length!==3||extra.some((r,i)=>r.path!==EXTRA[i]||r.format!=='module'))fail('SUPPLEMENT');
- const q=fields(m.dataQualification,['sourceProfile','result','sourceBoundControls','executedControls','retainedControls','expectedResultQualification']);reference(q.sourceProfile);reference(q.result);
- count(q.sourceBoundControls);count(q.executedControls);count(q.retainedControls);if(!q.executedControls||q.executedControls+q.retainedControls!==q.sourceBoundControls||typeof q.expectedResultQualification!=='string'||!/^G[0-9]_[A-Z0-9_]+$/.test(q.expectedResultQualification))fail('QUALIFICATION');
+ let q = null;
+ if (sourceOnly) {
+  if (m.dataQualification !== null) fail('QUALIFICATION');
+ } else {
+  q=fields(m.dataQualification,['sourceProfile','result','sourceBoundControls','executedControls','retainedControls','expectedResultQualification']);
+  reference(q.sourceProfile);reference(q.result);
+  count(q.sourceBoundControls);count(q.executedControls);count(q.retainedControls);
+  if(!q.executedControls||q.executedControls+q.retainedControls!==q.sourceBoundControls||typeof q.expectedResultQualification!=='string'||!/^G[0-9]_[A-Z0-9_]+$/.test(q.expectedResultQualification))fail('QUALIFICATION');
+ }
  const read=reader(readSource),sources=new Map(),aliases=new Map(),memberships=new Map(),packages=[];let byteTotal=0;
  function source(r,role){const alias=aliases.get(r.path.toLowerCase());if(alias!==undefined&&alias!==r.path)fail('SOURCE_ALIAS');aliases.set(r.path.toLowerCase(),r.path);
   if(!memberships.has(r.path))memberships.set(r.path,new Set());memberships.get(r.path).add(role);
@@ -98,9 +110,9 @@ export function planCurrentApiCreditSourceProfile(manifestBytes,expectedDigest,r
  }
  if(JSON.stringify(packages[0])!==JSON.stringify(packages[1]))fail('DEPENDENCY_CONFLICT');
  source(extra[0],'buyer');source(extra[1],'provider');for(const role of ROLES)source(extra[2],role);
- qualification({sourceProfile:read(q.sourceProfile),result:read(q.result)},q,read);
+ if (q !== null) qualification({sourceProfile:read(q.sourceProfile),result:read(q.result)},q,read);
  const rows=[...sources.values()].sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0),sourceSetSha256=sha(JSON.stringify(rows));
- const plan=F({profileVersion:1,profileSha256:expectedDigest,sourceBaseline:m.sourceBaseline,totalSources:rows.length,totalSourceBytes:byteTotal,sourceSetSha256,packageCatalogRows:packages[0].length,sourceBoundControls:q.sourceBoundControls});
+ const plan=F({profileVersion:m.profileVersion,profileSha256:expectedDigest,sourceBaseline:m.sourceBaseline,totalSources:rows.length,totalSourceBytes:byteTotal,sourceSetSha256,packageCatalogRows:packages[0].length,sourceBoundControls:q?.sourceBoundControls ?? 0});
  PLANS.set(plan,{rows,catalogs:selected,memberships,mode:null,attempted:new Set()});return plan;
 }
 function planState(plan){if(plan===null||typeof plan!=='object'||types.isProxy(plan)||!PLANS.has(plan))fail('PLAN');return PLANS.get(plan);}

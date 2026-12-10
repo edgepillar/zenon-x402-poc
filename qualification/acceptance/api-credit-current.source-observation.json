@@ -1,0 +1,63 @@
+{
+  "acceptance": {
+    "G0G5": "OPEN",
+    "acceptedEntryCommand": null,
+    "installedNamespace": "NOT_ESTABLISHED",
+    "linuxProductAcceptance": "NOT_ESTABLISHED",
+    "nativeQualification": "NOT_EXECUTED",
+    "supportedProfileEstablished": false
+  },
+  "application": {
+    "buyerEntry": "src/api-credit-cli.js",
+    "providerEntry": "src/issued-provider-cli.js"
+  },
+  "catalogs": [
+    {
+      "bareEdges": 9,
+      "bytes": 121333,
+      "packageRows": 404,
+      "path": "src/api-credit-module-catalog.json",
+      "role": "buyer",
+      "sha256": "549886dad9ebba901fa9015e7349cb7d330d110cc129eb80ce3a8b54badf9409",
+      "sourceRows": 178
+    },
+    {
+      "bareEdges": 4,
+      "bytes": 104626,
+      "packageRows": 404,
+      "path": "src/issued-provider-module-catalog.json",
+      "role": "provider",
+      "sha256": "1a239cc15f765b0d5114237639828306c0b2bbbd30dce4a0a357df33d046a2c8",
+      "sourceRows": 103
+    }
+  ],
+  "dataQualification": null,
+  "profileId": "API_CREDIT_CURRENT_SOURCE_V2",
+  "profileVersion": 2,
+  "runtime": {
+    "nodeVersion": "24.19.0",
+    "sdkVersion": "1.0.5",
+    "x402CoreVersion": "2.23.0"
+  },
+  "sourceBaseline": "1da9c92b8f05464b966c14661f4d3b1aa3791258",
+  "supplementalSources": [
+    {
+      "bytes": 6414,
+      "format": "module",
+      "path": "src/api-credit-native-package-admission.js",
+      "sha256": "1555f7379a4c15cdd2bebfa040b890bfc79a21d24ed987c4e773ae0495027f7c"
+    },
+    {
+      "bytes": 6429,
+      "format": "module",
+      "path": "src/issued-provider-native-package-admission.js",
+      "sha256": "2b457d3b1e15676a813623c7930bfc014d7a6574dd9e4d8cca6e151b297efab0"
+    },
+    {
+      "bytes": 9649,
+      "format": "module",
+      "path": "src/api-credit-module-source-guard.js",
+      "sha256": "158bbc788502bf35394ce6972c619308ade70fc1584d52e1cd907f25acd2364a"
+    }
+  ]
+}
