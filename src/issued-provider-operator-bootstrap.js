@@ -1,3 +1,4 @@
+import { issuedProviderDatabasePaths } from './issued-provider-database-paths.js';
 import { captureIssuedProviderExecutionSetup } from './issued-provider-execution-setup.js';
 import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
@@ -41,7 +42,8 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  if(![1,2,3].includes(c.providerBootstrapVersion)||!['FRESH','RECORDED','JOURNAL','WITNESSED'].includes(c.applicationMode))fail();
  const s=fields(c.serviceStore,['databasePath','allowedRoot','busyTimeoutMs','maxStateBytes','maxOffers','maxGrants','maxRequests']);child(s.databasePath,s.allowedRoot);
  integer(s.busyTimeoutMs,1,60000);integer(s.maxStateBytes,512,16777216);integer(s.maxRequests,100,10000);if(s.maxOffers!==1||s.maxGrants!==1)fail();
- const i=fields(c.intakeStore,['databasePath','allowedRoot','ledgerDomain','maxChallenges']);child(i.databasePath,i.allowedRoot);text(i.ledgerDomain,128);integer(i.maxChallenges,1,16);if(s.databasePath===i.databasePath)fail();
+ const i=fields(c.intakeStore,['databasePath','allowedRoot','ledgerDomain','maxChallenges']);child(i.databasePath,i.allowedRoot);text(i.ledgerDomain,128);integer(i.maxChallenges,1,16);
+ if(issuedProviderDatabasePaths(s,i)===null)fail();
  const model=new InMemoryServiceCreditModel({deriveCost:F(()=>1),now:F(()=>0)}),offer=Reflect.apply(REGISTER,model,[c.offer]);
  if(offer.costPolicyId!=='execution-receipt-unit-v1')fail();
  const fundingFields=['authorityRecord','terms','observerRoot','observerCatchUp','selection','resourceUrl','maxPendingReconciliations','maxIntakeAttempts','closeBudgetMs'];
