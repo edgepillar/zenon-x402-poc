@@ -6,7 +6,7 @@ import { parseZenonFundingProviderAttestationAuthorityRecord } from './service-c
 import { types } from 'node:util';
 import { canonicalJson } from './canonical.js';
 import { captureIssuedProviderOwnedConfiguration } from './issued-provider-owned-configuration.js';
-import { createIssuedProviderStoreOwner } from './issued-provider-store-owner.js';
+import { createIssuedProviderStoreOwner, ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH } from './issued-provider-store-owner.js';
 import { ServiceCreditSqliteStore } from './service-credit-sqlite-store.js';
 import { ZenonFundingIntakeSqliteStore,createZenonFundingIntakeOfficialCustodySqliteStore,openZenonFundingIntakeOfficialCustodySqliteStore } from './service-credit-zenon-funding-intake-sqlite-store.js';
 import { createIssuedFundingGrantNativeApplication } from './x402-issued-funding-grant-native-application.js';
@@ -42,7 +42,12 @@ export function createOwnedIssuedFundingGrantNativeApplication(configuration){
    frame.service=A(c.storageMode==='CREATE_NEW'?CREATE:OPEN,ServiceCreditSqliteStore,[c.serviceStore]);
    brand(frame.service,SERVICE,'registerOffer',REGISTER);brand(frame.service,SERVICE,'getOffer',GET);brand(frame.service,SERVICE,'close',SCLOSE);
    const offer=c.storageMode==='CREATE_NEW'?A(REGISTER,frame.service,[c.offer]):A(GET,frame.service,[F({offerId:c.offer.offerId,offerVersion:c.offer.offerVersion})]);
-   if(canonicalJson(offer)!==canonicalJson(c.offer))fail();
+   if (canonicalJson(offer) !== canonicalJson(c.offer)) {
+    if (c.storageMode === 'OPEN_EXISTING') {
+     return F({ [ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH]: frame.service });
+    }
+    fail();
+   }
    brand(frame.service,SERVICE,'getDurableExecutionSnapshot',SNAPSHOT);brand(frame.service,SERVICE,'initializeDurableExecution',INITIALIZE);
    const read=F(()=>{brand(frame.service,SERVICE,'getDurableExecutionSnapshot',SNAPSHOT);return A(SNAPSHOT,frame.service,[]);});
    const initialize=F(input=>{brand(frame.service,SERVICE,'initializeDurableExecution',INITIALIZE);return A(INITIALIZE,frame.service,[input]);});

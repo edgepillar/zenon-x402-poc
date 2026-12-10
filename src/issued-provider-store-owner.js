@@ -1,5 +1,13 @@
 import { types } from 'node:util';
 
+const OFFER_MISMATCH = 'ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH';
+export const ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH = Symbol(OFFER_MISMATCH);
+const OFFER_REFUSALS = new WeakSet();
+
+export function isIssuedProviderServiceOfferRefusal(error) {
+  return OFFER_REFUSALS.has(error);
+}
+
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,O=Object.hasOwn,K=Reflect.ownKeys,A=Reflect.apply,NP=Promise,PP=NP.prototype;
 const THEN=D(PP,'then'),CTOR=D(PP,'constructor'),SPECIES=D(NP,Symbol.species),HELD=new Set();
 const ARITY=F({admitCommittedServiceGrant:1,resumeOriginalSettlement:0,activateOriginalCommittedFunding:1,selectOriginalActivationObserver:1,admitOriginalCommittedServiceGrant:0,inspectOriginalCommittedServiceGrant:0,admitOriginalCommittedServiceGrantResults:0,
@@ -51,7 +59,16 @@ export function createIssuedProviderStoreOwner(options){
    A(THEN.value,v,[value=>{try{if(value!==undefined)fail();cleanRoot();rootClosing.resolve(undefined);}catch{hold();rootClosing.reject(new TypeError('ISSUED_PROVIDER_CLOSE_UNKNOWN'));}},()=>{hold();rootClosing.reject(new TypeError('ISSUED_PROVIDER_CLOSE_UNKNOWN'));}]);
   }catch{hold();rootClosing.reject(new TypeError('ISSUED_PROVIDER_CLOSE_UNKNOWN'));}return rootClosing.promise;
  }
- function refuse(){phase='REFUSED';closed=true;release();startTicket.reject(new TypeError('ISSUED_PROVIDER_CLAIM_REFUSED'));}
+ function refuse(code) {
+  release();
+  live();
+  opening = false;
+  phase = 'REFUSED';
+  closed = true;
+  const error = new TypeError(code);
+  if (code === OFFER_MISMATCH) OFFER_REFUSALS.add(error);
+  startTicket.reject(error);
+ }
  function observe(v,capture,yes,no){
   if(!safe(v)||v===startTicket?.promise||v===closing?.promise||pending.has(v)){hold(v);fail();}pending.add(v);
   A(THEN.value,v,[value=>{pending.delete(v);try{yes(capture(value));}catch{hold(value);no();}},()=>{pending.delete(v);hold();no();}]);
@@ -60,8 +77,25 @@ export function createIssuedProviderStoreOwner(options){
  const start=F(function start(){
   if(arguments.length!==0||closed||held||!invariant())return rejected();if(startTicket!==null)return startTicket.promise;
   startTicket=capability();opening=true;phase='OPENING';
-  try{claimCalls++;const claim=sync(p.claim,[]);live();if(claim==='REFUSED'){opening=false;refuse();return startTicket.promise;}if(claim!=='CLAIMED')fail();claimed=true;
-   serviceOpenCalls++;service=sync(p.openServiceStore,[]);if(service===null||typeof service!=='object'||types.isProxy(service))fail();live();
+  try{claimCalls++;const claim=sync(p.claim,[]);live();if(claim==='REFUSED'){refuse('ISSUED_PROVIDER_CLAIM_REFUSED');return startTicket.promise;}if(claim!=='CLAIMED')fail();claimed=true;
+   serviceOpenCalls++;
+   const opened = sync(p.openServiceStore, []);
+   if (opened === null || typeof opened !== 'object' || types.isProxy(opened)) fail();
+   const offerMismatch = O(opened, ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH);
+   if (offerMismatch && !Object.isFrozen(opened)) fail();
+   service = offerMismatch
+    ? fields(opened, [ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH])[ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH]
+    : opened;
+   if (service === null || typeof service !== 'object' || types.isProxy(service)) fail();
+   live();
+   if (offerMismatch) {
+    serviceCloseCalls++;
+    if (sync(p.closeServiceStore, [service]) !== undefined) fail();
+    live();
+    service = null;
+    refuse(OFFER_MISMATCH);
+    return startTicket.promise;
+   }
    intakeOpenCalls++;intake=sync(p.openIntakeStore,[]);if(intake===null||typeof intake!=='object'||types.isProxy(intake)||intake===service)fail();live();
    providerOpenCalls++;const returned=A(p.openProvider,undefined,[service,intake]);
    observe(returned,captureRoot,selected=>{
