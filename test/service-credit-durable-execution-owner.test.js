@@ -1162,6 +1162,10 @@ test('owner never initializes or automatically recovers null, prepared, fenced, 
       ledger.store.close();
       const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
       t.after(() => safeClose(reopened));
+      const before = reopened.getDurableExecutionSnapshot();
+      const requestKey = { grantId: ledger.activeGrant.grantId, requestId: input.requestId };
+      const storedRequest = reopened.getRequest(requestKey);
+      assert.equal(before.revision, revision);
       let calls = 0;
       const owner = createDurableServiceCreditExecutionOwner({
         store: reopened,
@@ -1172,25 +1176,37 @@ test('owner never initializes or automatically recovers null, prepared, fenced, 
         outcome.status,
         phase === 'OUTCOME_UNKNOWN' ? 'OUTCOME_UNKNOWN' : 'RECOVERY_REQUIRED',
       );
-      assert.equal(reopened.getMetadata().revision, revision);
+      const after = reopened.getDurableExecutionSnapshot();
+      // An idle terminal record permits one ownership claim. A pending fence
+      // keeps its revision and requires explicit recovery.
+      assert.equal(after.revision, revision + (phase === 'OUTCOME_UNKNOWN' ? 1 : 0));
+      assert.deepEqual(after.executionState, before.executionState);
+      assert.deepEqual(reopened.getRequest(requestKey), storedRequest);
       assert.equal(calls, 0);
       await owner.close();
     });
   }
 });
 
-test('a stale prepare stops without retry or callback invocation', async t => {
+test('a foreign revision after ownership readback quarantines the stale prepare', async t => {
   let competingStore;
   let armed = false;
-  let injected = false;
+  let claimCommitted = false;
+  let competingRevision;
+  let prepareAttempts = 0;
   let activeGrantId;
   const ledger = initializedLedger(t, {
     configuration: {
       testHooks: {
-        afterCommit({ operation }) {
-          if (armed && !injected && operation === 'getDurableExecutionSnapshot') {
-            injected = true;
+        beforeBegin({ operation }) {
+          if (armed && operation === 'prepareDurableExecution') prepareAttempts += 1;
+        },
+        afterCommit({ operation, changed }) {
+          if (armed && operation === 'claimDurableExecutionOwnership' && changed) claimCommitted = true;
+          if (armed && claimCommitted && competingRevision === undefined
+            && operation === 'getDurableExecutionSnapshot') {
             competingStore.revokeGrant({ grantId: activeGrantId });
+            competingRevision = competingStore.getMetadata().revision;
           }
         },
       },
@@ -1204,13 +1220,16 @@ test('a stale prepare stops without retry or callback invocation', async t => {
     store: ledger.store,
     execute: () => { callbackCalls += 1; return callbackResult(); },
   });
+  const input = { request: request(activeGrantId), selectedDurationMs: 1_000 };
   armed = true;
-  const outcome = await owner.run({
-    request: request(ledger.activeGrant.grantId),
-    selectedDurationMs: 1_000,
-  });
+  await expectRejectedCode(owner.run(input), 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
+  await expectRejectedCode(owner.run(input), 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
   armed = false;
-  assert.deepEqual(outcome, { status: 'STALE', cachedResult: null });
+  assert.equal(claimCommitted, true);
+  assert.equal(competingRevision, ledger.initialized.revision + 2);
+  assert.equal(prepareAttempts, 1);
+  assert.equal(ledger.store.getMetadata().revision, competingRevision);
+  assert.deepEqual(ledger.store.getDurableExecutionSnapshot().executionState.executions, []);
   assert.equal(callbackCalls, 0);
   assert.equal(ledger.store.getRequest({
     grantId: ledger.activeGrant.grantId,
@@ -1219,7 +1238,7 @@ test('a stale prepare stops without retry or callback invocation', async t => {
   await owner.close();
 });
 
-test('post-callback contention preserves invocation-aware success and mismatch safety', async t => {
+test('post-callback contention preserves the foreign terminal record and retires the runtime', async t => {
   for (const winner of ['SUCCEEDED_MATCH', 'SUCCEEDED_MISMATCH', 'OUTCOME_UNKNOWN']) {
     await t.test(winner, async t => {
       const ledger = initializedLedger(t, { ledgerId: `ledger.owner.winner.${winner}` });
@@ -1227,7 +1246,9 @@ test('post-callback contention preserves invocation-aware success and mismatch s
       t.after(() => safeClose(competingStore));
       let calls = 0;
       let aborts = 0;
-      let winnerRevision = null;
+      let winnerSnapshot;
+      let winnerRequest;
+      const requestKey = { grantId: ledger.activeGrant.grantId, requestId: 'request.owner.1' };
       const execute = identity => ({
         then(resolve) {
           calls += 1;
@@ -1253,31 +1274,31 @@ test('post-callback contention preserves invocation-aware success and mismatch s
               reason: 'LOST_CONTROL',
             });
           }
-          winnerRevision = competingStore.getMetadata().revision;
+          winnerSnapshot = competingStore.getDurableExecutionSnapshot();
+          winnerRequest = competingStore.getRequest(requestKey);
           resolve(callbackResult());
         },
       });
       const owner = createDurableServiceCreditExecutionOwner({ store: ledger.store, execute });
-      const operation = owner.run({
+      const input = {
         request: request(ledger.activeGrant.grantId),
         selectedDurationMs: 1_000,
-      });
-      if (winner === 'SUCCEEDED_MISMATCH') {
-        await expectRejectedCode(operation, 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
-        assert.equal(ledger.store.getMetadata().revision, winnerRevision);
-        await expectRejectedCode(owner.run({
-          request: request(ledger.activeGrant.grantId),
-          selectedDurationMs: 1_000,
-        }), 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
+      };
+      await expectRejectedCode(owner.run(input), 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
+      await expectRejectedCode(owner.run(input), 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
+      const terminalStatus = winner === 'OUTCOME_UNKNOWN' ? REQUEST_STATE.OUTCOME_UNKNOWN : REQUEST_STATE.SUCCEEDED;
+      assert.equal(winnerSnapshot.executionState.executions[0].terminalClassification, terminalStatus);
+      assert.equal(winnerRequest.state, terminalStatus);
+      if (terminalStatus === REQUEST_STATE.SUCCEEDED) {
+        assert.equal(winnerRequest.cachedResult.resultCode,
+          winner === 'SUCCEEDED_MATCH' ? 'owner.completed' : 'owner.competing');
       } else {
-        const outcome = await operation;
-        assert.equal(
-          outcome.status,
-          winner === 'SUCCEEDED_MATCH' ? 'SUCCEEDED' : 'OUTCOME_UNKNOWN',
-        );
+        assert.equal(winnerRequest.cachedResult, null);
       }
+      assert.deepEqual(ledger.store.getDurableExecutionSnapshot(), winnerSnapshot);
+      assert.deepEqual(ledger.store.getRequest(requestKey), winnerRequest);
       assert.equal(calls, 1);
-      assert.equal(aborts, winner === 'OUTCOME_UNKNOWN' ? 1 : 0);
+      assert.equal(aborts, 0);
       await owner.close();
     });
   }
@@ -1507,9 +1528,13 @@ test('before-commit failure invokes no callback and owner remains fail-closed', 
   let armed = false;
   let attempts = 0;
   let callbackCalls = 0;
+  let ownershipClaims = 0;
   const ledger = initializedLedger(t, {
     configuration: {
       testHooks: {
+        afterCommit({ operation, changed }) {
+          if (armed && changed && operation === 'claimDurableExecutionOwnership') ownershipClaims += 1;
+        },
         beforeCommit({ operation }) {
           if (armed && operation === 'prepareDurableExecution') {
             attempts += 1;
@@ -1520,6 +1545,7 @@ test('before-commit failure invokes no callback and owner remains fail-closed', 
     },
   });
   const before = ledger.store.load();
+  const beforeExecution = ledger.store.getDurableExecutionSnapshot().executionState;
   const owner = createDurableServiceCreditExecutionOwner({
     store: ledger.store,
     execute: () => { callbackCalls += 1; return callbackResult(); },
@@ -1530,9 +1556,16 @@ test('before-commit failure invokes no callback and owner remains fail-closed', 
     selectedDurationMs: 1_000,
   }), 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
   armed = false;
+  assert.equal(ownershipClaims, 1);
   assert.equal(attempts, 1);
   assert.equal(callbackCalls, 0);
-  assert.deepEqual(ledger.store.load(), before);
+  const after = ledger.store.load();
+  assert.equal(after.revision, before.revision + 1);
+  assert.deepEqual(after.state, before.state);
+  assert.deepEqual(ledger.store.getDurableExecutionSnapshot(), {
+    revision: after.revision,
+    executionState: beforeExecution,
+  });
   await owner.close();
 });
 
