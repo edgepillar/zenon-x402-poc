@@ -10,7 +10,7 @@ import { issuedProviderRecoveryDataFixture as modelFixture } from './issued-prov
 const F=Object.freeze,checks=[];
 function check(id,run){checks.push(F({id,run}));}
 function fixture(options={},shared=null){
- const s=shared??{revision:0,ledgerState:F({declaredOpaqueLedger:true}),executionState:F({declaredOpaqueState:true}),claims:0,reads:0,entries:0,writes:0,known:F({declaredRefusal:true})};
+ const s=shared??{revision:0,ledgerState:F({declaredOpaqueLedger:true}),executionState:F({executions:F([])}),claims:0,reads:0,entries:0,writes:0,known:F({declaredRefusal:true})};
  let owner;
  const port=F({readSnapshot:F(()=>{s.reads++;return options.read?options.read(s,owner):F({revision:s.revision,executionState:s.executionState});}),
   claim:F(input=>{s.claims++;if(options.claim)return options.claim(s,owner,input);
@@ -31,13 +31,38 @@ check('revision-owner-construction-is-inert-with-no-reusable-economic-authority'
  const f=fixture();assert.equal(f.s.reads+f.s.claims+f.s.entries,0);assert.deepEqual(Object.keys(f.owner),['call','assertCurrent','snapshot']);
  assert.equal(f.owner.snapshot().authority,'NONE');assert.equal(f.owner.snapshot().automaticReclaim,false);assert.equal(f.owner.snapshot().revision,null);
 });
+check('revision-owner-pending-execution-refuses-transfer-until-the-original-run-finishes', () => {
+ const current = fixture();
+ current.claim();
+ const next = fixture({}, current.s);
+ for (const fencePhase of ['PREPARED', 'MAY_HAVE_STARTED']) {
+  current.s.executionState = F({executions: F([F({fencePhase, terminalClassification: 'NONE'})])});
+  assert.equal(next.claim(), null);
+  assert.equal(next.owner.snapshot().revision, null);
+  assert.equal(next.owner.snapshot().held, false);
+  assert.equal(current.s.revision, 1);
+  assert.equal(current.owner.assertCurrent(), undefined);
+ }
+ current.s.executionState = F({executions: F([F({terminalClassification: 'SUCCEEDED'})])});
+ assert.equal(current.write().revision, 2);
+ assert.equal(next.claim().revision, 3);
+ assert.throws(() => current.owner.assertCurrent());
+});
+check('revision-owner-malformed-busy-claim-retires-the-contender', () => {
+ for (const change of [{revision: 1}, {executionState: F({executions: F([])})}]) {
+  const contender = fixture({claim: () => F({disposition: 'BUSY', revision: 0, executionState: null, ...change})});
+  assert.throws(() => contender.claim());
+  assert.equal(contender.owner.snapshot().held, true);
+  assert.equal(contender.s.writes, 0);
+ }
+});
 check('revision-owner-first-initialized-read-claims-once-and-requires-readback',()=>{
  const f=fixture(),state=f.s.executionState,r=f.claim();assert.equal(r.revision,1);assert.equal(r.executionState,state);
  assert.equal(f.s.claims,1);assert.equal(f.s.reads,2);assert.equal(f.owner.snapshot().claimed,true);assert.equal(f.owner.snapshot().held,false);
 });
 check('revision-owner-disabled-execution-does-not-claim-or-initialize',()=>{
  const f=fixture();f.s.executionState=null;assert.equal(f.claim().executionState,null);assert.equal(f.s.claims,0);assert.equal(f.owner.snapshot().claimed,false);
- f.s.revision=4;f.s.executionState=F({declaredExplicitInitialization:true});assert.equal(f.claim().revision,5);assert.equal(f.s.claims,1);
+ f.s.revision=4;f.s.executionState=F({executions:F([])});assert.equal(f.claim().revision,5);assert.equal(f.s.claims,1);
 });
 check('revision-owner-repeated-current-reads-never-reclaim',()=>{
  const f=fixture();f.claim();for(let i=0;i<4;i++)assert.equal(f.claim().revision,1);assert.equal(f.s.claims,1);
@@ -155,7 +180,7 @@ check('revision-owner-retired-worker-cannot-reserve-from-the-actual-memory-ledge
  assert.equal(reservations,0);assert.equal(canonicalJson(base.ledger.m.exportState()),before);assert.equal(base.s.debits+base.s.executions,0);await base.root.close();
 });
 check('revision-owner-pure-claim-selector-retains-exact-ledger-and-execution-objects',()=>{
- const ledger=F({declaredUnits:100}),execution=F({declaredOriginalPending:true}),r=selectClaim(F({revision:7,ledgerState:ledger,executionState:execution}),7);
+ const ledger=F({declaredUnits:100}),execution=F({executions:F([F({terminalClassification:'SUCCEEDED'})])}),r=selectClaim(F({revision:7,ledgerState:ledger,executionState:execution}),7);
  assert.equal(r.disposition,'APPLIED');assert.equal(r.nextRevision,8);assert.equal(r.ledgerState,ledger);assert.equal(r.executionState,execution);assert.equal(r.authority,'NONE');
 });
 check('revision-owner-pure-claim-selector-stale-input-produces-no-write-candidate',()=>{
@@ -165,7 +190,7 @@ check('revision-owner-pure-claim-selector-does-not-initialize-a-disabled-contrac
  const r=selectClaim(F({revision:8,ledgerState:F({}),executionState:null}),8);assert.equal(r.disposition,'DISABLED');assert.equal(r.nextRevision,null);assert.equal(r.ledgerState,null);
 });
 check('revision-owner-pure-claim-selector-rejects-revision-exhaustion',()=>{
- assert.throws(()=>selectClaim(F({revision:Number.MAX_SAFE_INTEGER,ledgerState:F({}),executionState:F({})}),Number.MAX_SAFE_INTEGER));
+ assert.throws(()=>selectClaim(F({revision:Number.MAX_SAFE_INTEGER,ledgerState:F({}),executionState:F({executions:F([])})}),Number.MAX_SAFE_INTEGER));
 });
 check('revision-owner-pure-claim-selector-rejects-accessors-without-hooks',()=>{
  let hooks=0;const value={revision:0,ledgerState:F({})};Object.defineProperty(value,'executionState',{enumerable:true,get(){hooks++;throw Error();}});F(value);

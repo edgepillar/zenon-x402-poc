@@ -1190,9 +1190,10 @@ export function createDurableServiceCreditExecutionOwner(options) {
   function performRun(input) {
     try {
       const snapshotValue = invokeStore('getDurableExecutionSnapshot', []);
-      if (typeof snapshotValue === 'string') {
+      if (snapshotValue === null || typeof snapshotValue === 'string') {
         releaseActive();
-        return REFLECT_APPLY(PROMISE_RESOLVE, NATIVE_PROMISE, [result(snapshotValue)]);
+        const status = snapshotValue ?? 'RECOVERY_REQUIRED';
+        return REFLECT_APPLY(PROMISE_RESOLVE, NATIVE_PROMISE, [result(status)]);
       }
       const snapshot = captureTrustedObject(snapshotValue, SNAPSHOT_RECEIPT_KEYS);
       if (!NUMBER_IS_SAFE_INTEGER(snapshot.revision) || snapshot.revision < 0) latchAndThrow();

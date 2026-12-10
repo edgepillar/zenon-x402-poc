@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
-import { selectServiceCreditExecutionOwnershipClaim } from './service-credit-execution-revision-owner.js';
+import {
+  hasNonterminalExecution,
+  selectServiceCreditExecutionOwnershipClaim,
+} from './service-credit-execution-revision-owner.js';
 import {
   closeSync,
   constants as fsConstants,
@@ -983,13 +986,6 @@ function hasNonterminalLedgerRequest(ledgerState) {
   return false;
 }
 
-function hasNonterminalExecution(executionState) {
-  for (let index = 0; index < executionState.executions.length; index += 1) {
-    if (executionState.executions[index].terminalClassification === 'NONE') return true;
-  }
-  return false;
-}
-
 function receipt(value) {
   return frozenSnapshot(value);
 }
@@ -1399,8 +1395,8 @@ export class ServiceCreditSqliteStore {
           revision: physicalEnvelope.revision, ledgerState: physicalEnvelope.ledgerState,
           executionState,
         }), expectedRevision);
-        if (claim.disposition === 'STALE') {
-          return { changed: false, result: receipt({ disposition: 'STALE',
+        if (claim.disposition === 'STALE' || claim.disposition === 'BUSY') {
+          return { changed: false, result: receipt({ disposition: claim.disposition,
             revision: physicalEnvelope.revision, executionState: null }) };
         }
         if (claim.disposition === 'DISABLED') failStore('SERVICE_CREDIT_STORE_DURABLE_EXECUTION_DISABLED');

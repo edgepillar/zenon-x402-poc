@@ -17,6 +17,16 @@ function fields(v,names,frozen=true){
 }
 function own(v,key){object(v,true);const d=D(v,key);if(!d?.enumerable||!Object.hasOwn(d,'value'))fail();return d.value;}
 function revision(v){if(!Number.isSafeInteger(v)||Object.is(v,-0)||v<0)fail();return v;}
+
+export function hasNonterminalExecution(executionState) {
+ const executions = own(executionState, 'executions');
+ if (!Array.isArray(executions)) fail();
+ for (let index = 0; index < executions.length; index += 1) {
+  if (own(executions[index], 'terminalClassification') === 'NONE') return true;
+ }
+ return false;
+}
+
 /** Pure claim selection used by the actual SQL transaction. It retains the
  * exact existing ledger/execution objects and selects no economic transition. */
 export function selectServiceCreditExecutionOwnershipClaim(value,expectedRevision){
@@ -25,6 +35,16 @@ export function selectServiceCreditExecutionOwnershipClaim(value,expectedRevisio
  if(r.executionState!==null)object(r.executionState);
  if(r.revision!==expectedRevision)return F({disposition:'STALE',revision:r.revision,nextRevision:null,ledgerState:null,executionState:null,authority:'NONE'});
  if(r.executionState===null)return F({disposition:'DISABLED',revision:r.revision,nextRevision:null,ledgerState:null,executionState:null,authority:'NONE'});
+ if (hasNonterminalExecution(r.executionState)) {
+  return F({
+   disposition: 'BUSY',
+   revision: r.revision,
+   nextRevision: null,
+   ledgerState: null,
+   executionState: null,
+   authority: 'NONE',
+  });
+ }
  if(r.revision===Number.MAX_SAFE_INTEGER)fail();
  return F({disposition:'APPLIED',revision:r.revision,nextRevision:r.revision+1,ledgerState:r.ledgerState,executionState:r.executionState,authority:'NONE'});
 }
@@ -45,7 +65,8 @@ function argumentsFor(name,args){
 }
 
 /** Revision control over fixed synchronous store ports. Construction is inert.
- * The first initialized snapshot takes one strict revision CAS. Foreign writes
+ * An idle initialized snapshot takes one strict revision CAS. A current
+ * BUSY receipt returns null without acquiring a revision. Foreign writes
  * retire this owner; observing their revision never acquires a replacement.
  * Store authentication, SQL durability, funding ownership and physical lifetime
  * remain the native host's. This controller grants no invocation authority. */
@@ -69,7 +90,12 @@ export function createServiceCreditExecutionRevisionOwner(port){
   const expected=own(before,'revision');if(expected===Number.MAX_SAFE_INTEGER)hold();
   let raw;claims++;try{raw=A(p.claim,undefined,[F({expectedRevision:expected})]);}catch(error){hold(error);}
   let r;try{r=fields(raw,['disposition','revision','executionState']);
-   if(r.disposition!=='APPLIED'||revision(r.revision)!==expected+1||r.executionState===null)fail();object(r.executionState,true);
+   const confirmed = revision(r.revision);
+   if (r.disposition === 'BUSY' && confirmed === expected && r.executionState === null) {
+    if (held || !invariant()) fail();
+    return null;
+   }
+   if(r.disposition!=='APPLIED'||confirmed!==expected+1||r.executionState===null)fail();object(r.executionState,true);
   }catch{hold(raw);}if(held)fail();if(!invariant())hold();at=r.revision;
   const after=current();claimed=true;return after;
  }

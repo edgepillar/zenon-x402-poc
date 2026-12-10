@@ -1,14 +1,19 @@
 # Execution runtime revision ownership
 
-[36 new DATA cases passed](../qualification/execution-revision-owner.actual-local-result.json) over declared synchronous memory CAS ports. Another 1,813 retain exact source/runtime matches, for 1,849 distinct source-bound DATA controls. Four parser checks passed; 49 current source files have exact parser proofs. The actual SQL claim, native execution-owner binding, competing processes, Linux and physical release are NOT_ESTABLISHED. G0-G5 acceptance remains OPEN.
+The [retained qualification](../qualification/execution-revision-owner.actual-local-result.json) records 36 DATA cases over declared synchronous memory CAS ports and 1,813 earlier source-bound controls. The actual SQL claim, native execution-owner binding, competing processes, Linux and physical release are NOT_ESTABLISHED. G0-G5 acceptance remains OPEN.
 
 The existing durable runtime reads a fresh revision before each request. A CAS
 protects one transition; that fact alone does not establish runtime ownership.
 This candidate keeps the runtime's own revision instead of treating every fresh
 snapshot as renewed ownership. Native behavior remains unqualified.
 
-Construction remains inert. The first initialized execution snapshot performs
-one strict `claimDurableExecutionOwnership` CAS and exact readback. The existing
+Construction is inert. The first idle, initialized execution snapshot performs
+one strict `claimDurableExecutionOwnership` CAS and exact readback. While a
+PREPARED or MAY_HAVE_STARTED execution remains nonterminal, the transaction
+returns BUSY at the current revision. The competing runtime receives
+RECOVERY_REQUIRED and can make a later explicit request. The active runtime
+keeps its revision and can finish. Explicit restart recovery resolves a pending
+execution if its runtime has stopped. The existing
 compound row advances by one revision while retaining the exact ledger and
 execution state. No credit, request, generation, policy, schema or table changes.
 The pure claim selector used by the SQL transaction supplies the same objects;
