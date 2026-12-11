@@ -199,9 +199,9 @@ output remains redacted.
 The new closed output includes a bounded backend cached result, if available.
 `responseJson` is the exact already-recorded local response only when it also
 matches the cache and original funding context. A backend-only cache leaves
-`responseJson: null`; an HTTP body is not fabricated. UNAUTHORIZED, absent or
-unknown outcomes return no cache payload. Client reconciliation remains set
-even when the backend claims cached success. No result clears a HELD/UNKNOWN
+`responseJson: null` and requires client reconciliation even when no dispatch
+intent or uncertainty flag was retained by the payer. UNAUTHORIZED, absent or
+unknown outcomes return no cache payload. No result clears a HELD/UNKNOWN
 reservation, confirms delivery, renews authority or permits another dispatch.
 
 The existing checkpoint is checked around the combined query; the V6 core also
