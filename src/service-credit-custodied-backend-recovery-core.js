@@ -222,6 +222,9 @@ export function createServiceCreditCustodiedBackendRecoveryCore(client, backend,
             throw failure('ORIGINAL_PAYMENT_CHECKPOINT_CHANGED');
           }
           checkpoint = null;
+          const rechecked = readLocalRecord(LOCAL_READ, key);
+          if (closed) throw failure('CLOSED');
+          if (rechecked !== null) throw failure('CLIENT_BINDING_CHANGED');
         }
         return view('CLIENT_ORIGINAL_NOT_RECORDED');
       }

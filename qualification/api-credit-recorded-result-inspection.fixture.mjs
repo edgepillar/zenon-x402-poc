@@ -56,7 +56,8 @@ export async function resultInspectionFixture(options={}){
   openPayer:F((manifest,backend)=>{
    assert.equal(backend,r.backendHandle);r.trace.push('payer-open');
    const localClient=F({
-    readOriginalRecoveryState:F(given=>{assert.deepEqual(given,key);r.localReads++;if(!r.epochCurrent||r.localClosed)throw Error('declared stale owner');return options.absentOriginal?null:r.local;}),
+    readOriginalRecoveryState:F(given=>{assert.deepEqual(given,key);r.localReads++;if(!r.epochCurrent||r.localClosed)throw Error('declared stale owner');
+     if(options.readLocal)return options.readLocal(r);return options.absentOriginal?null:r.local;}),
     readOriginal:F(()=>r.local.original),readOriginalRecoveryKeys:F(()=>F([key])),
     readOriginalPaymentCheckpoint:F(pins=>{r.checkpointReads++;assert.deepEqual(pins,packet.expectedPins);
      if(options.changedCheckpoint&&r.checkpointReads>=2)return F({...checkpoint,authorization:'changed'});return checkpoint;}),
