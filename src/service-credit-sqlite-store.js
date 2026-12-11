@@ -1137,11 +1137,13 @@ export class ServiceCreditSqliteStore {
       before,
     );
     try {
+      // Schema and ledger validation need a committed snapshot. The eventual
+      // writer takes its own reservation when it actually changes the ledger.
       store.#runTransaction('openExisting', () => {
         store.#validateDatabase();
         store.#readLedger();
         return null;
-      });
+      }, 'BEGIN');
       store.#refreshIdentity();
       return store;
     } catch (error) {

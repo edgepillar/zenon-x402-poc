@@ -2090,33 +2090,34 @@ test('a SQLite reserved writer leaves the exact committed replay readable after 
   const first = await owner.run(input);
   assert.equal(first.status, 'SUCCEEDED');
   const before = ledger.store.getDurableExecutionSnapshot();
+  const stored = ledger.store.getOriginalRequestExecutionSnapshot(input.request);
+  assert.equal(stored.request.state, REQUEST_STATE.SUCCEEDED);
+  assert.equal(stored.execution.terminalClassification, 'SUCCEEDED');
   await owner.close();
   ledger.store.close();
 
   const attempted = [];
-  const reopened = ServiceCreditSqliteStore.openExisting({
-    ...ledger.config,
-    testHooks: {
-      beforeBegin({ operation }) {
-        if (operation === 'prepareDurableExecution' || operation === 'readDurableExecutionPreparation') {
-          attempted.push(operation);
-        }
-      },
-    },
-  });
-  t.after(() => safeClose(reopened));
-  const stored = reopened.getOriginalRequestExecutionSnapshot(input.request);
-  assert.equal(stored.request.state, REQUEST_STATE.SUCCEEDED);
-  assert.equal(stored.execution.terminalClassification, 'SUCCEEDED');
   let callbacks = 0;
-  const reader = createDurableServiceCreditExecutionOwner({
-    store: reopened,
-    execute: () => { callbacks += 1; return callbackResult(); },
-  });
-  t.after(() => reader.close());
+  let reopened;
   const blocker = new DatabaseSync(ledger.config.databasePath);
   try {
     blocker.exec('BEGIN IMMEDIATE');
+    reopened = ServiceCreditSqliteStore.openExisting({
+      ...ledger.config,
+      testHooks: {
+        beforeBegin({ operation }) {
+          if (operation === 'prepareDurableExecution' || operation === 'readDurableExecutionPreparation') {
+            attempted.push(operation);
+          }
+        },
+      },
+    });
+    t.after(() => safeClose(reopened));
+    const reader = createDurableServiceCreditExecutionOwner({
+      store: reopened,
+      execute: () => { callbacks += 1; return callbackResult(); },
+    });
+    t.after(() => reader.close());
     assert.deepEqual(reopened.getOriginalRequestExecutionSnapshot(input.request), stored);
     assert.throws(() => reopened.getOriginalRequestExecutionSnapshot({
       ...input.request, canonicalBodyDigest: digest('c'),
