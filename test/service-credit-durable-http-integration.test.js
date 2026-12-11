@@ -6,6 +6,7 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import { canonicalJson } from '../src/canonical.js';
 import {
@@ -940,6 +941,51 @@ test('two durable HTTP sessions converge an overlapping identical request throug
   await firstSession.close();
   await secondSession.close();
   secondStore.close();
+});
+
+test('a fresh durable HTTP session replays the committed response during a peer writer reservation', async t => {
+  const ledger = await fundedLedger(t, { label: 'replay-with-writer' });
+  const grantId = ledger.activated.grant.grantId;
+  const signed = signedRequest(ledger.capability, grantId, 'request.integration.replay-with-writer');
+  let executions = 0;
+  const execute = () => {
+    executions += 1;
+    return { resultCode: 'service.integration.replay-with-writer' };
+  };
+
+  const firstSession = createSession(ledger.store, execute);
+  t.after(() => firstSession.close());
+  const first = await startDirectExchange(firstSession.handle, signed.authorization).done;
+  assert.equal(first.statusCode, 200);
+  assert.deepEqual(parsed(first), { ok: true, resultCode: 'service.integration.replay-with-writer' });
+  await firstSession.close();
+  const accounting = assertAccounting(ledger.store, grantId, { availableUnits: 5, consumedUnits: 2 });
+  const execution = ledger.store.getDurableExecutionSnapshot();
+  ledger.store.close();
+
+  const blocker = new DatabaseSync(ledger.cleanConfiguration.databasePath);
+  try {
+    blocker.exec('BEGIN IMMEDIATE');
+    const reopened = ledger.open();
+    try {
+      const replaySession = createSession(reopened, execute);
+      try {
+        const replay = await startDirectExchange(replaySession.handle, signed.authorization).done;
+        assert.deepEqual(replay, first);
+        assert.equal(executions, 1);
+        assert.equal(blocker.isTransaction, true);
+        assert.deepEqual(reopened.load(), accounting.snapshot);
+        assert.deepEqual(reopened.getDurableExecutionSnapshot(), execution);
+      } finally {
+        await replaySession.close();
+      }
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    if (blocker.isTransaction) blocker.exec('ROLLBACK');
+    blocker.close();
+  }
 });
 
 test('callback-context close rejects before an already-pending external close can be reused', async t => {
