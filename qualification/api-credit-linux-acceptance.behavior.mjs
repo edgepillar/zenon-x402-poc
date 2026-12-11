@@ -28,6 +28,7 @@ async function fixture() {
     const selection = copy(r.raw.selection), rawRecovery = copy(r.raw);
     rawRecovery.payerOptions.allowedRoot = profile.configuration.storeOptions.allowedRoot;
     rawRecovery.payerOptions.databasePath = profile.configuration.storeOptions.databasePath;
+    rawRecovery.payerOptions.custodyPolicy = copy(profile.configuration.storeOptions.custodyPolicy);
     rawRecovery.backendOptions.databasePath = rawRecovery.payerOptions.allowedRoot + '/backend.sqlite';
     const commands = [command('prepare', 'prepare', f.input),
       command('commit', 'commit', { expectedPins: r.packet.expectedPins, originalGrantQueryProfile: ready.text }),
@@ -141,6 +142,15 @@ check('fresh-read-cannot-select-a-second-request-or-a-new-proof', async () => {
 });
 check('fresh-read-must-reopen-the-original-payer-file', async () => {
   await refused(f => { const r = JSON.parse(f.recoveryProfile); r.payerOptions.databasePath = r.payerOptions.allowedRoot + '/other.sqlite'; f.recoveryProfile = canonicalJson(r); });
+});
+check('fresh-read-must-use-the-payer-custody-policy-selected-before-funding', async () => {
+  const f = await fixture();
+  const recovery = JSON.parse(f.recoveryProfile);
+  assert.equal(capture(f).distinctRequests, 100);
+
+  recovery.payerOptions.custodyPolicy.maxRequests -= 1;
+  f.recoveryProfile = canonicalJson(recovery);
+  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
 });
 check('backend-only-cache-does-not-prove-the-retained-local-response', async () => {
   await refused(f => { const r = JSON.parse(f.recoveryReply); r.source = 'BACKEND_CACHE'; r.responseJson = null; f.recoveryReply = canonicalJson(r) + '\n'; });
