@@ -1,4 +1,5 @@
 import { types } from 'node:util';
+import { commitServiceCreditExecutionResult } from './service-credit-execution-contract.js';
 
 const F = Object.freeze, D = Object.getOwnPropertyDescriptor, A = Reflect.apply;
 const NP = Promise, PP = NP.prototype, THEN = D(PP, 'then'), CTOR = D(PP, 'constructor'), SPECIES = D(NP, Symbol.species);
@@ -71,7 +72,8 @@ function response(value, grantId) {
         || own(request, 'state') !== 'SUCCEEDED' || own(execution, 'terminalClassification') !== 'SUCCEEDED'
         || own(reference, 'grantId') !== grantId || own(reference, 'requestId') !== own(request, 'requestId')
         || own(reference, 'requestDigest') !== own(request, 'requestDigest')
-        || c.statusCode !== stored.statusCode || c.contentType !== stored.contentType || c.resultCode !== stored.resultCode) fail();
+        || c.statusCode !== stored.statusCode || c.contentType !== stored.contentType || c.resultCode !== stored.resultCode
+        || own(execution, 'resultCommitment') !== commitServiceCreditExecutionResult(c)) fail();
     return frame(200, { ok: true, resultCode: c.resultCode });
   }
   if (r.cachedResult !== null || !Object.hasOwn(RESPONSES, r.status)) fail(); return RESPONSES[r.status];
