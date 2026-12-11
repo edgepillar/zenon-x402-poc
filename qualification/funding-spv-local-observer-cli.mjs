@@ -1,7 +1,8 @@
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
-import { TextDecoder } from 'node:util';
+import { isDeepStrictEqual, TextDecoder } from 'node:util';
 
 import { buildFundingSpvCommitmentExpectations } from '../src/zenon/funding-spv-commitment-expectations.js';
 import { observeFundingSpvCommitmentFromLocalBundle } from '../src/zenon/funding-spv-local-observer.js';
@@ -38,19 +39,21 @@ export async function runFundingSpvLocalCommand(args, stdin, observe = observeFu
 
   const bounded = Object.hasOwn(selected, 'maximumOpenMs');
   if (Object.keys(selected).length !== (bounded ? 3 : 2)) refuse();
-  let result;
-  if (bounded) {
-    const budget = selected.maximumOpenMs;
-    if (!Number.isSafeInteger(budget) || budget < 1 || budget > 120000) refuse();
-    const deadline = started + budget;
-    if (performance.now() >= deadline) refuse();
-    result = await observe(selected.input, selected.configuration, deadline);
-    if (performance.now() >= deadline) refuse();
-  } else {
-    result = await observe(selected.input, selected.configuration);
-  }
-  if (result.status !== 'CONTENT_INCLUSION_OBSERVED' || result.authority !== 'NONE') refuse();
-  return JSON.stringify({ version: 1, status: result.status, authority: result.authority }) + '\n';
+  const budget = selected.maximumOpenMs;
+  if (bounded && (!Number.isSafeInteger(budget) || budget < 1 || budget > 120000)) refuse();
+  const deadline = bounded ? started + budget : Infinity;
+  const expectations = buildFundingSpvCommitmentExpectations(selected.input);
+  if (performance.now() >= deadline) refuse();
+  const result = bounded ? await observe(selected.input, selected.configuration, deadline)
+    : await observe(selected.input, selected.configuration);
+  const status = 'CONTENT_INCLUSION_OBSERVED', authority = 'NONE';
+  if (!isDeepStrictEqual(result, { status, authority, contextFingerprint: expectations.context_fingerprint,
+    verificationTip: expectations.verification_tip, target: expectations.targets[0] })) refuse();
+  if (!bounded) return JSON.stringify({ version: 1, status, authority }) + '\n';
+
+  const inputSha256 = createHash('sha256').update(raw).digest('hex');
+  if (performance.now() >= deadline) refuse();
+  return JSON.stringify({ version: 2, status, authority, inputSha256 }) + '\n';
 }
 
 if (import.meta.main) {

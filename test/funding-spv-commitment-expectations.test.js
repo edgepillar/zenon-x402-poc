@@ -312,18 +312,39 @@ test('the bounded observation command passes the remaining task allowance to the
   const started = performance.now();
   const json = Buffer.from(JSON.stringify({ input, configuration, maximumOpenMs: 60_000 }) + '\n');
   let calls = 0;
-  await runFundingSpvLocalCommand(['--observe'], [json], (actual, config, deadline) => {
+  const output = await runFundingSpvLocalCommand(['--observe'], [json], (actual, config, deadline) => {
     calls++;
     assert.deepEqual(actual, input);
     assert.deepEqual(config, configuration);
     assert.ok(deadline >= started + 60_000 && deadline <= performance.now() + 60_000);
-    return { status: 'CONTENT_INCLUSION_OBSERVED', authority: 'NONE' };
+    return observeFundingSpvCommitment(actual, matchedCapture);
   });
   assert.equal(calls, 1);
+  assert.deepEqual(JSON.parse(output), { version: 2, status: 'CONTENT_INCLUSION_OBSERVED', authority: 'NONE',
+    inputSha256: createHash('sha256').update(json).digest('hex') });
   for (const maximumOpenMs of [0, 120001, 1.5, true]) {
     const bytes = Buffer.from(JSON.stringify({ input, configuration, maximumOpenMs }) + '\n');
     await assert.rejects(runFundingSpvLocalCommand(['--observe'], [bytes],
       () => assert.fail('invalid allowance reached the observer')), /FUNDING_SPV_LOCAL_OBSERVATION_UNKNOWN/);
+  }
+});
+
+test('the observation command refuses a completion for a different selection', async () => {
+  const input = fixture(), configuration = localConfiguration();
+  const matched = await observeFundingSpvCommitment(input, matchedCapture);
+  for (const result of [
+    { status: matched.status, authority: matched.authority },
+    { ...matched, contextFingerprint: 'f'.repeat(64) },
+    { ...matched, verificationTip: { ...matched.verificationTip, height: matched.verificationTip.height + 1 } },
+    { ...matched, target: { ...matched.target, momentum_height: matched.target.momentum_height + 1 } },
+  ]) {
+    const bytes = Buffer.from(JSON.stringify({ input, configuration, maximumOpenMs: 60_000 }) + '\n');
+    let calls = 0;
+    await assert.rejects(runFundingSpvLocalCommand(['--observe'], [bytes], () => {
+      calls++;
+      return result;
+    }), /FUNDING_SPV_LOCAL_OBSERVATION_UNKNOWN/);
+    assert.equal(calls, 1);
   }
 });
 
