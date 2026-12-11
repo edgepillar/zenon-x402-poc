@@ -35,14 +35,15 @@ match the admitted input. The consumed profile can issue one fixed opener and
 enter it once; profile release or opening expiry prevents acquisition.
 
 The envelope and EOF pass DATA admission before the literal native file import.
-No wallet, key, SDK package, signer, transport, quote, work or payment path is
-selected. The actual file owner opens the existing private ledger and performs
-one selected signer-record read under its current epoch/profile checks.
+The inspection owner opens the existing private ledger with SQLite
+`query_only` enabled and checks it in deferred transactions. Its only
+application operations read retained history under the current epoch and
+profile. The Linux acceptance probe uses the same inspection owner.
 Versions 2 and 3 also bracket the same owner's spending-history loads with
 current-owner guards and apply the selected uncertainty-age limit. They keep
-UNKNOWN reservations unchanged, including after the escalation age. This
-is not SQLite readOnly: normal opening PRAGMAs/transactions remain real local
-operations. Neither physical checks nor owner tokens are an OS/same-user lease.
+UNKNOWN reservations unchanged, including after the escalation age. A
+reserved writer can coexist with these reads. The connection retains SQLite's
+normal rollback-journal recovery behavior when opening an existing file.
 
 Output is one bounded JSON record on the owned output FIFO only:
 

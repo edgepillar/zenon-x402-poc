@@ -45,8 +45,17 @@ export function openOriginalFundingSpendingSignerContextSqliteStore(database, pr
 export function openOriginalFundingSpendingGrantRecoverySqliteStore(database, profileInput) {
   if (arguments.length !== 2) fail('INPUT'); return openStore(database, profileInput, true, true, true);
 }
-function openStore(database, profileInput, signerCustodyEnabled, signerContextEnabled = false, grantRecoveryEnabled = false) {
+
+/** Observe retained history on a dedicated query-only connection. */
+export function openOriginalFundingSpendingInspectionSqliteStore(database, profileInput, spendingStoreProfile) {
+  if (arguments.length !== 3
+      || (spendingStoreProfile !== 'SIGNER_CONTEXT_V1' && spendingStoreProfile !== 'GRANT_RECOVERY_V1')) fail('INPUT');
+  return openStore(database, profileInput, true, true, spendingStoreProfile === 'GRANT_RECOVERY_V1', true);
+}
+
+function openStore(database, profileInput, signerCustodyEnabled, signerContextEnabled = false, grantRecoveryEnabled = false, inspectionOnly = false) {
   const profile = captureOriginalFundingSpendingSqliteProfile(profileInput);
+  if (inspectionOnly && profile.mode !== 'OPEN_EXISTING') fail('INPUT');
   if (database === null || typeof database !== 'object' || types.isProxy(database) || Object.getPrototypeOf(database) !== DatabaseSync.prototype) fail('DATABASE');
   const policy = profile.policy, token = profile.ownerToken, policyJson = JSON.stringify(policy), cache = new Map();
   const selectedSignerSchema = signerContextEnabled ? SIGNER_CONTEXT_SCHEMA : SIGNER_SCHEMA;
@@ -62,6 +71,7 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
   function usable() { if (closed || held || busy) fail(closed ? 'CLOSED' : held ? 'HELD' : 'BUSY'); }
   function settings() {
     check(get('PRAGMA main.journal_mode').journal_mode === 'delete');
+    if (inspectionOnly) check(get('PRAGMA query_only').query_only === 1);
     check([2, 3].includes(get('PRAGMA main.synchronous').synchronous));
     check(get('PRAGMA temp_store').temp_store === 2 && get('PRAGMA foreign_keys').foreign_keys === 1);
     check(get('PRAGMA ignore_check_constraints').ignore_check_constraints === 0);
@@ -112,11 +122,13 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
     }
     lastRevision = state.revision; return { raw, state, signerRecords, grantRecords };
   }
-  function transaction(work, creating = false) {
-    usable(); busy = true; let began = false, committing = false;
+  function transaction(work, mode = 'WRITE') {
+    usable();
+    if (inspectionOnly && mode !== 'READ') fail('INSPECTION_ONLY');
+    busy = true; let began = false, committing = false;
     try {
-      exec('BEGIN IMMEDIATE'); began = true;
-      if (creating) {
+      exec(inspectionOnly ? 'BEGIN' : 'BEGIN IMMEDIATE'); began = true;
+      if (mode === 'CREATE') {
         settings(); check(all("SELECT name FROM main.sqlite_schema WHERE name NOT GLOB 'sqlite_*'").length === 0);
         for (const sql of schema.values()) exec(sql);
         run('INSERT INTO main.original_spending_meta_v1 VALUES(1,1,?,?,?,?)', token.storeId, policyJson, token.ownerId, token.epoch);
@@ -133,12 +145,12 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
       fail(committing ? 'COMMIT_UNKNOWN' : 'STORE_UNAVAILABLE');
     } finally { busy = false; retire(); }
   }
-  try { transaction(() => undefined, profile.mode === 'CREATE_NEW'); }
+  try { transaction(() => undefined, profile.mode === 'CREATE_NEW' ? 'CREATE' : 'READ'); }
   catch { fail('OPEN_REFUSED'); }
   function account(value) { if (value !== policy.accountId) fail('ACCOUNT'); }
   return F({
     load(accountId) {
-      if (arguments.length !== 1) fail('INPUT'); account(accountId); return transaction(current => current.raw);
+      if (arguments.length !== 1) fail('INPUT'); account(accountId); return transaction(current => current.raw, 'READ');
     },
     compareAndSwap(accountId, expected, proposed) {
       if (arguments.length !== 3) fail('INPUT'); account(accountId); usable();
@@ -180,7 +192,7 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
       },
       readSignerRecord(paymentId) {
         if (arguments.length !== 1 || typeof paymentId !== 'string' || /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/.exec(paymentId)?.[0] !== paymentId) fail('INPUT');
-        return transaction(current => current.signerRecords.get(paymentId)?.raw ?? null);
+        return transaction(current => current.signerRecords.get(paymentId)?.raw ?? null, 'READ');
       },
     } : {}),
     ...(grantRecoveryEnabled ? {
@@ -197,7 +209,7 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
       },
       readGrantQuery(paymentId) {
         if (arguments.length !== 1 || typeof paymentId !== 'string' || /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/.exec(paymentId)?.[0] !== paymentId) fail('INPUT');
-        return transaction(current => current.grantRecords.get(paymentId)?.raw ?? null);
+        return transaction(current => current.grantRecords.get(paymentId)?.raw ?? null, 'READ');
       },
     } : {}),
     transferOwnership(nextOwnerId) {

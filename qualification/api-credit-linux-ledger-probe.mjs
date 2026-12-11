@@ -34,11 +34,11 @@ try {
   // The provider owner must close successfully before acquiring the spending
   // owner. Use the actual four-table grant-recovery profile used by the product;
   // do not downgrade to the three-table signer-only profile.
-  const { openOriginalFundingSpendingGrantRecoveryFileOwner } = await import('../src/original-funding-spending-file-owner.js');
+  const { openOriginalFundingSpendingInspectionFileOwner } = await import('../src/original-funding-spending-file-owner.js');
   requireOpening();
   const retained = readApiCreditAcceptanceSignerSpending(selection, Object.freeze({
     openers: Object.freeze({ signerContext: Object.freeze(() => { throw new TypeError('UNSELECTED_SCHEMA'); }),
-      grantRecovery: Object.freeze(configuration => openOriginalFundingSpendingGrantRecoveryFileOwner(configuration)) }),
+      grantRecovery: Object.freeze(configuration => openOriginalFundingSpendingInspectionFileOwner(configuration, 'GRANT_RECOVERY_V1')) }),
     requireOpening, readDay: Object.freeze(() => captureApiCreditOperatorUtcDay(Date.now())),
   }));
   requireOpening();
