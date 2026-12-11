@@ -78,7 +78,7 @@ check('exact-checkpoint-redacted-owner-rechecks-an-absent-original-without-query
   if (changedCheckpoint) await assert.rejects(redacted(r));
   else assert.equal((await redacted(r)).status, 'CLIENT_ORIGINAL_NOT_RECORDED');
   assert.equal(r.checkpointReads, 2);
-  assert.equal(r.localReads, 1);
+  assert.equal(r.localReads, changedCheckpoint ? 1 : 2);
   assert.equal(r.backendReads, 0);
   assert.equal(r.payerCloseCalls, 1);
   assert.equal(r.backendCloseCalls, 1);
@@ -172,6 +172,30 @@ check('exact-checkpoint-absent-original-still-has-before-and-after-byte-witnesse
 check('exact-checkpoint-drift-during-an-absent-original-observation-cannot-claim-matched-pins',async()=>{
  const r=await fixture({absentOriginal:true,changedCheckpoint:true});await assert.rejects(r.run());assert.equal(r.checkpointReads,2);assert.equal(r.backendReads,0);
  assert.equal(r.payerCloseCalls,1);assert.equal(r.backendCloseCalls,1);
+});
+check('exact-checkpoint-original-appearing-during-an-absence-read-refuses-and-fences-the-reader', async () => {
+ const r = await opened({ readLocal: state => state.localReads === 1 ? null : state.local });
+ const before = JSON.stringify(r.model.exportState());
+ assert.throws(() => query(r), { code: 'SERVICE_CREDIT_CUSTODIED_BACKEND_RECOVERY_CLIENT_BINDING_CHANGED' });
+ assert.equal(r.checkpointReads, 2);
+ assert.equal(r.localReads, 2);
+ assert.equal(r.backendReads, 0);
+ assert.equal(r.connection.snapshot().unavailable, true);
+ assert.throws(() => query(r), { code: 'SERVICE_CREDIT_CUSTODIED_BACKEND_RECOVERY_UNAVAILABLE' });
+ assert.equal(r.localReads, 2);
+ unchanged(r, before);
+ await stopped(r);
+});
+check('exact-checkpoint-unjoined-absence-recheck-withholds-output-and-holds-the-borrowed-backend', async () => {
+ const r = await fixture({ readLocal: state => state.localReads === 1 ? null : Promise.resolve(null) });
+ const result = await r.coordinate();
+ assert.equal(result.status, 'CLOSE_UNKNOWN');
+ assert.equal(r.checkpointReads, 2);
+ assert.equal(r.localReads, 2);
+ assert.equal(r.backendReads, 0);
+ assert.equal(r.writes.length, 0);
+ assert.equal(r.payer.snapshot().readCompletionUnknown, true);
+ assert.equal(r.backendCloseCalls, 0);
 });
 check('exact-checkpoint-post-query-checkpoint-drift-refuses-result-without-repeating-the-query',async()=>{
  const r=await fixture({changedCheckpoint:true});await assert.rejects(r.run());assert.equal(r.checkpointReads,2);assert.equal(r.backendReads,1);assert.equal(r.payerCloseCalls,1);
