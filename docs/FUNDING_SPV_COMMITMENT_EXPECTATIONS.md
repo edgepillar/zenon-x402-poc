@@ -45,10 +45,31 @@ commitment index zero. Give the SPV observer a bundle with exactly one
 commitment and retain the verifier's actual completion status. Treat both
 the expectations JSON and the local report as private.
 
-An SPV match can establish content inclusion under the accepted trust inputs.
-Signature authentication, canonicality, consensus finality, balances, funding
-acceptance, grant authority and service dispatch are separate decisions. The
-builder only prepares expectations and neither invokes the verifier nor
-consumes a report. Current checks use synthetic in-memory checkpoints. A
-real observer/verifier run with the selected trust inputs remains an
-acceptance step.
+## Consume one owned observer invocation
+
+`observeFundingSpvCommitment(input, runObserver)` accepts the same input as
+the expectations builder. It calls the supplied process owner once with a
+frozen selection containing `mode: 'LOCAL_RETAINED_ONLY'`, the fixed
+`command`, the selected `contextFingerprint`, and `expectationsJson`. Use
+those exact expectations bytes and context in the reviewed observer's local
+proof-bundle invocation. The process owner supplies the selected binaries,
+trust inputs, state, bundle and managed private directory. It captures the
+same invocation's actual `exitCode` and `signal`, reports whether both output
+streams reached EOF as `stdoutComplete` and `stderrComplete`, and returns
+`stdout` as the complete UTF-8 summary with its trailing newline. Bound the
+capture at 1,024 bytes of stdout before returning it. The bridge rejects a
+failed process or an incomplete capture even if it contains a matched result.
+
+The pinned SPV consumer checks the actual proof, target, tip and trust
+contract. The x402 bridge compares the fixed local observer summary and its
+one-target count, then associates the observation with the originally
+selected target and no application authority. The summary omits target
+identities, so the process owner must bind it to the exact invocation. A
+saved or externally supplied success line cannot substitute for that capture.
+
+A match establishes content inclusion under the accepted trust inputs.
+Signature authentication, canonicality, consensus finality, balances,
+funding acceptance, grant authority and service dispatch are separate
+decisions. The application supplies the process owner. Current checks
+exercise the bridge with synthetic in-memory checkpoints and captures.
+An actual observer run with selected trust inputs remains open.
