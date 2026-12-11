@@ -251,29 +251,37 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                     peer.require_running(); peer.watch(selector)
                 for key, events in selector.select(min(0.05, max(0, deadline - time.monotonic()))):
                     require(time.monotonic() < deadline)
+                    if peer is not None and key.fd in peer.read_fds():
+                        peer.pump_read(key.fd)
+                        continue
+                    if events & selectors.EVENT_WRITE:
+                        try:
+                            count = os.write(key.fd, memoryview(payload)[offset:])
+                        except BlockingIOError:
+                            continue
+                        except BrokenPipeError:
+                            # Retain bounded diagnostic output from an early refusal.
+                            report["inputPipeClosedEarly"] = True
+                            selector.unregister(key.fileobj)
+                            child.stdin.close()
+                            continue
+                        require(count > 0)
+                        offset += count
+                        if offset == len(payload):
+                            selector.unregister(key.fileobj)
+                            child.stdin.close()
+                        continue
+                    target, label, cap = streams[key.fd]
                     try:
-                        if peer is not None and key.fd in peer.read_fds():
-                            peer.pump_read(key.fd); continue
-                        if events & selectors.EVENT_WRITE:
-                            try:
-                                count = os.write(key.fd, memoryview(payload)[offset:])
-                            except BrokenPipeError:
-                                # Retain bounded diagnostic output from an early refusal.
-                                report["inputPipeClosedEarly"] = True
-                                selector.unregister(key.fileobj)
-                                child.stdin.close()
-                                continue
-                            require(count > 0)
-                            offset += count
-                            if offset == len(payload):
-                                selector.unregister(key.fileobj); child.stdin.close()
-                        else:
-                            target, label, cap = streams[key.fd]; chunk = os.read(key.fd, 4096)
-                            if not chunk:
-                                selector.unregister(key.fd); continue
-                            target.write(chunk[:max(0, cap - sizes[label])]); sizes[label] += len(chunk); require(sizes[label] <= cap)
+                        chunk = os.read(key.fd, 4096)
                     except BlockingIOError:
                         continue
+                    if not chunk:
+                        selector.unregister(key.fd)
+                        continue
+                    accepted = chunk[:max(0, cap - sizes[label])]
+                    sizes[label] += len(chunk)
+                    require(target.write(accepted) == len(accepted) and sizes[label] <= cap)
             report["outputEOF"] = True
             remaining = deadline - time.monotonic()
             require(remaining > 0)
@@ -399,9 +407,9 @@ class ProviderProcess:
                 os.close(fd); self.fds.remove(fd)
             require(self.report["closeEntered"])
             return
-        left = max(0, reader["cap"] - reader["size"])
-        reader["stream"].write(chunk[:left]); reader["size"] += len(chunk)
-        require(reader["size"] <= reader["cap"])
+        accepted = chunk[:max(0, reader["cap"] - reader["size"])]
+        reader["size"] += len(chunk)
+        require(reader["stream"].write(accepted) == len(accepted) and reader["size"] <= reader["cap"])
         if reader is self.readers["stderr"]:
             self.errors.extend(chunk)
             require(b"HELD" not in self.errors and b"REFUSED" not in self.errors)
@@ -599,8 +607,9 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                             os.close(fd); all_fds.remove(fd)
                         continue
                     # Preserve the bounded offending prefix too; no unlimited drain.
-                    remaining = max(0, cap - sizes[label]); target.write(chunk[:remaining])
-                    sizes[label] += len(chunk); require(sizes[label] <= cap)
+                    accepted = chunk[:max(0, cap - sizes[label])]
+                    sizes[label] += len(chunk)
+                    require(target.write(accepted) == len(accepted) and sizes[label] <= cap)
                     if label == "stderr":
                         errors.extend(chunk)
                     if label == "output":

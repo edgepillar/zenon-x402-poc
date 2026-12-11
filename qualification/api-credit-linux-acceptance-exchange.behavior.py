@@ -18,8 +18,13 @@ CREDENTIAL = b"synthetic input"
 CLOSED = b"API_CREDIT_OPERATOR_CLOSED\n"
 
 
-def capture_file(files, name):
+def capture_file(files, name, *, incomplete=None):
     class EvidenceFile(io.BytesIO):
+        def write(self, data):
+            if incomplete == "blocked":
+                raise BlockingIOError("declared evidence write refusal")
+            return super().write(data[:-1] if incomplete == "short" else data)
+
         def close(self):
             if not self.closed:
                 files[name] = self.getvalue()
@@ -152,6 +157,84 @@ def dialogue(count, activate=False, *, marker=CLOSED):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
+        stage = runpy.run_path(str(HARNESS))["bounded_stage"]
+        for incomplete in ("short", "blocked"):
+            with self.subTest(incomplete=incomplete):
+                files, registrations = {}, {}
+                reply = b"{\"status\":\"declared\"}\n"
+                stream_read = Mock(side_effect=[BlockingIOError, reply, b""])
+                pipes = tuple(SimpleNamespace(fileno=lambda fd=fd: fd, close=lambda: None) for fd in (4, 5, 6))
+                child = SimpleNamespace(stdin=pipes[0], stdout=pipes[1], stderr=pipes[2],
+                                        pid=41, poll=lambda: None, wait=Mock(return_value=0))
+
+                def fd_for(member):
+                    return member if type(member) is int else member.fileno()
+
+                def register(member, mode):
+                    fd = fd_for(member)
+                    registrations[fd] = (SimpleNamespace(fd=fd, fileobj=member, data=None), mode)
+
+                def fresh(path):
+                    failure = incomplete if path.name == "preflight.stdout.private.json" else None
+                    return capture_file(files, path.name, incomplete=failure)
+
+                selector = SimpleNamespace(register=register, unregister=lambda member: registrations.pop(fd_for(member)),
+                                           get_map=lambda: registrations, select=lambda _: [next(iter(registrations.values()))],
+                                           close=registrations.clear)
+                with patch.dict(stage.__globals__, {
+                    "selectors": SimpleNamespace(DefaultSelector=lambda: selector, EVENT_WRITE=EVENT_WRITE, EVENT_READ=EVENT_READ),
+                    "os": SimpleNamespace(set_blocking=lambda *_: None, read=stream_read, write=lambda _, data: len(data)),
+                    "subprocess": SimpleNamespace(Popen=lambda *_args, **_kwargs: child, PIPE=None),
+                    "time": SimpleNamespace(monotonic=lambda: 0),
+                    "fresh_file": fresh,
+                }), self.assertRaises(BlockingIOError if incomplete == "blocked" else ValueError):
+                    stage("node", Path("/repo"), Path("/out"), b"{}", 5, {}, "preflight")
+                child.wait.assert_not_called()
+                self.assertEqual(stream_read.call_count, 2)
+                self.assertEqual(files["preflight.stdout.private.json"], b"" if incomplete == "blocked" else reply[:-1])
+                report = json.loads(files["preflight.process.private.json"])
+                self.assertEqual(report["status"], "UNKNOWN")
+                self.assertEqual(report["stdoutBytes"], len(reply))
+                self.assertFalse(report["outputEOF"])
+                self.assertTrue(report["childObservedLive"])
+
+    def test_provider_accepts_a_reply_only_after_a_complete_log_write(self):
+        provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
+        reply = b"declared startup\n"
+        files = {}
+        for incomplete in ("short", "blocked"):
+            with self.subTest(incomplete=incomplete):
+                provider = provider_type("node", Path("."), Path("."), {}, 100, 5, {})
+                provider.waiting = reply
+                with capture_file(files, "provider-output", incomplete=incomplete) as output:
+                    provider.readers["output"] = {"fd": 4, "stream": output, "cap": len(reply), "size": 0}
+                    with patch.dict(provider.pump_read.__globals__, {"os": SimpleNamespace(read=lambda *_: reply)}), \
+                            self.assertRaises(BlockingIOError if incomplete == "blocked" else ValueError):
+                        provider.pump_read(4)
+                self.assertEqual(provider.waiting, reply)
+                self.assertEqual(provider.report["repliesMatched"], 0)
+                self.assertEqual(provider.report["status"], "UNKNOWN")
+
+    def test_buyer_refuses_a_reply_that_was_only_partly_logged(self):
+        for incomplete in ("short", "blocked"):
+            with self.subTest(incomplete=incomplete):
+                ports, commands, expected = dialogue(1)
+                files = {}
+
+                def fresh(path):
+                    failure = incomplete if path.name == "run.output.private.bin" else None
+                    return capture_file(files, path.name, incomplete=failure)
+
+                with patch.object(ports, "open_file", side_effect=fresh), \
+                        self.assertRaises(BlockingIOError if incomplete == "blocked" else ValueError):
+                    ports.exchange(self.harness, commands, expected)
+                report = ports.report
+                self.assertEqual(report["status"], "UNKNOWN")
+                self.assertEqual(report["commandsWritten"], 1)
+                self.assertEqual(report["repliesMatched"], 0)
+                self.assertEqual(files["run.output.private.bin"], b"" if incomplete == "blocked" else expected[0][:-2])
+
     def test_bounded_stage_reserves_all_evidence_before_launch(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
         for collision in ("process.private.json", "stdout.private.json", "stderr.private.bin"):

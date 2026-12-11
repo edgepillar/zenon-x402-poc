@@ -81,8 +81,32 @@ check('recorded-result-a-foreign-grant-never-enters-the-submission-callback',asy
  const r=await ready();await assert.rejects(r.root.submitOriginal(r.request('foreign',{grantId:'grant.foreign'})));assert.equal(r.submissions,0);await r.cleanup();
 });
 check('recorded-result-a-changed-original-cannot-reuse-or-poison-the-valid-result',async()=>{
- const r=await ready(),input=r.request();await r.root.submitOriginal(input);await assert.rejects(r.root.submitOriginal(r.request('request.1',{maxCostUnits:2})));
+ const r=await ready(),input=r.request();await r.root.submitOriginal(input);
+ await assert.rejects(r.root.submitOriginal(r.request('request.1',{maxCostUnits:2})), { code: 'ORIGINAL_CONFLICT' });
  assert.equal(r.root.inspect().recordedServiceResults.held,false);assert.equal((await r.root.submitOriginal(input)).replayed,true);assert.equal(r.submissions,1);await r.cleanup();
+});
+check('recorded-result-commit-readback-mismatch-holds-the-dispatch-owner', async () => {
+ const r = await ready();
+ const input = r.request();
+ const changed = r.request(input.requestId, { maxCostUnits: 2 }).originalRequestJson;
+ r.onRead = value => value === null ? null : F({
+  ...value, original: F({ ...value.original, originalRequestJson: changed }),
+ });
+ try {
+  await assert.rejects(r.root.submitOriginal(input), { code: 'UNKNOWN' });
+  assert.equal(r.completes, 1);
+  assert.equal(r.root.inspect().recordedServiceResults.held, true);
+  assert.equal(r.root.inspect().recordedServiceResults.recordedResults, 0);
+  const reads = r.reads;
+  r.onRead = null;
+  await assert.rejects(r.root.submitOriginal(input), { code: 'INPUT_OR_UNAVAILABLE' });
+  await assert.rejects(r.root.submitOriginal(r.request('another')), { code: 'INPUT_OR_UNAVAILABLE' });
+  assert.equal(r.submissions, 1);
+  assert.equal(r.reads, reads);
+  await assert.rejects(r.root.close(), { code: 'CLOSE_UNKNOWN' });
+ } finally {
+  await r.cleanup();
+ }
 });
 check('recorded-result-auth-metadata-must-match-before-history-is-read',async()=>{
  const r=await ready(),input=r.request();input.authorizationHeader=r.request('other').authorizationHeader;await assert.rejects(r.root.submitOriginal(input));assert.equal(r.reads+r.submissions,0);await r.cleanup();

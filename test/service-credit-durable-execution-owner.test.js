@@ -1906,6 +1906,7 @@ const PROCESS_RACE_SOURCE = String.raw`
   let owner;
   let input;
   let callbackCalls = 0;
+  let snapshotBarrierPassed = false;
   process.on('message', async message => {
     if (message.type === 'initialize') {
       let firstSnapshot = true;
@@ -1927,6 +1928,7 @@ const PROCESS_RACE_SOURCE = String.raw`
               if (process.hrtime.bigint() >= deadline) throw new Error('snapshot barrier timeout');
               Atomics.wait(pause, 0, 0, 10);
             }
+            snapshotBarrierPassed = true;
           },
         },
       });
@@ -1955,18 +1957,22 @@ const PROCESS_RACE_SOURCE = String.raw`
     }
     await owner.close();
     store.close();
-    process.send({ type: 'done', status, callbackCalls }, () => process.disconnect());
+    process.send({ type: 'done', status, callbackCalls, snapshotBarrierPassed }, error => {
+      if (error) process.exitCode = 1;
+      if (process.connected) process.disconnect();
+    });
   });
 `;
 
-function processRace(config, inputs) {
+function processRace(config, inputs, signal) {
   return new Promise((resolveRace, rejectRace) => {
+    signal.throwIfAborted();
     const children = [0, 1].map(() => spawn(process.execPath, [
       '--input-type=module',
       '--eval',
       PROCESS_RACE_SOURCE,
     ], {
-      cwd: process.cwd(),
+      cwd: new URL('..', import.meta.url),
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     }));
     const outcomes = new Array(children.length);
@@ -1974,6 +1980,8 @@ function processRace(config, inputs) {
     let closed = 0;
     let failure;
     const timer = setTimeout(() => abortRace(new Error('race timeout')), 15_000);
+    const onAbort = () => abortRace(new Error('race cancelled'));
+    signal.addEventListener('abort', onAbort, { once: true });
     function abortRace(error) {
       if (failure) return;
       failure = error;
@@ -1984,13 +1992,14 @@ function processRace(config, inputs) {
     }
     children.forEach((child, index) => {
       child.on('error', abortRace);
-      child.once('close', (code, signal) => {
-        if (code !== 0 || signal !== null || !outcomes[index]) {
+      child.once('close', (code, exitSignal) => {
+        if (code !== 0 || exitSignal !== null || !outcomes[index]) {
           abortRace(new Error(`race child ${index} exited without a complete result`));
         }
         closed += 1;
         if (closed !== children.length) return;
         clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
         if (failure) rejectRace(failure);
         else resolveRace(outcomes);
       });
@@ -2006,6 +2015,9 @@ function processRace(config, inputs) {
           }
         } else if (message?.type === 'done') {
           if (outcomes[index]) return abortRace(new Error('duplicate race result'));
+          if (message.snapshotBarrierPassed !== true || ready.size !== children.length) {
+            return abortRace(new Error('race result without both workers at the snapshot barrier'));
+          }
           outcomes[index] = { status: message.status, callbackCalls: message.callbackCalls };
         }
       });
@@ -2177,7 +2189,7 @@ test('real-process SQLite contention admits exactly one fresh callback fence win
           request: request(grantId, { requestId }),
           selectedDurationMs: 1_000,
         }));
-      const outcomes = await processRace(ledger.config, inputs);
+      const outcomes = await processRace(ledger.config, inputs, child.signal);
       assert.deepEqual(outcomes.toSorted((left, right) => left.status.localeCompare(right.status)), [
         { status: 'STALE', callbackCalls: 0 },
         { status: 'SUCCEEDED', callbackCalls: 1 },
