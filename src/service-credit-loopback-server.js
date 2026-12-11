@@ -153,6 +153,10 @@ function writeSocketResponse(socket, statusLine, body) {
 function sendResponse(response, statusCode, body) {
   try {
     if (response.destroyed || response.writableEnded) return;
+    if (response.headersSent) {
+      response.destroy();
+      return;
+    }
     response.statusCode = statusCode;
     response.sendDate = false;
     response.shouldKeepAlive = false;
