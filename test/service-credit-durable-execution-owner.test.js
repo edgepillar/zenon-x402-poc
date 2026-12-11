@@ -2161,6 +2161,8 @@ test('a SQLite reserved writer leaves the exact committed replay readable after 
   const first = await owner.run(input);
   assert.equal(first.status, 'SUCCEEDED');
   const before = ledger.store.getDurableExecutionSnapshot();
+  const beforeEnvelope = ledger.store.load();
+  const beforeMetadata = ledger.store.getMetadata();
   const stored = ledger.store.getOriginalRequestExecutionSnapshot(input.request);
   assert.equal(stored.request.state, REQUEST_STATE.SUCCEEDED);
   assert.equal(stored.execution.terminalClassification, 'SUCCEEDED');
@@ -2189,6 +2191,8 @@ test('a SQLite reserved writer leaves the exact committed replay readable after 
       execute: () => { callbacks += 1; return callbackResult(); },
     });
     t.after(() => reader.close());
+    assert.deepEqual(reopened.load(), beforeEnvelope);
+    assert.deepEqual(reopened.getMetadata(), beforeMetadata);
     assert.deepEqual(reopened.getOriginalRequestExecutionSnapshot(input.request), stored);
     assert.throws(() => reopened.getOriginalRequestExecutionSnapshot({
       ...input.request, canonicalBodyDigest: digest('c'),

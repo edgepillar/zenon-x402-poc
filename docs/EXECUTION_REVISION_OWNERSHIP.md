@@ -46,9 +46,10 @@ contender starts from a new snapshot. The read can fail if the writer blocks
 readers. Failures inside a write transaction follow the existing uncertainty rules.
 
 The recorded-only reader selects the original request and linked execution
-in one deferred read transaction. Opening an existing V2 store also validates
-the schema and ledger in a deferred transaction. A new connection can open
-and look up the committed original while a peer holds a writer reservation.
+in one deferred read transaction. Opening an existing V2 store, loading its
+ledger for recovery admission, and reading revision metadata also use deferred
+transactions. A new connection can open and look up the committed original
+while a peer holds a writer reservation.
 Actual mutations still reserve their writer inside their own transaction.
 An exact conflict or a missing request keeps its existing result, and the
 recorded-only read never enters preparation.

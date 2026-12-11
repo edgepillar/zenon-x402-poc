@@ -1903,13 +1903,15 @@ export class ServiceCreditSqliteStore {
   }
 
   load() {
+    // Recovery admission can read the last committed ledger under a peer's
+    // writer reservation, just like the subsequent exact original lookup.
     return this.#runPublicOperation(() => this.#runTransaction('load', () => {
       this.#validateDatabase();
       const { physicalEnvelope, ledgerStateJson } = this.#readLedger();
       return frozenSnapshot(publicEnvelopeFor(
         physicalEnvelope.revision, physicalEnvelope.ledgerState, ledgerStateJson,
       ));
-    }));
+    }, 'BEGIN'));
   }
 
   getMetadata() {
@@ -1925,7 +1927,7 @@ export class ServiceCreditSqliteStore {
         revision: publicEnvelope.revision,
         checksum: publicEnvelope.checksum,
       });
-    }));
+    }, 'BEGIN'));
   }
 
   close() {
