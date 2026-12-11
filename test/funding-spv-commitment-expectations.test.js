@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import test from 'node:test';
 
+import { runFundingSpvLocalCommand } from '../qualification/funding-spv-local-observer-cli.mjs';
 import { paymentIntentDigest } from '../src/canonical.js';
 import {
   captureOriginalPaymentCheckpoint, encodeOriginalPaymentCheckpoint,
@@ -9,6 +10,7 @@ import {
 import {
   buildFundingSpvCommitmentExpectations, observeFundingSpvCommitment,
 } from '../src/zenon/funding-spv-commitment-expectations.js';
+import { assertFundingSpvGenesisAnchor, buildFundingSpvLocalInvocation } from '../src/zenon/funding-spv-local-observer.js';
 import { computeZenonUnsignedUserSendHash } from '../src/zenon/transaction-planner.js';
 import { encodeB64Json } from '../src/x402-wire.js';
 
@@ -249,3 +251,149 @@ for (const [name, change] of Object.entries(incompleteObservations)) {
     await assert.rejects(observeFundingSpvCommitment(fixture(), () => capture), OBSERVATION_REJECTED);
   });
 }
+
+const LOCAL_REJECTED = { name: 'TypeError', message: 'funding_spv_local_observer_rejected' };
+const SCRATCH = '/managed scratch';
+const CONTEXT = 'e'.repeat(64);
+
+function localConfiguration() {
+  return {
+    observer: { path: '/reviewed/bin/observe-block', sha256: 'a'.repeat(64) },
+    verifier: { path: '/reviewed/bin/zenon-spv', sha256: 'b'.repeat(64) },
+    consumer: { path: '/reviewed/bin/consume-query-report', sha256: 'c'.repeat(64) },
+    genesisConfig: '/reviewed/genesis.json',
+    protocolProfile: '/reviewed/protocol.json',
+    schedule: '/reviewed/schedule.json',
+    state: '/reviewed/state.json',
+    bundle: '/reviewed/proof.json',
+    window: 'low',
+    retainHeaders: 256,
+    childTimeoutMs: 25_000,
+  };
+}
+
+test('the preparation command returns exactly the private bytes the observer expects', async () => {
+  const input = fixture();
+  const json = Buffer.from(JSON.stringify(input) + '\n');
+  const output = await runFundingSpvLocalCommand(
+    ['--prepare-expectations'], [json.subarray(0, 100), json.subarray(100)],
+    () => assert.fail('preparation must not launch an observer'),
+  );
+  assert.equal(output, JSON.stringify(buildFundingSpvCommitmentExpectations(input)) + '\n');
+});
+
+test('the observation command binds the input to the observer and reports only inclusion status', async () => {
+  const input = fixture();
+  const configuration = localConfiguration();
+  const json = Buffer.from(JSON.stringify({ input, configuration }) + '\n');
+  let calls = 0;
+  const output = await runFundingSpvLocalCommand(['--observe'], [json], (actual, config) => {
+    assert.deepEqual(actual, input);
+    assert.deepEqual(config, configuration);
+    return observeFundingSpvCommitment(actual, () => {
+      calls++;
+      return matchedCapture();
+    });
+  });
+  assert.equal(calls, 1);
+  assert.equal(output, '{"version":1,"status":"CONTENT_INCLUSION_OBSERVED","authority":"NONE"}\n');
+  await assert.rejects(runFundingSpvLocalCommand(['--observe'], [json], () => ({
+    status: 'CONTENT_INCLUSION_OBSERVED', authority: 'FUNDING',
+  })), /FUNDING_SPV_LOCAL_OBSERVATION_UNKNOWN/);
+});
+
+test('the observation command refuses malformed input before calling the process owner', async () => {
+  const json = JSON.stringify({ input: fixture(), configuration: localConfiguration() });
+  for (const payload of [
+    Buffer.from(json),
+    Buffer.from('{"input":null,' + json.slice(1) + '\n'),
+    Buffer.from(JSON.stringify({ ...JSON.parse(json), capture: matchedCapture() }) + '\n'),
+    Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(json + '\n')]),
+    Buffer.from([0xff]),
+    Buffer.alloc(256 * 1024 + 1, 0x20),
+  ]) {
+    await assert.rejects(runFundingSpvLocalCommand(['--observe'], [payload],
+      () => assert.fail('malformed input must not reach the observer')),
+    error => error.code !== 'ERR_ASSERTION');
+  }
+});
+
+test('an unspecified observation command refuses before reading stdin', async () => {
+  const stdin = {
+    [Symbol.asyncIterator]() { assert.fail('an invalid command must not read stdin'); },
+  };
+  await assert.rejects(runFundingSpvLocalCommand(['--observe', '--extra'], stdin),
+    /FUNDING_SPV_LOCAL_OBSERVATION_UNKNOWN/);
+});
+
+test('builds the fixed local command using the staged funding expectations and independent context', () => {
+  const input = localConfiguration();
+  const result = buildFundingSpvLocalInvocation(input, SCRATCH, CONTEXT);
+  assert.deepEqual(result, {
+    executable: input.observer.path,
+    observerSha256: input.observer.sha256,
+    genesisConfigPath: input.genesisConfig,
+    expectationsPath: SCRATCH + '/funding-spv-expectations.json',
+    timeoutMs: 53_000,
+    argv: [
+      '--verifier', input.verifier.path, '--verifier-sha256', input.verifier.sha256,
+      '--consumer', input.consumer.path, '--consumer-sha256', input.consumer.sha256,
+      '--command', 'verify-commitment',
+      '--genesis-config', input.genesisConfig, '--protocol-profile', input.protocolProfile,
+      '--schedule', input.schedule, '--state', input.state, '--bundle', input.bundle,
+      '--expectations', SCRATCH + '/funding-spv-expectations.json', '--private-dir', SCRATCH,
+      '--expect-context', CONTEXT, '--window', 'low', '--retain-headers', '256', '--timeout', '25000ms',
+    ],
+  });
+  assert.equal(Object.isFrozen(result.argv), true);
+});
+
+test('matches the verifier genesis anchor to the retained funding chain', () => {
+  const { chainProfile } = fixture().selection;
+  const anchor = { height: 1, header_hash: chainProfile.genesisMomentumHash, chain_id: 7 };
+  assert.doesNotThrow(() => assertFundingSpvGenesisAnchor(JSON.stringify(anchor, null, 2) + '\n', chainProfile));
+  const hexAlias = { ...anchor, header_hash: '0x' + anchor.header_hash.toUpperCase() };
+  assert.doesNotThrow(() => assertFundingSpvGenesisAnchor(JSON.stringify(hexAlias), chainProfile));
+
+  for (const drift of [{ chain_id: 8 }, { height: 2 }, { header_hash: CONTEXT }, { network: 'different' }]) {
+    assert.throws(() => assertFundingSpvGenesisAnchor(JSON.stringify({ ...anchor, ...drift }), chainProfile),
+      LOCAL_REJECTED);
+  }
+
+  const raw = JSON.stringify(anchor);
+  for (const invalid of [
+    raw.replace('{"height":1', '{"height":1,"height":1'),
+    raw.replace('"chain_id":7', '"chain_id":7e0'),
+    raw.replace('"height":1', '"height":1.0000000000000001'),
+    raw.replace('"chain_id":7', '"chain_id":"7"'),
+    raw + ' '.repeat(16 * 1024),
+  ]) {
+    assert.throws(() => assertFundingSpvGenesisAnchor(invalid, chainProfile), LOCAL_REJECTED);
+  }
+});
+
+const refusedLocalConfigurations = {
+  'RPC override': input => { input.rpc = 'https://unselected.example'; },
+  'command override': input => { input.command = 'verify-segment'; },
+  'expectations override': input => { input.expectations = '/other.json'; },
+  'relative binary path': input => { input.observer.path = './observe-block'; },
+  'noncanonical bundle path': input => { input.bundle = '/reviewed/../proof.json'; },
+  'invalid verifier digest': input => { input.verifier.sha256 = 'A'.repeat(64); },
+  'unsupported window': input => { input.window = 'auto'; },
+  'unbounded retention': input => { input.retainHeaders = 4097; },
+  'unbounded timeout': input => { input.childTimeoutMs = 60_001; },
+};
+
+for (const [name, change] of Object.entries(refusedLocalConfigurations)) {
+  test('refuses local observer configuration with ' + name, () => {
+    const input = localConfiguration();
+    change(input);
+    assert.throws(() => buildFundingSpvLocalInvocation(input, SCRATCH, CONTEXT), LOCAL_REJECTED);
+  });
+}
+
+test('requires the independent context and an absolute managed scratch path', () => {
+  const input = localConfiguration();
+  assert.throws(() => buildFundingSpvLocalInvocation(input, SCRATCH, undefined), LOCAL_REJECTED);
+  assert.throws(() => buildFundingSpvLocalInvocation(input, './scratch', CONTEXT), LOCAL_REJECTED);
+});

@@ -223,6 +223,26 @@ Declared pins establish byte equality, not operator identity or authenticity.
 | `providerActivation` | `provider-activation.json` | 1024 |
 | `negativeProfile` | `negative-profile.json` | 8192 |
 | `offerRefusalProfile` | `offer-refusal-profile.json` | 8192 |
+
+Manifest version 8 additionally requires a `fundingSpv` pin for the private
+`funding-spv.json` selection (up to 262144 bytes). The file contains the
+reviewed `selection` and local observer `configuration`. Pin the qualification
+[observer entry](../qualification/funding-spv-local-observer-cli.mjs), the
+[process owner](../src/zenon/funding-spv-local-observer.js) and the
+[expectations builder](../src/zenon/funding-spv-commitment-expectations.js) in
+`sourcePins`. The registered `funding-spv-expectations.json` must contain the
+exact staged expectations for the same original, as described in the
+[local SPV contract](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md).
+
+The runner joins the independently pinned COMMIT original to the same
+HANDOFF after the normal public preflight. The fixed observer reads the local
+bundle and verifies the selected genesis and context before provider startup
+or credential loading. The stage must complete with its exact one-target
+success output within the managed deadline. The private report records the
+observed inclusion and the selection and input pins. The authority stays
+`NONE`. Active-rule acceptance, signature authentication, canonicality and
+finality still need separate evidence. Manifest version 7 selects the
+existing flow without the SPV stage.
 | `providerTls` | `provider-tls.bin` | 131080 |
 | `credential` | `credential.bin` | exactly 32 |
 

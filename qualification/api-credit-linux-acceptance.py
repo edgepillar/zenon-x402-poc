@@ -40,6 +40,10 @@ NEGATIVE_CONTRACT = "qualification/api-credit-linux-negative-contract.mjs"
 NEGATIVE_REPLY = "qualification/api-credit-linux-negative-reply.mjs"
 NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
+FUNDING_SPV_ENTRY = "qualification/funding-spv-local-observer-cli.mjs"
+FUNDING_SPV_SOURCE_PINS = frozenset({FUNDING_SPV_ENTRY, "src/zenon/funding-spv-local-observer.js",
+                                    "src/zenon/funding-spv-commitment-expectations.js"})
+FUNDING_SPV_INPUT_CAP = 256 * 1024
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
 NEGATIVE_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation", "negativeProfile")
 
@@ -143,7 +147,7 @@ def save(path, value):
         write_json(out, value)
 
 
-def verify_sources(repo, rows):
+def verify_sources(repo, rows, extra_sources=()):
     require(type(rows) is list and 3 <= len(rows) <= 1024)
     catalog_paths = ("src/api-credit-module-catalog.json", "src/issued-provider-module-catalog.json")
     catalogs = {}
@@ -165,7 +169,8 @@ def verify_sources(repo, rows):
     require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
              PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
              "src/api-credit-native-package-admission.js", "src/issued-provider-native-package-admission.js",
-             "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js", *catalog_paths}.issubset(pins))
+             "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js", *catalog_paths,
+             *extra_sources}.issubset(pins))
     for catalog in catalogs.values():
         require(catalog["version"] == 1 and type(catalog["rows"]) is list and len(catalog["rows"]) <= 1024)
         for row in catalog["rows"]:
@@ -204,15 +209,18 @@ def fixture_paths(scratch, data):
 def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None):
     # Popen.communicate/run timeout helpers are deliberately avoided: run's
     # timeout can kill the child, and communicate accumulates complete output.
-    require(stage in ("preflight", "ledger-before", "ledger-after", "service-negatives"))
+    require(stage in ("preflight", "ledger-before", "ledger-after", "service-negatives", "funding-spv-local"))
     require((peer is not None) == (stage == "service-negatives"))
     require(time.monotonic() < deadline)
-    if stage != "preflight":
+    if stage not in ("preflight", "funding-spv-local"):
         remaining = int((deadline - time.monotonic()) * 1000)
         require(1 <= remaining <= 120000)
         payload = json.dumps({"version": 1, "maximumOpenMs": remaining, "selection": json.loads(payload)},
                              ensure_ascii=True, separators=(",", ":")).encode()
-    entry = PREFLIGHT if stage == "preflight" else NEGATIVE_PROBE if stage == "service-negatives" else LEDGER_PROBE
+    entry = {"preflight": PREFLIGHT, "service-negatives": NEGATIVE_PROBE, "funding-spv-local": FUNDING_SPV_ENTRY}.get(stage, LEDGER_PROBE)
+    arguments = [str(node), entry]
+    if stage == "funding-spv-local":
+        arguments.append("--observe")
     require(time.monotonic() < deadline)
     report = dict(status="UNKNOWN", pid=None, signalsSent=0, childExit=None, childObservedLive=None,
                   launchEntered=False, launchReturned=False, inputPipeClosedEarly=False, outputEOF=False)
@@ -231,14 +239,16 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                 peer.require_running()
             require(time.monotonic() < deadline)
             report["launchEntered"] = True
-            child = subprocess.Popen([str(node), entry], cwd=repo, env=environment,
+            child = subprocess.Popen(arguments, cwd=repo, env=environment,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      close_fds=True, shell=False)
             report.update(pid=child.pid, launchReturned=True)
             pipes = (child.stdin, child.stdout, child.stderr)
             for stream in pipes:
                 owned.callback(stream.close)
-            streams = {child.stdout.fileno(): (out, "stdout", 8192 if stage == "preflight" else 4096), child.stderr.fileno(): (err, "stderr", 128 if stage == "preflight" else 65536)}
+            stdout_cap = {"preflight": 8192, "funding-spv-local": 1024}.get(stage, 4096)
+            stderr_cap = 128 if stage in ("preflight", "funding-spv-local") else 65536
+            streams = {child.stdout.fileno(): (out, "stdout", stdout_cap), child.stderr.fileno(): (err, "stderr", stderr_cap)}
             for stream in pipes:
                 os.set_blocking(stream.fileno(), False)
             selector.register(child.stdin, selectors.EVENT_WRITE)
@@ -288,7 +298,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             child_exit = child.wait(timeout=remaining)
             report.update(childExit=child_exit, childObservedLive=False)
             require(offset == len(payload) and not report["inputPipeClosedEarly"] and child_exit == 0)
-            require(stage != "preflight" or sizes["stderr"] == 0)
+            require(stage not in ("preflight", "funding-spv-local") or sizes["stderr"] == 0)
             if peer is not None: peer.require_running()
         report["status"] = "BOUNDED_STAGE_PROCESS_PASS"
     finally:
@@ -662,13 +672,58 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         save(outdir / (name + ".process.private.json"), report)
 
 
+def funding_spv_payload(commands, selected_fixture):
+    def unique(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs))
+        return result
+
+    def decode(raw):
+        return json.loads(raw, object_pairs_hook=unique)
+
+    def encode(value, *, sort_keys=False):
+        return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=sort_keys,
+                          separators=(",", ":")).encode()
+
+    selected = decode(selected_fixture)
+    require(type(selected) is dict and set(selected) == {"selection", "configuration"})
+    selection, configuration = selected["selection"], selected["configuration"]
+    require(type(selection) is dict and type(configuration) is dict)
+    frames = commands.split(b"\n", 4)
+    require(len(frames) == 5)
+    commit, handoff = decode(frames[1]), decode(frames[3])
+    require(commit["operation"] == "commit" and handoff["operation"] == "handoff")
+    original = decode(commit["input"]["originalGrantQueryProfile"])["originalPayment"]
+    require(encode(original["expectedPins"], sort_keys=True) == encode(commit["input"]["expectedPins"], sort_keys=True)
+            and encode(original, sort_keys=True) == encode(handoff["input"]["originalPayment"], sort_keys=True))
+    timeout = configuration["childTimeoutMs"]
+    require(type(timeout) is int and 1 <= timeout <= 60000)
+    payload = encode(dict(input=dict(serializedCheckpoint=original["serializedCheckpoint"],
+                                     expectedPins=original["expectedPins"], selection=selection),
+                          configuration=configuration)) + b"\n"
+    require(len(payload) <= FUNDING_SPV_INPUT_CAP)
+    return payload, (2 * timeout + 3000) / 1000
+
+
+def observe_selected_funding_spv(node, repo, outdir, scratch, commands, selected, deadline, environment):
+    payload, seconds = funding_spv_payload(commands, selected)
+    require(time.monotonic() + seconds < deadline)
+    bounded_stage(node, repo, outdir, payload, deadline,
+                  {**environment, "SPV_TASK_SCRATCH": str(scratch)}, "funding-spv-local")
+    expected = b'{"version":1,"status":"CONTENT_INCLUSION_OBSERVED","authority":"NONE"}\n'
+    require(checked(outdir / "funding-spv-local.stdout.private.json", 1024, True) == expected)
+    return {"result": json.loads(expected), "selectionPin": pin(selected), "inputPin": pin(payload)}
+
+
 def main():
     require(sys.platform == "linux" and len(sys.argv) == 3 and sys.argv[1] == "--execute-candidate")
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
     require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid() and scratch.stat().st_mode & 0o077 == 0)
     manifest_path = Path(sys.argv[2]); require(manifest_path.parent == scratch)
     manifest = json.loads(checked(manifest_path, 262144, True))
-    require(set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"} and manifest["version"] == 7)
+    require(set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
+            and type(manifest["version"]) is int and manifest["version"] in (7, 8))
+    spv_selected = manifest["version"] == 8
     require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
     require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
     require(set(manifest["node"]) == {"path", "bytes", "sha256"})
@@ -676,8 +731,8 @@ def main():
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
-    verify_sources(repo, manifest["sourcePins"])
-    require(set(manifest["fixturePins"]) == set(FILES))
+    verify_sources(repo, manifest["sourcePins"], FUNDING_SPV_SOURCE_PINS if spv_selected else ())
+    require(set(manifest["fixturePins"]) == set(FILES) | ({"fundingSpv"} if spv_selected else set()))
     data = {}
     for name in CAPS:
         value = checked(scratch / FILES[name], CAPS[name], True)
@@ -705,6 +760,14 @@ def main():
                              manifest["bootstrapMs"], deadline, environment)
     require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
             and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
+    funding_spv = {}
+    if spv_selected:
+        selected = checked(scratch / "funding-spv.json", FUNDING_SPV_INPUT_CAP, True)
+        require(pin(selected) == manifest["fixturePins"]["fundingSpv"])
+        verify_sources(repo, manifest["sourcePins"], FUNDING_SPV_SOURCE_PINS)
+        require(binary_pin(node) == expected_node)
+        funding_spv["fundingSpvObservation"] = observe_selected_funding_spv(
+            node, repo, outdir, scratch, data["commands"], selected, deadline, environment)
     # Explicitly initialize only the selected new private journal. The known
     # close/exit barrier precedes the provider's opener for that same journal.
     verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
@@ -766,7 +829,8 @@ def main():
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,
          "changedOfferAcceptance": "NOT_ESTABLISHED", "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
-         "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED"})
+         "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
+         **funding_spv})
     print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
 
 

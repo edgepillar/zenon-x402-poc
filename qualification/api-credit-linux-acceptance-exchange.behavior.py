@@ -157,6 +157,59 @@ def dialogue(count, activate=False, *, marker=CLOSED):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_funding_spv_observes_one_selected_original_with_a_bounded_stage(self):
+        observe = runpy.run_path(str(HARNESS))["observe_selected_funding_spv"]
+        pins = {"binding": {"paymentHash": "a" * 64}}
+        original = {"serializedCheckpoint": "synthetic checkpoint", "expectedPins": pins}
+        commit = {"operation": "commit", "input": {"expectedPins": pins,
+                  "originalGrantQueryProfile": json.dumps({"originalPayment": original})}}
+        handoff = {"operation": "handoff", "input": {"originalPayment": original}}
+        commands = b"".join(json.dumps(frame).encode() + b"\n" for frame in
+                            [{"operation": "prepare"}, commit, {"operation": "submitFunding"}, handoff])
+        selected = json.dumps({"selection": {"commitmentMomentumHeight": 22},
+                               "configuration": {"childTimeoutMs": 100}}).encode()
+        expected = b'{"version":1,"status":"CONTENT_INCLUSION_OBSERVED","authority":"NONE"}\n'
+        stage, read = Mock(), Mock(return_value=expected)
+        scratch, outdir = Path("/synthetic"), Path("/synthetic/out")
+        with patch.dict(observe.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0),
+                                             "bounded_stage": stage, "checked": read}):
+            observation = observe("node", Path("/repo"), outdir, scratch, commands, selected, 20, {"LANG": "C"})
+            stage.assert_called_once()
+            payload = stage.call_args.args[3]
+            self.assertEqual(json.loads(payload)["input"], {**original, "selection": {"commitmentMomentumHeight": 22}})
+            self.assertEqual(stage.call_args.args[5:], ({"LANG": "C", "SPV_TASK_SCRATCH": str(scratch)}, "funding-spv-local"))
+            read.assert_called_once_with(outdir / "funding-spv-local.stdout.private.json", 1024, True)
+            self.assertEqual(observation["result"], json.loads(expected))
+            self.assertEqual(observation["inputPin"], observe.__globals__["pin"](payload))
+            self.assertEqual(observation["selectionPin"], observe.__globals__["pin"](selected))
+
+            stage.reset_mock()
+            with self.assertRaises(ValueError):
+                observe("node", Path("/repo"), outdir, scratch, commands, selected, 2, {})
+            stage.assert_not_called()
+            read.return_value = expected[:-1]
+            with self.assertRaises(ValueError):
+                observe("node", Path("/repo"), outdir, scratch, commands, selected, 20, {})
+            stage.assert_called_once()
+
+    def test_funding_spv_refuses_mismatched_original_pins_and_duplicate_selection(self):
+        payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]
+        original = {"serializedCheckpoint": "original", "expectedPins": {"binding": "pinned"}}
+        commit = {"operation": "commit", "input": {"expectedPins": original["expectedPins"],
+                  "originalGrantQueryProfile": json.dumps({"originalPayment": original})}}
+        selected = b'{"selection":{},"configuration":{"childTimeoutMs":100}}'
+
+        def commands(retained):
+            return b"{}\n" + json.dumps(commit).encode() + b"\n{}\n" + json.dumps(
+                {"operation": "handoff", "input": {"originalPayment": retained}}).encode() + b"\n"
+
+        self.assertEqual(json.loads(payload(commands(original), selected)[0])["input"]["serializedCheckpoint"], "original")
+        for changed in ({**original, "serializedCheckpoint": "changed"}, {**original, "expectedPins": {"binding": "foreign"}}):
+            with self.assertRaises(ValueError):
+                payload(commands(changed), selected)
+        with self.assertRaises(ValueError):
+            payload(commands(original), b'{"selection":{},"configuration":{},"selection":{}}')
+
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
         for incomplete in ("short", "blocked"):
