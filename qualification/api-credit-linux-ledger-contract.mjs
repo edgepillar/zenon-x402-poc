@@ -85,23 +85,28 @@ export function apiCreditLedgerProbeOptions(token) {
   if (arguments.length !== 1) fail(); return state(token).options;
 }
 
-/** Validate actual-store output, or declared DATA in the local control suite.
+/** Validate separately collected observations, including declared DATA.
  * Equal bracketing revisions do not establish atomicity or anti-rollback. */
 export function verifyApiCreditAcceptanceLedger(token, beforeText, executionText, afterText) {
   if (arguments.length !== 4) fail();
+  if (beforeText !== afterText) fail('SNAPSHOT_INPUT');
+  return verifyLedgerSnapshot(token, beforeText, executionText);
+}
+
+function verifyLedgerSnapshot(token, ledgerText, executionText) {
   let stage = 'SNAPSHOT_INPUT';
   try {
-    const s = state(token), before = record(json(beforeText), ['schemaVersion', 'revision', 'state', 'checksum']);
-    const after = record(json(afterText), ['schemaVersion', 'revision', 'state', 'checksum']);
+    const s = state(token), envelope = record(json(ledgerText), ['schemaVersion', 'revision', 'state', 'checksum']);
     const durable = record(json(executionText), ['revision', 'executionState']);
-    if (beforeText !== afterText || before.schemaVersion !== 1 || !Number.isSafeInteger(before.revision) || before.revision < 0
-        || durable.revision !== before.revision || before.checksum !== 'sha256:' + digest({ schemaVersion: 1, revision: before.revision, state: before.state })) fail();
+    if (envelope.schemaVersion !== 1 || !Number.isSafeInteger(envelope.revision) || envelope.revision < 0
+        || durable.revision !== envelope.revision
+        || envelope.checksum !== 'sha256:' + digest({ schemaVersion: 1, revision: envelope.revision, state: envelope.state })) fail();
     stage = 'LEDGER_HYDRATION';
     const forbidden = () => { fail(); };
-    const model = InMemoryServiceCreditModel.fromState({ now: forbidden, deriveCost: forbidden }, before.state);
-    same(model.exportState(), before.state);
+    const model = InMemoryServiceCreditModel.fromState({ now: forbidden, deriveCost: forbidden }, envelope.state);
+    same(model.exportState(), envelope.state);
     stage = 'EXECUTION_HYDRATION';
-    const ledger = before.state, execution = hydrateServiceCreditExecutionContract(durable.executionState);
+    const ledger = envelope.state, execution = hydrateServiceCreditExecutionContract(durable.executionState);
     same(execution, durable.executionState);
     stage = 'COUNTS';
     if (ledger.offers.length !== 1 || ledger.grants.length !== 1 || ledger.requests.length !== 100
@@ -140,7 +145,7 @@ export function verifyApiCreditAcceptanceLedger(token, beforeText, executionText
       if (e.resultCommitment !== committed) fail();
     }
     return F({ ledgerAcceptanceVersion: 1, status: 'LEDGER_OBSERVATION_MATCHED', selectionDigest: token.summary.selectionDigest,
-      revision: before.revision, ledgerDigest: digest(before), executionDigest: digest(execution), grants: 1, requests: 100,
+      revision: envelope.revision, ledgerDigest: digest(envelope), executionDigest: digest(execution), grants: 1, requests: 100,
       ...(token.summary.receiptCodesDeferred ? { receiptCodesDigest: digest(receiptCodes) } : {}),
       successfulExecutions: 100, totalUnits: p.totalUnits, consumedUnits: 100, heldUnits: 0, availableUnits: p.totalUnits - 100,
       authority: 'NONE', mayDispatchService: false, serviceDelivery: 'NOT_ESTABLISHED', atomicSnapshot: false,
@@ -148,18 +153,19 @@ export function verifyApiCreditAcceptanceLedger(token, beforeText, executionText
   } catch { fail(stage); }
 }
 
-/** The fixed native caller supplies three existing-store read/close wrappers.
+/** The fixed native caller supplies a compound snapshot and a close operation.
  * Missing, throwing or opaque read receipts retain the original owner. Known
  * bounded snapshots may close once even when semantic comparison refuses.
  * No unknown close is retried and no observation is published before close. */
 export function readApiCreditAcceptanceLedger(token, ports) {
   if (arguments.length !== 2) fail(); const s = state(token); if (s.readEntered) fail();
-  const p = record(ports, ['load', 'executions', 'close']);
+  const p = record(ports, ['snapshot', 'close']);
   if (Object.values(p).some(fn => typeof fn !== 'function' || types.isProxy(fn))) fail();
   s.readEntered = true;
-  const before = text(p.load(), 1048576), execution = text(p.executions(), 1048576), after = text(p.load(), 1048576);
+  const snapshot = record(p.snapshot(), ['ledger', 'execution']);
+  const ledger = text(snapshot.ledger, 1048576), execution = text(snapshot.execution, 1048576);
   let result;
-  try { result = verifyApiCreditAcceptanceLedger(token, before, execution, after); }
+  try { result = verifyLedgerSnapshot(token, ledger, execution); }
   finally { if (p.close() !== undefined) fail(); }
   s.providerObserved = result;
   return F({ ...result, storeCloseReturned: true });

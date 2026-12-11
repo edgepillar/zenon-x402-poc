@@ -152,11 +152,11 @@ stages. Parent endpoint closure does not establish physical release.
 
 Only a zero exit, complete matching output, EOF and the existing clean CLI
 status allow the first fixed provider-ledger probe. That separate process
-uses the actual existing `ServiceCreditSqliteStore.openExisting`, `load` and
-`getDurableExecutionSnapshot` methods. The snapshot pair is bracketed by a
-second ledger load; all three revisions and both complete ledger envelopes
-must match. One original grant, 100 distinct successful request/execution
-cross-links, exact response commitments and purchased/consumed/held/remaining
+uses `ServiceCreditSqliteStore.openExisting` and `getDurableLedgerSnapshot`.
+One deferred read transaction captures the provider ledger and execution
+history from the same committed revision. The verifier checks that both
+projections carry that revision. One original grant, 100 distinct successful
+request/execution cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
 The verifier derives the receipt code from each hydrated persisted execution
 identity and checks its cached body and result commitment. The digest of the
@@ -212,7 +212,9 @@ cutpoint has been run, and no new signature is produced by either probe.
 The next application process uses only `--recorded-result-fd`
 and `--output-fd`; it receives no credential or service-command input. Its
 same-original cached response must match the preselected template using the
-first receipt code already verified against the stores.
+first receipt code already verified against the stores. The parent checks that
+both probes used the single-transaction provider snapshot and compares their
+observations across the recovery process.
 Normal process exit is observed; no interruption or hardware durability claim
 is made. Each ledger probe also opens the stopped V6 payer in a read-only
 transaction. The 100 exact payer request strings and recorded result codes must

@@ -2193,6 +2193,9 @@ test('a SQLite reserved writer leaves the exact committed replay readable after 
     t.after(() => reader.close());
     assert.deepEqual(reopened.load(), beforeEnvelope);
     assert.deepEqual(reopened.getMetadata(), beforeMetadata);
+    const snapshot = reopened.getDurableLedgerSnapshot();
+    assert.deepEqual(snapshot, { ledger: beforeEnvelope, execution: before });
+    assert.ok(Object.isFrozen(snapshot) && Object.isFrozen(snapshot.ledger) && Object.isFrozen(snapshot.execution));
     assert.deepEqual(reopened.getOriginalRequestExecutionSnapshot(input.request), stored);
     assert.throws(() => reopened.getOriginalRequestExecutionSnapshot({
       ...input.request, canonicalBodyDigest: digest('c'),

@@ -324,14 +324,14 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
     verify_sources(repo, source_pins); require(binary_pin(node) == expected_node)
     bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
     observed = json.loads(checked(outdir / (stage + ".stdout.private.json"), 4096, True))
-    require(observed["version"] == 5 and observed["status"] == "LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
+    require(observed["version"] == 6 and observed["status"] == "LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
             and observed["selectionDigest"] == selection_digest and observed["snapshotAtomicAcrossStores"] is False
             and observed["authority"] == "NONE")
     ledger = observed["ledger"]; spending = observed["spending"]
     require(ledger["status"] == "LEDGER_OBSERVATION_MATCHED" and ledger["storeCloseReturned"] is True
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
             and ledger["requests"] == ledger["successfulExecutions"] == 100
-            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is False)
+            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True)
     payer = observed["payerHistory"]
     require(payer["status"] == "PAYER_REQUEST_HISTORY_MATCHED" and payer["requests"] == ledger["requests"]
             and payer["storeCloseReturned"] is True and payer["authority"] == "NONE"
@@ -903,7 +903,7 @@ def main():
     after = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], preflight["signerSelectionDigest"], preflight["budgetSelectionDigest"])
     require(before == after)
-    save(outdir / "result.private.json", {"version": 10, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
+    save(outdir / "result.private.json", {"version": 11, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerPayerSpendingAndSignerObservation": after,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
          "observerPreparationProcesses": 1, "providerObserverPreparedBeforeActivation": True,

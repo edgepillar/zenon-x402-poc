@@ -28,8 +28,11 @@ try {
   requireOpening();
   const store = ServiceCreditSqliteStore.openExisting({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
   const ledger = readApiCreditSignerAcceptanceProviderLedger(selection, Object.freeze({
-    load: () => { requireOpening(); return canonicalJson(store.load()); },
-    executions: () => { requireOpening(); return canonicalJson(store.getDurableExecutionSnapshot()); },
+    snapshot: () => {
+      requireOpening();
+      const { ledger, execution } = store.getDurableLedgerSnapshot();
+      return { ledger: canonicalJson(ledger), execution: canonicalJson(execution) };
+    },
     close: () => store.close(),
   }));
   requireOpening();
@@ -52,9 +55,10 @@ try {
     requireOpening, readDay: Object.freeze(() => captureApiCreditOperatorUtcDay(Date.now())),
   }));
   requireOpening();
-  const observed = Object.freeze({ version: 5, status: 'LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
-    selectionDigest: selection.summary.selectionDigest, ledger, payerHistory, spending: retained.spending, signer: retained.signer,
-    snapshotAtomicAcrossStores: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
+  const observed = Object.freeze({ version: 6, status: 'LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
+    selectionDigest: selection.summary.selectionDigest, ledger: { ...ledger, atomicSnapshot: true },
+    payerHistory, spending: retained.spending, signer: retained.signer, snapshotAtomicAcrossStores: false,
+    authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   process.stdout.write(canonicalJson(observed) + '\n');
 } catch {
   process.stderr.write('API_CREDIT_LINUX_LEDGER_UNKNOWN\n'); process.exitCode = 4;
