@@ -14,7 +14,8 @@ async function checkReadOnlyPayerInspection() {
   assert.throws(() => lstatSync(databasePath), { code: 'ENOENT' });
   const { createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
     openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
-    openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly } =
+    openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
+    readZenonFundingPayerFundingSnapshotV6 } =
     await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
   const { openServiceCreditCustodiedSqliteHistoryV6 } =
     await import('../src/service-credit-custodied-sqlite-http-client.js');
@@ -54,6 +55,12 @@ async function checkReadOnlyPayerInspection() {
     return createHash('sha256').update(readFileSync(databasePath)).digest('hex');
   }
   const before = databaseDigest();
+  assert.deepEqual(readZenonFundingPayerFundingSnapshotV6(options), {
+    status: 'PREPARED', revision: 1, ambiguityLatched: false,
+    challengeHeader: paymentRequiredHeader, paymentHeader: paymentSignatureHeader,
+    serializedCheckpoint, serviceRecordsAbsent: true,
+  });
+  assert.equal(databaseDigest(), before);
   const history = openServiceCreditCustodiedSqliteHistoryV6({
     databasePath, allowedRoot: root, fundingResourceUrl: resourceUrl, custodyPolicy,
     selectedGrantId: 'fixture-grant', deadlineMs: 1000, requestImpl: () => assert.fail('inspection entered a transport'),

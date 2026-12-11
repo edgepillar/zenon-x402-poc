@@ -243,12 +243,13 @@ cleanup protocol is inferred from the epoch counter.
 
 The same runtime/plain-process and exclusive-pipe admission supports one existing
 V6 funding record before a grant or service proof is known. Independent original
-checkpoint bytes/pins are still mandatory. A fixed no-SDK store reader compares
-those bytes around the query and closes the known store before private output.
+checkpoint bytes/pins are still mandatory. The V6 reader takes a read-only
+snapshot and verifies connection closure before comparing the snapshot with
+the independently retained original. It leaves the payer owner epoch unchanged.
 No new funding/payment, grant or spending decision is made. See the complete
 [funding inspection input/output and ownership contract](API_CREDIT_FUNDING_INSPECTION.md).
-The native entry, SQL writes at existing-store open, physical close and Linux
-acceptance remain unexecuted.
+The native entry, SQLite snapshot, physical close and Linux acceptance remain
+unexecuted.
 
 ## Returned client on failed opening
 
