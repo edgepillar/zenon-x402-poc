@@ -855,6 +855,36 @@ test('CLI rejects arguments before running and maps runner or serialization fail
   }
 });
 
+test('CLI redacts benchmark module load failures and rejects arguments before loading', () => {
+  for (const extraArgs of [[], ['unexpected']]) {
+    const source = `
+      import { registerHooks } from 'node:module';
+      let loads = 0;
+      const hook = registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (specifier === './service-credit-local-benchmark.js'
+              && context.parentURL === ${JSON.stringify(CLI_URL)} + '?cli-load-refusal') {
+            loads += 1;
+            throw new Error('private module diagnostic');
+          }
+          return nextResolve(specifier, context);
+        },
+      });
+      process.argv = [process.execPath, ${JSON.stringify(CLI_PATH)}, ...${JSON.stringify(extraArgs)}];
+      try {
+        await import(${JSON.stringify(CLI_URL)} + '?cli-load-refusal');
+      } finally {
+        hook.deregister();
+      }
+      if (loads !== ${extraArgs.length === 0 ? 1 : 0}) process.exit(2);
+    `;
+    const result = moduleMockChild(source);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, FAILURE_OUTPUT);
+  }
+});
+
 test('CLI handles closed, throwing, and short stdout without raw diagnostics or retry', async () => {
   const closed = await new Promise((resolveResult, rejectResult) => {
     const source = `
@@ -964,10 +994,9 @@ test('source imports are fixed, package script is opt-in, and active paths remai
     'node:process',
     'node:util',
   ]);
-  assert.deepEqual(staticImportSpecifiers(cliSource).sort(), [
-    './service-credit-local-benchmark.js',
-    'node:fs',
-  ]);
+  const benchmarkImport = "import('./service-credit-local-benchmark.js')";
+  assert.ok(cliSource.includes(benchmarkImport));
+  assert.deepEqual(staticImportSpecifiers(cliSource.replace(benchmarkImport, '{}')), ['node:fs']);
   assert.doesNotMatch(coreSource, /\b(?:fetch|WebSocket|worker_threads|child_process|wallet|rpc)\b/i);
   assert.doesNotMatch(coreSource, /Promise\.(?:all|race)|setTimeout|setInterval|console\.|process\.(?:stdout|stderr)/);
   const packageJson = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));

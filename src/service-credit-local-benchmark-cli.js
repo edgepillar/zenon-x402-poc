@@ -1,7 +1,5 @@
 import { writeSync as fsWriteSync } from 'node:fs';
 
-import { runServiceCreditLocalBenchmark } from './service-credit-local-benchmark.js';
-
 const FAILURE = 'SERVICE_CREDIT_LOCAL_BENCHMARK_FAILED\n';
 const JSON_STRINGIFY = JSON.stringify;
 const WRITE_SYNC = fsWriteSync;
@@ -14,17 +12,20 @@ function writeDescriptor(descriptor, text) {
 
 async function main() {
   if (process.argv.length !== 2) throw new Error('invalid invocation');
+  const { runServiceCreditLocalBenchmark } = await import('./service-credit-local-benchmark.js');
   const result = await runServiceCreditLocalBenchmark();
   const serialized = JSON_STRINGIFY(result);
   if (typeof serialized !== 'string') throw new Error('serialization failed');
   writeDescriptor(1, `${serialized}\n`);
 }
 
-main().catch(() => {
+try {
+  await main();
+} catch {
   process.exitCode = 1;
   try {
     writeDescriptor(2, FAILURE);
   } catch {
     // Nonzero termination remains the only signal if stderr is unavailable.
   }
-});
+}
