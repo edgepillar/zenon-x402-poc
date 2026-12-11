@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { resultInspectionFixture as fixture } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { createServiceCreditCustodiedBackendRecoveryCore as core,readServiceCreditExactOriginalBackendRecoveryState as read } from '../src/service-credit-custodied-backend-recovery-core.js';
 import { captureApiCreditRecordedResultInspection as project } from '../src/api-credit-recorded-result-inspection.js';
+import { captureOriginalServiceRequestCustody } from '../src/service-credit-original-request-custody-contract.js';
 import {
  captureServiceCreditRecoveryInspectionResult as redact,
  runServiceCreditRecoveryInspectionOwner as redactedOwner,
@@ -107,6 +108,37 @@ check('exact-checkpoint-wrong-independent-bytes-refuse-before-any-original-or-ba
  const r=await opened(),before=JSON.stringify(r.model.exportState());assert.throws(()=>query(r,' '+r.packet.serializedCheckpoint));
  assert.equal(r.checkpointReads,1);assert.equal(r.localReads,0);assert.equal(r.backendReads,0);assert.equal(r.connection.snapshot().unavailable,true);
  assert.throws(()=>query(r));assert.equal(r.backendReads,0);unchanged(r,before);await stopped(r);
+});
+check('recovery refuses a different retained original before querying the backend', async () => {
+ for (const field of ['grantId', 'requestId']) {
+  for (const exact of [false, true]) {
+   const r = await opened();
+   const original = r.local.original;
+   const otherRequest = { ...JSON.parse(original.originalRequestJson), [field]: 'different.original' };
+   r.local = F({
+    ...r.local,
+    original: captureOriginalServiceRequestCustody({
+     originalRequestJson: JSON.stringify(otherRequest),
+     originalBodyBase64: original.originalBodyBase64,
+     serviceResourceUrl: original.serviceResourceUrl,
+    }, {
+     fundingResourceUrl: original.fundingResourceUrl,
+     paymentHash: original.paymentHash,
+     network: original.network,
+    }),
+   });
+   const recover = () => exact ? query(r)
+    : r.connection.readOriginalBackendRecoveryState(r.key, r.input.authorizationHeader, r.packet.expectedPins);
+   assert.throws(recover, { code: 'SERVICE_CREDIT_CUSTODIED_BACKEND_RECOVERY_CLIENT_BINDING_CHANGED' });
+   assert.equal(r.localReads, 1);
+   assert.equal(r.backendReads, 0);
+   assert.equal(r.checkpointReads, 1);
+   assert.equal(r.connection.snapshot().unavailable, true);
+   assert.throws(recover, { code: 'SERVICE_CREDIT_CUSTODIED_BACKEND_RECOVERY_UNAVAILABLE' });
+   assert.equal(r.localReads, 1);
+   await stopped(r);
+  }
+ }
 });
 check('exact-checkpoint-malformed-arity-type-empty-and-oversized-input-never-enter-the-reader',async()=>{
  const r=await opened();
