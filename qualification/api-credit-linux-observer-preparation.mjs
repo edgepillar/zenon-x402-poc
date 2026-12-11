@@ -6,7 +6,9 @@ import process from 'node:process';
 import { performance } from 'node:perf_hooks';
 import { TextDecoder } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { parseZenonFundingProviderAttestationAuthorityRecord } from '../src/service-credit-zenon-funding-provider-attestation.js';
+import { captureVerifiedZenonIssuedFunding, captureZenonFundingResourceConfiguration } from '../src/service-credit-zenon-funding-evidence.js';
+import { parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest } from '../src/service-credit-zenon-funding-provider-attestation.js';
+import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 
 const MAX_FIXTURE_BYTES = 256 * 1024;
 const MAX_INPUT_BYTES = 2 * 1024 * 1024;
@@ -15,6 +17,19 @@ const UNKNOWN = 'API_CREDIT_OBSERVER_PREPARATION_UNKNOWN';
 
 function requireThat(condition) {
   if (!condition) throw new TypeError(UNKNOWN);
+}
+
+export function bindObserverPreparationToPurchase(selection, purchase, resourceUrl) {
+  const { offer, terms, authorityProfile } = purchase;
+  requireThat(canonicalJson(authorityProfile) === canonicalJson(selection.authorityProfile));
+  const deriveFundingTerms = createFixedZenonFundingPolicy({ offer, selection: purchase.selection, terms });
+  const { challenge } = captureZenonFundingResourceConfiguration({ offer, selection: purchase.selection,
+    resourceUrl, authorityProfile, deriveFundingTerms });
+  captureVerifiedZenonIssuedFunding({
+    verifiedRecord: selection.attestation.request.unsignedFundingEvidence,
+    offer, challenge, authorityProfile, resourceUrl,
+    transactionHash: selection.transactionId.slice('zenontx:'.length), payer: purchase.selection.holderId,
+  });
 }
 
 function exact(value, names) {
@@ -40,7 +55,7 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
     && Buffer.byteLength(selection.observerPreparation) <= MAX_FIXTURE_BYTES);
   const fixture = JSON.parse(selection.observerPreparation);
   exact(fixture, ['version', 'observations', 'attestation']);
-  requireThat(canonicalJson(fixture) + '\n' === selection.observerPreparation && fixture.version === 1
+  requireThat(canonicalJson(fixture) + '\n' === selection.observerPreparation && fixture.version === 2
     && Array.isArray(fixture.observations) && fixture.observations.length >= 1 && fixture.observations.length <= 4);
   let previous = -1;
   for (const observation of fixture.observations) {
@@ -52,12 +67,16 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
   }
   requireThat(fixture.observations[0].expectedRevision === 0);
   const { attestation } = fixture;
-  exact(attestation, ['observerRevision', 'outboxRevision', 'envelope']);
+  exact(attestation, ['observerRevision', 'outboxRevision', 'request', 'envelope']);
   requireThat(revision(attestation.observerRevision) && attestation.observerRevision > previous
     && revision(attestation.outboxRevision) && attestation.outboxRevision > 0);
   const { envelope } = attestation;
   exact(envelope, ['envelopeVersion', 'attestationId', 'issuedAt', 'keyId', 'signature', 'validUntil']);
   const authority = parseZenonFundingProviderAttestationAuthorityRecord(funding.authorityRecord);
+  const request = parseZenonFundingProviderAttestationRequest({ authorityRecord: authority, request: attestation.request });
+  const transactionId = 'zenontx:' + observerFileName.slice('funding-observer-'.length, -'.sqlite'.length);
+  requireThat(request.recordKey === recordKey && request.unsignedFundingEvidence.transactionId === transactionId
+    && envelope.attestationId === request.attestationId);
   requireThat(envelope.envelopeVersion === 1 && typeof envelope.attestationId === 'string' && DIGEST.test(envelope.attestationId)
     && envelope.keyId === authority.keyId && revision(envelope.issuedAt) && revision(envelope.validUntil)
     && envelope.validUntil > envelope.issuedAt && typeof envelope.signature === 'string'
@@ -70,13 +89,13 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
     database: { databasePath: join(observerRoot, observerFileName), allowedRoot: observerRoot,
       expectedRecordKey: recordKey, authorityRecord: funding.authorityRecord,
       busyTimeoutMs: serviceStore.busyTimeoutMs, maxStateBytes: serviceStore.maxStateBytes },
-    transactionId: 'zenontx:' + observerFileName.slice('funding-observer-'.length, -'.sqlite'.length),
+    transactionId,
     authorityProfile: authority.authorityProfile,
     sourceBinding: Object.freeze({ sourcePolicyCommitment: authority.sourcePolicyCommitment,
       authorityGeneration: authority.authorityGeneration, chainProfile: authority.chainProfile,
       bootstrapCheckpoint: authority.bootstrapCheckpoint }),
     observations: fixture.observations,
-    attestation,
+    attestation: { ...attestation, request },
   };
 }
 
@@ -102,11 +121,11 @@ export function prepareSelectedObserver(selection, { open, createProducer, check
     }
     check();
     const prepared = store.load();
-    const { observerRevision, outboxRevision, envelope } = selection.attestation;
+    const { observerRevision, outboxRevision, request, envelope } = selection.attestation;
     requireThat(prepared.recordKey === original.recordKey && prepared.state.target.transactionId === selection.transactionId
       && prepared.state.revision === observerRevision && prepared.outbox.revision === outboxRevision
       && prepared.outbox.status === 'PREPARED');
-    requireThat(store.peekPreparedAttestation()?.attestationId === envelope.attestationId);
+    requireThat(canonicalJson(store.peekPreparedAttestation()) === canonicalJson(request));
     check();
     const committed = store.commitAuthenticatedEnvelope({ expectedObserverRevision: observerRevision,
       expectedOutboxRevision: outboxRevision, attestationId: envelope.attestationId, envelope,

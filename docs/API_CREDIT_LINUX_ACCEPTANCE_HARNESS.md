@@ -60,10 +60,10 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
 13. A canonical `offerRefusalProfile` with `offerRefusalVersion: 1` and one
     explicit different positive safe-integer `offerVersion`.
 14. A pinned `observerPreparation` fixture with one to four retained synthetic
-    observation replies and an already signed test attestation for the same
-    observer. The fixture contains no private key. The preflight checks the
-    public authority against the purchase, the selected file path and fixture
-    grammar, and refuses an already expired envelope.
+    observation replies, the full attestation request, and its already signed
+    test envelope. Preflight matches the authority and request to the original
+    purchase and verifies the envelope with the selected public key before
+    provider startup or funding. The fixture contains no private key.
 
 The pure preflight uses the real non-DP bootstrap, command, service-wire,
 ready-query, original-checkpoint and recorded-result codecs. It validates the
@@ -96,7 +96,8 @@ output and stderr. BOUND creates the observer in its initial state. A fixed
 qualification process opens that exact existing observer with the independently
 selected record key and confirmed transaction ID. It applies the selected
 replies through the existing observation producer and requires the expected
-observer and outbox revisions and attestation ID. The existing store verifies
+observer and outbox revisions. Its complete prepared request must match the
+request verified at preflight, including its evidence and commitments. The existing store verifies
 and commits the pre-signed envelope using the current clock. The process must
 close its connection, report READY, and exit cleanly before the parent sends
 the single ACTIVATE command to the provider. The provider still performs its
@@ -259,13 +260,15 @@ Declared pins establish byte equality, not operator identity or authenticity.
 | `providerTls` | `provider-tls.bin` | 131080 |
 | `credential` | `credential.bin` | exactly 32 |
 
-`observer-preparation.json` is canonical JSON plus LF. Its version-one
+`observer-preparation.json` is canonical JSON plus LF. Its version-two
 object contains `observations` and `attestation`. Each observation supplies
 an `expectedRevision` and raw JSON `reply` text. The first revision is zero
 and subsequent revisions increase. The attestation supplies the expected
-`observerRevision`, `outboxRevision`, and one pre-signed `envelope`.
-The existing observer store's signature and age checks govern admissibility.
-Fixture preparation and any test signing require separate review before a run.
+`observerRevision`, `outboxRevision`, complete `request`, and one pre-signed
+`envelope` for that request. Preflight and the store use the same signature
+and age checks. Preflight verification covers the retained synthetic fixture
+and confers no grant or chain authority. Fixture preparation and any test
+signing require separate review before a run.
 
 Manifest version 10 additionally requires a `fundingSpv` pin for the private
 `funding-spv.json` selection (up to 262144 bytes). The file contains the

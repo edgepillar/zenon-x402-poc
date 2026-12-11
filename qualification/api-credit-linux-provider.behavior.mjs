@@ -4,10 +4,13 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { canonicalJson } from '../src/canonical.js';
+import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
+import { parseZenonFundingProviderAttestationAuthorityRecord } from '../src/service-credit-zenon-funding-provider-attestation.js';
+import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
-import { prepareSelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
+import { bindObserverPreparationToPurchase, prepareSelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer } from './api-credit-linux-provider-contract.mjs';
 
@@ -17,26 +20,66 @@ async function fixture(){if(saved===null)saved=await createApiCreditLinuxProvide
 function edit(input,key,change){const value=JSON.parse(input[key]);change(value);input[key]=canonicalJson(value);}
 async function refused(key,change){const input=await fixture();edit(input,key,change);assert.throws(()=>capture(input),/API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/);}
 
-function observerFixture() {
+function refreshRequestDigests(request) {
+  const { unsignedFundingEvidence, attestationId: _previous, ...identity } = request;
+  request.unsignedFundingEvidenceDigest = 'sha256:' + sha256Hex(
+    'zenon-x402:funding-provider-attestation-evidence-v1\0' + canonicalJson(unsignedFundingEvidence),
+  );
+  identity.unsignedFundingEvidenceDigest = request.unsignedFundingEvidenceDigest;
+  request.attestationId = 'sha256:' + sha256Hex(
+    'zenon-x402:funding-provider-attestation-id-v1\0' + canonicalJson(identity),
+  );
+}
+
+async function observerFixture() {
   const scratch = '/synthetic';
   const hash = 'a'.repeat(64), recordKey = 'sha256:' + 'b'.repeat(64);
+  const run = JSON.parse((await fixture()).runProfile);
+  const purchase = JSON.parse(run.purchaseExpectationJson);
+  const resourceUrl = run.configuration.storeOptions.resourceUrl;
   const authorityRecord = canonicalJson({
     authorityRecordVersion: 1, authorityProfileId: 'zenon.provider-attestation', authorityProfileVersion: 1,
     verifierVersion: 1, providerAuthorityId: 'provider.fixture', generationId: 'generation.fixture',
     generationVersion: 1, keyId: 'test.key', algorithm: 'Ed25519',
     publicKey: Buffer.alloc(32, 1).toString('base64url'), network: 'zenon:testnet',
-    chainProfile: { version: 1, chainIdentifier: '12345', genesisMomentumHash: hash },
+    chainProfile: purchase.terms.requirement.extra.zenonChain,
     observerPolicy: { policyId: 'zenon.injected-observer', policyVersion: 1, verifierVersion: 1 },
-    confirmationPolicy: { policyId: 'zenon.authenticated-momentum-inclusion', policyVersion: 1, minimumConfirmations: 3 },
+    confirmationPolicy: purchase.authorityProfile.confirmationPolicy,
     bootstrapCheckpoint: { height: 20, hash }, sourcePolicyCommitment: recordKey,
     maximumAttestationBytes: 4096, maximumCanonicalBytes: 524288, maximumInitialAgeSeconds: 300,
     maximumFutureSkewSeconds: 5, maximumValiditySeconds: 300,
   });
-  const fixture = {
-    version: 1, observations: [{ expectedRevision: 0, reply: '{"declared":"first"}' },
+  const authority = parseZenonFundingProviderAttestationAuthorityRecord(authorityRecord);
+  purchase.authorityProfile = authority.authorityProfile;
+  const { offer, selection, terms, authorityProfile } = purchase;
+  const { challenge } = captureZenonFundingResourceConfiguration({ offer, selection, resourceUrl, authorityProfile,
+    deriveFundingTerms: createFixedZenonFundingPolicy({ offer, selection, terms }) });
+  const target = deriveZenonFundingObserverTarget({ offer, challenge, authorityProfile, resourceUrl,
+    transactionHash: hash, payer: selection.holderId });
+  const { providerId: _providerId, serviceId: _serviceId, resourceId: _resourceId,
+    scheme: _scheme, paymentFlow: _paymentFlow, settlement: _settlement, ...payment } = target;
+  const request = {
+    requestVersion: 1, requestType: 'zenon-funding-provider-attestation-request', recordKey,
+    authorityRecordDigest: authority.authorityRecordDigest, keyId: authority.keyId,
+    generationCommitment: authority.authorityGeneration.generationCommitment,
+    audienceDigest: recordKey, observerRecordId: recordKey, targetBindingDigest: recordKey,
+    candidateDigest: recordKey, inclusionAuthorizationId: recordKey,
+    bootstrapCheckpoint: authority.bootstrapCheckpoint, sourcePolicyCommitment: authority.sourcePolicyCommitment,
+    unsignedFundingEvidence: {
+      ...payment, evidenceVersion: 1, evidenceType: 'zenon-authenticated-funding-evidence',
+      authorityProfileId: authority.authorityProfileId, authorityProfileVersion: authority.authorityProfileVersion,
+      verifierVersion: authority.verifierVersion, authorityRecordDigest: authority.authorityRecordDigest,
+      chainProfile: authority.chainProfile, confirmationPolicy: authority.confirmationPolicy,
+      inclusionEvidence: { state: 'MOMENTUM_INCLUDED', transactionHash: hash, momentumHeight: 21,
+        momentumHash: 'd'.repeat(64), observedConfirmations: authority.confirmationPolicy.minimumConfirmations },
+    },
+  };
+  refreshRequestDigests(request);
+  const observerPlan = {
+    version: 2, observations: [{ expectedRevision: 0, reply: '{"declared":"first"}' },
       { expectedRevision: 2, reply: '{"declared":"second"}' }],
-    attestation: { observerRevision: 4, outboxRevision: 1, envelope: {
-      envelopeVersion: 1, attestationId: 'sha256:' + 'c'.repeat(64), keyId: 'test.key',
+    attestation: { observerRevision: 4, outboxRevision: 1, request, envelope: {
+      envelopeVersion: 1, attestationId: request.attestationId, keyId: authority.keyId,
       issuedAt: 1_000_000, validUntil: 1_000_030, signature: 'A'.repeat(86),
     } },
   };
@@ -44,13 +87,13 @@ function observerFixture() {
     providerProfile: canonicalJson({ funding: { observerRoot: scratch + '/observers', authorityRecord },
       serviceStore: { busyTimeoutMs: 10, maxStateBytes: 1048576 } }),
     providerActivation: canonicalJson({ argument: { observerFileName: `funding-observer-${hash}.sqlite`, recordKey } }),
-    observerPreparation: canonicalJson(fixture) + '\n',
+    observerPreparation: canonicalJson(observerPlan) + '\n',
   };
-  return { scratch, hash, recordKey, fixture, input };
+  return { scratch, hash, recordKey, input, purchase, resourceUrl };
 }
 
-check('observer-preparation-selects-one-task-local-original-and-one-bounded-attestation', () => {
-  const { scratch, hash, recordKey, input } = observerFixture();
+check('observer-preparation-selects-one-task-local-original-and-one-bounded-attestation', async () => {
+  const { scratch, hash, recordKey, input } = await observerFixture();
   const selected = selectObserverPreparation(input, scratch, 1_000_005);
   assert.equal(selected.transactionId, 'zenontx:' + hash);
   assert.equal(selected.database.databasePath, scratch + '/observers/funding-observer-' + hash + '.sqlite');
@@ -61,6 +104,12 @@ check('observer-preparation-selects-one-task-local-original-and-one-bounded-atte
     data => { data.observations = Array.from({ length: 5 }, (_, index) => ({ expectedRevision: index, reply: '{}' })); },
     data => { data.attestation.envelope.keyId = 'foreign'; },
     data => { data.attestation.envelope.signerPath = '/unselected'; },
+    data => { data.attestation.envelope.attestationId = 'sha256:' + 'c'.repeat(64); },
+    data => {
+      data.attestation.request.recordKey = 'sha256:' + 'c'.repeat(64);
+      refreshRequestDigests(data.attestation.request);
+      data.attestation.envelope.attestationId = data.attestation.request.attestationId;
+    },
   ]) {
     const changed = JSON.parse(input.observerPreparation);
     alter(changed);
@@ -71,8 +120,25 @@ check('observer-preparation-selects-one-task-local-original-and-one-bounded-atte
   assert.throws(() => selectObserverPreparation(input, scratch, 999_994));
 });
 
-check('observer-preparation-commits-the-preselected-envelope-once-and-closes-before-ready', () => {
-  const { scratch, input } = observerFixture();
+check('observer-preflight-binds-the-complete-selected-attestation-to-the-purchase', async () => {
+  const { scratch, input, purchase, resourceUrl } = await observerFixture();
+  const selected = selectObserverPreparation(input, scratch, 1_000_005);
+  assert.equal(bindObserverPreparationToPurchase(selected, purchase, resourceUrl), undefined);
+  for (const field of ['amount', 'grantFundingCommitment', 'totalUnits', 'expiresAt']) {
+    const evidence = JSON.parse(input.observerPreparation);
+    const { request, envelope } = evidence.attestation;
+    const original = request.unsignedFundingEvidence[field];
+    request.unsignedFundingEvidence[field] = typeof original === 'number' ? original + 1
+      : field === 'amount' ? '999' : 'sha256:' + 'f'.repeat(64);
+    refreshRequestDigests(request);
+    envelope.attestationId = request.attestationId;
+    const changed = selectObserverPreparation({ ...input, observerPreparation: canonicalJson(evidence) + '\n' }, scratch, 1_000_005);
+    assert.throws(() => bindObserverPreparationToPurchase(changed, purchase, resourceUrl));
+  }
+});
+
+check('observer-preparation-commits-the-preselected-envelope-once-and-closes-before-ready', async () => {
+  const { scratch, input } = await observerFixture();
   const selected = selectObserverPreparation(input, scratch, 1_000_005);
   for (const outcome of ['clean', 'foreign', 'not-prepared', 'wrong-attestation', 'refused-envelope', 'close-unknown']) {
     const trace = [];
@@ -87,7 +153,8 @@ check('observer-preparation-commits-the-preselected-envelope-once-and-closes-bef
       },
       peekPreparedAttestation() {
         trace.push('peek');
-        return { attestationId: outcome === 'wrong-attestation' ? 'foreign' : selected.attestation.envelope.attestationId };
+        const request = selected.attestation.request;
+        return outcome === 'wrong-attestation' ? { ...request, audienceDigest: 'foreign' } : request;
       },
       commitAuthenticatedEnvelope(input) {
         trace.push('commit');
