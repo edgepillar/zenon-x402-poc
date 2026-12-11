@@ -54,7 +54,7 @@ jobs:
         id: durable
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          node --test --test-concurrency=1 \
+          bash scripts/test-native-integration.sh test \
             test/service-credit-sqlite-store.test.js \
             test/service-credit-durable-execution-owner.test.js \
             test/service-credit-durable-http-session.test.js \
@@ -66,7 +66,7 @@ jobs:
       - name: Run the funding observation producer regressions
         id: observer
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: node --test --test-concurrency=1 test/service-credit-zenon-funding-observation-producer.test.js
+        run: bash scripts/test-native-integration.sh test test/service-credit-zenon-funding-observation-producer.test.js
 
       - name: Repeat the two-process SQLite contention test 50 times
         id: contention
@@ -98,7 +98,7 @@ jobs:
         id: interop
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          node --test --test-concurrency=1 \
+          bash scripts/test-native-integration.sh test \
             test/official-x402-client-interop.test.js \
             test/official-x402-client-resource-server-interop.test.js \
             test/official-x402-http-interop.test.js \
@@ -114,10 +114,10 @@ jobs:
             retained-resource startup-stop store-owner; do
             node --no-experimental-sqlite "qualification/issued-provider-${suite}.behavior.mjs"
           done
-          node --no-experimental-sqlite --test \
+          bash scripts/test-native-integration.sh test --no-experimental-sqlite \
             test/service-credit-execution-preparation-owner.test.mjs \
             test/x402-official-upfront-https-router.test.mjs
-          node --no-experimental-sqlite --experimental-test-module-mocks --test \
+          bash scripts/test-native-integration.sh test --no-experimental-sqlite --experimental-test-module-mocks \
             test/service-credit-recorded-http-adapter.test.mjs \
             test/service-credit-loopback-response.test.mjs
 
@@ -125,20 +125,7 @@ jobs:
         id: demos
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: bash
-        run: |
-          set -uo pipefail
-          status=0
-          for script in demo demo:service-credit demo:service-credit-loopback \
-            demo:service-credit-durable-loopback pilot:service-credit-durable-local-load \
-            benchmark:service-credit-local; do
-            if npm --ignore-scripts run "$script"; then
-              printf 'Entry point passed: %s\n' "$script"
-            else
-              printf 'Entry point failed: %s\n' "$script"
-              status=1
-            fi
-          done
-          exit "$status"
+        run: bash scripts/test-native-integration.sh demos
 
       - name: Verify the tested revision
         id: source
