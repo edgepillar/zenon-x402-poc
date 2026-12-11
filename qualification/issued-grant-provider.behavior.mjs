@@ -123,6 +123,28 @@ check('issued-provider-close-during-service-completion-keeps-one-terminal-callba
     assert.equal(f.s.serviceCloses, 1);
   }
 });
+check('issued-provider-keeps-failed-service-writes-held-without-a-replacement-reply', async () => {
+  for (const failSynchronously of [false, true]) {
+    let writes = 0;
+    const f = await admitted({ service(s, pending, request, response) {
+      response.statusCode = 200;
+      response.end = body => { writes++; response.body = body; };
+      response.end('declared partial response');
+      const failure = Error('declared service write error');
+      if (failSynchronously) throw failure;
+      return Promise.reject(failure);
+    } });
+    const result = f.send(serviceRequest());
+    await flush();
+    assert.equal(result.response.body, 'declared partial response');
+    assert.equal(writes, 1);
+    assert.deepEqual(result.done.counts, { success: 0, failure: 1 });
+    assert.equal(f.s.root.snapshot().uncertain, true);
+    await assert.rejects(f.s.root.close());
+    assert.equal(f.s.serviceCloses, 1);
+    assert.equal(f.s.storeCloses, 0);
+  }
+});
 check('issued-provider-query-is-blocked-during-external-grant-read-admission',async()=>{let reply;const f=await funded({onGrant(s){reply=f.send(queryRequest()).response;}}),g=f.m.activate();f.s.root.admitCommittedServiceGrant(g.grantId);assert.equal(reply.statusCode,503);assert.equal(f.s.reads,0);await f.s.root.close();});
 check('issued-provider-query-history-does-not-advance-pending-official-settlement',async()=>{const f=await funded({pending:true});f.m.activate();const x=f.send(queryRequest());assert.equal(decoded(x.response).status,'RECORDED');assert.equal(f.s.root.snapshot().binding.officialPhase,'PENDING');assert.equal(f.s.serviceCreates,0);await f.s.root.close();});
 check('issued-provider-unknown-query-read-holds-all-application-admission',async()=>{const f=await fixture({onRead(){throw Error('declared store ambiguity');}}),x=f.send(queryRequest());assert.equal(x.done.counts.failure,1);assert.equal(f.s.root.snapshot().uncertain,true);const y=f.send(fundingRequest());assert.equal(y.response.statusCode,503);await assert.rejects(f.s.root.close());});

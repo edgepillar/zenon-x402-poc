@@ -47,6 +47,30 @@ check('active-original-results-rejects-new-request-ids-without-debit-or-executio
 check('active-original-results-reconstructed-success-replays-canonical-cache-with-no-new-effect',async()=>{
  const {next,grantId}=await original();const admitted=next.owner.admitOriginalCommittedServiceGrantResults();assert.equal(admitted.grantId,grantId);assert.equal(admitted.history.record.storedLifecycle,'ACTIVE');const before=canonicalJson(next.ledger.m.exportState());for(let i=0;i<2;i++){const r=next.send(next.serviceRequest('original.0'));await flush();assert.equal(r.res.statusCode,200);assert.equal(r.res.body,'{"ok":true,"resultCode":"result.fixed"}');}assert.equal(next.s.debits+next.s.executions+next.f.s.SDK,0);assert.equal(next.ledger.m.getGrant(grantId).consumedUnits,1);assert.equal(canonicalJson(next.ledger.m.exportState()),before);await next.owner.close();assert.equal(next.s.resultReaderCloses,1);
 });
+check('recorded-provider-retains-a-failed-reply-without-attempting-a-second-write', async () => {
+ const { next } = await original();
+ next.owner.admitOriginalCommittedServiceGrantResults();
+ const before = canonicalJson(next.ledger.m.exportState());
+ let attempts = 0;
+ const response = {
+   statusCode: 0,
+   destroyed: false,
+   writableEnded: false,
+   setHeader() {},
+   end() { attempts++; throw new Error('declared response write failed'); },
+   destroy() {},
+ };
+ const { done } = next.send(next.serviceRequest('original.0'), response);
+ await flush();
+ assert.deepEqual(done.counts, { success: 0, failure: 1 });
+ assert.equal(attempts, 1);
+ assert.equal(next.root.snapshot().phase, 'HELD');
+ assert.equal(next.s.resultReaderCloses, 0);
+ await assert.rejects(next.owner.close());
+ assert.equal(next.s.resultReaderCloses, 0);
+ assert.equal(next.s.debits + next.s.executions, 0);
+ assert.equal(canonicalJson(next.ledger.m.exportState()), before);
+});
 check('active-original-results-preserves-one-hundred-consumed-units-and-can-still-replay',async()=>{
  const {next,grantId}=await original('SUCCEEDED',100);next.owner.admitOriginalCommittedServiceGrantResults();const before=canonicalJson(next.ledger.m.exportState()),r=next.send(next.serviceRequest('original.0'));await flush();assert.equal(r.res.statusCode,200);assert.equal(next.ledger.m.getGrant(grantId).consumedUnits,100);assert.equal(next.ledger.m.getGrant(grantId).availableUnits,0);assert.equal(next.s.debits+next.s.executions,0);assert.equal(canonicalJson(next.ledger.m.exportState()),before);await next.owner.close();
 });
