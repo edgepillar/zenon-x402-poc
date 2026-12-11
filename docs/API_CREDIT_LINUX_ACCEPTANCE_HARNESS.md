@@ -227,6 +227,13 @@ same-original cached response must match the preselected template using the
 first receipt code already verified against the stores. The parent checks that
 both probes used the single-transaction provider snapshot and compares their
 observations across the recovery process.
+The parent samples the payer, service ledger and spending file metadata before
+the first probe, immediately before and after the keyless process, and after
+the last probe. Each sample requires three distinct, private, owner-matched
+regular files without symlink ancestors or additional links. The device, inode,
+owner, mode, size, modification time and status change time must match the
+first sample. A version 12 result records that these samples matched. The
+samples leave the files unopened and give no guarantee between sampling points.
 Normal process exit is observed; no interruption or hardware durability claim
 is made. Each ledger probe also opens the stopped V6 payer in a read-only
 transaction. The 100 exact payer request strings and recorded result codes must

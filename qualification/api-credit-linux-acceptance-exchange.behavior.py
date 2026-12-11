@@ -3,6 +3,7 @@
 from collections import deque
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 from selectors import EVENT_READ, EVENT_WRITE
@@ -171,6 +172,64 @@ def funding_spv_fixture():
                                       "momentumHeight": 22, "observedConfirmations": 2}}
     observer = {"attestation": {"request": {"unsignedFundingEvidence": evidence}}}
     return original, {"selection": selection, "configuration": {"childTimeoutMs": 100}}, observer
+
+
+class RecoveryFileIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.sample = runpy.run_path(str(HARNESS))["recovery_file_identities"]
+        self.root = Path("/synthetic")
+        self.paths = tuple(self.root / name for name in ("payer", "service", "spending"))
+        self.directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)
+        self.files = {
+            path: SimpleNamespace(st_dev=1, st_ino=index, st_uid=os.getuid(),
+                                  st_mode=stat.S_IFREG | 0o600, st_size=4096,
+                                  st_mtime_ns=100, st_ctime_ns=200, st_nlink=1)
+            for index, path in enumerate(self.paths, 10)
+        }
+
+    def lstat(self, path):
+        if path in (self.root, self.root.parent):
+            return self.directory
+        if path not in self.files:
+            raise FileNotFoundError
+        return self.files[path]
+
+    def test_unchanged_samples_use_only_metadata(self):
+        with patch.object(Path, "lstat", autospec=True, side_effect=self.lstat), patch.object(os, "open") as opened:
+            original = self.sample(self.paths)
+            self.assertEqual(self.sample(self.paths), original)
+        self.assertEqual(len(original), 3)
+        opened.assert_not_called()
+
+    def test_changed_inode_or_change_time_does_not_match(self):
+        with patch.object(Path, "lstat", autospec=True, side_effect=self.lstat):
+            original = self.sample(self.paths)
+            for file in self.files.values():
+                for field in ("st_ino", "st_ctime_ns"):
+                    with self.subTest(inode=file.st_ino, field=field), patch.object(file, field, 300):
+                        self.assertNotEqual(self.sample(self.paths), original)
+                self.assertEqual(self.sample(self.paths), original)
+
+    def test_refuses_aliases_and_unsafe_file_metadata(self):
+        payer, service, _ = self.files.values()
+        for field, value in (
+            ("st_ino", service.st_ino),
+            ("st_nlink", 2),
+            ("st_uid", os.getuid() + 1),
+            ("st_mode", stat.S_IFREG | 0o640),
+            ("st_mode", stat.S_IFLNK | 0o777),
+        ):
+            with self.subTest(field=field, value=value), patch.object(payer, field, value):
+                with patch.object(Path, "lstat", autospec=True, side_effect=self.lstat), self.assertRaises(ValueError):
+                    self.sample(self.paths)
+
+    def test_refuses_linked_ancestor_or_missing_file(self):
+        with patch.object(Path, "lstat", autospec=True, side_effect=self.lstat):
+            with patch.object(self.directory, "st_mode", stat.S_IFLNK | 0o777), self.assertRaises(ValueError):
+                self.sample(self.paths)
+            del self.files[self.paths[1]]
+            with self.assertRaises(FileNotFoundError):
+                self.sample(self.paths)
 
 
 class ExchangeTests(unittest.TestCase):
@@ -818,7 +877,8 @@ class ExchangeTests(unittest.TestCase):
                     scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])
 
 if __name__ == "__main__":
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(ExchangeTests)
+    suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
+                               for case in (ExchangeTests, RecoveryFileIdentityTests))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     print(json.dumps({"scope": "SIMULATED_TRANSCRIPT", "cases": result.testsRun,
                       "passed": result.wasSuccessful(), "nativeExecutions": 0}))

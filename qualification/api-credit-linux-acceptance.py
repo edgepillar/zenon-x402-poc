@@ -96,6 +96,21 @@ def identity(s):
     return (s.st_dev, s.st_ino, s.st_uid, s.st_mode, s.st_size, s.st_mtime_ns)
 
 
+def recovery_file_identities(paths):
+    identities = []
+    uid = os.getuid()
+    for path in paths:
+        require(path.is_absolute())
+        for ancestor in reversed(path.parents):
+            require(stat.S_ISDIR(ancestor.lstat().st_mode))
+        status = path.lstat()
+        require(stat.S_ISREG(status.st_mode) and stat.S_IMODE(status.st_mode) == 0o600
+                and status.st_uid == uid and status.st_nlink == 1)
+        identities.append((*identity(status), status.st_ctime_ns))
+    require(len({observed[:2] for observed in identities}) == len(paths))
+    return tuple(identities)
+
+
 def checked(path, cap, private=False):
     path = Path(path)
     require(path.is_absolute())
@@ -948,6 +963,14 @@ def main():
         tls[:] = b"\0" * len(tls)
         provider.dispose()
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
+    recovery_profile = json.loads(data["recoveryProfile"])
+    signer_profile = json.loads(data["signerProfile"])
+    recovery_files = (
+        Path(recovery_profile["payerOptions"]["databasePath"]),
+        Path(recovery_profile["backendOptions"]["databasePath"]),
+        Path(signer_profile["spendingFile"]["storageProfile"]["databasePath"]),
+    )
+    selected_files = recovery_file_identities(recovery_files)
     base_payload = json.dumps({k: data[k].decode("utf-8") for k in BASE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
     before = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
@@ -955,14 +978,18 @@ def main():
     require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
+    require(recovery_file_identities(recovery_files) == selected_files)
     recovery = exchange(node, repo, outdir, "recovery", data["recoveryProfile"], None, [],
                         [receipt_reply(data["recoveryReply"], receipts[0])], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
+    require(recovery_file_identities(recovery_files) == selected_files)
     after = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after)
-    save(outdir / "result.private.json", {"version": 11, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
+    require(recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
+    save(outdir / "result.private.json", {"version": 12, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerPayerSpendingAndSignerObservation": after,
+         "recoveryFileIdentitiesMatched": True,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
          "observerPreparationProcesses": 1, "providerObserverPreparedBeforeActivation": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,
