@@ -15,6 +15,15 @@ node scripts/report-current-api-credit-profile.mjs \
   --source-only-sha256 eaeafcdb8a5ee46ebe0024bc83a6f6387aafb3629aea5520c933c39a272951d3
 ```
 
+To verify the manifest in a committed revision against its named Git baseline,
+run the read-only Git check. It defaults to `HEAD` and also accepts a full
+observation commit ID. It compares both catalogs and every selected application
+source at the baseline revision. It requires those Git objects locally.
+
+```sh
+node scripts/check-current-api-credit-baseline.mjs
+```
+
 The source observation carries zero DATA controls. Its runtime selections are
 Node 24.19.0, SDK 1.0.5 and x402 core 2.23.0. Installed packages and native
 execution remain unqualified. The [retained source profile](qualification/acceptance/api-credit-current.source-profile.json)
