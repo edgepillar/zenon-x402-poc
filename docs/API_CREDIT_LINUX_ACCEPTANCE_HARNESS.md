@@ -63,7 +63,31 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
     observation replies, the full attestation request, and its already signed
     test envelope. Preflight matches the authority and request to the original
     purchase and verifies the envelope with the selected public key before
-    provider startup or funding. The fixture contains no private key.
+    provider startup or funding. It also derives the expected activation and
+    grant identities in memory. The grant ID must match the handoff and every
+    selected service request. The fixture contains no private key.
+
+## Calculate the fixture grant ID
+
+Before preparing the service proofs, calculate the grant ID from the selected
+public purchase and unsigned attestation request on Node 24.
+
+```sh
+node --no-experimental-sqlite qualification/api-credit-linux-acceptance-preflight.mjs \
+  --predict-fixture-grant < fixture-grant-input.json
+```
+
+The bounded input object contains `version: 1`, `authorityRecord` (canonical
+JSON text), `purchaseExpectationJson` (canonical JSON text), `resourceUrl` and
+the parsed attestation `request`. The command uses the product's activation
+logic and a disposable memory ledger to derive `transactionId`, `activationId`
+and `grantId` from the declared evidence. Its result carries `authority: NONE`.
+It uses public data and returns only the fixture identities on standard output.
+Use the predicted grant ID in the independent handoff and service fixtures.
+The full preflight also requires the signed envelope, and the provider must
+still validate the committed observer before admitting service.
+
+## Process sequence
 
 The pure preflight uses the real non-DP bootstrap, command, service-wire,
 ready-query, original-checkpoint and recorded-result codecs. It validates the

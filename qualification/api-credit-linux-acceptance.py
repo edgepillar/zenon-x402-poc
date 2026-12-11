@@ -812,6 +812,7 @@ def main():
             and data["recoveryReply"].count(EXECUTION_RECEIPT_TEMPLATE) == 2)
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
+    require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
     # The real fixed CLI must reject the changed public offer before the
     # provider starts and before this parent reads TLS or credential material.
     rejected_profile = offer_refusal_plan(data)

@@ -6,9 +6,12 @@ import process from 'node:process';
 import { performance } from 'node:perf_hooks';
 import { TextDecoder } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { captureVerifiedZenonIssuedFunding, captureZenonFundingResourceConfiguration } from '../src/service-credit-zenon-funding-evidence.js';
+import {
+  captureVerifiedZenonIssuedFunding, captureZenonFundingResourceConfiguration, createZenonFundingEvidenceActivation,
+} from '../src/service-credit-zenon-funding-evidence.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
+import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 
 const MAX_FIXTURE_BYTES = 256 * 1024;
 const MAX_INPUT_BYTES = 2 * 1024 * 1024;
@@ -19,16 +22,33 @@ function requireThat(condition) {
   if (!condition) throw new TypeError(UNKNOWN);
 }
 
-export function bindObserverPreparationToPurchase(selection, purchase, resourceUrl) {
+// Use the product's activation rules with a disposable in-memory ledger and
+// declared evidence. Only fixture identity leaves this function.
+export async function predictFixtureGrantIdentity(selection, purchase, resourceUrl, nowMs) {
+  requireThat(revision(nowMs));
   const { offer, terms, authorityProfile } = purchase;
   requireThat(canonicalJson(authorityProfile) === canonicalJson(selection.authorityProfile));
   const deriveFundingTerms = createFixedZenonFundingPolicy({ offer, selection: purchase.selection, terms });
   const { challenge } = captureZenonFundingResourceConfiguration({ offer, selection: purchase.selection,
     resourceUrl, authorityProfile, deriveFundingTerms });
-  captureVerifiedZenonIssuedFunding({
+  const { verifiedRecord } = captureVerifiedZenonIssuedFunding({
     verifiedRecord: selection.attestation.request.unsignedFundingEvidence,
     offer, challenge, authorityProfile, resourceUrl,
     transactionHash: selection.transactionId.slice('zenontx:'.length), payer: purchase.selection.holderId,
+  });
+  const now = () => nowMs;
+  const store = new InMemoryServiceCreditModel({ now, deriveCost: () => requireThat(false) });
+  store.registerOffer(offer);
+  const activation = createZenonFundingEvidenceActivation({
+    store, deriveFundingTerms, authorityProfile, now, verifyFundingEvidence: async () => verifiedRecord,
+  });
+  const { grant } = await activation.activate({
+    intent: challenge.activationIntent, paymentRequired: challenge.paymentRequired,
+    fundingEvidence: { evidenceVersion: 1, artifact: { scope: 'DECLARED_FIXTURE' } },
+  });
+  return Object.freeze({
+    transactionId: selection.transactionId, activationId: grant.activationId,
+    grantId: grant.grantId, authority: 'NONE',
   });
 }
 

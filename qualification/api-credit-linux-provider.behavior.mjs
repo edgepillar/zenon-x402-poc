@@ -10,7 +10,8 @@ import { parseZenonFundingProviderAttestationAuthorityRecord } from '../src/serv
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
-import { bindObserverPreparationToPurchase, prepareSelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
+import { predictFixtureGrantIdentity, prepareSelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
+import { predictLinuxFixtureGrant } from './api-credit-linux-acceptance-preflight.mjs';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer } from './api-credit-linux-provider-contract.mjs';
 
@@ -31,7 +32,7 @@ function refreshRequestDigests(request) {
   );
 }
 
-async function observerFixture() {
+export async function createLinuxObserverPreparationDataFixture() {
   const scratch = '/synthetic';
   const hash = 'a'.repeat(64), recordKey = 'sha256:' + 'b'.repeat(64);
   const run = JSON.parse((await fixture()).runProfile);
@@ -93,7 +94,7 @@ async function observerFixture() {
 }
 
 check('observer-preparation-selects-one-task-local-original-and-one-bounded-attestation', async () => {
-  const { scratch, hash, recordKey, input } = await observerFixture();
+  const { scratch, hash, recordKey, input } = await createLinuxObserverPreparationDataFixture();
   const selected = selectObserverPreparation(input, scratch, 1_000_005);
   assert.equal(selected.transactionId, 'zenontx:' + hash);
   assert.equal(selected.database.databasePath, scratch + '/observers/funding-observer-' + hash + '.sqlite');
@@ -120,10 +121,14 @@ check('observer-preparation-selects-one-task-local-original-and-one-bounded-atte
   assert.throws(() => selectObserverPreparation(input, scratch, 999_994));
 });
 
-check('observer-preflight-binds-the-complete-selected-attestation-to-the-purchase', async () => {
-  const { scratch, input, purchase, resourceUrl } = await observerFixture();
+check('fixture-grant-prediction-binds-the-complete-selected-attestation-to-the-purchase', async () => {
+  const { scratch, input, purchase, resourceUrl } = await createLinuxObserverPreparationDataFixture();
   const selected = selectObserverPreparation(input, scratch, 1_000_005);
-  assert.equal(bindObserverPreparationToPurchase(selected, purchase, resourceUrl), undefined);
+  const now = 1_000_005_000;
+  const expected = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, now);
+  assert.equal(expected.authority, 'NONE');
+  assert.match(expected.grantId, /^grant_[a-f0-9]{64}$/u);
+  assert.match(expected.activationId, /^activation_[a-f0-9]{64}$/u);
   for (const field of ['amount', 'grantFundingCommitment', 'totalUnits', 'expiresAt']) {
     const evidence = JSON.parse(input.observerPreparation);
     const { request, envelope } = evidence.attestation;
@@ -133,12 +138,37 @@ check('observer-preflight-binds-the-complete-selected-attestation-to-the-purchas
     refreshRequestDigests(request);
     envelope.attestationId = request.attestationId;
     const changed = selectObserverPreparation({ ...input, observerPreparation: canonicalJson(evidence) + '\n' }, scratch, 1_000_005);
-    assert.throws(() => bindObserverPreparationToPurchase(changed, purchase, resourceUrl));
+    await assert.rejects(predictFixtureGrantIdentity(changed, purchase, resourceUrl, now));
   }
 });
 
+check('fixture-grant-prediction-works-before-signing-and-rejects-stale-or-foreign-purchases', async () => {
+  const { input, purchase, resourceUrl } = await createLinuxObserverPreparationDataFixture();
+  const { request } = JSON.parse(input.observerPreparation).attestation;
+  const { authorityRecord } = JSON.parse(input.providerProfile).funding;
+  const planned = { version: 1, authorityRecord, purchaseExpectationJson: canonicalJson(purchase), resourceUrl, request };
+  const now = 1_000_005_000;
+  const first = await predictLinuxFixtureGrant(planned, now);
+  assert.deepEqual(Object.keys(first).sort(), ['activationId', 'authority', 'grantId', 'status', 'transactionId', 'version']);
+  assert.equal(first.transactionId, request.unsignedFundingEvidence.transactionId);
+  assert.equal(first.status, 'FIXTURE_GRANT_PREDICTED');
+  assert.equal(first.grantId, 'grant_6d410af3f81bfb4557828dd2223a0467c03bd2e481abeab9d5eb85f48940accc');
+  assert.equal(first.authority, 'NONE');
+  assert.deepEqual(await predictLinuxFixtureGrant(planned, now + 1_000), first);
+  await assert.rejects(predictLinuxFixtureGrant(planned, purchase.terms.expiresAt));
+  await assert.rejects(predictLinuxFixtureGrant({ ...planned, resourceUrl: resourceUrl + '/different' }, now));
+
+  const differentInclusion = structuredClone(request);
+  differentInclusion.unsignedFundingEvidence.inclusionEvidence.momentumHash = 'e'.repeat(64);
+  refreshRequestDigests(differentInclusion);
+  const second = await predictLinuxFixtureGrant({ ...planned, request: differentInclusion }, now);
+  assert.equal(second.transactionId, first.transactionId);
+  assert.notEqual(second.activationId, first.activationId);
+  assert.notEqual(second.grantId, first.grantId);
+});
+
 check('observer-preparation-commits-the-preselected-envelope-once-and-closes-before-ready', async () => {
-  const { scratch, input } = await observerFixture();
+  const { scratch, input } = await createLinuxObserverPreparationDataFixture();
   const selected = selectObserverPreparation(input, scratch, 1_000_005);
   for (const outcome of ['clean', 'foreign', 'not-prepared', 'wrong-attestation', 'refused-envelope', 'close-unknown']) {
     const trace = [];
