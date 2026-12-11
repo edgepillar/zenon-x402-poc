@@ -118,7 +118,10 @@ before the parent runs the existing fixed journal initializer
 with inherited profile/output FIFOs. The exact INITIALIZED response, EOF, zero
 exit and existing clean CLI marker must match before provider startup. The
 provider RUN child receives only its fixed profile/TLS/control/output
-descriptors. Its exact START/LISTENING response must precede the first buyer
+descriptors. Before any launch, preflight checks that the provider control
+channel can carry both ACTIVATE and CLOSE and all three expected replies,
+including START. Stream totals include the terminating LF of each frame.
+The provider's exact START/LISTENING response must precede the first buyer
 credential read or buyer process launch.
 
 The first buyer application process receives only the fixed RUN arguments.

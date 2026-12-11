@@ -53,6 +53,17 @@ function providerWireFits(commands, origin, limits) {
       linuxProviderRequestHeadersFit(limits, origin.host, { Authorization: input.authorizationHeader }));
 }
 
+function providerControlFits(plan, limits) {
+  const input = [plan.activationCommand, plan.closeCommand].map(frame => Buffer.byteLength(frame));
+  const output = [plan.startupReply, plan.activationReply, plan.closeReply].map(frame => Buffer.byteLength(frame));
+  // The native line channel counts LF in stream totals and excludes it from
+  // the line limit. The journal initializer uses a separate channel.
+  return input.length <= limits.maxCommands
+    && input.reduce((sum, size) => sum + size, 0) <= limits.maxInputBytes
+    && output.reduce((sum, size) => sum + size, 0) <= limits.maxOutputBytes
+    && Math.max(...input, ...output) - 1 <= limits.maxLineBytes;
+}
+
 /** The same existing V4 scenario stays intact. The additional provider profile,
  * explicit empty-journal setup and one ACTIVATE command are independent inputs,
  * selected before any process or secret. No expectation is learned from output. */
@@ -65,7 +76,8 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     for(const [name,cap]of [['providerProfile',262144],['providerJournalProfile',8192],['providerActivation',1024]])
       if(typeof c[name]!=='string'||Buffer.byteLength(c[name])>cap||Buffer.from(c[name]).toString('utf8')!==c[name])fail();
     stage='PROVIDER_PROFILE';
-    const provider=readIssuedProviderOperatorBootstrap(decodeIssuedProviderOperatorBootstrap(c.providerProfile));
+    const prepared = decodeIssuedProviderOperatorBootstrap(c.providerProfile);
+    const provider = readIssuedProviderOperatorBootstrap(prepared);
     if(provider.providerBootstrapVersion!==3||provider.applicationMode!=='FRESH'||provider.funding.pendingObservationMode!=='JOURNAL_ONLY')fail();
     const run=JSON.parse(c.runProfile),purchase=JSON.parse(run.purchaseExpectationJson),ledger=JSON.parse(c.ledgerProfile),signed=JSON.parse(c.signerProfile);
     stage='PROVIDER_PURCHASE';
@@ -101,6 +113,8 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       closeCommand:line({version:1,id:'acceptance-close',operation:'CLOSE',argument:null}),
       closeReply:reply('acceptance-close','CLOSE',{status:'CLOSED'}),
     });
+    stage='PROVIDER_CONTROL_LIMITS';
+    if (!providerControlFits(plan, prepared.channelLimits)) fail();
     const replyPins={};for(const [name,text]of Object.entries(plan))replyPins[name]=pin(text);
     const inputPins=F({...signer.summary.inputPins,...Object.fromEntries(EXTRA.map(name=>[name,pin(c[name])]))});
     const selectionDigest=hash(canonicalJson({signerSelectionDigest:signer.summary.selectionDigest,inputPins,replyPins}));

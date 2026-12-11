@@ -345,6 +345,28 @@ check('linux-provider-start-and-close-frames-match-the-existing-control-protocol
   assert.deepEqual(JSON.parse(p.closeCommand),{version:1,id:'acceptance-close',operation:'CLOSE',argument:null});
   assert.deepEqual(JSON.parse(p.closeReply),{version:1,id:'acceptance-close',operation:'CLOSE',outcome:'RETURNED',result:{status:'CLOSED'}});
 });
+check('linux-provider-control-limits-must-fit-the-complete-start-activate-close-transcript', async () => {
+  const input = await fixture();
+  const expected = plan(capture(input));
+  const { activationCommand, closeCommand, startupReply, activationReply, closeReply } = expected;
+  const limits = {
+    maxCommands: 2,
+    maxInputBytes: Buffer.byteLength(activationCommand + closeCommand),
+    maxOutputBytes: Buffer.byteLength(startupReply + activationReply + closeReply),
+    maxLineBytes: Math.max(...[activationCommand, closeCommand, startupReply, activationReply, closeReply]
+      .map(frame => Buffer.byteLength(frame.slice(0, -1)))),
+  };
+  const withLimits = selected => {
+    const value = { ...input };
+    edit(value, 'providerProfile', profile => Object.assign(profile.control, selected));
+    return value;
+  };
+  assert.deepEqual(plan(capture(withLimits(limits))), expected);
+  for (const name of Object.keys(limits)) {
+    const reduced = { ...limits, [name]: limits[name] - 1 };
+    assert.throws(() => capture(withLimits(reduced)), error => error.stage === 'PROVIDER_CONTROL_LIMITS', name);
+  }
+});
 check('linux-provider-explicit-journal-initialization-retains-no-authority-or-release-claim',async()=>{
   const p=plan(capture(await fixture())),v=JSON.parse(p.journalReply);
   assert.equal(v.status,'INITIALIZED');assert.equal(v.exitCode,0);assert.equal(v.records,0);assert.equal(v.revision,0);
