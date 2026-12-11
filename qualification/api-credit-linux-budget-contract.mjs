@@ -8,7 +8,7 @@ import { captureOriginalFundingSpendingSqliteProfile } from '../src/original-fun
 import { inspectOriginalFundingSpendingState, createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
 import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zenon/dynamic-plasma-funding-post-preparation-input.js';
 import { captureApiCreditLedgerAcceptanceSelection, apiCreditLedgerProbeOptions,
-  readApiCreditAcceptanceLedger } from './api-credit-linux-ledger-contract.mjs';
+  readApiCreditAcceptanceLedger, readApiCreditAcceptancePayerHistory } from './api-credit-linux-ledger-contract.mjs';
 
 const F = Object.freeze, STATES = new WeakMap();
 const VIEW = ['spendingFileOwnerVersion', 'lifecycle', 'held', 'busy', 'backendClosed', 'databaseOpen',
@@ -68,6 +68,9 @@ export function apiCreditBudgetExpectedOriginal(token) {
 }
 export function readApiCreditAcceptanceProviderLedger(token, ports) {
   if (arguments.length !== 2) fail(); return readApiCreditAcceptanceLedger(state(token).ledger, ports);
+}
+export function readApiCreditBudgetAcceptancePayerHistory(token, readSnapshot) {
+  if (arguments.length !== 2) fail(); return readApiCreditAcceptancePayerHistory(state(token).ledger, readSnapshot);
 }
 
 /** Bracketed bytes must remain identical. Actual journal hydration supplies

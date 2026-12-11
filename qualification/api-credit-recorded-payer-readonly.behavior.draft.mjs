@@ -15,7 +15,7 @@ async function checkReadOnlyPayerInspection() {
   const { createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
     openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
     openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
-    readZenonFundingPayerFundingSnapshotV6 } =
+    readZenonFundingPayerFundingSnapshotV6, readZenonFundingPayerOriginalServiceHistoryV6 } =
     await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
   const { openServiceCreditCustodiedSqliteHistoryV6 } =
     await import('../src/service-credit-custodied-sqlite-http-client.js');
@@ -60,6 +60,9 @@ async function checkReadOnlyPayerInspection() {
     challengeHeader: paymentRequiredHeader, paymentHeader: paymentSignatureHeader,
     serializedCheckpoint, serviceRecordsAbsent: true,
   });
+  assert.equal(databaseDigest(), before);
+  assert.throws(() => readZenonFundingPayerOriginalServiceHistoryV6(options),
+    { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT' });
   assert.equal(databaseDigest(), before);
   const history = openServiceCreditCustodiedSqliteHistoryV6({
     databasePath, allowedRoot: root, fundingResourceUrl: resourceUrl, custodyPolicy,

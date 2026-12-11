@@ -5,7 +5,8 @@ import process from 'node:process';
 import { TextDecoder } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { captureApiCreditSignerProbeEnvelope, apiCreditSignerAcceptanceLedgerOptions,
-  readApiCreditSignerAcceptanceProviderLedger, readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
+  readApiCreditSignerAcceptanceProviderLedger, readApiCreditSignerAcceptancePayerHistory,
+  readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
 import { captureApiCreditOperatorUtcDay } from '../src/api-credit-operator-clock.js';
 
 try {
@@ -31,6 +32,15 @@ try {
     executions: () => { requireOpening(); return canonicalJson(store.getDurableExecutionSnapshot()); },
     close: () => store.close(),
   }));
+  requireOpening();
+  const { readZenonFundingPayerOriginalServiceHistoryV6 } =
+    await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
+  const payerHistory = readApiCreditSignerAcceptancePayerHistory(selection, Object.freeze(payerOptions => {
+    requireOpening();
+    const snapshot = readZenonFundingPayerOriginalServiceHistoryV6(payerOptions);
+    requireOpening();
+    return snapshot;
+  }));
   // The provider owner must close successfully before acquiring the spending
   // owner. Use the actual four-table grant-recovery profile used by the product;
   // do not downgrade to the three-table signer-only profile.
@@ -42,8 +52,8 @@ try {
     requireOpening, readDay: Object.freeze(() => captureApiCreditOperatorUtcDay(Date.now())),
   }));
   requireOpening();
-  const observed = Object.freeze({ version: 4, status: 'LEDGER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
-    selectionDigest: selection.summary.selectionDigest, ledger, spending: retained.spending, signer: retained.signer,
+  const observed = Object.freeze({ version: 5, status: 'LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
+    selectionDigest: selection.summary.selectionDigest, ledger, payerHistory, spending: retained.spending, signer: retained.signer,
     snapshotAtomicAcrossStores: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   process.stdout.write(canonicalJson(observed) + '\n');
 } catch {

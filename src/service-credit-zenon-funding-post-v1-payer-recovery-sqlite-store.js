@@ -267,7 +267,7 @@ function custodyRecordFromRow(row, current, config) {
   }
 }
 
-function validateCustodyRows(database, config, current) {
+function validateCustodyRows(database, config, current, captureServiceHistory = false) {
   const policy = validateCustodyPolicy(database, config);
   const count = database.prepare(
     'SELECT COUNT(*) AS count FROM original_service_requests',
@@ -284,8 +284,9 @@ function validateCustodyRows(database, config, current) {
   if (dispatchIntentEnabled(config)) validateDispatchIntentRows(database, config, current, policy);
   const quarantineCount = custodyQuarantineEnabled(config)
     ? validateCustodyQuarantines(database, config, current, policy) : 0;
-  if (responseObservationEnabled(config)) validateResponseObservations(database, config, current, policy);
-  return { count, quarantineCount };
+  const responses = responseObservationEnabled(config)
+    ? validateResponseObservations(database, config, current, policy, captureServiceHistory) : null;
+  return { count, quarantineCount, responses };
 }
 
 
@@ -333,7 +334,7 @@ function responseObservationRecord(key, current, config, original, intent, respo
   });
 }
 
-function responseObservationForRow(row, database, config, current) {
+function responseObservationForRow(row, database, config, current, captureServiceHistory = false) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   try {
     if (current === null || current.status !== 'BOUND' || row === undefined
@@ -351,11 +352,15 @@ function responseObservationForRow(row, database, config, current) {
     const intent = dispatchIntentForRow(intentRow, database, config, current);
     const expected = responseObservationRecord(key, current, config, original, intent, parsed.responseJson);
     if (canonicalJson(expected) !== row.envelope) fail(code);
+    if (captureServiceHistory) {
+      return { request: Object.freeze({ ...key, originalRequestJson: original.originalRequestJson,
+        resultCode: expected.resultCode }), checksum: expected.checksum };
+    }
     return expected;
   } catch { fail(code); }
 }
 
-function validateResponseObservations(database, config, current, policy) {
+function validateResponseObservations(database, config, current, policy, captureServiceHistory) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   const count = database.prepare('SELECT COUNT(*) AS count FROM original_response_observations').get()?.count;
   if (!Number.isSafeInteger(count) || count < 0 || count > policy.maxRequests
@@ -364,8 +369,9 @@ function validateResponseObservations(database, config, current, policy) {
     'SELECT * FROM original_response_observations ORDER BY grant_id,request_id LIMIT ?',
   ).all(policy.maxRequests + 1);
   if (rows.length !== count) fail(code);
+  if (captureServiceHistory) return rows.map(row => responseObservationForRow(row, database, config, current, true));
   for (const row of rows) responseObservationForRow(row, database, config, current);
-  return count;
+  return null;
 }
 
 function custodyQuarantineGrant(input) {
@@ -1042,7 +1048,7 @@ function validateDefinitions(database, config) {
   ) fail(schemaCode);
 }
 
-function validateDatabase(database, config) {
+function validateDatabase(database, config, captureServiceHistory = false) {
   if (
     pragmaValue(database, 'PRAGMA application_id', 'application_id') !== APPLICATION_ID
     || pragmaValue(database, 'PRAGMA user_version', 'user_version') !== databaseVersion(config)
@@ -1064,10 +1070,22 @@ function validateDatabase(database, config) {
     + (dispatchIntentEnabled(config) ? ' LIMIT 2' : '')).all();
   if (rows.length > 1) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
   const current = rows.length === 1 ? parseRow(rows[0], config.resourceUrl) : null;
-  const custody = custodyEnabled(config) ? validateCustodyRows(database, config, current) : null;
+  const custody = custodyEnabled(config) ? validateCustodyRows(database, config, current, captureServiceHistory) : null;
   const serviceRecordsAbsent = custody === null || (custody.count === 0 && custody.quarantineCount === 0);
   const serializedCheckpoint = originalPaymentCheckpointEnabled(config)
     ? validateOriginalPaymentCheckpoint(database, current) : null;
+  if (captureServiceHistory) {
+    if (current?.status !== 'BOUND' || serializedCheckpoint === null || custody.quarantineCount !== 0
+        || custody.responses.length !== custody.count) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
+    return Object.freeze({
+      fundingCheckpointSha256: createHash('sha256').update(serializedCheckpoint).digest('hex'),
+      historyDigest: digest('zenon-x402:v6-original-service-history-v1', {
+        state: rows[0].envelope, serializedCheckpoint, responses: custody.responses.map(row => row.checksum),
+      }),
+      ownerEpoch: meta[0].owner_epoch,
+      requests: Object.freeze(custody.responses.map(row => row.request)),
+    });
+  }
   return { ownerEpoch: meta[0].owner_epoch, current, serializedCheckpoint, serviceRecordsAbsent };
 }
 
@@ -2087,13 +2105,14 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
       });
       requireV6ReadIdentity(config, identity, journal);
       database.exec('PRAGMA trusted_schema = OFF');
-      const observation = runV6ReadTransaction(database, () => validateDatabase(database, config));
+      const observation = runV6ReadTransaction(database, () => validateDatabase(database, config, inspection === 'SERVICE_HISTORY'));
       requireV6ReadIdentity(config, identity, journal);
-      if (inspection === 'FUNDING_SNAPSHOT') {
+      if (inspection !== 'RECORDED_RESULT') {
         closeReadOnlyV6Database(config, database);
         database = null;
         requireV6ReadIdentity(config, identity, journal);
         OPEN_DATABASE_PATHS.delete(config.databasePath);
+        if (inspection === 'SERVICE_HISTORY') return observation;
         const { current, serializedCheckpoint, serviceRecordsAbsent } = observation;
         return Object.freeze({
           status: current?.status ?? 'ABSENT', revision: current?.revision ?? null,
@@ -2218,6 +2237,12 @@ export function openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnl
 export function readZenonFundingPayerFundingSnapshotV6(options) {
   if (arguments.length !== 1) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_CONFIGURATION');
   return openStore(options, false, true, true, true, true, true, null, 'FUNDING_SNAPSHOT');
+}
+
+/** Observe the original checkpoint and all completed service records together. */
+export function readZenonFundingPayerOriginalServiceHistoryV6(options) {
+  if (arguments.length !== 1) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_CONFIGURATION');
+  return openStore(options, false, true, true, true, true, true, null, 'SERVICE_HISTORY');
 }
 
 /** SOURCE ONLY: the selected private owner reaches native open and the actual
