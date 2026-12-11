@@ -139,7 +139,7 @@ def closed_streams(marker=CLOSED):
     return [("output", b""), ("stdout", b""), ("stderr", marker), ("stderr", b"")]
 
 
-def dialogue(count, activate=False):
+def dialogue(count, activate=False, *, marker=CLOSED):
     commands = [f"command {index:03d}\n".encode() for index in range(count)]
     expected = [f"reply {index:03d}\n".encode() for index in range(count)]
     steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
@@ -148,7 +148,7 @@ def dialogue(count, activate=False):
                       ("output", reply[:-1]), ("output", reply[-1:])))
         if activate and index == 2:
             steps.append(("activate", b""))
-    return Transcript(steps + closed_streams()), commands, expected
+    return Transcript(steps + closed_streams(marker)), commands, expected
 
 
 class ExchangeTests(unittest.TestCase):
@@ -247,6 +247,31 @@ class ExchangeTests(unittest.TestCase):
 
     def test_single_command_can_finish(self):
         self.check_completion(1)
+
+    def test_buyer_close_requires_exact_terminal_diagnostics(self):
+        warning = (
+            b"(node:1) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n"
+            b"(Use `node --trace-warnings ...` to show where the warning was created)\n"
+        )
+        cases = (
+            (warning + CLOSED, True),
+            (b"unexpected diagnostic\n" + CLOSED, False),
+            (b"unexpected prefix: " + CLOSED, False),
+            (warning * 2 + CLOSED, False),
+            (warning.replace(b"(node:1)", b"(node:42)") + CLOSED, False),
+            (CLOSED + warning, False),
+        )
+        for index, (diagnostics, accepted) in enumerate(cases):
+            with self.subTest(case=index):
+                ports, commands, expected = dialogue(1, marker=diagnostics)
+                if accepted:
+                    report = ports.exchange(self.harness, commands, expected)
+                    self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
+                else:
+                    with self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, expected)
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                    self.assertEqual(ports.report["childExit"], 0)
 
     def test_command_count_mismatch_refused_before_acquisition(self):
         for commands, expected in (([], []), ([b"command\n"], [])):
