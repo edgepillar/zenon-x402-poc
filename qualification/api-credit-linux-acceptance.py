@@ -319,7 +319,7 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and payer["storeCloseReturned"] is True and payer["authority"] == "NONE"
             and type(payer["ownerEpoch"]) is int and 1 <= payer["ownerEpoch"] <= 9007199254740991
             and re.fullmatch(r"[a-f0-9]{64}", payer["fundingCheckpointSha256"]) is not None
-            and re.fullmatch(r"[a-f0-9]{64}", payer["historyDigest"]) is not None)
+            and re.fullmatch(r"sha256:[a-f0-9]{64}", payer["historyDigest"]) is not None)
     require(spending["status"] == "SPENDING_OBSERVATION_MATCHED" and spending["selectionDigest"] == selection_digest
             and spending["budgetSelectionDigest"] == budget_selection_digest
             and spending["storeCloseReturned"] is True and spending["authority"] == "NONE"

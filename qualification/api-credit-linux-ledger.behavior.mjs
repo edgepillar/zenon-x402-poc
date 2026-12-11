@@ -77,7 +77,7 @@ function payerHistory(r) {
     grantId: input.grantId, requestId: input.requestId, originalRequestJson: input.originalRequestJson,
     resultCode: replies[i + 4].result.resultCode,
   }));
-  return { fundingCheckpointSha256: createHash('sha256').update(serialized).digest('hex'), historyDigest: '1'.repeat(64),
+  return { fundingCheckpointSha256: createHash('sha256').update(serialized).digest('hex'), historyDigest: 'sha256:' + '1'.repeat(64),
     ownerEpoch: 2, requests: requests.reverse() };
 }
 check('payer-history-matches-all-100-selected-originals-after-provider-close', async () => {
@@ -107,6 +107,7 @@ check('payer-history-refuses-missing-foreign-and-changed-custody', async () => {
     history => { history.requests[0].originalRequestJson += ' '; },
     history => { history.requests[0].resultCode = 'changed'; },
     history => { history.fundingCheckpointSha256 = '0'.repeat(64); },
+    history => { history.historyDigest = history.historyDigest.slice('sha256:'.length); },
     history => { history.ownerEpoch = 0; },
   ];
   for (const mutate of mutations) {

@@ -169,7 +169,7 @@ export function readApiCreditAcceptancePayerHistory(token, readSnapshot) {
   const history = record(readSnapshot(s.payer), ['fundingCheckpointSha256', 'historyDigest', 'ownerEpoch', 'requests']);
   const { requests, historyDigest, ownerEpoch, fundingCheckpointSha256 } = history;
   if (fundingCheckpointSha256 !== s.fundingCheckpointSha256 || typeof historyDigest !== 'string'
-      || !/^[0-9a-f]{64}$/u.test(historyDigest) || !Number.isSafeInteger(ownerEpoch) || ownerEpoch < 1
+      || !/^sha256:[0-9a-f]{64}$/u.test(historyDigest) || !Number.isSafeInteger(ownerEpoch) || ownerEpoch < 1
       || !Array.isArray(requests) || types.isProxy(requests) || requests.length !== s.expected.requests.length
       || Reflect.ownKeys(requests).length !== requests.length + 1) fail(stage);
   const byId = new Map();
