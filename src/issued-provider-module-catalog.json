@@ -2877,8 +2877,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-observer-state.js",
-      "bytes": 58614,
-      "sha256": "8f8f4e4b7bcbb95229eecc62cd82638e4adbcfda0ad54a3a7a089273457f5d8a",
+      "bytes": 60565,
+      "sha256": "b7eb6949c3b2bc998e3785ba2c9bba9a5c9315854cd52e6352700ba1db6eff6b",
       "format": "module"
     },
     {

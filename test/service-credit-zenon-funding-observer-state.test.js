@@ -550,6 +550,65 @@ test('gaps, order conflicts, duplicates, bad parents, and frontier replacement q
   }
 });
 
+test('one Momentum hash cannot advance the observer at two heights', () => {
+  const initial = createZenonFundingObserverState(configuration());
+
+  const planned = plan(initial, INITIAL_HEIGHT + 2);
+  const repeatedCheckpoint = pageFor(initial, planned, {
+    memberHeight: INITIAL_HEIGHT + 1,
+    mutateEntry(entries) {
+      entries[0].hash = initial.checkpoint.hash;
+      entries[1].previousHash = initial.checkpoint.hash;
+    },
+  });
+  const repeated = applyPage(initial, planned, repeatedCheckpoint);
+  assert.equal(repeated.disposition, 'QUARANTINED');
+  assert.equal(repeated.state.quarantine.reason, 'PAGE_HASH_CONFLICT');
+  assert.deepEqual(repeated.state.checkpoint, initial.checkpoint);
+  assert.equal(projectZenonFundingObservationCandidate(repeated.state), null);
+
+  const firstPage = applyPage(initial, planned, pageFor(initial, planned)).state;
+  const oldHash = firstPage.catchUp.lastAppliedPage.lineage[0].hash;
+  const conflictingFrontier = plan(firstPage, INITIAL_HEIGHT + 4, {
+    source: availableSource(firstPage, INITIAL_HEIGHT + 4, {
+      frontier: { height: INITIAL_HEIGHT + 4, hash: oldHash },
+    }),
+  });
+  assert.equal(conflictingFrontier.disposition, 'QUARANTINED');
+  assert.equal(conflictingFrontier.state.quarantine.reason, 'PAGE_HASH_CONFLICT');
+
+  const advance = plan(firstPage, INITIAL_HEIGHT + 4);
+  const repeatedAcrossPages = pageFor(firstPage, advance, {
+    mutateEntry(entries) {
+      entries[0].hash = oldHash;
+      entries[1].previousHash = oldHash;
+    },
+  });
+  const later = applyPage(firstPage, advance, repeatedAcrossPages);
+  assert.equal(later.disposition, 'QUARANTINED');
+  assert.equal(later.state.quarantine.reason, 'PAGE_HASH_CONFLICT');
+  assert.deepEqual(later.state.checkpoint, firstPage.checkpoint);
+});
+
+test('reload rejects a consistent receipt digest with a repeated Momentum hash', () => {
+  const state = createZenonFundingObserverState(configuration());
+  const planned = plan(state, INITIAL_HEIGHT + 2);
+  const retained = structuredClone(applyPage(state, planned, pageFor(state, planned)).state);
+  const receipt = retained.catchUp.lastAppliedPage;
+  receipt.lineage[0].hash = receipt.startCheckpoint.hash;
+  receipt.lineage[1].previousHash = receipt.startCheckpoint.hash;
+  const { pageDigest, thresholdCheckpoint, ...committed } = receipt;
+  receipt.pageDigest = 'sha256:' + createHash('sha256')
+    .update('zenon-x402-funding-observer-page-v1\0', 'ascii')
+    .update(canonicalForTest({ pageVersion: 1, ...context(retained), ...committed }), 'utf8')
+    .digest('hex');
+  assert.notEqual(receipt.pageDigest, pageDigest);
+  expectCode(
+    () => parseZenonFundingObserverState(canonicalForTest(retained)),
+    'ZENON_FUNDING_OBSERVER_INVALID_STATE',
+  );
+});
+
 test('context drift quarantines without moving the cursor', async t => {
   for (const [name, override] of [
     ['chain', { chainProfile: { ...CHAIN_PROFILE, chainIdentifier: '54321' } }],

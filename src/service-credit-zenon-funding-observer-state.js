@@ -77,6 +77,7 @@ const QUARANTINE_REASONS = OBJECT_FREEZE(new NATIVE_SET([
   'MEMBERSHIP_NOT_LINKED',
   'MOMENTUM_VERSION_CONFLICT',
   'PAGE_GAP',
+  'PAGE_HASH_CONFLICT',
   'PAGE_HEIGHT_CONFLICT',
   'PAGE_MEMBER_CONFLICT',
   'PAGE_PARENT_MISMATCH',
@@ -820,6 +821,32 @@ function validatePageReceipt(receipt, {
   }
 }
 
+// Check the positions that this bounded observer still retains. Repeating a
+// position at the same height is normal when two receipts share a checkpoint.
+function hasConflictingMomentumHeights(checkpoint, inclusion, receipts, frontier = null) {
+  const heights = OBJECT_CREATE(null);
+  function disagrees(hash, height) {
+    const known = heights[hash];
+    if (known !== undefined) return known !== height;
+    heights[hash] = height;
+    return false;
+  }
+  disagrees(checkpoint.hash, checkpoint.height);
+  if (inclusion !== null && disagrees(inclusion.momentumHash, inclusion.momentumHeight)) return true;
+  if (frontier !== null && disagrees(frontier.hash, frontier.height)) return true;
+  for (let index = 0; index < receipts.length; index += 1) {
+    const receipt = receipts[index];
+    if (receipt === null) continue;
+    if (disagrees(receipt.startCheckpoint.hash, receipt.startCheckpoint.height)
+        || disagrees(receipt.frontier.hash, receipt.frontier.height)) return true;
+    for (let offset = 0; offset < receipt.lineage.length; offset += 1) {
+      const entry = receipt.lineage[offset];
+      if (disagrees(entry.hash, entry.height)) return true;
+    }
+  }
+  return false;
+}
+
 function normalizeStateSnapshot(input) {
   const value = exactObject(input, [
     'schemaVersion',
@@ -885,6 +912,9 @@ function normalizeStateSnapshot(input) {
     failState,
   );
   const firstThreshold = normalizeFirstThreshold(value.firstThreshold, failState);
+  if (hasConflictingMomentumHeights(checkpoint, inclusion, [receipt, firstThreshold?.lineageReceipt ?? null])) {
+    failState();
+  }
   const quarantine = normalizeQuarantine(value.quarantine, failState);
   const receiptContext = {
     observerRecordId: value.observerRecordId,
@@ -1414,6 +1444,10 @@ export function planZenonFundingObserverBackfill(input) {
     }
     return result(state, 'AT_FRONTIER', null);
   }
+  if (hasConflictingMomentumHeights(state.checkpoint, state.inclusion,
+    [state.catchUp.lastAppliedPage, state.firstThreshold?.lineageReceipt ?? null], source.frontier)) {
+    return result(quarantineState(state, 'PAGE_HASH_CONFLICT'), 'QUARANTINED', null);
+  }
   if (
     state.inclusion === null
     && state.catchUp.lastAppliedPage !== null
@@ -1499,6 +1533,13 @@ export function applyZenonFundingObserverPage(input) {
   }
   if (endEntry.height === page.frontier.height && endEntry.hash !== page.frontier.hash) {
     return result(quarantineState(state, 'FRONTIER_REPLACEMENT'), 'QUARANTINED');
+  }
+  if (hasConflictingMomentumHeights(state.checkpoint, state.inclusion, [
+    state.catchUp.lastAppliedPage,
+    state.firstThreshold?.lineageReceipt ?? null,
+    { startCheckpoint: page.startCheckpoint, frontier: page.frontier, lineage },
+  ])) {
+    return result(quarantineState(state, 'PAGE_HASH_CONFLICT'), 'QUARANTINED');
   }
   const endCheckpoint = deepFreeze({ height: endEntry.height, hash: endEntry.hash });
   const receiptWithoutDerivedThreshold = {
