@@ -321,36 +321,50 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                 write_json(report_file, report)
 
 
-def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expected_node, source_pins, selection_digest, budget_selection_digest):
+def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expected_node, source_pins, expectation):
     verify_sources(repo, source_pins); require(binary_pin(node) == expected_node)
     bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
-    observed = json.loads(checked(outdir / (stage + ".stdout.private.json"), 4096, True))
+    return validate_ledger_observation(checked(outdir / (stage + ".stdout.private.json"), 4096, True), expectation)
+
+
+def validate_ledger_observation(raw, expectation):
+    observed = json.loads(raw)
+    require(type(observed) is dict and canonical_line(observed) == raw)
+    selection_digest = expectation["selectionDigest"]
+    total_units = expectation["totalUnits"]
     require(observed["version"] == 6 and observed["status"] == "LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
             and observed["selectionDigest"] == selection_digest and observed["snapshotAtomicAcrossStores"] is False
-            and observed["authority"] == "NONE")
-    ledger = observed["ledger"]; spending = observed["spending"]
+            and observed["authority"] == "NONE"
+            and observed.get("G1Acceptance") == observed.get("G2Acceptance") == "NOT_ESTABLISHED")
+    ledger, payer, spending, signer = (observed[name] for name in ("ledger", "payerHistory", "spending", "signer"))
+    for section, fields in ((ledger, ("ledgerDigest", "executionDigest", "receiptCodesDigest")),
+                            (spending, ("spendingDigest",)), (signer, ("historyDigest", "grantQueryRecordSha256"))):
+        require(all(type(section.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", section[key]) for key in fields))
     require(ledger["status"] == "LEDGER_OBSERVATION_MATCHED" and ledger["storeCloseReturned"] is True
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
             and ledger["requests"] == ledger["successfulExecutions"] == 100
+            and type(ledger.get("revision")) is int and ledger["revision"] > 0
+            and all(type(ledger.get(key)) is int for key in ("totalUnits", "availableUnits", "consumedUnits", "heldUnits"))
+            and ledger["totalUnits"] == total_units and ledger["availableUnits"] == total_units - 100
+            and ledger["consumedUnits"] == 100 and ledger["heldUnits"] == 0
+            and ledger.get("mayDispatchService") is False
             and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True)
-    payer = observed["payerHistory"]
     require(payer["status"] == "PAYER_REQUEST_HISTORY_MATCHED" and payer["requests"] == ledger["requests"]
             and payer["storeCloseReturned"] is True and payer["authority"] == "NONE"
             and type(payer["ownerEpoch"]) is int and 1 <= payer["ownerEpoch"] <= 9007199254740991
-            and re.fullmatch(r"[a-f0-9]{64}", payer["fundingCheckpointSha256"]) is not None
+            and payer["fundingCheckpointSha256"] == expectation["fundingCheckpointSha256"]
             and re.fullmatch(r"sha256:[a-f0-9]{64}", payer["historyDigest"]) is not None)
     require(spending["status"] == "SPENDING_OBSERVATION_MATCHED" and spending["selectionDigest"] == selection_digest
-            and spending["budgetSelectionDigest"] == budget_selection_digest
+            and spending["budgetSelectionDigest"] == expectation["budgetSelectionDigest"]
             and spending["storeCloseReturned"] is True and spending["authority"] == "NONE"
             and spending["records"] == spending["spent"] == 1 and spending["unresolved"] == 0
+            and type(spending.get("revision")) is int and spending["revision"] >= 2
             and spending["physicalRelease"] == "NOT_ESTABLISHED" and spending["atomicSnapshot"] is False
             and spending["daySource"] == "RECORDED_HISTORY_ONLY" and spending["mayPrepareFunding"] is False
             and spending["mayDispatchService"] is False)
-    signer = observed["signer"]
     require(signer["status"] == "SIGNED_HISTORY_OBSERVATION_MATCHED" and signer["sharedExistingFileOwner"] is True
             and signer["storeCloseReturned"] is True and signer["existingFileProfile"] == "GRANT_RECOVERY_V1"
             and signer["agePolicyCheckedByOwner"] is True and signer["authority"] == "NONE"
-            and re.fullmatch(r"[a-f0-9]{64}", signer["grantQueryRecordSha256"]) is not None
             and signer["mayStartPayment"] is False and signer["automaticRetry"] is False
             and signer["maySignPayment"] is False and signer["mayDispatchFunding"] is False
             and signer["mayDispatchService"] is False and signer["physicalRelease"] == "NOT_ESTABLISHED"
@@ -848,6 +862,12 @@ def main():
             and 0 < len(expected) == len(commands) - 1
             and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])
             and data["recoveryReply"].count(EXECUTION_RECEIPT_TEMPLATE) == 2)
+    purchase = json.loads(json.loads(data["runProfile"])["purchaseExpectationJson"])
+    original = json.loads(commands[3])["input"]["originalPayment"]["serializedCheckpoint"]
+    ledger_expectation = dict(selectionDigest=preflight["signerSelectionDigest"],
+                              budgetSelectionDigest=preflight["budgetSelectionDigest"],
+                              totalUnits=purchase["terms"]["totalUnits"],
+                              fundingCheckpointSha256=pin(original.encode("utf-8"))["sha256"])
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
@@ -928,7 +948,7 @@ def main():
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
     base_payload = json.dumps({k: data[k].decode("utf-8") for k in BASE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
     before = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-before",
-                          expected_node, manifest["sourcePins"], preflight["signerSelectionDigest"], preflight["budgetSelectionDigest"])
+                          expected_node, manifest["sourcePins"], ledger_expectation)
     receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
     require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
     verify_sources(repo, manifest["sourcePins"])
@@ -937,7 +957,7 @@ def main():
                         [receipt_reply(data["recoveryReply"], receipts[0])], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
     after = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-after",
-                         expected_node, manifest["sourcePins"], preflight["signerSelectionDigest"], preflight["budgetSelectionDigest"])
+                         expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after)
     save(outdir / "result.private.json", {"version": 11, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerPayerSpendingAndSignerObservation": after,

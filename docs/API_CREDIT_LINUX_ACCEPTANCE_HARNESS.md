@@ -249,16 +249,17 @@ does not establish OS/network isolation or native fixture acceptance. All routes
 and native resources still require separate review before a future native run;
 neither this preflight nor the Python source supplies a network sandbox.
 
-The provider's existing-store validation and execution snapshot use deferred
-transactions. Its two ledger reads still use `BEGIN IMMEDIATE`. The payer
-uses a read-only connection. Matching bracketing
-revisions are conditional observations, not an atomic snapshot or anti-rollback
-guarantee. Store validation, pure state/execution hydration, original identity,
-unit counters and result commitments are checked; equality authenticates neither
-provider nor chain. A known void close precedes output, without claiming OS
-handle release. A throwing or opaque read retains uncertainty without another
-read/close attempt. Known bounded semantic conflicts may close once and still
-withhold the result.
+The provider's existing-store validation and compound execution snapshot use
+deferred transactions. The payer uses a read-only connection. Each probe must
+return a canonical observation with the provider revision, ledger and execution
+digests, spending and signer history digests, and the independently selected
+original checkpoint. The parent checks the purchased, available, consumed and
+held units before it compares the two observations. The provider's snapshot is
+local to one store. Equality across stores is a conditional observation.
+Authenticity and anti-rollback need separate evidence. A known void close
+precedes output. Physical handle release remains unqualified. A throwing or
+opaque read retains uncertainty without another read/close attempt. Known
+bounded semantic conflicts may close once and still withhold the result.
 
 ## Future managed invocation
 

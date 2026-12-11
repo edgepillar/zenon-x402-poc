@@ -286,6 +286,62 @@ class ExchangeTests(unittest.TestCase):
                 self.assertFalse(report["outputEOF"])
                 self.assertTrue(report["childObservedLive"])
 
+    def test_ledger_observation_requires_complete_and_selected_recovery_evidence(self):
+        scope = runpy.run_path(str(HARNESS))
+        validate = scope["validate_ledger_observation"]
+        encode = scope["canonical_line"]
+        expectation = dict(selectionDigest="1" * 64, budgetSelectionDigest="2" * 64,
+                           totalUnits=120, fundingCheckpointSha256="3" * 64)
+        observed = dict(
+            version=6, status="LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+            selectionDigest=expectation["selectionDigest"], snapshotAtomicAcrossStores=False,
+            authority="NONE", G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED",
+            ledger=dict(status="LEDGER_OBSERVATION_MATCHED", storeCloseReturned=True, authority="NONE",
+                        atomicSnapshot=True, physicalRelease="NOT_ESTABLISHED", mayDispatchService=False,
+                        grants=1, requests=100, successfulExecutions=100, revision=401,
+                        totalUnits=120, availableUnits=20, consumedUnits=100, heldUnits=0,
+                        ledgerDigest="4" * 64, executionDigest="5" * 64, receiptCodesDigest="6" * 64),
+            payerHistory=dict(status="PAYER_REQUEST_HISTORY_MATCHED", requests=100, storeCloseReturned=True,
+                              authority="NONE", ownerEpoch=1, fundingCheckpointSha256="3" * 64,
+                              historyDigest="sha256:" + "7" * 64),
+            spending=dict(status="SPENDING_OBSERVATION_MATCHED", selectionDigest=expectation["selectionDigest"],
+                          budgetSelectionDigest=expectation["budgetSelectionDigest"], spendingDigest="8" * 64,
+                          revision=2, storeCloseReturned=True, authority="NONE", records=1, spent=1, unresolved=0,
+                          physicalRelease="NOT_ESTABLISHED", atomicSnapshot=False, daySource="RECORDED_HISTORY_ONLY",
+                          mayPrepareFunding=False, mayDispatchService=False),
+            signer=dict(status="SIGNED_HISTORY_OBSERVATION_MATCHED", sharedExistingFileOwner=True,
+                        storeCloseReturned=True, existingFileProfile="GRANT_RECOVERY_V1", agePolicyCheckedByOwner=True,
+                        authority="NONE", historyDigest="9" * 64, grantQueryRecordSha256="a" * 64,
+                        mayStartPayment=False, automaticRetry=False, maySignPayment=False, mayDispatchFunding=False,
+                        mayDispatchService=False, physicalRelease="NOT_ESTABLISHED",
+                        signatureValidation="NOT_PERFORMED", signerResponseLoss="NOT_ESTABLISHED"),
+        )
+        raw = encode(observed)
+        self.assertEqual(validate(raw, expectation), observed)
+
+        for section, field in (("ledger", "ledgerDigest"), ("ledger", "executionDigest"),
+                               ("ledger", "receiptCodesDigest"), ("ledger", "revision"),
+                               ("ledger", "availableUnits"), ("spending", "spendingDigest"),
+                               ("signer", "historyDigest")):
+            with self.subTest(missing=(section, field)), self.assertRaises(ValueError):
+                changed = json.loads(raw)
+                del changed[section][field]
+                validate(encode(changed), expectation)
+
+        for section, replacements in (
+            ("ledger", {"totalUnits": 121, "availableUnits": 21}),
+            ("ledger", {"heldUnits": False}),
+            ("ledger", {"executionDigest": "unavailable"}),
+            ("payerHistory", {"fundingCheckpointSha256": "b" * 64}),
+        ):
+            with self.subTest(changed=(section, replacements)), self.assertRaises(ValueError):
+                changed = json.loads(raw)
+                changed[section].update(replacements)
+                validate(encode(changed), expectation)
+
+        with self.assertRaises(ValueError):
+            validate(b'{"version":6,' + raw[1:], expectation)
+
     def test_provider_accepts_a_reply_only_after_a_complete_log_write(self):
         provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
         reply = b"declared startup\n"
