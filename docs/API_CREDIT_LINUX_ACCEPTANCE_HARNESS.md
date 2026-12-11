@@ -15,7 +15,7 @@ and the normal fresh-process original-result read. Full G1 additionally
 requires the actual accepted native run, changed-offer/different-payment and concurrency evidence. G2 still requires
 its specified interruption cutpoints, signer loss,
 stale-owner and physical release or controlled HELD observations. Both gates
-remain OPEN; a `PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED` report is insufficient
+remain OPEN; a `PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED` report is insufficient
 to close them by itself.
 
 ## Exact scenario
@@ -132,8 +132,8 @@ The actual V3 selector and signer/age owner perform the existing read, UTC-day,
 current-owner, revoke and close protocol. A read-only facade records only its
 two bounded journal loads; it forwards original method returns unchanged and
 exposes no CAS, signing or record-retention method. The existing budget verifier
-checks those same bytes after the same known close. There is one payer owner,
-with no extra connection, probe process or database copy. Throwing or opaque
+checks those same bytes after the same known close. The signer and budget
+readback share one spending-file connection. Throwing or opaque
 reads retain the original protocol's UNKNOWN behavior without a forced close
 or another acquisition.
 
@@ -142,8 +142,8 @@ its current UTC observations and selected uncertainty-age policy. The redacted
 stable history digest excludes the current day, so a normal read across midnight
 is not mistaken for changed history. No clock, expiry or age observation releases
 a reservation, replaces an original, authorizes a signer or permits dispatch.
-The provider owner must close before the payer owner opens; the two stores do
-not share an atomic snapshot.
+The probe observes provider, payer custody and spending through separate
+connections. Cross-store atomicity remains unestablished.
 
 This normal retained-history observation is a prerequisite for G2 qualification,
 not a SIGNER-RESPONSE-LOSS result. No signer-response-loss or interruption
@@ -153,8 +153,14 @@ The next application process uses only `--recorded-result-fd`
 and `--output-fd`; it receives no credential or service-command input. Its
 same-original cached response must match the selected first response exactly.
 Normal process exit is observed; no interruption or hardware durability claim
-is made. A second fixed ledger-probe process must return the identical complete
-provider-and-spending observation after recovery. An accepted native fixture,
+is made. Each ledger probe also opens the stopped V6 payer in a read-only
+transaction. The 100 exact payer request strings and recorded result codes must
+match the same independently selected commands and results as the provider
+ledger. The checkpoint digest must match the selected original funding. The
+read fails if a response is missing or a custody quarantine exists. The probe
+closes this connection before acquiring spending history. The second probe's
+full observation must equal the first, including the payer history digest and
+owner epoch. An accepted native fixture,
 externally managed synthetic RPC and release evidence remain prerequisites.
 
 The accompanying provider fixture is pure codec DATA with deliberately invalid
@@ -168,8 +174,8 @@ does not establish OS/network isolation or native fixture acceptance. All routes
 and native resources still require separate review before a future native run;
 neither this preflight nor the Python source supplies a network sandbox.
 
-The probe's existing store opening and reads use real transactions, including
-BEGIN IMMEDIATE; they are not OS-readonly SQLite handles. The source adds no
+The provider ledger opens through the existing store, which can reserve a
+writer during validation. The payer uses a read-only connection. The source adds no
 table, writer, grant activation or ledger migration. Matching bracketing
 revisions are conditional observations, not an atomic snapshot or anti-rollback
 guarantee. Store validation, pure state/execution hydration, original identity,

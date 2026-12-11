@@ -33,27 +33,21 @@ already-retained signed checkpoint, so protect it as private original-payment
 DATA. Input/output strings cannot be reliably erased. The source CLI prints
 only sanitized terminal status to stderr, not these private bytes.
 
-## One existing owner and four reads
+## One read-only V6 snapshot
 
-The fixed native binding uses `openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6`
-and captured prototype methods. This is not an SQLite readOnly opening: normal
-existing-V6 validation and owner-epoch acquisition remain real local writes.
-Those native operations have not executed under this qualification.
+The fixed native binding uses `readZenonFundingPayerFundingSnapshotV6`. It
+validates the selected V6 payer file and reads funding state, headers and the
+checkpoint in one transaction. Opening it does not acquire a writer epoch.
+The output owner matches both headers and the exact canonical checkpoint
+against the independently selected original. The reader checks file and
+journal identity around the snapshot. Chain and provider authentication
+remain separate.
 
-The actual pure owner reads the checkpoint with independent pins, reads funding
-state twice, then reads the checkpoint with the same pins again. Resource,
-challenge/payment headers, status, revision, ambiguity and complete canonical
-checkpoint bytes must agree. This is a bounded cooperative observation, not an
-atomic multi-query snapshot or independent chain/provider authentication.
-There is no `recoverAfterRestart`, resend, signing, grant or spending mutation.
-
-Before returning a result, the owner requests exactly one close of its known
-quiescent store. A void close and fresh closed/inactive/non-quarantined native
-lifecycle view are required. Unreturned opens, unjoined read promises, active
-or unknown owners, nonvoid closes and failed close views retain controlled
-uncertainty. No competing raw close or close retry is generated. The outer
-coordinator still includes input EOF, inspection and result write in its one
-observation budget; it does not cancel a native call or force resource release.
+The reader closes the known connection once and confirms it is closed before
+returning the snapshot. If closure is uncertain, the process retains the
+handle and refuses another acquisition of that file. The outer coordinator's
+observation budget includes input EOF, inspection and result write. Its
+guards enclose the synchronous snapshot and cannot cancel a native call.
 
 ## Historical facts grant no new authority
 
@@ -71,10 +65,11 @@ delivery-liability record. Those parts of RL-FUNDING-ACK remain separate.
 
 ## Qualification boundary
 
-DATA controls execute the actual argument/profile codecs, funding owner and
-coordinator using declared store/lifecycle/channel/clock ports and synthetic
+DATA controls execute the actual argument/profile codecs, funding snapshot
+output owner and coordinator using declared read/channel/clock ports and synthetic
 original transaction-field DATA. They do not use real keys or signatures.
-Native wrapper, CLI, launcher, SQLite lifecycle method and catalog checker
+The earlier four-read owner remains covered by its declared lifecycle ports.
+Native wrapper, CLI, launcher, SQLite snapshot reader and catalog checker
 receive source/parser checks only. Native SQL, owner epochs, physical release,
 fresh-process recovery, SDK/core/HTTPS and Linux acceptance remain OPEN.
 The unchanged 108 hosted controls are separate from these local controls.

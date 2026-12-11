@@ -12,11 +12,11 @@ export async function inspectNativeApiCreditSignerOriginal(profile, requireOpeni
   try {
     if (arguments.length !== 2 || typeof requireOpening !== 'function' || types.isProxy(requireOpening) || !Object.isFrozen(requireOpening)) throw new TypeError('API_CREDIT_SIGNER_INSPECTION');
     requireOpening(); const captured = consumeApiCreditSignerInspectionProfile(profile);
-    requireOpening(); const { openOriginalFundingSpendingSignerContextFileOwner,
-      openOriginalFundingSpendingGrantRecoveryFileOwner } = await import('../original-funding-spending-file-owner.js');
+    requireOpening(); const { openOriginalFundingSpendingInspectionFileOwner } =
+      await import('../original-funding-spending-file-owner.js');
     requireOpening(); const ports = createApiCreditSignerInspectionFilePorts(captured, requireOpening, F({
-      signerContext: F(configuration => openOriginalFundingSpendingSignerContextFileOwner(configuration)),
-      grantRecovery: F(configuration => openOriginalFundingSpendingGrantRecoveryFileOwner(configuration)),
+      signerContext: F(configuration => openOriginalFundingSpendingInspectionFileOwner(configuration, 'SIGNER_CONTEXT_V1')),
+      grantRecovery: F(configuration => openOriginalFundingSpendingInspectionFileOwner(configuration, 'GRANT_RECOVERY_V1')),
     }));
     const configuration = { fileConfiguration: captured.fileConfiguration, expectedOriginal: captured.expectedOriginal, ports, requireOpening };
     return Object.hasOwn(captured, 'uncertaintyAgeLimits')

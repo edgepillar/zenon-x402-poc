@@ -11,7 +11,8 @@ import { captureApiCreditCliArguments as args } from '../src/api-credit-cli-argu
 import { captureApiCreditCliExecutionContext as context } from '../src/api-credit-cli-execution-context.js';
 import { decodeApiCreditFundingInspectionProfile as decode, consumeApiCreditFundingInspectionProfile as consume,
   releaseApiCreditFundingInspectionProfile as release } from '../src/api-credit-funding-inspection-profile.js';
-import { runApiCreditFundingInspectionOwner as own, captureApiCreditFundingInspectionOutput as output } from '../src/api-credit-funding-inspection-owner.js';
+import { runApiCreditFundingInspectionOwner as own, runApiCreditFundingSnapshotInspection as snapshotInspection,
+  captureApiCreditFundingInspectionOutput as output } from '../src/api-credit-funding-inspection-owner.js';
 import { runApiCreditFundingInspectionCoordinator as coordinate } from '../src/api-credit-recovery-inspection-coordinator.js';
 
 const F = Object.freeze, checks = [], argv = () => ['--funding-inspect-fd', '3', '--output-fd', '6', '--bootstrap-ms', '1000'];
@@ -51,18 +52,48 @@ function powerless(value) {
   for (const flag of ['mayStartPayment', 'maySignPayment', 'maySubmitFunding', 'mayDispatchService', 'mayActivateGrant']) assert.equal(value[flag], false);
   assert.equal(value.providerFundingStatus, 'NOT_QUERIED'); assert.equal(value.grantActivation, 'NOT_ESTABLISHED'); assert.equal(value.serviceDelivery, 'NOT_ESTABLISHED');
 }
+function snapshotFixture(change = {}, { guard, read, captured } = {}) {
+  const token = captured === undefined ? decode(canonicalJson(envelope())) : null;
+  const profile = captured ?? consume(token);
+  if (token !== null) release(token);
+  const raw = F({ status: 'OUTCOME_UNKNOWN', revision: 3, ambiguityLatched: true,
+    challengeHeader: profile.challengeHeader, paymentHeader: profile.paymentHeader,
+    serializedCheckpoint: profile.serializedCheckpoint, serviceRecordsAbsent: true, ...change });
+  const trace = [];
+  const configuration = F({ profile, requireOpening: F(() => {
+    trace.push('guard');
+    return guard?.(trace);
+  }), readSnapshot: F(captured => {
+    assert.equal(captured, profile);
+    trace.push('read-existing');
+    return read ? read(raw) : raw;
+  }) });
+  return { profile, trace, run: () => snapshotInspection(configuration) };
+}
 function coordinator(options = {}) {
   const r = { text: canonicalJson(envelope()), now: 0n, timers: [], writes: [], reads: 0, closes: 0, channelClosed: false, owned: null };
   const ports = F({
     readProfile: F(g => { g(); return Promise.resolve(r.text); }),
     inspectOriginal: F((profile, guard) => {
       r.reads++; r.profile = profile;
-      try { const captured = consume(profile); r.owned = fixture(options.owner ?? {}, captured);
+      try {
+        const captured = consume(profile);
+        if (options.snapshot) {
+          r.snapshot = snapshotFixture({}, { guard: () => guard(), captured, read: options.snapshot });
+          return Promise.resolve(r.snapshot.run());
+        }
+        r.owned = fixture(options.owner ?? {}, captured);
         const result = own(F({ profile: captured, ports: r.owned.ports, requireOpening: guard }));
         return options.result ? Promise.resolve(options.result(result, r)) : Promise.resolve(result);
       } catch (error) { return Promise.reject(error); } finally { release(profile); }
     }),
-    writeResult: F((line, guard) => { guard(); assert.equal(r.owned.s.closed, true); r.writes.push(line); return options.write ? options.write(r) : Promise.resolve(undefined); }),
+    writeResult: F((line, guard) => {
+      guard();
+      if (r.snapshot) assert.deepEqual(r.snapshot.trace, ['guard', 'read-existing', 'guard']);
+      else assert.equal(r.owned.s.closed, true);
+      r.writes.push(line);
+      return options.write ? options.write(r) : Promise.resolve(undefined);
+    }),
     close: F(() => { r.closes++; r.channelClosed = true; return Promise.resolve(undefined); }),
     inspect: F(() => {
       const view = F({ lifecycle: r.channelClosed ? 'CLOSED' : 'OPEN', held: false, reading: false, writing: false });
@@ -108,6 +139,72 @@ check('funding-inspection-profile-refuses-nested-foreign-and-malformed-store-pat
 });
 check('funding-inspection-profile-release-and-lookalikes-do-not-restore-ownership', () => {
   const p=decode(canonicalJson(envelope()));assert.throws(()=>consume(F({...p})));assert.throws(()=>release(F({...p})));release(p);assert.throws(()=>consume(p));
+});
+check('funding-snapshot-inspection-reads-once-and-preserves-the-unknown-original-output', () => {
+  const f = snapshotFixture();
+  const observed = f.run();
+  assert.deepEqual(observed, fixture().run());
+  powerless(observed);
+  assert.deepEqual(f.trace, ['guard', 'read-existing', 'guard']);
+  assert.throws(f.run);
+  assert.deepEqual(f.trace, ['guard', 'read-existing', 'guard']);
+});
+check('funding-snapshot-inspection-refuses-changed-checkpoint-headers-or-uncertainty', () => {
+  for (const change of [
+    { serializedCheckpoint: null }, { serializedCheckpoint: 'substitute' },
+    { challengeHeader: 'foreign' }, { paymentHeader: 'foreign' },
+    { ambiguityLatched: false }, { revision: 0 }, { serviceRecordsAbsent: 'true' },
+  ]) {
+    const f = snapshotFixture(change);
+    assert.throws(f.run);
+    assert.deepEqual(f.trace, ['guard', 'read-existing', 'guard']);
+  }
+});
+check('funding-snapshot-inspection-preserves-absence-and-refuses-inconsistent-absence', () => {
+  const absent = { status: 'ABSENT', revision: null, ambiguityLatched: false,
+    challengeHeader: null, paymentHeader: null, serializedCheckpoint: null };
+  const f = snapshotFixture(absent);
+  assert.deepEqual(f.run(), fixture({ absent: true }).run());
+  assert.throws(snapshotFixture({ ...absent, serviceRecordsAbsent: false }).run);
+  assert.throws(snapshotFixture({ ...absent, serializedCheckpoint: 'unexpected' }).run);
+});
+check('funding-snapshot-inspection-obeys-both-guards-and-never-retries-a-failed-read', () => {
+  for (const boundary of ['before', 'after', 'read']) {
+    const f = snapshotFixture({}, {
+      guard(trace) {
+        if (boundary === 'before' || boundary === 'after' && trace.at(-2) === 'read-existing') throw Error('elapsed');
+      },
+      read(value) {
+        if (boundary === 'read') throw Error('unknown read or close');
+        return value;
+      },
+    });
+    assert.throws(f.run);
+    assert.throws(f.run);
+    assert.equal(f.trace.filter(step => step === 'read-existing').length, boundary === 'before' ? 0 : 1);
+  }
+});
+check('funding-snapshot-inspection-refuses-opaque-guard-and-read-receipts', () => {
+  const opaqueGuard = snapshotFixture({}, { guard: () => Promise.resolve(undefined) });
+  assert.throws(opaqueGuard.run);
+  assert.deepEqual(opaqueGuard.trace, ['guard']);
+  const opaqueRead = snapshotFixture({}, { read: raw => Promise.resolve(raw) });
+  assert.throws(opaqueRead.run);
+  assert.deepEqual(opaqueRead.trace, ['guard', 'read-existing']);
+});
+check('funding-inspection-coordinator-writes-the-read-only-snapshot-and-refuses-a-close-error', async () => {
+  const closed = coordinator({ snapshot: raw => raw });
+  assert.equal((await closed.run()).status, 'CLOSED');
+  assert.equal(closed.r.writes.length, 1);
+  const observed = JSON.parse(closed.r.writes[0]);
+  assert.equal(observed.localStatus, 'OUTCOME_UNKNOWN');
+  assert.equal(observed.revision, 3);
+  powerless(observed);
+
+  const unknown = coordinator({ snapshot() { throw Error('declared SQLite close failed'); } });
+  assert.equal((await unknown.run()).status, 'CLOSE_UNKNOWN');
+  assert.equal(unknown.r.writes.length, 0);
+  assert.equal(unknown.r.reads, 1);
 });
 check('funding-inspection-unknown-original-byte-checkpoints-and-revision-survive-the-read-unchanged', () => {
   const f=fixture(),v=f.run();powerless(v);assert.equal(v.localStatus,'OUTCOME_UNKNOWN');assert.equal(v.ambiguityLatched,true);
