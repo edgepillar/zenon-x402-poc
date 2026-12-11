@@ -2589,8 +2589,8 @@
     },
     {
       "path": "src/issued-provider-operator-control.js",
-      "bytes": 13344,
-      "sha256": "3cca0023279bb6e7a7af87a0397e53a520412340adce1aa1d670b683f712f649",
+      "bytes": 14643,
+      "sha256": "63803705e63b6331c96db12da390db26396130a007c3c0ee7ce7e50a93e37d02",
       "format": "module"
     },
     {

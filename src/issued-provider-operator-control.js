@@ -6,6 +6,7 @@ import { captureBuyerOriginalFundingCommandLimits } from './buyer-original-fundi
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply,NP=Promise,PP=NP.prototype;
 const THEN=D(PP,'then'),CTOR=D(PP,'constructor'),SPECIES=D(NP,Symbol.species),HELD=new Set();
+const NS_PER_MS = 1_000_000n;
 const OPS=F({FRESH:F(['STATUS','RESUME','ACTIVATE','CLOSE']),RECORDED:F(['STATUS','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','CLOSE']),
  JOURNAL:F(['STATUS','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','RECONCILE','RECOVER_FIRST','CLOSE']),WITNESSED:F(['STATUS','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','RECONCILE','RECOVER_FIRST','HISTORY','CLOSE'])});
 const PORTS=F(['startProvider','inspectProvider','closeProvider','resumeOriginalSettlement','activateOriginalCommittedFunding','admitOriginalCommittedServiceGrant','admitOriginalCommittedServiceGrantResults',
@@ -51,21 +52,72 @@ export function createIssuedProviderOperatorControl(options){
  const ids=new Set(),pending=new Set(),opaque=[],retained=F(()=>[c,p,ids,pending,opaque]);
  function hold(v){held=true;faults++;phase='HELD';HELD.add(retained);if(v!==undefined)opaque.push(v);}
  function inspect(fn){const v=A(fn,undefined,[]);if(types.isPromise(v))fail();return data(v);}
- function clock(){const n=A(p.clock,undefined,[]);if(typeof n!=='bigint'||n<0n)fail();return n;}
- function bounded(fn,args,budget,allowSync=false){
-  const out=cap();let settled=false,armed=false,token=null,start;const before=faults;
-  function finish(ok,value){if(settled)return;settled=true;try{if(token!==null&&A(p.cancelTimer,undefined,[token])!==undefined)fail();if(clock()>start+BigInt(budget)*1000000n)fail();if(!ok)fail();out.resolve(F({ok:true,value}));}
-   catch{hold();out.resolve(F({ok:false}));}}
-  try{start=clock();token=A(p.armTimer,undefined,[budget,F(()=>{if(!armed)hold();finish(false);})]);armed=true;
-   if(token===null||token===undefined||types.isProxy(token)||types.isPromise(token)||settled||faults!==before)fail();
-   const v=A(fn,undefined,args);
-   if(safe(v)){pending.add(v);A(THEN.value,v,[value=>{pending.delete(v);if(settled)return;try{finish(true,data(value));}catch{finish(false);}},()=>{pending.delete(v);finish(false);}]);}
-   else if(allowSync&&!types.isPromise(v)){finish(true,data(v));}else{hold(v);finish(false);}
-  }catch{finish(false);}return out.promise;
+ let lastClock = 0n;
+ function clock() {
+  const now = A(p.clock, undefined, []);
+  if (typeof now !== 'bigint' || now < lastClock) fail();
+  lastClock = now;
+  return now;
  }
- async function requireCall(fn,args,budget,allowSync=false){const r=await bounded(fn,args,budget,allowSync);if(!r.ok)fail();return r.value;}
- async function write(command,result,budget=c.operationBudgetMs){const line=canonicalJson({version:1,id:command.id,operation:command.operation,outcome:'RETURNED',result:result===undefined?null:result})+'\n';
-  if(Buffer.byteLength(line)-1>limits.maxLineBytes)fail();try{if(await requireCall(p.writeResult,[line],budget)!==undefined)fail();}catch{writeUnknown=true;hold();fail();}}
+ function requireBefore(deadline) {
+  if (deadline === null || clock() >= deadline) fail();
+ }
+ function bounded(fn, args, budget, allowSync = false, ceiling = null) {
+  const out = cap(), before = faults;
+  let settled = false, armed = false, token = null, deadline = null;
+  function finish(ok, value) {
+   if (settled) return;
+   settled = true;
+   try {
+    if (token !== null && A(p.cancelTimer, undefined, [token]) !== undefined) fail();
+    if (!ok) fail();
+    requireBefore(deadline);
+    out.resolve(F({ ok: true, value }));
+   } catch {
+    hold();
+    out.resolve(F({ ok: false }));
+   }
+  }
+  try {
+   const start = clock(), relativeDeadline = start + BigInt(budget) * NS_PER_MS;
+   deadline = ceiling === null || relativeDeadline < ceiling ? relativeDeadline : ceiling;
+   if (start >= deadline) fail();
+   // The timer takes whole milliseconds. Admission and observation use the
+   // exact cutoff even when the watchdog is rounded up or runs late.
+   const waitMs = Number((deadline - start + NS_PER_MS - 1n) / NS_PER_MS);
+   const handle = A(p.armTimer, undefined, [waitMs, F(() => {
+    if (!armed) { hold(); return; }
+    finish(false);
+   })]);
+   if (handle === null || handle === undefined || types.isProxy(handle) || types.isPromise(handle)) fail();
+   token = handle;
+   armed = true;
+   requireBefore(deadline);
+   if (faults !== before || (ceiling === null && closed)) fail();
+   const value = A(fn, undefined, args);
+   if (safe(value)) {
+    pending.add(value);
+    A(THEN.value, value, [result => {
+     pending.delete(value);
+     if (settled) return;
+     try { finish(true, data(result)); } catch { finish(false); }
+    }, () => { pending.delete(value); finish(false); }]);
+   } else if (allowSync && !types.isPromise(value)) {
+    finish(true, data(value));
+   } else {
+    hold(value);
+    finish(false);
+   }
+  } catch { finish(false); }
+  return out.promise;
+ }
+ async function requireCall(fn, args, budget, allowSync = false, ceiling = null) {
+  const result = await bounded(fn, args, budget, allowSync, ceiling);
+  if (!result.ok) fail();
+  return result.value;
+ }
+ async function write(command,result,budget=c.operationBudgetMs,ceiling=null){const line=canonicalJson({version:1,id:command.id,operation:command.operation,outcome:'RETURNED',result:result===undefined?null:result})+'\n';
+  if(Buffer.byteLength(line)-1>limits.maxLineBytes)fail();try{if(await requireCall(p.writeResult,[line],budget,false,ceiling)!==undefined)fail();}catch{writeUnknown=true;hold();fail();}}
  function cleanProvider(){const v=inspect(p.inspectProvider);if(v.phase!=='CLOSED'||v.held!==false||v.released!==true||v.activeOperations!==0)fail();}
  function cleanChannel(){const v=inspect(p.inspectChannel);if(v.lifecycle!=='CLOSED'||v.held!==false||v.reading!==false||v.writing!==false||v.writeCallbackPending!==false
   ||v.inputClosed!==true||v.outputClosed!==true||v.historicalClose!=='FULFILLED_UNDEFINED')fail();}
@@ -76,18 +128,48 @@ export function createIssuedProviderOperatorControl(options){
  }
  const close=F(function close(){
   if(arguments.length!==0)fail();closed=true;if(stopping!==null)return stopping.promise;stopping=cap();if(!held)phase='CLOSING';
-  async function stop(){let ok=true,deadline;try{deadline=clock()+BigInt(limits.closeWaitMs)*1000000n;}catch{ok=false;hold();}
-   const remaining=(stopOnly=false)=>{const n=deadline===undefined?0n:deadline-clock();if(n<=0n){hold();if(stopOnly)return 1;fail();}return Math.min(limits.closeWaitMs,Number((n+999999n)/1000000n));};
-   // Request the original stops once even when the observation clock failed.
-   // Failure to observe them within the one deadline still remains HELD.
-   let providerReceipt=null;try{providerReceipt=A(p.closeProvider,undefined,[]);if(safe(providerReceipt))A(THEN.value,providerReceipt,[()=>{},()=>{}]);}catch{hold();}
-   try{if(await requireCall(F(()=>providerReceipt),[],remaining())!==undefined)fail();cleanProvider();providerClosed=true;
-    if(await requireCall(p.closeAuxiliary,[],remaining())!==undefined)fail();cleanReturnedOwners();auxiliaryClosed=true;
-    if(closeReply!==null&&!held){await write(closeReply,F({status:'CLOSED'}),remaining());cleanReturnedOwners();}
-   }catch{ok=false;hold();}
-   let channelReceipt=null;try{channelReceipt=A(p.closeChannel,undefined,[]);if(safe(channelReceipt))A(THEN.value,channelReceipt,[()=>{},()=>{}]);}catch{hold();}
-   try{if(await requireCall(F(()=>channelReceipt),[],remaining(true))!==undefined)fail();cleanChannel();channelClosed=true;cleanReturnedOwners(true);if(clock()>deadline)fail();}catch{ok=false;hold();}
-   if(ok&&!held){phase='CLOSED';stopping.resolve(undefined);}else stopping.reject(new TypeError('ISSUED_PROVIDER_CONTROL_CLOSE_HELD'));
+  async function stop() {
+   let deadline = null;
+   const budget = limits.closeWaitMs;
+   try { deadline = clock() + BigInt(budget) * NS_PER_MS; } catch { hold(); }
+   // Request the original stops once even when the observation clock fails.
+   // A stop receipt can confirm closure only within the original deadline.
+   let providerReceipt = null;
+   try {
+    providerReceipt = A(p.closeProvider, undefined, []);
+    if (safe(providerReceipt)) A(THEN.value, providerReceipt, [() => {}, () => {}]);
+   } catch { hold(); }
+   try {
+    requireBefore(deadline);
+    if (await requireCall(F(() => providerReceipt), [], budget, false, deadline) !== undefined) fail();
+    cleanProvider();
+    requireBefore(deadline);
+    providerClosed = true;
+    if (await requireCall(p.closeAuxiliary, [], budget, false, deadline) !== undefined) fail();
+    cleanReturnedOwners();
+    requireBefore(deadline);
+    auxiliaryClosed = true;
+    if (closeReply !== null && !held) {
+     await write(closeReply, F({ status: 'CLOSED' }), budget, deadline);
+     cleanReturnedOwners();
+     requireBefore(deadline);
+    }
+   } catch { hold(); }
+   let channelReceipt = null;
+   try {
+    channelReceipt = A(p.closeChannel, undefined, []);
+    if (safe(channelReceipt)) A(THEN.value, channelReceipt, [() => {}, () => {}]);
+   } catch { hold(); }
+   try {
+    requireBefore(deadline);
+    if (await requireCall(F(() => channelReceipt), [], budget, false, deadline) !== undefined) fail();
+    cleanChannel();
+    cleanReturnedOwners(true);
+    requireBefore(deadline);
+    channelClosed = true;
+   } catch { hold(); }
+   if (!held) { phase = 'CLOSED'; stopping.resolve(undefined); }
+   else stopping.reject(new TypeError('ISSUED_PROVIDER_CONTROL_CLOSE_HELD'));
   }A(THEN.value,stop(),[()=>{},()=>{hold();stopping.reject(new TypeError('ISSUED_PROVIDER_CONTROL_CLOSE_HELD'));}]);return stopping.promise;
  });
  const run=F(function run(){if(arguments.length!==0||running!==null||closed||held)fail();running=cap();phase='STARTING';

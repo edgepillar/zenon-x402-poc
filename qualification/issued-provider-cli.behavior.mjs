@@ -89,6 +89,109 @@ check('provider-control-operator-loss-keeps-held-and-never-reenters-operation',a
 check('provider-control-unknown-provider-close-retains-auxiliary-owner',async()=>{const f=fixture({closeProvider:()=>Promise.resolve(true)}),r=await f.owner.run();assert.equal(r.exitCode,4);assert.equal(f.s.trace.includes('aux-close'),false);assert.equal(f.s.trace.includes('channel-close'),true);assert.equal(f.s.writes.some(v=>v.operation==='CLOSE'),false);});
 check('provider-control-unclean-current-provider-view-prevents-auxiliary-close',async()=>{const f=fixture({providerView:s=>F({phase:s.providerClosed?'CLOSED':'OPEN',held:false,released:s.providerClosed,activeOperations:s.providerClosed?1:0})}),r=await f.owner.run();assert.equal(r.exitCode,4);assert.equal(f.s.trace.includes('aux-close'),false);});
 check('provider-control-whole-close-budget-does-not-renew-between-owner-legs',async()=>{const f=fixture({closeProvider:s=>{s.ns+=80000000n;return Promise.resolve(undefined);},closeAuxiliary:s=>{s.ns+=80000000n;return Promise.resolve(undefined);}}),r=await f.owner.run();assert.equal(r.exitCode,4);assert.equal(f.s.trace.filter(v=>v==='channel-close').length,1);});
+check('provider-control-deadline-expired-during-timer-arm-never-enters-the-operation', async () => {
+  const f = fixture({ arm(s) { if (s.tokens.length === 1) s.ns = 1_000_000_000n; } });
+  const result = await f.owner.run();
+  assert.equal(result.status, 'HELD');
+  assert.equal(f.s.trace.includes('start'), false);
+  assert.equal(f.s.trace.filter(event => event === 'provider-close').length, 1);
+  assert.equal(f.s.trace.filter(event => event === 'channel-close').length, 1);
+  assert.deepEqual(f.s.writes, []);
+});
+
+check('provider-control-close-does-not-accept-receipts-inside-the-timer-rounding-window', async () => {
+  const f = fixture({
+    input: [line('CLOSE')],
+    closeProvider(s) { s.ns = 99_900_000n; return Promise.resolve(undefined); },
+    closeAuxiliary(s) { s.ns = 100_100_000n; return Promise.resolve(undefined); },
+  });
+  const result = await f.owner.run();
+  assert.equal(result.status, 'HELD');
+  assert.equal(result.providerClosedObserved, true);
+  assert.equal(result.auxiliaryClosedObserved, false);
+  assert.equal(result.channelClosedObserved, false);
+  assert.equal(f.s.trace.filter(event => event === 'channel-close').length, 1);
+  assert.deepEqual(f.s.writes.map(frame => frame.operation), ['START']);
+});
+
+check('provider-control-does-not-publish-close-after-arm-crosses-the-original-deadline', async () => {
+  const f = fixture({
+    input: [line('CLOSE')],
+    closeAuxiliary(s) { s.ns = 99_999_999n; return Promise.resolve(undefined); },
+    arm(s) { if (s.auxClosed) s.ns = 100_000_000n; },
+  });
+  assert.equal((await f.owner.run()).status, 'HELD');
+  assert.deepEqual(f.s.writes.map(frame => frame.operation), ['START']);
+  assert.equal(f.s.trace.filter(event => event === 'channel-close').length, 1);
+});
+
+check('provider-control-rejects-regressed-clock-during-close-with-no-closed-frame', async () => {
+  const f = fixture({
+    input: [line('CLOSE')],
+    closeProvider(s) { s.ns = 50_000_000n; return Promise.resolve(undefined); },
+    closeAuxiliary(s) { s.ns = 10_000_000n; return Promise.resolve(undefined); },
+  });
+  const result = await f.owner.run();
+  assert.equal(result.status, 'HELD');
+  assert.equal(result.auxiliaryClosedObserved, false);
+  assert.deepEqual(f.s.writes.map(frame => frame.operation), ['START']);
+  assert.equal(f.s.trace.filter(event => event === 'channel-close').length, 1);
+});
+
+check('provider-control-close-during-operation-admission-keeps-the-operation-unentered', async () => {
+  let stopping;
+  const f = fixture({
+    input: [line('RESUME')],
+    arm(s, owner) {
+      if (s.tokens.length === 3) {
+        stopping = owner.close();
+      }
+    },
+  });
+  await f.owner.run();
+  assert.equal(f.owner.close(), stopping);
+  assert.equal(f.s.trace.filter(event => event === 'provider-close').length, 1);
+  assert.deepEqual(f.s.operations, []);
+  assert.deepEqual(f.s.writes.map(frame => frame.operation), ['START']);
+});
+
+check('provider-control-late-provider-close-success-or-failure-stays-held', async () => {
+  for (const success of [true, false]) {
+    let resolve, reject;
+    const delayed = new Promise((yes, no) => { resolve = yes; reject = no; });
+    const f = fixture({ input: [line('CLOSE')], closeProvider: () => delayed });
+    const running = f.owner.run();
+    await flush();
+    const watchdog = f.s.tokens.findLast(token => !token.cancelled);
+    assert.ok(watchdog);
+    f.s.ns = 100_000_000n;
+    watchdog.callback();
+    const result = await running;
+    const ticket = f.owner.close();
+    await assert.rejects(ticket);
+    if (success) resolve(undefined);
+    else reject(Error('declared late close failure'));
+    await flush();
+    assert.equal(result.status, 'HELD');
+    assert.equal(result.providerClosedObserved, false);
+    assert.equal(result.auxiliaryClosedObserved, false);
+    assert.equal(result.channelClosedObserved, false);
+    assert.equal(f.owner.inspect().phase, 'HELD');
+    assert.equal(f.owner.close(), ticket);
+    assert.equal(f.s.trace.filter(event => event === 'provider-close').length, 1);
+    assert.equal(f.s.trace.filter(event => event === 'channel-close').length, 1);
+    assert.equal(f.s.trace.includes('aux-close'), false);
+    assert.deepEqual(f.s.writes.map(frame => frame.operation), ['START']);
+  }
+});
+
+check('provider-control-cancels-the-original-timer-after-synchronous-timer-refusal', async () => {
+  const f = fixture({ arm(s, _owner, token) { if (s.tokens.length === 1) token.callback(); } });
+  assert.equal((await f.owner.run()).status, 'HELD');
+  assert.equal(f.s.tokens[0].cancelled, true);
+  assert.equal(f.s.trace.includes('start'), false);
+});
+
 check('provider-control-cancel-failure-cannot-turn-a-completed-callback-into-clean-close',async()=>{const f=fixture({cancel:()=>true}),r=await f.owner.run();assert.equal(r.exitCode,4);assert.equal(f.s.trace.includes('provider-close'),true);assert.equal(f.s.trace.includes('channel-close'),true);});
 check('provider-control-timeout-keeps-late-success-held-with-no-new-output',async()=>{let resolve;const pending=new Promise(yes=>resolve=yes),f=fixture({input:[line('RESUME')],operation:()=>pending}),work=f.owner.run();await flush();const live=f.s.tokens.findLast(t=>!t.cancelled);assert.ok(live);live.callback();const result=await work;assert.equal(result.exitCode,4);const writes=f.s.writes.length;resolve(F({status:'SETTLED'}));await flush();assert.equal(f.owner.inspect().held,true);assert.equal(f.s.writes.length,writes);assert.deepEqual(f.s.operations,['RESUME']);});
 check('provider-control-explicit-close-is-idempotent-and-has-no-startup-acquisition',async()=>{const f=fixture(),a=f.owner.close(),b=f.owner.close();assert.equal(a,b);await a;assert.equal(f.s.trace.includes('start'),false);assert.equal(f.s.trace.filter(v=>v==='provider-close').length,1);assert.throws(()=>f.owner.run());});
