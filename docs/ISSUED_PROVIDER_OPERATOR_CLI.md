@@ -288,9 +288,11 @@ clears UNKNOWN, issues a second grant or resets spending/observation budgets.
 CLOSE or input EOF fences new commands and closes the same provider first.
 Only its known quiescent CLOSED/released view permits auxiliary observer/witness
 retirement. A CLOSE reply follows those observations, then both command streams
-close. The controller keeps one close deadline across those legs, requests the
-original stops even after observation failure and never turns a late receipt
-into a clean earlier result. Bootstrap descriptors have their same remaining
+close. One exact monotonic deadline covers provider and auxiliary close
+observations, the CLOSE reply and command-stream close. The controller checks
+the cutoff again after setting the timer and after owner inspection. A
+regressing clock or late receipt retains HELD. The original provider and stream
+stop requests still enter once. Bootstrap descriptors have their same remaining
 native close observation window. Unknown partial acquisition or release retains
 the frame; there is no raw-close fallback after transfer, force-close, reopen,
 automatic retry, migration or historical cleanup. SIGINT/SIGTERM handlers are
