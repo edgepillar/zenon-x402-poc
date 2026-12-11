@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { TextDecoder } from 'node:util';
 
@@ -13,6 +14,7 @@ function refuse() {
 }
 
 export async function runFundingSpvLocalCommand(args, stdin, observe = observeFundingSpvCommitmentFromLocalBundle) {
+  const started = performance.now();
   const [command] = args;
   if (args.length !== 1 || !['--prepare-expectations', '--observe'].includes(command)) refuse();
 
@@ -31,10 +33,22 @@ export async function runFundingSpvLocalCommand(args, stdin, observe = observeFu
   if (command === '--prepare-expectations') {
     return JSON.stringify(buildFundingSpvCommitmentExpectations(selected)) + '\n';
   }
-  if (selected === null || typeof selected !== 'object' || Object.keys(selected).length !== 2
+  if (selected === null || typeof selected !== 'object'
       || !Object.hasOwn(selected, 'input') || !Object.hasOwn(selected, 'configuration')) refuse();
 
-  const result = await observe(selected.input, selected.configuration);
+  const bounded = Object.hasOwn(selected, 'maximumOpenMs');
+  if (Object.keys(selected).length !== (bounded ? 3 : 2)) refuse();
+  let result;
+  if (bounded) {
+    const budget = selected.maximumOpenMs;
+    if (!Number.isSafeInteger(budget) || budget < 1 || budget > 120000) refuse();
+    const deadline = started + budget;
+    if (performance.now() >= deadline) refuse();
+    result = await observe(selected.input, selected.configuration, deadline);
+    if (performance.now() >= deadline) refuse();
+  } else {
+    result = await observe(selected.input, selected.configuration);
+  }
   if (result.status !== 'CONTENT_INCLUSION_OBSERVED' || result.authority !== 'NONE') refuse();
   return JSON.stringify({ version: 1, status: result.status, authority: result.authority }) + '\n';
 }

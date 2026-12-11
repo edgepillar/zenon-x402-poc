@@ -326,7 +326,10 @@ the attestation's first confirmation threshold. Its height must match the
 inclusion height plus the reported confirmation count minus one.
 
 The fixed observer verifies the bundle, genesis, context and selected tip
-before provider startup or credential loading. After funding returns BOUND,
+before provider startup or credential loading. The SPV command counts input
+reads and file checks against the remaining allowance passed by the parent.
+It refuses to launch the observer once its local allowance is exhausted.
+After funding returns BOUND,
 the provider observer must reach the same first-threshold checkpoint hash and
 height when replaying the retained observations. A mismatch withholds the
 attestation commit and prevents the ACTIVATE command. The private report

@@ -109,9 +109,13 @@ during a successful invocation.
 The owner passes only the local bundle and fixed commitment command. It
 caps each outer output stream at 1,024 bytes, captures the actual status
 and stream completion, and rejects output returned after its execution
-deadline. The approved task owner supplies the whole-task deadline and
-process-group supervision, including time spent reading files before
-launch. The sampled identity checks rely on the protected directories for
+deadline. The Linux acceptance runner passes its remaining allowance to the
+observer command. Time spent reading stdin, checking inputs and comparing
+file identities counts against that allowance on the command's monotonic
+clock. An exhausted allowance prohibits launch. The observer process timeout
+is capped by the time still available at launch. The approved task owner
+provides the outer deadline and process-group supervision for stalled I/O.
+The sampled identity checks rely on the protected directories for
 the full lifetime of the invocation. A refused or interrupted attempt reuses
 no process result.
 Current controls exercise the command selection in memory. Native
@@ -131,3 +135,5 @@ these arguments. Send a single private UTF-8 document on stdin, encoded as
   invocation and its selected inputs to bind the output to the observation.
   Success returns only the version, `CONTENT_INCLUSION_OBSERVED` status and
   `authority: "NONE"`. Refusal exits with code 4 and a fixed diagnostic.
+  The optional integer `maximumOpenMs` field in that document supplies an
+  allowance of 1–120000 ms from command entry through result observation.
