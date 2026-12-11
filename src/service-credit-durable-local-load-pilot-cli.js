@@ -98,4 +98,4 @@ async function report() {
   }
 }
 
-report();
+await report();
