@@ -2907,8 +2907,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-application-core.js",
-      "bytes": 29269,
-      "sha256": "f01215e500e03b120c95b2caa87fb05096140c8293f3b9e7dee854310069b098",
+      "bytes": 29453,
+      "sha256": "1234cd6f81cbfef8daddc8d5fa05774f010c34c91345cbe2e58e02af0f1ae400",
       "format": "module"
     },
     {

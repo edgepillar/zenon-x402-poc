@@ -206,7 +206,11 @@ async function createCore(options,ports,restoring){
       const admitted=captureIssuedFundingGrantRequest(request,mixedRoutes);target=admitted.target;
       if(target==='/funding')captured=REQUEST(request,routed);
     }catch{finish(done,write(response,BAD));return undefined;}
-    if(restoring){try{captureRestoredOutcome();}catch{hold();finish(done,write(response,UNAVAILABLE,target));return undefined;}}
+    // The recorded funding backend matches the original before reading its
+    // custody record. Its checked outcome reaches the binding on success.
+    if(restoring&&target!=='/funding'){
+      try{captureRestoredOutcome();}catch{hold();finish(done,write(response,UNAVAILABLE,target));return undefined;}
+    }
     if(target===ORIGINAL_FUNDING_GRANT_PATH){
       if(fundingBusy||opening||active!==0){queryRefusals++;invokeQuery(query.reject,[request,response,transportContext],clean=>{if(!clean)hold();finish(done,clean);});return undefined;}
       const op=acquire(response,done,false);queryCalls++;

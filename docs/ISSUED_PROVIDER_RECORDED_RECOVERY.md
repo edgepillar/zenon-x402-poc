@@ -24,7 +24,8 @@ issuer, SDK, continuation or borrowed-store close capability. The complete BOUND
 row is checked before and after each outcome read. Both digests are fixed for
 the root's lifetime. Changed, missing, opaque or asynchronous replies retain
 HELD state, without a replacement opening or late repair. The controller checks
-the same history before HTTP processing and around committed-grant admission.
+the same history before service and grant-history requests and around
+committed-grant admission.
 
 | Stored state | Restored behavior |
 | --- | --- |
@@ -37,8 +38,9 @@ the same history before HTTP processing and around committed-grant admission.
 | Missing or mismatched original records | Refuse startup. No fresh-funding fallback. |
 
 An unpaid funding request returns 503 in this mode; it cannot solicit a new
-payment through a reissued challenge. A paid replay must carry the exact retained
-header. HTTP history carries the original 202 BOUND contract without an x402
+payment through a reissued challenge. The funding backend matches the exact
+retained header before re-reading custody and returning the checked outcome.
+HTTP history carries the original 202 BOUND contract without an x402
 payment-response header. BOUND is still distinct from settlement and delivery.
 The original-grant route retains its existing proof and history-only contract.
 

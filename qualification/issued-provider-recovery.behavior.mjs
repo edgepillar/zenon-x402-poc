@@ -193,6 +193,47 @@ check('provider-recovery-close-is-logical-idempotent-and-never-closes-borrowed-s
 check('provider-recovery-actual-controller-starts-with-history-and-no-service-session',async()=>{const f=await app();assert.equal(f.root.snapshot().binding.officialPhase,'SETTLED');assert.equal(f.s.sessions,0);assert.equal(f.f.s.SDK,0);assert.equal(f.s.creates,1);await f.root.close();});
 check('provider-recovery-unpaid-request-cannot-issue-another-challenge',async()=>{const f=await app(),r=f.send(request(f.f.x.d,null));assert.equal(r.res.statusCode,503);assert.equal(f.root.snapshot().challengeCalls,0);await f.root.close();});
 check('provider-recovery-original-paid-replay-returns-bound-with-no-sdk-entry',async()=>{const f=await app(),r=f.send(request(f.f.x.d));await flush();assert.equal(r.res.statusCode,202);assert.equal(r.res.body,'BOUND');assert.equal(r.res.headers['PAYMENT-RESPONSE'],undefined);assert.equal(f.f.s.SDK+f.f.s.writes,0);await f.root.close();});
+check('provider-recovery-funding-reads-custody-only-for-an-exact-paid-replay', async () => {
+  const f = await app();
+  const { d } = f.f.x;
+  const { reads, loads } = f.f.s;
+  for (const [header, status] of [[null, 503], ['FOREIGN', 400]]) {
+    const sent = f.send(request(d, header));
+    await flush();
+    assert.equal(sent.res.statusCode, status);
+    assert.equal(sent.done.counts.success, 1);
+    assert.equal(f.f.s.reads, reads);
+    assert.equal(f.f.s.loads, loads);
+  }
+  const exact = f.send(request(d));
+  await flush();
+  assert.equal(exact.res.statusCode, 202);
+  assert.equal(exact.done.counts.success, 1);
+  assert.equal(f.f.s.reads, reads + 1);
+  assert.equal(f.f.s.loads, loads + 2);
+  assert.equal(f.f.s.SDK + f.f.s.writes, 0);
+  await f.root.close();
+});
+check('provider-recovery-exact-replay-holds-when-recorded-custody-has-changed', async () => {
+  const f = await app();
+  const { reads, loads } = f.f.s;
+  f.f.s.raw += '\n';
+  const foreign = f.send(request(f.f.x.d, 'FOREIGN'));
+  await flush();
+  assert.equal(foreign.res.statusCode, 400);
+  assert.equal(f.f.s.reads, reads);
+  assert.equal(f.f.s.loads, loads);
+  assert.equal(f.root.snapshot().phase, 'OPEN');
+
+  const exact = f.send(request(f.f.x.d));
+  await flush();
+  assert.equal(exact.res.statusCode, 503);
+  assert.equal(exact.done.counts.failure, 1);
+  assert.equal(f.f.s.reads, reads + 1);
+  assert.equal(f.root.snapshot().phase, 'HELD');
+  assert.equal(f.s.sessions + f.f.s.SDK + f.f.s.writes, 0);
+  await assert.rejects(f.root.close());
+});
 check('provider-recovery-pending-controller-never-creates-grant-or-observes-again',async()=>{const f=await app({phase:'PENDING_OBSERVED'}),g=f.ledger.activate();assert.throws(()=>f.root.admitCommittedServiceGrant(g.grantId));await assert.rejects(f.root.resumeOriginalSettlement());assert.equal(f.s.sessions,0);assert.equal(f.f.owner.snapshot().observations,1);await f.root.close();});
 check('provider-recovery-inflight-http-remains-503-with-controlled-history',async()=>{const f=await app({phase:'OBSERVATION_IN_FLIGHT'}),r=f.send(request(f.f.x.d));await flush();assert.equal(r.res.statusCode,503);assert.equal(f.root.snapshot().phase,'OPEN');assert.equal(f.root.snapshot().binding.boundRetained,false);assert.equal(f.f.s.SDK,0);await f.root.close();});
 check('provider-recovery-service-needs-the-external-committed-original-grant',async()=>{const f=await app(),r=f.send(f.serviceRequest());assert.equal(r.res.statusCode,503);const g=f.ledger.activate();assert.equal(f.root.admitCommittedServiceGrant(g.grantId).status,'ADMITTED');assert.equal(f.s.sessions,1);await f.root.close();});
