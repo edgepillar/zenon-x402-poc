@@ -149,11 +149,22 @@ export function createApiCreditRecordedServiceResultApplication(configuration){
   try{observe(APPLY(methods.close,app,[]),value=>{baseCloseTerminal=true;baseCloseClean=value===undefined;if(!baseCloseClean)held=true;finishClose();},()=>{baseCloseTerminal=true;held=true;finishClose();});}
   catch{baseCloseTerminal=true;held=true;finishClose();}
  }
- function finish(out,value,caught){
-  active=false;
-  if(caught!==null){const conflict=ERROR_CODES.get(caught)==='ORIGINAL_CONFLICT';if(!conflict)held=true;out.reject(error(conflict?'ORIGINAL_CONFLICT':'UNKNOWN'));}
-  else if(closed||held){held=true;out.reject(error('UNKNOWN'));}
-  else{recordedResults++;if(value.replayed)replaysReturned++;out.resolve(value);}
+ function finishFailure(out, cause) {
+  active = false;
+  const conflict = ERROR_CODES.get(cause) === 'ORIGINAL_CONFLICT';
+  if (!conflict) held = true;
+  out.reject(error(conflict ? 'ORIGINAL_CONFLICT' : 'UNKNOWN'));
+  finishClose();
+ }
+ function finishResult(out, value) {
+  if (closed || held) {
+   finishFailure(out);
+   return;
+  }
+  active = false;
+  recordedResults++;
+  if (value.replayed) replaysReturned++;
+  out.resolve(value);
   finishClose();
  }
  function result(expected,text,replayed){return captureApiCreditRecordedServiceResult(F({apiCreditServiceResultVersion:1,
@@ -167,18 +178,18 @@ export function createApiCreditRecordedServiceResultApplication(configuration){
    const prior=lookup(expected);if(closed||held)fail();
    // The borrowed read may have changed the service owner's availability.
    liveService();
-   if(prior!==null){finish(out,result(expected,prior,true),null);}
+   if(prior!==null){finishResult(out,result(expected,prior,true));}
    else{
     submissionCallbacksEntered++;const operation=APPLY(methods.submitOriginal,app,[selected]);
     observe(operation,value=>{
      try{
       if(value!==undefined||closed||held||!invariant())fail();liveService();
       const observed=lookup(expected);if(observed===null||closed||held)fail();liveService();
-      finish(out,result(expected,observed,false),null);
-     }catch(caught){finish(out,null,caught);}
-    },()=>finish(out,null,error('UNKNOWN')));
+      finishResult(out,result(expected,observed,false));
+     }catch(caught){finishFailure(out,caught);}
+    },()=>finishFailure(out));
    }
-  }catch(caught){finish(out,null,caught);}finally{selected=null;}
+  }catch(caught){finishFailure(out,caught);}finally{selected=null;}
   return out.promise;
  });
  const out={};for(const key of OPS)out[key]=key==='submitOriginal'?submitOriginal:F(function operation(input){
