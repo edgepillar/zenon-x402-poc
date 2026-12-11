@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 
 import * as durableOwnerModule from '../src/service-credit-durable-execution-owner.js';
 import {
@@ -1177,9 +1178,7 @@ test('owner never initializes or automatically recovers null, prepared, fenced, 
         phase === 'OUTCOME_UNKNOWN' ? 'OUTCOME_UNKNOWN' : 'RECOVERY_REQUIRED',
       );
       const after = reopened.getDurableExecutionSnapshot();
-      // An idle terminal record permits one ownership claim. A pending fence
-      // keeps its revision and requires explicit recovery.
-      assert.equal(after.revision, revision + (phase === 'OUTCOME_UNKNOWN' ? 1 : 0));
+      assert.equal(after.revision, revision);
       assert.deepEqual(after.executionState, before.executionState);
       assert.deepEqual(reopened.getRequest(requestKey), storedRequest);
       assert.equal(calls, 0);
@@ -1188,10 +1187,9 @@ test('owner never initializes or automatically recovers null, prepared, fenced, 
   }
 });
 
-test('a foreign revision after ownership readback quarantines the stale prepare', async t => {
+test('a foreign revision after the first observation rejects the stale prepare without reserving', async t => {
   let competingStore;
   let armed = false;
-  let claimCommitted = false;
   let competingRevision;
   let prepareAttempts = 0;
   let activeGrantId;
@@ -1201,10 +1199,8 @@ test('a foreign revision after ownership readback quarantines the stale prepare'
         beforeBegin({ operation }) {
           if (armed && operation === 'prepareDurableExecution') prepareAttempts += 1;
         },
-        afterCommit({ operation, changed }) {
-          if (armed && operation === 'claimDurableExecutionOwnership' && changed) claimCommitted = true;
-          if (armed && claimCommitted && competingRevision === undefined
-            && operation === 'getDurableExecutionSnapshot') {
+        afterCommit({ operation }) {
+          if (armed && competingRevision === undefined && operation === 'getDurableExecutionSnapshot') {
             competingStore.revokeGrant({ grantId: activeGrantId });
             competingRevision = competingStore.getMetadata().revision;
           }
@@ -1222,11 +1218,9 @@ test('a foreign revision after ownership readback quarantines the stale prepare'
   });
   const input = { request: request(activeGrantId), selectedDurationMs: 1_000 };
   armed = true;
-  await expectRejectedCode(owner.run(input), 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
-  await expectRejectedCode(owner.run(input), 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
+  assert.deepEqual(await owner.run(input), { status: 'STALE', cachedResult: null });
   armed = false;
-  assert.equal(claimCommitted, true);
-  assert.equal(competingRevision, ledger.initialized.revision + 2);
+  assert.equal(competingRevision, ledger.initialized.revision + 1);
   assert.equal(prepareAttempts, 1);
   assert.equal(ledger.store.getMetadata().revision, competingRevision);
   assert.deepEqual(ledger.store.getDurableExecutionSnapshot().executionState.executions, []);
@@ -1556,11 +1550,11 @@ test('before-commit failure invokes no callback and owner remains fail-closed', 
     selectedDurationMs: 1_000,
   }), 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
   armed = false;
-  assert.equal(ownershipClaims, 1);
+  assert.equal(ownershipClaims, 0);
   assert.equal(attempts, 1);
   assert.equal(callbackCalls, 0);
   const after = ledger.store.load();
-  assert.equal(after.revision, before.revision + 1);
+  assert.equal(after.revision, before.revision);
   assert.deepEqual(after.state, before.state);
   assert.deepEqual(ledger.store.getDurableExecutionSnapshot(), {
     revision: after.revision,
@@ -1904,18 +1898,37 @@ test('process death during callback leaves explicit restart recovery outside the
 });
 
 const PROCESS_RACE_SOURCE = String.raw`
+  import { existsSync, writeFileSync } from 'node:fs';
   import { ServiceCreditSqliteStore } from './src/service-credit-sqlite-store.js';
   import { createDurableServiceCreditExecutionOwner } from './src/service-credit-durable-execution-owner.js';
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  let store;
   let owner;
   let input;
-  process.on('message', message => {
+  let callbackCalls = 0;
+  process.on('message', async message => {
     if (message.type === 'initialize') {
-      const store = ServiceCreditSqliteStore.openExisting({
+      let firstSnapshot = true;
+      store = ServiceCreditSqliteStore.openExisting({
         databasePath: message.databasePath,
         allowedRoot: message.allowedRoot,
         busyTimeoutMs: 10000,
         now: () => message.now,
         deriveCost: () => message.cost,
+        testHooks: {
+          afterCommit({ operation }) {
+            if (operation !== 'getDurableExecutionSnapshot' || !firstSnapshot) return;
+            firstSnapshot = false;
+            // The snapshot transaction released its lock. Both owners must
+            // observe the same revision before either can try to prepare.
+            writeFileSync(message.marker, '', { flag: 'wx', mode: 0o600 });
+            const deadline = process.hrtime.bigint() + 10_000_000_000n;
+            while (!existsSync(message.peerMarker)) {
+              if (process.hrtime.bigint() >= deadline) throw new Error('snapshot barrier timeout');
+              Atomics.wait(pause, 0, 0, 10);
+            }
+          },
+        },
       });
       owner = createDurableServiceCreditExecutionOwner({
         store,
@@ -1924,21 +1937,29 @@ const PROCESS_RACE_SOURCE = String.raw`
           schedule: () => Object.freeze({}),
           cancel: () => undefined,
         },
-        execute: () => ({ resultCode: 'owner.process' }),
+        execute: () => {
+          callbackCalls += 1;
+          return { resultCode: 'owner.process' };
+        },
       });
       input = message.input;
       process.send({ type: 'ready' });
       return;
     }
     if (message.type !== 'go') return;
-    owner.run(input).then(
-      value => process.send({ type: 'done', status: value.status }, () => process.disconnect()),
-      () => process.send({ type: 'done', status: 'REJECTED' }, () => process.disconnect()),
-    );
+    let status;
+    try {
+      status = (await owner.run(input)).status;
+    } catch {
+      status = 'REJECTED';
+    }
+    await owner.close();
+    store.close();
+    process.send({ type: 'done', status, callbackCalls }, () => process.disconnect());
   });
 `;
 
-function processRace(config, input) {
+function processRace(config, inputs) {
   return new Promise((resolveRace, rejectRace) => {
     const children = [0, 1].map(() => spawn(process.execPath, [
       '--input-type=module',
@@ -1948,34 +1969,44 @@ function processRace(config, input) {
       cwd: process.cwd(),
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     }));
-    const statuses = new Array(children.length);
-    let ready = 0;
-    let done = 0;
-    let settled = false;
-    const timer = setTimeout(() => finish(new Error('race timeout')), 15_000);
-    function finish(error) {
-      if (settled) return;
-      settled = true;
+    const outcomes = new Array(children.length);
+    const ready = new Set();
+    let closed = 0;
+    let failure;
+    const timer = setTimeout(() => abortRace(new Error('race timeout')), 15_000);
+    function abortRace(error) {
+      if (failure) return;
+      failure = error;
       clearTimeout(timer);
       for (const child of children) {
-        if (child.connected) child.disconnect();
-        if (error && child.exitCode === null) child.kill('SIGKILL');
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       }
-      if (error) rejectRace(error);
-      else resolveRace(statuses);
     }
     children.forEach((child, index) => {
-      child.on('error', finish);
+      child.on('error', abortRace);
+      child.once('close', (code, signal) => {
+        if (code !== 0 || signal !== null || !outcomes[index]) {
+          abortRace(new Error(`race child ${index} exited without a complete result`));
+        }
+        closed += 1;
+        if (closed !== children.length) return;
+        clearTimeout(timer);
+        if (failure) rejectRace(failure);
+        else resolveRace(outcomes);
+      });
       child.on('message', message => {
+        if (failure) return;
         if (message?.type === 'ready') {
-          ready += 1;
-          if (ready === children.length) {
-            for (const candidate of children) candidate.send({ type: 'go' });
+          if (ready.has(index)) return abortRace(new Error('duplicate race readiness'));
+          ready.add(index);
+          if (ready.size === children.length) {
+            for (const candidate of children) {
+              candidate.send({ type: 'go' }, error => { if (error) abortRace(error); });
+            }
           }
         } else if (message?.type === 'done') {
-          statuses[index] = message.status;
-          done += 1;
-          if (done === children.length) finish();
+          if (outcomes[index]) return abortRace(new Error('duplicate race result'));
+          outcomes[index] = { status: message.status, callbackCalls: message.callbackCalls };
         }
       });
       child.send({
@@ -1984,32 +2015,160 @@ function processRace(config, input) {
         allowedRoot: config.allowedRoot,
         now: NOW,
         cost: 2,
-        input,
-      });
+        input: inputs[index],
+        marker: join(config.allowedRoot, `snapshot-${index}`),
+        peerMarker: join(config.allowedRoot, `snapshot-${1 - index}`),
+      }, error => { if (error) abortRace(error); });
     });
   });
 }
 
-test('real-process SQLite contention admits at most one fresh callback fence winner', async t => {
-  const ledger = initializedLedger(t);
-  ledger.store.close();
-  const statuses = await processRace(ledger.config, {
-    request: request(ledger.activeGrant.grantId),
-    selectedDurationMs: 1_000,
+test('a SQLite writer lock refuses first preparation without retiring its contender', async t => {
+  let prepareAttempts = 0;
+  let preparationTransactions = 0;
+  const ledger = initializedLedger(t, {
+    configuration: {
+      busyTimeoutMs: 20,
+      testHooks: {
+        beforeBegin({ operation }) {
+          if (operation === 'prepareDurableExecution') prepareAttempts += 1;
+        },
+        afterBegin({ operation }) {
+          if (operation === 'prepareDurableExecution') preparationTransactions += 1;
+        },
+      },
+    },
   });
-  assert.equal(statuses.filter(status => status === 'SUCCEEDED').length, 1);
-  assert.equal(
-    statuses.filter(status => (
-      status === 'RECOVERY_REQUIRED'
-      || status === 'CACHED_SUCCESS'
-      || status === 'STALE'
-    )).length,
-    1,
-  );
+  let callbacks = 0;
+  const owner = createDurableServiceCreditExecutionOwner({
+    store: ledger.store,
+    execute: () => { callbacks += 1; return callbackResult(); },
+  });
+  t.after(() => owner.close());
+  const input = { request: request(ledger.activeGrant.grantId), selectedDurationMs: 1_000 };
+  const before = ledger.store.getDurableExecutionSnapshot();
+  const blocker = new DatabaseSync(ledger.config.databasePath);
+  try {
+    blocker.exec('BEGIN IMMEDIATE');
+    assert.deepEqual(await owner.run(input), { status: 'RECOVERY_REQUIRED', cachedResult: null });
+    assert.equal(prepareAttempts, 1);
+    assert.equal(preparationTransactions, 0);
+    assert.equal(callbacks, 0);
+    assert.deepEqual(ledger.store.getDurableExecutionSnapshot(), before);
+  } finally {
+    if (blocker.isTransaction) blocker.exec('ROLLBACK');
+    blocker.close();
+  }
+
+  assert.deepEqual(ledger.store.getDurableExecutionSnapshot(), before);
+  assert.equal((await owner.run(input)).status, 'SUCCEEDED');
+  assert.equal(callbacks, 1);
+  assert.equal(preparationTransactions, 1);
+  assert.equal(ledger.store.getDurableExecutionSnapshot().revision, before.revision + 3);
+});
+
+test('a SQLite reserved writer leaves the exact committed replay readable after reopen', async t => {
+  const ledger = initializedLedger(t, { configuration: { busyTimeoutMs: 20 } });
+  const input = { request: request(ledger.activeGrant.grantId), selectedDurationMs: 1_000 };
+  const owner = createDurableServiceCreditExecutionOwner({
+    store: ledger.store,
+    execute: () => callbackResult(),
+  });
+  t.after(() => owner.close());
+  const first = await owner.run(input);
+  assert.equal(first.status, 'SUCCEEDED');
+  const before = ledger.store.getDurableExecutionSnapshot();
+  await owner.close();
+  ledger.store.close();
+
   const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
   t.after(() => safeClose(reopened));
-  assert.equal(reopened.getRequest({
-    grantId: ledger.activeGrant.grantId,
-    requestId: 'request.owner.1',
-  }).state, REQUEST_STATE.SUCCEEDED);
+  let callbacks = 0;
+  const reader = createDurableServiceCreditExecutionOwner({
+    store: reopened,
+    execute: () => { callbacks += 1; return callbackResult(); },
+  });
+  t.after(() => reader.close());
+  const blocker = new DatabaseSync(ledger.config.databasePath);
+  try {
+    blocker.exec('BEGIN IMMEDIATE');
+    assert.deepEqual(await reader.run(input), {
+      status: 'CACHED_SUCCESS',
+      cachedResult: first.cachedResult,
+    });
+    await expectRejectedCode(reader.run({
+      ...input,
+      request: { ...input.request, canonicalBodyDigest: digest('c') },
+    }), 'SERVICE_CREDIT_DURABLE_OWNER_CONFLICT');
+    await expectRejectedCode(reader.run({
+      ...input,
+      selectedDurationMs: input.selectedDurationMs + 1,
+    }), 'SERVICE_CREDIT_DURABLE_OWNER_CONFLICT');
+    assert.deepEqual(await reader.run({
+      ...input,
+      request: { ...input.request, requestId: 'request.owner.unrecorded' },
+    }), { status: 'RECOVERY_REQUIRED', cachedResult: null });
+    assert.deepEqual(reopened.getDurableExecutionSnapshot(), before);
+  } finally {
+    if (blocker.isTransaction) blocker.exec('ROLLBACK');
+    blocker.close();
+  }
+  assert.equal(callbacks, 0);
+  const grantView = reopened.getGrant(ledger.activeGrant.grantId);
+  assert.equal(grantView.consumedUnits, 2);
+  assert.equal(grantView.heldUnits, 0);
+});
+
+test('real-process SQLite contention admits exactly one fresh callback fence winner', async t => {
+  for (const sameRequest of [true, false]) {
+    await t.test(sameRequest ? 'same original' : 'distinct originals', async child => {
+      const ledger = initializedLedger(child);
+      ledger.store.close();
+      const grantId = ledger.activeGrant.grantId;
+      const inputs = ['request.owner.1', sameRequest ? 'request.owner.1' : 'request.owner.2']
+        .map(requestId => ({
+          request: request(grantId, { requestId }),
+          selectedDurationMs: 1_000,
+        }));
+      const outcomes = await processRace(ledger.config, inputs);
+      assert.deepEqual(outcomes.toSorted((left, right) => left.status.localeCompare(right.status)), [
+        { status: 'STALE', callbackCalls: 0 },
+        { status: 'SUCCEEDED', callbackCalls: 1 },
+      ]);
+      const winnerIndex = outcomes.findIndex(({ status }) => status === 'SUCCEEDED');
+      const original = inputs[winnerIndex];
+      const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
+      child.after(() => safeClose(reopened));
+      const snapshot = reopened.getDurableExecutionSnapshot();
+      assert.equal(snapshot.revision, ledger.initialized.revision + 3);
+      assert.equal(snapshot.executionState.executions.length, 1);
+      assert.equal(snapshot.executionState.executions[0].request.requestId, original.request.requestId);
+      const grantView = reopened.getGrant(grantId);
+      assert.equal(grantView.availableUnits, 98);
+      assert.equal(grantView.heldUnits, 0);
+      assert.equal(grantView.consumedUnits, 2);
+      assert.equal(reopened.getRequest({ grantId, requestId: original.request.requestId }).state,
+        REQUEST_STATE.SUCCEEDED);
+      if (!sameRequest) {
+        const loser = inputs[1 - winnerIndex];
+        assert.equal(reopened.getRequest({ grantId, requestId: loser.request.requestId }), null);
+      }
+
+      let replayCallbacks = 0;
+      const replayOwner = createDurableServiceCreditExecutionOwner({
+        store: reopened,
+        execute: () => {
+          replayCallbacks += 1;
+          return callbackResult();
+        },
+      });
+      try {
+        assert.equal((await replayOwner.run(original)).status, 'CACHED_SUCCESS');
+        assert.equal(replayCallbacks, 0);
+        assert.deepEqual(reopened.getDurableExecutionSnapshot(), snapshot);
+      } finally {
+        await replayOwner.close();
+      }
+    });
+  }
 });

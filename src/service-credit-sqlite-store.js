@@ -84,6 +84,7 @@ const SET_CONSTRUCTOR = Set;
 const SET_HAS = Set.prototype.has;
 const JSON_STRINGIFY = JSON.stringify;
 const IS_PROXY = utilTypes.isProxy;
+const IS_NATIVE_ERROR = utilTypes.isNativeError;
 
 export class ServiceCreditSqliteStoreError extends Error {
   constructor(code) {
@@ -290,6 +291,18 @@ function storeErrorCode(error) {
   } catch {
     return null;
   }
+}
+
+function isSqliteBusy(error) {
+  if (!IS_NATIVE_ERROR(error)) return false;
+  const code = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(error, 'code');
+  const resultCode = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(error, 'errcode');
+  if (!code || !OBJECT_HAS_OWN(code, 'value') || code.value !== 'ERR_SQLITE_ERROR'
+      || !resultCode || !OBJECT_HAS_OWN(resultCode, 'value')) return false;
+  const value = resultCode.value;
+  // Node preserves the extended SQLite result code. Its low byte is primary.
+  return NUMBER_IS_SAFE_INTEGER(value) && value >= 0 && value <= 0x7fff_ffff
+    && (value & 0xff) === 5;
 }
 
 function captureDataObject(value, requiredKeys, optionalKeys = []) {
@@ -1254,6 +1267,7 @@ export class ServiceCreditSqliteStore {
           executionState,
         });
       },
+      'BEGIN',
     ));
   }
 
@@ -1261,7 +1275,7 @@ export class ServiceCreditSqliteStore {
    * Reads one exact original request and its linked execution from one validated
    * compound revision. This is not admission or invocation permission: a missing
    * record never reserves credit, and this method never prepares or recovers work.
-   * Like the other store reads it uses BEGIN IMMEDIATE, not an OS-readonly handle.
+   * This lookup uses BEGIN IMMEDIATE on the existing store connection.
    */
   getOriginalRequestExecutionSnapshot(request) {
     if (arguments.length !== 1) {
@@ -1404,7 +1418,7 @@ export class ServiceCreditSqliteStore {
       if (!NUMBER_IS_SAFE_INTEGER(input.selectedDurationMs) || input.selectedDurationMs < 1) {
         failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
       }
-      const outcome = this.#runTransaction('prepareDurableExecution', () => {
+      const prepare = (terminalOnly) => {
         this.#validateDatabase();
         const previous = this.#readLedger();
         const { executionState, physicalEnvelope } = previous;
@@ -1435,6 +1449,11 @@ export class ServiceCreditSqliteStore {
           requestInput.grantId,
           requestInput.requestId,
         );
+        if (terminalOnly && (
+          existingExecution === null || existingExecution.terminalClassification === 'NONE'
+        )) {
+          return null;
+        }
         if (existingExecution !== null) {
           if (existingExecution.selectedDurationMs !== input.selectedDurationMs) {
             failStore('SERVICE_CREDIT_STORE_EXECUTION_CONFLICT');
@@ -1498,8 +1517,21 @@ export class ServiceCreditSqliteStore {
             execution: prepared.execution,
           }),
         };
-      });
-      return outcome.result;
+      };
+      try {
+        return this.#runTransaction('prepareDurableExecution', () => prepare(false)).result;
+      } catch (error) {
+        if (storeErrorCode(error) !== 'SERVICE_CREDIT_STORE_PREPARATION_BUSY') throw error;
+        // BEGIN IMMEDIATE failed before any write. A reserved writer can
+        // leave the committed original readable without granting authority.
+        const recorded = this.#runTransaction(
+          'readDurableExecutionAfterBusyPreparation',
+          () => prepare(true),
+          'BEGIN',
+        );
+        if (recorded === null) throw error;
+        return recorded.result;
+      }
     });
   }
 
@@ -2286,7 +2318,7 @@ export class ServiceCreditSqliteStore {
     }
   }
 
-  #runTransaction(operation, body) {
+  #runTransaction(operation, body, begin = 'BEGIN IMMEDIATE') {
     this.#assertUsable();
     this.#assertFileIdentity();
     let transactionStarted = false;
@@ -2295,7 +2327,16 @@ export class ServiceCreditSqliteStore {
     let committed = false;
     try {
       this.#invokeHook('beforeBegin', operation, false);
-      this.#database.exec('BEGIN IMMEDIATE');
+      try {
+        this.#database.exec(begin);
+      } catch (error) {
+        if (operation === 'prepareDurableExecution' && begin === 'BEGIN IMMEDIATE'
+            && isSqliteBusy(error) && this.#database.isTransaction === false) {
+          this.#assertFileIdentity();
+          failStore('SERVICE_CREDIT_STORE_PREPARATION_BUSY');
+        }
+        throw error;
+      }
       transactionStarted = true;
       this.#invokeHook('afterBegin', operation, false);
       const value = body();
