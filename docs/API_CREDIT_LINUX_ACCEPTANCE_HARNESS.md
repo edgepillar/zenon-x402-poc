@@ -266,6 +266,12 @@ under a newly created private `linux-cli-acceptance` directory. The first
 offending bounded prefix remains evidence. No historical output is overwritten,
 deleted, repackaged or reclassified, and no output or fixture is public by default.
 
+Before launching a bounded probe, the runner reserves both output files and
+its private process report. A file collision stops before launch. If the child
+closes its input early, the runner keeps reading within the existing limits and
+records the observed exit and output EOF. Incomplete input leaves the stage
+UNKNOWN even if the child exits with code zero.
+
 No helper automatically kills or retries a process. A timeout does not establish
 termination: the report retains the actual PID/exit/live observation. A still-live
 child remains in the outer managed process group and keeps its task HELD; an

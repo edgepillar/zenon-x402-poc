@@ -6,6 +6,7 @@ CLI, independently selected fixture bytes and an external loopback synthetic
 RPC are prerequisites. A complete product verdict still needs authoritative ledger,
 budget, changed-offer/payment, concurrency, interruption and physical-release evidence.
 """
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -131,11 +132,15 @@ def fresh_file(path):
     return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb")
 
 
-def save(path, value):
+def write_json(out, value):
     data = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
     require(len(data) <= 65536)
+    require(out.write(data) == len(data))
+
+
+def save(path, value):
     with fresh_file(path) as out:
-        out.write(data)
+        write_json(out, value)
 
 
 def verify_sources(repo, rows):
@@ -209,14 +214,32 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                              ensure_ascii=True, separators=(",", ":")).encode()
     entry = PREFLIGHT if stage == "preflight" else NEGATIVE_PROBE if stage == "service-negatives" else LEDGER_PROBE
     require(time.monotonic() < deadline)
-    child = subprocess.Popen([str(node), entry], cwd=repo, env=environment,
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False)
-    report = {"status": "UNKNOWN", "pid": child.pid, "signalsSent": 0, "childExit": None}
-    selector = selectors.DefaultSelector(); offset = 0; sizes = {"stdout": 0, "stderr": 0}
+    report = dict(status="UNKNOWN", pid=None, signalsSent=0, childExit=None, childObservedLive=None,
+                  launchEntered=False, launchReturned=False, inputPipeClosedEarly=False, outputEOF=False)
+    child = None
+    offset = 0
+    sizes = {"stdout": 0, "stderr": 0}
+    # Reserve all evidence files before acquiring a process.
+    report_file = fresh_file(outdir / (stage + ".process.private.json"))
     try:
-        with fresh_file(outdir / (stage + ".stdout.private.json")) as out, fresh_file(outdir / (stage + ".stderr.private.bin")) as err:
+        with ExitStack() as owned:
+            out = owned.enter_context(fresh_file(outdir / (stage + ".stdout.private.json")))
+            err = owned.enter_context(fresh_file(outdir / (stage + ".stderr.private.bin")))
+            selector = selectors.DefaultSelector()
+            owned.callback(selector.close)
+            if peer is not None:
+                peer.require_running()
+            require(time.monotonic() < deadline)
+            report["launchEntered"] = True
+            child = subprocess.Popen([str(node), entry], cwd=repo, env=environment,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     close_fds=True, shell=False)
+            report.update(pid=child.pid, launchReturned=True)
+            pipes = (child.stdin, child.stdout, child.stderr)
+            for stream in pipes:
+                owned.callback(stream.close)
             streams = {child.stdout.fileno(): (out, "stdout", 8192 if stage == "preflight" else 4096), child.stderr.fileno(): (err, "stderr", 128 if stage == "preflight" else 65536)}
-            for stream in (child.stdin, child.stdout, child.stderr):
+            for stream in pipes:
                 os.set_blocking(stream.fileno(), False)
             selector.register(child.stdin, selectors.EVENT_WRITE)
             for fd in streams:
@@ -227,11 +250,21 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                 if peer is not None:
                     peer.require_running(); peer.watch(selector)
                 for key, events in selector.select(min(0.05, max(0, deadline - time.monotonic()))):
+                    require(time.monotonic() < deadline)
                     try:
                         if peer is not None and key.fd in peer.read_fds():
                             peer.pump_read(key.fd); continue
                         if events & selectors.EVENT_WRITE:
-                            count = os.write(key.fd, memoryview(payload)[offset:]); require(count > 0); offset += count
+                            try:
+                                count = os.write(key.fd, memoryview(payload)[offset:])
+                            except BrokenPipeError:
+                                # Retain bounded diagnostic output from an early refusal.
+                                report["inputPipeClosedEarly"] = True
+                                selector.unregister(key.fileobj)
+                                child.stdin.close()
+                                continue
+                            require(count > 0)
+                            offset += count
                             if offset == len(payload):
                                 selector.unregister(key.fileobj); child.stdin.close()
                         else:
@@ -241,17 +274,24 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                             target.write(chunk[:max(0, cap - sizes[label])]); sizes[label] += len(chunk); require(sizes[label] <= cap)
                     except BlockingIOError:
                         continue
-            require(offset == len(payload) and deadline > time.monotonic())
-            require(child.wait(timeout=deadline - time.monotonic()) == 0)
+            report["outputEOF"] = True
+            remaining = deadline - time.monotonic()
+            require(remaining > 0)
+            child_exit = child.wait(timeout=remaining)
+            report.update(childExit=child_exit, childObservedLive=False)
+            require(offset == len(payload) and not report["inputPipeClosedEarly"] and child_exit == 0)
             require(stage != "preflight" or sizes["stderr"] == 0)
             if peer is not None: peer.require_running()
-            report["status"] = "BOUNDED_STAGE_PROCESS_PASS"
+        report["status"] = "BOUNDED_STAGE_PROCESS_PASS"
     finally:
-        selector.close()
-        for stream in (child.stdin, child.stdout, child.stderr):
-            stream.close()
-        report["childExit"] = child.poll(); report["childObservedLive"] = report["childExit"] is None
-        save(outdir / (stage + ".process.private.json"), report)
+        with report_file:
+            try:
+                if child is not None and report["childObservedLive"] is None:
+                    child_exit = child.poll()
+                    report.update(childExit=child_exit, childObservedLive=child_exit is None)
+            finally:
+                report.update(inputBytesWritten=offset, stdoutBytes=sizes["stdout"], stderrBytes=sizes["stderr"])
+                write_json(report_file, report)
 
 
 def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expected_node, source_pins, selection_digest, budget_selection_digest):

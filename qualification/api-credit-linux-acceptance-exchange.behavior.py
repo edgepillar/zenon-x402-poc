@@ -9,13 +9,23 @@ from selectors import EVENT_READ, EVENT_WRITE
 import stat
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 HARNESS = Path(__file__).with_name("api-credit-linux-acceptance.py")
 PROFILE = b"synthetic profile"
 CREDENTIAL = b"synthetic input"
 CLOSED = b"API_CREDIT_OPERATOR_CLOSED\n"
+
+
+def capture_file(files, name):
+    class EvidenceFile(io.BytesIO):
+        def close(self):
+            if not self.closed:
+                files[name] = self.getvalue()
+            super().close()
+
+    return EvidenceFile()
 
 
 class Transcript:
@@ -142,6 +152,80 @@ def dialogue(count, activate=False):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_bounded_stage_reserves_all_evidence_before_launch(self):
+        stage = runpy.run_path(str(HARNESS))["bounded_stage"]
+        for collision in ("process.private.json", "stdout.private.json", "stderr.private.bin"):
+            with self.subTest(collision=collision):
+                files = {}
+                launch = Mock()
+
+                def fresh(path):
+                    if path.name == "preflight." + collision:
+                        raise FileExistsError()
+                    return capture_file(files, path.name)
+
+                with patch.dict(stage.__globals__, {
+                    "subprocess": SimpleNamespace(Popen=launch),
+                    "time": SimpleNamespace(monotonic=lambda: 0),
+                    "fresh_file": fresh,
+                }), self.assertRaises(FileExistsError):
+                    stage("node", Path("/repo"), Path("/out"), b"{}", 5, {}, "preflight")
+                launch.assert_not_called()
+                if collision == "process.private.json":
+                    self.assertEqual(files, {})
+                else:
+                    report = json.loads(files["preflight.process.private.json"])
+                    self.assertEqual(report["status"], "UNKNOWN")
+                    self.assertFalse(report["launchEntered"])
+                    self.assertFalse(report["launchReturned"])
+                    self.assertIsNone(report["childExit"])
+
+    def test_bounded_stage_keeps_diagnostics_after_partial_input_and_early_close(self):
+        stage = runpy.run_path(str(HARNESS))["bounded_stage"]
+        for exit_code in (0, 4):
+            with self.subTest(exit_code=exit_code):
+                files, registered = {}, {}
+                diagnostic = b"API_CREDIT_LINUX_PREFLIGHT_UNKNOWN\n"
+                reads = {5: iter([b""]), 6: iter([diagnostic, b""])}
+                pipes = tuple(SimpleNamespace(fileno=lambda fd=fd: fd, close=Mock()) for fd in (4, 5, 6))
+
+                def fd_for(member):
+                    return member if type(member) is int else member.fileno()
+
+                def register(member, mode):
+                    fd = fd_for(member)
+                    registered[fd] = SimpleNamespace(fd=fd, fileobj=member, mode=mode)
+
+                def select(_):
+                    entry = next(iter(registered.values()))
+                    return [(entry, entry.mode)]
+
+                selector = SimpleNamespace(register=register, unregister=lambda member: registered.pop(fd_for(member)),
+                                           get_map=lambda: registered, select=select, close=registered.clear)
+                child = SimpleNamespace(pid=41, stdin=pipes[0], stdout=pipes[1], stderr=pipes[2],
+                                        wait=Mock(return_value=exit_code), poll=Mock(), kill=Mock())
+                write = Mock(side_effect=[1, BrokenPipeError()])
+                with patch.dict(stage.__globals__, {
+                    "subprocess": SimpleNamespace(Popen=Mock(return_value=child), PIPE=None),
+                    "selectors": SimpleNamespace(DefaultSelector=lambda: selector, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
+                    "os": SimpleNamespace(set_blocking=lambda *_: None, read=lambda fd, _: next(reads[fd]), write=write),
+                    "time": SimpleNamespace(monotonic=lambda: 0),
+                    "fresh_file": lambda path: capture_file(files, path.name),
+                }), self.assertRaises(ValueError):
+                    stage("node", Path("/repo"), Path("/out"), b"{}", 5, {}, "preflight")
+                self.assertEqual(write.call_count, 2)
+                self.assertEqual(files["preflight.stderr.private.bin"], diagnostic)
+                report = json.loads(files["preflight.process.private.json"])
+                self.assertEqual(report["status"], "UNKNOWN")
+                self.assertEqual(report["childExit"], exit_code)
+                self.assertTrue(report["launchReturned"])
+                self.assertFalse(report["childObservedLive"])
+                self.assertTrue(report["inputPipeClosedEarly"])
+                self.assertTrue(report["outputEOF"])
+                self.assertEqual(report["inputBytesWritten"], 1)
+                self.assertEqual(report["stderrBytes"], len(diagnostic))
+                child.kill.assert_not_called()
+
     @classmethod
     def setUpClass(cls):
         cls.harness = staticmethod(runpy.run_path(str(HARNESS))["exchange"])
