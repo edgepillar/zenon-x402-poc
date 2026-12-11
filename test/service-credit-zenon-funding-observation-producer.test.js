@@ -562,6 +562,8 @@ test('actual parent, checkpoint and frontier conflicts preserve existing store q
       if (kind === 'checkpoint') {
         reply.checkpoint.hash = hash('wrong-checkpoint');
         reply.momentums.list[0].previousHash = reply.checkpoint.hash;
+        // The page and inclusion replies describe the same Momentum.
+        reply.inclusionMomentum.previousHash = reply.checkpoint.hash;
       }
       if (kind === 'frontier') reply.frontier.hash = hash('replacement-frontier');
       if (kind === 'order') reply.momentums.list.reverse();

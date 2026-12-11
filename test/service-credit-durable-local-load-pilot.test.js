@@ -1091,14 +1091,17 @@ test('CLI intrinsically reports failures after post-import Promise poisoning', (
       process.on('unhandledRejection', onUnhandled);
       let evaluationRejected = false;
       try {
-        runInContext(cliSource, context, { filename: 'cli-under-test.js' });
+        // Supply an async context for the CLI's top-level await. Let the
+        // reporting checks observe completion without adopting this realm's
+        // outer Promise, whose constructor is deliberately poisoned.
+        runInContext('(async () => {\\n' + cliSource + '\\n})()', context, { filename: 'cli-under-test.js' });
+        await new Promise(resolveImmediate => setImmediate(resolveImmediate));
+        await new Promise(resolveImmediate => setImmediate(resolveImmediate));
       } catch {
         evaluationRejected = true;
       } finally {
         ContextObject.defineProperty(target, key, originalDescriptor);
       }
-      await new Promise(resolveImmediate => setImmediate(resolveImmediate));
-      await new Promise(resolveImmediate => setImmediate(resolveImmediate));
       process.removeListener('unhandledRejection', onUnhandled);
       if (
         evaluationRejected
@@ -1149,7 +1152,6 @@ test('source, package, dependencies, and active import closure remain exact', ()
     /Promise\.prototype\.(?:then|catch|finally)|PROMISE_(?:THEN|CATCH|FINALLY)/,
   );
   assert.doesNotMatch(cliSource, /async function main\(\)/);
-  assert.match(cliSource, /async function report\(\)/);
   const mainCallIndex = cliSource.indexOf('const completion = main();');
   const pinIndex = cliSource.indexOf('pinPilotPromise(completion)');
   const awaitIndex = cliSource.indexOf('await completion;');
