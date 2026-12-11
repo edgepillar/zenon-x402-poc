@@ -174,9 +174,9 @@ does not establish OS/network isolation or native fixture acceptance. All routes
 and native resources still require separate review before a future native run;
 neither this preflight nor the Python source supplies a network sandbox.
 
-The provider ledger opens through the existing store, which can reserve a
-writer during validation. The payer uses a read-only connection. The source adds no
-table, writer, grant activation or ledger migration. Matching bracketing
+The provider's existing-store validation and execution snapshot use deferred
+transactions. Its two ledger reads still use `BEGIN IMMEDIATE`. The payer
+uses a read-only connection. Matching bracketing
 revisions are conditional observations, not an atomic snapshot or anti-rollback
 guarantee. Store validation, pure state/execution hydration, original identity,
 unit counters and result commitments are checked; equality authenticates neither
@@ -229,6 +229,27 @@ Declared pins establish byte equality, not operator identity or authenticity.
 | `providerActivation` | `provider-activation.json` | 1024 |
 | `negativeProfile` | `negative-profile.json` | 8192 |
 | `offerRefusalProfile` | `offer-refusal-profile.json` | 8192 |
+
+Manifest version 8 additionally requires a `fundingSpv` pin for the private
+`funding-spv.json` selection (up to 262144 bytes). The file contains the
+reviewed `selection` and local observer `configuration`, including the byte
+length and SHA-256 of each retained file. Pin the qualification
+[observer entry](../qualification/funding-spv-local-observer-cli.mjs), the
+[process owner](../src/zenon/funding-spv-local-observer.js) and the
+[expectations builder](../src/zenon/funding-spv-commitment-expectations.js) in
+`sourcePins`. The registered `funding-spv-expectations.json` must contain the
+exact staged expectations for the same original, as described in the
+[local SPV contract](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md).
+
+The runner joins the independently pinned COMMIT original to the same
+HANDOFF after the normal public preflight. The fixed observer reads the local
+bundle and verifies the selected genesis and context before provider startup
+or credential loading. The stage must complete with its exact one-target
+success output within the managed deadline. The private report records the
+observed inclusion and the selection and input pins. The authority stays
+`NONE`. Active-rule acceptance, signature authentication, canonicality and
+finality still need separate evidence. Manifest version 7 selects the
+existing flow without the SPV stage.
 | `providerTls` | `provider-tls.bin` | 131080 |
 | `credential` | `credential.bin` | exactly 32 |
 

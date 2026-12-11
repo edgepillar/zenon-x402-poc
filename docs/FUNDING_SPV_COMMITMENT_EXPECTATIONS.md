@@ -74,3 +74,56 @@ funding acceptance, grant authority and service dispatch are separate
 decisions. The application supplies the process owner. Current checks
 exercise the bridge with synthetic in-memory checkpoints and captures.
 An actual observer run with selected trust inputs remains open.
+
+## Managed local bundle
+
+For the source candidate's local process owner, use
+`observeFundingSpvCommitmentFromLocalBundle(input, configuration)` on Linux
+or macOS from an approved foreground task. Before starting the task's
+command, register `funding-spv-expectations.json` in its private scratch
+directory with mode `0600`. Write the exact UTF-8 bytes of
+`JSON.stringify(buildFundingSpvCommitmentExpectations(input)) + '\n'`.
+The owner compares the staged file with the same original immediately
+before launch. The command leaves the registered file under storage
+manager ownership.
+
+The configuration requires `observer`, `verifier` and `consumer`, each
+with an absolute `path` and independently reviewed `sha256`. Supply `path`,
+`bytes` and `sha256` for each of `genesisConfig`, `protocolProfile`, `schedule`,
+`state` and `bundle`. Use physical paths with stable, protected parent
+directories. The selected `window`, `retainHeaders` and `childTimeoutMs`
+complete the configuration. The owner checks the reviewed byte length and
+digest of each retained input. It compares the checked file identities before
+and after the observer invocation and withholds the result if one changes.
+It also checks the genesis chain identifier, height one, and hash against
+the retained funding profile. For a checkpoint anchor, the generic observer
+entry requires the caller to establish the chain and genesis relationship
+independently. The local owner checks the observer binary before launch.
+The observer checks the verifier and consumer digests and applies the
+selected trust and retention policy and the independent context pin.
+
+The owner passes only the local bundle and fixed commitment command. It
+caps each outer output stream at 1,024 bytes, captures the actual status
+and stream completion, and rejects output returned after its execution
+deadline. The approved task owner supplies the whole-task deadline and
+process-group supervision, including time spent reading files before
+launch. The sampled identity checks rely on the protected directories for
+the full lifetime of the invocation. A refused or interrupted attempt reuses
+no process result.
+Current controls exercise the command selection in memory. Native
+launch, pipe completion, and storage release remain unqualified.
+
+### Qualification command
+
+Use `node qualification/funding-spv-local-observer-cli.mjs` with one of
+these arguments. Send a single private UTF-8 document on stdin, encoded as
+`JSON.stringify(value) + '\n'`, up to 256 KiB.
+
+- `--prepare-expectations` reads the builder's `input` and returns the exact
+  expectations bytes for the task owner to register privately.
+- `--observe` reads `{ input, configuration }` and calls the local bundle
+  observer under the managed task described above. Use the same `input`
+  that produced the registered expectations. The task owner retains the
+  invocation and its selected inputs to bind the output to the observation.
+  Success returns only the version, `CONTENT_INCLUSION_OBSERVED` status and
+  `authority: "NONE"`. Refusal exits with code 4 and a fixed diagnostic.
