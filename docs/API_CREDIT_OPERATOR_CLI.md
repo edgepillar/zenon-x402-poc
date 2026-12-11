@@ -189,9 +189,12 @@ G3 trust/DP and G4/G5 pilot/economic acceptance remain separate gates.
 This source candidate accepts the same one-original recovery envelope and EOF
 as `--inspect-fd`, using two distinct exclusive owned FIFO ends. Independently
 retained original funding checkpoint bytes/pins and the existing service proof
-are required. It opens only the existing backend and V6 no-dispatch payer. It
-never selects a key pipe, wallet, signer, nonce search, PREPARE, new payment or
-service transport. Existing `--inspect-fd` output remains redacted.
+are required. It opens only the existing backend and V6 no-dispatch payer. The
+payer uses a read-only SQLite connection and preserves the existing owner epoch.
+Reads are refused when the payer file changes or its rollback journal cannot
+be verified as inactive. The command never selects a key pipe, wallet, signer,
+nonce search, PREPARE, new payment or service transport. Existing `--inspect-fd`
+output remains redacted.
 
 The new closed output includes a bounded backend cached result, if available.
 `responseJson` is the exact already-recorded local response only when it also

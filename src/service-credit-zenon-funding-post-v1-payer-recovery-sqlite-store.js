@@ -870,6 +870,47 @@ function inspectFile(configuration, expected, creating = false) {
   }
 }
 
+function sameReadIdentity(before, after) {
+  if (before === null || after === null) return before === after;
+  return sameFile(before, after) && before.uid === after.uid
+    && before.mode === after.mode && before.nlink === after.nlink
+    && before.size === after.size && before.mtimeNs === after.mtimeNs
+    && before.ctimeNs === after.ctimeNs;
+}
+
+// An exclusive writer can leave an inactive rollback journal after COMMIT.
+function inspectInactiveRollbackJournal(config) {
+  const path = `${config.databasePath}-journal`;
+  let before;
+  try { before = lstatSync(path, { bigint: true }); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
+  const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_UNEXPECTED_SIDECAR';
+  const { O_NOFOLLOW, O_CLOEXEC = 0, O_NONBLOCK, O_RDONLY } = fsConstants;
+  if (!safeFile(before) || !O_NOFOLLOW || !O_NONBLOCK) fail(code);
+  const fd = openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  try {
+    if (!sameReadIdentity(before, fstatSync(fd, { bigint: true }))) fail(code);
+    const header = Buffer.alloc(28);
+    const length = readSync(fd, header, 0, header.length, 0);
+    if (before.size === 0n ? length !== 0 : length !== header.length || header.some(byte => byte !== 0)) fail(code);
+    if (!sameReadIdentity(before, fstatSync(fd, { bigint: true }))
+        || !sameReadIdentity(before, lstatSync(path, { bigint: true }))) fail(code);
+    return before;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function requireV6ReadIdentity(config, identity, journal) {
+  if (!sameReadIdentity(identity, inspectFile(config, identity))
+      || !sameReadIdentity(journal, inspectInactiveRollbackJournal(config))) {
+    fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
+  }
+}
+
 function createFile(configuration) {
   let descriptor;
   try {
@@ -1025,6 +1066,33 @@ function validateDatabase(database, config) {
     validateCustodyRows(database, config, current);
     if (originalPaymentCheckpointEnabled(config)) validateOriginalPaymentCheckpoint(database, current);
   }
+  return meta[0].owner_epoch;
+}
+
+function runV6ReadTransaction(database, read) {
+  database.exec('BEGIN');
+  try {
+    if (pragmaValue(database, 'PRAGMA journal_mode', 'journal_mode') !== 'delete') {
+      fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_SCHEMA_UNSUPPORTED');
+    }
+    const value = read();
+    database.exec('COMMIT');
+    return value;
+  } catch (error) {
+    if (database.isTransaction) database.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function closeReadOnlyV6Database(config, database) {
+  try {
+    if (database.close() !== undefined || Reflect.apply(FUNDING_INSPECTION_IS_OPEN, database, []) !== false) {
+      fail(STORE_CLOSE_FAILED);
+    }
+  } catch {
+    API_CREDIT_HELD_DATABASES.set(config.databasePath, database);
+    fail(STORE_CLOSE_FAILED);
+  }
 }
 
 function configureConnection(database, creating) {
@@ -1176,15 +1244,17 @@ export class ZenonFundingPayerRecoverySqliteStore {
   #database;
   #identity;
   #hooks;
+  #inspection;
   #closed = false;
   #quarantined = false;
   #active = false;
 
-  constructor(config, database, identity, hooks) {
+  constructor(config, database, identity, hooks, inspection = null) {
     this.#configuration = config;
     this.#database = database;
     this.#identity = identity;
     this.#hooks = hooks;
+    this.#inspection = inspection;
   }
 
   get resourceUrl() {
@@ -1210,7 +1280,17 @@ export class ZenonFundingPayerRecoverySqliteStore {
     if (this.#active) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_REENTRANT_OPERATION');
     this.#active = true;
     try {
-      return operation();
+      if (this.#inspection === null) return operation();
+      try {
+        const { journal } = this.#inspection;
+        requireV6ReadIdentity(this.#configuration, this.#identity, journal);
+        const result = runV6ReadTransaction(this.#database, operation);
+        requireV6ReadIdentity(this.#configuration, this.#identity, journal);
+        return result;
+      } catch (error) {
+        this.#quarantined = true;
+        throw error;
+      }
     } finally {
       this.#active = false;
     }
@@ -1222,6 +1302,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
   }
 
   #write(name, operation) {
+    if (this.#inspection !== null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_READ_ONLY');
     return this.#run(() => {
       let begun = false;
       let commitAttempted = false;
@@ -1590,7 +1671,12 @@ export class ZenonFundingPayerRecoverySqliteStore {
   }
 
   #validateDispatchProfile() {
-    try { validateDatabase(this.#database, this.#configuration); }
+    try {
+      const ownerEpoch = validateDatabase(this.#database, this.#configuration);
+      if (this.#inspection !== null && ownerEpoch !== this.#inspection.ownerEpoch) {
+        fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
+      }
+    }
     catch {
       this.#quarantined = true;
       fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
@@ -1922,7 +2008,10 @@ export class ZenonFundingPayerRecoverySqliteStore {
   close() {
     if (this.#closed) return;
     this.#closed = true;
-    try { this.#database.close(); }
+    try {
+      if (this.#inspection === null) this.#database.close();
+      else closeReadOnlyV6Database(this.#configuration, this.#database);
+    }
     catch {
       this.#quarantined = true;
       fail(STORE_CLOSE_FAILED);
@@ -1931,7 +2020,8 @@ export class ZenonFundingPayerRecoverySqliteStore {
   }
 }
 
-function openStore(options, creating, custody = false, dispatchIntent = false, custodyQuarantine = false, responseObservation = false, originalPaymentCheckpoint = false, storeAdmission = null) {
+function openStore(options, creating, custody = false, dispatchIntent = false, custodyQuarantine = false,
+  responseObservation = false, originalPaymentCheckpoint = false, storeAdmission = null, inspectionOnly = false) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_CONFIGURATION';
   if (
     options === null
@@ -1955,7 +2045,7 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
     base[key] = descriptor.value;
   }
   const hookDescriptor = Object.getOwnPropertyDescriptor(options, 'testHooks');
-  if (hookDescriptor && (!hookDescriptor.enumerable || !Object.hasOwn(hookDescriptor, 'value'))) {
+  if (hookDescriptor && (inspectionOnly || !hookDescriptor.enumerable || !Object.hasOwn(hookDescriptor, 'value'))) {
     fail(code);
   }
   const hooks = captureHooks(hookDescriptor?.value);
@@ -1975,10 +2065,29 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
   if (OPEN_DATABASE_PATHS.has(config.databasePath)) {
     fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY');
   }
+  if (inspectionOnly && API_CREDIT_HELD_DATABASES.size !== 0) {
+    fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_API_CREDIT_OWNER_HELD');
+  }
   OPEN_DATABASE_PATHS.add(config.databasePath);
   let database = null;
   try {
     const identity = creating ? createFile(config) : inspectFile(config);
+    if (inspectionOnly) {
+      const journal = inspectInactiveRollbackJournal(config);
+      assertVersionHeader(config, identity);
+      database = new DatabaseSync(config.databasePath, {
+        allowExtension: false,
+        enableDoubleQuotedStringLiterals: false,
+        enableForeignKeyConstraints: true,
+        readOnly: true,
+        timeout: 0,
+      });
+      requireV6ReadIdentity(config, identity, journal);
+      database.exec('PRAGMA trusted_schema = OFF');
+      const ownerEpoch = runV6ReadTransaction(database, () => validateDatabase(database, config));
+      requireV6ReadIdentity(config, identity, journal);
+      return new ZenonFundingPayerRecoverySqliteStore(config, database, identity, hooks, { journal, ownerEpoch });
+    }
     database = openDatabase(config, identity, creating, storeAdmission);
     if (creating) {
       syncParentDirectory(config.allowedRoot);
@@ -1996,7 +2105,9 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
       throw failure('ZENON_FUNDING_PAYER_RECOVERY_STORE_API_CREDIT_OWNER_HELD');
     }
     let closed = knownCode(error) !== STORE_CLOSE_FAILED;
-    if (database?.isOpen === true) {
+    if (inspectionOnly && database !== null) {
+      closeReadOnlyV6Database(config, database);
+    } else if (database?.isOpen === true) {
       try { database.close(); }
       catch { closed = false; }
     }
@@ -2078,6 +2189,12 @@ export function createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(opti
 export function openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(options) {
   if (arguments.length !== 1) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_CONFIGURATION');
   return openStore(options, false, true, true, true, true, true);
+}
+
+/** Inspect an existing V6 payer without advancing its ownership epoch. */
+export function openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly(options) {
+  if (arguments.length !== 1) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_CONFIGURATION');
+  return openStore(options, false, true, true, true, true, true, null, true);
 }
 
 /** SOURCE ONLY: the selected private owner reaches native open and the actual
