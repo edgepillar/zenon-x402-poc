@@ -34,7 +34,7 @@ async function main() {
   writeFixedDescriptor(1, SUCCESS);
 }
 
-main().catch(() => {
+await main().catch(() => {
   process.exitCode = 1;
   try {
     writeFixedDescriptor(2, FAILURE);
