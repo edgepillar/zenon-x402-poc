@@ -427,7 +427,7 @@ export function createDurableServiceCreditHttpSession(options) {
     } catch {
       descriptor = RESPONSE.unavailable;
     }
-    send(response, descriptor);
+    if (!send(response, descriptor)) throw failure(WRITE_UNCONFIRMED);
   });
 
   const close = OBJECT_FREEZE(REFLECT_APPLY(

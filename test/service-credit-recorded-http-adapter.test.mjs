@@ -58,8 +58,18 @@ mockSource('service-credit-http.js', {
     admit: () => Object.freeze({ status: 'AUTHORIZED', request }),
   }),
 });
+const activeExecutions = new WeakSet();
 mockSource('service-credit-durable-execution-owner.js', {
-  createDurableServiceCreditExecutionOwner: () => assert.fail('recorded session cannot create an execution owner'),
+  createDurableServiceCreditExecutionOwner: ({ execute }) => {
+    assert.equal(activeExecutions.has(execute), true, 'recorded session cannot create an execution owner');
+    return Object.freeze({
+      async run({ request: admittedRequest }) {
+        assert.equal(admittedRequest, request);
+        return execute();
+      },
+      close: () => Promise.resolve(),
+    });
+  },
 });
 const { createDurableServiceCreditHttpSession } = await import('../src/service-credit-durable-http-session.js');
 const { createServiceCreditBackendOriginalOutcomeReader } =
@@ -136,4 +146,32 @@ test('a response write failure holds the recorded session without a second write
   assert.equal(laterReply.statusCode, undefined);
   assert.equal(reads, 1);
   await assert.rejects(owner.close(), /SERVICE_CREDIT_RECORDED_HTTP_SESSION_CLOSE_HELD/u);
+});
+
+test('an active reply reports an unconfirmed write without rewriting the result', async () => {
+  let executions = 0;
+  const execute = () => {
+    executions += 1;
+    return Object.freeze({ status: 'SUCCEEDED', cachedResult });
+  };
+  activeExecutions.add(execute);
+  const owner = createDurableServiceCreditHttpSession({
+    store: new DeclaredStore(() => assert.fail('active execution cannot invoke the recorded reader')),
+    execute, deadlineRuntime: null, selectedDurationMs: 20,
+  });
+  let writes = 0;
+  const reply = destination({
+    end(body) {
+      writes += 1;
+      this.body = body.toString('utf8');
+      throw new Error('declared active response write failure');
+    },
+  });
+  await assert.rejects(owner.handle({}, reply), /SERVICE_CREDIT_DURABLE_HTTP_SESSION_WRITE_UNCONFIRMED/u);
+  assert.equal(reply.destroyed, true);
+  assert.equal(reply.statusCode, 200);
+  assert.equal(reply.body, '{"ok":true,"resultCode":"recorded.result"}');
+  assert.equal(writes, 1);
+  assert.equal(executions, 1);
+  await owner.close();
 });
