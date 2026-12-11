@@ -101,6 +101,28 @@ check('issued-provider-query-and-service-use-separate-response-vary-contracts',a
 check('issued-provider-service-requires-explicit-committed-grant-admission',async()=>{const f=await funded(),x=f.send(serviceRequest());await flush();assert.equal(x.response.statusCode,503);assert.equal(f.s.serviceCreates,0);assert.equal(f.s.serviceCalls,0);await f.s.root.close();});
 check('issued-provider-query-is-blocked-while-funding-operation-is-active',async()=>{const f=await fixture({payment(s,d){return d.promise;}});f.send(fundingRequest(true));const x=f.send(queryRequest());assert.equal(x.response.statusCode,503);assert.equal(f.s.reads,0);f.s.bound=true;f.payment.resolve(outcome());await flush();await f.s.root.close();});
 check('issued-provider-query-is-blocked-while-service-operation-is-active',async()=>{const f=await admitted({service(s,d){return d.promise;}});f.send(serviceRequest());const x=f.send(queryRequest());assert.equal(x.response.statusCode,503);assert.equal(f.s.reads,0);f.service.resolve(undefined);await flush();await f.s.root.close();});
+check('issued-provider-close-during-service-completion-keeps-one-terminal-callback', async () => {
+  for (const throwsAfterClose of [false, true]) {
+    const f = await admitted(), counts = { success: 0, failure: 0 };
+    let closing;
+    f.send(serviceRequest(), context(), { cap: F({
+      success: F(() => {
+        counts.success++;
+        closing = f.s.root.close();
+        if (throwsAfterClose) throw Error('declared completion error');
+      }),
+      failure: F(() => { counts.failure++; }),
+    }) });
+    await flush();
+    assert.ok(closing);
+    if (throwsAfterClose) await assert.rejects(closing);
+    else await closing;
+    assert.deepEqual(counts, { success: 1, failure: 0 });
+    assert.equal(f.s.root.snapshot().phase, throwsAfterClose ? 'CLOSE_UNCERTAIN' : 'CLOSED');
+    assert.equal(f.s.serviceCalls, 1);
+    assert.equal(f.s.serviceCloses, 1);
+  }
+});
 check('issued-provider-query-is-blocked-during-external-grant-read-admission',async()=>{let reply;const f=await funded({onGrant(s){reply=f.send(queryRequest()).response;}}),g=f.m.activate();f.s.root.admitCommittedServiceGrant(g.grantId);assert.equal(reply.statusCode,503);assert.equal(f.s.reads,0);await f.s.root.close();});
 check('issued-provider-query-history-does-not-advance-pending-official-settlement',async()=>{const f=await funded({pending:true});f.m.activate();const x=f.send(queryRequest());assert.equal(decoded(x.response).status,'RECORDED');assert.equal(f.s.root.snapshot().binding.officialPhase,'PENDING');assert.equal(f.s.serviceCreates,0);await f.s.root.close();});
 check('issued-provider-unknown-query-read-holds-all-application-admission',async()=>{const f=await fixture({onRead(){throw Error('declared store ambiguity');}}),x=f.send(queryRequest());assert.equal(x.done.counts.failure,1);assert.equal(f.s.root.snapshot().uncertain,true);const y=f.send(fundingRequest());assert.equal(y.response.statusCode,503);await assert.rejects(f.s.root.close());});
