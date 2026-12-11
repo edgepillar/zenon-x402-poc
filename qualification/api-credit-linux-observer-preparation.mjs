@@ -7,24 +7,63 @@ import { performance } from 'node:perf_hooks';
 import { TextDecoder } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import {
+  commitServiceCreditExecutionResult, completeServiceCreditExecution, createServiceCreditExecutionContract,
+  fenceServiceCreditExecution, prepareServiceCreditExecution,
+} from '../src/service-credit-execution-contract.js';
+import {
   captureVerifiedZenonIssuedFunding, captureZenonFundingResourceConfiguration, createZenonFundingEvidenceActivation,
 } from '../src/service-credit-zenon-funding-evidence.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
+import { EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
 
 const MAX_FIXTURE_BYTES = 256 * 1024;
 const MAX_INPUT_BYTES = 2 * 1024 * 1024;
 const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 const UNKNOWN = 'API_CREDIT_OBSERVER_PREPARATION_UNKNOWN';
+// Matches the v2 physical envelope allowance in service-credit-sqlite-store.js.
+const PHYSICAL_ENVELOPE_ALLOWANCE = 4096;
 
 function requireThat(condition) {
   if (!condition) throw new TypeError(UNKNOWN);
 }
 
+// Use the shortest valid start/revision numbers to measure a necessary
+// capacity bound. Receipt codes and checksums have fixed encoded lengths.
+function minimumProviderStateBytes(model, { requests, executionSetup, service, serviceStore }) {
+  let executionState = createServiceCreditExecutionContract(executionSetup);
+  const cachedResult = { statusCode: 200, contentType: 'application/json', resultCode: EXECUTION_RECEIPT_TEMPLATE };
+  const resultCommitment = commitServiceCreditExecutionResult(cachedResult);
+  for (const request of requests) {
+    model.reserveRequest(request);
+    const key = { grantId: request.grantId, requestId: request.requestId };
+    const { request: { requestDigest, costUnits }, executionAuthorized } = model.beginExecution(key);
+    requireThat(executionAuthorized === true);
+    const prepared = prepareServiceCreditExecution({
+      state: executionState, request: { ...request, requestDigest, costUnits }, policy: executionSetup.policy,
+      selectedDurationMs: service.selectedDurationMs, wallClockStartMs: 0,
+    });
+    const { executionId } = prepared.execution;
+    const fenced = fenceServiceCreditExecution({ state: prepared.state, executionId, wallClockNowMs: 0 });
+    executionState = completeServiceCreditExecution({
+      state: fenced.fenceTransitionCandidate.state, executionId, wallClockNowMs: 0, resultCommitment,
+    }).state;
+    model.completeExecution({ ...key, cachedResult });
+  }
+  const ledgerState = model.exportState();
+  const ledgerBytes = Buffer.byteLength(canonicalJson(ledgerState));
+  const envelopeBytes = Buffer.byteLength(canonicalJson({
+    checksum: EXECUTION_RECEIPT_TEMPLATE, executionState, ledgerState, physicalVersion: 2, revision: 0,
+  }));
+  const minimum = Math.max(ledgerBytes, envelopeBytes - PHYSICAL_ENVELOPE_ALLOWANCE);
+  if (serviceStore.maxStateBytes < minimum) throw new TypeError('FIXTURE_PROVIDER_STATE_CAPACITY');
+  return minimum;
+}
+
 // Use the product's activation rules with a disposable in-memory ledger and
-// declared evidence. Only fixture identity leaves this function.
-export async function predictFixtureGrantIdentity(selection, purchase, resourceUrl, nowMs, originalFunding) {
+// declared evidence. Only fixture identity and capacity metadata leave it.
+export async function predictFixtureGrantIdentity(selection, purchase, resourceUrl, nowMs, { originalFunding, workload } = {}) {
   requireThat(revision(nowMs));
   const { offer, terms, authorityProfile } = purchase;
   requireThat(canonicalJson(authorityProfile) === canonicalJson(selection.authorityProfile));
@@ -37,7 +76,7 @@ export async function predictFixtureGrantIdentity(selection, purchase, resourceU
     transactionHash: selection.transactionId.slice('zenontx:'.length), payer: purchase.selection.holderId,
   });
   const now = () => nowMs;
-  const store = new InMemoryServiceCreditModel({ now, deriveCost: () => requireThat(false) });
+  const store = new InMemoryServiceCreditModel({ now, deriveCost: () => 1 });
   store.registerOffer(offer);
   const activation = createZenonFundingEvidenceActivation({
     store, deriveFundingTerms, authorityProfile, now, verifyFundingEvidence: async () => verifiedRecord,
@@ -55,6 +94,7 @@ export async function predictFixtureGrantIdentity(selection, purchase, resourceU
   return Object.freeze({
     transactionId: selection.transactionId, activationId: grant.activationId,
     grantId: grant.grantId, authority: 'NONE',
+    ...(workload === undefined ? {} : { minimumProviderStateBytes: minimumProviderStateBytes(store, workload) }),
   });
 }
 

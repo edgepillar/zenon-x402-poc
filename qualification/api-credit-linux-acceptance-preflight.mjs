@@ -47,8 +47,10 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   });
   const commands = base.commands.trimEnd().split('\n').map(JSON.parse);
   const { originalFunding, originalGrantQuery, service } = captureLinuxFixtureProofInputs(commands, purchase.selection.capabilityCommitment);
+  const { serviceStore, executionSetup, service: serviceConfiguration } = JSON.parse(providerProfile);
+  const workload = { serviceStore, executionSetup, service: serviceConfiguration, requests: service.map(({ request }) => request) };
   const predicted = await predictFixtureGrantIdentity(
-    selected, purchase, buyer.configuration.storeOptions.resourceUrl, nowMs, originalFunding,
+    selected, purchase, buyer.configuration.storeOptions.resourceUrl, nowMs, { originalFunding, workload },
   );
   const handoff = commands[3];
   if (predicted.grantId !== handoff.input.selectedGrantId) throw new TypeError('SELECTED_GRANT_MISMATCH');
@@ -59,7 +61,8 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     sha256: createHash('sha256').update(observerPreparation).digest('hex'),
   };
   return { ...summary, observerPreparationPin, predictedGrantId: predicted.grantId,
-    originalGrantQueryProofVerified: true, serviceProofsVerified: service.length };
+    originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
+    minimumProviderStateBytes: predicted.minimumProviderStateBytes };
 }
 
 export async function predictLinuxFixtureGrant(input, nowMs) {

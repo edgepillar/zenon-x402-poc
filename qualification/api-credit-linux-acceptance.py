@@ -804,10 +804,13 @@ def main():
             and preflight["observerPreparationPin"] == pin(data["observerPreparation"]))
     commands = data["commands"].splitlines(keepends=True)
     expected = data["runReplies"].splitlines(keepends=True)
+    max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)
             and preflight["serviceProofsVerified"] == preflight["distinctRequests"] == 100
             and preflight["originalGrantQueryProofVerified"] is True
+            and type(preflight["minimumProviderStateBytes"]) is int
+            and 0 < preflight["minimumProviderStateBytes"] <= max_provider_state
             and preflight["receiptCodesDeferred"] is True
             and 0 < len(expected) == len(commands) - 1
             and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])

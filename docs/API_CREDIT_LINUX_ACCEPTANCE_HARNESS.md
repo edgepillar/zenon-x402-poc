@@ -45,7 +45,11 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
    purchase offer/selection/terms, execution-receipt product and provider ledger
    database/root/limits used by both historical probes. Provider HTTPS is bound
    to the exact selected `127.0.0.1` origin; its independently selected RPC URL
-   is restricted to `ws://127.0.0.1/` with an optional explicit port.
+   is restricted to `ws://127.0.0.1/` with an optional explicit port. Full
+   preflight builds the 100 successful request and execution records in memory
+   to derive a minimum `maxStateBytes` for the selected store. It checks both
+   the canonical ledger payload and the compound v2 envelope. The minimum uses
+   the shortest clock and revision values. Actual runs can require more bytes.
 9. An explicit new-journal profile for that same provider journal and selected
    device. Initialization is a separate fixed CLI mode; no existing directory
    is adopted, reset or removed.

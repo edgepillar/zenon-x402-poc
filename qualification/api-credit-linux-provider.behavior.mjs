@@ -205,7 +205,7 @@ check('predicted-grant-is-discoverable-only-by-the-exact-original-funding-identi
   const { originalFunding } = captureLinuxFixtureProofInputs(commands, purchase.selection.capabilityCommitment);
   const original = { ...originalFunding, transactionId: selected.transactionId };
   const prediction = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, now);
-  assert.deepEqual(await predictFixtureGrantIdentity(selected, purchase, resourceUrl, now, original), prediction);
+  assert.deepEqual(await predictFixtureGrantIdentity(selected, purchase, resourceUrl, now, { originalFunding: original }), prediction);
 
   const mismatches = {
     transactionId: originalFunding.transactionId,
@@ -217,9 +217,32 @@ check('predicted-grant-is-discoverable-only-by-the-exact-original-funding-identi
     grantFundingCommitment: 'sha256:' + '5'.repeat(64),
   };
   for (const [field, value] of Object.entries(mismatches)) {
-    await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, now, { ...original, [field]: value }),
+    await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, now,
+      { originalFunding: { ...original, [field]: value } }),
       /FIXTURE_ORIGINAL_GRANT_MISMATCH/u, field);
   }
+});
+
+check('provider-byte-capacity-refuses-a-history-the-selected-store-cannot-fit', async () => {
+  const { scratch, input, purchase, resourceUrl } = await createLinuxObserverPreparationDataFixture();
+  const selected = selectObserverPreparation(input, scratch, 1_000_005);
+  const now = 1_000_005_000;
+  const provider = await createApiCreditLinuxProviderDataFixture({ authorityProfile: purchase.authorityProfile });
+  capture(provider.input);
+  const { grantId } = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, now);
+  const commands = provider.input.commands.trimEnd().split('\n').map(JSON.parse);
+  const { originalFunding, service: requests } = captureLinuxFixtureProofInputs(commands, purchase.selection.capabilityCommitment);
+  const { service, executionSetup, serviceStore } = JSON.parse(provider.input.providerProfile);
+  const work = { originalFunding: { ...originalFunding, transactionId: selected.transactionId },
+    workload: { service, executionSetup, serviceStore, requests: requests.map(({ request }) => ({ ...request, grantId })) } };
+  const predicted = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, now, work);
+  assert.equal(predicted.grantId, grantId);
+  assert.ok(predicted.minimumProviderStateBytes > 65_536);
+  assert.ok(predicted.minimumProviderStateBytes <= serviceStore.maxStateBytes);
+  serviceStore.maxStateBytes = predicted.minimumProviderStateBytes;
+  assert.deepEqual(await predictFixtureGrantIdentity(selected, purchase, resourceUrl, now, work), predicted);
+  serviceStore.maxStateBytes -= 1;
+  await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, now, work), /FIXTURE_PROVIDER_STATE_CAPACITY/u);
 });
 
 check('structurally-valid-placeholder-proofs-are-refused-by-the-fixed-verifier', async () => {
