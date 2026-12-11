@@ -3,28 +3,54 @@ import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 
 const storeUrl = new URL('../src/original-funding-spending-sqlite-store.js', import.meta.url).href;
+const ownerUrl = new URL('../src/original-funding-spending-file-owner.js', import.meta.url).href;
 const portUrl = 'data:text/javascript,' + encodeURIComponent(`
+  export const files = new Map();
   export class DatabaseSync {
-    constructor(port) { this.port = port; }
+    #open = true;
+    constructor(port, options) {
+      if (options !== undefined) {
+        const file = files.get(port);
+        file.opens.push(options);
+        port = file.port;
+      }
+      this.port = port;
+    }
     exec(sql) { this.port.exec(sql); }
     prepare(sql) { return this.port.prepare(sql); }
+    get isOpen() { return this.#open; }
+    close() { this.#open = false; }
   }
+  export function lstatSync(path) {
+    const file = files.get(path);
+    return { dev: 1n, ino: file ? 2n : path === '/declared' ? 3n : 4n,
+      uid: BigInt(process.getuid()), gid: 1n, mode: file ? 0o600n : 0o700n, nlink: 1n, size: 4096n,
+      isFile: () => file !== undefined, isDirectory: () => path === '/declared' || path === '/', isSymbolicLink: () => false };
+  }
+  export const constants = {};
+  export const readdirSync = () => Array.from(files.keys(), path => path.slice('/declared/'.length));
+  export const statfsSync = () => ({ bavail: 3_000_000n, bsize: 4096n });
+  export function openSync() { throw new Error('unexpected raw file open'); }
+  export { openSync as fstatSync, openSync as fsyncSync, openSync as closeSync };
 `);
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === 'node:sqlite' && context.parentURL === storeUrl) {
+    if ((specifier === 'node:sqlite' && [storeUrl, ownerUrl].includes(context.parentURL))
+        || (specifier === 'node:fs' && context.parentURL === ownerUrl)) {
       return { url: portUrl, shortCircuit: true };
     }
     return nextResolve(specifier, context);
   },
 });
 let spendingStore;
+let spendingFileOwner;
 try {
   spendingStore = await import(storeUrl);
+  spendingFileOwner = await import(ownerUrl);
 } finally {
   hooks.deregister();
 }
-const { DatabaseSync } = await import(portUrl);
+const { DatabaseSync, files } = await import(portUrl);
 
 function fixture(grantRecovery) {
   const policy = {
@@ -44,6 +70,9 @@ function fixture(grantRecovery) {
   let meta;
   let state;
   const settings = {
+    'PRAGMA page_size': { page_size: 4096 },
+    'PRAGMA page_count': { page_count: 4 },
+    'PRAGMA max_page_count=16': { max_page_count: 16 },
     'PRAGMA main.journal_mode': { journal_mode: 'delete' },
     'PRAGMA main.synchronous': { synchronous: 2 },
     'PRAGMA temp_store': { temp_store: 2 },
@@ -56,6 +85,8 @@ function fixture(grantRecovery) {
     writerReserved: false,
     exec(sql) {
       statements.push(sql);
+      if (sql.startsWith('PRAGMA temp_store=')) return;
+      if (sql === 'PRAGMA query_only=ON') { this.queryOnly = 1; return; }
       if (sql === 'BEGIN IMMEDIATE' && this.writerReserved) throw new Error('declared writer reservation');
       if (sql.startsWith('CREATE TABLE ')) tables.push({ type: 'table', name: sql.split(/[ (]/u)[2], sql });
       else assert.ok(['BEGIN', 'BEGIN IMMEDIATE', 'COMMIT', 'ROLLBACK'].includes(sql), sql);
@@ -88,6 +119,32 @@ function fixture(grantRecovery) {
 }
 
 for (const profile of ['SIGNER_CONTEXT_V1', 'GRANT_RECOVERY_V1']) {
+  test(`the ${profile} file owner opens existing history read-only`, () => {
+    const grantRecovery = profile === 'GRANT_RECOVERY_V1';
+    const f = fixture(grantRecovery);
+    const configuration = { storageProfile: f.existing, allowedRoot: '/declared',
+      filePolicy: { expectedDevice: '1', reservedBytes: '0', maxDatabaseBytes: 65536 } };
+    const opens = [];
+    files.set(f.existing.databasePath, { opens, port: f.port });
+    try {
+      const openWriter = grantRecovery ? spendingFileOwner.openOriginalFundingSpendingGrantRecoveryFileOwner
+        : spendingFileOwner.openOriginalFundingSpendingSignerContextFileOwner;
+      const writer = openWriter(configuration);
+      writer.revoke();
+      writer.close();
+
+      f.port.writerReserved = true;
+      const history = spendingFileOwner.openOriginalFundingSpendingInspectionFileOwner(configuration, profile);
+      assert.equal(history.backend.load(f.existing.policy.accountId), null);
+      history.revoke();
+      history.close();
+      assert.equal(history.inspect().lifecycle, 'CLOSED');
+      assert.deepEqual(opens.map(options => options.readOnly), [false, true]);
+    } finally {
+      files.delete(f.existing.databasePath);
+    }
+  });
+
   test(`the ${profile} history uses deferred transactions under a writer reservation`, () => {
     const grantRecovery = profile === 'GRANT_RECOVERY_V1';
     const f = fixture(grantRecovery);

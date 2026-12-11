@@ -2697,8 +2697,8 @@
     },
     {
       "path": "src/original-funding-spending-file-owner.js",
-      "bytes": 12517,
-      "sha256": "9b0d6e3cbe3a19880c678f563225e597bcf17cdf64c124c86a523b5e0ceb0121",
+      "bytes": 12632,
+      "sha256": "fdc574617484e870cfd87f9de8d8158c9b4b623a5e1fc2789313859f08b51b4f",
       "format": "module"
     },
     {
