@@ -97,11 +97,12 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
     query = decodeApiCreditOriginalGrantQueryProfile(committed.originalGrantQueryProfile);
     if (query.originalGrantQueryVersion !== 1 || query.paymentHash !== prepared.transactionHash) fail();
     const readyQuery = json(committed.originalGrantQueryProfile, 65536);
+    const payerStore = profile.configuration.storeOptions;
     same(readyQuery.originalPayment, handoff.originalPayment);
     same(committed.expectedPins, submitted.expectedPins); same(committed.expectedPins, prepared.candidatePins);
     same(handoff.originalPayment.expectedPins, committed.expectedPins);
     if (handoff.originalPayment.serializedCheckpoint !== prepared.serializedCheckpoint
-        || handoff.originalPayment.resourceUrl !== profile.configuration.storeOptions.resourceUrl
+        || handoff.originalPayment.resourceUrl !== payerStore.resourceUrl
         || handoff.paymentRequiredHeader !== profile.paymentRequiredHeader) fail();
     const service = [], requestIds = new Set();
     for (let i = 4; i <= 104; i++) {
@@ -126,7 +127,10 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
     same(retained.manifest.requestKey, { grantId: commands[4].input.grantId, requestId: commands[4].input.requestId });
     if (retained.serializedCheckpoint !== prepared.serializedCheckpoint
         || retained.authorizationHeader !== commands[4].input.authorizationHeader
-        || retained.manifest.payerDatabasePath !== profile.configuration.storeOptions.databasePath) fail();
+        || retained.manifest.payerDatabasePath !== payerStore.databasePath
+        || retained.manifest.allowedRoot !== payerStore.allowedRoot
+        || retained.manifest.fundingResourceUrl !== payerStore.resourceUrl) fail();
+    same(retained.manifest.custodyPolicy, payerStore.custodyPolicy);
     const recoveredRows = lines(texts.recoveryReply, CAPS[4], 1, 4095);
     const recovered = captureApiCreditRecordedResultInspectionOutput(json(recoveredRows[0], 4095));
     if (!recovered.resultAvailable || recovered.source !== 'LOCAL_RESPONSE_AND_BACKEND_CACHE'

@@ -18,7 +18,6 @@ import { retainedOriginalInputFixture } from './dynamic-plasma-retained-input.fi
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { assembleZenonDynamicPlasmaOriginalFundingDataV2 as assemble } from '../src/zenon/dynamic-plasma-original-funding-data.js';
 
-assert.equal(process.version, 'v24.19.0');
 const F = Object.freeze, copy = value => structuredClone(value), checks = [];
 const digest = value => 'sha256:' + createHash('sha256').update(value).digest('hex');
 const hash = fill => 'sha256:' + fill.repeat(64), NOW = 2_000_000_000_000;
@@ -251,6 +250,7 @@ check('output-loss-retains-the-original-without-committing-or-submitting-funding
 export const apiCreditCommandDataCases = F(checks.map(c => F(c)));
 export const apiCreditCommandDataFixtures = F({ fixture, service, command });
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+assert.equal(process.version, 'v24.19.0');
 const cases = [];
 for (const { id, run } of checks) { try { await run(); cases.push({ id, status: 'PASS' }); } catch (e) { cases.push({ id, status: 'FAIL', error: String(e?.message ?? e) }); } }
 const failed = cases.filter(c => c.status !== 'PASS').length;
