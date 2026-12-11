@@ -177,6 +177,7 @@ class ExchangeTests(unittest.TestCase):
             stage.assert_called_once()
             payload = stage.call_args.args[3]
             self.assertEqual(json.loads(payload)["input"], {**original, "selection": {"commitmentMomentumHeight": 22}})
+            self.assertEqual(json.loads(payload)["maximumOpenMs"], 20000)
             self.assertEqual(stage.call_args.args[5:], ({"LANG": "C", "SPV_TASK_SCRATCH": str(scratch)}, "funding-spv-local"))
             read.assert_called_once_with(outdir / "funding-spv-local.stdout.private.json", 1024, True)
             self.assertEqual(observation["result"], json.loads(expected))
@@ -203,7 +204,7 @@ class ExchangeTests(unittest.TestCase):
             return b"{}\n" + json.dumps(commit).encode() + b"\n{}\n" + json.dumps(
                 {"operation": "handoff", "input": {"originalPayment": retained}}).encode() + b"\n"
 
-        self.assertEqual(json.loads(payload(commands(original), selected)[0])["input"]["serializedCheckpoint"], "original")
+        self.assertEqual(payload(commands(original), selected)[0]["input"]["serializedCheckpoint"], "original")
         for changed in ({**original, "serializedCheckpoint": "changed"}, {**original, "expectedPins": {"binding": "foreign"}}):
             with self.assertRaises(ValueError):
                 payload(commands(changed), selected)

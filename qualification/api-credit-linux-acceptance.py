@@ -698,16 +698,19 @@ def funding_spv_payload(commands, selected_fixture):
             and encode(original, sort_keys=True) == encode(handoff["input"]["originalPayment"], sort_keys=True))
     timeout = configuration["childTimeoutMs"]
     require(type(timeout) is int and 1 <= timeout <= 60000)
-    payload = encode(dict(input=dict(serializedCheckpoint=original["serializedCheckpoint"],
-                                     expectedPins=original["expectedPins"], selection=selection),
-                          configuration=configuration)) + b"\n"
-    require(len(payload) <= FUNDING_SPV_INPUT_CAP)
-    return payload, (2 * timeout + 3000) / 1000
+    request = dict(input=dict(serializedCheckpoint=original["serializedCheckpoint"],
+                               expectedPins=original["expectedPins"], selection=selection),
+                   configuration=configuration)
+    return request, 2 * timeout + 3000
 
 
 def observe_selected_funding_spv(node, repo, outdir, scratch, commands, selected, deadline, environment):
-    payload, seconds = funding_spv_payload(commands, selected)
-    require(time.monotonic() + seconds < deadline)
+    request, process_ms = funding_spv_payload(commands, selected)
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    require(process_ms < remaining_ms <= 120000)
+    request["maximumOpenMs"] = remaining_ms
+    payload = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode() + b"\n"
+    require(len(payload) <= FUNDING_SPV_INPUT_CAP)
     bounded_stage(node, repo, outdir, payload, deadline,
                   {**environment, "SPV_TASK_SCRATCH": str(scratch)}, "funding-spv-local")
     expected = b'{"version":1,"status":"CONTENT_INCLUSION_OBSERVED","authority":"NONE"}\n'

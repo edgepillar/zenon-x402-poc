@@ -226,8 +226,12 @@ async function checkGenesisAnchor(reference, chainProfile) {
 /** Execute from an approved managed task whose registered expectations are
  * already staged. The task owner supplies stable trusted input paths and the
  * whole-task deadline. This entry neither provisions nor removes task files. */
-export async function observeFundingSpvCommitmentFromLocalBundle(input, configuration) {
-  if (arguments.length !== 2 || !['linux', 'darwin'].includes(process.platform)) reject();
+export async function observeFundingSpvCommitmentFromLocalBundle(input, configuration, openingDeadline) {
+  if (arguments.length < 2 || arguments.length > 3 || !['linux', 'darwin'].includes(process.platform)
+      || (openingDeadline !== undefined && !Number.isFinite(openingDeadline))) reject();
+  const deadline = openingDeadline ?? Infinity;
+  const requireTime = () => { if (performance.now() >= deadline) reject(); };
+  requireTime();
   const { selection: selected } = record(input, ['serializedCheckpoint', 'expectedPins', 'selection']);
   if (selected === null || typeof selected !== 'object' || types.isProxy(selected)) reject();
   const chainProfile = record(dataProperty(selected, 'chainProfile'), [
@@ -238,7 +242,11 @@ export async function observeFundingSpvCommitmentFromLocalBundle(input, configur
     const invocation = buildFundingSpvLocalInvocation(configuration, scratch, selection.contextFingerprint);
     const scratchIdentity = await requireScratchIdentity(scratch);
     const checked = [await checkGenesisAnchor(invocation.genesisConfig, chainProfile)];
-    for (const reference of invocation.retainedInputs) checked.push(await checkHashedFile(reference));
+    for (const reference of invocation.retainedInputs) {
+      requireTime();
+      checked.push(await checkHashedFile(reference));
+    }
+    requireTime();
     checked.push(await checkExpectations(invocation.expectationsPath, Buffer.from(selection.expectationsJson)));
     checked.push(await checkHashedFile({ path: invocation.executable, sha256: invocation.observerSha256 }, true));
     for (const filename of invocation.childExecutables) checked.push(await captureChildExecutable(filename));
@@ -246,18 +254,20 @@ export async function observeFundingSpvCommitmentFromLocalBundle(input, configur
     await requireScratchIdentity(scratch, scratchIdentity);
 
     const started = performance.now();
+    const timeout = Math.min(invocation.timeoutMs, Math.floor(deadline - started));
+    if (timeout < 1) reject();
     const running = execute(invocation.executable, invocation.argv, {
       cwd: scratch,
       env: { LANG: 'C', LC_ALL: 'C', TMPDIR: scratch },
       encoding: 'buffer',
       maxBuffer: 1024,
-      timeout: invocation.timeoutMs,
+      timeout,
       killSignal: 'SIGTERM',
     });
     const { stdout } = await running;
     for (const { filename, before } of checked) await requireFileIdentity(filename, before);
     await requireScratchIdentity(scratch, scratchIdentity);
-    if (performance.now() - started >= invocation.timeoutMs) reject();
+    if (performance.now() - started >= timeout) reject();
     const { child } = running;
     return {
       exitCode: child.exitCode, signal: child.signalCode, stdout: stdout.toString('utf8'),

@@ -238,8 +238,10 @@ exact staged expectations for the same original, as described in the
 The runner joins the independently pinned COMMIT original to the same
 HANDOFF after the normal public preflight. The fixed observer reads the local
 bundle and verifies the selected genesis and context before provider startup
-or credential loading. The stage must complete with its exact one-target
-success output within the managed deadline. The private report records the
+or credential loading. The parent passes the remaining task allowance to
+the observer command. Reading the input and checking the files counts
+against that allowance before the child may start. The stage must complete
+with its exact one-target success output within the managed deadline. The private report records the
 observed inclusion and the selection and input pins. The authority stays
 `NONE`. Active-rule acceptance, signature authentication, canonicality and
 finality still need separate evidence. Manifest version 7 selects the

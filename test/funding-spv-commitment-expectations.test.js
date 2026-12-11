@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { registerHooks } from 'node:module';
+import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { promisify } from 'node:util';
 
@@ -306,6 +307,26 @@ test('the observation command binds the input to the observer and reports only i
   })), /FUNDING_SPV_LOCAL_OBSERVATION_UNKNOWN/);
 });
 
+test('the bounded observation command passes the remaining task allowance to the owner', async () => {
+  const input = fixture(), configuration = localConfiguration();
+  const started = performance.now();
+  const json = Buffer.from(JSON.stringify({ input, configuration, maximumOpenMs: 60_000 }) + '\n');
+  let calls = 0;
+  await runFundingSpvLocalCommand(['--observe'], [json], (actual, config, deadline) => {
+    calls++;
+    assert.deepEqual(actual, input);
+    assert.deepEqual(config, configuration);
+    assert.ok(deadline >= started + 60_000 && deadline <= performance.now() + 60_000);
+    return { status: 'CONTENT_INCLUSION_OBSERVED', authority: 'NONE' };
+  });
+  assert.equal(calls, 1);
+  for (const maximumOpenMs of [0, 120001, 1.5, true]) {
+    const bytes = Buffer.from(JSON.stringify({ input, configuration, maximumOpenMs }) + '\n');
+    await assert.rejects(runFundingSpvLocalCommand(['--observe'], [bytes],
+      () => assert.fail('invalid allowance reached the observer')), /FUNDING_SPV_LOCAL_OBSERVATION_UNKNOWN/);
+  }
+});
+
 test('the observation command refuses malformed input before calling the process owner', async () => {
   const json = JSON.stringify({ input: fixture(), configuration: localConfiguration() });
   for (const payload of [
@@ -421,7 +442,7 @@ test('the local observer requires exact retained bytes and stable files through 
   process.env.SPV_TASK_SCRATCH = SCRATCH;
   const hooks = registerHooks({
     resolve(specifier, context, next) {
-      if (context.parentURL === moduleUrl && (specifier === 'node:fs/promises' || specifier === 'node:child_process')) {
+      if (context.parentURL === moduleUrl && ['node:fs/promises', 'node:child_process', 'node:perf_hooks'].includes(specifier)) {
         return { url: `spv-test:${specifier}`, shortCircuit: true };
       }
       return next(specifier, context);
@@ -434,13 +455,16 @@ test('the local observer requires exact retained bytes and stable files through 
       if (url === 'spv-test:node:child_process') {
         return { source: `export const execFile = ${object}.execFile;`, format: 'module', shortCircuit: true };
       }
+      if (url === 'spv-test:node:perf_hooks') {
+        return { source: `export const performance = { now: ${object}.now };`, format: 'module', shortCircuit: true };
+      }
       return next(url, context);
     },
   });
   const input = fixture();
   const { verifier, consumer } = localConfiguration();
   const executablePaths = { verifier: verifier.path, consumer: consumer.path };
-  let files, launches, banner, mode, scratch;
+  let files, launches, banner, mode, scratch, now;
   const stat = row => ({
     dev: 1n, ino: row.ino, uid: BigInt(process.getuid()), gid: 1n, size: BigInt(row.data.length), nlink: 1n,
     mode: row.mode, mtimeNs: row.revision, ctimeNs: row.revision,
@@ -457,17 +481,24 @@ test('the local observer requires exact retained bytes and stable files through 
     if (mode === 'late-consumer-replacement') files.get(executablePaths.consumer).ino++;
     if (mode === 'late-scratch-replacement') scratch.ino++;
     if (mode === 'scratch-content-change') scratch.mtimeNs++;
+    if (mode === 'bounded-launch' || mode === 'late-deadline') assert.equal(options.timeout, 70);
+    if (mode === 'late-deadline') now = 100;
     const completed = Promise.resolve({ stdout: Buffer.from(banner) });
     completed.child = { exitCode: 0, signalCode: null, stdout: { readableEnded: true }, stderr: { readableEnded: true } };
     return completed;
   };
   globalThis[fake] = {
+    now: () => now,
     realpath: async path => mode === 'alias' && path === '/reviewed/state.json' ? '/unselected/state.json' : path,
     lstat: async path => path === SCRATCH ? { ...scratch, isDirectory: () => true } : stat(files.get(path)),
     open: async path => {
       const row = files.get(path);
       assert.ok(row, path);
       if (mode === 'early-scratch-replacement' && path === '/reviewed/proof.json') scratch.ino++;
+      if (path === '/reviewed/proof.json') {
+        if (mode === 'early-deadline') now = 100;
+        if (mode === 'bounded-launch' || mode === 'late-deadline') now = 30;
+      }
       return {
         stat: async () => stat(row), close: async () => {},
         read: async (buffer, offset, length, position) => ({ bytesRead: row.data.copy(buffer, offset, position, position + length) }),
@@ -480,10 +511,12 @@ test('the local observer requires exact retained bytes and stable files through 
     const { observeFundingSpvCommitmentFromLocalBundle: observe } = await import(moduleUrl);
     for (mode of ['stable', 'scratch-content-change', 'wrong-digest', 'wrong-length', 'alias',
       'non-executable-consumer', 'early-scratch-replacement', 'late-file-change',
-      'late-verifier-change', 'late-consumer-replacement', 'late-scratch-replacement']) {
+      'late-verifier-change', 'late-consumer-replacement', 'late-scratch-replacement',
+      'early-deadline', 'bounded-launch', 'late-deadline']) {
       const configuration = localConfiguration();
       files = new Map();
       launches = 0;
+      now = 0;
       scratch = { dev: 1n, ino: 1n, uid: BigInt(process.getuid()), gid: 1n, mode: 0o700n, mtimeNs: 1n };
       banner = matchedCapture().stdout;
       const add = (filename, raw, permission = 0o600n) => {
@@ -506,9 +539,11 @@ test('the local observer requires exact retained bytes and stable files through 
       add(SCRATCH + '/funding-spv-expectations.json', JSON.stringify(buildFundingSpvCommitmentExpectations(input)) + '\n');
       if (mode === 'wrong-digest') configuration.schedule.sha256 = '0'.repeat(64);
       if (mode === 'wrong-length') configuration.bundle.bytes++;
-      const accepted = mode === 'stable' || mode === 'scratch-content-change';
-      if (accepted) assert.equal((await observe(input, configuration)).status, 'CONTENT_INCLUSION_OBSERVED');
-      else await assert.rejects(observe(input, configuration), OBSERVATION_REJECTED);
+      const accepted = ['stable', 'scratch-content-change', 'bounded-launch'].includes(mode);
+      const observation = mode.endsWith('-deadline') || mode === 'bounded-launch'
+        ? observe(input, configuration, 100) : observe(input, configuration);
+      if (accepted) assert.equal((await observation).status, 'CONTENT_INCLUSION_OBSERVED');
+      else await assert.rejects(observation, OBSERVATION_REJECTED);
       assert.equal(launches, accepted || mode.startsWith('late-') ? 1 : 0);
     }
   } finally {
