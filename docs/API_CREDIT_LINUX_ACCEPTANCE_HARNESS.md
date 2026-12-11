@@ -26,7 +26,8 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
    synthetic credential in a separate private file.
 2. Exactly 106 command frames: prepare, commit with the ready original-grant
    query, submit funding, original handoff, 100 different service request IDs,
-   an exact replay of the first request, and close.
+   an exact replay of the first request, and close. The ready query and each
+   distinct service request carry a previously signed synthetic capability proof.
 3. Exactly 105 reply templates. Close consumes a command without an ACK.
    Each service reply and the keyless recovery reply use `sha256:` followed
    by 64 zeroes in the result code and its response body. Review and pin the
@@ -89,12 +90,16 @@ still validate the committed observer before admitting service.
 
 ## Process sequence
 
-The pure preflight uses the real non-DP bootstrap, command, service-wire,
-ready-query, original-checkpoint and recorded-result codecs. It validates the
-whole supplied transcript before either TLS material or the buyer credential is read. It never converts
-actual prepare output into independent pins or generates a proof, signature,
-grant, payment, replacement or retry. Signature-shaped test strings are not
-authenticated by this preflight. The actual product retains its own checks.
+The full preflight uses the real non-DP bootstrap, command, service-wire,
+ready-query, original-checkpoint and recorded-result codecs. Before either TLS
+material or the buyer credential is read, it checks the supplied transcript and
+verifies the original-grant query and 100 distinct service proofs with the
+product verifier and the selected purchase's capability commitment. The read
+proof uses its own original-funding request domain. Replay and recovery carry
+the exact proof of the first service request. The parent requires the verified
+read and service proof totals before starting the provider. The DATA transcript
+controls exercise the codecs with placeholder proofs. The full preflight
+requires valid signatures supplied by the fixture and creates none.
 
 After pure preflight, the parent first runs the selected public-offer refusal
 attempt described below. Its specific marker, exit and EOF barrier must match

@@ -5,13 +5,14 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { predictFixtureGrantIdentity, prepareSelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
-import { predictLinuxFixtureGrant } from './api-credit-linux-acceptance-preflight.mjs';
+import { captureLinuxFixtureProofInputs, predictLinuxFixtureGrant } from './api-credit-linux-acceptance-preflight.mjs';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer } from './api-credit-linux-provider-contract.mjs';
 
@@ -165,6 +166,43 @@ check('fixture-grant-prediction-works-before-signing-and-rejects-stale-or-foreig
   assert.equal(second.transactionId, first.transactionId);
   assert.notEqual(second.activationId, first.activationId);
   assert.notEqual(second.grantId, first.grantId);
+});
+
+check('fixture-proof-selection-binds-every-original-and-the-separate-grant-read', async () => {
+  const input = await fixture();
+  capture(input);
+  const commands = input.commands.trimEnd().split('\n').map(JSON.parse);
+  const purchase = JSON.parse(JSON.parse(input.runProfile).purchaseExpectationJson);
+  const commitment = purchase.selection.capabilityCommitment;
+  const { service, originalGrantQuery } = captureLinuxFixtureProofInputs(commands, commitment);
+  assert.equal(service.length, 100);
+  assert.equal(new Set(service.map(({ request }) => request.requestId)).size, 100);
+  for (const [index, candidate] of service.entries()) {
+    const original = commands[4 + index].input;
+    assert.deepEqual(candidate.grant, { grantId: commands[3].input.selectedGrantId, capabilityCommitment: commitment });
+    assert.equal(JSON.stringify(candidate.request), original.originalRequestJson);
+    assert.equal(candidate.proof.requestId, original.requestId);
+    assert.equal('ServiceCredit ' + Buffer.from(JSON.stringify(candidate.proof)).toString('base64url'), original.authorizationHeader);
+  }
+  const profile = JSON.parse(commands[1].input.originalGrantQueryProfile);
+  assert.equal(originalGrantQuery.request.routeId, 'original-funding-grant-read-v1');
+  assert.equal(originalGrantQuery.request.canonicalBodyDigest, profile.query.expectedQueryDigest);
+  assert.equal(originalGrantQuery.grant.capabilityCommitment, commitment);
+  assert.notEqual(originalGrantQuery.grant.grantId, service[0].grant.grantId);
+  assert.deepEqual(originalGrantQuery.proof, profile.query.proof);
+  assert.throws(() => captureLinuxFixtureProofInputs(commands, 'sha256:' + '0'.repeat(64)),
+    /FIXTURE_QUERY_COMMITMENT_MISMATCH/u);
+});
+
+check('structurally-valid-placeholder-proofs-are-refused-by-the-fixed-verifier', async () => {
+  const input = await fixture();
+  capture(input);
+  const commands = input.commands.trimEnd().split('\n').map(JSON.parse);
+  const purchase = JSON.parse(JSON.parse(input.runProfile).purchaseExpectationJson);
+  const { service, originalGrantQuery } = captureLinuxFixtureProofInputs(commands, purchase.selection.capabilityCommitment);
+  for (const candidate of [originalGrantQuery, service[0], service.at(-1)]) {
+    assert.throws(() => verifyServiceCreditCapability(candidate), /SERVICE_CREDIT_CAPABILITY_REJECTED/u);
+  }
 });
 
 check('observer-preparation-commits-the-preselected-envelope-once-and-closes-before-ready', async () => {

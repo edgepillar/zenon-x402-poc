@@ -4,12 +4,34 @@ import { TextDecoder } from 'node:util';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../src/canonical.js';
+import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
+import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import {
   parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest,
   verifyZenonFundingProviderAttestationEnvelope,
 } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { captureApiCreditOfferRefusalAcceptanceSelection } from './api-credit-linux-offer-refusal-contract.mjs';
 import { predictFixtureGrantIdentity, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
+
+// The acceptance contract already checked the canonical command transcript.
+// Replay and recovery reuse the first service request and its proof verbatim.
+export function captureLinuxFixtureProofInputs(commands, capabilityCommitment) {
+  const profile = JSON.parse(commands[1].input.originalGrantQueryProfile);
+  const selected = captureServiceCreditOriginalFundingGrantQuery({
+    queryVersion: 1, requestId: profile.query.requestId, originalFunding: profile.originalFunding,
+  });
+  if (selected.grant.capabilityCommitment !== capabilityCommitment) {
+    throw new TypeError('FIXTURE_QUERY_COMMITMENT_MISMATCH');
+  }
+  const originalGrantQuery = { grant: selected.grant, request: selected.request, proof: profile.query.proof };
+  const grant = { grantId: commands[3].input.selectedGrantId, capabilityCommitment };
+  const service = commands.slice(4, -2).map(({ input }) => ({
+    grant,
+    request: JSON.parse(input.originalRequestJson),
+    proof: JSON.parse(Buffer.from(input.authorizationHeader.slice('ServiceCredit '.length), 'base64url').toString('utf8')),
+  }));
+  return { originalGrantQuery, service };
+}
 
 export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   const nowEpochSeconds = Math.floor(nowMs / 1000);
@@ -18,20 +40,26 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   const { providerProfile, providerActivation } = base;
   const selected = selectObserverPreparation({ providerProfile, providerActivation, observerPreparation }, scratch, nowEpochSeconds);
   const buyer = JSON.parse(base.runProfile);
+  const purchase = JSON.parse(buyer.purchaseExpectationJson);
   const { request, envelope } = selected.attestation;
   verifyZenonFundingProviderAttestationEnvelope({
     authorityRecord: selected.database.authorityRecord, request, envelope, nowEpochSeconds, replayMode: 'INITIAL',
   });
   const predicted = await predictFixtureGrantIdentity(
-    selected, JSON.parse(buyer.purchaseExpectationJson), buyer.configuration.storeOptions.resourceUrl, nowMs,
+    selected, purchase, buyer.configuration.storeOptions.resourceUrl, nowMs,
   );
-  const handoff = JSON.parse(base.commands.split('\n', 5)[3]);
+  const commands = base.commands.trimEnd().split('\n').map(JSON.parse);
+  const handoff = commands[3];
   if (predicted.grantId !== handoff.input.selectedGrantId) throw new TypeError('SELECTED_GRANT_MISMATCH');
+  const { originalGrantQuery, service } = captureLinuxFixtureProofInputs(commands, purchase.selection.capabilityCommitment);
+  verifyServiceCreditCapability(originalGrantQuery);
+  for (const proofInput of service) verifyServiceCreditCapability(proofInput);
   const observerPreparationPin = {
     bytes: Buffer.byteLength(observerPreparation),
     sha256: createHash('sha256').update(observerPreparation).digest('hex'),
   };
-  return { ...summary, observerPreparationPin, predictedGrantId: predicted.grantId };
+  return { ...summary, observerPreparationPin, predictedGrantId: predicted.grantId,
+    originalGrantQueryProofVerified: true, serviceProofsVerified: service.length };
 }
 
 export async function predictLinuxFixtureGrant(input, nowMs) {
