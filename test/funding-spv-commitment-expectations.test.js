@@ -336,6 +336,7 @@ test('builds the fixed local command using the staged funding expectations and i
   assert.deepEqual(result, {
     executable: input.observer.path,
     observerSha256: input.observer.sha256,
+    childExecutables: [input.verifier.path, input.consumer.path],
     genesisConfig: input.genesisConfig,
     retainedInputs: [input.protocolProfile, input.schedule, input.state, input.bundle],
     expectationsPath: SCRATCH + '/funding-spv-expectations.json',
@@ -351,6 +352,7 @@ test('builds the fixed local command using the staged funding expectations and i
     ],
   });
   assert.equal(Object.isFrozen(result.argv), true);
+  assert.equal(Object.isFrozen(result.childExecutables), true);
   input.state.bytes = 800;
   assert.equal(result.retainedInputs[2].bytes, 400);
   assert.equal(Object.isFrozen(result.retainedInputs[2]), true);
@@ -436,7 +438,9 @@ test('the local observer requires exact retained bytes and stable files through 
     },
   });
   const input = fixture();
-  let files, launches, banner, mode;
+  const { verifier, consumer } = localConfiguration();
+  const executablePaths = { verifier: verifier.path, consumer: consumer.path };
+  let files, launches, banner, mode, scratch;
   const stat = row => ({
     dev: 1n, ino: row.ino, uid: BigInt(process.getuid()), gid: 1n, size: BigInt(row.data.length), nlink: 1n,
     mode: row.mode, mtimeNs: row.revision, ctimeNs: row.revision,
@@ -449,16 +453,21 @@ test('the local observer requires exact retained bytes and stable files through 
     assert.equal(argv[argv.indexOf('--bundle') + 1], '/reviewed/proof.json');
     assert.equal(options.cwd, SCRATCH);
     if (mode === 'late-file-change') files.get('/reviewed/proof.json').revision++;
+    if (mode === 'late-verifier-change') files.get(executablePaths.verifier).revision++;
+    if (mode === 'late-consumer-replacement') files.get(executablePaths.consumer).ino++;
+    if (mode === 'late-scratch-replacement') scratch.ino++;
+    if (mode === 'scratch-content-change') scratch.mtimeNs++;
     const completed = Promise.resolve({ stdout: Buffer.from(banner) });
     completed.child = { exitCode: 0, signalCode: null, stdout: { readableEnded: true }, stderr: { readableEnded: true } };
     return completed;
   };
   globalThis[fake] = {
     realpath: async path => mode === 'alias' && path === '/reviewed/state.json' ? '/unselected/state.json' : path,
-    lstat: async path => path === SCRATCH ? { uid: process.getuid(), mode: 0o700, isDirectory: () => true } : stat(files.get(path)),
+    lstat: async path => path === SCRATCH ? { ...scratch, isDirectory: () => true } : stat(files.get(path)),
     open: async path => {
       const row = files.get(path);
       assert.ok(row, path);
+      if (mode === 'early-scratch-replacement' && path === '/reviewed/proof.json') scratch.ino++;
       return {
         stat: async () => stat(row), close: async () => {},
         read: async (buffer, offset, length, position) => ({ bytesRead: row.data.copy(buffer, offset, position, position + length) }),
@@ -469,10 +478,13 @@ test('the local observer requires exact retained bytes and stable files through 
   };
   try {
     const { observeFundingSpvCommitmentFromLocalBundle: observe } = await import(moduleUrl);
-    for (mode of ['stable', 'wrong-digest', 'wrong-length', 'alias', 'late-file-change']) {
+    for (mode of ['stable', 'scratch-content-change', 'wrong-digest', 'wrong-length', 'alias',
+      'non-executable-consumer', 'early-scratch-replacement', 'late-file-change',
+      'late-verifier-change', 'late-consumer-replacement', 'late-scratch-replacement']) {
       const configuration = localConfiguration();
       files = new Map();
       launches = 0;
+      scratch = { dev: 1n, ino: 1n, uid: BigInt(process.getuid()), gid: 1n, mode: 0o700n, mtimeNs: 1n };
       banner = matchedCapture().stdout;
       const add = (filename, raw, permission = 0o600n) => {
         const data = Buffer.from(raw);
@@ -487,12 +499,17 @@ test('the local observer requires exact retained bytes and stable files through 
       }
       const executable = add(configuration.observer.path, 'synthetic executable', 0o700n);
       configuration.observer.sha256 = executable.sha256;
+      for (const role of ['verifier', 'consumer']) {
+        const permissions = role === 'consumer' && mode === 'non-executable-consumer' ? 0o600n : 0o700n;
+        configuration[role].sha256 = add(configuration[role].path, 'synthetic ' + role, permissions).sha256;
+      }
       add(SCRATCH + '/funding-spv-expectations.json', JSON.stringify(buildFundingSpvCommitmentExpectations(input)) + '\n');
       if (mode === 'wrong-digest') configuration.schedule.sha256 = '0'.repeat(64);
       if (mode === 'wrong-length') configuration.bundle.bytes++;
-      if (mode === 'stable') assert.equal((await observe(input, configuration)).status, 'CONTENT_INCLUSION_OBSERVED');
+      const accepted = mode === 'stable' || mode === 'scratch-content-change';
+      if (accepted) assert.equal((await observe(input, configuration)).status, 'CONTENT_INCLUSION_OBSERVED');
       else await assert.rejects(observe(input, configuration), OBSERVATION_REJECTED);
-      assert.equal(launches, mode === 'stable' || mode === 'late-file-change' ? 1 : 0);
+      assert.equal(launches, accepted || mode.startsWith('late-') ? 1 : 0);
     }
   } finally {
     hooks.deregister();
