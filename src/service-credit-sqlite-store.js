@@ -1418,7 +1418,7 @@ export class ServiceCreditSqliteStore {
       if (!NUMBER_IS_SAFE_INTEGER(input.selectedDurationMs) || input.selectedDurationMs < 1) {
         failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
       }
-      const prepare = (terminalOnly) => {
+      const prepare = (existingOnly) => {
         this.#validateDatabase();
         const previous = this.#readLedger();
         const { executionState, physicalEnvelope } = previous;
@@ -1449,9 +1449,7 @@ export class ServiceCreditSqliteStore {
           requestInput.grantId,
           requestInput.requestId,
         );
-        if (terminalOnly && (
-          existingExecution === null || existingExecution.terminalClassification === 'NONE'
-        )) {
+        if (existingOnly && existingExecution === null) {
           return null;
         }
         if (existingExecution !== null) {
@@ -1522,8 +1520,8 @@ export class ServiceCreditSqliteStore {
         return this.#runTransaction('prepareDurableExecution', () => prepare(false)).result;
       } catch (error) {
         if (storeErrorCode(error) !== 'SERVICE_CREDIT_STORE_PREPARATION_BUSY') throw error;
-        // BEGIN IMMEDIATE failed before any write. A reserved writer can
-        // leave the committed original readable without granting authority.
+        // BEGIN IMMEDIATE failed before any write. Use the committed
+        // snapshot to classify an existing original or a stale revision.
         const recorded = this.#runTransaction(
           'readDurableExecutionAfterBusyPreparation',
           () => prepare(true),

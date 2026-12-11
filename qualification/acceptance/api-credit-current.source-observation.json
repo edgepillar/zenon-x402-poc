@@ -18,7 +18,7 @@
       "packageRows": 404,
       "path": "src/api-credit-module-catalog.json",
       "role": "buyer",
-      "sha256": "5a9510103f9bc72226bf95db5cc9ef29edb285ceb129d0d2e555d6e604acb0e1",
+      "sha256": "05b4f18ff699ab2ea0b15f3d141172eeba1cb15003c2fac90fcf1eb1e0d337b2",
       "sourceRows": 178
     },
     {
@@ -27,7 +27,7 @@
       "packageRows": 404,
       "path": "src/issued-provider-module-catalog.json",
       "role": "provider",
-      "sha256": "dadc21a2a06ddc3a7f3b6ce7e97d718a4326f4faf08c984a1299ba6278d2b2e5",
+      "sha256": "5a61a7e87b743c100b293a269b94572404abf699f5bcb31c10fab6790da68a1d",
       "sourceRows": 104
     }
   ],
@@ -45,13 +45,13 @@
       "bytes": 6414,
       "format": "module",
       "path": "src/api-credit-native-package-admission.js",
-      "sha256": "001c9d923d3404936d9de9ea546059b65bd5ed7f5dfcd5ace035a5daf5434cad"
+      "sha256": "207df263a9db5093f0b0a8f4d87dc033da92ac1c18a8b6d3ec6e342a20d58039"
     },
     {
       "bytes": 6429,
       "format": "module",
       "path": "src/issued-provider-native-package-admission.js",
-      "sha256": "a82cc6ad845bd6bf67f87bd8d64e48e6c6df00da0b7567ad3885f301cca31544"
+      "sha256": "aca01548ac1a3f8dd46da7edcbd8a926515d96f4bd0918235d58f1c1f30ab1c0"
     },
     {
       "bytes": 9649,

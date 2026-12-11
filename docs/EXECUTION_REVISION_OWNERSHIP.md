@@ -33,12 +33,13 @@ ledger still puts the contender in HELD.
 
 If SQLite returns BUSY at preparation's `BEGIN IMMEDIATE`, the store
 checks that no transaction started and the original file is still selected.
-One deferred read can return a committed terminal record for the exact
-request and duration. A missing or nonterminal original leaves the busy
-refusal in force. An unclaimed contender can return `RECOVERY_REQUIRED`
-after confirming an unchanged or newer committed revision. A later request
-starts from a new snapshot. The read can fail if the writer blocks readers.
-Failures inside a write transaction follow the existing uncertainty rules.
+One deferred read can classify an existing original at the expected revision.
+An exact terminal original retains its recorded outcome. An exact in-flight
+original returns `RECOVERY_REQUIRED`, and a changed request or duration
+retains its conflict error. A missing execution at the expected revision
+leaves the busy refusal in force. A later explicit request from an unclaimed
+contender starts from a new snapshot. The read can fail if the writer blocks
+readers. Failures inside a write transaction follow the existing uncertainty rules.
 
 Normal writes reuse that atomic CAS and do not add full snapshot reads before
 and after every write. Read-only request lookup is checked on both sides. The

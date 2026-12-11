@@ -2119,6 +2119,53 @@ test('a SQLite reserved writer leaves the exact committed replay readable after 
   assert.equal(grantView.heldUnits, 0);
 });
 
+test('a SQLite reserved writer preserves V2 in-flight recovery and conflict results', async t => {
+  let startedPreparations = 0;
+  const ledger = initializedLedger(t, {
+    configuration: {
+      busyTimeoutMs: 20,
+      testHooks: {
+        afterBegin({ operation }) {
+          if (operation === 'prepareDurableExecution') startedPreparations += 1;
+        },
+      },
+    },
+  });
+  const input = { request: request(ledger.activeGrant.grantId), selectedDurationMs: 1_000 };
+  const prepared = directPrepare(ledger.store, ledger.initialized, input.request, input.selectedDurationMs);
+  assert.equal(prepared.disposition, 'APPLIED');
+  const contender = createDurableServiceCreditExecutionOwner({
+    store: ledger.store,
+    execute: () => assert.fail('a contender cannot invoke an in-flight original'),
+  });
+  t.after(() => contender.close());
+
+  async function observeUnderWriterLock(fencePhase) {
+    const before = ledger.store.getDurableExecutionSnapshot();
+    assert.equal(before.executionState.executions[0].fencePhase, fencePhase);
+    const writer = new DatabaseSync(ledger.config.databasePath);
+    try {
+      writer.exec('BEGIN IMMEDIATE');
+      assert.deepEqual(await contender.run(input), { status: 'RECOVERY_REQUIRED', cachedResult: null });
+      await expectRejectedCode(contender.run({ ...input, selectedDurationMs: 1_001 }),
+        'SERVICE_CREDIT_DURABLE_OWNER_CONFLICT');
+      assert.deepEqual(ledger.store.getDurableExecutionSnapshot(), before);
+      assert.equal(startedPreparations, 1);
+    } finally {
+      if (writer.isTransaction) writer.exec('ROLLBACK');
+      writer.close();
+    }
+  }
+
+  await observeUnderWriterLock('PREPARED');
+  const fenced = ledger.store.persistDurableExecutionFence({
+    expectedRevision: prepared.revision,
+    executionId: prepared.execution.executionId,
+  });
+  assert.equal(fenced.disposition, 'APPLIED');
+  await observeUnderWriterLock('MAY_HAVE_STARTED');
+});
+
 test('real-process SQLite contention admits exactly one fresh callback fence winner', async t => {
   for (const sameRequest of [true, false]) {
     await t.test(sameRequest ? 'same original' : 'distinct originals', async child => {
