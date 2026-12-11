@@ -2095,6 +2095,9 @@ test('a SQLite reserved writer leaves the exact committed replay readable after 
 
   const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
   t.after(() => safeClose(reopened));
+  const stored = reopened.getOriginalRequestExecutionSnapshot(input.request);
+  assert.equal(stored.request.state, REQUEST_STATE.SUCCEEDED);
+  assert.equal(stored.execution.terminalClassification, 'SUCCEEDED');
   let callbacks = 0;
   const reader = createDurableServiceCreditExecutionOwner({
     store: reopened,
@@ -2104,6 +2107,13 @@ test('a SQLite reserved writer leaves the exact committed replay readable after 
   const blocker = new DatabaseSync(ledger.config.databasePath);
   try {
     blocker.exec('BEGIN IMMEDIATE');
+    assert.deepEqual(reopened.getOriginalRequestExecutionSnapshot(input.request), stored);
+    assert.throws(() => reopened.getOriginalRequestExecutionSnapshot({
+      ...input.request, canonicalBodyDigest: digest('c'),
+    }), { code: 'REQUEST_ID_CONFLICT' });
+    assert.deepEqual(reopened.getOriginalRequestExecutionSnapshot({
+      ...input.request, requestId: 'request.owner.unrecorded',
+    }), { revision: stored.revision, request: null, execution: null });
     assert.deepEqual(await reader.run(input), {
       status: 'CACHED_SUCCESS',
       cachedResult: first.cachedResult,

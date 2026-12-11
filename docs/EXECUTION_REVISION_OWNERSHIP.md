@@ -41,6 +41,11 @@ leaves the busy refusal in force. A later explicit request from an unclaimed
 contender starts from a new snapshot. The read can fail if the writer blocks
 readers. Failures inside a write transaction follow the existing uncertainty rules.
 
+The recorded-only reader selects the original request and linked execution
+in one deferred read transaction. A writer reservation alone does not make
+the committed original unavailable. An exact conflict or a missing request
+keeps its existing result, and the read never enters preparation.
+
 Normal writes reuse that atomic CAS and do not add full snapshot reads before
 and after every write. Read-only request lookup is checked on both sides. The
 fixed native owner additionally checks its revision immediately before entering

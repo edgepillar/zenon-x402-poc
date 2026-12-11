@@ -1275,7 +1275,8 @@ export class ServiceCreditSqliteStore {
    * Reads one exact original request and its linked execution from one validated
    * compound revision. This is not admission or invocation permission: a missing
    * record never reserves credit, and this method never prepares or recovers work.
-   * This lookup uses BEGIN IMMEDIATE on the existing store connection.
+   * A deferred read transaction can use committed state while a peer holds
+   * the write reservation on the same ledger.
    */
   getOriginalRequestExecutionSnapshot(request) {
     if (arguments.length !== 1) {
@@ -1300,7 +1301,7 @@ export class ServiceCreditSqliteStore {
           input.requestId,
         );
         return receipt({ revision: physicalEnvelope.revision, request: original, execution });
-      });
+      }, 'BEGIN');
     });
   }
 
