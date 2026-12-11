@@ -31,10 +31,11 @@ jobs:
           ref: ${{ env.SOURCE_REVISION }}
           persist-credentials: false
 
-      - name: Set up Node 24
+      - name: Set up the selected Node.js runtime
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # actions/setup-node v7.0.0
         with:
-          node-version: '24.x'
+          node-version: '24.19.0'
+          check-latest: false
           package-manager-cache: false
 
       - name: Record the revision and install locked dependencies
@@ -71,28 +72,7 @@ jobs:
       - name: Repeat the two-process SQLite contention test 50 times
         id: contention
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          race='real-process SQLite contention admits exactly one fresh callback fence winner'
-          for ((round = 1; round <= 50; round++)); do
-            if ! report="$(node --test --test-reporter=tap --test-name-pattern="^${race}$" \
-              --test-name-pattern='^(same original|distinct originals)$' \
-              test/service-credit-durable-execution-owner.test.js 2>&1)" \
-              || [[ $(grep -Ec "^ok [0-9]+ - ${race}$" <<< "$report") != 1 ]] \
-              || [[ $(grep -Ec '^[[:space:]]+ok [0-9]+ - same original$' <<< "$report") != 1 ]] \
-              || [[ $(grep -Ec '^[[:space:]]+ok [0-9]+ - distinct originals$' <<< "$report") != 1 ]] \
-              || ! grep -Fxq '# tests 3' <<< "$report" \
-              || ! grep -Fxq '# pass 3' <<< "$report" \
-              || ! grep -Fxq '# fail 0' <<< "$report" \
-              || ! grep -Fxq '# cancelled 0' <<< "$report" \
-              || ! grep -Fxq '# skipped 0' <<< "$report" \
-              || ! grep -Fxq '# todo 0' <<< "$report"; then
-              printf 'Contention round %s/50 failed or did not run\n%s\n' "$round" "$report"
-              exit 1
-            fi
-            printf 'Contention round %s/50 passed\n' "$round"
-          done
+        run: bash scripts/test-native-integration.sh contention
 
       - name: Run official x402 interop against synthetic payment fixtures
         id: interop
@@ -148,6 +128,7 @@ jobs:
           DURABLE: ${{ steps.durable.outcome }}
           OBSERVER: ${{ steps.observer.outcome }}
           CONTENTION: ${{ steps.contention.outcome }}
+          CONTENTION_ROUNDS: ${{ steps.contention.outputs.rounds_passed }}
           INTEROP: ${{ steps.interop.outcome }}
           PROVIDER: ${{ steps.provider.outcome }}
           DEMOS: ${{ steps.demos.outcome }}
@@ -160,7 +141,7 @@ jobs:
               'Locked dependency installation' "${INSTALL:-unobserved}" \
               'Durable SQLite and HTTP tests' "${DURABLE:-unobserved}" \
               'Funding observation producer tests' "${OBSERVER:-unobserved}" \
-              '50 owner contention rounds' "${CONTENTION:-unobserved}" \
+              'Owner contention rounds' "${CONTENTION:-unobserved} (${CONTENTION_ROUNDS:-unobserved}/50)" \
               'Official x402 interop' "${INTEROP:-unobserved}" \
               'Provider and response ownership controls' "${PROVIDER:-unobserved}" \
               'Six demo, pilot and benchmark commands' "${DEMOS:-unobserved}" \

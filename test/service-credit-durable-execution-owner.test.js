@@ -1941,7 +1941,7 @@ const PROCESS_RACE_SOURCE = String.raw`
         },
         execute: () => {
           callbackCalls += 1;
-          return { resultCode: 'owner.process' };
+          return { resultCode: message.resultCode };
         },
       });
       input = message.input;
@@ -1949,15 +1949,17 @@ const PROCESS_RACE_SOURCE = String.raw`
       return;
     }
     if (message.type !== 'go') return;
-    let status;
+    let outcome;
     try {
-      status = (await owner.run(input)).status;
-    } catch {
-      status = 'REJECTED';
+      outcome = await owner.run(input);
+    } catch (error) {
+      const code = typeof error?.code === 'string' && /^[A-Z_]{1,100}$/.test(error.code)
+        ? error.code : 'UNCLASSIFIED';
+      outcome = { status: 'REJECTED', cachedResult: null, code };
     }
     await owner.close();
     store.close();
-    process.send({ type: 'done', status, callbackCalls, snapshotBarrierPassed }, error => {
+    process.send({ type: 'done', outcome, callbackCalls, snapshotBarrierPassed }, error => {
       if (error) process.exitCode = 1;
       if (process.connected) process.disconnect();
     });
@@ -2018,7 +2020,7 @@ function processRace(config, inputs, signal) {
           if (message.snapshotBarrierPassed !== true || ready.size !== children.length) {
             return abortRace(new Error('race result without both workers at the snapshot barrier'));
           }
-          outcomes[index] = { status: message.status, callbackCalls: message.callbackCalls };
+          outcomes[index] = { ...message.outcome, callbackCalls: message.callbackCalls };
         }
       });
       child.send({
@@ -2027,6 +2029,7 @@ function processRace(config, inputs, signal) {
         allowedRoot: config.allowedRoot,
         now: NOW,
         cost: 2,
+        resultCode: `owner.process.${index}`,
         input: inputs[index],
         marker: join(config.allowedRoot, `snapshot-${index}`),
         peerMarker: join(config.allowedRoot, `snapshot-${1 - index}`),
@@ -2221,11 +2224,11 @@ test('real-process SQLite contention admits exactly one fresh callback fence win
           selectedDurationMs: 1_000,
         }));
       const outcomes = await processRace(ledger.config, inputs, child.signal);
-      assert.deepEqual(outcomes.toSorted((left, right) => left.status.localeCompare(right.status)), [
-        { status: 'STALE', callbackCalls: 0 },
-        { status: 'SUCCEEDED', callbackCalls: 1 },
-      ]);
       const winnerIndex = outcomes.findIndex(({ status }) => status === 'SUCCEEDED');
+      assert.ok(winnerIndex >= 0, `no successful worker: ${JSON.stringify(outcomes)}`);
+      const expectedResult = { statusCode: 200, contentType: 'application/json', resultCode: `owner.process.${winnerIndex}` };
+      assert.deepEqual(outcomes[winnerIndex], { status: 'SUCCEEDED', callbackCalls: 1, cachedResult: expectedResult });
+      assert.deepEqual(outcomes[1 - winnerIndex], { status: 'STALE', callbackCalls: 0, cachedResult: null });
       const original = inputs[winnerIndex];
       const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
       child.after(() => safeClose(reopened));
@@ -2237,8 +2240,9 @@ test('real-process SQLite contention admits exactly one fresh callback fence win
       assert.equal(grantView.availableUnits, 98);
       assert.equal(grantView.heldUnits, 0);
       assert.equal(grantView.consumedUnits, 2);
-      assert.equal(reopened.getRequest({ grantId, requestId: original.request.requestId }).state,
-        REQUEST_STATE.SUCCEEDED);
+      const persisted = reopened.getRequest({ grantId, requestId: original.request.requestId });
+      assert.equal(persisted.state, REQUEST_STATE.SUCCEEDED);
+      assert.deepEqual(persisted.cachedResult, expectedResult);
       if (!sameRequest) {
         const loser = inputs[1 - winnerIndex];
         assert.equal(reopened.getRequest({ grantId, requestId: loser.request.requestId }), null);
@@ -2253,7 +2257,7 @@ test('real-process SQLite contention admits exactly one fresh callback fence win
         },
       });
       try {
-        assert.equal((await replayOwner.run(original)).status, 'CACHED_SUCCESS');
+        assert.deepEqual(await replayOwner.run(original), { status: 'CACHED_SUCCESS', cachedResult: expectedResult });
         assert.equal(replayCallbacks, 0);
         assert.deepEqual(reopened.getDurableExecutionSnapshot(), snapshot);
       } finally {

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {test [NODE_OPTIONS] FILE...|demos}' >&2
+  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {test [NODE_OPTIONS] FILE...|contention|demos}' >&2
   exit 2
 }
 
@@ -116,11 +116,39 @@ run_required_tests() {
   '
 }
 
+run_required_contention() {
+  local race='real-process SQLite contention admits exactly one fresh callback fence winner'
+  local rounds=50 round report passed=0
+  for ((round = 1; round <= rounds; round++)); do
+    if ! report="$(run_required_tests --test-name-pattern="^${race}$" \
+      --test-name-pattern='^(same original|distinct originals)$' \
+      test/service-credit-durable-execution-owner.test.js 2>&1)" \
+      || [[ $(grep -Fxc "ok 1 - ${race}" <<< "$report") != 1 ]] \
+      || [[ $(grep -Ec '^[[:space:]]+ok 1 - same original$' <<< "$report") != 1 ]] \
+      || [[ $(grep -Ec '^[[:space:]]+ok 2 - distinct originals$' <<< "$report") != 1 ]] \
+      || ! grep -Fxq '# tests 3' <<< "$report"; then
+      printf 'Contention round %s/%s failed or did not run\n%s\n' "$round" "$rounds" "$report" >&2
+      break
+    fi
+    passed=$((passed + 1))
+    printf 'Contention round %s/%s passed\n' "$round" "$rounds"
+  done
+  printf 'Contention rounds passed: %s/%s\n' "$passed" "$rounds"
+  if [[ -n ${GITHUB_OUTPUT:-} ]]; then
+    printf 'rounds_passed=%s\n' "$passed" >> "$GITHUB_OUTPUT"
+  fi
+  [[ $passed == "$rounds" ]]
+}
+
 case ${1:-} in
   test)
     shift
     (( $# > 0 )) || usage
     run_required_tests "$@"
+    ;;
+  contention)
+    [[ $# == 1 ]] || usage
+    run_required_contention
     ;;
   demos)
     [[ $# == 1 ]] || usage
