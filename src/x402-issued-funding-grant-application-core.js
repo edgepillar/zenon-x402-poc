@@ -215,26 +215,29 @@ async function createCore(options,ports,restoring){
       if(restoring){finish(done,write(response,UNAVAILABLE,target));return undefined;}
       challengeCalls++;finish(done,write(response,binding.getChallenge(),target));return undefined;
     }
-    const op=acquire(response,done,target==='/funding');
+    const fundingRequest=target==='/funding';
+    const op=acquire(response,done,fundingRequest);
     try{
-      const promise=target==='/funding'?funding.processHttpRequest(request):service.handle(request,response);
-      if(target==='/funding')paidCalls++;else serviceCalls++;
+      const promise=fundingRequest?funding.processHttpRequest(request):service.handle(request,response);
+      if(fundingRequest)paidCalls++;else serviceCalls++;
       observe(promise,value=>{
         if(!available()||op.cell.response===null){op.settle(false);return;}
+        if(!fundingRequest){op.settle(value===undefined);return;}
         try{
-          if(target==='/funding'){const reply=binding.captureBoundOutcome(value);op.settle(write(op.cell.response,reply,target));}
-          else op.settle(value===undefined);
+          const reply=binding.captureBoundOutcome(value);
+          op.settle(write(op.cell.response,reply,target));
         }catch{write(op.cell.response,UNAVAILABLE,target);op.settle(false);}
       },()=>{
-        if(!available()||op.cell.response===null){op.settle(false);return;}
+        // A delegated service session may already have started its reply.
+        if(!fundingRequest||!available()||op.cell.response===null){op.settle(false);return;}
         // The actual root distinguishes pre-SDK refusal from unknown side effects.
         let known=false,waiting=false;
-        try{const state=target==='/funding'?funding.snapshot():null;
+        try{const state=funding.snapshot();
           known=state!==null&&!state.held;waiting=restoring&&known&&state.recoveryHeld===true;}catch{}
         const sent=write(op.cell.response,waiting?UNAVAILABLE:known?BAD:UNAVAILABLE,target);
         op.settle(known&&sent);
       });
-    }catch{if(!closed&&op.cell.response!==null)write(op.cell.response,UNAVAILABLE,target);op.settle(false);}
+    }catch{if(fundingRequest&&!closed&&op.cell.response!==null)write(op.cell.response,UNAVAILABLE,target);op.settle(false);}
     request=null;response=null;transportContext=null;done=null;return undefined;
   });
 
