@@ -159,6 +159,11 @@ async function createCore(options,ports,restoring){
     const complete=clean=>{if(queryCloseDone){hold();return;}queryCloseDone=true;if(!clean)hold();finishClose();};
     invokeQuery(query.downstream.close,[],complete);
   }
+  function completeOperation(cell,clean){
+    const done=cell.completion;
+    cell.completion=null;cell.response=null;
+    if(done!==null)finish(done,clean);
+  }
   const downstreamClose=F(function close(completionValue){
     let done;
     try{done=completion(completionValue);}catch{hold();return undefined;}
@@ -169,8 +174,7 @@ async function createCore(options,ports,restoring){
     if(closed)return undefined;
     admissionRevoked=true;closed=true;
     for(const cell of operations){
-      hold();if(cell.completion!==null)finish(cell.completion,false);
-      cell.completion=null;cell.response=null;
+      hold();completeOperation(cell,false);
     }
     closeFunding();closeService();closeQuery();finishClose();return undefined;
   });
@@ -178,9 +182,11 @@ async function createCore(options,ports,restoring){
     active++;if(isFunding)fundingBusy=true;
     const cell={response,completion:done,settled:false};operations.add(cell);
     return {cell,settle(clean){
-      if(cell.settled){hold();return;}cell.settled=true;active--;if(isFunding)fundingBusy=false;
-      if(!clean)hold();if(cell.completion!==null)finish(cell.completion,clean);
-      cell.response=null;cell.completion=null;operations.delete(cell);finishClose();
+      if(cell.settled){hold();return;}cell.settled=true;operations.delete(cell);if(isFunding)fundingBusy=false;
+      // A completion callback can start close. Keep it in the active count
+      // until it returns so a callback failure still reaches that close.
+      if(!clean)hold();completeOperation(cell,clean);
+      active--;finishClose();
     }};
   }
   const handle=F(function handle(request,response,transportContext,completionValue){
