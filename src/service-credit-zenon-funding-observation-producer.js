@@ -252,6 +252,18 @@ function momentumVersionBounds(items) {
   return FREEZE({ maxV1Height, minV2Height });
 }
 
+function validateRepeatedLegacyMomentumClaims(items) {
+  const byHash = new Map();
+  for (const item of items) {
+    // The version-lineage check already compares complete DP-capable DTOs
+    // at the same height and rejects any hash used at different heights.
+    if (HAS_OWN(item, 'nextFusionPrice')) continue;
+    const previous = byHash.get(item.hash);
+    if (previous === undefined) byHash.set(item.hash, item);
+    else if (!same(previous, item)) fail('SOURCE_CONTEXT_CONFLICT');
+  }
+}
+
 function bytes(value, maximum) {
   // Raw AccountBlock JSON data is base64, not the intent's hexadecimal text.
   if (value === null) return '';
@@ -462,6 +474,7 @@ export function createZenonFundingObservationProducer(options) {
         return { height: item.height, hash: item.hash, previousHash: item.previousHash,
           members: present ? [{ transactionId: record.state.target.transactionId, targetBindingDigest: record.state.targetBindingDigest }] : [] };
       });
+      validateRepeatedLegacyMomentumClaims(momentumItems);
       if (frontier.height < record.state.checkpoint.height) return aggregate(record, 'SOURCE_BEHIND');
       if (checkpointReply === null) return aggregate(record, 'SOURCE_UNAVAILABLE');
       const expectedEntries = Math.min(

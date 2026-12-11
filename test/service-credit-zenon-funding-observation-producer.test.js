@@ -168,15 +168,16 @@ function batch(context, { frontier = 24, targetHeight = 21 } = {}) {
     },
   });
   const header = { address: block.address, hash: block.hash, height: block.height };
+  const momentumAtHeight = height => nativeMomentum(height, height === targetHeight ? [header] : []);
   const through = Math.min(frontier, state.checkpoint.height + state.catchUp.maximumPageEntries);
   const list = [];
   for (let height = state.checkpoint.height + 1; height <= through; height += 1) {
-    list.push(nativeMomentum(height, height === targetHeight ? [header] : []));
+    list.push(momentumAtHeight(height));
   }
   return {
-    checkpoint: nativeMomentum(state.checkpoint.height), frontier: nativeMomentum(frontier),
+    checkpoint: momentumAtHeight(state.checkpoint.height), frontier: momentumAtHeight(frontier),
     momentums: { count: list.length, list }, accountBlock: block,
-    inclusionMomentum: nativeMomentum(targetHeight, [header]),
+    inclusionMomentum: momentumAtHeight(targetHeight),
   };
 }
 function momentumReplies(reply) {
@@ -498,6 +499,16 @@ test('invalid Dynamic Plasma Momentum contracts never mutate observer state', as
   }
 });
 
+test('conflicting legacy copies of one Momentum hash refuse before a store mutation', t => {
+  const context = fixture(t);
+  const before = context.store.load();
+  const reply = batch(context, { frontier: 22 });
+  reply.frontier.content = [{ address: 'declared.other', hash: hash('unrelated-header'), height: 1 }];
+  assert.throws(() => context.producer.apply(input(context, reply)), codeIs('SOURCE_CONTEXT_CONFLICT'));
+  assert.deepEqual(context.store.load(), before);
+  assert.equal(context.store.peekPreparedAttestation(), null);
+});
+
 test('exact last-step replay retrieves its fixed result only while committed state is unchanged', t => {
   const context = fixture(t);
   const request = input(context);
@@ -547,7 +558,7 @@ test('actual parent, checkpoint and frontier conflicts preserve existing store q
     await t.test(kind, t => {
       const context = fixture(t);
       const reply = batch(context, { frontier: 22 });
-      if (kind === 'parent') reply.momentums.list[1].previousHash = hash('wrong-parent');
+      if (kind === 'parent') reply.momentums.list[1].previousHash = reply.frontier.previousHash = hash('wrong-parent');
       if (kind === 'checkpoint') {
         reply.checkpoint.hash = hash('wrong-checkpoint');
         reply.momentums.list[0].previousHash = reply.checkpoint.hash;
@@ -613,13 +624,13 @@ test('false target headers and transaction tuple or data cannot create a members
   }
 });
 
-test('a confirmation tuple and separate native header cannot bypass a linked page receipt', t => {
+test('a confirmation tuple cannot replace target membership missing from the matching page DTO', t => {
   const context = fixture(t);
+  const before = context.store.load();
   const reply = batch(context);
   reply.momentums.list[0].content = [];
-  const result = context.producer.apply(input(context, reply));
-  assert.equal(result.status, 'QUARANTINED');
-  assert.equal(context.store.load().state.quarantine.reason, 'MEMBERSHIP_NOT_LINKED');
+  assert.throws(() => context.producer.apply(input(context, reply)), codeIs('SOURCE_CONTEXT_CONFLICT'));
+  assert.deepEqual(context.store.load(), before);
   assert.equal(context.store.peekPreparedAttestation(), null);
 });
 
