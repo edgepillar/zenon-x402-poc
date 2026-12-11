@@ -226,12 +226,16 @@ export function createServiceCreditCustodiedBackendRecoveryCore(client, backend,
         return view('CLIENT_ORIGINAL_NOT_RECORDED');
       }
       const originalText = SERIALIZE(before.original);
+      const original = PARSE(originalText);
+      if (original.grantId !== key.grantId || original.requestId !== key.requestId) {
+        throw failure('CLIENT_BINDING_CHANGED');
+      }
+      expected = PARSE(original.originalRequestJson);
       const fundingText = STRINGIFY(before.funding);
       const uncertaintyText = STRINGIFY(before.uncertainty);
       const dispatchText = intentText(before);
       const responseText = responseObservationEnabled ? STRINGIFY(before.responseObservation) : null;
       const responseStatus = responseObservationEnabled ? before.responseStatus : null;
-      expected = PARSE(before.original.originalRequestJson);
       envelope = FREEZE({ url: '/service-credit/v1/execute', method: 'POST',
         rawHeaders: FREEZE(['Authorization', authorizationHeader]) });
       const observed = BACKEND_READ(envelope, expected);

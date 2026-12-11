@@ -18,7 +18,7 @@
       "packageRows": 404,
       "path": "src/api-credit-module-catalog.json",
       "role": "buyer",
-      "sha256": "549886dad9ebba901fa9015e7349cb7d330d110cc129eb80ce3a8b54badf9409",
+      "sha256": "260d57cded4bc63bcd3642cb11628fda31ed11f6e20a757bedc722e6df54bc6b",
       "sourceRows": 178
     },
     {
@@ -45,7 +45,7 @@
       "bytes": 6414,
       "format": "module",
       "path": "src/api-credit-native-package-admission.js",
-      "sha256": "1555f7379a4c15cdd2bebfa040b890bfc79a21d24ed987c4e773ae0495027f7c"
+      "sha256": "dc805cdca08885e7efd02a7e74093b8c4b5a3f0478538b15037b8fd2b7003e92"
     },
     {
       "bytes": 6429,
