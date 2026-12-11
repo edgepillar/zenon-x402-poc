@@ -95,11 +95,13 @@ ready-query, original-checkpoint and recorded-result codecs. Before either TLS
 material or the buyer credential is read, it checks the supplied transcript and
 verifies the original-grant query and 100 distinct service proofs with the
 product verifier and the selected purchase's capability commitment. The read
-proof uses its own original-funding request domain. Replay and recovery carry
-the exact proof of the first service request. The parent requires the verified
-read and service proof totals before starting the provider. The DATA transcript
-controls exercise the codecs with placeholder proofs. The full preflight
-requires valid signatures supplied by the fixture and creates none.
+proof uses its own original-funding request domain. Preflight reads the predicted
+grant from the disposable in-memory ledger using the entire selected funding
+identity. The result must match the predicted grant and activation. Replay and
+recovery carry the exact proof of the first service request. The parent requires
+the verified read and service proof totals before starting the provider. The
+DATA transcript controls exercise the codecs with placeholder proofs. The full
+preflight requires valid signatures supplied by the fixture and creates none.
 
 After pure preflight, the parent first runs the selected public-offer refusal
 attempt described below. Its specific marker, exit and EOF barrier must match

@@ -24,7 +24,7 @@ function requireThat(condition) {
 
 // Use the product's activation rules with a disposable in-memory ledger and
 // declared evidence. Only fixture identity leaves this function.
-export async function predictFixtureGrantIdentity(selection, purchase, resourceUrl, nowMs) {
+export async function predictFixtureGrantIdentity(selection, purchase, resourceUrl, nowMs, originalFunding) {
   requireThat(revision(nowMs));
   const { offer, terms, authorityProfile } = purchase;
   requireThat(canonicalJson(authorityProfile) === canonicalJson(selection.authorityProfile));
@@ -46,6 +46,12 @@ export async function predictFixtureGrantIdentity(selection, purchase, resourceU
     intent: challenge.activationIntent, paymentRequired: challenge.paymentRequired,
     fundingEvidence: { evidenceVersion: 1, artifact: { scope: 'DECLARED_FIXTURE' } },
   });
+  if (originalFunding !== undefined) {
+    const { record } = store.readOriginalFundingGrant(originalFunding);
+    if (record === null || record.grantId !== grant.grantId || record.activationId !== grant.activationId) {
+      throw new TypeError('FIXTURE_ORIGINAL_GRANT_MISMATCH');
+    }
+  }
   return Object.freeze({
     transactionId: selection.transactionId, activationId: grant.activationId,
     grantId: grant.grantId, authority: 'NONE',

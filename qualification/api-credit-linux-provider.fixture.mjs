@@ -23,12 +23,13 @@ import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-si
 
 const F=Object.freeze,copy=v=>JSON.parse(JSON.stringify(v));
 function frozen(v){if(v&&typeof v==='object'){Object.values(v).forEach(frozen);F(v);}return v;}
-export async function createApiCreditLinuxProviderDataFixture(){
+export async function createApiCreditLinuxProviderDataFixture({ authorityProfile } = {}){
   const old=await createApiCreditLinuxAcceptanceDataFixture(),run=JSON.parse(old.runProfile),origin='https://127.0.0.1:4443',url=origin+'/funding';
   const expectation=JSON.parse(run.purchaseExpectationJson),chain=copy(OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE);
   expectation.offer.costPolicyId='execution-receipt-unit-v1';
   expectation.offer.resourceBinding='sha256:'+createHash('sha256').update('zenon-x402-service-credit-resource-binding-v1\0')
     .update(canonicalJson({resourceId:expectation.offer.resourceId,resourceUrl:url})).digest('hex');
+  if (authorityProfile !== undefined) expectation.authorityProfile = copy(authorityProfile);
   expectation.authorityProfile.chainProfile=chain;expectation.terms.requirement.extra.zenonChain=copy(chain);
   const deriveFundingTerms=createFixedZenonFundingPolicy({offer:expectation.offer,selection:expectation.selection,terms:expectation.terms});
   const resource=captureZenonFundingResourceConfiguration({offer:expectation.offer,selection:expectation.selection,resourceUrl:url,

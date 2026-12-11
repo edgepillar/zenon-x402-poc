@@ -174,7 +174,7 @@ check('fixture-proof-selection-binds-every-original-and-the-separate-grant-read'
   const commands = input.commands.trimEnd().split('\n').map(JSON.parse);
   const purchase = JSON.parse(JSON.parse(input.runProfile).purchaseExpectationJson);
   const commitment = purchase.selection.capabilityCommitment;
-  const { service, originalGrantQuery } = captureLinuxFixtureProofInputs(commands, commitment);
+  const { service, originalFunding, originalGrantQuery } = captureLinuxFixtureProofInputs(commands, commitment);
   assert.equal(service.length, 100);
   assert.equal(new Set(service.map(({ request }) => request.requestId)).size, 100);
   for (const [index, candidate] of service.entries()) {
@@ -185,6 +185,7 @@ check('fixture-proof-selection-binds-every-original-and-the-separate-grant-read'
     assert.equal('ServiceCredit ' + Buffer.from(JSON.stringify(candidate.proof)).toString('base64url'), original.authorizationHeader);
   }
   const profile = JSON.parse(commands[1].input.originalGrantQueryProfile);
+  assert.deepEqual(originalFunding, profile.originalFunding);
   assert.equal(originalGrantQuery.request.routeId, 'original-funding-grant-read-v1');
   assert.equal(originalGrantQuery.request.canonicalBodyDigest, profile.query.expectedQueryDigest);
   assert.equal(originalGrantQuery.grant.capabilityCommitment, commitment);
@@ -192,6 +193,33 @@ check('fixture-proof-selection-binds-every-original-and-the-separate-grant-read'
   assert.deepEqual(originalGrantQuery.proof, profile.query.proof);
   assert.throws(() => captureLinuxFixtureProofInputs(commands, 'sha256:' + '0'.repeat(64)),
     /FIXTURE_QUERY_COMMITMENT_MISMATCH/u);
+});
+
+check('predicted-grant-is-discoverable-only-by-the-exact-original-funding-identity', async () => {
+  const { scratch, input, purchase, resourceUrl } = await createLinuxObserverPreparationDataFixture();
+  const selected = selectObserverPreparation(input, scratch, 1_000_005);
+  const now = 1_000_005_000;
+  const provider = await createApiCreditLinuxProviderDataFixture({ authorityProfile: purchase.authorityProfile });
+  capture(provider.input);
+  const commands = provider.input.commands.trimEnd().split('\n').map(JSON.parse);
+  const { originalFunding } = captureLinuxFixtureProofInputs(commands, purchase.selection.capabilityCommitment);
+  const original = { ...originalFunding, transactionId: selected.transactionId };
+  const prediction = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, now);
+  assert.deepEqual(await predictFixtureGrantIdentity(selected, purchase, resourceUrl, now, original), prediction);
+
+  const mismatches = {
+    transactionId: originalFunding.transactionId,
+    offerId: original.offerId + '.different',
+    offerVersion: original.offerVersion + 1,
+    chainProfile: { ...original.chainProfile, genesisMomentumHash: '2'.repeat(64) },
+    capabilityCommitment: 'sha256:' + '3'.repeat(64),
+    paymentIntentDigest: 'sha256:' + '4'.repeat(64),
+    grantFundingCommitment: 'sha256:' + '5'.repeat(64),
+  };
+  for (const [field, value] of Object.entries(mismatches)) {
+    await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, now, { ...original, [field]: value }),
+      /FIXTURE_ORIGINAL_GRANT_MISMATCH/u, field);
+  }
 });
 
 check('structurally-valid-placeholder-proofs-are-refused-by-the-fixed-verifier', async () => {

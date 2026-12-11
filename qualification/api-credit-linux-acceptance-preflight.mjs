@@ -30,7 +30,7 @@ export function captureLinuxFixtureProofInputs(commands, capabilityCommitment) {
     request: JSON.parse(input.originalRequestJson),
     proof: JSON.parse(Buffer.from(input.authorizationHeader.slice('ServiceCredit '.length), 'base64url').toString('utf8')),
   }));
-  return { originalGrantQuery, service };
+  return { originalFunding: selected.query.originalFunding, originalGrantQuery, service };
 }
 
 export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
@@ -45,13 +45,13 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   verifyZenonFundingProviderAttestationEnvelope({
     authorityRecord: selected.database.authorityRecord, request, envelope, nowEpochSeconds, replayMode: 'INITIAL',
   });
-  const predicted = await predictFixtureGrantIdentity(
-    selected, purchase, buyer.configuration.storeOptions.resourceUrl, nowMs,
-  );
   const commands = base.commands.trimEnd().split('\n').map(JSON.parse);
+  const { originalFunding, originalGrantQuery, service } = captureLinuxFixtureProofInputs(commands, purchase.selection.capabilityCommitment);
+  const predicted = await predictFixtureGrantIdentity(
+    selected, purchase, buyer.configuration.storeOptions.resourceUrl, nowMs, originalFunding,
+  );
   const handoff = commands[3];
   if (predicted.grantId !== handoff.input.selectedGrantId) throw new TypeError('SELECTED_GRANT_MISMATCH');
-  const { originalGrantQuery, service } = captureLinuxFixtureProofInputs(commands, purchase.selection.capabilityCommitment);
   verifyServiceCreditCapability(originalGrantQuery);
   for (const proofInput of service) verifyServiceCreditCapability(proofInput);
   const observerPreparationPin = {
