@@ -104,15 +104,15 @@ async function createCore(options,ports,restoring){
   let serviceCloseStarted=false,serviceCloseDone=false,active=0,fundingBusy=false,admittedGrantId=null,serviceAdmissionMode=null;
   let queryCloseStarted=false,queryCloseDone=false,queryCalls=0,queryRefusals=0;
   let paidCalls=0,challengeCalls=0,serviceCalls=0,pendingObservations=0,admissionAttempts=0;
-  const operations=new Set(),seen=new WeakSet(),waiters=[],opaqueQueryReturns=new Set();
+  const operations=new Set(),seen=new WeakSet(),waiters=[],opaqueReturns=new Set();
   const serviceOptions=serviceConfig,fixedSelection=selection,routed=route,fundingStore=fundingConfig.intake.store;
-  const retained=F(()=>[funding,binding,ingress,service,query,operations,opaqueQueryReturns]);
+  const retained=F(()=>[funding,binding,ingress,service,query,operations,opaqueReturns]);
   function hold(){uncertain=true;HELD.add(retained);if(terminal==='CLOSED')terminal='CLOSE_UNCERTAIN';}
   function available(){return invariant()&&!admissionRevoked&&!closed&&!uncertain;}
   function captureRestoredOutcome(){
     if(!restoring)return;
     const value=funding.getRecordedOutcome();
-    if(IS_PROMISE(value)||IS_PROXY(value)){opaqueQueryReturns.add(value);discardNative(value);hold();fail('recovery_unknown');}
+    if(IS_PROMISE(value)||IS_PROXY(value)){opaqueReturns.add(value);discardNative(value);hold();fail('recovery_unknown');}
     if(value===null){if(binding.inspect().boundRetained){hold();fail('recovery_unknown');}return;}
     binding.captureBoundOutcome(value);
     if(!available())fail('recovery_unknown');
@@ -124,7 +124,7 @@ async function createCore(options,ports,restoring){
     function flush(){if(returned&&observed&&!settled){settled=true;onDone(clean&&!bad);}}
     function complete(ok){if(observed){bad=true;hold();return;}observed=true;clean=ok;flush();}
     try{const value=A(method,undefined,[...args,F({success:F(()=>complete(true)),failure:F(()=>complete(false))})]);
-      if(value!==undefined){opaqueQueryReturns.add(value);discardNative(value);bad=true;hold();if(!observed){observed=true;clean=false;}}
+      if(value!==undefined){opaqueReturns.add(value);discardNative(value);bad=true;hold();if(!observed){observed=true;clean=false;}}
     }catch{bad=true;hold();if(!observed){observed=true;clean=false;}}
     finally{returned=true;flush();}
   }
@@ -304,11 +304,21 @@ async function createCore(options,ports,restoring){
       const replayOnly=restoring&&(recordedOnly||own(committed,'lifecycle')!=='ACTIVE');
       const selectedResultBinding=recordedOnly?originalResultBinding:recordedResultBinding;
       const pin=replayOnly?selectedResultBinding.captureCommittedGrant(committed,grantId,state.transactionHash):binding.captureCommittedGrant(committed,grantId);
+      let opened;
+      try{
+        opened=SESSION({...serviceOptions,admittedGrantId:pin.admittedGrantId,...(replayOnly?{replayOnly:true}:{})});
+        const session=exact(opened,['handle','close'],true);
+        if(!Object.values(session).every(callable))fail('service_unknown');
+        // Close can reclaim a validated session even if it started during
+        // construction. An opaque return stays with the held owner.
+        service=opened;
+      }catch{
+        if(opened!==undefined){opaqueReturns.add(opened);discardNative(opened);}
+        hold();fail('service_unknown');
+      }
+      if(!available())fail('service_unavailable');
       admittedGrantId=pin.admittedGrantId;
       serviceAdmissionMode=replayOnly?'RECORDED_RESULT_ONLY':'DURABLE_EXECUTION';
-      try{service=SESSION({...serviceOptions,admittedGrantId,...(replayOnly?{replayOnly:true}:{})});const session=exact(service,['handle','close'],true);
-        if(!Object.values(session).every(callable))fail('service_unknown');}catch{discardNative(service);hold();fail('service_unknown');}
-      if(!available())fail('service_unavailable');
       return F({status:'ADMITTED',grantId:admittedGrantId,authority:'NONE'});
     }finally{opening=false;if(closed)closeService();finishClose();}
   });
@@ -327,7 +337,7 @@ async function createCore(options,ports,restoring){
     if(arguments.length!==0||!invariant())fail('input');
     return F({profile:'ISSUED_FUNDING_GRANT_APPLICATION_CORE',phase:terminal??(closed||admissionRevoked?'CLOSING':uncertain?'HELD':'OPEN'),
       activeOperations:active,fundingBusy,paidCalls,challengeCalls,serviceCalls,pendingObservations,
-      serviceAdmissionAttempts:admissionAttempts,serviceAdmissionOpen:service!==null,serviceOpening:opening,admissionRevoked,admittedGrantId,serviceAdmissionMode,
+      serviceAdmissionAttempts:admissionAttempts,serviceAdmissionOpen:admittedGrantId!==null,serviceOpening:opening,admissionRevoked,admittedGrantId,serviceAdmissionMode,
       queryCalls,queryRefusals,queryCloseDone,query:query===null?null:query.inspect(),
       fundingCloseDone:rootCloseDone,serviceCloseDone,uncertain,ingress:NATIVE.snapshotMetrics(),funding:funding.snapshot(),
       binding:binding.inspect(),serviceStore:'BORROWED_NOT_CLOSED',intakeStore:'BORROWED_NOT_CLOSED',
