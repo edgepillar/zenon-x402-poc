@@ -45,8 +45,11 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
    purchase offer/selection/terms, execution-receipt product and provider ledger
    database/root/limits used by both historical probes. Provider HTTPS is bound
    to the exact selected `127.0.0.1` origin; its independently selected RPC URL
-   is restricted to `ws://127.0.0.1/` with an optional explicit port. Full
-   preflight builds the 100 successful request and execution records in memory
+   is restricted to `ws://127.0.0.1/` with an optional explicit port. Preflight
+   checks that the selected provider's ingress limits cover the explicit headers
+   of the retained funding POST, the five-header original-grant query and the
+   selected service calls, including the three negative probes. Full preflight
+   builds the 100 successful request and execution records in memory
    to derive a minimum `maxStateBytes` for the selected store. It checks both
    the canonical ledger payload and the compound v2 envelope, using the widest
    valid encodings for execution clocks and the physical revision. This sizes

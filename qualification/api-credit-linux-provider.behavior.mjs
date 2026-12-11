@@ -5,6 +5,7 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord } from '../src/service-credit-zenon-funding-provider-attestation.js';
@@ -406,6 +407,26 @@ check('linux-provider-intake-cannot-alias-the-payer-or-spending-database',async(
 check('linux-provider-https-origin-bind-port-and-original-funding-url-are-fixed',async()=>{
   await refused('providerProfile',v=>{v.transport.origin='https://other.invalid';v.funding.resourceUrl='https://other.invalid/funding';});
   await refused('providerProfile',v=>v.transport.bind.host='0.0.0.0');await refused('providerProfile',v=>v.transport.bind.port=4444);
+});
+check('linux-provider-request-limits-cover-the-ready-grant-query-and-original-funding-header', async () => {
+  const input = await fixture();
+  const { origin } = JSON.parse(input.providerProfile).transport;
+  const commit = JSON.parse(input.commands.split('\n')[1]).input;
+  const { serializedCheckpoint, expectedPins } = JSON.parse(commit.originalGrantQueryProfile).originalPayment;
+  const { originalBytes } = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
+  const paidHeaders = Buffer.byteLength(
+    `Host: ${new URL(origin).host}\r\nConnection: close\r\nContent-Length: 0\r\n`
+    + `PAYMENT-SIGNATURE: ${originalBytes.paymentPayload}\r\n\r\n`,
+  );
+  const withLimits = (maxHeaderCount, maxHeaderBytes) => {
+    const selected = { ...input };
+    edit(selected, 'providerProfile', v => Object.assign(v.transport.limits, { maxHeaderCount, maxHeaderBytes }));
+    return selected;
+  };
+  const refusedWire = error => error.stage === 'PROVIDER_WIRE_LIMITS';
+  assert.throws(() => capture(withLimits(4, 16384)), refusedWire);
+  assert.throws(() => capture(withLimits(5, paidHeaders - 1)), refusedWire);
+  assert.equal(capture(withLimits(5, paidHeaders)).summary.status, 'PREFLIGHT_PASS');
 });
 check('linux-provider-rpc-selection-refuses-external-hosts-credentials-paths-and-query',async()=>{
   for(const rpcUrl of ['wss://other.invalid/','ws://0.0.0.0:35997/','ws://127.0.0.1:35997/path','ws://127.0.0.1:35997/?changed',

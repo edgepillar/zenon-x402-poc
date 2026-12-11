@@ -6,6 +6,11 @@ import { canonicalJson } from '../src/canonical.js';
 import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
 import { decodeIssuedProviderJournalSetup } from '../src/issued-provider-journal-setup.js';
 import { decodeIssuedProviderControlCommand } from '../src/issued-provider-operator-control.js';
+import {
+  captureOriginalFundingGrantRoute,
+  createOriginalFundingGrantWireRequest,
+} from '../src/service-credit-original-grant-http-binding.js';
+import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-signer-contract.mjs';
 
 const F=Object.freeze,STATES=new WeakMap();
@@ -23,6 +28,30 @@ function line(v){return canonicalJson(v)+'\n';}
 function reply(id,operation,result){return line({version:1,id,operation,outcome:'RETURNED',result});}
 function state(token){if(token===null||typeof token!=='object'||types.isProxy(token)||!STATES.has(token))fail();return STATES.get(token);}
 function loopbackOrigin(text){const u=new URL(text);if(u.protocol!=='https:'||u.origin!==text||u.hostname!=='127.0.0.1')fail();return u;}
+
+// Match the provider ingress's explicit header accounting: name, colon/space,
+// value, CRLF, and the final empty line. Node may apply other parser limits.
+export function linuxProviderRequestHeadersFit(limits, authority, explicitHeaders) {
+  const headers = [['Host', authority], ['Connection', 'close'], ...Object.entries(explicitHeaders)];
+  const bytes = headers.reduce((total, [name, value]) =>
+    total + Buffer.byteLength(name) + Buffer.byteLength(value) + 4, 2);
+  return headers.length <= limits.maxHeaderCount && bytes <= limits.maxHeaderBytes;
+}
+
+function providerWireFits(commands, origin, limits) {
+  const ready = JSON.parse(commands[1].input.originalGrantQueryProfile);
+  const { resourceUrl, serializedCheckpoint, expectedPins } = ready.originalPayment;
+  const route = captureOriginalFundingGrantRoute(resourceUrl, ready.originalFunding.paymentResourceDigest);
+  const checkpoint = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
+  const grantRequest = createOriginalFundingGrantWireRequest(route, {
+    queryVersion: 1, requestId: ready.query.requestId, originalFunding: ready.originalFunding,
+  }, ready.query.proof);
+  const fundingHeaders = { 'Content-Length': '0', 'PAYMENT-SIGNATURE': checkpoint.originalBytes.paymentPayload };
+  return linuxProviderRequestHeadersFit(limits, origin.host, fundingHeaders)
+    && linuxProviderRequestHeadersFit(limits, route.authority, grantRequest.headers)
+    && commands.slice(4, -2).every(({ input }) =>
+      linuxProviderRequestHeadersFit(limits, origin.host, { Authorization: input.authorizationHeader }));
+}
 
 /** The same existing V4 scenario stays intact. The additional provider profile,
  * explicit empty-journal setup and one ACTIVATE command are independent inputs,
@@ -47,6 +76,9 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     if(provider.transport.bind.host!=='127.0.0.1'||provider.transport.bind.port!==Number(origin.port||443))fail();
     const rpc=new URL(provider.chain.rpcUrl);
     if(rpc.protocol!=='ws:'||rpc.hostname!=='127.0.0.1'||rpc.username||rpc.password||rpc.search||rpc.hash||rpc.pathname!=='/')fail();
+    stage='PROVIDER_WIRE_LIMITS';
+    const commands=c.commands.trimEnd().split('\n').map(JSON.parse);
+    if (!providerWireFits(commands, origin, provider.transport.limits)) fail();
     stage='PROVIDER_LEDGER';
     const limits={};for(const name of ['busyTimeoutMs','maxStateBytes','maxOffers','maxGrants','maxRequests'])limits[name]=provider.serviceStore[name];
     same({databasePath:provider.serviceStore.databasePath,limits},ledger.backendOptions);
@@ -58,7 +90,7 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     stage='PROVIDER_ACTIVATION';
     const activation=decodeIssuedProviderControlCommand(c.providerActivation,'FRESH',1024);
     if(activation.id!=='acceptance-activate'||activation.operation!=='ACTIVATE')fail();
-    const commands=c.commands.trimEnd().split('\n').map(JSON.parse),hashValue=commands[1].input.expectedPins.binding.paymentHash;
+    const hashValue=commands[1].input.expectedPins.binding.paymentHash;
     const grantId=commands[3].input.selectedGrantId;
     if(activation.argument.observerFileName!=='funding-observer-'+hashValue+'.sqlite')fail();
     const plan=F({

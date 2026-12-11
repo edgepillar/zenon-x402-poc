@@ -4,7 +4,9 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { captureServiceCreditHttpExecuteOriginalInput } from '../src/service-credit-http-execute-dispatch.js';
-import { captureApiCreditProviderAcceptanceSelection } from './api-credit-linux-provider-contract.mjs';
+import {
+ captureApiCreditProviderAcceptanceSelection, linuxProviderRequestHeadersFit,
+} from './api-credit-linux-provider-contract.mjs';
 
 const F=Object.freeze, STATES=new WeakMap();
 const BASE=['runProfile','commands','runReplies','recoveryProfile','recoveryReply','ledgerProfile','signerProfile','providerProfile','providerJournalProfile','providerActivation'];
@@ -55,6 +57,10 @@ export function captureApiCreditNegativeAcceptanceSelection(input){
   if(transport.handshakeDeadlineMs>transport.requestDeadlineMs)fail();
   const serviceLimits=JSON.parse(c.providerProfile).transport.limits;
   if(serviceLimits.maxRequestStarts<109||serviceLimits.maxConnectionStarts<109)fail();
+  stage='NEGATIVE_WIRE_LIMITS';
+  const authority = new URL(origin).host;
+  if (!cases.every(({ authorizationHeader }) =>
+    linuxProviderRequestHeadersFit(serviceLimits, authority, { Authorization: authorizationHeader }))) fail();
   const plan=F({origin,publicCaPem:run.publicCaPem,requestDeadlineMs:transport.requestDeadlineMs,
     handshakeDeadlineMs:transport.handshakeDeadlineMs,closeGraceMs:transport.closeGraceMs,cases:F(cases)});
   const inputPins=F({...provider.summary.inputPins,negativeProfile:pin(c.negativeProfile)});
