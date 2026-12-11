@@ -310,6 +310,11 @@ export function createOfficialUpfrontServiceCreditHttpsRouter(options) {
       if (cell.completion !== null) finishCompletion(cell.completion, clean);
       cell.completion = null; cell.response = null; operations.delete(cell); finishClose();
     };
+    const failOperation = () => {
+      // The delegated service session may already have started its reply.
+      if (captured !== null && !closed && cell.response !== null) write(cell.response, UNAVAILABLE);
+      settle(false);
+    };
     try {
       const operation = captured === null ? serviceHandle(request, response) : funding(request, captured);
       if (!observe(operation, value => {
@@ -317,8 +322,8 @@ export function createOfficialUpfrontServiceCreditHttpsRouter(options) {
         const clean = captured === null ? !closed && value === undefined
           : !closed && cell.response !== null && write(cell.response, value);
         settle(clean);
-      }, () => { if (!closed && cell.response !== null) write(cell.response, UNAVAILABLE); settle(false); })) settle(false);
-    } catch { if (!closed && cell.response !== null) write(cell.response, UNAVAILABLE); settle(false); }
+      }, failOperation)) settle(false);
+    } catch { failOperation(); }
     request = null; response = null; done = null; transportContext = null;
     return undefined; // Exact native ingress completion contract, not a returned Promise.
   });
