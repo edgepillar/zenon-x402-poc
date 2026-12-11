@@ -346,9 +346,9 @@ No expected profile, pin, version or marker is learned from a process response.
 The parent then launches the same fixed buyer CLI RUN entry with four ordinary
 FIFO ends and the mutated public profile. It immediately closes the empty key
 and command writers, providing zero credential bytes and zero commands. The
-result pipe and stdout must remain empty; stderr must terminate in the unique
-`API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED` marker and the child must exit 1
-with complete EOF. The source's known-runtime warning prefix remains bounded.
+result pipe and stdout must remain empty. Stderr must contain exactly the
+`API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED` marker, optionally preceded by
+the known Node SQLite warning. The child must exit 1 with complete EOF.
 A generic BOOTSTRAP_REFUSED, PACKAGE/RUNTIME failure or CLOSE_UNKNOWN cannot pass.
 The actual coordinator attributes that marker only to the decoder refusal with
 no credential port, key factory or application opener entered and a clean known

@@ -486,6 +486,13 @@ class ProviderProcess:
         save(self.outdir / "provider.process.private.json", self.report)
 
 
+def sqlite_warning(pid):
+    return (
+        f"(node:{pid}) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n"
+        "(Use `node --trace-warnings ...` to show where the warning was created)\n"
+    ).encode("ascii")
+
+
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment, peer=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
     socket-backed extra stdio. Only this call's child ends are inherited.
@@ -621,9 +628,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         report["childExit"] = child.wait(timeout=remaining)
         marker = (b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if offer_refusal else
                   b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n")
-        require(report["childExit"] == (1 if offer_refusal else 0) and bytes(errors).endswith(marker)
-                and bytes(errors).count(marker) == 1 and b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN" not in errors
-                and (b"API_CREDIT_OPERATOR_BOOTSTRAP_REFUSED" not in errors if offer_refusal else b"REFUSED" not in errors))
+        require(report["childExit"] == (1 if offer_refusal else 0)
+                and bytes(errors) in (marker, sqlite_warning(child.pid) + marker))
         if peer is not None:
             peer.require_running(); require(report.get("providerActivationMatchedBeforeHandoff") is True)
         report.update(status="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" if offer_refusal else "PROCESS_PROTOCOL_PASS", outputEOF=True, stdoutBytes=sizes["stdout"], stderrBytes=sizes["stderr"])
