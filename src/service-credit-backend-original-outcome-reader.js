@@ -105,9 +105,18 @@ function project(snapshot) {
  * requires constructing another reader; no saved proof or handle is revived.
  */
 export function createServiceCreditBackendOriginalOutcomeReader(options) {
+  return createOriginalOutcomeReader(arguments.length === 1 ? options : null, false);
+}
+
+/** The recorded HTTP owner keeps the read held when its result is unconfirmed. */
+export function createServiceCreditRecordedHttpOutcomeReader(options) {
+  return createOriginalOutcomeReader(arguments.length === 1 ? options : null, true);
+}
+
+function createOriginalOutcomeReader(options, requireConfirmedRead) {
   let configuration;
   try {
-    configuration = arguments.length === 1 ? exactData(options, ['store', 'admittedGrantId']) : null;
+    configuration = exactData(options, ['store', 'admittedGrantId']);
     const store = configuration?.store;
     if (!configuration || store === null || typeof store !== 'object' || IS_PROXY(store)
         || PROTOTYPE(store) !== STORE_PROTOTYPE || OWN_KEYS(store).length !== 0
@@ -155,8 +164,11 @@ export function createServiceCreditBackendOriginalOutcomeReader(options) {
       if (closed) return closedOutcome;
       const code = error !== null && typeof error === 'object' && !IS_PROXY(error)
         ? DESCRIPTOR(error, 'code') : null;
-      return code && HAS_OWN(code, 'value') && code.value === 'REQUEST_ID_CONFLICT'
-        ? outcome('REQUEST_ID_CONFLICT') : unavailable;
+      if (code && HAS_OWN(code, 'value') && code.value === 'REQUEST_ID_CONFLICT') {
+        return outcome('REQUEST_ID_CONFLICT');
+      }
+      if (requireConfirmedRead) throw new TypeError('SERVICE_CREDIT_BACKEND_ORIGINAL_READ_UNCONFIRMED');
+      return unavailable;
     } finally {
       reading = false;
     }
