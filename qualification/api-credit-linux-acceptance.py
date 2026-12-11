@@ -349,6 +349,7 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
     require(signer["status"] == "SIGNED_HISTORY_OBSERVATION_MATCHED" and signer["sharedExistingFileOwner"] is True
             and signer["storeCloseReturned"] is True and signer["existingFileProfile"] == "GRANT_RECOVERY_V1"
             and signer["agePolicyCheckedByOwner"] is True and signer["authority"] == "NONE"
+            and re.fullmatch(r"[a-f0-9]{64}", signer["grantQueryRecordSha256"]) is not None
             and signer["mayStartPayment"] is False and signer["automaticRetry"] is False
             and signer["maySignPayment"] is False and signer["mayDispatchFunding"] is False
             and signer["mayDispatchService"] is False and signer["physicalRelease"] == "NOT_ESTABLISHED"

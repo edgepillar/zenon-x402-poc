@@ -181,8 +181,9 @@ transfers ownership, creates a missing file or falls back to a signer-only
 schema. The actual opener also validates its retained signer/grant-query rows;
 the probe has no signing, record-retention or grant-query-write operation.
 
-Four current-owner guards bracket two complete spending loads and one retained
-signer read through the actual same-owned signer/age protocol. Both spending strings
+Four current-owner guards bracket two complete spending loads, one retained
+signer read and one original grant-query lookup through the same signer/age
+owner. Both spending strings
 must be identical and pass the actual spending-history decoder and journal
 arithmetic. Exactly one SPENT row must bind the same payment ID, accepted
 network/asset/recipient/amount and preparation digest used by the real spending
@@ -194,14 +195,17 @@ exposure and provider service units are separate observations.
 The selected signer record must contain SIGNED_DATA for that same original.
 Its transaction hash, complete serialized checkpoint and all independent pins
 must equal the independently selected handoff checkpoint and commit pins. No byte or expectation is learned from actual child output or the database. An intent-only, missing,
-foreign or different signed original cannot qualify the clean scenario.
+foreign or different signed original cannot qualify the clean scenario. The
+grant-query row must also match the complete ready profile selected in COMMIT,
+including its transport and proof bytes. The report retains only the row's
+digest for comparison across the keyless recovery process.
 
 The actual V3 selector and signer/age owner perform the existing read, UTC-day,
 current-owner, revoke and close protocol. A read-only facade records only its
 two bounded journal loads; it forwards original method returns unchanged and
 exposes no CAS, signing or record-retention method. The existing budget verifier
-checks those same bytes after the same known close. The signer and budget
-readback share one spending-file connection. Throwing or opaque
+checks those same bytes after the same known close. Signer, grant-query and
+spending readback share one spending-file connection. Throwing or opaque
 reads retain the original protocol's UNKNOWN behavior without a forced close
 or another acquisition.
 
