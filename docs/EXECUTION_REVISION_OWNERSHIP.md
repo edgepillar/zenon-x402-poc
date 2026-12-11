@@ -11,10 +11,14 @@ STALE. It neither reserves a unit nor enters the callback on that attempt.
 The winner then uses the committed revision for the fence and result writes.
 The callback still requires a committed fence and a current revision.
 
-An exact replay reads the existing prepared or terminal record. A new request
-while another execution remains nonterminal requires recovery and leaves the
-active runtime's revision intact. Explicit restart recovery resolves a pending
-execution if its runtime has stopped. The explicit
+When the authenticated snapshot contains the requested execution, the owner
+uses a deferred transaction to check the same revision, request terms and
+selected duration against the linked prepared or terminal record. The read
+cannot reserve credit or enter the callback. A missing record at the same
+revision is an invariant failure. A new request uses the atomic preparation
+path. If another execution remains nonterminal, the new request requires
+recovery and leaves the active runtime's revision intact. Explicit restart
+recovery resolves a pending execution if its runtime has stopped. The explicit
 `claimDurableExecutionOwnership` operation remains available for legacy
 callers and is separate from the durable runtime's request path.
 

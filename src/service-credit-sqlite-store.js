@@ -868,7 +868,9 @@ function findLedgerRequest(ledgerState, grantId, requestId) {
   return findRequestRecord(ledgerState.requests, { grantId, requestId }, request => request);
 }
 
-function findDurableExecutionByRequest(executionState, grantId, requestId) {
+/** Finds the request in a validated execution snapshot. The caller must
+ * still match the request and expected revision in its own transaction. */
+export function findDurableExecutionByRequest(executionState, grantId, requestId) {
   return findRequestRecord(executionState.executions, { grantId, requestId }, execution => execution.request);
 }
 
@@ -1408,6 +1410,17 @@ export class ServiceCreditSqliteStore {
     if (arguments.length !== 1) {
       failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
     }
+    return this.#prepareOrReadDurableExecution(options, false);
+  }
+
+  readDurableExecutionPreparation(options) {
+    if (arguments.length !== 1) {
+      failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+    }
+    return this.#prepareOrReadDurableExecution(options, true);
+  }
+
+  #prepareOrReadDurableExecution(options, readOnly) {
     return this.#runPublicOperation(() => {
       const input = captureDurableObject(options, [
         'expectedRevision',
@@ -1517,6 +1530,11 @@ export class ServiceCreditSqliteStore {
           }),
         };
       };
+      if (readOnly) {
+        const recorded = this.#runTransaction('readDurableExecutionPreparation', () => prepare(true), 'BEGIN');
+        if (recorded === null) failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
+        return recorded.result;
+      }
       try {
         return this.#runTransaction('prepareDurableExecution', () => prepare(false)).result;
       } catch (error) {

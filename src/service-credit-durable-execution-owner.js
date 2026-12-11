@@ -3,6 +3,7 @@ import { types as utilTypes } from 'node:util';
 import { createServiceCreditExecutionPreparationOwner } from './service-credit-execution-revision-owner.js';
 
 import {
+  findDurableExecutionByRequest,
   ServiceCreditSqliteStore,
   ServiceCreditSqliteStoreError,
 } from './service-credit-sqlite-store.js';
@@ -139,6 +140,7 @@ const ABORT_REASON = 'SERVICE_CREDIT_DURABLE_EXECUTION_OUTCOME_UNKNOWN';
 const STORE_METHOD_NAMES = OBJECT_FREEZE([
   'getDurableExecutionSnapshot',
   'prepareDurableExecution',
+  'readDurableExecutionPreparation',
   'persistDurableExecutionFence',
   'completeDurableExecution',
   'markDurableExecutionUnknown',
@@ -1204,7 +1206,12 @@ export function createDurableServiceCreditExecutionOwner(options) {
         ]);
       }
 
-      const preparedValue = invokeStore('prepareDurableExecution', [{
+      // The checked snapshot selects the read or write path. Both paths verify
+      // the revision and request again inside the store's own transaction.
+      const recorded = findDurableExecutionByRequest(
+        snapshot.executionState, input.request.grantId, input.request.requestId,
+      ) !== null;
+      const preparedValue = invokeStore(recorded ? 'readDurableExecutionPreparation' : 'prepareDurableExecution', [{
         expectedRevision: snapshot.revision,
         request: input.request,
         selectedDurationMs: input.selectedDurationMs,

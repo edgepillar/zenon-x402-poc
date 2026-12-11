@@ -2,6 +2,7 @@ import { types } from 'node:util';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply,K=Reflect.ownKeys;
 const WRITERS=new Set(['prepareDurableExecution','persistDurableExecutionFence','completeDurableExecution','markDurableExecutionUnknown']);
+const READ_PREPARATION = 'readDurableExecutionPreparation';
 const NP=Promise,PP=NP.prototype,TD=D(PP,'then'),CD=D(PP,'constructor'),SD=D(NP,Symbol.species),THEN=TD.value;
 function same(a,b){return !!a&&!!b&&K(a).length===K(b).length&&K(b).every(k=>Object.hasOwn(a,k)&&a[k]===b[k]);}
 function invariant(){return D(Object.prototype,'then')===undefined&&D(Object.prototype,'toJSON')===undefined
@@ -55,13 +56,13 @@ function discard(value){try{
 }catch{}}
 function argumentsFor(name,args){
  if(!Array.isArray(args)||types.isProxy(args)||Object.getPrototypeOf(args)!==Array.prototype)fail();
- const count=D(args,'length')?.value,writes=WRITERS.has(name),expected=name==='getDurableExecutionSnapshot'?0:1;
+ const count=D(args,'length')?.value,expected=name==='getDurableExecutionSnapshot'?0:1;
  if(count!==expected||K(args).length!==count+1)fail();if(count===0)return F([]);
  const d=D(args,'0');if(!d?.enumerable||!Object.hasOwn(d,'value'))fail();object(d.value);
  const keys=K(d.value);if(keys.length>16)fail();const value={};
  for(const key of keys){if(typeof key!=='string'||['then','toJSON','__proto__','constructor','prototype'].includes(key))fail();
   const field=D(d.value,key);if(!field?.enumerable||!Object.hasOwn(field,'value'))fail();Object.defineProperty(value,key,{value:field.value,enumerable:true});}
- if(writes)revision(own(F(value),'expectedRevision'));return F([F(value)]);
+ if(WRITERS.has(name)||name===READ_PREPARATION)revision(own(F(value),'expectedRevision'));return F([F(value)]);
 }
 
 /** Revision control over fixed synchronous store ports. Construction is inert.
@@ -120,16 +121,18 @@ function createRevisionController(port, claimOnRead) {
   const after=current();claimed=true;return after;
  }
  const call=F(function call(name,args){
-  if(arguments.length!==2||typeof name!=='string'||(!WRITERS.has(name)&&name!=='getDurableExecutionSnapshot'&&name!=='getRequest'))fail();
+  const readPreparation = !claimOnRead && name === READ_PREPARATION;
+  const revisionBound = WRITERS.has(name) || readPreparation;
+  if(arguments.length!==2||typeof name!=='string'||(!revisionBound&&name!=='getDurableExecutionSnapshot'&&name!=='getRequest'))fail();
   const selected=argumentsFor(name,args);live();busy=true;
   try{
    if(name==='getDurableExecutionSnapshot')return claimed?current():initial();
-   const firstPrepare = !claimOnRead && !claimed && at !== null && name === 'prepareDurableExecution';
+   const firstPrepare = !claimOnRead && !claimed && at !== null
+    && (name === 'prepareDurableExecution' || readPreparation);
    if (!claimed && !firstPrepare) hold();
-   const writer=WRITERS.has(name);
-   if(writer){if(own(selected[0],'expectedRevision')!==at)hold();}
+   if(revisionBound){if(own(selected[0],'expectedRevision')!==at)hold();}
    else current();
-   // Writers already compare this exact revision inside their SQL transaction.
+   // Revision-bound operations compare it inside their own SQL transaction.
    // Invocation has its own current check. The first preparation can lose
    // without owning a revision. Later stale writes still retire this owner.
    calls++;
@@ -152,18 +155,18 @@ function createRevisionController(port, claimOnRead) {
     throw error;
    }
    if(held)fail();if(!invariant())hold();
-   if(writer){
+   if(revisionBound){
     let disposition,next;try{disposition=own(value,'disposition');next=revision(own(value,'revision'));
      if (firstPrepare && disposition === 'STALE' && next > at
          && own(value, 'request') === null && own(value, 'execution') === null) {
       at = null;
       return value;
      }
-     if(disposition==='APPLIED'){if(at===Number.MAX_SAFE_INTEGER||next!==at+1)fail();}
+     if(disposition==='APPLIED'){if(readPreparation||at===Number.MAX_SAFE_INTEGER||next!==at+1)fail();}
      else if(disposition!=='UNCHANGED'||next!==at)fail();
     }catch{hold(value);}if(disposition==='APPLIED'){at=next;claimed=true;writes++;}
    }else if(value!==null){try{object(value,true);}catch{hold(value);}}
-   if(!writer)current();return value;
+   if(!revisionBound)current();return value;
   }finally{busy=false;}
  });
  const assertCurrent=F(function assertCurrent(){if(arguments.length!==0)fail();live();if(!claimed)fail();busy=true;

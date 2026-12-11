@@ -2093,7 +2093,17 @@ test('a SQLite reserved writer leaves the exact committed replay readable after 
   await owner.close();
   ledger.store.close();
 
-  const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
+  const attempted = [];
+  const reopened = ServiceCreditSqliteStore.openExisting({
+    ...ledger.config,
+    testHooks: {
+      beforeBegin({ operation }) {
+        if (operation === 'prepareDurableExecution' || operation === 'readDurableExecutionPreparation') {
+          attempted.push(operation);
+        }
+      },
+    },
+  });
   t.after(() => safeClose(reopened));
   const stored = reopened.getOriginalRequestExecutionSnapshot(input.request);
   assert.equal(stored.request.state, REQUEST_STATE.SUCCEEDED);
@@ -2126,10 +2136,13 @@ test('a SQLite reserved writer leaves the exact committed replay readable after 
       ...input,
       selectedDurationMs: input.selectedDurationMs + 1,
     }), 'SERVICE_CREDIT_DURABLE_OWNER_CONFLICT');
+    assert.deepEqual(attempted, Array(3).fill('readDurableExecutionPreparation'));
     assert.deepEqual(await reader.run({
       ...input,
       request: { ...input.request, requestId: 'request.owner.unrecorded' },
     }), { status: 'RECOVERY_REQUIRED', cachedResult: null });
+    assert.equal(attempted.at(-1), 'prepareDurableExecution');
+    assert.equal(attempted.length, 4);
     assert.deepEqual(reopened.getDurableExecutionSnapshot(), before);
   } finally {
     if (blocker.isTransaction) blocker.exec('ROLLBACK');
@@ -2143,10 +2156,16 @@ test('a SQLite reserved writer leaves the exact committed replay readable after 
 
 test('a SQLite reserved writer preserves V2 in-flight recovery and conflict results', async t => {
   let startedPreparations = 0;
+  const attempted = [];
   const ledger = initializedLedger(t, {
     configuration: {
       busyTimeoutMs: 20,
       testHooks: {
+        beforeBegin({ operation }) {
+          if (operation === 'prepareDurableExecution' || operation === 'readDurableExecutionPreparation') {
+            attempted.push(operation);
+          }
+        },
         afterBegin({ operation }) {
           if (operation === 'prepareDurableExecution') startedPreparations += 1;
         },
@@ -2186,6 +2205,7 @@ test('a SQLite reserved writer preserves V2 in-flight recovery and conflict resu
   });
   assert.equal(fenced.disposition, 'APPLIED');
   await observeUnderWriterLock('MAY_HAVE_STARTED');
+  assert.deepEqual(attempted, ['prepareDurableExecution', ...Array(4).fill('readDurableExecutionPreparation')]);
 });
 
 test('real-process SQLite contention admits exactly one fresh callback fence winner', async t => {

@@ -63,28 +63,51 @@ test('a fresh replay can read a terminal original without taking ownership', () 
   const execution = Object.freeze({ terminalClassification: 'SUCCEEDED' });
   const request = Object.freeze({ requestId: 'request.replay' });
   const replay = Object.freeze({ disposition: 'UNCHANGED', revision: 13, request, execution });
-  let prepares = 0;
+  let reads = 0;
   const reader = createServiceCreditExecutionPreparationOwner(Object.freeze({
     readSnapshot: Object.freeze(() => Object.freeze({
       revision: 13,
       executionState: Object.freeze({ executions: Object.freeze([execution]) }),
     })),
     invoke: Object.freeze((operation, [{ expectedRevision }]) => {
-      assert.equal(operation, 'prepareDurableExecution');
+      assert.equal(operation, 'readDurableExecutionPreparation');
       assert.equal(expectedRevision, 13);
-      prepares += 1;
+      reads += 1;
       return replay;
     }),
     knownRefusal: Object.freeze(() => false),
   }));
 
   reader.call('getDurableExecutionSnapshot', []);
-  assert.equal(reader.call('prepareDurableExecution', [{ expectedRevision: 13 }]), replay);
-  assert.equal(prepares, 1);
+  assert.equal(reader.call('readDurableExecutionPreparation', [{ expectedRevision: 13 }]), replay);
+  assert.equal(reads, 1);
   assert.equal(reader.snapshot().claimed, false);
   assert.equal(reader.snapshot().held, false);
   assert.equal(reader.snapshot().writes, 0);
   assert.throws(reader.assertCurrent, /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
+});
+
+test('an exact replay that observes revision drift cannot acquire the new revision', () => {
+  const { first, second, writes } = competingOwners();
+  second.call('getDurableExecutionSnapshot', []);
+  first.call('getDurableExecutionSnapshot', []);
+  first.call('prepareDurableExecution', [{ expectedRevision: 10 }]);
+  assert.equal(second.call('readDurableExecutionPreparation', [{ expectedRevision: 10 }]).disposition, 'STALE');
+  assert.equal(second.snapshot().revision, null);
+  assert.equal(second.snapshot().claimed, false);
+  assert.equal(second.snapshot().held, false);
+  assert.deepEqual(writes, [{ name: 'first', operation: 'prepareDurableExecution' }]);
+});
+
+test('an applied receipt from the replay read puts the reader in HELD without ownership', () => {
+  const { first } = competingOwners();
+  first.call('getDurableExecutionSnapshot', []);
+  assert.throws(() => first.call('readDurableExecutionPreparation', [{ expectedRevision: 10 }]),
+    /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
+  assert.equal(first.snapshot().held, true);
+  assert.equal(first.snapshot().claimed, false);
+  assert.equal(first.snapshot().writes, 0);
+  assert.throws(first.assertCurrent, /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
 });
 
 test('a read alone cannot authorize a fence', () => {
