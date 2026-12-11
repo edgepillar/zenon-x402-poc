@@ -43,6 +43,7 @@ export const EXCLUDED_SCOPES = Object.freeze([
 ]);
 const SHA = /^[a-f0-9]{64}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 ,:()/'._+-]{0,179}$/;
+const NODE_24_RELEASE = /^24\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/u;
 const freeze = value => {
   if (value && typeof value === 'object') {
     for (const item of Object.values(value)) freeze(item);
@@ -158,13 +159,19 @@ function sourceLayoutMatches(raw, expectedLineFeeds) {
   }
   return lineFeeds === expectedLineFeeds;
 }
-export function inspectCurrentQualificationProfile(repoRoot) {
+export function inspectCurrentQualificationProfile(repoRoot, mode = 'execute') {
   if (typeof repoRoot !== 'string' || resolve(repoRoot) !== repoRoot) refuse('SOURCE_ROOT');
+  if (mode !== 'execute' && mode !== 'plan') refuse('INSPECTION_MODE');
   const manifest = boundedFile(repoRoot, PROFILE_PATH, 32768);
   const profile = parseCurrentQualificationProfile(manifest.raw.toString('utf8'));
-  if (process.versions.node !== profile.runtime.node
-      || !profile.runtime.platforms.includes(process.platform + '-' + process.arch))
+  const nodeVersion = process.versions.node;
+  const nodeSelected = mode === 'plan'
+    ? typeof nodeVersion === 'string' && NODE_24_RELEASE.exec(nodeVersion)?.[0] === nodeVersion
+    : nodeVersion === profile.runtime.node;
+  if (process.release.name !== 'node' || !nodeSelected
+      || !profile.runtime.platforms.includes(process.platform + '-' + process.arch)) {
     refuse('RUNTIME_NOT_SELECTED');
+  }
   let packageText, lockText;
   const rows = profile.sources.map(source => {
     const file = boundedFile(repoRoot, source.path, 131072);

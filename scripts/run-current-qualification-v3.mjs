@@ -16,7 +16,8 @@ async function main() {
   }
   if (process.cwd() !== repoRoot || !(flags.length === 0
       || (flags.length === 1 && flags[0] === '--plan'))) throw Error('CLOSED_ARGUMENTS');
-  const before = inspectCurrentQualificationProfile(repoRoot);
+  const planOnly = flags.length === 1;
+  const before = inspectCurrentQualificationProfile(repoRoot, planOnly ? 'plan' : 'execute');
   const names = before.profile.selections.flatMap(entry => entry.names);
   const report = { profileId: PROFILE_ID, node: process.versions.node,
     platform: process.platform, arch: process.arch, manifestSha256: before.manifestSha256,
@@ -24,8 +25,10 @@ async function main() {
     installedDependencies: false, scope: before.profile.scope,
     runtimeDependencyContract: before.runtimeDependencyContract,
     selectionEnvironment: 'owned-child-window-data-v1', selectionGrantsHostedAuthority: false };
-  if (flags.length === 1) {
+  if (planOnly) {
     process.stdout.write(JSON.stringify({ ...report, result: 'PLAN_ONLY_NOT_EXECUTED',
+      executionRuntime: before.profile.runtime.node,
+      executionRuntimeMatches: process.versions.node === before.profile.runtime.node,
       entries: before.profile.selections, excludedScopes: before.profile.excludedScopes }) + '\n');
     return;
   }

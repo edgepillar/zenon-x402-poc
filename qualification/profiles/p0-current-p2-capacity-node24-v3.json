@@ -191,15 +191,15 @@
     },
     {
       "path": "scripts/current-qualification-profile-v3.mjs",
-      "bytes": 11107,
-      "LF": 210,
-      "sha256": "4ca30aaf0551e1f08929a450d061ebeb126a79ea67fc58bd0724186705a3907d"
+      "bytes": 11500,
+      "LF": 217,
+      "sha256": "ceb6aa79b60b965dfe5933dc4cededeb2f58f1676a5636ac3c45f7bc62e8a69f"
     },
     {
       "path": "scripts/run-current-qualification-v3.mjs",
-      "bytes": 7818,
-      "LF": 140,
-      "sha256": "4b3604f8ceec5a501123faa873e7b6271b5ec3a647e20114e6572a444c0e64c4"
+      "bytes": 8017,
+      "LF": 143,
+      "sha256": "8ff5c965b76f51a0a3b8d550ff6f37ddbf7ba58d86f5336f21da913227ffaf84"
     },
     {
       "path": "scripts/x402-runtime-dependency-contract.mjs",
