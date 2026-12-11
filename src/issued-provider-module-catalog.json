@@ -2835,8 +2835,8 @@
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 93801,
-      "sha256": "d0b4357808abb98d369c4eacd9b2c85f4c9d692a5e1191411edf94b050946e28",
+      "bytes": 93872,
+      "sha256": "1863d783040cfff89201a045820abaf57adfde3f71afe91a4f492a394db12650",
       "format": "module"
     },
     {

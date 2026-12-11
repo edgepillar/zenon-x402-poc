@@ -2062,6 +2062,7 @@ export class ServiceCreditSqliteStore {
   }
 
   #modelOperation(operation, input) {
+    const readOnly = OBJECT_HAS_OWN(READ_ONLY_MODEL_METHODS, operation);
     return this.#runPublicOperation(() => {
       const outcome = this.#runTransaction(operation, () => {
         this.#validateDatabase();
@@ -2074,7 +2075,7 @@ export class ServiceCreditSqliteStore {
         let deferredDomainError = null;
         const grantRead = operation === 'getGrant';
         try {
-          if (grantRead || OBJECT_HAS_OWN(READ_ONLY_MODEL_METHODS, operation)) {
+          if (grantRead || readOnly) {
             const prototype = REFLECT_GET_PROTOTYPE_OF(model);
             const descriptor = prototype === InMemoryServiceCreditModel.prototype
               ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(prototype, operation)
@@ -2119,7 +2120,7 @@ export class ServiceCreditSqliteStore {
           if (updated.changes !== 1) failStore('SERVICE_CREDIT_STORE_CORRUPT');
         }
         return { changed, deferredDomainError, result };
-      });
+      }, readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE');
       if (outcome.deferredDomainError) throw outcome.deferredDomainError;
       return outcome.result;
     });

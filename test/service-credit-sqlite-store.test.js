@@ -30,6 +30,7 @@ import {
   REQUEST_STATE,
   SERVICE_CREDIT_ACTIVATION_VERSION,
   SERVICE_CREDIT_MODEL_VERSION,
+  SERVICE_CREDIT_ZENON_ACTIVATION_RECORD_VERSION,
 } from '../src/service-credit-model.js';
 
 const NOW = 2_000_000_000_000;
@@ -1479,6 +1480,57 @@ test('a competing writer times out without partial mutation and a later attempt 
     assert.deepEqual(store.load(), before);
     assert.equal(store.reserveRequest(request(activeGrant.grantId)).replayed, false);
     store.close();
+  });
+});
+
+test('historical funding lookup can read committed data during a peer writer reservation', () => {
+  withPrivateDirectory(directory => {
+    let now = NOW;
+    const configuration = options(directory, { busyTimeoutMs: 20, now: () => now });
+    const store = ServiceCreditSqliteStore.create(configuration);
+    try {
+      const selectedOffer = store.registerOffer(offer());
+      const evidence = {
+        ...grant(),
+        activationVersion: SERVICE_CREDIT_ZENON_ACTIVATION_RECORD_VERSION,
+        transactionId: 'zenontx:' + '1'.repeat(64),
+        network: 'zenon:testnet',
+        chainProfile: { version: 1, chainIdentifier: '100', genesisMomentumHash: '2'.repeat(64) },
+        confirmationPolicy: { policyId: 'zenon.authenticated-momentum-inclusion', policyVersion: 1, minimumConfirmations: 2 },
+        evidenceVersion: 1,
+        inclusionAuthorizationDigest: digest('3'),
+      };
+      const activeGrant = store.activateGrantFromTrustedRecord(evidence);
+      const original = Object.fromEntries([
+        'transactionId', 'network', 'chainProfile', 'asset', 'amount', 'payee', 'offerId', 'offerVersion',
+        'holderId', 'capabilityCommitment', 'paymentResourceDigest', 'paymentRequirementDigest',
+        'paymentIntentDigest', 'grantFundingCommitment',
+      ].map(field => [field, evidence[field]]));
+      const offerKey = { offerId: evidence.offerId, offerVersion: evidence.offerVersion };
+      const requestKey = { grantId: activeGrant.grantId, requestId: 'request.history' };
+      const before = store.load();
+      now = evidence.expiresAt;
+      const blocker = new DatabaseSync(configuration.databasePath, { timeout: 20 });
+      try {
+        blocker.exec('BEGIN IMMEDIATE');
+        const history = store.readOriginalFundingGrant(original);
+        assert.equal(history.status, 'RECORDED');
+        assert.equal(history.record.grantId, activeGrant.grantId);
+        assert.equal(history.record.storedLifecycle, GRANT_LIFECYCLE.ACTIVE);
+        assert.equal(store.readOriginalFundingGrant({ ...original, paymentIntentDigest: digest('4') }).status, 'NOT_RECORDED');
+        assert.deepEqual(store.getOffer(offerKey), selectedOffer);
+        assert.deepEqual(store.getActivation(activeGrant.activationId), activeGrant.activation);
+        assert.equal(store.getRequest(requestKey), null);
+        expectCode(() => store.getGrant(activeGrant.grantId), 'SERVICE_CREDIT_STORE_TRANSACTION_FAILED');
+      } finally {
+        if (blocker.isTransaction) blocker.exec('ROLLBACK');
+        blocker.close();
+      }
+      assert.deepEqual(store.load(), before);
+      assert.equal(store.getGrant(activeGrant.grantId).lifecycle, GRANT_LIFECYCLE.EXPIRED);
+    } finally {
+      store.close();
+    }
   });
 });
 

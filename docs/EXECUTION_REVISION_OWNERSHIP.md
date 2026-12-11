@@ -50,6 +50,9 @@ in one deferred read transaction. Opening an existing V2 store, loading its
 ledger for recovery admission, and reading revision metadata also use deferred
 transactions. A new connection can open and look up the committed original
 while a peer holds a writer reservation.
+The original-funding lookup, offer lookup, activation lookup and request
+lookup use deferred transactions as well. Grant lookup can persist an expiry
+transition and takes a writer reservation.
 Actual mutations still reserve their writer inside their own transaction.
 An exact conflict or a missing request keeps its existing result, and the
 recorded-only read never enters preparation.
