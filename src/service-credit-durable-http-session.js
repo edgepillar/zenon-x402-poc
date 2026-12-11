@@ -7,7 +7,7 @@ import {
   createServiceCreditHttpAdmission,
 } from './service-credit-http.js';
 import { ServiceCreditSqliteStore } from './service-credit-sqlite-store.js';
-import { createServiceCreditBackendOriginalOutcomeReader } from './service-credit-backend-original-outcome-reader.js';
+import { createServiceCreditRecordedHttpOutcomeReader } from './service-credit-backend-original-outcome-reader.js';
 import { createServiceCreditRecordedHttpSessionCore } from './service-credit-recorded-http-session-core.js';
 import {
   createServiceCreditDurableSessionClose,
@@ -68,6 +68,7 @@ const APPLICATION_CONTENT_TYPE = 'application/json';
 const INVALID_CONFIGURATION = 'SERVICE_CREDIT_DURABLE_HTTP_SESSION_INVALID_CONFIGURATION';
 const INVALID_INPUT = 'SERVICE_CREDIT_DURABLE_HTTP_SESSION_INVALID_INPUT';
 const CLOSE_FAILED = 'SERVICE_CREDIT_DURABLE_HTTP_SESSION_CLOSE_FAILED';
+const WRITE_UNCONFIRMED = 'SERVICE_CREDIT_DURABLE_HTTP_SESSION_WRITE_UNCONFIRMED';
 const OWNER_CONFLICT = 'SERVICE_CREDIT_DURABLE_OWNER_CONFLICT';
 
 const PRIVATE_HEADERS = OBJECT_FREEZE({
@@ -318,7 +319,7 @@ function responseForOwnerFailure(error) {
 
 function send(response, descriptor) {
   try {
-    if (response.destroyed || response.writableEnded) return;
+    if (response.destroyed || response.writableEnded) return true;
     response.statusCode = descriptor.statusCode;
     response.setHeader('Cache-Control', PRIVATE_HEADERS['Cache-Control']);
     response.setHeader('Content-Type', PRIVATE_HEADERS['Content-Type']);
@@ -329,8 +330,10 @@ function send(response, descriptor) {
     }
     response.setHeader('Content-Length', descriptor.body.length);
     response.end(descriptor.body);
+    return true;
   } catch {
     try { response.destroy(); } catch {}
+    return false;
   }
 }
 
@@ -358,7 +361,7 @@ export function createDurableServiceCreditHttpSession(options) {
     if (configuration.replayOnly !== true) throw failure(INVALID_CONFIGURATION);
     // The same existing store and scoped proof admission supply history only.
     // Do not construct an execution owner or retain its callback/deadline ports.
-    const reader = createServiceCreditBackendOriginalOutcomeReader({
+    const reader = createServiceCreditRecordedHttpOutcomeReader({
       store: configuration.store, admittedGrantId: configuration.admittedGrantId,
     });
     return createServiceCreditRecordedHttpSessionCore(OBJECT_FREEZE({
@@ -366,9 +369,10 @@ export function createDurableServiceCreditHttpSession(options) {
       readOriginal: reader.read,
       closeReader: reader.close,
       writeResponse: OBJECT_FREEZE(function writeRecordedResponse(response, frame) {
-        send(response, OBJECT_FREEZE({ ...frame,
+        const written = send(response, OBJECT_FREEZE({ ...frame,
           body: REFLECT_APPLY(BUFFER_FROM, Buffer, [frame.body, 'utf8']),
         }));
+        if (!written) throw failure(WRITE_UNCONFIRMED);
       }),
     }));
   }

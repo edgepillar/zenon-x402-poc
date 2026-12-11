@@ -2697,8 +2697,8 @@
     },
     {
       "path": "src/service-credit-backend-original-outcome-reader.js",
-      "bytes": 7738,
-      "sha256": "dadd9cbfbdcc2ff4bb24252fed85a135d2ce17397e713b1917a109eb6b28938d",
+      "bytes": 8238,
+      "sha256": "c8965c606b94cd57e98871d2ac49c1198a8c60b170cae7e131758734b2f772cb",
       "format": "module"
     },
     {
@@ -2739,8 +2739,8 @@
     },
     {
       "path": "src/service-credit-durable-http-session.js",
-      "bytes": 15235,
-      "sha256": "8b5ca80539144619cf0be9a7f5594187aff6536f8003666cb3746db2684fc6bb",
+      "bytes": 15424,
+      "sha256": "e6077a1483e88541833899376aa0e19432520638dfb049b9887902c92c9eb581",
       "format": "module"
     },
     {
