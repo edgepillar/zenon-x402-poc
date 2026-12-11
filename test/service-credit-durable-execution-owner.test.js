@@ -1831,7 +1831,10 @@ const EXECUTION_CUTPOINT_SOURCE = String.raw`
       deriveCost: () => message.cost,
       testHooks: {
         afterCommit({ operation, changed }) {
-          if (message.cutpoint === 'completion-committed' && operation === 'completeDurableExecution' && changed) {
+          if (changed && (
+            (message.cutpoint === 'prepare-committed' && operation === 'prepareDurableExecution')
+            || (message.cutpoint === 'completion-committed' && operation === 'completeDurableExecution')
+          )) {
             stopAtCutpoint();
           }
         },
@@ -1856,7 +1859,7 @@ const EXECUTION_CUTPOINT_SOURCE = String.raw`
 `;
 
 function interruptOwnedExecution(config, input, cutpoint, signal) {
-  assert.ok(['callback-started', 'completion-committed'].includes(cutpoint));
+  assert.ok(['prepare-committed', 'callback-started', 'completion-committed'].includes(cutpoint));
   signal.throwIfAborted();
   return new Promise((resolveCrash, rejectCrash) => {
     const child = spawn(process.execPath, [
@@ -1867,7 +1870,7 @@ function interruptOwnedExecution(config, input, cutpoint, signal) {
       cwd: new URL('..', import.meta.url),
       stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'ipc'],
     });
-    const expected = JSON.stringify({ cutpoint, callbackCalls: 1 }) + '\n';
+    const expected = JSON.stringify({ cutpoint, callbackCalls: cutpoint === 'prepare-committed' ? 0 : 1 }) + '\n';
     let received = '', stopped = false, failure = null;
     const timer = setTimeout(() => fail(new Error('execution cutpoint timeout')), 15_000);
     const onAbort = () => fail(new Error('execution cutpoint cancelled'));
@@ -1907,28 +1910,70 @@ function interruptOwnedExecution(config, input, cutpoint, signal) {
   });
 }
 
-test('process death during callback leaves explicit restart recovery outside the owner', async t => {
-  const ledger = initializedLedger(t);
-  ledger.store.close();
-  await interruptOwnedExecution(ledger.config, {
-    request: request(ledger.activeGrant.grantId),
-    selectedDurationMs: 1_000,
-  }, 'callback-started', t.signal);
-  const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
-  t.after(() => safeClose(reopened));
-  const before = reopened.getDurableExecutionSnapshot();
-  assert.equal(before.executionState.executions[0].fencePhase, 'MAY_HAVE_STARTED');
-  assert.equal(before.executionState.executions[0].terminalClassification, 'NONE');
-  const recovered = reopened.recoverDurableExecutionsAfterRestart({
-    expectedRevision: before.revision,
+for (const [cutpoint, phase, classification, requestState, available, held] of [
+  ['prepare-committed', 'PREPARED', 'NOT_INVOKED', REQUEST_STATE.FAILED_RELEASED, 100, 0],
+  ['callback-started', 'MAY_HAVE_STARTED', 'OUTCOME_UNKNOWN', REQUEST_STATE.OUTCOME_UNKNOWN, 98, 2],
+]) {
+  test(`process death at ${cutpoint} preserves the original through restart recovery`, async t => {
+    const ledger = initializedLedger(t);
+    ledger.store.close();
+    const grantId = ledger.activeGrant.grantId;
+    const original = { request: request(grantId), selectedDurationMs: 1_000 };
+    const key = { grantId, requestId: original.request.requestId };
+    await interruptOwnedExecution(ledger.config, original, cutpoint, t.signal);
+
+    const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
+    t.after(() => safeClose(reopened));
+    const before = reopened.getDurableExecutionSnapshot();
+    assert.equal(before.executionState.executions.length, 1);
+    const interrupted = before.executionState.executions[0];
+    assert.equal(interrupted.fencePhase, phase);
+    assert.equal(interrupted.terminalClassification, 'NONE');
+    const { requestDigest, costUnits, ...retainedInput } = interrupted.request;
+    assert.deepEqual(retainedInput, original.request);
+    const reserved = reopened.getRequest(key);
+    assert.equal(reserved.state, REQUEST_STATE.EXECUTING);
+    assert.equal(reserved.requestDigest, requestDigest);
+    assert.equal(costUnits, 2);
+    const priorGrant = reopened.getGrant(grantId);
+    assert.deepEqual([priorGrant.availableUnits, priorGrant.heldUnits, priorGrant.consumedUnits], [98, 2, 0]);
+
+    let replayCalls = 0;
+    const reader = createDurableServiceCreditExecutionOwner({
+      store: reopened,
+      execute: () => { replayCalls += 1; return callbackResult('unexpected.repeat'); },
+    });
+    try {
+      const beforeRecovery = reopened.load();
+      assert.deepEqual(await reader.run(original), { status: 'RECOVERY_REQUIRED', cachedResult: null });
+      assert.deepEqual(reopened.load(), beforeRecovery);
+      assert.deepEqual(reopened.getDurableExecutionSnapshot(), before);
+
+      const recovered = reopened.recoverDurableExecutionsAfterRestart({ expectedRevision: before.revision });
+      assert.equal(recovered.disposition, 'APPLIED');
+      assert.equal(recovered.noInvocationCount, phase === 'PREPARED' ? 1 : 0);
+      assert.equal(recovered.outcomeUnknownCount, phase === 'MAY_HAVE_STARTED' ? 1 : 0);
+      assert.equal(recovered.executionState.executions.length, 1);
+      const terminal = recovered.executionState.executions[0];
+      assert.equal(terminal.executionId, interrupted.executionId);
+      assert.deepEqual(terminal.request, interrupted.request);
+      assert.equal(terminal.terminalClassification, classification);
+      assert.equal(reopened.getRequest(key).state, requestState);
+      const grant = reopened.getGrant(grantId);
+      assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [available, held, 0]);
+
+      const afterRecovery = reopened.load();
+      const after = reopened.getDurableExecutionSnapshot();
+      assert.equal(after.revision, before.revision + 1);
+      assert.deepEqual(await reader.run(original), { status: classification, cachedResult: null });
+      assert.equal(replayCalls, 0);
+      assert.deepEqual(reopened.load(), afterRecovery);
+      assert.deepEqual(reopened.getDurableExecutionSnapshot(), after);
+    } finally {
+      await reader.close();
+    }
   });
-  assert.equal(recovered.disposition, 'APPLIED');
-  assert.equal(recovered.outcomeUnknownCount, 1);
-  assert.equal(reopened.getRequest({
-    grantId: ledger.activeGrant.grantId,
-    requestId: 'request.owner.1',
-  }).state, REQUEST_STATE.OUTCOME_UNKNOWN);
-});
+}
 
 test('process death after durable completion reopens the exact original without a second debit', async t => {
   const ledger = initializedLedger(t);
