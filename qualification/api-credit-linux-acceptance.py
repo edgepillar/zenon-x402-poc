@@ -797,9 +797,11 @@ def observe_selected_funding_spv(node, repo, outdir, scratch, commands, selected
     require(len(payload) <= FUNDING_SPV_INPUT_CAP)
     bounded_stage(node, repo, outdir, payload, deadline,
                   {**environment, "SPV_TASK_SCRATCH": str(scratch)}, "funding-spv-local")
-    expected = b'{"version":1,"status":"CONTENT_INCLUSION_OBSERVED","authority":"NONE"}\n'
+    input_pin = pin(payload)
+    receipt = dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE", inputSha256=input_pin["sha256"])
+    expected = json.dumps(receipt, separators=(",", ":")).encode() + b"\n"
     require(checked(outdir / "funding-spv-local.stdout.private.json", 1024, True) == expected)
-    return {"result": json.loads(expected), "selectionPin": pin(selected), "inputPin": pin(payload),
+    return {"result": receipt, "selectionPin": pin(selected), "inputPin": input_pin,
             "verificationTipPin": pin(canonical_line(tip))}, tip
 
 

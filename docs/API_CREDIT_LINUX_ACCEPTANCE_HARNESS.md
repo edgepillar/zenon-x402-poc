@@ -341,7 +341,11 @@ inclusion height plus the reported confirmation count minus one.
 The fixed observer verifies the bundle, genesis, context and selected tip
 before provider startup or credential loading. The SPV command counts input
 reads and file checks against the remaining allowance passed by the parent.
-It refuses to launch the observer once its local allowance is exhausted.
+It refuses to launch the observer once its local allowance is exhausted. The
+command checks the returned context, tip and commitment target against the
+original selection. The bounded command returns a private version-2 receipt
+with the digest of the exact input bytes. The parent requires that receipt
+before proceeding to the provider journal stage.
 After funding returns BOUND,
 the provider observer must reach the same first-threshold checkpoint hash and
 height when replaying the retained observations. A mismatch withholds the

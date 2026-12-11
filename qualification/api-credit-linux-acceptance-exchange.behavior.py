@@ -185,8 +185,15 @@ class ExchangeTests(unittest.TestCase):
                             [{"operation": "prepare"}, commit, {"operation": "submitFunding"}, handoff])
         selected = json.dumps(fixture).encode()
         preparation = json.dumps(observer).encode()
-        expected = b'{"version":1,"status":"CONTENT_INCLUSION_OBSERVED","authority":"NONE"}\n'
-        stage, read = Mock(), Mock(return_value=expected)
+        stage = Mock()
+        pin_data = observe.__globals__["pin"]
+
+        def receipt_for_input(*_):
+            return (json.dumps(dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE",
+                                    inputSha256=pin_data(stage.call_args.args[3])["sha256"]),
+                               separators=(",", ":")) + "\n").encode()
+
+        read = Mock(side_effect=receipt_for_input)
         scratch, outdir = Path("/synthetic"), Path("/synthetic/out")
         with patch.dict(observe.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0),
                                              "bounded_stage": stage, "checked": read}):
@@ -197,20 +204,26 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(json.loads(payload)["maximumOpenMs"], 20000)
             self.assertEqual(stage.call_args.args[5:], ({"LANG": "C", "SPV_TASK_SCRATCH": str(scratch)}, "funding-spv-local"))
             read.assert_called_once_with(outdir / "funding-spv-local.stdout.private.json", 1024, True)
+            expected = receipt_for_input()
             self.assertEqual(observation["result"], json.loads(expected))
-            self.assertEqual(observation["inputPin"], observe.__globals__["pin"](payload))
-            self.assertEqual(observation["selectionPin"], observe.__globals__["pin"](selected))
+            self.assertEqual(observation["inputPin"], pin_data(payload))
+            self.assertEqual(observation["selectionPin"], pin_data(selected))
             self.assertEqual(tip, fixture["selection"]["verificationTip"])
-            self.assertEqual(observation["verificationTipPin"], observe.__globals__["pin"](observe.__globals__["canonical_line"](tip)))
+            self.assertEqual(observation["verificationTipPin"], pin_data(observe.__globals__["canonical_line"](tip)))
 
             stage.reset_mock()
             with self.assertRaises(ValueError):
                 observe("node", Path("/repo"), outdir, scratch, commands, selected, preparation, 2, {})
             stage.assert_not_called()
-            read.return_value = expected[:-1]
-            with self.assertRaises(ValueError):
-                observe("node", Path("/repo"), outdir, scratch, commands, selected, preparation, 20, {})
-            stage.assert_called_once()
+            read.side_effect = None
+            for unbound in (expected[:-1], expected.replace(pin_data(payload)["sha256"].encode(), b"0" * 64),
+                            b'{"version":1,"status":"CONTENT_INCLUSION_OBSERVED","authority":"NONE"}\n'):
+                with self.subTest(receipt=unbound):
+                    stage.reset_mock()
+                    read.return_value = unbound
+                    with self.assertRaises(ValueError):
+                        observe("node", Path("/repo"), outdir, scratch, commands, selected, preparation, 20, {})
+                    stage.assert_called_once()
 
     def test_funding_spv_refuses_mismatched_original_pins_and_duplicate_selection(self):
         payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]

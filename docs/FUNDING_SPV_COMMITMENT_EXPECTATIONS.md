@@ -131,9 +131,13 @@ these arguments. Send a single private UTF-8 document on stdin, encoded as
   expectations bytes for the task owner to register privately.
 - `--observe` reads `{ input, configuration }` and calls the local bundle
   observer under the managed task described above. Use the same `input`
-  that produced the registered expectations. The task owner retains the
-  invocation and its selected inputs to bind the output to the observation.
-  Success returns only the version, `CONTENT_INCLUSION_OBSERVED` status and
-  `authority: "NONE"`. Refusal exits with code 4 and a fixed diagnostic.
+  that produced the registered expectations. The command checks the returned
+  context fingerprint, verification tip and entire selected target. The task
+  owner retains the invocation and selected inputs with the observation.
+  Success returns version 1, `CONTENT_INCLUSION_OBSERVED` and `authority: "NONE"`.
+  Refusal exits with code 4 and a fixed diagnostic.
   The optional integer `maximumOpenMs` field in that document supplies an
   allowance of 1–120000 ms from command entry through result observation.
+  With this field, the command returns version 2 and `inputSha256`, the
+  SHA-256 of the exact stdin document including the terminating newline.
+  The Linux parent compares it with the input for that invocation.
