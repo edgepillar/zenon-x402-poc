@@ -368,10 +368,12 @@ probe receives the eleven preflight texts and the same remaining-allowance form.
 The fixed ledger probe
 captures an observed local monotonic deadline before reading that envelope and
 checks it before acquisition and subsequent admission. Neither allowance is a
-preemptive timeout, a common-clock proof or an OS/process lifetime guarantee. No child
-entry starts after an observed total-deadline expiry. The original product byte limits
-remain unchanged. The operator must choose an adequate outer task quota for
-all retained fixtures, source aliases, outputs and receipts before admission.
+preemptive timeout, a common-clock proof or an OS/process lifetime guarantee. The
+parent checks the total deadline before child launch, after selector readiness,
+after capturing a reply, and after waiting for child exit. A late reply can be
+retained as bounded evidence without advancing the exchange. The operator must
+choose an adequate outer task quota for all retained fixtures, source aliases,
+outputs and receipts before admission.
 
 ## Ownership, bounds and preserved failures
 

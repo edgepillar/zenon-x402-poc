@@ -305,7 +305,8 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             require(remaining > 0)
             child_exit = child.wait(timeout=remaining)
             report.update(childExit=child_exit, childObservedLive=False)
-            require(offset == len(payload) and not report["inputPipeClosedEarly"] and child_exit == 0)
+            require(time.monotonic() < deadline and offset == len(payload)
+                    and not report["inputPipeClosedEarly"] and child_exit == 0)
             require(stage not in ("preflight", "funding-spv-local") or sizes["stderr"] == 0)
             if peer is not None: peer.require_running()
         report["status"] = "BOUNDED_STAGE_PROCESS_PASS"
@@ -387,6 +388,7 @@ class ProviderProcess:
         for label, cap in (("output", sum(len(self.plan[k]) for k in ("startupReply", "activationReply", "closeReply"))), ("stdout", 0), ("stderr", 65536)):
             stream = fresh_file(self.outdir / ("provider." + label + ".private.bin")); self.logs.append(stream)
             self.readers[label] = dict(stream=stream, cap=cap, size=0, fd=None)
+        require(time.monotonic() < self.deadline)
         self.waiting = self.plan["startupReply"]
         self.report["launchEntered"] = True
         self.child = subprocess.Popen([str(self.node), PROVIDER_ENTRY, "--profile-fd", str(profile_fd), "--tls-fd", str(tls_fd),
@@ -435,6 +437,7 @@ class ProviderProcess:
         accepted = chunk[:max(0, reader["cap"] - reader["size"])]
         reader["size"] += len(chunk)
         require(reader["stream"].write(accepted) == len(accepted) and reader["size"] <= reader["cap"])
+        require(time.monotonic() < self.deadline)
         if reader is self.readers["stderr"]:
             self.errors.extend(chunk)
             require(b"HELD" not in self.errors and b"REFUSED" not in self.errors)
@@ -461,6 +464,7 @@ class ProviderProcess:
                     selector.register(fd, selectors.EVENT_WRITE)
                 require(selector.get_map())
                 for key, event in selector.select(min(0.05, max(0, self.deadline - time.monotonic()))):
+                    require(time.monotonic() < self.deadline)
                     if event & selectors.EVENT_READ:
                         self.pump_read(key.fd)
                     else:
@@ -476,7 +480,7 @@ class ProviderProcess:
                                 self.report["commandsWritten"] += 1
                             if writer["label"] != "command" or closing:
                                 os.close(key.fd); self.fds.remove(key.fd)
-            require(not self.buffer)
+            require(time.monotonic() < self.deadline and not self.buffer)
         finally:
             selector.close()
 
@@ -497,8 +501,10 @@ class ProviderProcess:
         self.waiting = self.plan["closeReply"]
         self.writers[self.control_fd] = dict(data=self.plan["closeCommand"], offset=0, label="command")
         self.observe(True)
-        require(time.monotonic() < self.deadline)
-        require(self.child.wait(timeout=self.deadline - time.monotonic()) == 0
+        remaining = self.deadline - time.monotonic()
+        require(remaining > 0)
+        child_exit = self.child.wait(timeout=remaining)
+        require(time.monotonic() < self.deadline and child_exit == 0
                 and bytes(self.errors) == b"ISSUED_PROVIDER_CLOSED\n"
                 and self.report["repliesMatched"] == 3 and self.report["commandsWritten"] == 2)
         self.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", outputEOF=True, closeMatched=True)
@@ -615,6 +621,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
             if peer is not None:
                 peer.require_running(); peer.watch(selector)
             for key, events in selector.select(min(0.05, max(0, deadline - time.monotonic()))):
+                require(time.monotonic() < deadline)
                 fd = key.fd
                 if peer is not None and key.data is peer:
                     peer.pump_read(fd)
@@ -651,6 +658,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                     accepted = chunk[:max(0, cap - sizes[label])]
                     sizes[label] += len(chunk)
                     require(target.write(accepted) == len(accepted) and sizes[label] <= cap)
+                    require(time.monotonic() < deadline)
                     if label == "stderr":
                         errors.extend(chunk)
                     if label == "output":
@@ -690,6 +698,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         require(credential is None or report["commandsWritten"] == len(commands))
         remaining = deadline - time.monotonic(); require(remaining > 0)
         report["childExit"] = child.wait(timeout=remaining)
+        require(time.monotonic() < deadline)
         marker = (b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if offer_refusal else
                   b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n")
         require(report["childExit"] == (1 if offer_refusal else 0)
