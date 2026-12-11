@@ -37,6 +37,8 @@ const CONTENT_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-
 const SHA256_COMMITMENT = /^sha256:[0-9a-f]{64}$/;
 const GENERATION_DOMAIN = 'zenon-x402-service-credit-execution-generation-v1\0';
 const EXECUTION_DOMAIN = 'zenon-x402-service-credit-execution-contract-v1\0';
+const STORED_RESULT_DOMAIN = 'zenon-x402:service-credit-sqlite-result-v1\0';
+const STORED_RESULT_KEYS = OBJECT_FREEZE(['statusCode', 'contentType', 'resultCode']);
 
 const CODE = OBJECT_FREEZE({
   invalidInput: 'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_INPUT',
@@ -828,6 +830,16 @@ export function fenceServiceCreditExecution(options) {
       execution: snapshot(executionOutcome(next, execution.executionId)),
     }),
   });
+}
+
+/** Preserve the stored result commitment across ledger layouts and replay. */
+export function commitServiceCreditExecutionResult(cachedResult) {
+  if (arguments.length !== 1) fail(CODE.invalidInput);
+  const result = exactDataObject(cachedResult, STORED_RESULT_KEYS, CODE.invalidInput);
+  if (!NUMBER_IS_SAFE_INTEGER(result.statusCode) || result.statusCode < 100 || result.statusCode > 599
+      || typeof result.contentType !== 'string' || !regexpMatches(CONTENT_TYPE, result.contentType)
+      || !validIdentifier(result.resultCode)) fail(CODE.invalidInput);
+  return sha256(STORED_RESULT_DOMAIN, result);
 }
 
 export function completeServiceCreditExecution(options) {

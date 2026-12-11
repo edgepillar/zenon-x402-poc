@@ -12,7 +12,7 @@ Verify the catalogs and their selected source files with the reviewed manifest d
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 7450b0d9c84b7f23c208e1b1e02dbe5ce78edf04851be8fbd71110bf92dc33cb
+  --source-only-sha256 23ab035ea7045a92fa890ae7bc6b250d0268f2de944ae246b06862479bfb7c95
 ```
 
 The source observation carries zero DATA controls. Its runtime selections are

@@ -2751,8 +2751,8 @@
     },
     {
       "path": "src/service-credit-execution-contract.js",
-      "bytes": 32010,
-      "sha256": "96e89fb0b23b85b0d980b319194916c62c287c11b5356c49f53054e8fa281061",
+      "bytes": 32786,
+      "sha256": "4e43269b2760e5224fb4aebfadb0546f1169a01922726173e2bda9480f4bb2fb",
       "format": "module"
     },
     {
@@ -2829,8 +2829,8 @@
     },
     {
       "path": "src/service-credit-recorded-http-session-core.js",
-      "bytes": 8974,
-      "sha256": "e7779b26c80be5a1937cb36cc94701896ed41eb6a351bad4ce083e11c5f7bf46",
+      "bytes": 9155,
+      "sha256": "b6d344098a810a797b209c41afb86d20ecf35eb9b5763aa74cc5f3132d7ffc05",
       "format": "module"
     },
     {

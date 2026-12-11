@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import * as contractModule from '../src/service-credit-execution-contract.js';
 import {
+  commitServiceCreditExecutionResult,
   completeServiceCreditExecution,
   createServiceCreditExecutionContract,
   fenceServiceCreditExecution,
@@ -93,6 +94,7 @@ function assertDeepFrozen(value) {
 
 test('module has only the bounded pure contract surface', () => {
   assert.deepEqual(Object.keys(contractModule).sort(), [
+    'commitServiceCreditExecutionResult',
     'completeServiceCreditExecution',
     'createServiceCreditExecutionContract',
     'fenceServiceCreditExecution',
@@ -201,6 +203,19 @@ test('one-shot hashing preserves the established domain-separated identity bytes
     prepared.execution.executionId === expectedExecutionId,
     'execution identity bytes must remain compatible',
   );
+});
+
+test('stored result commitments preserve the original receipt encoding', () => {
+  for (const value of [
+    { statusCode: 200, contentType: 'application/json', resultCode: 'recorded.result' },
+    { statusCode: 201, contentType: 'application/problem+json', resultCode: 'stored:result' },
+  ]) {
+    const canonical = JSON.stringify({ contentType: value.contentType, resultCode: value.resultCode, statusCode: value.statusCode });
+    const expected = 'sha256:' + createHash('sha256').update('zenon-x402:service-credit-sqlite-result-v1\0')
+      .update(canonical).digest('hex');
+    assert.equal(commitServiceCreditExecutionResult(value), expected);
+    assert.notEqual(commitServiceCreditExecutionResult({ ...value, resultCode: 'different' }), expected);
+  }
 });
 
 test('generation and execution identities are deterministic and domain separated', () => {
@@ -1090,7 +1105,7 @@ test('source remains inert, pure, and disconnected from every runtime module', (
   assert.doesNotMatch(source, /from\s+['"]\.\//);
   assert.doesNotMatch(
     source,
-    /\b(?:Date\.now|performance|hrtime|setTimeout|setInterval|queueMicrotask|AbortController|fetch|WebSocket|listen|connect|sqlite|child_process|worker_threads|process\.|console\.|Math\.random|randomBytes|randomUUID)\b/,
+    /\b(?:Date\.now|performance|hrtime|setTimeout|setInterval|queueMicrotask|AbortController|fetch|WebSocket|listen|connect|node:sqlite|child_process|worker_threads|process\.|console\.|Math\.random|randomBytes|randomUUID)\b/,
   );
   assert.doesNotMatch(source, /\b(?:reconcile|successor|downgrade|migrate)\b/i);
   assert.match(source, /import \{ hash as cryptoHash \} from 'node:crypto'/);

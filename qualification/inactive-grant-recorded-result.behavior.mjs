@@ -2,7 +2,7 @@
 // are declared MEMORY DATA. No SQL, signatures, SDK, HTTP socket or native run.
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { canonicalJson } from '../src/canonical.js';
+import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { createIssuedRecordedResultGrantBinding as binding } from '../src/issued-recorded-result-grant-binding.js';
 import { createIssuedFundingPostApplicationBinding as freshBinding } from '../src/x402-issued-funding-post-application-binding.js';
 import { createServiceCreditRecordedHttpSessionCore as session } from '../src/service-credit-recorded-http-session-core.js';
@@ -18,7 +18,11 @@ function result(status = 'CACHED_SUCCESS') {
   const cached = F({ statusCode: 200, contentType: 'application/json', resultCode: 'result.fixed' });
   return deep({ status, revision: status === 'CLOSED' ? null : 7,
     originalRequest: status === 'CACHED_SUCCESS' ? { grantId: GRANT, requestId: 'original', requestDigest: DIGEST, state: 'SUCCEEDED', cachedResult: cached } : null,
-    execution: status === 'CACHED_SUCCESS' ? { terminalClassification: 'SUCCEEDED', request: { grantId: GRANT, requestId: 'original', requestDigest: DIGEST } } : null,
+    execution: status === 'CACHED_SUCCESS' ? {
+      terminalClassification: 'SUCCEEDED',
+      resultCommitment: 'sha256:' + sha256Hex('zenon-x402:service-credit-sqlite-result-v1\0' + canonicalJson(cached)),
+      request: { grantId: GRANT, requestId: 'original', requestDigest: DIGEST },
+    } : null,
     cachedResult: status === 'CACHED_SUCCESS' ? cached : null,
     executionAuthorized: false, paymentAuthorized: false, signingAuthorized: false, deliveryStatus: 'NOT_ESTABLISHED' });
 }
@@ -217,6 +221,14 @@ check('recorded-http-rejects-foreign-grant-and-broken-execution-cross-links', as
     r => { r.originalRequest.requestDigest = undefined; r.execution.request.requestDigest = undefined; }]) {
     const value = clone(result()); change(value); const f = reader({ read: () => deep(value) }); await held(f); assert.equal(f.s.frames[0].statusCode, 503);
   }
+});
+check('recorded-http-requires-the-cached-response-to-match-the-durable-result-commitment', async () => {
+  const value = clone(result());
+  value.cachedResult.resultCode = value.originalRequest.cachedResult.resultCode = 'different.retained.result';
+  const f = reader({ read: () => deep(value) });
+  await held(f);
+  assert.equal(f.s.frames[0].statusCode, 503);
+  assert.equal(f.s.frames[0].body.includes('different.retained.result'), false);
 });
 check('recorded-http-rejects-cache-conflicts-and-action-authority', async () => {
   for (const change of [r => r.cachedResult.resultCode = 'conflict', r => r.cachedResult.statusCode = 201,

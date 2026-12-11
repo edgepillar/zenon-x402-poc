@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
-import { canonicalJson } from '../src/canonical.js';
+import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { officialOutcomeCustodyDataFixture } from './official-outcome-custody.behavior.mjs';
 import { createOfficialFundingPostEnteredRecord as entered,createOfficialFundingPostOutcomeRecord as outcome,
  createOfficialFundingPostObservationRecord as observing,officialFundingPostCustodyRecordDigest as outcomeDigest } from '../src/official-funding-post-custody-record.js';
@@ -58,7 +58,9 @@ function model(x,state=null){
 }
 function declaredRecordedOutcome(status,request=null){
  const terminal=request===null?null:request.state==='SUCCEEDED'?'SUCCEEDED':request.state==='OUTCOME_UNKNOWN'?'OUTCOME_UNKNOWN':'NONE';
- return deep({status,revision:status==='CLOSED'?null:0,originalRequest:request,execution:terminal===null?null:{terminalClassification:terminal,
+ const resultCommitment=terminal==='SUCCEEDED'
+  ?'sha256:'+sha256Hex('zenon-x402:service-credit-sqlite-result-v1\0'+canonicalJson(request.cachedResult)):null;
+ return deep({status,revision:status==='CLOSED'?null:0,originalRequest:request,execution:terminal===null?null:{terminalClassification:terminal,resultCommitment,
    request:{grantId:request.grantId,requestId:request.requestId,requestDigest:request.requestDigest}},
   cachedResult:status==='CACHED_SUCCESS'?request.cachedResult:null,executionAuthorized:false,paymentAuthorized:false,signingAuthorized:false,deliveryStatus:'NOT_ESTABLISHED'});
 }
