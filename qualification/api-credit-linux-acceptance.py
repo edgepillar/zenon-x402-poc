@@ -528,7 +528,10 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     require(not journal or credential is None and not commands and peer is None)
     require(not offer_refusal or credential == b"" and not commands and not expected and peer is None)
     if credential is not None and not offer_refusal:
-        require(0 < len(commands) == len(expected))
+        # The buyer acknowledges each command except the terminal close.
+        require(0 < len(expected) == len(commands) - 1)
+        close_command = json.loads(commands[-1])
+        require(type(close_command) is dict and close_command.get("operation") == "close")
     writers = []
     child_ends = []
     all_fds = set()
@@ -754,6 +757,11 @@ def main():
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
             and preflight["inputPins"] == {k: pin(v) for k, v in data.items()})
+    commands = data["commands"].splitlines(keepends=True)
+    expected = data["runReplies"].splitlines(keepends=True)
+    require(preflight["commandFrames"] == len(commands)
+            and preflight["runReplyFrames"] == len(expected)
+            and 0 < len(expected) == len(commands) - 1)
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     # The real fixed CLI must reject the changed public offer before the
@@ -796,8 +804,7 @@ def main():
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
         run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
-                       data["commands"].splitlines(keepends=True), data["runReplies"].splitlines(keepends=True),
-                       manifest["bootstrapMs"], deadline, environment, peer=provider)
+                       commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider)
         require(run["status"] == "PROCESS_PROTOCOL_PASS" and run["childObservedLive"] is False)
         # No further buyer command, credential or economic operation. Three
         # preselected service proof mutations run while this provider is live.
