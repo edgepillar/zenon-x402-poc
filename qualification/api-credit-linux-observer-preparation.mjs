@@ -29,9 +29,11 @@ function requireThat(condition) {
   if (!condition) throw new TypeError(UNKNOWN);
 }
 
-// Use the shortest valid start/revision numbers to measure a necessary
-// capacity bound. Receipt codes and checksums have fixed encoded lengths.
+// Size the selected successful workload using the widest encodings of
+// the runtime-generated execution clocks and physical revision. Their
+// values are unknown before funding. Receipt codes and checksums have fixed lengths.
 function minimumProviderStateBytes(model, { requests, executionSetup, service, serviceStore }) {
+  const wallClockStartMs = Number.MAX_SAFE_INTEGER - service.selectedDurationMs;
   let executionState = createServiceCreditExecutionContract(executionSetup);
   const cachedResult = { statusCode: 200, contentType: 'application/json', resultCode: EXECUTION_RECEIPT_TEMPLATE };
   const resultCommitment = commitServiceCreditExecutionResult(cachedResult);
@@ -42,19 +44,19 @@ function minimumProviderStateBytes(model, { requests, executionSetup, service, s
     requireThat(executionAuthorized === true);
     const prepared = prepareServiceCreditExecution({
       state: executionState, request: { ...request, requestDigest, costUnits }, policy: executionSetup.policy,
-      selectedDurationMs: service.selectedDurationMs, wallClockStartMs: 0,
+      selectedDurationMs: service.selectedDurationMs, wallClockStartMs,
     });
     const { executionId } = prepared.execution;
-    const fenced = fenceServiceCreditExecution({ state: prepared.state, executionId, wallClockNowMs: 0 });
+    const fenced = fenceServiceCreditExecution({ state: prepared.state, executionId, wallClockNowMs: wallClockStartMs });
     executionState = completeServiceCreditExecution({
-      state: fenced.fenceTransitionCandidate.state, executionId, wallClockNowMs: 0, resultCommitment,
+      state: fenced.fenceTransitionCandidate.state, executionId, wallClockNowMs: wallClockStartMs, resultCommitment,
     }).state;
     model.completeExecution({ ...key, cachedResult });
   }
   const ledgerState = model.exportState();
   const ledgerBytes = Buffer.byteLength(canonicalJson(ledgerState));
   const envelopeBytes = Buffer.byteLength(canonicalJson({
-    checksum: EXECUTION_RECEIPT_TEMPLATE, executionState, ledgerState, physicalVersion: 2, revision: 0,
+    checksum: EXECUTION_RECEIPT_TEMPLATE, executionState, ledgerState, physicalVersion: 2, revision: Number.MAX_SAFE_INTEGER,
   }));
   const minimum = Math.max(ledgerBytes, envelopeBytes - PHYSICAL_ENVELOPE_ALLOWANCE);
   if (serviceStore.maxStateBytes < minimum) throw new TypeError('FIXTURE_PROVIDER_STATE_CAPACITY');

@@ -48,8 +48,10 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
    is restricted to `ws://127.0.0.1/` with an optional explicit port. Full
    preflight builds the 100 successful request and execution records in memory
    to derive a minimum `maxStateBytes` for the selected store. It checks both
-   the canonical ledger payload and the compound v2 envelope. The minimum uses
-   the shortest clock and revision values. Actual runs can require more bytes.
+   the canonical ledger payload and the compound v2 envelope, using the widest
+   valid encodings for execution clocks and the physical revision. This sizes
+   the selected successful workload before funding. Filesystem capacity and
+   native completion still require their own observations.
 9. An explicit new-journal profile for that same provider journal and selected
    device. Initialization is a separate fixed CLI mode; no existing directory
    is adopted, reset or removed.

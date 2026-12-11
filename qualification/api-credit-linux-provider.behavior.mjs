@@ -223,7 +223,7 @@ check('predicted-grant-is-discoverable-only-by-the-exact-original-funding-identi
   }
 });
 
-check('provider-byte-capacity-refuses-a-history-the-selected-store-cannot-fit', async () => {
+check('provider-byte-capacity-includes-full-width-execution-clocks-and-revision', async () => {
   const { scratch, input, purchase, resourceUrl } = await createLinuxObserverPreparationDataFixture();
   const selected = selectObserverPreparation(input, scratch, 1_000_005);
   const now = 1_000_005_000;
@@ -242,6 +242,9 @@ check('provider-byte-capacity-refuses-a-history-the-selected-store-cannot-fit', 
   serviceStore.maxStateBytes = predicted.minimumProviderStateBytes;
   assert.deepEqual(await predictFixtureGrantIdentity(selected, purchase, resourceUrl, now, work), predicted);
   serviceStore.maxStateBytes -= 1;
+  await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, now, work), /FIXTURE_PROVIDER_STATE_CAPACITY/u);
+  // The former zero-start, zero-revision projection admitted this exact cap.
+  serviceStore.maxStateBytes = 166_431;
   await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, now, work), /FIXTURE_PROVIDER_STATE_CAPACITY/u);
 });
 
