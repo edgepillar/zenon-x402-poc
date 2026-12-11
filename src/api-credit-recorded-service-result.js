@@ -174,22 +174,27 @@ export function createApiCreditRecordedServiceResultApplication(configuration){
   if(arguments.length!==1)return NP.reject(error('INPUT'));let selected,expected;
   try{available();({selected,expected}=candidate(input));liveService();}catch{return NP.reject(error('INPUT_OR_UNAVAILABLE'));}
   active=true;const out=capability();
+  let submissionEntered = false;
   try{
    const prior=lookup(expected);if(closed||held)fail();
    // The borrowed read may have changed the service owner's availability.
    liveService();
    if(prior!==null){finishResult(out,result(expected,prior,true));}
    else{
+    submissionEntered = true;
     submissionCallbacksEntered++;const operation=APPLY(methods.submitOriginal,app,[selected]);
     observe(operation,value=>{
      try{
       if(value!==undefined||closed||held||!invariant())fail();liveService();
       const observed=lookup(expected);if(observed===null||closed||held)fail();liveService();
       finishResult(out,result(expected,observed,false));
-     }catch(caught){finishFailure(out,caught);}
+     }catch{finishFailure(out);}
     },()=>finishFailure(out));
    }
-  }catch(caught){finishFailure(out,caught);}finally{selected=null;}
+  }catch(caught){
+   // A conflict can leave this owner usable only before submission starts.
+   finishFailure(out, submissionEntered ? undefined : caught);
+  }finally{selected=null;}
   return out.promise;
  });
  const out={};for(const key of OPS)out[key]=key==='submitOriginal'?submitOriginal:F(function operation(input){
