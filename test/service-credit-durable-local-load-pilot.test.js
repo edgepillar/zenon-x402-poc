@@ -1165,9 +1165,10 @@ test('source, package, dependencies, and active import closure remain exact', ()
   assert.deepEqual(Object.keys(packageJson.dependencies).sort(), [
     '@noble/ed25519',
     '@noble/hashes',
+    '@x402/core',
     'znn-typescript-sdk',
   ]);
-  assert.deepEqual(Object.keys(packageJson.devDependencies), ['@x402/core']);
+  assert.deepEqual(Object.keys(packageJson.devDependencies ?? {}), []);
 
   for (const relativePath of [
     'src/demo.js',

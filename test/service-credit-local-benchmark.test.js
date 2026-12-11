@@ -1002,9 +1002,10 @@ test('package manifest preserves dependencies and the benchmark remains explicit
   assert.deepEqual(Object.keys(packageJson.dependencies).sort(), [
     '@noble/ed25519',
     '@noble/hashes',
+    '@x402/core',
     'znn-typescript-sdk',
   ]);
-  assert.deepEqual(Object.keys(packageJson.devDependencies), ['@x402/core']);
+  assert.deepEqual(Object.keys(packageJson.devDependencies ?? {}), []);
 });
 
 test('documentation states the descriptive benchmark boundary and exact rollback', () => {
@@ -1042,6 +1043,8 @@ test('documentation states the descriptive benchmark boundary and exact rollback
     }
   }
   const plan = readFileSync(join(ROOT, 'docs', 'IMPLEMENTATION_PLAN.md'), 'utf8');
+  const rollback = plan.split('\n').find(line => line.startsWith('The benchmark rollback covers exactly seven paths.'));
+  assert.ok(rollback, 'benchmark rollback paragraph');
   for (const path of [
     'src/service-credit-local-benchmark.js',
     'src/service-credit-local-benchmark-cli.js',
@@ -1050,7 +1053,7 @@ test('documentation states the descriptive benchmark boundary and exact rollback
     'PROJECT_REFERENCE.md',
     'SECURITY_REFERENCE.md',
     'docs/IMPLEMENTATION_PLAN.md',
-  ]) assert.equal(plan.includes(path), true);
+  ]) assert.ok(rollback.includes('`' + path + '`'), `benchmark rollback includes ${path}`);
 });
 
 test('CLI uses one fixed synchronous descriptor write surface without diagnostics', () => {

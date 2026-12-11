@@ -17,10 +17,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-
-import {
-  runDurableServiceCreditLoopbackDemo,
-} from '../src/service-credit-durable-loopback-demo.js';
+import * as vm from 'node:vm';
 
 const TEST_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(TEST_DIRECTORY, '..');
@@ -112,6 +109,11 @@ function moduleMockChild(source, parent) {
 }
 
 function staticImportSpecifiers(source) {
+  assert.doesNotMatch(source, DYNAMIC_IMPORT_GUARD);
+  if (typeof vm.SourceTextModule === 'function') {
+    const parsed = new vm.SourceTextModule(source);
+    return parsed.moduleRequests.map(request => request.specifier);
+  }
   const parsed = spawnSync(process.execPath, [
     '--no-warnings',
     '--experimental-vm-modules',
@@ -123,7 +125,6 @@ function staticImportSpecifiers(source) {
     input: source,
   });
   assert.equal(parsed.status, 0);
-  assert.doesNotMatch(source, DYNAMIC_IMPORT_GUARD);
   return JSON.parse(parsed.stdout);
 }
 
@@ -156,6 +157,7 @@ function importClosure(entry) {
 }
 
 test('durable loopback demo returns the exact frozen aggregate and cleans owned state', async () => {
+  const { runDurableServiceCreditLoopbackDemo } = await import(CORE_URL);
   await withTempParent(async parent => {
     const summary = await runDurableServiceCreditLoopbackDemo();
     assert.deepEqual(summary, EXPECTED_SUMMARY);
@@ -167,6 +169,7 @@ test('durable loopback demo returns the exact frozen aggregate and cleans owned 
 });
 
 test('durable loopback demo rejects arguments before creating state', async () => {
+  const { runDurableServiceCreditLoopbackDemo } = await import(CORE_URL);
   await withTempParent(async parent => {
     await assert.rejects(() => runDurableServiceCreditLoopbackDemo(undefined), error => {
       assert.equal(error?.code, 'SERVICE_CREDIT_DURABLE_LOOPBACK_DEMO_FAILED');
@@ -213,7 +216,15 @@ test('package exposes only the explicit non-default durable loopback command', (
     packageJson.scripts['demo:service-credit-durable-loopback'],
     'node src/service-credit-durable-loopback-demo-cli.js',
   );
-  assert.equal(packageJson.scripts.test, 'node --test');
+  assert.equal(packageJson.scripts.test, 'sh scripts/test-current.sh');
+  const launcher = readFileSync(join(ROOT, 'scripts/test-current.sh'), 'utf8');
+  assert.match(launcher, /^\s*scripts\/run-current-qualification-v3\.mjs "\$@"$/mu);
+  const profile = JSON.parse(readFileSync(
+    join(ROOT, 'qualification/profiles/p0-current-p2-capacity-node24-v3.json'), 'utf8',
+  ));
+  for (const { path } of [...profile.selections, ...profile.sources]) {
+    assert.doesNotMatch(path, /service-credit-(?:durable-loopback-demo|durable-local-load-pilot|local-benchmark)/u);
+  }
 });
 
 test('core import is inert and creates no listener, timer, process listener, or file', () => {
@@ -314,6 +325,7 @@ test('closed output descriptors never expose diagnostics or create state', async
 });
 
 test('global external-network hooks are never consulted', async t => {
+  const { runDurableServiceCreditLoopbackDemo } = await import(CORE_URL);
   const fetchDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
   const webSocketDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
   let calls = 0;
@@ -1678,15 +1690,20 @@ test('source closure, package command, and active imports remain bounded', () =>
     'src/canonical.js',
     'src/mock-payment.js',
     'src/service-credit-activation.js',
+    'src/service-credit-backend-original-outcome-reader.js',
     'src/service-credit-capability.js',
     'src/service-credit-client.js',
     'src/service-credit-durable-execution-owner.js',
     'src/service-credit-durable-http-session.js',
     'src/service-credit-durable-loopback-demo.js',
+    'src/service-credit-durable-session-close.js',
     'src/service-credit-execution-contract.js',
+    'src/service-credit-execution-revision-owner.js',
     'src/service-credit-http.js',
     'src/service-credit-loopback-server.js',
     'src/service-credit-model.js',
+    'src/service-credit-original-funding-grant.js',
+    'src/service-credit-recorded-http-session-core.js',
     'src/service-credit-sqlite-store.js',
     'src/x402-wire.js',
   ]);
@@ -1733,23 +1750,24 @@ test('source closure, package command, and active imports remain bounded', () =>
   }
 });
 
-test('CLI source is fixed-output only and package dependencies remain unchanged', () => {
+test('CLI source is fixed-output only and package dependencies match the lockfile', () => {
   const source = readFileSync(CLI_PATH, 'utf8');
   assert.match(source, /writeSync/);
   assert.doesNotMatch(source, /console\.|process\.(?:stdout|stderr)\.write/);
   assert.doesNotMatch(source, /error\.(?:message|stack)|JSON\.stringify\(error/);
   assert.doesNotMatch(SUCCESS_OUTPUT, /(?:https?:|127\.0\.0\.1|authorization|signature|public.?key|grant|request|transaction|ledger|sqlite|\/)/i);
   assert.doesNotMatch(FAILURE_OUTPUT, /(?:https?:|127\.0\.0\.1|authorization|signature|public.?key|grant|request|transaction|ledger|sqlite|\/)/i);
-  const changed = spawnSync('git', ['status', '--short'], { cwd: ROOT, encoding: 'utf8' });
-  assert.equal(changed.status, 0);
-  assert.doesNotMatch(changed.stdout, /package-lock\.json/);
   const packageJson = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  const lockRoot = JSON.parse(readFileSync(join(ROOT, 'package-lock.json'), 'utf8')).packages[''];
   assert.deepEqual(Object.keys(packageJson.dependencies).sort(), [
     '@noble/ed25519',
     '@noble/hashes',
+    '@x402/core',
     'znn-typescript-sdk',
   ]);
-  assert.deepEqual(Object.keys(packageJson.devDependencies), ['@x402/core']);
+  assert.deepEqual(packageJson.devDependencies ?? {}, {});
+  assert.deepEqual(lockRoot.dependencies, packageJson.dependencies);
+  assert.deepEqual(lockRoot.devDependencies ?? {}, packageJson.devDependencies ?? {});
 });
 
 test('public documentation bounds the synthetic durable loopback milestone', () => {
