@@ -27,7 +27,7 @@
       "packageRows": 404,
       "path": "src/issued-provider-module-catalog.json",
       "role": "provider",
-      "sha256": "9845e9ada8b2077a6a7184535e6c3181e1523a1cdf5a8f1dd6e05d9d895a3313",
+      "sha256": "a13fd9d2d6ef6293ef4b1a8f230ffaac62e60fdc28a776c1b0af5a66f9a2c0e4",
       "sourceRows": 104
     }
   ],
@@ -51,7 +51,7 @@
       "bytes": 6429,
       "format": "module",
       "path": "src/issued-provider-native-package-admission.js",
-      "sha256": "3a2af32baa6a9dc262fcd97c783ebde060e4b3fcb6c4fdab5c287be439cd5859"
+      "sha256": "d2b33187ab96e5296bd92e5c733591a963d4aef13674457e160dee0c0a5eef31"
     },
     {
       "bytes": 9649,

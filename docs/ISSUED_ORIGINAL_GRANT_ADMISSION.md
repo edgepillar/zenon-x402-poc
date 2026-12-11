@@ -51,6 +51,9 @@ added, and there is no automatic startup admission or provider handover.
 The provider claims its admission slot before reading funding readiness.
 If close starts during those reads, admission stops before reading the grant
 or opening a service session.
+If close starts during session construction, the provider closes the
+validated session without reporting admission. An unconfirmed session
+return stays with the held provider and supplies no close capability.
 
 Malformed/foreign/drifting history, unknown read/admission receipts or close
 reentry keeps the owner HELD and requests the same provider close once. An

@@ -79,6 +79,7 @@ async function app(options={}){
    createFunding:F(async c=>{s.creates++;assert.deepEqual(c.recovery,f.x.expected);if(options.construct)options.construct(s,f);return options.fundingView?options.fundingView(f.owner):f.owner;}),
    readCommittedGrant:F((store,id)=>{assert.equal(store,service);s.grantReads++;if(options.grantRead)return options.grantRead(s,f,ledger,id);return ledger.m.getGrant(id);}),
    createServiceSession:F(c=>{s.sessions++;assert.equal(c.store,service);
+    if(options.openServiceSession)return options.openServiceSession(c);
     if(c.replayOnly===true){s.replaySessions++;return recordedSession(F({admittedGrantId:c.admittedGrantId,
      readOriginal:F(req=>{s.resultReads++;if(options.resultRead)return options.resultRead(req);
       const r=ledger.m.getRequest({grantId:c.admittedGrantId,requestId:req.declaredRequestId??'request.original'});
@@ -169,6 +170,44 @@ check('provider-recovery-close-during-funding-readiness-stops-before-grant-read'
   assert.ok(closing);
   await closing;
   assert.deepEqual([f.s.grantReads, f.s.sessions, root.snapshot().serviceAdmissionAttempts], [0, 0, 0]);
+});
+check('provider-recovery-retains-an-unconfirmed-session-without-admitting-or-closing-it', async () => {
+  let reads = 0;
+  const f = await app({ openServiceSession() {
+    const incomplete = { handle: F(() => {}) };
+    Object.defineProperty(incomplete, 'close', { enumerable: true, get() {
+      reads++;
+      return F(() => Promise.resolve());
+    } });
+    return F(incomplete);
+  } });
+  const { root } = f, grantId = f.ledger.activate().grantId;
+  assert.throws(() => root.admitCommittedServiceGrant(grantId));
+  const status = root.snapshot();
+  const closing = root.close();
+  assert.equal(root.close(), closing);
+  await assert.rejects(closing);
+  assert.equal(reads, 0);
+  assert.equal(status.uncertain, true);
+  assert.deepEqual([status.admittedGrantId, status.serviceAdmissionMode, status.serviceAdmissionOpen],
+    [null, null, false]);
+  assert.throws(() => root.admitCommittedServiceGrant(grantId));
+  assert.equal(f.s.sessions, 1);
+});
+check('provider-recovery-closes-the-validated-session-on-creation-reentry-without-admitting-it', async () => {
+  let root, closing, closes = 0;
+  const f = await app({ openServiceSession() {
+    closing = root.close();
+    return F({ handle: F(() => Promise.resolve()), close: F(() => { closes++; return Promise.resolve(); }) });
+  } });
+  root = f.root;
+  assert.throws(() => root.admitCommittedServiceGrant(f.ledger.activate().grantId));
+  await closing;
+  const status = root.snapshot();
+  assert.equal(closes, 1);
+  assert.equal(status.phase, 'CLOSED');
+  assert.deepEqual([status.admittedGrantId, status.serviceAdmissionMode, status.serviceAdmissionOpen],
+    [null, null, false]);
 });
 check('provider-recovery-model-100-requests-and-exact-replay-use-one-original-grant',async()=>{const f=await app(),g=f.ledger.activate();f.root.admitCommittedServiceGrant(g.grantId);for(let i=0;i<100;i++){const r=f.send(f.serviceRequest('request.'+i));await flush();assert.equal(r.res.statusCode,200);}const replay=f.send(f.serviceRequest('request.0'));await flush();assert.equal(replay.res.statusCode,200);assert.equal(f.s.debits,100);assert.equal(f.s.executions,100);assert.equal(f.ledger.m.getGrant(g.grantId).availableUnits,0);await f.root.close();});
 check('provider-recovery-second-controller-preserves-model-counters-and-exact-replay',async()=>{const first=await app(),g=first.ledger.activate();first.root.admitCommittedServiceGrant(g.grantId);first.send(first.serviceRequest('original'));await flush();const state=first.ledger.m.exportState();await first.root.close();const next=await app({state});next.root.admitCommittedServiceGrant(g.grantId);next.send(next.serviceRequest('original'));await flush();assert.equal(next.s.debits+next.s.executions,0);assert.equal(next.ledger.m.getGrant(g.grantId).consumedUnits,1);await next.root.close();});
