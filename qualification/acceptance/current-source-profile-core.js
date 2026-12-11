@@ -116,6 +116,10 @@ export function planCurrentApiCreditSourceProfile(manifestBytes,expectedDigest,r
  PLANS.set(plan,{rows,catalogs:selected,memberships,mode:null,attempted:new Set()});return plan;
 }
 function planState(plan){if(plan===null||typeof plan!=='object'||types.isProxy(plan)||!PLANS.has(plan))fail('PLAN');return PLANS.get(plan);}
+export function listCurrentApiCreditSourceProfileInputPaths(plan) {
+  const {rows,catalogs}=planState(plan);
+  return F([...new Set([...catalogs,...rows].map(row=>row.path))]);
+}
 /** Compare the reviewed inputs with one candidate tree. A null receipt means
  * a missing path. Unreadable or opaque receipts leave the observation open. */
 export function compareCurrentApiCreditSourceProfile(plan,readSource) {
