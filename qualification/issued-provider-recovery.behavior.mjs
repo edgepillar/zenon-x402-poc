@@ -135,6 +135,41 @@ check('provider-recovery-service-needs-the-external-committed-original-grant',as
 check('provider-recovery-foreign-committed-grant-is-refused-before-session',async()=>{const f=await app({grantRead(s,b,m,id){const g=m.m.getGrant(id);return {...g,transactionId:'zenontx:'+'f'.repeat(64)};}}),g=f.ledger.activate();assert.throws(()=>f.root.admitCommittedServiceGrant(g.grantId));assert.equal(f.s.sessions,0);await f.root.close();});
 check('provider-recovery-outcome-change-during-grant-read-prevents-session',async()=>{const f=await app({grantRead(s,b,m,id){b.s.raw+='\n';return m.m.getGrant(id);}}),g=f.ledger.activate();assert.throws(()=>f.root.admitCommittedServiceGrant(g.grantId));assert.equal(f.s.sessions,0);await assert.rejects(f.root.close());});
 check('provider-recovery-grant-read-reentrant-close-prevents-session',async()=>{let root,closing;const f=await app({grantRead(s,b,m,id){closing=root.close();return m.m.getGrant(id);}});root=f.root;const g=f.ledger.activate();assert.throws(()=>root.admitCommittedServiceGrant(g.grantId));assert.equal(f.s.sessions,0);await closing;});
+check('provider-recovery-claims-admission-before-reading-funding-readiness', async () => {
+  let root, grantId, readinessEntered = false, nestedAccepted = false;
+  const f = await app({ fundingView(owner) {
+    return F({ ...owner, snapshot: F(() => {
+      if (root && !readinessEntered) {
+        readinessEntered = true;
+        try { nestedAccepted = root.admitCommittedServiceGrant(grantId).status === 'ADMITTED'; }
+        catch { /* The active admission refuses a second call. */ }
+      }
+      return owner.snapshot();
+    }) });
+  } });
+  root = f.root;
+  grantId = f.ledger.activate().grantId;
+  assert.equal(root.admitCommittedServiceGrant(grantId).status, 'ADMITTED');
+  assert.equal(readinessEntered, true);
+  assert.equal(nestedAccepted, false);
+  assert.deepEqual([f.s.grantReads, f.s.sessions, root.snapshot().serviceAdmissionAttempts], [1, 1, 1]);
+  await root.close();
+});
+check('provider-recovery-close-during-funding-readiness-stops-before-grant-read', async () => {
+  let root, closing;
+  const f = await app({ fundingView(owner) {
+    return F({ ...owner, snapshot: F(() => {
+      const ready = owner.snapshot();
+      if (root && !closing) closing = root.close();
+      return ready;
+    }) });
+  } });
+  root = f.root;
+  assert.throws(() => root.admitCommittedServiceGrant(f.ledger.activate().grantId));
+  assert.ok(closing);
+  await closing;
+  assert.deepEqual([f.s.grantReads, f.s.sessions, root.snapshot().serviceAdmissionAttempts], [0, 0, 0]);
+});
 check('provider-recovery-model-100-requests-and-exact-replay-use-one-original-grant',async()=>{const f=await app(),g=f.ledger.activate();f.root.admitCommittedServiceGrant(g.grantId);for(let i=0;i<100;i++){const r=f.send(f.serviceRequest('request.'+i));await flush();assert.equal(r.res.statusCode,200);}const replay=f.send(f.serviceRequest('request.0'));await flush();assert.equal(replay.res.statusCode,200);assert.equal(f.s.debits,100);assert.equal(f.s.executions,100);assert.equal(f.ledger.m.getGrant(g.grantId).availableUnits,0);await f.root.close();});
 check('provider-recovery-second-controller-preserves-model-counters-and-exact-replay',async()=>{const first=await app(),g=first.ledger.activate();first.root.admitCommittedServiceGrant(g.grantId);first.send(first.serviceRequest('original'));await flush();const state=first.ledger.m.exportState();await first.root.close();const next=await app({state});next.root.admitCommittedServiceGrant(g.grantId);next.send(next.serviceRequest('original'));await flush();assert.equal(next.s.debits+next.s.executions,0);assert.equal(next.ledger.m.getGrant(g.grantId).consumedUnits,1);await next.root.close();});
 check('provider-recovery-model-unknown-execution-stays-reserved-after-state-reconstruction',async()=>{const first=await app(),g=first.ledger.activate(),input={modelVersion:1,grantId:g.grantId,requestId:'unknown',method:'POST',routeId:'api.fixed',canonicalBodyDigest:'sha256:'+'a'.repeat(64),selectedContentType:'application/json',maxCostUnits:1};first.ledger.m.reserveRequest(input);first.ledger.m.beginExecution({grantId:g.grantId,requestId:'unknown'});first.ledger.m.markOutcomeUnknown({grantId:g.grantId,requestId:'unknown'});const state=first.ledger.m.exportState();await first.root.close();const next=await app({state});assert.equal(next.ledger.m.getGrant(g.grantId).heldUnits,1);assert.throws(()=>next.ledger.m.reserveRequest({...input,requestId:'different'}));assert.equal(next.s.executions,0);await next.root.close();});

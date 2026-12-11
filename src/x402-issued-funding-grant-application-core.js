@@ -192,7 +192,7 @@ async function createCore(options,ports,restoring){
   const handle=F(function handle(request,response,transportContext,completionValue){
     let done;
     try{done=completion(completionValue);}catch{hold();return undefined;}
-    if(arguments.length!==4||!available()||active>=MAX_ACTIVE){
+    if(arguments.length!==4||!available()||opening||active>=MAX_ACTIVE){
       if(arguments.length===4&&isQueryTarget(request)&&query!==null){
         queryRefusals++;invokeQuery(query.reject,[request,response,transportContext],clean=>{if(!clean)hold();finish(done,clean);});
       }else finish(done,write(response,UNAVAILABLE));return undefined;
@@ -283,12 +283,17 @@ async function createCore(options,ports,restoring){
     const recordedOnly=arguments.length===2&&mode==='RECORDED_RESULT_ONLY';
     if((arguments.length!==1&&(!restoring||!recordedOnly))||typeof grantId!=='string'||!/^grant_[0-9a-f]{64}$/.test(grantId)
         ||!available()||opening||service!==null||fundingBusy||active!==0||admissionAttempts>=16)fail('service_unavailable');
-    captureRestoredOutcome();
-    const state=binding.inspect(),actual=funding.snapshot();
-    if(!state.boundRetained||state.officialPhase!=='SETTLED'||!actual.intakeBound||actual.active||actual.held)fail('service_not_ready');
-    opening=true;admissionAttempts++;
+    // Claim before reading readiness. A nested admission or request must
+    // not start another operation while those owned callbacks are in flight.
+    opening=true;
     try{
+      captureRestoredOutcome();
+      const state=binding.inspect(),actual=funding.snapshot();
+      if(!available())fail('service_unavailable');
+      if(!state.boundRetained||state.officialPhase!=='SETTLED'||!actual.intakeBound||actual.active||actual.held)fail('service_not_ready');
+      admissionAttempts++;
       if(caps.validateStores(fundingStore,serviceOptions.store)!==undefined)fail('configuration');
+      if(!available())fail('service_unavailable');
       let committed;
       try{committed=caps.readCommittedGrant(serviceOptions.store,grantId);}
       catch{hold();fail('service_unknown');}
@@ -308,7 +313,7 @@ async function createCore(options,ports,restoring){
     }finally{opening=false;if(closed)closeService();finishClose();}
   });
   const resumeOriginalSettlement=F(function resumeOriginalSettlement(){
-    if(arguments.length!==0||!available()||fundingBusy||active!==0)return rejected('pending_unavailable');
+    if(arguments.length!==0||!available()||opening||fundingBusy||active!==0)return rejected('pending_unavailable');
     if(restoring||binding.inspect().officialPhase!=='PENDING')return rejected('pending_unavailable');
     const c=capability(),op=acquire(null,null,true);
     pendingObservations++;

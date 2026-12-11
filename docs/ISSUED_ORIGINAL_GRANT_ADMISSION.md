@@ -48,6 +48,9 @@ exposure, signs, settles or creates a grant.
 The original manual-ID admission keeps its synchronous contract when this
 local operation is idle. It is fenced during lookup/admission. No HTTP route is
 added, and there is no automatic startup admission or provider handover.
+The provider claims its admission slot before reading funding readiness.
+If close starts during those reads, admission stops before reading the grant
+or opening a service session.
 
 Malformed/foreign/drifting history, unknown read/admission receipts or close
 reentry keeps the owner HELD and requests the same provider close once. An
