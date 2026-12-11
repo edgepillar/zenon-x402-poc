@@ -85,9 +85,15 @@ check('owned-provider-operator-admission-is-bounded-without-reentering-target',a
 check('owned-provider-actual-recorded-controller-and-reference-ledger-preserve-100-calls-and-replay-before-store-close',async()=>{
  const f=await recorded(),service=F({declared:'service'}),intake=F({declared:'intake'}),trace=[];let listening=false;
  const root=F({...f.root,start:F(async()=>{await f.root.start();listening=true;return F({status:'LISTENING'});}),snapshot:F(()=>{const v=f.root.snapshot();return F({...v,ingress:view({rootClosed:v.phase==='CLOSED',listening}).ingress});})});
- const owner=create({methods:F(['admitCommittedServiceGrant','resumeOriginalSettlement']),port:F({claim:F(()=> 'CLAIMED'),openServiceStore:F(()=>service),openIntakeStore:F(()=>intake),openProvider:F(async(s,i)=>{assert.equal(s,service);assert.equal(i,intake);return root;}),
+ const owner=create({methods:F(['admitCommittedServiceGrant','resumeOriginalSettlement','inspectOriginalFundingReceipt']),port:F({claim:F(()=> 'CLAIMED'),openServiceStore:F(()=>service),openIntakeStore:F(()=>intake),openProvider:F(async(s,i)=>{assert.equal(s,service);assert.equal(i,intake);return root;}),
   closeIntakeStore:F(s=>{assert.equal(s,intake);assert.equal(f.root.snapshot().phase,'CLOSED');trace.push('intake');}),closeServiceStore:F(s=>{assert.equal(s,service);assert.equal(f.root.snapshot().phase,'CLOSED');trace.push('service');}),release:F(()=>{trace.push('release');})})});
- await owner.start();f.ledger.activate();const id=f.ledger.m.exportState().grants[0].grantId;owner.admitCommittedServiceGrant(id);
+ await owner.start();
+ const receipt = owner.inspectOriginalFundingReceipt();
+ assert.equal(receipt.status, 'BOUND');
+ assert.equal(receipt.transactionHash, f.f.x.row.binding.transactionHash);
+ assert.equal(receipt.authority, 'NONE');
+ assert.equal(f.s.grantReads + f.s.sessions, 0);
+ f.ledger.activate();const id=f.ledger.m.exportState().grants[0].grantId;owner.admitCommittedServiceGrant(id);
  for(let i=0;i<100;i++){f.send(f.serviceRequest('owned.'+i));await flush();}f.send(f.serviceRequest('owned.0'));await flush();assert.equal(f.s.debits,100);assert.equal(f.s.executions,100);assert.equal(f.ledger.m.getGrant(id).consumedUnits,100);
  await owner.close();assert.deepEqual(trace,['intake','service','release']);assert.equal(owner.snapshot().phase,'CLOSED');assert.equal(f.ledger.m.getGrant(id).consumedUnits,100);
 });

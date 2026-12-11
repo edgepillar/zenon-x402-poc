@@ -11,7 +11,7 @@ export function isIssuedProviderServiceOfferRefusal(error) {
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,O=Object.hasOwn,K=Reflect.ownKeys,A=Reflect.apply,NP=Promise,PP=NP.prototype;
 const THEN=D(PP,'then'),CTOR=D(PP,'constructor'),SPECIES=D(NP,Symbol.species),HELD=new Set();
 const ARITY=F({admitCommittedServiceGrant:1,resumeOriginalSettlement:0,activateOriginalCommittedFunding:1,selectOriginalActivationObserver:1,admitOriginalCommittedServiceGrant:0,inspectOriginalCommittedServiceGrant:0,admitOriginalCommittedServiceGrantResults:0,
- reconcileOriginalFunding:0,recoverOriginalFundingFirstResult:0,inspectOriginalFundingHistory:0});
+ reconcileOriginalFunding:0,recoverOriginalFundingFirstResult:0,inspectOriginalFundingHistory:0,inspectOriginalFundingReceipt:0});
 const ASYNC=new Set(['resumeOriginalSettlement','activateOriginalCommittedFunding','reconcileOriginalFunding','recoverOriginalFundingFirstResult']);
 function fail(){throw new TypeError('ISSUED_PROVIDER_STORE_OWNER');}
 function fields(v,names){if(v===null||typeof v!=='object'||types.isProxy(v)||Object.getPrototypeOf(v)!==Object.prototype||K(v).length!==names.length)fail();

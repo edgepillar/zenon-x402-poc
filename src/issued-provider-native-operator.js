@@ -119,6 +119,7 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
    }
   });
   const ports=F({startProvider,inspectProvider:frame.app.snapshot,closeProvider:F(closeProvider),
+   ...(c.applicationMode==='RECORDED'?{inspectOriginalFundingReceipt:F(()=>invoke('inspectOriginalFundingReceipt',[]))}:{}),
    resumeOriginalSettlement:F(()=>invoke('resumeOriginalSettlement',[])),inspectOriginalCommittedServiceGrant:F(()=>invoke('inspectOriginalCommittedServiceGrant',[])),admitOriginalCommittedServiceGrant:F(()=>invoke('admitOriginalCommittedServiceGrant',[])),admitOriginalCommittedServiceGrantResults:F(()=>invoke('admitOriginalCommittedServiceGrantResults',[])),
    reconcileOriginalFunding:F(()=>invoke('reconcileOriginalFunding',[])),recoverOriginalFundingFirstResult:F(()=>invoke('recoverOriginalFundingFirstResult',[])),inspectOriginalFundingHistory:F(()=>invoke('inspectOriginalFundingHistory',[])),
    activateOriginalCommittedFunding:F(async argument=>{guard();

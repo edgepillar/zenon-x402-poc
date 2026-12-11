@@ -57,7 +57,11 @@ async function open(options,witnessed){
    ...(witnessed?{witness}:{}),port:F({closeProvider:root.close,inspectProvider:root.snapshot,
      loadBound,readOfficialOutcome:custody.read,compareAndSwap:custody.compareAndSwap,readJournal})}));}
  catch{try{await root.close();}catch{fail();}fail();}
- return F({...root,close:observation.close,reconcileOriginalFunding:observation.observe,recoverOriginalFundingFirstResult:observation.recoverFirstResult,
+ // The journal modes can advance the custody outcome. Their controls use
+ // the journal or witness history rather than the fixed recorded receipt.
+ const journalRoot = { ...root };
+ delete journalRoot.inspectOriginalFundingReceipt;
+ return F({...journalRoot,close:observation.close,reconcileOriginalFunding:observation.observe,recoverOriginalFundingFirstResult:observation.recoverFirstResult,
    ...(witnessed?{inspectOriginalFundingHistory:observation.inspectRecordedHistory}:{}),
    snapshot:F(function snapshot(){if(arguments.length!==0)fail();return F({...root.snapshot(),journalRecovery:observation.snapshot()});})});
 }

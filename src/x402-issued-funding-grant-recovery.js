@@ -85,6 +85,22 @@ export function restoreIssuedFundingGrantRecordedBackend(options){
  current();
  const getIssuedChallenge=F(function getIssuedChallenge(){if(arguments.length!==0)fail();current();return selected.row.issue.frame;});
  const getRecordedOutcome=F(function getRecordedOutcome(){if(arguments.length!==0)fail();current();return outcome;});
+ const inspectOriginalFundingReceipt = F(function inspectOriginalFundingReceipt() {
+  if (arguments.length !== 0) fail();
+  current();
+  return F({
+   originalFundingReceiptVersion: 1,
+   status: 'BOUND',
+   transactionHash: record.transactionHash,
+   boundRowDigest: expected.boundRowDigest,
+   outcomeRecordDigest: expected.outcomeRecordDigest,
+   officialPhase: record.phase,
+   observations: record.observations,
+   settlement: 'NOT_REVALIDATED',
+   deliveryLiability: 'NOT_QUERIED',
+   authority: 'NONE',
+  });
+ });
  const processHttpRequest=F(function processHttpRequest(request){
   if(arguments.length!==1)return receipt(new TypeError('RECOVERY_INPUT'),true);
   try{live();const captured=captureOfficialFundingPostHttpsRequest(request,route);if(captured.paymentSignature!==header)fail();current();
@@ -98,5 +114,5 @@ export function restoreIssuedFundingGrantRecordedBackend(options){
    intakeBound:record!==null,officialOutcome:outcome?.phase??null,recoveryHeld:outcome===null,recordedPhase:record?.phase??null,
    observations:record?.observations??0,maximumPendingReconciliations:c.maximumPendingReconciliations,originalRetained:header!==null,
    firstSDKEntries:0,newObservations:0,custodyWrites:0,stores:'BORROWED_NOT_CLOSED',authority:'NONE',physicalRelease:'NOT_ESTABLISHED'});});
- return F({getIssuedChallenge,getRecordedOutcome,processHttpRequest,resumeOriginalSettlement,close,snapshot:snapshotView});
+ return F({getIssuedChallenge,getRecordedOutcome,inspectOriginalFundingReceipt,processHttpRequest,resumeOriginalSettlement,close,snapshot:snapshotView});
 }

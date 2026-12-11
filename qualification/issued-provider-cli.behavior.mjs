@@ -12,6 +12,7 @@ import { decodeIssuedProviderOperatorBootstrap as decode,readIssuedProviderOpera
 import { createIssuedProviderOperatorControl as create,decodeIssuedProviderControlCommand as command } from '../src/issued-provider-operator-control.js';
 import { captureIssuedProviderOwnedConfiguration as captureOwned } from '../src/issued-provider-owned-configuration.js';
 import { officialOutcomeCustodyDataFixture } from './official-outcome-custody.behavior.mjs';
+import { issuedProviderRecoveryDataFixture } from './issued-provider-recovery.behavior.mjs';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME,OPERATOR_TRUST_ACKNOWLEDGEMENT,TESTNET_LIVE_ACKNOWLEDGEMENT,OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } from '../src/zenon/operator-trusted-testnet-profile.js';
 
 const F=Object.freeze,checks=[],clone=v=>JSON.parse(JSON.stringify(v)),NOW=F(()=>1000),VOID=F(()=>{});
@@ -49,6 +50,10 @@ function fixture(options={}){
   reconcileOriginalFunding:F(()=>{s.operations.push('RECONCILE');return Promise.resolve(F({authority:'NONE'}));}),
   recoverOriginalFundingFirstResult:F(()=>{s.operations.push('RECOVER_FIRST');return Promise.resolve(F({authority:'NONE'}));}),
   inspectOriginalFundingHistory:F(()=>{s.operations.push('HISTORY');return F({authority:'NONE'});}),
+  ...(options.mode==='RECORDED'?{inspectOriginalFundingReceipt:F(()=>{
+   s.operations.push('READ_ORIGINAL_FUNDING');
+   return options.inspectFunding?.();
+  })}:{}),
   readCommand:F(()=>{s.trace.push('read');return options.read?options.read(s,owner):Promise.resolve(input[s.read++]??null);}),
   writeResult:F(value=>{s.trace.push('write');s.writes.push(JSON.parse(value));return options.write?options.write(s,owner):Promise.resolve(undefined);}),
   closeChannel:F(()=>{s.trace.push('channel-close');s.channelClosed=true;return options.closeChannel?options.closeChannel(s,owner):Promise.resolve(undefined);}),
@@ -86,6 +91,33 @@ check('provider-control-fresh-resume-and-activation-use-original-owner-only',asy
 check('provider-control-recorded-mode-cannot-enter-fresh-resume-or-activation',async()=>{for(const mode of ['RECORDED','JOURNAL','WITNESSED']){const f=fixture({mode,input:[line('RESUME')]}),r=await f.owner.run();assert.equal(r.exitCode,1);assert.deepEqual(f.s.operations,[]);}});
 check('provider-control-journal-recovery-commands-do-not-publish-or-admit-automatically',async()=>{const f=fixture({mode:'JOURNAL',input:[line('RECOVER_FIRST'),line('RECONCILE'),line('CLOSE')]}),r=await f.owner.run();assert.equal(r.exitCode,0);assert.deepEqual(f.s.operations,['RECOVER_FIRST','RECONCILE']);});
 check('provider-control-recorded-original-admission-remains-an-explicit-command',async()=>{const f=fixture({mode:'RECORDED',input:[line('ADMIT_ORIGINAL'),line('CLOSE')]}),r=await f.owner.run();assert.equal(r.exitCode,0);assert.deepEqual(f.s.operations,['ADMIT_ORIGINAL']);});
+check('provider-control-reads-the-original-bound-intake-without-a-settlement-result', async () => {
+  const app = await issuedProviderRecoveryDataFixture({ phase: 'FIRST_IN_FLIGHT' });
+  try {
+    const original = app.f.x, before = app.f.s.reads;
+    const control = fixture({ mode: 'RECORDED', input: [line('READ_ORIGINAL_FUNDING'), line('CLOSE')],
+      inspectFunding: app.root.inspectOriginalFundingReceipt });
+    const result = await control.owner.run();
+    assert.equal(result.exitCode, 0);
+    assert.deepEqual(control.s.operations, ['READ_ORIGINAL_FUNDING']);
+    assert.deepEqual(control.s.writes[1].result, {
+      originalFundingReceiptVersion: 1, status: 'BOUND', transactionHash: original.row.binding.transactionHash,
+      ...original.expected, officialPhase: 'FIRST_IN_FLIGHT', observations: 0,
+      settlement: 'NOT_REVALIDATED', deliveryLiability: 'NOT_QUERIED', authority: 'NONE',
+    });
+    assert.equal(app.f.s.reads, before + 1);
+    assert.equal(app.s.grantReads + app.s.queryReads + app.s.sessions + app.f.s.SDK + app.f.s.writes, 0);
+    assert.equal(app.root.snapshot().binding.boundRetained, false);
+  } finally {
+    await app.root.close();
+  }
+});
+check('provider-control-funding-receipt-is-restricted-to-recorded-mode-and-null-argument', () => {
+  for (const mode of ['FRESH', 'JOURNAL', 'WITNESSED']) {
+    assert.throws(() => command(line('READ_ORIGINAL_FUNDING'), mode, 16384));
+  }
+  assert.throws(() => command(line('READ_ORIGINAL_FUNDING', 'foreign', { transactionHash: 'foreign' }), 'RECORDED', 16384));
+});
 check('provider-control-witness-history-remains-an-explicit-none-authority-read',async()=>{const f=fixture({mode:'WITNESSED',input:[line('HISTORY'),line('CLOSE')]}),r=await f.owner.run();assert.equal(r.exitCode,0);assert.deepEqual(f.s.operations,['HISTORY']);assert.equal(f.s.writes[1].result.authority,'NONE');});
 check('provider-control-unknown-command-and-arguments-refuse-before-owner-entry',async()=>{for(const raw of [line('PAY'),line('STATUS','bad',{grantId:'foreign'}),line('ACTIVATE','bad',{observerFileName:'../foreign.sqlite',recordKey:'sha256:'+'a'.repeat(64)}),'{}']){const f=fixture({input:[raw]}),r=await f.owner.run();assert.equal(r.exitCode,1);assert.deepEqual(f.s.operations,[]);}});
 check('provider-control-duplicate-command-id-never-repeats-a-prior-operation',async()=>{const f=fixture({input:[line('RESUME','once'),line('RESUME','once')]}),r=await f.owner.run();assert.equal(r.exitCode,1);assert.deepEqual(f.s.operations,['RESUME']);});

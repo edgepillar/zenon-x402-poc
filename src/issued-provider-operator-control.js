@@ -7,7 +7,7 @@ import { captureBuyerOriginalFundingCommandLimits } from './buyer-original-fundi
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply,NP=Promise,PP=NP.prototype;
 const THEN=D(PP,'then'),CTOR=D(PP,'constructor'),SPECIES=D(NP,Symbol.species),HELD=new Set();
 const NS_PER_MS = 1_000_000n;
-const OPS=F({FRESH:F(['STATUS','RESUME','ACTIVATE','CLOSE']),RECORDED:F(['STATUS','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','CLOSE']),
+const OPS=F({FRESH:F(['STATUS','RESUME','ACTIVATE','CLOSE']),RECORDED:F(['STATUS','READ_ORIGINAL_FUNDING','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','CLOSE']),
  JOURNAL:F(['STATUS','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','RECONCILE','RECOVER_FIRST','CLOSE']),WITNESSED:F(['STATUS','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','RECONCILE','RECOVER_FIRST','HISTORY','CLOSE'])});
 const PORTS=F(['startProvider','inspectProvider','closeProvider','resumeOriginalSettlement','activateOriginalCommittedFunding','admitOriginalCommittedServiceGrant','admitOriginalCommittedServiceGrantResults',
  'inspectOriginalCommittedServiceGrant','reconcileOriginalFunding','recoverOriginalFundingFirstResult','inspectOriginalFundingHistory','readCommand','writeResult','closeChannel','inspectChannel','closeAuxiliary','inspectAuxiliary','clock','armTimer','cancelTimer']);
@@ -47,7 +47,9 @@ export function decodeIssuedProviderControlCommand(line,mode,maximumBytes){
 export function createIssuedProviderOperatorControl(options){
  if(arguments.length!==1||!invariant()||HELD.size>=32)fail();const c=fields(options,['mode','limits','operationBudgetMs','ports']);
  if(!Object.hasOwn(OPS,c.mode)||!Number.isSafeInteger(c.operationBudgetMs)||c.operationBudgetMs<1||c.operationBudgetMs>60000)fail();
- const limits=captureBuyerOriginalFundingCommandLimits(c.limits),p=fields(c.ports,PORTS);for(const v of Object.values(p))if(typeof v!=='function'||types.isProxy(v)||!Object.isFrozen(v))fail();
+ const limits=captureBuyerOriginalFundingCommandLimits(c.limits);
+ const p=fields(c.ports,c.mode==='RECORDED'?[...PORTS,'inspectOriginalFundingReceipt']:PORTS);
+ for(const v of Object.values(p))if(typeof v!=='function'||types.isProxy(v)||!Object.isFrozen(v))fail();
  let running=null,stopping=null,closed=false,held=false,phase='NEW',commands=0,providerClosed=false,channelClosed=false,auxiliaryClosed=false,writeUnknown=false,faults=0,closeReply=null;
  const ids=new Set(),pending=new Set(),opaque=[],retained=F(()=>[c,p,ids,pending,opaque]);
  function hold(v){held=true;faults++;phase='HELD';HELD.add(retained);if(v!==undefined)opaque.push(v);}
@@ -193,6 +195,7 @@ export function createIssuedProviderOperatorControl(options){
      ids.add(command.id);commands++;let result;
      if(command.operation==='CLOSE'){closeReply=command;break;}
      if(command.operation==='STATUS')result=inspect(p.inspectProvider);
+     else if(command.operation==='READ_ORIGINAL_FUNDING')result=await requireCall(p.inspectOriginalFundingReceipt,[],c.operationBudgetMs,true);
      else{const name={RESUME:'resumeOriginalSettlement',ACTIVATE:'activateOriginalCommittedFunding',READ_ORIGINAL_GRANT:'inspectOriginalCommittedServiceGrant',ADMIT_ORIGINAL_RESULTS:'admitOriginalCommittedServiceGrantResults',ADMIT_ORIGINAL:'admitOriginalCommittedServiceGrant',RECONCILE:'reconcileOriginalFunding',RECOVER_FIRST:'recoverOriginalFundingFirstResult',HISTORY:'inspectOriginalFundingHistory'}[command.operation];
       result=await requireCall(p[name],command.operation==='ACTIVATE'?[command.argument]:[],c.operationBudgetMs,['READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','HISTORY'].includes(command.operation));}
      if(closed||held)fail();await write(command,result);

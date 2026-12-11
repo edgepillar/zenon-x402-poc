@@ -244,7 +244,7 @@ async function createCore(options,ports,restoring){
   try{
     const opened=capability();let pending;
     try{pending=FUNDING(restoring?F({funding:fundingConfig,recovery}):fundingConfig);observe(pending,value=>{
-      try{for(const name of (restoring?['getIssuedChallenge','getRecordedOutcome','processHttpRequest','resumeOriginalSettlement','close','snapshot']:['getIssuedChallenge','processHttpRequest','resumeOriginalSettlement','close','snapshot']))
+      try{for(const name of (restoring?['getIssuedChallenge','getRecordedOutcome','inspectOriginalFundingReceipt','processHttpRequest','resumeOriginalSettlement','close','snapshot']:['getIssuedChallenge','processHttpRequest','resumeOriginalSettlement','close','snapshot']))
         if(!callable(own(value,name))||!Object.isFrozen(value)||P(value)!==Object.prototype||D(value,'then')!==undefined)fail('construction');
         if(!invariant())fail('construction');opened.resolve(value);
       }catch{hold();opened.reject(error('construction_close_unknown'));}
@@ -336,6 +336,24 @@ async function createCore(options,ports,restoring){
     },()=>{c.reject(error('pending_unknown'));op.settle(false);});}
     catch{c.reject(error('pending_unknown'));op.settle(false);}return c.promise;
   });
+  const inspectOriginalFundingReceipt = F(function inspectOriginalFundingReceipt() {
+    if (arguments.length !== 0 || !restoring || !available() || fundingBusy || opening || active !== 0) fail('recovery_unavailable');
+    fundingBusy = true;
+    try {
+      const receipt = funding.inspectOriginalFundingReceipt();
+      if (IS_PROMISE(receipt) || IS_PROXY(receipt)) {
+        opaqueReturns.add(receipt); discardNative(receipt); fail('recovery_unknown');
+      }
+      if (!available() || receipt === null || typeof receipt !== 'object'
+          || P(receipt) !== Object.prototype || !Object.isFrozen(receipt)) fail('recovery_unavailable');
+      return receipt;
+    } catch {
+      hold();
+      fail('recovery_unknown');
+    } finally {
+      fundingBusy = false;
+    }
+  });
   const snapshot=F(function snapshot(){
     if(arguments.length!==0||!invariant())fail('input');
     return F({profile:'ISSUED_FUNDING_GRANT_APPLICATION_CORE',phase:terminal??(closed||admissionRevoked?'CLOSING':uncertain?'HELD':'OPEN'),
@@ -356,7 +374,7 @@ async function createCore(options,ports,restoring){
     try{nativeCloseReceipt=NATIVE.close();return nativeCloseReceipt;}
     catch{hold();nativeCloseReceipt=rejected('close_unknown');return nativeCloseReceipt;}
   });
-  return F({start:NATIVE.start,close,...(restoring?{}:{selectOriginalActivationObserver}),admitCommittedServiceGrant,resumeOriginalSettlement,snapshot});
+  return F({start:NATIVE.start,close,...(restoring?{inspectOriginalFundingReceipt}:{selectOriginalActivationObserver}),admitCommittedServiceGrant,resumeOriginalSettlement,snapshot});
 }
 function captureFreshRows(rows){
   if(rows===null||typeof rows!=='object'||IS_PROXY(rows)||!Array.isArray(rows)||P(rows)!==Array.prototype

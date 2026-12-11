@@ -114,6 +114,30 @@ check('provider-recovery-pending-keeps-consumed-observations-and-has-no-continua
 check('provider-recovery-exhausted-budget-is-never-renewed',async()=>{const f=fixture({phase:'EXHAUSTED'});await assert.rejects(f.owner.resumeOriginalSettlement());assert.equal(f.owner.snapshot().observations,2);assert.equal((await f.owner.processHttpRequest(request(f.x.d))).phase,'INTAKE_BOUND_OFFICIAL_EXHAUSTED');await f.owner.close();});
 check('provider-recovery-first-inflight-remains-outcome-unknown',async()=>{const f=fixture({phase:'FIRST_IN_FLIGHT'});assert.equal(f.owner.getRecordedOutcome(),null);assert.equal(f.owner.snapshot().recoveryHeld,true);await assert.rejects(f.owner.processHttpRequest(request(f.x.d)));assert.equal(f.owner.snapshot().recordedPhase,'FIRST_IN_FLIGHT');await f.owner.close();});
 check('provider-recovery-observation-inflight-does-not-publish-the-previous-pending-outcome',async()=>{const f=fixture({phase:'OBSERVATION_IN_FLIGHT'});assert.equal(f.owner.getRecordedOutcome(),null);assert.equal(f.owner.snapshot().observations,1);await assert.rejects(f.owner.processHttpRequest(request(f.x.d)));await assert.rejects(f.owner.resumeOriginalSettlement());await f.owner.close();});
+check('provider-recovery-funding-receipt-retains-the-current-inflight-phase', async () => {
+  const f = await app({ phase: 'OBSERVATION_IN_FLIGHT' });
+  const receipt = f.root.inspectOriginalFundingReceipt();
+  assert.equal(receipt.status, 'BOUND');
+  assert.equal(receipt.officialPhase, 'OBSERVATION_IN_FLIGHT');
+  assert.equal(receipt.observations, 1);
+  assert.equal(receipt.settlement, 'NOT_REVALIDATED');
+  assert.equal(receipt.authority, 'NONE');
+  assert.equal(f.f.owner.getRecordedOutcome(), null);
+  await f.root.close();
+});
+check('provider-recovery-funding-receipt-refuses-drift-between-bound-reads', async () => {
+  let armed = false;
+  const f = await app({ load(s) { return armed && s.loads % 2 === 0 ? [] : s.rows; } });
+  armed = true;
+  assert.throws(() => f.root.inspectOriginalFundingReceipt());
+  assert.equal(f.root.snapshot().phase, 'HELD');
+  const reads = f.f.s.reads;
+  armed = false;
+  assert.throws(() => f.root.inspectOriginalFundingReceipt());
+  assert.equal(f.f.s.reads, reads);
+  assert.equal(f.s.grantReads + f.s.sessions + f.f.s.writes, 0);
+  await assert.rejects(f.root.close());
+});
 check('provider-recovery-zero-observer-budget-remains-zero',async()=>{const f=fixture({phase:'PENDING',maximum:0});await assert.rejects(f.owner.resumeOriginalSettlement());assert.equal(f.owner.snapshot().maximumPendingReconciliations,0);await f.owner.close();});
 check('provider-recovery-policy-change-is-not-a-budget-reset',()=>{assert.throws(()=>fixture({configure(c){c.maximumPendingReconciliations=3;}}));});
 check('provider-recovery-changed-frame-is-not-a-new-issued-context',()=>{assert.throws(()=>fixture({configure(c,s,x){s.rows[0].issue.frame.body='different';c.expectation={...x.expected,boundRowDigest:boundDigest(s.rows[0])};}}));});

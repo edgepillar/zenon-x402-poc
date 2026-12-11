@@ -269,7 +269,7 @@ are not reset, and a duplicate ID never reenters an operation.
 | --- | --- |
 | All | STATUS, CLOSE |
 | FRESH | RESUME, ACTIVATE |
-| RECORDED | READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL |
+| RECORDED | READ_ORIGINAL_FUNDING, READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL |
 | JOURNAL | READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL, RECONCILE, RECOVER_FIRST |
 | WITNESSED | READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL, RECONCILE, RECOVER_FIRST, HISTORY |
 
@@ -398,6 +398,22 @@ remaining source-exact scopes were retained. See the
 [local result](../qualification/expired-original-funding.actual-local-result.json)
 and [V52 source profile](../qualification/profiles/api-credit-application-source-v52.json).
 Native authentication, Linux, physical release and full G0-G5 remain OPEN.
+
+## Read the original provider funding receipt
+
+With an existing RECORDED profile and independently retained bound-row and
+outcome digests, send `READ_ORIGINAL_FUNDING` with a fresh command ID and
+null argument. The provider rereads the pinned BOUND row before and after
+checking the pinned official custody record. The result contains the original
+transaction hash, both matched digests, the recorded official phase and the
+consumed observation count. It is available in `FIRST_IN_FLIGHT` and
+`OBSERVATION_IN_FLIGHT`, where an official result may still be unknown.
+
+The receipt reports a local intake binding. Settlement is
+`NOT_REVALIDATED`, delivery liability is `NOT_QUERIED` and authority is
+`NONE`. The command uses the existing local control budget and opens no grant,
+observer or service session. Missing or changed records leave the provider
+HELD. Native restart and lost-ACK acceptance remain open.
 
 ## Read original grant without service admission
 
