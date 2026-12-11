@@ -2739,8 +2739,8 @@
     },
     {
       "path": "src/service-credit-durable-http-session.js",
-      "bytes": 15424,
-      "sha256": "e6077a1483e88541833899376aa0e19432520638dfb049b9887902c92c9eb581",
+      "bytes": 15463,
+      "sha256": "0186494ae5b51718029591bfa228b7b391d85b6cc304e2c95c9d1b20827bb193",
       "format": "module"
     },
     {
