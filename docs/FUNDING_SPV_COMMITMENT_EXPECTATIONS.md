@@ -88,12 +88,14 @@ before launch. The command leaves the registered file under storage
 manager ownership.
 
 The configuration requires `observer`, `verifier` and `consumer`, each
-with an absolute `path` and independently reviewed `sha256`. Provide
-absolute `genesisConfig`, `protocolProfile`, `schedule`, `state` and
-`bundle` paths, plus the selected `window`, `retainHeaders` and
-`childTimeoutMs`. Keep these files and their parent directories stable and
-protected throughout the call. The owner reads the bounded genesis file
-before launch and checks its chain identifier, height one, and hash against
+with an absolute `path` and independently reviewed `sha256`. Supply `path`,
+`bytes` and `sha256` for each of `genesisConfig`, `protocolProfile`, `schedule`,
+`state` and `bundle`. Use physical paths with stable, protected parent
+directories. The selected `window`, `retainHeaders` and `childTimeoutMs`
+complete the configuration. The owner checks the reviewed byte length and
+digest of each retained input. It compares the checked file identities before
+and after the observer invocation and withholds the result if one changes.
+It also checks the genesis chain identifier, height one, and hash against
 the retained funding profile. For a checkpoint anchor, the generic observer
 entry requires the caller to establish the chain and genesis relationship
 independently. The local owner checks the observer binary before launch.
@@ -105,7 +107,9 @@ caps each outer output stream at 1,024 bytes, captures the actual status
 and stream completion, and rejects output returned after its execution
 deadline. The approved task owner supplies the whole-task deadline and
 process-group supervision, including time spent reading files before
-launch. A refused or interrupted attempt reuses no process result.
+launch. The sampled identity checks rely on the protected directories for
+the full lifetime of the invocation. A refused or interrupted attempt reuses
+no process result.
 Current controls exercise the command selection in memory. Native
 launch, pipe completion, and storage release remain unqualified.
 

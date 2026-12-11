@@ -16,6 +16,11 @@ const EXPECTATIONS_FILE = 'funding-spv-expectations.json';
 const MAX_BINARY_BYTES = 128 * 1024 * 1024;
 const MAX_GENESIS_CONFIG_BYTES = 16 * 1024;
 const MAX_EXPECTATIONS_BYTES = 256 * 1024;
+// Input limits mirror the reviewed SPV verifier's file readers and policy.
+const MAX_PROTOCOL_PROFILE_BYTES = 16 * 1024;
+const MAX_SCHEDULE_BYTES = 256 * 1024 * 1024;
+const MAX_STATE_BYTES = 64 * 1024 * 1024;
+const MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
 const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const HASH = /^[0-9a-f]{64}$/u;
 
@@ -52,6 +57,12 @@ function binary(value) {
   return { path: path(selected.path), sha256: digest(selected.sha256) };
 }
 
+function inputFile(value, maxBytes) {
+  const selected = record(value, ['path', 'bytes', 'sha256']);
+  if (!Number.isSafeInteger(selected.bytes) || selected.bytes < 1 || selected.bytes > maxBytes) reject();
+  return Object.freeze({ path: path(selected.path), bytes: selected.bytes, sha256: digest(selected.sha256) });
+}
+
 /** Match the verifier's genesis anchor to the selected x402 network. */
 export function assertFundingSpvGenesisAnchor(genesisJson, chainProfile) {
   try {
@@ -86,7 +97,11 @@ export function buildFundingSpvLocalInvocation(configuration, scratchPath, conte
   const verifier = binary(selected.verifier);
   const consumer = binary(selected.consumer);
   const scratch = path(scratchPath);
-  const genesisConfigPath = path(selected.genesisConfig);
+  const genesisConfig = inputFile(selected.genesisConfig, MAX_GENESIS_CONFIG_BYTES);
+  const protocolProfile = inputFile(selected.protocolProfile, MAX_PROTOCOL_PROFILE_BYTES);
+  const schedule = inputFile(selected.schedule, MAX_SCHEDULE_BYTES);
+  const state = inputFile(selected.state, MAX_STATE_BYTES);
+  const bundle = inputFile(selected.bundle, MAX_BUNDLE_BYTES);
   const expectationsPath = join(scratch, EXPECTATIONS_FILE);
   const { window, retainHeaders, childTimeoutMs } = selected;
   if (!['low', 'medium', 'high'].includes(window)
@@ -96,16 +111,17 @@ export function buildFundingSpvLocalInvocation(configuration, scratchPath, conte
   return Object.freeze({
     executable: observer.path,
     observerSha256: observer.sha256,
-    genesisConfigPath,
+    genesisConfig,
+    retainedInputs: Object.freeze([protocolProfile, schedule, state, bundle]),
     expectationsPath,
     timeoutMs: 2 * childTimeoutMs + 3000,
     argv: Object.freeze([
       '--verifier', verifier.path, '--verifier-sha256', verifier.sha256,
       '--consumer', consumer.path, '--consumer-sha256', consumer.sha256,
       '--command', 'verify-commitment',
-      '--genesis-config', genesisConfigPath, '--protocol-profile', path(selected.protocolProfile),
-      '--schedule', path(selected.schedule), '--state', path(selected.state),
-      '--bundle', path(selected.bundle), '--expectations', expectationsPath,
+      '--genesis-config', genesisConfig.path, '--protocol-profile', protocolProfile.path,
+      '--schedule', schedule.path, '--state', state.path,
+      '--bundle', bundle.path, '--expectations', expectationsPath,
       '--private-dir', scratch, '--expect-context', digest(contextFingerprint),
       '--window', window, '--retain-headers', String(retainHeaders), '--timeout', `${childTimeoutMs}ms`,
     ]),
@@ -114,38 +130,46 @@ export function buildFundingSpvLocalInvocation(configuration, scratchPath, conte
 
 function sameFile(before, after) {
   return before.dev === after.dev && before.ino === after.ino && before.size === after.size
+    && before.uid === after.uid && before.gid === after.gid && before.nlink === after.nlink
     && before.mode === after.mode && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
 }
 
+async function requireFileIdentity(filename, before) {
+  if (await realpath(filename) !== filename || !sameFile(before, await lstat(filename, { bigint: true }))) reject();
+}
+
 async function checkedFile(filename, cap, verify) {
+  if (await realpath(filename) !== filename) reject();
   const file = await open(filename, OPEN_FLAGS);
   try {
     const before = await file.stat({ bigint: true });
     if (!before.isFile() || before.size <= 0n || before.size > BigInt(cap)
         || before.nlink !== 1n || (before.mode & 0o022n) !== 0n) reject();
     await verify(file, before);
-    if (!sameFile(before, await file.stat({ bigint: true }))
-        || !sameFile(before, await lstat(filename, { bigint: true }))) reject();
+    if (!sameFile(before, await file.stat({ bigint: true }))) reject();
+    await requireFileIdentity(filename, before);
+    return { filename, before };
   } finally {
     await file.close();
   }
 }
 
-async function checkObserverBinary(invocation) {
-  await checkedFile(invocation.executable, MAX_BINARY_BYTES, async (file, info) => {
-    if ((info.mode & 0o111n) === 0n) reject();
+async function checkHashedFile(reference, executable = false) {
+  return checkedFile(reference.path, reference.bytes ?? MAX_BINARY_BYTES, async (file, info) => {
+    if ((executable && (info.mode & 0o111n) === 0n)
+        || (reference.bytes !== undefined && info.size !== BigInt(reference.bytes))) reject();
     const hash = createHash('sha256');
     let bytes = 0;
-    for await (const chunk of file.createReadStream({ autoClose: false, end: MAX_BINARY_BYTES })) {
+    for await (const chunk of file.createReadStream({ autoClose: false, end: Number(info.size) })) {
       bytes += chunk.length;
       hash.update(chunk);
     }
-    if (BigInt(bytes) !== info.size || hash.digest('hex') !== invocation.observerSha256) reject();
+    if (BigInt(bytes) !== info.size || hash.digest('hex') !== reference.sha256) reject();
   });
 }
 
 async function checkExpectations(filename, expected) {
-  await checkedFile(filename, MAX_EXPECTATIONS_BYTES, async (file, info) => {
+  return checkedFile(filename, MAX_EXPECTATIONS_BYTES, async (file, info) => {
     if (info.uid !== BigInt(process.getuid()) || (info.mode & 0o777n) !== 0o600n
         || info.size !== BigInt(expected.length)) reject();
     let offset = 0;
@@ -157,9 +181,10 @@ async function checkExpectations(filename, expected) {
   });
 }
 
-async function checkGenesisAnchor(filename, chainProfile) {
-  await checkedFile(filename, MAX_GENESIS_CONFIG_BYTES, async (file, info) => {
-    const expectedSize = Number(info.size);
+async function checkGenesisAnchor(reference, chainProfile) {
+  return checkedFile(reference.path, reference.bytes, async (file, info) => {
+    const expectedSize = reference.bytes;
+    if (info.size !== BigInt(expectedSize)) reject();
     const buffer = Buffer.alloc(expectedSize + 1);
     let offset = 0;
     while (offset < buffer.length) {
@@ -170,7 +195,7 @@ async function checkGenesisAnchor(filename, chainProfile) {
     if (offset !== expectedSize) reject();
     const bytes = buffer.subarray(0, offset);
     const text = bytes.toString('utf8');
-    if (!Buffer.from(text).equals(bytes)) reject();
+    if (!Buffer.from(text).equals(bytes) || createHash('sha256').update(bytes).digest('hex') !== reference.sha256) reject();
     assertFundingSpvGenesisAnchor(text, chainProfile);
   });
 }
@@ -191,9 +216,11 @@ export async function observeFundingSpvCommitmentFromLocalBundle(input, configur
     const info = await lstat(scratch);
     if (!info.isDirectory() || info.uid !== process.getuid()
         || (info.mode & 0o777) !== 0o700 || await realpath(scratch) !== scratch) reject();
-    await checkGenesisAnchor(invocation.genesisConfigPath, chainProfile);
-    await checkExpectations(invocation.expectationsPath, Buffer.from(selection.expectationsJson));
-    await checkObserverBinary(invocation);
+    const checked = [await checkGenesisAnchor(invocation.genesisConfig, chainProfile)];
+    for (const reference of invocation.retainedInputs) checked.push(await checkHashedFile(reference));
+    checked.push(await checkExpectations(invocation.expectationsPath, Buffer.from(selection.expectationsJson)));
+    checked.push(await checkHashedFile({ path: invocation.executable, sha256: invocation.observerSha256 }, true));
+    for (const { filename, before } of checked) await requireFileIdentity(filename, before);
 
     const started = performance.now();
     const running = execute(invocation.executable, invocation.argv, {
@@ -205,6 +232,7 @@ export async function observeFundingSpvCommitmentFromLocalBundle(input, configur
       killSignal: 'SIGTERM',
     });
     const { stdout } = await running;
+    for (const { filename, before } of checked) await requireFileIdentity(filename, before);
     if (performance.now() - started >= invocation.timeoutMs) reject();
     const { child } = running;
     return {

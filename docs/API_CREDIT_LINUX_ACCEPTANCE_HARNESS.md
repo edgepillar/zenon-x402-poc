@@ -226,7 +226,8 @@ Declared pins establish byte equality, not operator identity or authenticity.
 
 Manifest version 8 additionally requires a `fundingSpv` pin for the private
 `funding-spv.json` selection (up to 262144 bytes). The file contains the
-reviewed `selection` and local observer `configuration`. Pin the qualification
+reviewed `selection` and local observer `configuration`, including the byte
+length and SHA-256 of each retained file. Pin the qualification
 [observer entry](../qualification/funding-spv-local-observer-cli.mjs), the
 [process owner](../src/zenon/funding-spv-local-observer.js) and the
 [expectations builder](../src/zenon/funding-spv-commitment-expectations.js) in
