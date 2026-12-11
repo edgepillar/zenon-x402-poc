@@ -716,7 +716,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         save(outdir / (name + ".process.private.json"), report)
 
 
-def funding_spv_payload(commands, selected_fixture):
+def funding_spv_payload(commands, selected_fixture, observer_preparation):
     def unique(pairs):
         result = dict(pairs)
         require(len(result) == len(pairs))
@@ -740,31 +740,51 @@ def funding_spv_payload(commands, selected_fixture):
     original = decode(commit["input"]["originalGrantQueryProfile"])["originalPayment"]
     require(encode(original["expectedPins"], sort_keys=True) == encode(commit["input"]["expectedPins"], sort_keys=True)
             and encode(original, sort_keys=True) == encode(handoff["input"]["originalPayment"], sort_keys=True))
+    evidence = decode(observer_preparation)["attestation"]["request"]["unsignedFundingEvidence"]
+    inclusion = evidence["inclusionEvidence"]
+    payment_hash = original["expectedPins"]["binding"]["paymentHash"]
+    require(inclusion["state"] == "MOMENTUM_INCLUDED" and inclusion["transactionHash"] == payment_hash
+            and evidence["transactionId"] == "zenontx:" + payment_hash
+            and encode(selection["chainProfile"], sort_keys=True) == encode(evidence["chainProfile"], sort_keys=True))
+    tip = selection["verificationTip"]
+    require(type(tip) is dict and set(tip) == {"hash", "height"}
+            and type(tip["hash"]) is str and re.fullmatch(r"[0-9a-f]{64}", tip["hash"]) is not None
+            and tip["hash"] != "0" * 64)
+    height = selection["commitmentMomentumHeight"]
+    confirmations = inclusion["observedConfirmations"]
+    require(type(height) is int and height > 0 and type(tip["height"]) is int
+            and height <= tip["height"] <= 9007199254740991
+            and type(inclusion["momentumHeight"]) is int and height == inclusion["momentumHeight"]
+            and type(confirmations) is int and confirmations == tip["height"] - height + 1)
     timeout = configuration["childTimeoutMs"]
     require(type(timeout) is int and 1 <= timeout <= 60000)
     payload = encode(dict(input=dict(serializedCheckpoint=original["serializedCheckpoint"],
                                      expectedPins=original["expectedPins"], selection=selection),
                           configuration=configuration)) + b"\n"
     require(len(payload) <= FUNDING_SPV_INPUT_CAP)
-    return payload, (2 * timeout + 3000) / 1000
+    return payload, (2 * timeout + 3000) / 1000, tip
 
 
-def observe_selected_funding_spv(node, repo, outdir, scratch, commands, selected, deadline, environment):
-    payload, seconds = funding_spv_payload(commands, selected)
+def observe_selected_funding_spv(node, repo, outdir, scratch, commands, selected, observer_preparation, deadline, environment):
+    payload, seconds, tip = funding_spv_payload(commands, selected, observer_preparation)
     require(time.monotonic() + seconds < deadline)
     bounded_stage(node, repo, outdir, payload, deadline,
                   {**environment, "SPV_TASK_SCRATCH": str(scratch)}, "funding-spv-local")
     expected = b'{"version":1,"status":"CONTENT_INCLUSION_OBSERVED","authority":"NONE"}\n'
     require(checked(outdir / "funding-spv-local.stdout.private.json", 1024, True) == expected)
-    return {"result": json.loads(expected), "selectionPin": pin(selected), "inputPin": pin(payload)}
+    return {"result": json.loads(expected), "selectionPin": pin(selected), "inputPin": pin(payload),
+            "verificationTipPin": pin(canonical_line(tip))}, tip
 
 
-def prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider):
-    payload = canonical_line({key: data[key].decode("utf-8")
-                              for key in ("providerProfile", "providerActivation", "observerPreparation")})
-    bounded_stage(node, repo, outdir, payload, deadline, environment, "observer-preparation", peer=provider)
-    expected = b'{"authority":"NONE","status":"RETAINED_OBSERVER_READY","version":1}\n'
-    require(checked(outdir / "observer-preparation.stdout.private.json", 4096, True) == expected)
+def prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider, spv_tip=None):
+    payload = {key: data[key].decode("utf-8")
+               for key in ("providerProfile", "providerActivation", "observerPreparation")}
+    expected = {"authority": "NONE", "status": "RETAINED_OBSERVER_READY", "version": 1}
+    if spv_tip is not None:
+        payload["spvVerificationTip"] = spv_tip
+        expected["spvThresholdMatched"] = True
+    bounded_stage(node, repo, outdir, canonical_line(payload), deadline, environment, "observer-preparation", peer=provider)
+    require(checked(outdir / "observer-preparation.stdout.private.json", 4096, True) == canonical_line(expected))
 
 
 def main():
@@ -829,13 +849,14 @@ def main():
     require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
             and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
     funding_spv = {}
+    spv_tip = None
     if spv_selected:
         selected = checked(scratch / "funding-spv.json", FUNDING_SPV_INPUT_CAP, True)
         require(pin(selected) == manifest["fixturePins"]["fundingSpv"])
         verify_sources(repo, manifest["sourcePins"], FUNDING_SPV_SOURCE_PINS)
         require(binary_pin(node) == expected_node)
-        funding_spv["fundingSpvObservation"] = observe_selected_funding_spv(
-            node, repo, outdir, scratch, data["commands"], selected, deadline, environment)
+        funding_spv["fundingSpvObservation"], spv_tip = observe_selected_funding_spv(
+            node, repo, outdir, scratch, data["commands"], selected, data["observerPreparation"], deadline, environment)
     # Explicitly initialize only the selected new private journal. The known
     # close/exit barrier precedes the provider's opener for that same journal.
     verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
@@ -850,7 +871,9 @@ def main():
     def prepare_observer():
         verify_sources(repo, manifest["sourcePins"])
         require(binary_pin(node) == expected_node)
-        prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider)
+        prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider, spv_tip)
+        if spv_tip is not None:
+            funding_spv["fundingSpvObservation"]["providerFirstThresholdMatched"] = True
 
     try:
         require(pin(tls) == manifest["fixturePins"]["providerTls"])

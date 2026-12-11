@@ -160,59 +160,87 @@ def dialogue(reply_count, activate=False, *, marker=CLOSED):
     return Transcript(steps + closed_streams(marker)), commands, expected
 
 
+def funding_spv_fixture():
+    chain = {"version": 1, "chainIdentifier": "100", "genesisMomentumHash": "c" * 64}
+    original = {"serializedCheckpoint": "synthetic checkpoint", "expectedPins": {"binding": {"paymentHash": "a" * 64}}}
+    selection = {"chainProfile": chain, "commitmentMomentumHeight": 22,
+                 "verificationTip": {"hash": "b" * 64, "height": 23}}
+    evidence = {"chainProfile": chain, "transactionId": "zenontx:" + "a" * 64,
+                "inclusionEvidence": {"state": "MOMENTUM_INCLUDED", "transactionHash": "a" * 64,
+                                      "momentumHeight": 22, "observedConfirmations": 2}}
+    observer = {"attestation": {"request": {"unsignedFundingEvidence": evidence}}}
+    return original, {"selection": selection, "configuration": {"childTimeoutMs": 100}}, observer
+
+
 class ExchangeTests(unittest.TestCase):
     def test_funding_spv_observes_one_selected_original_with_a_bounded_stage(self):
         observe = runpy.run_path(str(HARNESS))["observe_selected_funding_spv"]
-        pins = {"binding": {"paymentHash": "a" * 64}}
-        original = {"serializedCheckpoint": "synthetic checkpoint", "expectedPins": pins}
+        original, fixture, observer = funding_spv_fixture()
+        pins = original["expectedPins"]
         commit = {"operation": "commit", "input": {"expectedPins": pins,
                   "originalGrantQueryProfile": json.dumps({"originalPayment": original})}}
         handoff = {"operation": "handoff", "input": {"originalPayment": original}}
         commands = b"".join(json.dumps(frame).encode() + b"\n" for frame in
                             [{"operation": "prepare"}, commit, {"operation": "submitFunding"}, handoff])
-        selected = json.dumps({"selection": {"commitmentMomentumHeight": 22},
-                               "configuration": {"childTimeoutMs": 100}}).encode()
+        selected = json.dumps(fixture).encode()
+        preparation = json.dumps(observer).encode()
         expected = b'{"version":1,"status":"CONTENT_INCLUSION_OBSERVED","authority":"NONE"}\n'
         stage, read = Mock(), Mock(return_value=expected)
         scratch, outdir = Path("/synthetic"), Path("/synthetic/out")
         with patch.dict(observe.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0),
                                              "bounded_stage": stage, "checked": read}):
-            observation = observe("node", Path("/repo"), outdir, scratch, commands, selected, 20, {"LANG": "C"})
+            observation, tip = observe("node", Path("/repo"), outdir, scratch, commands, selected, preparation, 20, {"LANG": "C"})
             stage.assert_called_once()
             payload = stage.call_args.args[3]
-            self.assertEqual(json.loads(payload)["input"], {**original, "selection": {"commitmentMomentumHeight": 22}})
+            self.assertEqual(json.loads(payload)["input"], {**original, "selection": fixture["selection"]})
             self.assertEqual(stage.call_args.args[5:], ({"LANG": "C", "SPV_TASK_SCRATCH": str(scratch)}, "funding-spv-local"))
             read.assert_called_once_with(outdir / "funding-spv-local.stdout.private.json", 1024, True)
             self.assertEqual(observation["result"], json.loads(expected))
             self.assertEqual(observation["inputPin"], observe.__globals__["pin"](payload))
             self.assertEqual(observation["selectionPin"], observe.__globals__["pin"](selected))
+            self.assertEqual(tip, fixture["selection"]["verificationTip"])
+            self.assertEqual(observation["verificationTipPin"], observe.__globals__["pin"](observe.__globals__["canonical_line"](tip)))
 
             stage.reset_mock()
             with self.assertRaises(ValueError):
-                observe("node", Path("/repo"), outdir, scratch, commands, selected, 2, {})
+                observe("node", Path("/repo"), outdir, scratch, commands, selected, preparation, 2, {})
             stage.assert_not_called()
             read.return_value = expected[:-1]
             with self.assertRaises(ValueError):
-                observe("node", Path("/repo"), outdir, scratch, commands, selected, 20, {})
+                observe("node", Path("/repo"), outdir, scratch, commands, selected, preparation, 20, {})
             stage.assert_called_once()
 
     def test_funding_spv_refuses_mismatched_original_pins_and_duplicate_selection(self):
         payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]
-        original = {"serializedCheckpoint": "original", "expectedPins": {"binding": "pinned"}}
+        original, fixture, observer = funding_spv_fixture()
         commit = {"operation": "commit", "input": {"expectedPins": original["expectedPins"],
                   "originalGrantQueryProfile": json.dumps({"originalPayment": original})}}
-        selected = b'{"selection":{},"configuration":{"childTimeoutMs":100}}'
+        selected = json.dumps(fixture).encode()
+        preparation = json.dumps(observer).encode()
 
         def commands(retained):
             return b"{}\n" + json.dumps(commit).encode() + b"\n{}\n" + json.dumps(
                 {"operation": "handoff", "input": {"originalPayment": retained}}).encode() + b"\n"
 
-        self.assertEqual(json.loads(payload(commands(original), selected)[0])["input"]["serializedCheckpoint"], "original")
+        self.assertEqual(json.loads(payload(commands(original), selected, preparation)[0])["input"]["serializedCheckpoint"],
+                         original["serializedCheckpoint"])
         for changed in ({**original, "serializedCheckpoint": "changed"}, {**original, "expectedPins": {"binding": "foreign"}}):
             with self.assertRaises(ValueError):
-                payload(commands(changed), selected)
+                payload(commands(changed), selected, preparation)
         with self.assertRaises(ValueError):
-            payload(commands(original), b'{"selection":{},"configuration":{},"selection":{}}')
+            payload(commands(original), b'{"selection":{},"configuration":{},"selection":{}}', preparation)
+
+        selection = fixture["selection"]
+        for changed in ({**selection, "chainProfile": {**selection["chainProfile"], "chainIdentifier": "101"}},
+                        {**selection, "commitmentMomentumHeight": 21},
+                        {**selection, "verificationTip": {**selection["verificationTip"], "height": 22}},
+                        {**selection, "verificationTip": {**selection["verificationTip"], "height": 24}}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                payload(commands(original), json.dumps({**fixture, "selection": changed}).encode(), preparation)
+        evidence = observer["attestation"]["request"]["unsignedFundingEvidence"]
+        evidence["transactionId"] = "zenontx:" + "f" * 64
+        with self.assertRaises(ValueError):
+            payload(commands(original), selected, json.dumps(observer).encode())
 
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
@@ -432,6 +460,13 @@ class ExchangeTests(unittest.TestCase):
             read.return_value = marker.replace(b"READY", b"PREPARED")
             with self.assertRaises(ValueError):
                 stage("node", Path("/repo"), outdir, data, 5, {}, provider)
+            tip = {"hash": "b" * 64, "height": 23}
+            read.return_value = marker
+            with self.assertRaises(ValueError):
+                stage("node", Path("/repo"), outdir, data, 5, {}, provider, tip)
+            read.return_value = scope["canonical_line"]({**json.loads(marker), "spvThresholdMatched": True})
+            stage("node", Path("/repo"), outdir, data, 5, {}, provider, tip)
+            self.assertEqual(json.loads(run.call_args.args[3])["spvVerificationTip"], tip)
 
     def test_one_reply_followed_by_close_can_finish(self):
         self.check_completion(1)

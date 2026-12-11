@@ -259,7 +259,10 @@ check('structurally-valid-placeholder-proofs-are-refused-by-the-fixed-verifier',
 check('observer-preparation-commits-the-preselected-envelope-once-and-closes-before-ready', async () => {
   const { scratch, input } = await createLinuxObserverPreparationDataFixture();
   const selected = selectObserverPreparation(input, scratch, 1_000_005);
-  for (const outcome of ['clean', 'foreign', 'not-prepared', 'wrong-attestation', 'refused-envelope', 'close-unknown']) {
+  const { momentumHeight, observedConfirmations } = selected.attestation.request.unsignedFundingEvidence.inclusionEvidence;
+  const tip = { height: momentumHeight + observedConfirmations - 1, hash: 'e'.repeat(64) };
+  for (const outcome of ['clean', 'foreign', 'not-prepared', 'wrong-attestation', 'refused-envelope', 'close-unknown',
+    'spv-match', 'spv-wrong-hash', 'spv-missing-threshold', 'spv-wrong-depth']) {
     const trace = [];
     let step = 0;
     const store = {
@@ -267,6 +270,8 @@ check('observer-preparation-commits-the-preselected-envelope-once-and-closes-bef
         return { recordKey: selected.database.expectedRecordKey, state: {
           target: { transactionId: outcome === 'foreign' ? 'foreign' : selected.transactionId },
           revision: step === 0 ? 0 : 4,
+          firstThreshold: step === 0 || outcome === 'spv-missing-threshold' ? null
+            : { checkpoint: { ...tip, hash: outcome === 'spv-wrong-hash' ? 'f'.repeat(64) : tip.hash } },
         }, outbox: { status: step === 0 || outcome === 'not-prepared' ? 'NONE' : 'PREPARED',
           revision: 1 } };
       },
@@ -298,14 +303,23 @@ check('observer-preparation-commits-the-preselected-envelope-once-and-closes-bef
       },
       check() {},
       nowEpochSeconds: () => 1_000_005,
+      spvVerificationTip: outcome === 'spv-wrong-depth' ? { ...tip, height: tip.height + 1 }
+        : outcome.startsWith('spv-') ? tip : null,
     };
     if (outcome === 'clean') assert.deepEqual(prepareSelectedObserver(selected, ports),
       { version: 1, status: 'RETAINED_OBSERVER_READY', authority: 'NONE' });
+    else if (outcome === 'spv-match') assert.deepEqual(prepareSelectedObserver(selected, ports),
+      { version: 1, status: 'RETAINED_OBSERVER_READY', authority: 'NONE', spvThresholdMatched: true });
     else assert.throws(() => prepareSelectedObserver(selected, ports));
+    if (outcome === 'spv-wrong-depth') {
+      assert.deepEqual(trace, []);
+      continue;
+    }
     assert.deepEqual(trace, ['open',
       ...(outcome === 'foreign' ? [] : ['apply', 'apply']),
       ...(['foreign', 'not-prepared'].includes(outcome) ? [] : ['peek']),
-      ...(['foreign', 'not-prepared', 'wrong-attestation'].includes(outcome) ? [] : ['commit']), 'close']);
+      ...(['foreign', 'not-prepared', 'wrong-attestation', 'spv-wrong-hash', 'spv-missing-threshold']
+        .includes(outcome) ? [] : ['commit']), 'close']);
   }
 });
 

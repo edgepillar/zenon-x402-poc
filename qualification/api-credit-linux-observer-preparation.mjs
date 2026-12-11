@@ -167,7 +167,14 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
 
 // The fixed CLI is the only caller supplying native ports. An unknown attempt
 // withholds success and never repeats an operation or opens a second handle.
-export function prepareSelectedObserver(selection, { open, createProducer, check, nowEpochSeconds }) {
+export function prepareSelectedObserver(selection, { open, createProducer, check, nowEpochSeconds, spvVerificationTip = null }) {
+  if (spvVerificationTip !== null) {
+    exact(spvVerificationTip, ['hash', 'height']);
+    const { hash, height } = spvVerificationTip;
+    const { momentumHeight, observedConfirmations } = selection.attestation.request.unsignedFundingEvidence.inclusionEvidence;
+    requireThat(typeof hash === 'string' && hash.length === 64 && /^[0-9a-f]{64}$/u.test(hash)
+      && hash !== '0'.repeat(64) && revision(height) && height === momentumHeight + (observedConfirmations - 1));
+  }
   check();
   const store = open(selection.database);
   try {
@@ -192,6 +199,10 @@ export function prepareSelectedObserver(selection, { open, createProducer, check
       && prepared.state.revision === observerRevision && prepared.outbox.revision === outboxRevision
       && prepared.outbox.status === 'PREPARED');
     requireThat(canonicalJson(store.peekPreparedAttestation()) === canonicalJson(request));
+    if (spvVerificationTip !== null) {
+      const threshold = prepared.state.firstThreshold?.checkpoint;
+      requireThat(threshold?.height === spvVerificationTip.height && threshold.hash === spvVerificationTip.hash);
+    }
     check();
     const committed = store.commitAuthenticatedEnvelope({ expectedObserverRevision: observerRevision,
       expectedOutboxRevision: outboxRevision, attestationId: envelope.attestationId, envelope,
@@ -201,7 +212,8 @@ export function prepareSelectedObserver(selection, { open, createProducer, check
     requireThat(store.close() === undefined);
   }
   check();
-  return { version: 1, status: 'RETAINED_OBSERVER_READY', authority: 'NONE' };
+  return { version: 1, status: 'RETAINED_OBSERVER_READY', authority: 'NONE',
+    ...(spvVerificationTip === null ? {} : { spvThresholdMatched: true }) };
 }
 
 async function run() {
@@ -219,13 +231,14 @@ async function run() {
   requireThat(input.version === 1 && revision(input.maximumOpenMs) && input.maximumOpenMs >= 1 && input.maximumOpenMs <= 120000);
   const check = () => requireThat(performance.now() - started < input.maximumOpenMs);
   const nowEpochSeconds = () => Math.floor(Date.now() / 1000);
-  const selection = selectObserverPreparation(input.selection, process.env.SPV_TASK_SCRATCH, nowEpochSeconds());
+  const { spvVerificationTip = null, ...observerInput } = input.selection;
+  const selection = selectObserverPreparation(observerInput, process.env.SPV_TASK_SCRATCH, nowEpochSeconds());
   check();
   const { openZenonFundingObserverSqliteStore } = await import('../src/service-credit-zenon-funding-observer-sqlite-store.js');
   const { createZenonFundingObservationProducer } = await import('../src/service-credit-zenon-funding-observation-producer.js');
   const receipt = prepareSelectedObserver(selection, {
     open: openZenonFundingObserverSqliteStore, createProducer: createZenonFundingObservationProducer,
-    check, nowEpochSeconds,
+    check, nowEpochSeconds, spvVerificationTip,
   });
   process.stdout.write(canonicalJson(receipt) + '\n');
 }

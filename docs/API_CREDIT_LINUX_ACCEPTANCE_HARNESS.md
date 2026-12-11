@@ -319,14 +319,23 @@ exact staged expectations for the same original, as described in the
 [local SPV contract](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md).
 
 The runner joins the independently pinned COMMIT original to the same
-HANDOFF after the normal public preflight. The fixed observer reads the local
-bundle and verifies the selected genesis and context before provider startup
-or credential loading. The stage must complete with its exact one-target
-success output within the managed deadline. The private report records the
-observed inclusion and the selection and input pins. The authority stays
-`NONE`. Active-rule acceptance, signature authentication, canonicality and
-finality still need separate evidence. Manifest version 9 selects the
-flow without the SPV stage.
+HANDOFF after the normal public preflight. Before starting the SPV observer,
+the harness checks that the attestation and SPV selection use the same chain,
+original transaction and inclusion height. Select the SPV verification tip at
+the attestation's first confirmation threshold. Its height must match the
+inclusion height plus the reported confirmation count minus one.
+
+The fixed observer verifies the bundle, genesis, context and selected tip
+before provider startup or credential loading. After funding returns BOUND,
+the provider observer must reach the same first-threshold checkpoint hash and
+height when replaying the retained observations. A mismatch withholds the
+attestation commit and prevents the ACTIVATE command. The private report
+records the selected tip's digest and the checkpoint comparison. The SPV
+consumer checks the commitment by height and the tip by hash and height. The
+commitment Momentum hash itself still comes from the provider observation.
+The authority stays `NONE`. Active-rule acceptance, signature authentication,
+canonicality and finality still need separate evidence. Manifest version 9
+selects the flow without the SPV stage.
 
 Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed
