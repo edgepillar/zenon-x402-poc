@@ -111,6 +111,7 @@ export function buildFundingSpvLocalInvocation(configuration, scratchPath, conte
   return Object.freeze({
     executable: observer.path,
     observerSha256: observer.sha256,
+    childExecutables: Object.freeze([verifier.path, consumer.path]),
     genesisConfig,
     retainedInputs: Object.freeze([protocolProfile, schedule, state, bundle]),
     expectationsPath,
@@ -138,13 +139,35 @@ async function requireFileIdentity(filename, before) {
   if (await realpath(filename) !== filename || !sameFile(before, await lstat(filename, { bigint: true }))) reject();
 }
 
+async function requireScratchIdentity(filename, before = null) {
+  const info = await lstat(filename, { bigint: true });
+  if (!info.isDirectory() || info.uid !== BigInt(process.getuid())
+      || (info.mode & 0o777n) !== 0o700n || await realpath(filename) !== filename
+      || (before !== null && (info.dev !== before.dev || info.ino !== before.ino
+        || info.gid !== before.gid || info.mode !== before.mode))) reject();
+  return info;
+}
+
+function requireRegularFile(info, cap) {
+  if (!info.isFile() || info.size <= 0n || info.size > BigInt(cap)
+      || info.nlink !== 1n || (info.mode & 0o022n) !== 0n) reject();
+}
+
+// The pinned observer checks the child executables' bytes. Retain their
+// identities in the outer owner for the entire observer invocation.
+async function captureChildExecutable(filename) {
+  const before = await lstat(filename, { bigint: true });
+  requireRegularFile(before, MAX_BINARY_BYTES);
+  if ((before.mode & 0o111n) === 0n) reject();
+  return { filename, before };
+}
+
 async function checkedFile(filename, cap, verify) {
   if (await realpath(filename) !== filename) reject();
   const file = await open(filename, OPEN_FLAGS);
   try {
     const before = await file.stat({ bigint: true });
-    if (!before.isFile() || before.size <= 0n || before.size > BigInt(cap)
-        || before.nlink !== 1n || (before.mode & 0o022n) !== 0n) reject();
+    requireRegularFile(before, cap);
     await verify(file, before);
     if (!sameFile(before, await file.stat({ bigint: true }))) reject();
     await requireFileIdentity(filename, before);
@@ -213,14 +236,14 @@ export async function observeFundingSpvCommitmentFromLocalBundle(input, configur
   return observeFundingSpvCommitment(input, async selection => {
     const scratch = path(process.env.SPV_TASK_SCRATCH);
     const invocation = buildFundingSpvLocalInvocation(configuration, scratch, selection.contextFingerprint);
-    const info = await lstat(scratch);
-    if (!info.isDirectory() || info.uid !== process.getuid()
-        || (info.mode & 0o777) !== 0o700 || await realpath(scratch) !== scratch) reject();
+    const scratchIdentity = await requireScratchIdentity(scratch);
     const checked = [await checkGenesisAnchor(invocation.genesisConfig, chainProfile)];
     for (const reference of invocation.retainedInputs) checked.push(await checkHashedFile(reference));
     checked.push(await checkExpectations(invocation.expectationsPath, Buffer.from(selection.expectationsJson)));
     checked.push(await checkHashedFile({ path: invocation.executable, sha256: invocation.observerSha256 }, true));
+    for (const filename of invocation.childExecutables) checked.push(await captureChildExecutable(filename));
     for (const { filename, before } of checked) await requireFileIdentity(filename, before);
+    await requireScratchIdentity(scratch, scratchIdentity);
 
     const started = performance.now();
     const running = execute(invocation.executable, invocation.argv, {
@@ -233,6 +256,7 @@ export async function observeFundingSpvCommitmentFromLocalBundle(input, configur
     });
     const { stdout } = await running;
     for (const { filename, before } of checked) await requireFileIdentity(filename, before);
+    await requireScratchIdentity(scratch, scratchIdentity);
     if (performance.now() - started >= invocation.timeoutMs) reject();
     const { child } = running;
     return {

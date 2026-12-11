@@ -98,9 +98,13 @@ and after the observer invocation and withholds the result if one changes.
 It also checks the genesis chain identifier, height one, and hash against
 the retained funding profile. For a checkpoint anchor, the generic observer
 entry requires the caller to establish the chain and genesis relationship
-independently. The local owner checks the observer binary before launch.
+independently. The local owner checks the observer binary before launch
+and compares all three executable identities before and after the invocation.
 The observer checks the verifier and consumer digests and applies the
-selected trust and retention policy and the independent context pin.
+selected trust and retention policy and the independent context pin. The
+local owner also checks that the private staging directory keeps its device,
+inode, ownership and mode. The observer may create and remove files there
+during a successful invocation.
 
 The owner passes only the local bundle and fixed commitment command. It
 caps each outer output stream at 1,024 bytes, captures the actual status
