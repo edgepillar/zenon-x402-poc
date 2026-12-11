@@ -1808,16 +1808,34 @@ test('captured exercised intrinsics and inherited setters survive bounded poison
   await secondOwner.close();
 });
 
-const CALLBACK_CRASH_SOURCE = String.raw`
+const EXECUTION_CUTPOINT_SOURCE = String.raw`
+  import { writeSync } from 'node:fs';
   import { ServiceCreditSqliteStore } from './src/service-credit-sqlite-store.js';
   import { createDurableServiceCreditExecutionOwner } from './src/service-credit-durable-execution-owner.js';
-  process.on('message', message => {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  process.once('message', message => {
+    let callbackCalls = 0;
+    function stopAtCutpoint() {
+      const marker = JSON.stringify({ cutpoint: message.cutpoint, callbackCalls }) + '\n';
+      if (writeSync(3, marker) !== Buffer.byteLength(marker)) process.exit(2);
+      // Stay inside the selected callback or post-COMMIT hook until the parent
+      // has observed the marker and stopped this owned execution process.
+      Atomics.wait(pause, 0, 0, 10000);
+      process.exit(3);
+    }
     const store = ServiceCreditSqliteStore.openExisting({
       databasePath: message.databasePath,
       allowedRoot: message.allowedRoot,
       busyTimeoutMs: 10000,
       now: () => message.now,
       deriveCost: () => message.cost,
+      testHooks: {
+        afterCommit({ operation, changed }) {
+          if (message.cutpoint === 'completion-committed' && operation === 'completeDurableExecution' && changed) {
+            stopAtCutpoint();
+          }
+        },
+      },
     });
     const owner = createDurableServiceCreditExecutionOwner({
       store,
@@ -1827,60 +1845,75 @@ const CALLBACK_CRASH_SOURCE = String.raw`
         cancel: () => undefined,
       },
       execute: () => {
-        process.send({ type: 'callback-started' });
-        return new Promise(() => {});
+        callbackCalls++;
+        if (message.cutpoint === 'callback-started') stopAtCutpoint();
+        return { resultCode: 'owner.committed-before-stop' };
       },
     });
-    void owner.run(message.input);
+    // Completing normally or refusing without the expected boundary is a test failure.
+    owner.run(message.input).then(() => process.exit(4), () => process.exit(4));
   });
 `;
 
-function crashDuringCallback(config, input) {
+function interruptOwnedExecution(config, input, cutpoint, signal) {
+  assert.ok(['callback-started', 'completion-committed'].includes(cutpoint));
+  signal.throwIfAborted();
   return new Promise((resolveCrash, rejectCrash) => {
     const child = spawn(process.execPath, [
       '--input-type=module',
       '--eval',
-      CALLBACK_CRASH_SOURCE,
+      EXECUTION_CUTPOINT_SOURCE,
     ], {
-      cwd: process.cwd(),
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      cwd: new URL('..', import.meta.url),
+      stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'ipc'],
     });
-    let started = false;
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      rejectCrash(new Error('callback crash timeout'));
-    }, 15_000);
-    child.on('error', error => {
+    const expected = JSON.stringify({ cutpoint, callbackCalls: 1 }) + '\n';
+    let received = '', stopped = false, failure = null;
+    const timer = setTimeout(() => fail(new Error('execution cutpoint timeout')), 15_000);
+    const onAbort = () => fail(new Error('execution cutpoint cancelled'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    function stop() {
+      if (stopped || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+      stopped = true;
+      if (!child.kill('SIGKILL')) fail(new Error('execution cutpoint stop refused'));
+    }
+    function fail(error) {
+      if (failure === null) failure = error;
+      stop();
+    }
+    child.on('error', fail);
+    child.stdio[3].on('error', fail);
+    child.stdio[3].on('data', chunk => {
+      if (failure !== null) return;
+      if (received.length + chunk.length > expected.length) return fail(new Error('oversized execution cutpoint marker'));
+      received += chunk.toString('utf8');
+      if (!expected.startsWith(received)) return fail(new Error('wrong execution cutpoint marker'));
+      if (received === expected) stop();
+    });
+    child.once('close', (code, exitSignal) => {
       clearTimeout(timer);
-      rejectCrash(error);
-    });
-    child.on('message', message => {
-      if (message?.type !== 'callback-started') return;
-      started = true;
-      child.kill('SIGKILL');
-    });
-    child.on('exit', (code, signal) => {
-      clearTimeout(timer);
-      if (started && code === null && signal === 'SIGKILL') resolveCrash();
-      else rejectCrash(new Error('callback child did not reach crash boundary'));
+      signal.removeEventListener('abort', onAbort);
+      if (failure !== null) rejectCrash(failure);
+      else if (received === expected && stopped && code === null && exitSignal === 'SIGKILL') resolveCrash();
+      else rejectCrash(new Error('execution child did not stop at the selected cutpoint'));
     });
     child.send({
       databasePath: config.databasePath,
       allowedRoot: config.allowedRoot,
       now: NOW,
       cost: 2,
-      input,
-    });
+      input, cutpoint,
+    }, error => { if (error) fail(error); });
   });
 }
 
 test('process death during callback leaves explicit restart recovery outside the owner', async t => {
   const ledger = initializedLedger(t);
   ledger.store.close();
-  await crashDuringCallback(ledger.config, {
+  await interruptOwnedExecution(ledger.config, {
     request: request(ledger.activeGrant.grantId),
     selectedDurationMs: 1_000,
-  });
+  }, 'callback-started', t.signal);
   const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
   t.after(() => safeClose(reopened));
   const before = reopened.getDurableExecutionSnapshot();
@@ -1895,6 +1928,41 @@ test('process death during callback leaves explicit restart recovery outside the
     grantId: ledger.activeGrant.grantId,
     requestId: 'request.owner.1',
   }).state, REQUEST_STATE.OUTCOME_UNKNOWN);
+});
+
+test('process death after durable completion reopens the exact original without a second debit', async t => {
+  const ledger = initializedLedger(t);
+  ledger.store.close();
+  const grantId = ledger.activeGrant.grantId;
+  const original = { request: request(grantId), selectedDurationMs: 1_000 };
+  const key = { grantId, requestId: original.request.requestId };
+  await interruptOwnedExecution(ledger.config, original, 'completion-committed', t.signal);
+
+  const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
+  t.after(() => safeClose(reopened));
+  const prior = reopened.load(), committed = reopened.getDurableExecutionSnapshot();
+  const expected = { statusCode: 200, contentType: 'application/json', resultCode: 'owner.committed-before-stop' };
+  assert.equal(committed.revision, ledger.initialized.revision + 3);
+  assert.equal(committed.executionState.executions.length, 1);
+  assert.equal(committed.executionState.executions[0].terminalClassification, 'SUCCEEDED');
+  assert.equal(reopened.getRequest(key).state, REQUEST_STATE.SUCCEEDED);
+  assert.deepEqual(reopened.getRequest(key).cachedResult, expected);
+  const grantView = reopened.getGrant(grantId);
+  assert.deepEqual([grantView.availableUnits, grantView.heldUnits, grantView.consumedUnits], [98, 0, 2]);
+
+  let replayCalls = 0;
+  const reader = createDurableServiceCreditExecutionOwner({
+    store: reopened,
+    execute: () => { replayCalls++; return callbackResult('unexpected.repeat'); },
+  });
+  try {
+    assert.deepEqual(await reader.run(original), { status: 'CACHED_SUCCESS', cachedResult: expected });
+    assert.equal(replayCalls, 0);
+    assert.deepEqual(reopened.load(), prior);
+    assert.deepEqual(reopened.getDurableExecutionSnapshot(), committed);
+  } finally {
+    await reader.close();
+  }
 });
 
 const PROCESS_RACE_SOURCE = String.raw`

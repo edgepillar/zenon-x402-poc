@@ -90,3 +90,13 @@ callback or write. The native integration draft requires 50 complete rounds
 on Node 24.19.0 and reports how many passed if an earlier round fails.
 The declared-memory suite checks 100 alternating winner schedules. Those
 checks do not execute SQLite or establish native contention behavior.
+
+The native execution-owner suite also selects two interruption points in an
+owned test process. A bounded pipe marker identifies callback entry or the
+return from SQLite COMMIT inside the completion hook. The parent waits for
+the selected child to stop before reopening. Callback interruption retains
+an unresolved execution for explicit restart recovery. Completion interruption
+requires the exact cached result, the original single debit and an unchanged
+ledger across replay in the reopening process. These tests cover local process
+loss in the candidate. Hardware power-loss and Linux product acceptance remain
+unqualified.
