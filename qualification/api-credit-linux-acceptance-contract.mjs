@@ -16,6 +16,7 @@ const NAMES = ['runProfile', 'commands', 'runReplies', 'recoveryProfile', 'recov
 const CAPS = [262144, 2097152, 2097152, 65536, 4096];
 const EXPECTED_PHASES = ['AWAITING_INDEPENDENT_PINS', 'LOCAL_STORE_READBACK_MATCHED',
   'FUNDING_INTAKE_BOUND', 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED'];
+export const EXECUTION_RECEIPT_TEMPLATE = 'sha256:' + '0'.repeat(64);
 function fail() { throw new TypeError('API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT'); }
 function same(a, b) { if (canonicalJson(a) !== canonicalJson(b)) fail(); }
 function freeze(value) {
@@ -121,6 +122,8 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
       }
     }
     if (requestIds.size !== 100) fail();
+    const receiptTemplates = service.filter(result => result.resultCode === EXECUTION_RECEIPT_TEMPLATE).length;
+    if (receiptTemplates !== 0 && receiptTemplates !== service.length) fail();
     recovery = decodeApiCreditRecoveryInspectionProfile(texts.recoveryProfile);
     const retained = consumeApiCreditRecoveryInspectionProfile(recovery), rawRecovery = json(texts.recoveryProfile, CAPS[3]);
     same(rawRecovery.selection, handoff);
@@ -140,6 +143,7 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
     for (const name of NAMES) inputs[name] = F({ bytes: Buffer.byteLength(texts[name]), sha256: createHash('sha256').update(texts[name]).digest('hex') });
     return F({ version: 1, status: 'PREFLIGHT_PASS', inputPins: F(inputs), commandFrames: 106, runReplyFrames: 105,
       distinctRequests: 100, exactReplays: 1, freshReadProcesses: 1, credentialProcesses: 1,
+      receiptCodesDeferred: receiptTemplates === service.length,
       candidatePinsAutomaticallyAdopted: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   } catch { fail(); }
   finally {

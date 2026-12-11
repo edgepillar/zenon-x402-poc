@@ -120,7 +120,7 @@ class Transcript:
         assert self.steps.popleft() == ("activate", b"")
         self.activations += 1
 
-    def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False):
+    def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None):
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -138,7 +138,7 @@ class Transcript:
             "fresh_file": self.open_file, "save": self.save,
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
-                           commands, expected, 100, 5, {}, peer)
+                           commands, expected, 100, 5, {}, peer, receipts)
 
 
 def closed_streams(marker=CLOSED):
@@ -455,6 +455,52 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(ports.report["commandsWritten"], 2)
         self.assertEqual(ports.report["repliesMatched"], 1)
         self.assertEqual(ports.report["status"], "UNKNOWN")
+
+    def test_receipt_template_preserves_all_other_bytes_and_exact_replay(self):
+        from hashlib import sha256
+
+        placeholder = self.harness.__globals__["EXECUTION_RECEIPT_TEMPLATE"]
+        codes = [b"sha256:" + sha256(bytes([i])).hexdigest().encode() for i in range(100)]
+        frames = 105
+        commands = [f"command {i:03d}\n".encode() for i in range(frames)] + [CLOSE_COMMAND]
+        expected = [f"reply {i:03d}\n".encode() for i in range(4)]
+        for index in [*range(100), 0]:
+            expected.append(b'{"body":"' + placeholder + b'","code":"' + placeholder
+                            + b'","request":' + str(index).encode() + b'}\n')
+        replies = expected[:4] + [line.replace(placeholder, code)
+                                   for line, code in zip(expected[4:], [*codes, codes[0]], strict=True)]
+
+        def exchange_with(replies):
+            steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
+            for index, (command, reply) in enumerate(zip(commands[:-1], replies, strict=True)):
+                steps.extend((("command", command), ("output", reply)))
+                if index == 2:
+                    steps.append(("activate", b""))
+            steps.append(("command", CLOSE_COMMAND))
+            ports = Transcript(steps + closed_streams())
+            received = []
+            return ports, received
+
+        ports, received = exchange_with(replies)
+        report = ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+        self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
+        self.assertEqual(report["commandsWritten"], 106)
+        self.assertEqual(report["repliesMatched"], 105)
+        self.assertEqual(received, codes)
+        for index, changed in (
+            (4, expected[4]),
+            (4, replies[4].replace(codes[0], codes[1], 1)),
+            (4, replies[4].replace(b'"request":0', b'"request":1')),
+            (104, replies[-1].replace(codes[0], codes[1])),
+        ):
+            with self.subTest(index=index, changed=changed):
+                wrong = list(replies)
+                wrong[index] = changed
+                ports, received = exchange_with(wrong)
+                with self.assertRaises(ValueError):
+                    ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+                self.assertEqual(ports.report["repliesMatched"], index)
+                self.assertEqual(ports.report["status"], "UNKNOWN")
 
     def test_keyless_recorded_result_needs_no_command(self):
         reply = b"recorded\n"

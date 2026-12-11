@@ -27,7 +27,11 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
 2. Exactly 106 command frames: prepare, commit with the ready original-grant
    query, submit funding, original handoff, 100 different service request IDs,
    an exact replay of the first request, and close.
-3. Exactly 105 expected reply frames. Close consumes a command without an ACK.
+3. Exactly 105 reply templates. Close consumes a command without an ACK.
+   Each service reply and the keyless recovery reply use `sha256:` followed
+   by 64 zeroes in the result code and its response body. Review and pin the
+   templates before launch. The execution-receipt product uses the identifier
+   of the completed execution, which includes its actual start time.
 4. A canonical keyless recorded-result inspection profile for the same original
    checkpoint, independently retained pins, payer file, grant, request and proof.
 5. The exact expected historical response, including its no-authority fields.
@@ -72,10 +76,14 @@ provider RUN child receives only its fixed profile/TLS/control/output
 descriptors. Its exact START/LISTENING response must precede the first buyer
 credential read or buyer process launch.
 
-The first buyer application process receives only the fixed RUN arguments. The
-parent waits for each complete exact predeclared reply before sending the next
-command. A mismatch, refusal, unknown result, extra output, broken frame or
-deadline ends advancement. No later command or automatic recovery is sent.
+The first buyer application process receives only the fixed RUN arguments.
+The parent compares the bytes of every reply and waits for the complete
+frame before sending the next command. In the two receipt fields of a service
+reply it permits one identical SHA-256 code in both fields. The replay must
+carry the first request's original code. The parent records the observed
+codes in command order for an independent check after provider shutdown.
+A mismatch, refusal, unknown result, extra output, broken frame or deadline
+ends advancement. No later command or automatic recovery is sent.
 
 After matching buyer reply two (the original funding BOUND response), the
 parent pauses before sending handoff. It sends the single preselected ACTIVATE
@@ -102,7 +110,11 @@ second ledger load; all three revisions and both complete ledger envelopes
 must match. One original grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
-No claimed request count is substituted for those persisted records.
+The verifier derives the receipt code from each hydrated persisted execution
+identity and checks its cached body and result commitment. The digest of the
+ordered receipt codes must match the buyer transcript before a fresh recovery
+process can start. No claimed request count is substituted for persisted
+records.
 
 The same probe process then opens the existing payer spending file using the
 actual four-table grant-recovery owner used by the product. It derives the
@@ -151,7 +163,8 @@ cutpoint has been run, and no new signature is produced by either probe.
 
 The next application process uses only `--recorded-result-fd`
 and `--output-fd`; it receives no credential or service-command input. Its
-same-original cached response must match the selected first response exactly.
+same-original cached response must match the preselected template using the
+first receipt code already verified against the stores.
 Normal process exit is observed; no interruption or hardware durability claim
 is made. Each ledger probe also opens the stopped V6 payer in a read-only
 transaction. The 100 exact payer request strings and recorded result codes must

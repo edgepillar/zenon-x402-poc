@@ -32,6 +32,7 @@ export function captureApiCreditProviderAcceptanceSelection(input){
   try{
     const c=fields(input,[...BASE,...EXTRA]),base={};for(const name of BASE)base[name]=c[name];
     const signer=captureApiCreditSignerAcceptanceSelection(base);
+    if (signer.summary.receiptCodesDeferred !== true) fail('PROVIDER_RECEIPT_TEMPLATE');
     for(const [name,cap]of [['providerProfile',262144],['providerJournalProfile',8192],['providerActivation',1024]])
       if(typeof c[name]!=='string'||Buffer.byteLength(c[name])>cap||Buffer.from(c[name]).toString('utf8')!==c[name])fail();
     stage='PROVIDER_PROFILE';

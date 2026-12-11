@@ -16,7 +16,7 @@ import { fundingGrantCustodyDataFixture } from './funding-grant-custody.behavior
 import { retainedOriginalInputFixture } from './dynamic-plasma-retained-input.fixture.mjs';
 import { createApiCreditLinuxAcceptanceDataFixture } from './api-credit-linux-acceptance.behavior.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
-import { captureApiCreditLinuxAcceptanceFixture } from './api-credit-linux-acceptance-contract.mjs';
+import { captureApiCreditLinuxAcceptanceFixture, EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
 import { captureApiCreditLedgerAcceptanceSelection } from './api-credit-linux-ledger-contract.mjs';
 import { captureApiCreditBudgetAcceptanceSelection } from './api-credit-linux-budget-contract.mjs';
 import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-signer-contract.mjs';
@@ -51,6 +51,13 @@ export async function createApiCreditLinuxProviderDataFixture(){
   commands[3].input={...commands[3].input,originalPayment:copy(d.profile.originalPayment),paymentRequiredHeader:header};
   const prepared=encodeBuyerApiCreditCommandResult(commands[0],frozen({phase:'AWAITING_INDEPENDENT_PINS',packet:d.packet}));
   replies[0]=JSON.parse(prepared);replies[2].result.transactionHash=d.packet.transactionHash;
+  const responseJson = JSON.stringify({ ok: true, resultCode: EXECUTION_RECEIPT_TEMPLATE });
+  for (const reply of replies.slice(4)) {
+    Object.assign(reply.result, { resultCode: EXECUTION_RECEIPT_TEMPLATE, responseJson });
+  }
+  const recovered = JSON.parse(old.recoveryReply);
+  recovered.cachedResult.resultCode = EXECUTION_RECEIPT_TEMPLATE;
+  recovered.responseJson = responseJson;
   for(const command of commands.slice(4,105))command.input.serviceResourceUrl=origin+'/service-credit/v1/execute';
   const recovery=JSON.parse(old.recoveryProfile);recovery.selection=copy(commands[3].input);
   recovery.payerOptions.fundingResourceUrl=url;
@@ -82,7 +89,7 @@ export async function createApiCreditLinuxProviderDataFixture(){
   const activation={version:1,id:'acceptance-activate',operation:'ACTIVATE',argument:{
     observerFileName:'funding-observer-'+d.packet.transactionHash+'.sqlite',recordKey:'sha256:'+'b'.repeat(64)}};
   const input={runProfile:canonicalJson(run),commands:commands.map(c=>encodeBuyerApiCreditCommand(c)).join(''),
-    runReplies:replies.map(r=>canonicalJson(r)+'\n').join(''),recoveryProfile:canonicalJson(recovery),recoveryReply:old.recoveryReply,
+    runReplies:replies.map(r=>canonicalJson(r)+'\n').join(''),recoveryProfile:canonicalJson(recovery),recoveryReply:canonicalJson(recovered)+'\n',
     ledgerProfile:canonicalJson(ledger),signerProfile:canonicalJson(signer),providerProfile:canonicalJson(provider),
     providerJournalProfile:canonicalJson(journal),providerActivation:canonicalJson(activation)};
   // Keep failures attributable to their actual pure codec layer rather than

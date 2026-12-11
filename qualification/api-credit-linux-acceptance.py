@@ -44,6 +44,8 @@ FUNDING_SPV_ENTRY = "qualification/funding-spv-local-observer-cli.mjs"
 FUNDING_SPV_SOURCE_PINS = frozenset({FUNDING_SPV_ENTRY, "src/zenon/funding-spv-local-observer.js",
                                     "src/zenon/funding-spv-commitment-expectations.js"})
 FUNDING_SPV_INPUT_CAP = 256 * 1024
+FIRST_SERVICE_REPLY = 4
+EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
 NEGATIVE_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation", "negativeProfile")
 
@@ -517,7 +519,14 @@ def sqlite_warning(pid):
     ).encode("ascii")
 
 
-def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment, peer=None):
+def receipt_reply(template, code):
+    require(template.count(EXECUTION_RECEIPT_TEMPLATE) == 2
+            and re.fullmatch(rb"sha256:[a-f0-9]{64}", code) is not None
+            and code != EXECUTION_RECEIPT_TEMPLATE)
+    return template.replace(EXECUTION_RECEIPT_TEMPLATE, code)
+
+
+def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment, peer=None, receipts=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
     socket-backed extra stdio. Only this call's child ends are inherited.
     Every next command waits for the complete, predeclared preceding reply.
@@ -532,6 +541,10 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         require(0 < len(expected) == len(commands) - 1)
         close_command = json.loads(commands[-1])
         require(type(close_command) is dict and close_command.get("operation") == "close")
+    if receipts is not None:
+        require(name == "run" and credential is not None and not receipts
+                and len(expected) > FIRST_SERVICE_REPLY + 1
+                and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
     writers = []
     child_ends = []
     all_fds = set()
@@ -636,10 +649,21 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                         while b"\n" in reply_buffer:
                             end = reply_buffer.index(10) + 1; line = bytes(reply_buffer[:end]); del reply_buffer[:end]
                             at = report["repliesMatched"]
-                            require(at < len(expected) and line == expected[at])
+                            require(at < len(expected))
                             if credential is not None:
                                 # A reply for a command not fully written is not a barrier.
                                 require(at < report["commandsWritten"] and at == command_index)
+                            template = expected[at]
+                            if receipts is None or at < FIRST_SERVICE_REPLY:
+                                require(line == template)
+                            elif at == len(expected) - 1:
+                                # The replay cannot select a new result.
+                                require(line == receipt_reply(template, receipts[0]))
+                            else:
+                                start = template.index(EXECUTION_RECEIPT_TEMPLATE)
+                                code = line[start:start + len(EXECUTION_RECEIPT_TEMPLATE)]
+                                require(line == receipt_reply(template, code))
+                                receipts.append(code)
                             report["repliesMatched"] += 1
                             if command_writer is not None and at + 1 < len(commands):
                                 if peer is not None and at == 2:
@@ -761,7 +785,10 @@ def main():
     expected = data["runReplies"].splitlines(keepends=True)
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)
-            and 0 < len(expected) == len(commands) - 1)
+            and preflight["receiptCodesDeferred"] is True
+            and 0 < len(expected) == len(commands) - 1
+            and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])
+            and data["recoveryReply"].count(EXECUTION_RECEIPT_TEMPLATE) == 2)
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     # The real fixed CLI must reject the changed public offer before the
@@ -790,6 +817,7 @@ def main():
     require(journal["status"] == "PROCESS_PROTOCOL_PASS" and journal["childObservedLive"] is False)
     tls = bytearray(checked(scratch / FILES["providerTls"], 131080, True))
     credential = bytearray()
+    receipts = []
     provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment)
     try:
         require(pin(tls) == manifest["fixturePins"]["providerTls"])
@@ -804,8 +832,9 @@ def main():
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
         run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
-                       commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider)
+                       commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider, receipts=receipts)
         require(run["status"] == "PROCESS_PROTOCOL_PASS" and run["childObservedLive"] is False)
+        require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
         # No further buyer command, credential or economic operation. Three
         # preselected service proof mutations run while this provider is live.
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
@@ -829,18 +858,21 @@ def main():
     base_payload = json.dumps({k: data[k].decode("utf-8") for k in BASE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
     before = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], preflight["signerSelectionDigest"], preflight["budgetSelectionDigest"])
+    receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
+    require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
     recovery = exchange(node, repo, outdir, "recovery", data["recoveryProfile"], None, [],
-                        [data["recoveryReply"]], manifest["bootstrapMs"], deadline, environment)
+                        [receipt_reply(data["recoveryReply"], receipts[0])], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
     after = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], preflight["signerSelectionDigest"], preflight["budgetSelectionDigest"])
     require(before == after)
-    save(outdir / "result.private.json", {"version": 8, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
+    save(outdir / "result.private.json", {"version": 9, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerPayerSpendingAndSignerObservation": after,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,
+         "executionReceiptCodesDigest": receipt_digest,
          "changedOfferAcceptance": "NOT_ESTABLISHED", "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
          "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
          **funding_spv})
