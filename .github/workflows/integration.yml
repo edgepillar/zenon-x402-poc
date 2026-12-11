@@ -53,6 +53,11 @@ jobs:
             test/service-credit-durable-local-load-pilot.test.js \
             test/service-credit-local-benchmark.test.js
 
+      - name: Run the funding observation producer regressions
+        id: observer
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node --test --test-concurrency=1 test/service-credit-zenon-funding-observation-producer.test.js
+
       - name: Repeat the two-process SQLite contention test 50 times
         id: contention
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -146,6 +151,7 @@ jobs:
           SOURCE_TREE: ${{ steps.install.outputs.source_tree }}
           INSTALL: ${{ steps.install.outcome }}
           DURABLE: ${{ steps.durable.outcome }}
+          OBSERVER: ${{ steps.observer.outcome }}
           CONTENTION: ${{ steps.contention.outcome }}
           INTEROP: ${{ steps.interop.outcome }}
           PROVIDER: ${{ steps.provider.outcome }}
@@ -158,6 +164,7 @@ jobs:
             printf '| %s | %s |\n' \
               'Locked dependency installation' "${INSTALL:-unobserved}" \
               'Durable SQLite and HTTP tests' "${DURABLE:-unobserved}" \
+              'Funding observation producer tests' "${OBSERVER:-unobserved}" \
               '50 owner contention rounds' "${CONTENTION:-unobserved}" \
               'Official x402 interop' "${INTEROP:-unobserved}" \
               'Provider and response ownership controls' "${PROVIDER:-unobserved}" \
