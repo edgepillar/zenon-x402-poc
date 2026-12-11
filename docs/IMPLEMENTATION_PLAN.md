@@ -814,6 +814,8 @@ Results are host-, filesystem-, and runtime-specific descriptive observations. T
 
 Interruption, underlying cleanup failure or quarantine, and loopback-close uncertainty inherit the existing demos' possible plaintext synthetic-ledger residue. The CLI attempts one synchronous stdout write only after complete success and one fixed stderr write after failure. A failed or short descriptor write may already have emitted an allowlisted partial prefix; stdout and stderr from every nonzero run are invalid and must be discarded. This is not a production, per-request latency, TPS, throughput, concurrency-capacity, network or payment latency, L1-capacity, Momentum, finality, live-payment, release, activation, scalability, or production-readiness measurement. The benchmark does not change authentication policy: disposable synthetic loopback credentials retain the narrow local exception, while consequential material requires authenticated transport.
 
+The CLI checks argument count before loading its fixed benchmark module. A module load failure uses the same fixed stderr status as a runner failure.
+
 The benchmark rollback covers exactly seven paths. Remove `src/service-credit-local-benchmark.js`, `src/service-credit-local-benchmark-cli.js`, and `test/service-credit-local-benchmark.test.js`. Remove `benchmark:service-credit-local` from `package.json` and remove only the benchmark text from `PROJECT_REFERENCE.md`, `SECURITY_REFERENCE.md`, and `docs/IMPLEMENTATION_PLAN.md`. Both demos and their runtime dependencies are shared with other commands.
 
 ## Frontier architecture
