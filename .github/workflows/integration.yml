@@ -1,8 +1,14 @@
 name: Native integration
 
-# Manual dispatch requires this workflow on the default branch.
 on:
   workflow_dispatch:
+  # Manual dispatch requires the workflow on the default branch. Qualify the
+  # reviewed same-repository PR revision before merging via a separate opt-in.
+  pull_request:
+    branches:
+      - main
+    types:
+      - labeled
 
 permissions:
   contents: read
@@ -10,13 +16,19 @@ permissions:
 jobs:
   integration:
     name: Durable SQLite, loopback HTTP and x402 interop
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'run-native-v2' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Check out the selected revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.SOURCE_REVISION }}
           persist-credentials: false
 
       - name: Set up Node 24
@@ -28,15 +40,13 @@ jobs:
       - name: Record the revision and install locked dependencies
         id: install
         shell: bash
-        env:
-          EXPECTED_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
           tree=$(git rev-parse 'HEAD^{tree}')
           printf 'source-head=%s\nsource-tree=%s\nnode=%s\nnpm=%s\n' \
-            "$EXPECTED_SHA" "$tree" "$(node --version)" "$(npm --version)"
+            "$SOURCE_REVISION" "$tree" "$(node --version)" "$(npm --version)"
           printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
           npm ci --ignore-scripts --no-audit --no-fund
 
@@ -135,11 +145,10 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: bash
         env:
-          EXPECTED_SHA: ${{ github.sha }}
           EXPECTED_TREE: ${{ steps.install.outputs.source_tree }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           git diff --exit-code HEAD --
 
@@ -147,7 +156,6 @@ jobs:
         if: ${{ always() }}
         shell: bash
         env:
-          SOURCE_HEAD: ${{ github.sha }}
           SOURCE_TREE: ${{ steps.install.outputs.source_tree }}
           INSTALL: ${{ steps.install.outcome }}
           DURABLE: ${{ steps.durable.outcome }}
@@ -159,7 +167,7 @@ jobs:
           SOURCE: ${{ steps.source.outcome }}
         run: |
           {
-            printf '### Selected native integration\n\nCommit `%s`\n\nTree `%s`\n\n' "$SOURCE_HEAD" "${SOURCE_TREE:-unverified}"
+            printf '### Selected native integration\n\nCommit `%s`\n\nTree `%s`\n\n' "$SOURCE_REVISION" "${SOURCE_TREE:-unverified}"
             printf '| Check | Outcome |\n| --- | --- |\n'
             printf '| %s | %s |\n' \
               'Locked dependency installation' "${INSTALL:-unobserved}" \
