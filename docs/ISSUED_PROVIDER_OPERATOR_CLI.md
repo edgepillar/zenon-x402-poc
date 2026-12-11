@@ -218,6 +218,7 @@ All top-level fields are required:
   Request/connection-start budgets must explicitly cover at least 106 starts
   for the 100-call/replay scenario and protocol overhead; no limit is raised or
   defaulted on the operator's behalf. This is not a capacity claim.
+  FRESH requires room for at least four headers on the original funding POST.
 - `journal` explicitly names directory, allowedRoot, maxRecords and maxFileBytes.
   RUN requires an already initialized dedicated journal. It constructs
   the actual class with immutable existingOnly=true and loads it before store
