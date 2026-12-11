@@ -93,12 +93,14 @@ on Node 24.19.0 and reports how many passed if an earlier round fails.
 The declared-memory suite checks 100 alternating winner schedules. Those
 checks do not execute SQLite or establish native contention behavior.
 
-The native execution-owner suite also selects two interruption points in an
-owned test process. A bounded pipe marker identifies callback entry or the
-return from SQLite COMMIT inside the completion hook. The parent waits for
-the selected child to stop before reopening. Callback interruption retains
-an unresolved execution for explicit restart recovery. Completion interruption
-requires the exact cached result, the original single debit and an unchanged
-ledger across replay in the reopening process. These tests cover local process
-loss in the candidate. Hardware power-loss and Linux product acceptance remain
-unqualified.
+The native execution-owner suite selects four interruption points in an owned
+test process. A bounded marker identifies a preparation COMMIT, an invocation
+fence COMMIT, callback entry, or a completion COMMIT. The parent observes the
+selected process stop before reopening. Recovery releases a reservation whose
+durable phase is `PREPARED`. From `MAY_HAVE_STARTED` it retains the reservation
+as `OUTCOME_UNKNOWN`, including a stop after the fence COMMIT with zero callback
+calls. A recovery request repeated with its prior revision returns `STALE`.
+At the new revision, the terminal state is unchanged. After completion,
+recovery and exact replay preserve the cached result and the single debit.
+These scenarios are prepared for native qualification. Hardware power-loss and
+Linux product acceptance remain open.
