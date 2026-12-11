@@ -5,7 +5,9 @@ import test from 'node:test';
 import {
   captureOriginalPaymentCheckpoint, encodeOriginalPaymentCheckpoint,
 } from '../src/service-credit-pilot-original-payment-checkpoint.js';
-import { buildFundingSpvCommitmentExpectations } from '../src/zenon/funding-spv-commitment-expectations.js';
+import {
+  buildFundingSpvCommitmentExpectations, observeFundingSpvCommitment,
+} from '../src/zenon/funding-spv-commitment-expectations.js';
 import { computeZenonUnsignedUserSendHash } from '../src/zenon/transaction-planner.js';
 import { encodeB64Json } from '../src/x402-wire.js';
 
@@ -156,3 +158,89 @@ test('rejects proxies and accessors without running hooks', () => {
   assert.throws(() => buildFundingSpvCommitmentExpectations(input), REJECTED);
   assert.equal(invoked, 0);
 });
+
+const OBSERVATION_REJECTED = { name: 'TypeError', message: 'funding_spv_commitment_observation_rejected' };
+
+function matchedCapture() {
+  const child = { exit_code: 0, elapsed_ns: 30, stdout_bytes: 201, stderr_bytes: 0 };
+  const consumerResult = '{"schema_version":1,"status":"matched","category":null,"checked_targets":1}\n';
+  const summary = {
+    schema_version: 1, status: 'matched', category: null, checked_targets: 1, elapsed_ns: 100,
+    verifier: child, consumer: { ...child, stdout_bytes: Buffer.byteLength(consumerResult) },
+  };
+  return { exitCode: 0, signal: null, stdoutComplete: true, stderrComplete: true, stdout: JSON.stringify(summary) + '\n' };
+}
+
+test('observes the independently selected original through one owned local invocation', async () => {
+  const input = fixture();
+  const expected = buildFundingSpvCommitmentExpectations(input);
+  let calls = 0;
+  const observed = await observeFundingSpvCommitment(input, async selection => {
+    calls++;
+    assert.equal(Object.isFrozen(selection), true);
+    assert.deepEqual(selection, {
+      mode: 'LOCAL_RETAINED_ONLY', command: 'verify-commitment',
+      contextFingerprint: expected.context_fingerprint, expectationsJson: JSON.stringify(expected) + '\n',
+    });
+    input.selection.verificationTip.height++;
+    return matchedCapture();
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(observed, {
+    status: 'CONTENT_INCLUSION_OBSERVED',
+    contextFingerprint: expected.context_fingerprint,
+    verificationTip: expected.verification_tip,
+    target: expected.targets[0],
+    authority: 'NONE',
+  });
+  assert.equal(Object.isFrozen(observed.target.account_header), true);
+});
+
+test('refuses a different original before entering the observer owner', async () => {
+  const input = fixture();
+  const substitute = fixture(({ binding }) => { binding.requestId = 'different'; });
+  let calls = 0;
+  await assert.rejects(observeFundingSpvCommitment({
+    ...input, serializedCheckpoint: substitute.serializedCheckpoint,
+  }, () => { calls++; return matchedCapture(); }), REJECTED);
+  assert.equal(calls, 0);
+});
+
+test('refuses process-owner failure without exposing its diagnostics', async () => {
+  await assert.rejects(observeFundingSpvCommitment(fixture(), async () => {
+    throw new Error('private diagnostic');
+  }), OBSERVATION_REJECTED);
+});
+
+function editSummary(capture, change) {
+  const summary = JSON.parse(capture.stdout);
+  change(summary);
+  capture.stdout = JSON.stringify(summary) + '\n';
+}
+
+const incompleteObservations = {
+  'nonzero observer exit': capture => { capture.exitCode = 2; },
+  'signal termination': capture => { capture.signal = 'SIGTERM'; },
+  'incomplete stdout': capture => { capture.stdoutComplete = false; },
+  'incomplete stderr': capture => { capture.stderrComplete = false; },
+  'missing newline': capture => { capture.stdout = capture.stdout.trimEnd(); },
+  'oversized output': capture => { capture.stdout = ' '.repeat(1025); },
+  'duplicate summary key': capture => { capture.stdout = capture.stdout.replace('{', '{"status":"matched",'); },
+  'refused target': capture => editSummary(capture, result => {
+    result.status = 'not_matched'; result.category = 'target_mismatch'; result.checked_targets = 0;
+  }),
+  'multiple targets': capture => editSummary(capture, result => { result.checked_targets = 2; }),
+  'collector result from an RPC invocation': capture => editSummary(capture, result => { result.collector = result.verifier; }),
+  'failed verifier': capture => editSummary(capture, result => { result.verifier.exit_code = 2; }),
+  'missing consumer completion': capture => editSummary(capture, result => { result.consumer.exit_code = null; }),
+  'incomplete verifier output': capture => editSummary(capture, result => { result.verifier.incomplete_output = {}; }),
+  'unexpected consumer byte count': capture => editSummary(capture, result => { result.consumer.stdout_bytes--; }),
+};
+
+for (const [name, change] of Object.entries(incompleteObservations)) {
+  test('does not record inclusion after ' + name, async () => {
+    const capture = matchedCapture();
+    change(capture);
+    await assert.rejects(observeFundingSpvCommitment(fixture(), () => capture), OBSERVATION_REJECTED);
+  });
+}

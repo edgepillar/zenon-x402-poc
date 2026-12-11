@@ -88,9 +88,10 @@ G3a separates RPC agreement, SPV inclusion, state authentication and finality.
 Three nodes reporting the same hash is a useful comparison, not independent
 canonicality proof. Begin the x402 SPV consumer with the existing inclusion API
 and explicitly accepted trust inputs. The
-[funding commitment expectations builder](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md)
-prepares the exact retained-original target for that consumer. Qualification
-of the observer and its trust inputs remains open.
+[funding commitment observer bridge](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md)
+selects the exact retained-original target and checks the completion of its
+owned local invocation. Qualification of the process owner, observer and
+selected trust inputs remains open.
 
 G3b covers quote age, positive PoW, price/frontier changes and work/resource
 exhaustion together. A `momentumAcknowledged` age policy may bound admission but

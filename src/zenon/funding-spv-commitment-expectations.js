@@ -154,3 +154,74 @@ export function buildFundingSpvCommitmentExpectations(input) {
     reject();
   }
 }
+
+const OBSERVER_SUMMARY_CAP = 1024;
+const QUERY_REPORT_CAP = 4 * 1024 * 1024;
+const ONE_TARGET_CONSUMER_BYTES = Buffer.byteLength(
+  '{"schema_version":1,"status":"matched","category":null,"checked_targets":1}\n',
+);
+
+function rejectObservation() {
+  throw new TypeError('funding_spv_commitment_observation_rejected');
+}
+
+function completedChild(child, stdoutLimit) {
+  const { exit_code, elapsed_ns, stdout_bytes, stderr_bytes } = child;
+  if (exit_code !== 0 || !Number.isSafeInteger(elapsed_ns) || elapsed_ns < 0
+      || !positiveHeight(stdout_bytes) || stdout_bytes > stdoutLimit
+      || !Number.isSafeInteger(stderr_bytes) || stderr_bytes < 0) rejectObservation();
+  return { exit_code, elapsed_ns, stdout_bytes, stderr_bytes };
+}
+
+/**
+ * Ask one trusted process owner to run the reviewed SPV observer in local
+ * retained-only mode. The owner supplies the actual complete process capture
+ * for this invocation. Only the existing SPV consumer interprets query proofs.
+ */
+export async function observeFundingSpvCommitment(input, runObserver) {
+  if (arguments.length !== 2 || typeof runObserver !== 'function' || types.isProxy(runObserver)) {
+    rejectObservation();
+  }
+  const expectations = buildFundingSpvCommitmentExpectations(input);
+  const expectationsJson = JSON.stringify(expectations) + '\n';
+  try {
+    const capture = record(await runObserver(Object.freeze({
+      mode: 'LOCAL_RETAINED_ONLY',
+      command: expectations.command,
+      contextFingerprint: expectations.context_fingerprint,
+      expectationsJson,
+    })), ['exitCode', 'signal', 'stdoutComplete', 'stderrComplete', 'stdout']);
+    const { stdout } = capture;
+    if (capture.exitCode !== 0 || capture.signal !== null
+        || capture.stdoutComplete !== true || capture.stderrComplete !== true
+        || typeof stdout !== 'string' || stdout.length > OBSERVER_SUMMARY_CAP) rejectObservation();
+
+    const output = JSON.parse(stdout);
+    const verifier = completedChild(output.verifier, QUERY_REPORT_CAP);
+    const consumer = completedChild(output.consumer, ONE_TARGET_CONSUMER_BYTES);
+    if (consumer.stdout_bytes !== ONE_TARGET_CONSUMER_BYTES
+        || !Number.isSafeInteger(output.elapsed_ns) || output.elapsed_ns < 0) rejectObservation();
+    // Compare the complete pinned observer encoding, including the newline.
+    // This also refuses duplicate keys, partial captures and RPC/watch fields.
+    const expected = {
+      schema_version: 1,
+      status: 'matched',
+      category: null,
+      checked_targets: 1,
+      elapsed_ns: output.elapsed_ns,
+      verifier,
+      consumer,
+    };
+    if (stdout !== JSON.stringify(expected) + '\n') rejectObservation();
+  } catch {
+    rejectObservation();
+  }
+
+  return Object.freeze({
+    status: 'CONTENT_INCLUSION_OBSERVED',
+    contextFingerprint: expectations.context_fingerprint,
+    verificationTip: expectations.verification_tip,
+    target: expectations.targets[0],
+    authority: 'NONE',
+  });
+}
