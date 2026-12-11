@@ -6,7 +6,10 @@ seven dependency-text contract cases and 80 actual capacity-window component
 cases: **108 tests** over **22 selected source files**.
 
 The local `npm test` command and the main Test workflow use the same V3
-launcher and restricted Node arguments. Run the selection on Node 24.19.0.
+launcher and restricted Node arguments. Test execution uses Node 24.19.0.
+Plan inspection also works on other stable Node 24 releases on a selected
+platform. The plan reports the current Node version and whether it matches
+the execution pin.
 V1 and V2 evidence is tied to its original revisions. The retained local
 result below predates the original hosted activation.
 
@@ -69,8 +72,9 @@ npm run test:plan
 ```
 
 The first command runs the 108 selected cases. The plan command validates the
-pinned inputs and prints the case selection. CI invokes the same test script
-with offline npm mode and automatic lifecycle hooks disabled.
+pinned inputs, prints the case selection and exits before importing any tests.
+CI invokes the same test script with offline npm mode and automatic lifecycle
+hooks disabled.
 The [original workflow diff](../qualification/current-p2-capacity-profile-v3.workflow.diff)
 records the earlier V3 activation.
 

@@ -31,10 +31,11 @@ It demonstrates three unique requests and exact replay against a mock grant.
 Use `npm ci --ignore-scripts` when working on code that needs the locked runtime
 dependencies. The mock quick start can run directly from the checkout.
 
-Use Node.js 24.19.0 for the required test lane. `npm run test:plan` shows its
-selection and `npm test` runs the same 108 controls used by GitHub Actions. These controls cover the current source, dependency contract,
-and selected components. Native SDK, SQLite, HTTPS, and payment behavior have
-their own acceptance lane.
+Use a stable Node.js 24 release on a supported platform to inspect the selection
+with `npm run test:plan`. Use Node.js 24.19.0 with `npm test` to run the same 108
+controls used by GitHub Actions. These controls cover the current source,
+dependency contract, and selected components. Native SDK, SQLite, HTTPS, and
+payment behavior have their own acceptance lane.
 
 ## Product status
 
