@@ -67,6 +67,11 @@ function readBlobs(commit, paths) {
   return blobs;
 }
 
+function compareCommit(commit, plan, paths) {
+  const inputs = readBlobs(commit, paths);
+  return compareCurrentApiCreditSourceProfile(plan, Object.freeze(path => inputs.get(path) ?? null));
+}
+
 try {
   const [ref = 'HEAD', ...extra] = process.argv.slice(2);
   if (extra.length || (ref !== 'HEAD' && !COMMIT.test(ref))) throw new Error('Invalid revision');
@@ -82,9 +87,17 @@ try {
   if (plan.profileVersion !== 2) throw new Error('Expected the source-only profile');
 
   const baseline = resolveCommit(plan.sourceBaseline);
-  const inputs = readBlobs(baseline, listCurrentApiCreditSourceProfileInputPaths(plan));
-  const result = compareCurrentApiCreditSourceProfile(plan, Object.freeze(path => inputs.get(path) ?? null));
-  process.stdout.write(JSON.stringify({ ...result, observationCommit }) + '\n');
+  const paths = listCurrentApiCreditSourceProfileInputPaths(plan);
+  const baselineResult = compareCommit(baseline, plan, paths);
+  let observationResult = null;
+  if (baselineResult.status === 'BASELINE_INPUTS_MATCH') {
+    observationResult = observationCommit === baseline ? baselineResult : compareCommit(observationCommit, plan, paths);
+  }
+  const result = observationResult ?? baselineResult;
+  const observationStatus = observationResult?.status === 'BASELINE_INPUTS_MATCH'
+    ? 'OBSERVATION_INPUTS_MATCH' : observationResult?.status ?? 'NOT_CHECKED';
+  process.stdout.write(JSON.stringify({ ...result, observationCommit, baselineStatus: baselineResult.status,
+    observationStatus }) + '\n');
   if (result.status !== 'BASELINE_INPUTS_MATCH') process.exitCode = result.status === 'SOURCE_DRIFT' ? 2 : 1;
 } catch {
   process.stderr.write('API_CREDIT_GIT_BASELINE_CHECK_REFUSED\n');

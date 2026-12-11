@@ -17,8 +17,10 @@ node scripts/report-current-api-credit-profile.mjs \
 
 To verify the manifest in a committed revision against its named Git baseline,
 run the read-only Git check. It defaults to `HEAD` and also accepts a full
-observation commit ID. It compares both catalogs and every selected application
-source at the baseline revision. It requires those Git objects locally.
+observation commit ID. It checks both catalogs and every selected application
+source in the named baseline and then in the observation commit. Both checks
+must match for the command to succeed. The report gives a status for each
+revision. Both commits and their selected Git objects must be available locally.
 
 ```sh
 node scripts/check-current-api-credit-baseline.mjs
