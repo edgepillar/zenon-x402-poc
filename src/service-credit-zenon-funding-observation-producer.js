@@ -220,6 +220,7 @@ function validateMomentumVersionLineage(items) {
     const left = items[leftIndex];
     for (let rightIndex = leftIndex + 1; rightIndex < items.length; rightIndex += 1) {
       const right = items[rightIndex];
+      if (left.hash === right.hash && left.height !== right.height) fail('SOURCE_CONTEXT_CONFLICT');
       if (left.height === right.height) {
         // Preserve the legacy-only store/quarantine classification. Once either
         // claim uses the new Go DTO grammar, require the complete admitted DTO

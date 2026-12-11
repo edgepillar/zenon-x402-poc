@@ -442,6 +442,13 @@ test('invalid Dynamic Plasma Momentum contracts never mutate observer state', as
       dynamicPlasmaBundle(reply);
       reply.inclusionMomentum.hash = hash('conflicting-momentum.21');
     }],
+    ['checkpoint hash relabeled at the frontier', 'SOURCE_CONTEXT_CONFLICT', reply => {
+      reply.frontier.hash = reply.checkpoint.hash;
+    }],
+    ['page hash relabeled at the frontier in v2', 'SOURCE_CONTEXT_CONFLICT', reply => {
+      dynamicPlasmaBundle(reply);
+      reply.frontier.hash = reply.momentums.list[0].hash;
+    }],
     ['same-height parent conflict', 'SOURCE_CONTEXT_CONFLICT', reply => {
       dynamicPlasmaBundle(reply);
       reply.inclusionMomentum.previousHash = hash('conflicting-parent.21');
