@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import test from 'node:test';
 
+import { paymentIntentDigest } from '../src/canonical.js';
 import {
   captureOriginalPaymentCheckpoint, encodeOriginalPaymentCheckpoint,
 } from '../src/service-credit-pilot-original-payment-checkpoint.js';
@@ -28,7 +29,8 @@ function fixture(mutate = () => {}) {
     },
   };
   const resource = { url: ORIGIN + '/funding' };
-  const intentDigest = 'b'.repeat(64);
+  const challenge = { x402Version: 2, resource: { ...resource }, accepts: [structuredClone(requirement)] };
+  const intentDigest = paymentIntentDigest(challenge, requirement);
   const unsigned = {
     version: 1, chainIdentifier: 7, blockType: 2, hash: ZERO, previousHash: 'c'.repeat(64), height: 5,
     momentumAcknowledged: { height: 19, hash: 'd'.repeat(64) },
@@ -42,7 +44,6 @@ function fixture(mutate = () => {}) {
     signature: Buffer.alloc(64, 17).toString('base64'),
   };
   const payload = { x402Version: 2, resource, accepted: requirement, payload: { transaction, intentDigest } };
-  const challenge = { x402Version: 2, resource: { ...resource }, accepts: [structuredClone(requirement)] };
   const binding = { requestId: 'synthetic', paymentHash: transaction.hash, origin: ORIGIN, contextId: 'original' };
   const originalBytes = { requestBody: '', context: 'eA==' };
   const selection = {
@@ -109,6 +110,10 @@ const wrongOriginals = {
   'different payee': ({ transaction }) => { transaction.toAddress = PAYER; },
   'different amount': ({ transaction }) => { transaction.amount = '18'; },
   'different intent bytes': ({ transaction }) => { transaction.data = 'eA=='; },
+  'matching challenge and payload terms that differ from the funding intent': ({ payload, challenge }) => {
+    payload.accepted.maxTimeoutSeconds = 31;
+    challenge.accepts[0].maxTimeoutSeconds = 31;
+  },
   'unsigned block': ({ transaction }) => { transaction.signature = ''; },
   'different challenge requirement': ({ challenge }) => { challenge.accepts[0].amount = '18'; },
   'different challenge resource': ({ challenge }) => { challenge.resource.url = ORIGIN + '/paid'; },

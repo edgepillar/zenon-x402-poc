@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 
+import { paymentIntentDigest } from '../canonical.js';
 import { restoreOriginalPaymentCheckpoint } from '../service-credit-pilot-original-payment-checkpoint.js';
 import { captureFundingPostCheckpointRoute } from '../x402-funding-post-checkpoint-route.js';
 import {
@@ -82,6 +83,7 @@ function restoreFundingBlock(serializedCheckpoint, expectedPins, chain) {
       || challenge.accepts.length !== 1 || !sameRequirements(challenge.accepts[0], payload.accepted)) reject();
 
   const accepted = snapshotActiveUpfrontRequirement(payload.accepted);
+  const intentDigest = paymentIntentDigest(challenge, accepted);
   const block = payload.payload.transaction;
   if (accepted.network !== EXPERIMENTAL_LIVE_NETWORK
       || accepted.extra.zenonChain.chainIdentifier !== chain.chainIdentifier
@@ -90,7 +92,8 @@ function restoreFundingBlock(serializedCheckpoint, expectedPins, chain) {
       || !nonzeroHash(block.hash) || block.hash !== checkpoint.binding.paymentHash
       || block.toAddress !== accepted.payTo || block.tokenStandard !== accepted.asset
       || block.amount !== accepted.amount
-      || block.data !== Buffer.from(payload.payload.intentDigest, 'hex').toString('base64')) reject();
+      || payload.payload.intentDigest !== intentDigest
+      || block.data !== Buffer.from(intentDigest, 'hex').toString('base64')) reject();
 
   const signature = block.signature;
   if (typeof signature !== 'string' || signature.length !== 88) reject();

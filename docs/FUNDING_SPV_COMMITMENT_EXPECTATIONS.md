@@ -38,8 +38,9 @@ only when independently accepted. The SPV consumer checks the actual list for
 the retained state and the target.
 
 The builder checks the original empty-body `POST /funding` challenge and
-payload, recomputes the retained UserSend hash with the existing SDK 1.0.5
-hash encoding, and derives the account header from the same block. The only
+payload. It derives the payment intent from the challenge resource and
+accepted terms, matches it to the payload and block data, and recomputes
+the retained UserSend hash with the existing SDK 1.0.5 hash encoding. The only
 target is the payer's exact address, account height and block hash at
 commitment index zero. Give the SPV observer a bundle with exactly one
 commitment and retain the verifier's actual completion status. Treat both
