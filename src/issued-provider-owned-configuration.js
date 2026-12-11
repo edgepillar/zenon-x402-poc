@@ -6,7 +6,7 @@ import { dirname,isAbsolute,resolve } from 'node:path';
 import { InMemoryServiceCreditModel } from './service-credit-model.js';
 import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-post-application-binding.js';
 import { captureOfficialFundingPostHttpsRoute } from './x402-official-funding-post-https-request-binding.js';
-import { captureIssuedFundingGrantRecoveryExpectation } from './x402-issued-funding-grant-recovery.js';
+import { captureIssuedFundingGrantRecoveryExpectation, captureIssuedFundingGrantRecordedRecoveryExpectation } from './x402-issued-funding-grant-recovery.js';
 import { captureServiceCreditBoundedHttpsIngressLimits,SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_LIMIT_FIELDS } from './service-credit-bounded-https-ingress-limits.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,O=Object.hasOwn,K=Reflect.ownKeys,A=Reflect.apply;
@@ -55,7 +55,9 @@ export function captureIssuedProviderOwnedConfiguration(options){
  const material=fields(t.tlsMaterial,['key','cert']);
  const model=new InMemoryServiceCreditModel({deriveCost:F(()=>1),now:F(()=>0)}),offer=A(REGISTER,model,[c.offer]);
  if(offer.offerId!==selected.offerId||offer.offerVersion!==selected.offerVersion)fail();
- const recovery=c.applicationMode==='FRESH'?null:captureIssuedFundingGrantRecoveryExpectation(c.recovery);if(c.applicationMode==='FRESH'&&c.recovery!==null)fail();
+ const captureRecovery=c.applicationMode==='RECORDED'
+  ? captureIssuedFundingGrantRecordedRecoveryExpectation : captureIssuedFundingGrantRecoveryExpectation;
+ const recovery=c.applicationMode==='FRESH'?null:captureRecovery(c.recovery);if(c.applicationMode==='FRESH'&&c.recovery!==null)fail();
  let observation=null;if(['JOURNAL','WITNESSED'].includes(c.applicationMode)){const v=fields(c.observation,c.applicationMode==='WITNESSED'?['journal','transitionWitness']:['journal']);
   for(const value of Object.values(v))if(value===null||typeof value!=='object'||types.isProxy(value))fail();observation=F(v);
  }else if(c.observation!==null)fail();

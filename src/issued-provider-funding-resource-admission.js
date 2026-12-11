@@ -3,7 +3,8 @@ import { Buffer } from 'node:buffer';
 import { canonicalJson } from './canonical.js';
 import { decodeB64Json, validatePaymentRequired } from './x402-wire.js';
 import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-post-application-binding.js';
-import { captureIssuedFundingGrantRecoveryExpectation, captureIssuedFundingGrantRecoveryRows } from './x402-issued-funding-grant-recovery.js';
+import { captureIssuedFundingGrantRecoveryExpectation, captureIssuedFundingGrantRecordedRecoveryExpectation,
+  captureIssuedFundingGrantRecoveryRows } from './x402-issued-funding-grant-recovery.js';
 import { prepareZenonFundingResource, captureZenonFundingResourceConfiguration } from './service-credit-zenon-funding-evidence.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply;
@@ -39,7 +40,8 @@ export function admitRetainedIssuedProviderFundingResource(input,expectation,aut
       ||typeof readRows!=='function'||types.isProxy(readRows)||!Object.isFrozen(readRows))fail();
   if(input===null||typeof input!=='object'||types.isProxy(input))fail();
   const mode=D(input,'applicationMode');if(!mode||!Object.hasOwn(mode,'value')||!RESTORED.includes(mode.value))fail();
-  const expected=captureIssuedFundingGrantRecoveryExpectation(expectation);
+  const expected=mode.value==='RECORDED' ? captureIssuedFundingGrantRecordedRecoveryExpectation(expectation)
+    : captureIssuedFundingGrantRecoveryExpectation(expectation);
   const selected=captureIssuedProviderFundingResourceAdmission(input);
   const first=captureIssuedFundingGrantRecoveryRows(A(readRows,undefined,[]),selected.selection,selected.resourceUrl,expected);
   const issue=first.row.issue;

@@ -8,7 +8,7 @@ import { InMemoryServiceCreditModel } from './service-credit-model.js';
 import { createFixedZenonFundingPolicy } from './service-credit-zenon-fixed-funding-policy.js';
 import { captureIssuedProviderChainSelection } from './issued-provider-chain-selection.js';
 import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-post-application-binding.js';
-import { captureIssuedFundingGrantRecoveryExpectation } from './x402-issued-funding-grant-recovery.js';
+import { captureIssuedFundingGrantRecoveryExpectation, captureIssuedFundingGrantRecordedRecoveryExpectation } from './x402-issued-funding-grant-recovery.js';
 import { captureServiceCreditBoundedHttpsIngressLimits,SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_LIMIT_FIELDS } from './service-credit-bounded-https-ingress-limits.js';
 import { captureBuyerOriginalFundingCommandLimits } from './buyer-original-funding-command.js';
 
@@ -64,7 +64,9 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  if(c.applicationMode==='FRESH'&&limits.maxHeaderCount<4)fail();
  const bind=fields(transport.bind,['host','port','exclusive']);text(bind.host,255);if(!/^[A-Za-z0-9.:[\]-]+$/.test(bind.host)||bind.exclusive!==true)fail();integer(bind.port,1,65535);if(bind.port!==Number(u.port||443))fail();
  const j=fields(c.journal,['directory','allowedRoot','maxRecords','maxFileBytes']);child(j.directory,j.allowedRoot);integer(j.maxRecords,1,10000);integer(j.maxFileBytes,1024,16777216);
- const recovery=c.applicationMode==='FRESH'?null:captureIssuedFundingGrantRecoveryExpectation(c.recovery);if(c.applicationMode==='FRESH'&&c.recovery!==null)fail();
+ const captureRecovery=c.applicationMode==='RECORDED'
+  ? captureIssuedFundingGrantRecordedRecoveryExpectation : captureIssuedFundingGrantRecoveryExpectation;
+ const recovery=c.applicationMode==='FRESH'?null:captureRecovery(c.recovery);if(c.applicationMode==='FRESH'&&c.recovery!==null)fail();
  let witness=null;if(c.applicationMode==='WITNESSED'){witness=fields(c.witness,['directory','expectedDevice','mode']);path(witness.directory);if(!['CREATE_NEW','READ_EXISTING'].includes(witness.mode)||typeof witness.expectedDevice!=='string'||!/^(0|[1-9][0-9]{0,19})$/.test(witness.expectedDevice))fail();witness=F(witness);}else if(c.witness!==null)fail();
  const control=fields(c.control,['maxCommands','maxLineBytes','maxInputBytes','maxOutputBytes','closeWaitMs','operationBudgetMs']);integer(control.operationBudgetMs,1,60000);
  const channelLimits=captureBuyerOriginalFundingCommandLimits(F({maxCommands:control.maxCommands,maxLineBytes:control.maxLineBytes,maxInputBytes:control.maxInputBytes,maxOutputBytes:control.maxOutputBytes,closeWaitMs:control.closeWaitMs}));

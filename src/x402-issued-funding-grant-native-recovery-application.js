@@ -4,7 +4,7 @@ import { types } from 'node:util';
 import { hrtime } from 'node:process';
 import { setTimeout, clearTimeout } from 'node:timers';
 import { restoreIssuedFundingGrantApplicationCore } from './x402-issued-funding-grant-application-core.js';
-import { restoreIssuedFundingGrantRecordedBackend,captureIssuedFundingGrantRecoveryExpectation } from './x402-issued-funding-grant-recovery.js';
+import { restoreIssuedFundingGrantRecordedBackend,captureIssuedFundingGrantRecordedRecoveryExpectation } from './x402-issued-funding-grant-recovery.js';
 import { createIssuedOriginalGrantAdmissionOwner } from './issued-original-grant-admission-owner.js';
 import { createServiceCreditBoundedHttpsIngressOwnerForIssuedFundingGrant } from './service-credit-bounded-https-ingress-owner.js';
 import { createDurableServiceCreditHttpSession } from './service-credit-durable-http-session.js';
@@ -34,7 +34,7 @@ function brand(value,prototype,name,method){
 export async function restoreIssuedFundingGrantNativeApplication(options){
   if(arguments.length!==1)throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_RECOVERY_CONFIGURATION');
   const c=exact(options,['funding','service','transport','recovery']);
-  const recovery=captureIssuedFundingGrantRecoveryExpectation(c.recovery),f=exact(c.funding,['intake','official','maxIntakeAttempts','closeBudgetMs']);
+  const recovery=captureIssuedFundingGrantRecordedRecoveryExpectation(c.recovery),f=exact(c.funding,['intake','official','maxIntakeAttempts','closeBudgetMs']);
   const i=exact(f.intake,['store','serviceCreditStore','authorityRecord','deriveFundingTerms','now','observerRoot','observerCatchUp','selection','resourceUrl']);
   const selection=F(exact(i.selection,['offerId','offerVersion','holderId','capabilityCommitment']));
   const official=F(exact(f.official,['localFacilitator','validateChallenge','reconcilePendingSettlement','maxPendingReconciliations']));

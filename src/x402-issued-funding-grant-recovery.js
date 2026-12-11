@@ -29,11 +29,23 @@ export function issuedFundingGrantBoundRowDigest(value){
  if(arguments.length!==1)fail();return 'sha256:'+createHash('sha256').update('zenon-x402:issued-provider-bound-row:v1\0','ascii').update(encodeRow(value).raw).digest('hex');
 }
 export function captureIssuedFundingGrantRecoveryExpectation(value){
- if(arguments.length!==1)fail();const r=fields(value,['boundRowDigest','outcomeRecordDigest']);pin(r.boundRowDigest);pin(r.outcomeRecordDigest);return F(r);
+ if(arguments.length!==1)fail();
+ const r=captureIssuedFundingGrantRecordedRecoveryExpectation(value);
+ if(r.outcomeRecordDigest===null)fail();
+ return r;
+}
+/** Explicit RECORDED selection. Null requests a BOUND-only observation and
+ * still requires the exact independently selected bound-row digest. */
+export function captureIssuedFundingGrantRecordedRecoveryExpectation(value) {
+ if (arguments.length !== 1) fail();
+ const r = fields(value, ['boundRowDigest', 'outcomeRecordDigest']);
+ pin(r.boundRowDigest);
+ if (r.outcomeRecordDigest !== null) pin(r.outcomeRecordDigest);
+ return F(r);
 }
 /** Exact historical startup row, independent of an official result. */
 export function captureIssuedFundingGrantRecoveryRows(rows,selection,resourceUrl,expectation){
- if(arguments.length!==4)fail();const expected=captureIssuedFundingGrantRecoveryExpectation(expectation);
+ if(arguments.length!==4)fail();const expected=captureIssuedFundingGrantRecordedRecoveryExpectation(expectation);
  if(rows===null||typeof rows!=='object'||types.isProxy(rows)||Object.getPrototypeOf(rows)!==Array.prototype||K(rows).length!==2
      ||D(rows,'length')?.value!==1||!D(rows,'0')?.enumerable||!O(D(rows,'0'),'value'))fail();
  const candidate=D(rows,'0').value;
@@ -56,7 +68,7 @@ function receipt(value,reject=false){const p=new NP((yes,no)=>{(reject?no:yes)(v
 export function restoreIssuedFundingGrantRecordedBackend(options){
  if(arguments.length!==1||!invariant()||HELD.size>=64)fail();
  const c=fields(options,['expectation','serviceSelection','resourceUrl','maximumPendingReconciliations','port']);
- const expected=captureIssuedFundingGrantRecoveryExpectation(c.expectation),port=fields(c.port,['loadBound','readOfficialOutcome']);
+ const expected=captureIssuedFundingGrantRecordedRecoveryExpectation(c.expectation),port=fields(c.port,['loadBound','readOfficialOutcome']);
  for(const fn of Object.values(port))if(typeof fn!=='function'||types.isProxy(fn)||!Object.isFrozen(fn))fail();
  const route=captureOfficialFundingPostHttpsRoute(c.resourceUrl),opaque=[];let closed=false,held=false,busy=false,reads=0,raw=null,selected=null,record=null,outcome=null,header=null,attempted=[];
  const retained=F(()=>[port,opaque,raw,selected,record,outcome,header,attempted]);
@@ -66,18 +78,26 @@ export function restoreIssuedFundingGrantRecordedBackend(options){
  function current(){live();busy=true;attempted=[];try{
   const first=read(port.loadBound);if(first===null||typeof first!=='object'||types.isProxy(first))hold(first);
   const chosen=captureIssuedFundingGrantRecoveryRows(first,c.serviceSelection,c.resourceUrl,expected);
-  const value=read(port.readOfficialOutcome);if(typeof value!=='string')hold(value);
-  projectOfficialFundingPostCustodyRecord(value,expected.outcomeRecordDigest); // Digest before record parsing.
-  const context=captureOfficialFundingPostCustodyContext({issuedFrame:chosen.row.issue.frame,resourceUrl:c.resourceUrl,
-    serviceSelection:c.serviceSelection,maximumPendingReconciliations:c.maximumPendingReconciliations});
-  const parsed=requireOfficialFundingPostCustodyContext(value,context),b=chosen.row.binding;
-  if(parsed.transactionHash!==b.transactionHash||parsed.boundJson!==canonicalJson({status:'BOUND',transactionHash:b.transactionHash,
-      observerRecordKey:b.observerRecordKey,observerFileName:b.observerFileName})
-      ||canonicalJson(JSON.parse(Buffer.from(parsed.originalHeader,'base64').toString('utf8')))!==canonicalJson(b.publication?.paymentPayload))hold();
+  const value=read(port.readOfficialOutcome),b=chosen.row.binding;
+  let parsed = null;
+  if (expected.outcomeRecordDigest === null) {
+   const transaction = b.publication?.paymentPayload?.payload?.transaction;
+   if (value !== null || typeof b.transactionHash !== 'string' || !/^[0-9a-f]{64}$/.test(b.transactionHash)
+       || transaction?.hash !== b.transactionHash || transaction.address !== chosen.row.issue.selection.holderId) hold(value);
+  } else {
+   if (typeof value !== 'string') hold(value);
+   projectOfficialFundingPostCustodyRecord(value,expected.outcomeRecordDigest); // Digest before record parsing.
+   const context=captureOfficialFundingPostCustodyContext({issuedFrame:chosen.row.issue.frame,resourceUrl:c.resourceUrl,
+     serviceSelection:c.serviceSelection,maximumPendingReconciliations:c.maximumPendingReconciliations});
+   parsed=requireOfficialFundingPostCustodyContext(value,context);
+   if(parsed.transactionHash!==b.transactionHash||parsed.boundJson!==canonicalJson({status:'BOUND',transactionHash:b.transactionHash,
+       observerRecordKey:b.observerRecordKey,observerFileName:b.observerFileName})
+       ||canonicalJson(JSON.parse(Buffer.from(parsed.originalHeader,'base64').toString('utf8')))!==canonicalJson(b.publication?.paymentPayload))hold();
+  }
   const last=captureIssuedFundingGrantRecoveryRows(read(port.loadBound),c.serviceSelection,c.resourceUrl,expected);
-  if(last.rowJson!==chosen.rowJson||raw!==null&&value!==raw)hold();
-  raw=value;selected=chosen;record=parsed;header=parsed.originalHeader;
-  if(parsed.outcomeJson===null||parsed.phase==='FIRST_IN_FLIGHT'||parsed.phase==='OBSERVATION_IN_FLIGHT')outcome=null;
+  if(last.rowJson!==chosen.rowJson||selected!==null&&value!==raw)hold();
+  raw=value;selected=chosen;record=parsed;header=parsed?.originalHeader??null;
+  if(parsed===null||parsed.outcomeJson===null||parsed.phase==='FIRST_IN_FLIGHT'||parsed.phase==='OBSERVATION_IN_FLIGHT')outcome=null;
   else {const result=JSON.parse(parsed.outcomeJson),bound=Object.create(null);for(const [k,v]of Object.entries(result.intake))Object.defineProperty(bound,k,{value:v,enumerable:true});
     outcome=F({...snapshot(result),intake:F(bound)});}
   attempted=[];return undefined;
@@ -91,11 +111,11 @@ export function restoreIssuedFundingGrantRecordedBackend(options){
   return F({
    originalFundingReceiptVersion: 1,
    status: 'BOUND',
-   transactionHash: record.transactionHash,
+   transactionHash: selected.row.binding.transactionHash,
    boundRowDigest: expected.boundRowDigest,
    outcomeRecordDigest: expected.outcomeRecordDigest,
-   officialPhase: record.phase,
-   observations: record.observations,
+   officialPhase: record?.phase ?? 'NOT_RECORDED',
+   observations: record?.observations ?? null,
    settlement: 'NOT_REVALIDATED',
    deliveryLiability: 'NOT_QUERIED',
    authority: 'NONE',
@@ -103,7 +123,8 @@ export function restoreIssuedFundingGrantRecordedBackend(options){
  });
  const processHttpRequest=F(function processHttpRequest(request){
   if(arguments.length!==1)return receipt(new TypeError('RECOVERY_INPUT'),true);
-  try{live();const captured=captureOfficialFundingPostHttpsRequest(request,route);if(captured.paymentSignature!==header)fail();current();
+  try{live();if(expected.outcomeRecordDigest===null)fail();
+    const captured=captureOfficialFundingPostHttpsRequest(request,route);if(captured.paymentSignature!==header)fail();current();
     if(outcome===null)return receipt(new TypeError('RECORDED_OFFICIAL_OUTCOME_UNKNOWN'),true);return receipt(outcome);
   }catch{return receipt(new TypeError('RECOVERY_UNAVAILABLE'),true);}
  });
@@ -111,8 +132,8 @@ export function restoreIssuedFundingGrantRecordedBackend(options){
  const close=F(function close(){if(arguments.length!==0)return receipt(new TypeError('RECOVERY_INPUT'),true);closed=true;if(busy){held=true;HELD.add(retained);}
   return held?receipt(new TypeError('RECOVERY_CLOSE_HELD'),true):receipt(undefined);});
  const snapshotView=F(function snapshotView(){if(arguments.length!==0)fail();return F({officialFundingPostRecoveryVersion:1,held,active:busy,closed,reads,
-   intakeBound:record!==null,officialOutcome:outcome?.phase??null,recoveryHeld:outcome===null,recordedPhase:record?.phase??null,
-   observations:record?.observations??0,maximumPendingReconciliations:c.maximumPendingReconciliations,originalRetained:header!==null,
+   intakeBound:selected!==null,officialOutcome:outcome?.phase??null,recoveryHeld:outcome===null,recordedPhase:record?.phase??null,
+   observations:record?.observations??0,maximumPendingReconciliations:c.maximumPendingReconciliations,originalRetained:selected!==null,
    firstSDKEntries:0,newObservations:0,custodyWrites:0,stores:'BORROWED_NOT_CLOSED',authority:'NONE',physicalRelease:'NOT_ESTABLISHED'});});
  return F({getIssuedChallenge,getRecordedOutcome,inspectOriginalFundingReceipt,processHttpRequest,resumeOriginalSettlement,close,snapshot:snapshotView});
 }

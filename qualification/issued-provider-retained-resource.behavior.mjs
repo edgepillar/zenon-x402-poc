@@ -45,6 +45,21 @@ check('retained-resource-fresh-cannot-enter-the-retained-admission-port',()=>{co
 check('retained-resource-missing-or-malformed-independent-pins-refuse-before-row-read',()=>{const f=fixture();for(const expected of [{boundRowDigest:f.expected.boundRowDigest},{...f.expected,boundRowDigest:'bad'}])assert.throws(()=>admit(f.input,expected,f.authorityRecord,f.read));assert.equal(f.s.reads,0);});
 check('retained-resource-wrong-bound-pin-refuses-the-original-row',()=>{const f=fixture();assert.throws(()=>admit(f.input,{...f.expected,boundRowDigest:'sha256:'+'f'.repeat(64)},f.authorityRecord,f.read));assert.equal(f.s.reads,1);});
 check('retained-resource-no-authority-from-the-unread-outcome-pin',()=>{const f=fixture(),r=admit(f.input,f.expected,f.authorityRecord,f.read);assert.equal(r.outcomeRecordChecked,false);assert.equal(r.outcomeRecordDigest,f.expected.outcomeRecordDigest);for(const k of ['mayIssueFunding','mayActivateGrant','mayDispatchService'])assert.equal(r[k],false);assert.equal(r.authority,'NONE');});
+check('retained-resource-bound-only-selection-keeps-the-original-terms-and-requires-recorded-mode', () => {
+  const f = fixture();
+  const expected = { ...f.expected, outcomeRecordDigest: null };
+  const original = admit(f.input, expected, f.authorityRecord, f.read);
+  assert.equal(original.boundRowDigest, f.expected.boundRowDigest);
+  assert.equal(original.outcomeRecordDigest, null);
+  assert.equal(original.originalTermsMatched, true);
+  assert.equal(original.outcomeRecordChecked, false);
+  assert.equal(original.authority, 'NONE');
+  assert.equal(f.s.reads, 2);
+  for (const mode of ['JOURNAL', 'WITNESSED']) {
+    assert.throws(() => admit({ ...f.input, applicationMode: mode }, expected, f.authorityRecord, f.read));
+  }
+  assert.equal(f.s.reads, 2);
+});
 check('retained-resource-configured-expiry-cannot-refresh-the-original',()=>{const f=fixture(),terms={...f.terms,expiresAt:2000};const input={...f.input,deriveFundingTerms:policy({offer:f.common.offer,selection:f.common.selection,terms})};assert.throws(()=>admit(input,f.expected,f.authorityRecord,f.read));assert.equal(f.s.reads,1);});
 check('retained-resource-configured-units-cannot-increase-the-original',()=>{const f=fixture(),terms={...f.terms,totalUnits:101};assert.throws(()=>admit({...f.input,deriveFundingTerms:policy({offer:f.common.offer,selection:f.common.selection,terms})},f.expected,f.authorityRecord,f.read));});
 check('retained-resource-changed-payee-amount-or-asset-cannot-rebind',()=>{for(const key of ['payTo','amount','asset']){const f=fixture(),terms=clone(f.terms);terms.requirement[key]=key==='amount'?'8':'other';assert.throws(()=>admit({...f.input,deriveFundingTerms:policy({offer:f.common.offer,selection:f.common.selection,terms})},f.expected,f.authorityRecord,f.read));}});

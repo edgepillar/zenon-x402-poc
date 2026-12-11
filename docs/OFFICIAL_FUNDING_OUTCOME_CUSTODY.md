@@ -62,8 +62,11 @@ dispatch authority. A checksum is not settlement authentication.
 The fresh-provider BOUND fence remains in force. No restore constructor, live
 continuation deserialization, fresh-process owner transfer or keyless provider
 restart is implemented by this prerequisite. A process can stop after BOUND but
-before the first intent; that is still an explicit recovery gap. Durable intent
-prevents a lost SDK acknowledgement from being treated as permission to repeat.
+before the first intent. The [recorded provider receipt](ISSUED_PROVIDER_RECORDED_RECOVERY.md)
+can inspect that original BOUND row in source when the official row is absent.
+Settling the obligation and verifying actual process recovery remain open.
+Durable intent prevents a lost SDK acknowledgement from being treated as
+permission to repeat.
 
 Local DATA checks exercise the actual codec and custody owner with declared
 memory CAS and SDK markers. Parser checks inspect the native source without

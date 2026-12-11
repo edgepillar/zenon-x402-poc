@@ -1,4 +1,4 @@
-import { captureIssuedFundingGrantRecoveryExpectation,captureIssuedFundingGrantRecoveryRows } from './x402-issued-funding-grant-recovery.js';
+import { captureIssuedFundingGrantRecordedRecoveryExpectation,captureIssuedFundingGrantRecoveryRows } from './x402-issued-funding-grant-recovery.js';
 import { writeIssuedApplicationResponse as WRITE } from './x402-issued-application-response-writer.js';
 import { types as utilTypes } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -68,7 +68,7 @@ async function createCore(options,ports,restoring){
   let fundingConfig,serviceConfig,transport,selection,route,recovery=null;
   try {
     const c=exact(options,restoring?['funding','service','transport','recovery']:['funding','service','transport']);
-    if(restoring)recovery=captureIssuedFundingGrantRecoveryExpectation(c.recovery);
+    if(restoring)recovery=captureIssuedFundingGrantRecordedRecoveryExpectation(c.recovery);
     const f=exact(c.funding,['intake','official','maxIntakeAttempts','closeBudgetMs']);
     const i=exact(f.intake,['store','serviceCreditStore','authorityRecord','deriveFundingTerms','now',
       'observerRoot','observerCatchUp','selection','resourceUrl']);
@@ -114,6 +114,7 @@ async function createCore(options,ports,restoring){
     const value=funding.getRecordedOutcome();
     if(IS_PROMISE(value)||IS_PROXY(value)){opaqueReturns.add(value);discardNative(value);hold();fail('recovery_unknown');}
     if(value===null){if(binding.inspect().boundRetained){hold();fail('recovery_unknown');}return;}
+    if(recovery.outcomeRecordDigest===null){hold();fail('recovery_unknown');}
     binding.captureBoundOutcome(value);
     if(!available())fail('recovery_unknown');
   }
@@ -196,6 +197,9 @@ async function createCore(options,ports,restoring){
       if(arguments.length===4&&isQueryTarget(request)&&query!==null){
         queryRefusals++;invokeQuery(query.reject,[request,response,transportContext],clean=>{if(!clean)hold();finish(done,clean);});
       }else finish(done,write(response,UNAVAILABLE));return undefined;
+    }
+    if(restoring&&recovery.outcomeRecordDigest===null){
+      finish(done,write(response,UNAVAILABLE));return undefined;
     }
     let target,captured;
     try{
@@ -285,6 +289,7 @@ async function createCore(options,ports,restoring){
   const admitCommittedServiceGrant=F(function admitCommittedServiceGrant(grantId,mode){
     const recordedOnly=arguments.length===2&&mode==='RECORDED_RESULT_ONLY';
     if((arguments.length!==1&&(!restoring||!recordedOnly))||typeof grantId!=='string'||!/^grant_[0-9a-f]{64}$/.test(grantId)
+        ||(restoring&&recovery.outcomeRecordDigest===null)
         ||!available()||opening||service!==null||fundingBusy||active!==0||admissionAttempts>=16)fail('service_unavailable');
     // Claim before reading readiness. A nested admission or request must
     // not start another operation while those owned callbacks are in flight.

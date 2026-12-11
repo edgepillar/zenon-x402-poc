@@ -409,6 +409,15 @@ transaction hash, both matched digests, the recorded official phase and the
 consumed observation count. It is available in `FIRST_IN_FLIGHT` and
 `OBSERVATION_IN_FLIGHT`, where an official result may still be unknown.
 
+For interruption after the intake commit and before the first official
+custody write, set `recovery.outcomeRecordDigest` explicitly to `null` in
+`RECORDED` mode. The independently retained `boundRowDigest` and original
+payment publication are still required. The official row must be absent.
+The receipt reports `officialPhase: NOT_RECORDED` and `observations: null`.
+HTTP requests receive 503 and local grant reads or admissions return
+`NOT_READY`. If an outcome appears, startup refuses it or the already open
+recovery becomes HELD on the next receipt read.
+
 The receipt reports a local intake binding. Settlement is
 `NOT_REVALIDATED`, delivery liability is `NOT_QUERIED` and authority is
 `NONE`. The command uses the existing local control budget and opens no grant,

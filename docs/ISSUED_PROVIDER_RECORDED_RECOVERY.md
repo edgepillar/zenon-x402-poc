@@ -7,7 +7,9 @@ fresh factory retains its BOUND startup refusal. Native execution is unqualified
 
 The recovery entry takes the existing `funding`, `service` and `transport`
 configuration plus `recovery`: exactly `boundRowDigest` and
-`outcomeRecordDigest`, both independently selected `sha256:` values. The former
+`outcomeRecordDigest`, selected independently. In explicit `RECORDED` mode a
+null outcome digest requests only the original BOUND receipt when the official
+row is absent. Otherwise both digests are `sha256:` values. The bound digest
 uses the domain `zenon-x402:issued-provider-bound-row:v1` followed by a zero byte
 and canonical `{issue,binding,status}` JSON; the latter uses the existing
 official-outcome custody digest contract. Row bytes, framing, service selection,
@@ -31,6 +33,7 @@ the same history before HTTP processing and around committed-grant admission.
 | `EXHAUSTED` | Replay recorded history without renewing its budget. Service admission remains unavailable. |
 | `FIRST_IN_FLIGHT` | Return 503 for the original funding operation; do not manufacture an outcome or enter SDK again. |
 | `OBSERVATION_IN_FLIGHT` | Return 503; do not publish the older pending outcome as the completed observation or renew the reserved count. |
+| No official row with explicit null digest | Read the original BOUND receipt locally. HTTP returns 503 and grant reads or admission return `NOT_READY`. |
 | Missing or mismatched original records | Refuse startup. No fresh-funding fallback. |
 
 An unpaid funding request returns 503 in this mode; it cannot solicit a new
@@ -61,9 +64,9 @@ authenticated funding or proof.
 
 Actual SQL/core/HTTPS, owner handover, stale workers, interruption cutpoints,
 Linux, physical release and G1's complete native product remain OPEN. SDK-free
-restore is implemented in source; native restart is not verified. Missing
-post-BOUND intent, independently obtaining pins after a lost result, and explicit
-resolution of in-flight/pending outcomes remain recovery work. This entry does
+restore is implemented in source. Native restart, independently obtaining pins
+after a lost result, and explicit resolution of absent or in-flight/pending
+outcomes remain recovery work. This entry does
 not silently add a new observation or settlement policy. The approved hosted
 108-control profile and 22 inputs remain unchanged and separate. G0-G5 stay OPEN.
 ## Local admission without a retained grant ID

@@ -31,6 +31,14 @@ check('original-grant-admission-derives-all-original-identity-pins-from-retained
 check('original-grant-admission-not-recorded-keeps-funding-and-ledger-unchanged',async()=>{const f=await fixture(),before=canonicalJson(f.ledger.m.exportState()),r=f.owner.admitOriginalCommittedServiceGrant();assert.equal(r.status,'NOT_READY');assert.equal(r.history.status,'NOT_RECORDED');assert.equal(f.t.admissions,0);assert.equal(f.s.sessions,0);assert.equal(canonicalJson(f.ledger.m.exportState()),before);assert.equal(f.f.s.SDK,0);await f.owner.close();});
 check('original-grant-admission-known-absence-is-bounded-and-never-activates',async()=>{const f=await fixture();for(let i=0;i<16;i++)assert.equal(f.owner.admitOriginalCommittedServiceGrant().status,'NOT_READY');assert.throws(()=>f.owner.admitOriginalCommittedServiceGrant());assert.equal(f.t.lookups,16);assert.equal(f.t.admissions,0);assert.equal(f.owner.snapshot().held,false);assert.equal(f.owner.snapshot().grantActivations,0);await f.owner.close();});
 check('original-grant-admission-pending-exhausted-and-inflight-never-enter-lookup',async()=>{for(const phase of ['PENDING','EXHAUSTED','FIRST_IN_FLIGHT','OBSERVATION_IN_FLIGHT']){const f=await fixture({provider:{phase}});assert.equal(f.owner.admitOriginalCommittedServiceGrant().status,'NOT_READY');assert.equal(f.t.loads+f.t.lookups+f.t.admissions,0);await f.owner.close();}});
+check('original-grant-admission-bound-only-selection-cannot-enter-grant-history', async () => {
+  const f = await fixture({ provider: { phase: 'NOT_RECORDED' } });
+  assert.equal(f.owner.inspectOriginalCommittedServiceGrant().status, 'NOT_READY');
+  assert.equal(f.owner.admitOriginalCommittedServiceGrant().status, 'NOT_READY');
+  assert.equal(f.owner.admitOriginalCommittedServiceGrantResults().status, 'NOT_READY');
+  assert.equal(f.t.loads + f.t.outcomeReads + f.t.lookups + f.t.admissions + f.t.resultAdmissions, 0);
+  await f.owner.close();
+});
 check('original-grant-admission-independent-outcome-pin-precedes-lookup',async()=>{const f=await known({configure(c){c.expectation={...c.expectation,outcomeRecordDigest:'sha256:'+'0'.repeat(64)};}});await held(f);assert.equal(f.t.lookups,0);});
 check('original-grant-admission-independent-bound-pin-precedes-lookup',async()=>{const f=await known({configure(c){c.expectation={...c.expectation,boundRowDigest:'sha256:'+'0'.repeat(64)};}});await held(f);assert.equal(f.t.lookups,0);});
 check('original-grant-admission-budget-policy-is-not-renewed-from-store',async()=>{const f=await known({configure(c){c.maximumPendingReconciliations++;}});await held(f);assert.equal(f.t.lookups,0);});

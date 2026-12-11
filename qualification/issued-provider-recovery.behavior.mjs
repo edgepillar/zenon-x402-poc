@@ -12,6 +12,7 @@ import { issuedFundingGrantBoundRowDigest as boundDigest,captureIssuedFundingGra
 import { restoreIssuedFundingGrantApplicationCore as application } from '../src/x402-issued-funding-grant-application-core.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditRecordedHttpSessionCore as recordedSession } from '../src/service-credit-recorded-http-session-core.js';
+import { ORIGINAL_FUNDING_GRANT_PATH } from '../src/service-credit-original-grant-http-binding.js';
 
 const F=Object.freeze,checks=[],clone=v=>JSON.parse(JSON.stringify(v));
 function check(id,run){checks.push({id,run});}
@@ -19,8 +20,8 @@ function deep(v){if(v!==null&&typeof v==='object'){for(const k of Object.keys(v)
 function deferred(){let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
 async function flush(){for(let i=0;i<24;i++)await Promise.resolve();}
 function data(phase='SETTLED',maximum=2){
- const d=officialOutcomeCustodyDataFixture(maximum);let raw=entered(d.selected,d.header,d.bound);
- if(phase!=='FIRST_IN_FLIGHT'){
+ const d=officialOutcomeCustodyDataFixture(maximum);let raw=phase==='NOT_RECORDED'?null:entered(d.selected,d.header,d.bound);
+ if(raw!==null&&phase!=='FIRST_IN_FLIGHT'){
   if(phase==='SETTLED')raw=outcome(raw,d.result());
   else{raw=outcome(raw,d.result('PENDING'));
    if(phase==='OBSERVATION_IN_FLIGHT'||phase==='PENDING_OBSERVED')raw=observing(raw);
@@ -31,7 +32,7 @@ function data(phase='SETTLED',maximum=2){
  const row={issue:{selection:clone(d.config.serviceSelection),resourceUrl:d.config.resourceUrl,frame:clone(d.config.issuedFrame)},status:'BOUND',
    binding:{transactionHash:d.bound.transactionHash,observerRecordKey:d.bound.observerRecordKey,observerFileName:d.bound.observerFileName,
      publication:{paymentPayload:JSON.parse(Buffer.from(d.header,'base64').toString('utf8'))}}};
- const expected={boundRowDigest:boundDigest(row),outcomeRecordDigest:outcomeDigest(raw)};
+ const expected={boundRowDigest:boundDigest(row),outcomeRecordDigest:raw===null?null:outcomeDigest(raw)};
  return {d,row,raw,expected};
 }
 function request(d,header=d.header){return {method:'POST',url:'/funding',httpVersion:'1.1',socket:{encrypted:true},
@@ -124,6 +125,44 @@ check('provider-recovery-funding-receipt-retains-the-current-inflight-phase', as
   assert.equal(receipt.authority, 'NONE');
   assert.equal(f.f.owner.getRecordedOutcome(), null);
   await f.root.close();
+});
+check('provider-recovery-reads-the-pinned-bound-receipt-before-first-official-custody', async () => {
+  const f = await app({ phase: 'NOT_RECORDED' });
+  const receipt = f.root.inspectOriginalFundingReceipt();
+  assert.deepEqual(receipt, {
+    originalFundingReceiptVersion: 1, status: 'BOUND', transactionHash: f.f.x.row.binding.transactionHash,
+    ...f.f.x.expected, officialPhase: 'NOT_RECORDED', observations: null, settlement: 'NOT_REVALIDATED',
+    deliveryLiability: 'NOT_QUERIED', authority: 'NONE',
+  });
+  const grant = f.ledger.activate();
+  assert.throws(() => f.root.admitCommittedServiceGrant(grant.grantId));
+  await assert.rejects(f.root.resumeOriginalSettlement());
+  for (const input of [request(f.f.x.d), request(f.f.x.d, null), f.serviceRequest(),
+    { ...request(f.f.x.d), url: ORIGINAL_FUNDING_GRANT_PATH }]) {
+    const sent = f.send(input);
+    assert.equal(sent.res.statusCode, 503);
+    assert.equal(sent.done.counts.success, 1);
+  }
+  assert.equal(f.root.snapshot().funding.intakeBound, true);
+  assert.equal(f.root.snapshot().binding.boundRetained, false);
+  assert.equal(f.s.sessions + f.s.grantReads + f.s.queryReads + f.f.s.SDK + f.f.s.writes, 0);
+  await f.root.close();
+});
+check('provider-recovery-bound-only-selection-refuses-an-existing-outcome-or-an-unretained-payment', () => {
+  assert.throws(() => fixture({ configure(c) { c.expectation = { ...c.expectation, outcomeRecordDigest: null }; } }));
+  assert.throws(() => fixture({ phase: 'NOT_RECORDED', configure(c, s) {
+    delete s.rows[0].binding.publication;
+    c.expectation = { ...c.expectation, boundRowDigest: boundDigest(s.rows[0]) };
+  } }));
+});
+check('provider-recovery-bound-only-owner-holds-when-an-outcome-appears', async () => {
+  const f = await app({ phase: 'NOT_RECORDED' });
+  assert.equal(f.root.inspectOriginalFundingReceipt().officialPhase, 'NOT_RECORDED');
+  f.f.s.raw = data('FIRST_IN_FLIGHT').raw;
+  assert.throws(() => f.root.inspectOriginalFundingReceipt());
+  assert.equal(f.root.snapshot().phase, 'HELD');
+  assert.equal(f.s.sessions + f.f.s.writes, 0);
+  await assert.rejects(f.root.close());
 });
 check('provider-recovery-funding-receipt-refuses-drift-between-bound-reads', async () => {
   let armed = false;

@@ -79,6 +79,22 @@ check('fresh-provider-admission-requires-the-four-fixed-funding-request-headers'
 check('provider-cli-public-bootstrap-rejects-incomplete-unsupported-or-insufficient-profile',()=>{for(const change of [v=>v.applicationMode='MOCK',v=>v.service.productId='arbitrary.module',v=>v.funding.terms.totalUnits=99,v=>v.serviceStore.maxGrants=2,v=>v.serviceStore.maxRequests=99,v=>v.intakeStore.databasePath=v.serviceStore.databasePath,v=>v.transport.bind.port=0,v=>v.journal.existingOnly=false,v=>v.chain.rpcUrl='ws://untrusted.invalid/']){const v=profile();change(v);assert.throws(()=>decode(canonicalJson(v)));}});
 check('provider-cli-public-start-budgets-cover-100-calls-replay-and-funding-overhead-without-defaulting',()=>{for(const field of ['maxRequestStarts','maxConnectionStarts']){const v=profile();v.transport.limits[field]=105;assert.throws(()=>decode(canonicalJson(v)));v.transport.limits.maxRequestStarts=106;v.transport.limits.maxConnectionStarts=106;assert.equal(read(decode(canonicalJson(v))).transport.limits[field],106);}});
 check('provider-cli-fresh-and-recorded-recovery-modes-are-independent-and-explicit',()=>{for(const mode of ['FRESH','RECORDED','JOURNAL','WITNESSED']){const x=configuration(mode),captured=captureOwned(x.c);assert.equal(captured.configuration.storageMode,mode==='FRESH'?'CREATE_NEW':'OPEN_EXISTING');captured.release();}const v=profile('RECORDED');v.recovery=null;assert.throws(()=>decode(canonicalJson(v)));});
+check('provider-cli-bound-only-selection-is-explicit-and-restricted-to-recorded-mode', () => {
+  const raw = profile('RECORDED');
+  raw.recovery.outcomeRecordDigest = null;
+  const admitted = decode(canonicalJson(raw));
+  const bound = bind(admitted, official(), material(), NOW, null);
+  const owned = captureOwned(bound);
+  assert.deepEqual(owned.configuration.recovery, raw.recovery);
+  owned.release();
+  for (const mode of ['FRESH', 'JOURNAL', 'WITNESSED']) {
+    const foreign = { ...profile(mode), recovery: raw.recovery };
+    assert.throws(() => decode(canonicalJson(foreign)));
+    assert.throws(() => captureOwned({ ...configuration(mode).c, recovery: raw.recovery }));
+  }
+  delete raw.recovery.outcomeRecordDigest;
+  assert.throws(() => decode(canonicalJson(raw)));
+});
 check('provider-cli-bootstrap-binds-once-to-real-owned-configuration-shape',()=>{const x=configuration(),v=captureOwned(x.c);assert.equal(v.configuration.funding.intake.now,v.configuration.serviceStore.now);assert.equal(v.configuration.service.execute,x.c.service.execute);assert.throws(()=>read(x.p));assert.throws(()=>bind(x.p,official(),material(),NOW,null));v.release();});
 check('provider-cli-selected-product-charges-only-original-empty-body-route',()=>{const x=configuration(),c=x.c,context={modelVersion:1,offer:{providerId:c.offer.providerId,serviceId:c.offer.serviceId,offerId:c.offer.offerId,offerVersion:c.offer.offerVersion,costPolicyId:c.offer.costPolicyId},grant:{grantId:'grant.original',offerId:c.offer.offerId,offerVersion:c.offer.offerVersion},request:{modelVersion:1,grantId:'grant.original',requestId:'request.original',method:'POST',routeId:'service-credit.execute.v1',canonicalBodyDigest:EMPTY,selectedContentType:'application/json'}};const request={...context.request,maxCostUnits:1},proof={grantId:request.grantId,maxCostUnits:1,proofVersion:1,publicKey:'DECLARED_PUBLIC_BYTES',requestId:request.requestId,signature:'DECLARED_INVALID_SIGNATURE_BYTES'};assert.equal(captureBuyerWire({resourceUrl:new URL(c.funding.intake.resourceUrl).origin+'/service-credit/v1/execute',originalRequestJson:JSON.stringify(request),authorizationHeader:'ServiceCredit '+Buffer.from(JSON.stringify(proof)).toString('base64url')}).grantId,request.grantId);assert.equal(c.serviceStore.deriveCost(context),1);for(const key of ['method','routeId','canonicalBodyDigest','selectedContentType']){const v=clone(context);v.request[key]='changed';assert.throws(()=>c.serviceStore.deriveCost(v));}});
 check('provider-cli-receipt-product-is-deterministic-and-has-no-external-effect',()=>{const {c}=configuration(),signal=new AbortController().signal,a=c.service.execute({executionId:'sha256:'+'a'.repeat(64),signal}),b=c.service.execute({executionId:'sha256:'+'a'.repeat(64),signal}),d=c.service.execute({executionId:'sha256:'+'b'.repeat(64),signal});assert.deepEqual(a,b);assert.notEqual(a.resultCode,d.resultCode);assert.match(a.resultCode,/^sha256:[0-9a-f]{64}$/);const aborted=new AbortController();aborted.abort();assert.throws(()=>c.service.execute({executionId:'sha256:'+'a'.repeat(64),signal:aborted.signal}));});
@@ -92,7 +108,12 @@ check('provider-control-recorded-mode-cannot-enter-fresh-resume-or-activation',a
 check('provider-control-journal-recovery-commands-do-not-publish-or-admit-automatically',async()=>{const f=fixture({mode:'JOURNAL',input:[line('RECOVER_FIRST'),line('RECONCILE'),line('CLOSE')]}),r=await f.owner.run();assert.equal(r.exitCode,0);assert.deepEqual(f.s.operations,['RECOVER_FIRST','RECONCILE']);});
 check('provider-control-recorded-original-admission-remains-an-explicit-command',async()=>{const f=fixture({mode:'RECORDED',input:[line('ADMIT_ORIGINAL'),line('CLOSE')]}),r=await f.owner.run();assert.equal(r.exitCode,0);assert.deepEqual(f.s.operations,['ADMIT_ORIGINAL']);});
 check('provider-control-reads-the-original-bound-intake-without-a-settlement-result', async () => {
-  const app = await issuedProviderRecoveryDataFixture({ phase: 'FIRST_IN_FLIGHT' });
+  for (const [phase, observations] of [['NOT_RECORDED', null], ['FIRST_IN_FLIGHT', 0]]) {
+    await verifyOriginalFundingReceipt(phase, observations);
+  }
+});
+async function verifyOriginalFundingReceipt(phase, observations) {
+  const app = await issuedProviderRecoveryDataFixture({ phase });
   try {
     const original = app.f.x, before = app.f.s.reads;
     const control = fixture({ mode: 'RECORDED', input: [line('READ_ORIGINAL_FUNDING'), line('CLOSE')],
@@ -102,7 +123,7 @@ check('provider-control-reads-the-original-bound-intake-without-a-settlement-res
     assert.deepEqual(control.s.operations, ['READ_ORIGINAL_FUNDING']);
     assert.deepEqual(control.s.writes[1].result, {
       originalFundingReceiptVersion: 1, status: 'BOUND', transactionHash: original.row.binding.transactionHash,
-      ...original.expected, officialPhase: 'FIRST_IN_FLIGHT', observations: 0,
+      ...original.expected, officialPhase: phase, observations,
       settlement: 'NOT_REVALIDATED', deliveryLiability: 'NOT_QUERIED', authority: 'NONE',
     });
     assert.equal(app.f.s.reads, before + 1);
@@ -111,7 +132,7 @@ check('provider-control-reads-the-original-bound-intake-without-a-settlement-res
   } finally {
     await app.root.close();
   }
-});
+}
 check('provider-control-funding-receipt-is-restricted-to-recorded-mode-and-null-argument', () => {
   for (const mode of ['FRESH', 'JOURNAL', 'WITNESSED']) {
     assert.throws(() => command(line('READ_ORIGINAL_FUNDING'), mode, 16384));

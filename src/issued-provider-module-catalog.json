@@ -2505,8 +2505,8 @@
     },
     {
       "path": "src/issued-original-grant-admission-owner.js",
-      "bytes": 14892,
-      "sha256": "e224979ee19511acf7a1a8bacb1481c5584ee637aafb6e93242d30b443c32010",
+      "bytes": 14945,
+      "sha256": "fd5cd8ecd1e18a6c5802823cbafc7eeb55726545193fff25f1afc9b79d1f8b2f",
       "format": "module"
     },
     {
@@ -2547,8 +2547,8 @@
     },
     {
       "path": "src/issued-provider-funding-resource-admission.js",
-      "bytes": 4690,
-      "sha256": "d07adb3426645893d1cc6cbf8e0948d31daf70e5c0e90768637579c8375450f8",
+      "bytes": 4844,
+      "sha256": "622048d16af606e932d0ffaca861e6de4314a38c15612ec9bb876dd401e10e0a",
       "format": "module"
     },
     {
@@ -2583,8 +2583,8 @@
     },
     {
       "path": "src/issued-provider-operator-bootstrap.js",
-      "bytes": 13332,
-      "sha256": "f115777470ca0990c1b63b375fadf09680f83f364e4cb3f56765462a23ed52f0",
+      "bytes": 13516,
+      "sha256": "b3b8b54c3b4a5b2f498730d64f17e778ff44e8623234e9ef52d47246ed357ad6",
       "format": "module"
     },
     {
@@ -2601,8 +2601,8 @@
     },
     {
       "path": "src/issued-provider-owned-configuration.js",
-      "bytes": 8605,
-      "sha256": "496a5863ebee565b591604149503107bc9effb49eff7caf194c925ca8028c04c",
+      "bytes": 8789,
+      "sha256": "03d76e8f73bbb1fcb545a111ece17dcbe1eb5f7b98d19b11cb9d4c1b5591aef3",
       "format": "module"
     },
     {
@@ -2907,8 +2907,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-application-core.js",
-      "bytes": 28989,
-      "sha256": "c2e245bad990bde71a9ce47385716937a3b11c27e520d91c0456ab5140eed7db",
+      "bytes": 29269,
+      "sha256": "f01215e500e03b120c95b2caa87fb05096140c8293f3b9e7dee854310069b098",
       "format": "module"
     },
     {
@@ -2931,8 +2931,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-native-recovery-application.js",
-      "bytes": 7895,
-      "sha256": "db412a891069f33a49290f8a2a0a09500655ab43f8bc543a2468d0fbe93e48cb",
+      "bytes": 7911,
+      "sha256": "00df2203efdb88871c71622029c518a33f395a8dddd39c44b8a7bddefb745fc4",
       "format": "module"
     },
     {
@@ -2943,8 +2943,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-recovery.js",
-      "bytes": 10436,
-      "sha256": "da623d15435d5210a5e3c05fd7e9bce5fa3d10915107527f7f3919f481f917ca",
+      "bytes": 11414,
+      "sha256": "adba7028f42131ddd31d5ccf09bfa5935bed218d9fe48e2299e645c9a6f064a3",
       "format": "module"
     },
     {

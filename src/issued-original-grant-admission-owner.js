@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson,paymentIntentDigest } from './canonical.js';
 import { decodeB64Json } from './x402-wire.js';
-import { captureIssuedFundingGrantRecoveryExpectation,captureIssuedFundingGrantRecoveryRows } from './x402-issued-funding-grant-recovery.js';
+import { captureIssuedFundingGrantRecordedRecoveryExpectation,captureIssuedFundingGrantRecoveryRows } from './x402-issued-funding-grant-recovery.js';
 import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-post-application-binding.js';
 import { captureOfficialFundingPostHttpsRoute } from './x402-official-funding-post-https-request-binding.js';
 import { captureOfficialFundingPostCustodyContext,requireOfficialFundingPostCustodyContext,projectOfficialFundingPostCustodyRecord,
@@ -42,7 +42,7 @@ function identity(record,selection){
 export function createIssuedOriginalGrantAdmissionOwner(options){
  if(arguments.length!==1||!invariant()||HELD.size>=32)fail();
  const c=fields(options,['expectation','selection','resourceUrl','maximumPendingReconciliations','port']);
- const expected=captureIssuedFundingGrantRecoveryExpectation(c.expectation),selection=captureIssuedFundingPostServiceSelection(c.selection),url=captureOfficialFundingPostHttpsRoute(c.resourceUrl).resourceUrl;
+ const expected=captureIssuedFundingGrantRecordedRecoveryExpectation(c.expectation),selection=captureIssuedFundingPostServiceSelection(c.selection),url=captureOfficialFundingPostHttpsRoute(c.resourceUrl).resourceUrl;
  if(!Number.isSafeInteger(c.maximumPendingReconciliations)||Object.is(c.maximumPendingReconciliations,-0)||c.maximumPendingReconciliations<0||c.maximumPendingReconciliations>16)fail();
  const p=fields(c.port,['providerSnapshot','providerClose','loadBound','readOfficialOutcome','readOriginalFundingGrant','admitCommittedServiceGrant','admitCommittedServiceGrantResults']);
  for(const fn of Object.values(p))if(typeof fn!=='function'||types.isProxy(fn)||!Object.isFrozen(fn))fail();if(new Set(Object.values(p)).size!==7)fail();
@@ -53,7 +53,7 @@ export function createIssuedOriginalGrantAdmissionOwner(options){
  function live(){if(closed||held||!invariant())fail();}
  function sync(fn,args=[]){let v;try{v=A(fn,undefined,args);}catch{hold();fail();}if(types.isPromise(v)){hold(v);fail();}live();return v;}
  function inspect(){return sync(p.providerSnapshot);}
- function eligible(v){return own(v,'phase')==='OPEN'&&own(v,'uncertain')===false&&own(v,'admissionRevoked')===false&&own(v,'activeOperations')===0&&own(v,'fundingBusy')===false
+ function eligible(v){return expected.outcomeRecordDigest!==null&&own(v,'phase')==='OPEN'&&own(v,'uncertain')===false&&own(v,'admissionRevoked')===false&&own(v,'activeOperations')===0&&own(v,'fundingBusy')===false
   &&own(v,'serviceOpening')===false&&own(v,'serviceAdmissionOpen')===false&&own(own(v,'binding'),'boundRetained')===true&&own(own(v,'binding'),'officialPhase')==='SETTLED'
   &&own(own(v,'funding'),'intakeBound')===true&&own(own(v,'funding'),'active')===false&&own(own(v,'funding'),'held')===false;}
  function current(){
