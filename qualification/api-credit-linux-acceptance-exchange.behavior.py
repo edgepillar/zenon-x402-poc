@@ -120,7 +120,8 @@ class Transcript:
         assert self.steps.popleft() == ("activate", b"")
         self.activations += 1
 
-    def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None):
+    def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL,
+                 activate=False, receipts=None, prepare_observer=None):
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -138,7 +139,7 @@ class Transcript:
             "fresh_file": self.open_file, "save": self.save,
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
-                           commands, expected, 100, 5, {}, peer, receipts)
+                           commands, expected, 100, 5, {}, peer, receipts, prepare_observer)
 
 
 def closed_streams(marker=CLOSED):
@@ -384,6 +385,54 @@ class ExchangeTests(unittest.TestCase):
     def test_full_transcript_writes_the_unanswered_close_after_105_replies(self):
         self.check_completion(105, activate=True)
 
+    def test_bound_requires_observer_preparation_before_activate_and_handoff(self):
+        for ready in (True, False):
+            ports, commands, expected = dialogue(4, activate=True)
+            prepare = Mock()
+
+            def prepare_observer():
+                self.assertEqual(ports.steps[0], ("activate", b""))
+                self.assertEqual(ports.activations, 0)
+                prepare()
+                if not ready:
+                    raise ValueError("declared observation refusal")
+
+            if ready:
+                report = ports.exchange(self.harness, commands, expected,
+                                        activate=True, prepare_observer=prepare_observer)
+                self.assertTrue(report["providerObserverPreparedBeforeActivation"])
+                self.assertTrue(report["providerActivationMatchedBeforeHandoff"])
+                self.assertEqual(ports.activations, 1)
+            else:
+                with self.assertRaisesRegex(ValueError, "declared observation refusal"):
+                    ports.exchange(self.harness, commands, expected,
+                                   activate=True, prepare_observer=prepare_observer)
+                self.assertNotIn("providerObserverPreparedBeforeActivation", ports.report)
+                self.assertEqual(ports.report["commandsWritten"], 3)
+                self.assertEqual(ports.activations, 0)
+            prepare.assert_called_once()
+
+    def test_observer_stage_requires_exact_receipt_and_only_public_selected_payload(self):
+        stage = runpy.run_path(str(HARNESS))["prepare_provider_observer"]
+        scope = stage.__globals__
+        outdir = Path("/synthetic/out")
+        data = {"providerProfile": b"profile", "providerActivation": b"activation",
+                "observerPreparation": b"evidence", "credential": b"excluded"}
+        marker = b'{"authority":"NONE","status":"RETAINED_OBSERVER_READY","version":1}\n'
+        run, read = Mock(), Mock(return_value=marker)
+        provider = object()
+        with patch.dict(scope, {"bounded_stage": run, "checked": read}):
+            stage("node", Path("/repo"), outdir, data, 5, {}, provider)
+            self.assertEqual(json.loads(run.call_args.args[3]), {
+                "providerProfile": "profile", "providerActivation": "activation", "observerPreparation": "evidence",
+            })
+            self.assertEqual(run.call_args.args[6], "observer-preparation")
+            self.assertEqual(run.call_args.kwargs, {"peer": provider})
+            read.assert_called_once_with(outdir / "observer-preparation.stdout.private.json", 4096, True)
+            read.return_value = marker.replace(b"READY", b"PREPARED")
+            with self.assertRaises(ValueError):
+                stage("node", Path("/repo"), outdir, data, 5, {}, provider)
+
     def test_one_reply_followed_by_close_can_finish(self):
         self.check_completion(1)
 
@@ -523,7 +572,7 @@ class ExchangeTests(unittest.TestCase):
         names = [scope[key] for key in (
             "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PREFLIGHT", "CONTRACT", "LEDGER_CONTRACT",
             "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
-            "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
+            "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT", "OBSERVER_PREPARATION", "OBSERVATION_PRODUCER",
         )]
         names.extend(f"src/{owner}-native-package-admission.js" for owner in ("api-credit", "issued-provider"))
         supplements = ["src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]

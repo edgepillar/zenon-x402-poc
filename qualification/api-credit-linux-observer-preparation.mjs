@@ -1,0 +1,155 @@
+// Qualification-only bridge for retained synthetic observer DATA and an
+// independently issued test attestation. Native entry remains unexecuted.
+import { Buffer } from 'node:buffer';
+import { join, resolve, sep } from 'node:path';
+import process from 'node:process';
+import { performance } from 'node:perf_hooks';
+import { TextDecoder } from 'node:util';
+import { canonicalJson } from '../src/canonical.js';
+import { parseZenonFundingProviderAttestationAuthorityRecord } from '../src/service-credit-zenon-funding-provider-attestation.js';
+
+const MAX_FIXTURE_BYTES = 256 * 1024;
+const MAX_INPUT_BYTES = 2 * 1024 * 1024;
+const DIGEST = /^sha256:[a-f0-9]{64}$/u;
+const UNKNOWN = 'API_CREDIT_OBSERVER_PREPARATION_UNKNOWN';
+
+function requireThat(condition) {
+  if (!condition) throw new TypeError(UNKNOWN);
+}
+
+function exact(value, names) {
+  requireThat(value !== null && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).length === names.length && names.every(name => Object.hasOwn(value, name)));
+}
+
+function revision(value) {
+  return Number.isSafeInteger(value) && !Object.is(value, -0) && value >= 0;
+}
+
+export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
+  exact(selection, ['providerProfile', 'providerActivation', 'observerPreparation']);
+  const { funding, serviceStore } = JSON.parse(selection.providerProfile);
+  const { argument } = JSON.parse(selection.providerActivation);
+  const { observerFileName, recordKey } = argument;
+  requireThat(typeof observerFileName === 'string' && /^funding-observer-[a-f0-9]{64}\.sqlite$/u.test(observerFileName)
+    && typeof recordKey === 'string' && DIGEST.test(recordKey));
+  const observerRoot = funding.observerRoot;
+  requireThat(typeof scratch === 'string' && scratch !== '/' && scratch.startsWith('/')
+    && resolve(scratch) === scratch && observerRoot.startsWith(scratch + sep) && resolve(observerRoot) === observerRoot);
+  requireThat(typeof selection.observerPreparation === 'string'
+    && Buffer.byteLength(selection.observerPreparation) <= MAX_FIXTURE_BYTES);
+  const fixture = JSON.parse(selection.observerPreparation);
+  exact(fixture, ['version', 'observations', 'attestation']);
+  requireThat(canonicalJson(fixture) + '\n' === selection.observerPreparation && fixture.version === 1
+    && Array.isArray(fixture.observations) && fixture.observations.length >= 1 && fixture.observations.length <= 4);
+  let previous = -1;
+  for (const observation of fixture.observations) {
+    exact(observation, ['expectedRevision', 'reply']);
+    requireThat(revision(observation.expectedRevision) && observation.expectedRevision > previous
+      && typeof observation.reply === 'string' && Buffer.byteLength(observation.reply) > 0
+      && Buffer.from(observation.reply).toString('utf8') === observation.reply);
+    previous = observation.expectedRevision;
+  }
+  requireThat(fixture.observations[0].expectedRevision === 0);
+  const { attestation } = fixture;
+  exact(attestation, ['observerRevision', 'outboxRevision', 'envelope']);
+  requireThat(revision(attestation.observerRevision) && attestation.observerRevision > previous
+    && revision(attestation.outboxRevision) && attestation.outboxRevision > 0);
+  const { envelope } = attestation;
+  exact(envelope, ['envelopeVersion', 'attestationId', 'issuedAt', 'keyId', 'signature', 'validUntil']);
+  const authority = parseZenonFundingProviderAttestationAuthorityRecord(funding.authorityRecord);
+  requireThat(envelope.envelopeVersion === 1 && typeof envelope.attestationId === 'string' && DIGEST.test(envelope.attestationId)
+    && envelope.keyId === authority.keyId && revision(envelope.issuedAt) && revision(envelope.validUntil)
+    && envelope.validUntil > envelope.issuedAt && typeof envelope.signature === 'string'
+    && /^[A-Za-z0-9_-]{86}$/u.test(envelope.signature));
+  requireThat(revision(nowEpochSeconds) && envelope.validUntil > nowEpochSeconds
+    && envelope.issuedAt - nowEpochSeconds <= authority.maximumFutureSkewSeconds
+    && nowEpochSeconds - envelope.issuedAt <= authority.maximumInitialAgeSeconds
+    && envelope.validUntil - envelope.issuedAt <= authority.maximumValiditySeconds);
+  return {
+    database: { databasePath: join(observerRoot, observerFileName), allowedRoot: observerRoot,
+      expectedRecordKey: recordKey, authorityRecord: funding.authorityRecord,
+      busyTimeoutMs: serviceStore.busyTimeoutMs, maxStateBytes: serviceStore.maxStateBytes },
+    transactionId: 'zenontx:' + observerFileName.slice('funding-observer-'.length, -'.sqlite'.length),
+    authorityProfile: authority.authorityProfile,
+    sourceBinding: Object.freeze({ sourcePolicyCommitment: authority.sourcePolicyCommitment,
+      authorityGeneration: authority.authorityGeneration, chainProfile: authority.chainProfile,
+      bootstrapCheckpoint: authority.bootstrapCheckpoint }),
+    observations: fixture.observations,
+    attestation,
+  };
+}
+
+// The fixed CLI is the only caller supplying native ports. An unknown attempt
+// withholds success and never repeats an operation or opens a second handle.
+export function prepareSelectedObserver(selection, { open, createProducer, check, nowEpochSeconds }) {
+  check();
+  const store = open(selection.database);
+  try {
+    check();
+    const original = store.load();
+    requireThat(original.recordKey === selection.database.expectedRecordKey
+      && original.state.target.transactionId === selection.transactionId
+      && original.state.revision === 0 && original.outbox.status === 'NONE');
+    const sourceBinding = selection.sourceBinding;
+    const producer = createProducer(Object.freeze({ fundingObserverStore: store,
+      authorityRecord: selection.database.authorityRecord, sourceBinding,
+      limits: Object.freeze({ maximumReplyBytes: MAX_FIXTURE_BYTES, maximumContentHeaders: 1024 }) }));
+    for (const observation of selection.observations) {
+      check();
+      const outcome = producer.apply({ ...observation, sourceBinding });
+      requireThat(outcome.status === 'APPLIED');
+    }
+    check();
+    const prepared = store.load();
+    const { observerRevision, outboxRevision, envelope } = selection.attestation;
+    requireThat(prepared.recordKey === original.recordKey && prepared.state.target.transactionId === selection.transactionId
+      && prepared.state.revision === observerRevision && prepared.outbox.revision === outboxRevision
+      && prepared.outbox.status === 'PREPARED');
+    requireThat(store.peekPreparedAttestation()?.attestationId === envelope.attestationId);
+    check();
+    const committed = store.commitAuthenticatedEnvelope({ expectedObserverRevision: observerRevision,
+      expectedOutboxRevision: outboxRevision, attestationId: envelope.attestationId, envelope,
+      nowEpochSeconds: nowEpochSeconds() });
+    requireThat(committed.disposition === 'READY');
+  } finally {
+    requireThat(store.close() === undefined);
+  }
+  check();
+  return { version: 1, status: 'RETAINED_OBSERVER_READY', authority: 'NONE' };
+}
+
+async function run() {
+  requireThat(process.platform === 'linux' && process.versions.node === '24.19.0' && process.argv.length === 2);
+  const started = performance.now();
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of process.stdin) {
+    length += chunk.length;
+    requireThat(length <= MAX_INPUT_BYTES);
+    chunks.push(chunk);
+  }
+  const input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, length)));
+  exact(input, ['version', 'maximumOpenMs', 'selection']);
+  requireThat(input.version === 1 && revision(input.maximumOpenMs) && input.maximumOpenMs >= 1 && input.maximumOpenMs <= 120000);
+  const check = () => requireThat(performance.now() - started < input.maximumOpenMs);
+  const nowEpochSeconds = () => Math.floor(Date.now() / 1000);
+  const selection = selectObserverPreparation(input.selection, process.env.SPV_TASK_SCRATCH, nowEpochSeconds());
+  check();
+  const { openZenonFundingObserverSqliteStore } = await import('../src/service-credit-zenon-funding-observer-sqlite-store.js');
+  const { createZenonFundingObservationProducer } = await import('../src/service-credit-zenon-funding-observation-producer.js');
+  const receipt = prepareSelectedObserver(selection, {
+    open: openZenonFundingObserverSqliteStore, createProducer: createZenonFundingObservationProducer,
+    check, nowEpochSeconds,
+  });
+  process.stdout.write(canonicalJson(receipt) + '\n');
+}
+
+if (import.meta.main) {
+  try {
+    await run();
+  } catch {
+    process.stderr.write(UNKNOWN + '\n');
+    process.exitCode = 4;
+  }
+}

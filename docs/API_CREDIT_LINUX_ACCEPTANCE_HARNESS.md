@@ -7,7 +7,7 @@ The harness has not been executed. Native execution remains disabled by the
 current user decision. Do not interpret its DATA preflight results as Linux,
 SDK/core, SQLite, HTTPS, signer, restart or release qualification.
 
-The explicit version-seven candidate retains the fixed provider journal, start,
+The candidate's version-seven preflight retains the fixed provider journal, start,
 ACTIVATE and close sequence, the three selected service authorization
 negatives and one pre-credential public-offer refusal attempt to the G1 one-funding/100-request
 scenario, persisted provider-ledger, payer spending-budget and retained signer observations,
@@ -59,6 +59,11 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
     proof-bound DATA without generating a cryptographic signature.
 13. A canonical `offerRefusalProfile` with `offerRefusalVersion: 1` and one
     explicit different positive safe-integer `offerVersion`.
+14. A pinned `observerPreparation` fixture with one to four retained synthetic
+    observation replies and an already signed test attestation for the same
+    observer. The fixture contains no private key. The preflight checks the
+    public authority against the purchase, the selected file path and fixture
+    grammar, and refuses an already expired envelope.
 
 The pure preflight uses the real non-DP bootstrap, command, service-wire,
 ready-query, original-checkpoint and recorded-result codecs. It validates the
@@ -85,14 +90,21 @@ codes in command order for an independent check after provider shutdown.
 A mismatch, refusal, unknown result, extra output, broken frame or deadline
 ends advancement. No later command or automatic recovery is sent.
 
-After matching buyer reply two (the original funding BOUND response), the
-parent pauses before sending handoff. It sends the single preselected ACTIVATE
-command to that same provider process. Only a complete matching ADMITTED
-response for the independently selected original grant and transaction allows
-handoff and the existing 100 requests plus exact replay. BOUND creates no grant
-authority. There is no RESUME, polling loop, retry, replacement or second
-observer opener. The parent continues to drain the same provider's bounded
-output/stderr while the buyer runs; unexpected provider output refuses progress.
+After matching the third buyer reply (the original funding BOUND response), the
+parent pauses before sending handoff and drains the same provider's bounded
+output and stderr. BOUND creates the observer in its initial state. A fixed
+qualification process opens that exact existing observer with the independently
+selected record key and confirmed transaction ID. It applies the selected
+replies through the existing observation producer and requires the expected
+observer and outbox revisions and attestation ID. The existing store verifies
+and commits the pre-signed envelope using the current clock. The process must
+close its connection, report READY, and exit cleanly before the parent sends
+the single ACTIVATE command to the provider. The provider still performs its
+own evidence verification before grant admission. Only its complete matching
+ADMITTED response allows handoff and the 100 requests plus exact replay. A
+missing or refused preparation ends progression. The stage performs no
+RPC, signature generation, or issuance, and its synthetic input establishes
+no active-rule, chain, or finality result.
 
 After the buyer's complete clean exit, the fixed negative probe must match all
 three selected authorization refusals and known client-close observations while
@@ -213,12 +225,13 @@ launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
 global reservations, ten-GiB floor and foreground process-group supervision.
 This harness neither creates/adopts a storage root nor supplies an OS sandbox.
 
-The private manifest has exactly `version: 7`, `node`, `repository`,
+The private manifest has exactly `version: 9`, `node`, `repository`,
 `sourcePins`, `fixturePins`, `bootstrapMs` and `totalMs`. `node` has an absolute
 path plus exact `bytes` and `sha256`; `repository` is the reviewed absolute
 ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
 `sha256` rows, including this runner, both CLIs, their catalogs and admission
 modules, the shared module source guard, and the service command codec. Pin
+the fixed observer preparation entry and observation producer.
 the fixed preflight, provider, ledger, spending, and signer contracts and
 probes, the negative and offer-refusal modules, and every source and package
 row in both catalogs. The runner uses catalog rows from the bytes it just
@@ -226,7 +239,7 @@ verified. The manifest cannot
 choose executable arguments, import conditions, a module or package resolver.
 Declared pins establish byte equality, not operator identity or authenticity.
 
-`fixturePins` binds the following fourteen fixed names in the owned scratch directory:
+`fixturePins` binds the following fifteen fixed names in the owned scratch directory:
 
 | Key | File | Maximum bytes |
 | --- | --- | ---: |
@@ -242,8 +255,19 @@ Declared pins establish byte equality, not operator identity or authenticity.
 | `providerActivation` | `provider-activation.json` | 1024 |
 | `negativeProfile` | `negative-profile.json` | 8192 |
 | `offerRefusalProfile` | `offer-refusal-profile.json` | 8192 |
+| `observerPreparation` | `observer-preparation.json` | 262144 |
+| `providerTls` | `provider-tls.bin` | 131080 |
+| `credential` | `credential.bin` | exactly 32 |
 
-Manifest version 8 additionally requires a `fundingSpv` pin for the private
+`observer-preparation.json` is canonical JSON plus LF. Its version-one
+object contains `observations` and `attestation`. Each observation supplies
+an `expectedRevision` and raw JSON `reply` text. The first revision is zero
+and subsequent revisions increase. The attestation supplies the expected
+`observerRevision`, `outboxRevision`, and one pre-signed `envelope`.
+The existing observer store's signature and age checks govern admissibility.
+Fixture preparation and any test signing require separate review before a run.
+
+Manifest version 10 additionally requires a `fundingSpv` pin for the private
 `funding-spv.json` selection (up to 262144 bytes). The file contains the
 reviewed `selection` and local observer `configuration`, including the byte
 length and SHA-256 of each retained file. Pin the qualification
@@ -261,10 +285,8 @@ or credential loading. The stage must complete with its exact one-target
 success output within the managed deadline. The private report records the
 observed inclusion and the selection and input pins. The authority stays
 `NONE`. Active-rule acceptance, signature authentication, canonicality and
-finality still need separate evidence. Manifest version 7 selects the
-existing flow without the SPV stage.
-| `providerTls` | `provider-tls.bin` | 131080 |
-| `credential` | `credential.bin` | exactly 32 |
+finality still need separate evidence. Manifest version 9 selects the
+flow without the SPV stage.
 
 Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed
@@ -272,7 +294,7 @@ root must remain beneath this task's own scratch; operator data directories
 are refused. The four explicit FRESH database paths must be distinct and absent;
 the journal directory must be absent and the selected private observer root
 empty. Bootstrap is 1-60000 ms; one total deadline of 1-120000 ms spans
-preflight, journal initialization, provider lifetime, both buyer application
+preflight, journal initialization, provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider
 command/execution/start/close allowances do not renew this parent deadline.

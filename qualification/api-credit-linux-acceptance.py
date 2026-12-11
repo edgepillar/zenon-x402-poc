@@ -20,12 +20,14 @@ import time
 
 CAPS = {"runProfile": 262144, "commands": 2097152, "runReplies": 2097152,
         "recoveryProfile": 65536, "recoveryReply": 4096, "ledgerProfile": 65536, "signerProfile": 16384,
-        "providerProfile": 262144, "providerJournalProfile": 8192, "providerActivation": 1024, "negativeProfile": 8192, "offerRefusalProfile": 8192}
+        "providerProfile": 262144, "providerJournalProfile": 8192, "providerActivation": 1024, "negativeProfile": 8192, "offerRefusalProfile": 8192,
+        "observerPreparation": 262144}
 FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
          "runReplies": "run-replies.jsonl", "recoveryProfile": "recovery-profile.json",
          "recoveryReply": "recovery-reply.jsonl", "ledgerProfile": "ledger-profile.json", "signerProfile": "signer-profile.json", "credential": "credential.bin",
          "providerProfile": "provider-profile.json", "providerJournalProfile": "provider-journal-profile.json",
-         "providerActivation": "provider-activation.json", "providerTls": "provider-tls.bin", "negativeProfile": "negative-profile.json", "offerRefusalProfile": "offer-refusal-profile.json"}
+         "providerActivation": "provider-activation.json", "providerTls": "provider-tls.bin", "negativeProfile": "negative-profile.json", "offerRefusalProfile": "offer-refusal-profile.json",
+         "observerPreparation": "observer-preparation.json"}
 ENTRY = "src/api-credit-cli.js"
 PROVIDER_ENTRY = "src/issued-provider-cli.js"
 ACCEPTANCE_ENTRY = "qualification/api-credit-linux-acceptance.py"
@@ -40,6 +42,8 @@ NEGATIVE_CONTRACT = "qualification/api-credit-linux-negative-contract.mjs"
 NEGATIVE_REPLY = "qualification/api-credit-linux-negative-reply.mjs"
 NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
+OBSERVER_PREPARATION = "qualification/api-credit-linux-observer-preparation.mjs"
+OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
 FUNDING_SPV_ENTRY = "qualification/funding-spv-local-observer-cli.mjs"
 FUNDING_SPV_SOURCE_PINS = frozenset({FUNDING_SPV_ENTRY, "src/zenon/funding-spv-local-observer.js",
                                     "src/zenon/funding-spv-commitment-expectations.js"})
@@ -170,6 +174,7 @@ def verify_sources(repo, rows, extra_sources=()):
             catalogs[name] = json.loads(data)
     require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
              PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
+             OBSERVER_PREPARATION, OBSERVATION_PRODUCER,
              "src/api-credit-native-package-admission.js", "src/issued-provider-native-package-admission.js",
              "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js", *catalog_paths,
              *extra_sources}.issubset(pins))
@@ -211,15 +216,16 @@ def fixture_paths(scratch, data):
 def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None):
     # Popen.communicate/run timeout helpers are deliberately avoided: run's
     # timeout can kill the child, and communicate accumulates complete output.
-    require(stage in ("preflight", "ledger-before", "ledger-after", "service-negatives", "funding-spv-local"))
-    require((peer is not None) == (stage == "service-negatives"))
+    require(stage in ("preflight", "ledger-before", "ledger-after", "service-negatives", "funding-spv-local", "observer-preparation"))
+    require((peer is not None) == (stage in ("service-negatives", "observer-preparation")))
     require(time.monotonic() < deadline)
     if stage not in ("preflight", "funding-spv-local"):
         remaining = int((deadline - time.monotonic()) * 1000)
         require(1 <= remaining <= 120000)
         payload = json.dumps({"version": 1, "maximumOpenMs": remaining, "selection": json.loads(payload)},
                              ensure_ascii=True, separators=(",", ":")).encode()
-    entry = {"preflight": PREFLIGHT, "service-negatives": NEGATIVE_PROBE, "funding-spv-local": FUNDING_SPV_ENTRY}.get(stage, LEDGER_PROBE)
+    entry = {"preflight": PREFLIGHT, "service-negatives": NEGATIVE_PROBE,
+             "observer-preparation": OBSERVER_PREPARATION, "funding-spv-local": FUNDING_SPV_ENTRY}.get(stage, LEDGER_PROBE)
     arguments = [str(node), entry]
     if stage == "funding-spv-local":
         arguments.append("--observe")
@@ -526,7 +532,8 @@ def receipt_reply(template, code):
     return template.replace(EXECUTION_RECEIPT_TEMPLATE, code)
 
 
-def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment, peer=None, receipts=None):
+def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
+             peer=None, receipts=None, prepare_observer=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
     socket-backed extra stdio. Only this call's child ends are inherited.
     Every next command waits for the complete, predeclared preceding reply.
@@ -545,6 +552,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         require(name == "run" and credential is not None and not receipts
                 and len(expected) > FIRST_SERVICE_REPLY + 1
                 and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
+    require(prepare_observer is None or name == "run" and credential is not None and peer is not None)
     writers = []
     child_ends = []
     all_fds = set()
@@ -667,9 +675,12 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                             report["repliesMatched"] += 1
                             if command_writer is not None and at + 1 < len(commands):
                                 if peer is not None and at == 2:
-                                    # BOUND is not a grant: pause before handoff,
-                                    # enter the one preselected local ACTIVATE,
-                                    # then require its exact original-grant ACK.
+                                    # BOUND provisions the observer. Commit the
+                                    # independently selected evidence before ACTIVATE.
+                                    if prepare_observer is not None:
+                                        prepare_observer()
+                                        require(child.poll() is None and time.monotonic() < deadline)
+                                        report["providerObserverPreparedBeforeActivation"] = True
                                     peer.activate()
                                     report["providerActivationMatchedBeforeHandoff"] = True
                                 command_index = at + 1; command_writer["data"] = commands[command_index]; command_writer["offset"] = 0
@@ -748,6 +759,14 @@ def observe_selected_funding_spv(node, repo, outdir, scratch, commands, selected
     return {"result": json.loads(expected), "selectionPin": pin(selected), "inputPin": pin(payload)}
 
 
+def prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider):
+    payload = canonical_line({key: data[key].decode("utf-8")
+                              for key in ("providerProfile", "providerActivation", "observerPreparation")})
+    bounded_stage(node, repo, outdir, payload, deadline, environment, "observer-preparation", peer=provider)
+    expected = b'{"authority":"NONE","status":"RETAINED_OBSERVER_READY","version":1}\n'
+    require(checked(outdir / "observer-preparation.stdout.private.json", 4096, True) == expected)
+
+
 def main():
     require(sys.platform == "linux" and len(sys.argv) == 3 and sys.argv[1] == "--execute-candidate")
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
@@ -755,8 +774,8 @@ def main():
     manifest_path = Path(sys.argv[2]); require(manifest_path.parent == scratch)
     manifest = json.loads(checked(manifest_path, 262144, True))
     require(set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
-            and type(manifest["version"]) is int and manifest["version"] in (7, 8))
-    spv_selected = manifest["version"] == 8
+            and type(manifest["version"]) is int and manifest["version"] in (9, 10))
+    spv_selected = manifest["version"] == 10
     require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
     require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
     require(set(manifest["node"]) == {"path", "bytes", "sha256"})
@@ -772,7 +791,8 @@ def main():
         require(pin(value) == manifest["fixturePins"][name]); data[name] = value
     fixture_paths(scratch, data)
     outdir = scratch / "linux-cli-acceptance"; outdir.mkdir(mode=0o700)
-    environment = {"PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch), "NODE_DISABLE_COMPILE_CACHE": "1"}
+    environment = {"PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
+                   "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch)}
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     # Pure preflight precedes both TLS material and buyer credential. Its
     # twelve text inputs are independent; no observed response selects a pin.
@@ -780,7 +800,8 @@ def main():
     bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight")
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
-            and preflight["inputPins"] == {k: pin(v) for k, v in data.items()})
+            and preflight["inputPins"] == {k: pin(v) for k, v in data.items() if k != "observerPreparation"}
+            and preflight["observerPreparationPin"] == pin(data["observerPreparation"]))
     commands = data["commands"].splitlines(keepends=True)
     expected = data["runReplies"].splitlines(keepends=True)
     require(preflight["commandFrames"] == len(commands)
@@ -819,6 +840,12 @@ def main():
     credential = bytearray()
     receipts = []
     provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment)
+
+    def prepare_observer():
+        verify_sources(repo, manifest["sourcePins"])
+        require(binary_pin(node) == expected_node)
+        prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider)
+
     try:
         require(pin(tls) == manifest["fixturePins"]["providerTls"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
@@ -832,8 +859,10 @@ def main():
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
         run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
-                       commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider, receipts=receipts)
-        require(run["status"] == "PROCESS_PROTOCOL_PASS" and run["childObservedLive"] is False)
+                       commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
+                       receipts=receipts, prepare_observer=prepare_observer)
+        require(run["status"] == "PROCESS_PROTOCOL_PASS" and run["childObservedLive"] is False
+                and run["providerObserverPreparedBeforeActivation"] is True)
         require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
         # No further buyer command, credential or economic operation. Three
         # preselected service proof mutations run while this provider is live.
@@ -868,9 +897,10 @@ def main():
     after = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], preflight["signerSelectionDigest"], preflight["budgetSelectionDigest"])
     require(before == after)
-    save(outdir / "result.private.json", {"version": 9, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
+    save(outdir / "result.private.json", {"version": 10, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerPayerSpendingAndSignerObservation": after,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
+         "observerPreparationProcesses": 1, "providerObserverPreparedBeforeActivation": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,
          "executionReceiptCodesDigest": receipt_digest,
          "changedOfferAcceptance": "NOT_ESTABLISHED", "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
