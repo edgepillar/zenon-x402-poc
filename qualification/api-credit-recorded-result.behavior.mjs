@@ -4,7 +4,8 @@ import { apiCreditStoreOwnerDataCases } from './api-credit-store-owner.behavior.
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { recordedResultFixture as fixture,deferred } from './api-credit-recorded-result.fixture.mjs';
 import { captureServiceCreditHttpExecuteOriginalInput as capture } from '../src/service-credit-http-execute-dispatch.js';
-import { captureApiCreditRecordedServiceResult as result } from '../src/api-credit-recorded-service-result.js';
+import { captureApiCreditRecordedServiceResult as result,
+ createApiCreditRecordedServiceResultApplication as recordedApplication } from '../src/api-credit-recorded-service-result.js';
 import { encodeBuyerOriginalFundingCommandResult as legacy,encodeBuyerApiCreditCommandResult as encode,
  encodeBuyerOriginalFundingCommand as commandLine } from '../src/buyer-original-funding-command.js';
 import { createBuyerApiCreditFundingCommandSession as session } from '../src/buyer-original-funding-command-session.js';
@@ -110,6 +111,30 @@ check('recorded-result-noncanonical-or-conflicting-response-code-is-refused',asy
 check('recorded-result-a-lost-submission-callback-is-never-upgraded-by-a-later-history-read',async()=>{
  const r=await ready({onSubmit:()=>{throw Error('declared callback lost');}});await assert.rejects(r.root.submitOriginal(r.request()));const reads=r.reads;
  await assert.rejects(r.root.submitOriginal(r.request()));assert.equal(r.reads,reads);assert.equal(r.submissions,1);assert.equal(r.h.model.getGrant(r.h.grant.grantId).heldUnits,1);await r.cleanup();
+});
+check('recorded-result-a-null-throw-from-submission-holds-and-never-dispatches-again', async () => {
+ const r = await ready();
+ let entries = 0;
+ const application = F({ ...r.base, submitOriginal: F(() => { entries++; throw null; }) });
+ const { fundingResourceUrl, serviceResourceUrl, network } = r.profile;
+ const root = recordedApplication({ application, readState: r.readState, fundingResourceUrl, serviceResourceUrl, network });
+ try {
+  const input = r.request();
+  await assert.rejects(root.submitOriginal(input), { code: 'UNKNOWN' });
+  const reads = r.reads;
+  await assert.rejects(root.submitOriginal(input), { code: 'INPUT_OR_UNAVAILABLE' });
+  const state = root.inspect().recordedServiceResults;
+  assert.equal(state.held, true);
+  assert.equal(state.active, false);
+  assert.equal(state.recordedResults, 0);
+  assert.equal(state.submissionCallbacksEntered, 1);
+  assert.equal(r.reads, reads);
+  assert.equal(entries, 1);
+  await assert.rejects(root.close(), { code: 'CLOSE_UNKNOWN' });
+ } finally {
+  await root.close().catch(() => {});
+  await r.cleanup();
+ }
 });
 check('recorded-result-async-reader-is-not-awaited-or-later-upgraded',async()=>{
  const late=deferred(),r=await ready({onRead:()=>late.promise});await assert.rejects(r.root.submitOriginal(r.request()));late.resolve(null);await Promise.resolve();
