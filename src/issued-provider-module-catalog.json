@@ -2583,8 +2583,8 @@
     },
     {
       "path": "src/issued-provider-operator-bootstrap.js",
-      "bytes": 13175,
-      "sha256": "bc4597dc97f2e4f859a5389a26887eab2f4403a6b853e7f75f010e90c93aec4c",
+      "bytes": 13332,
+      "sha256": "f115777470ca0990c1b63b375fadf09680f83f364e4cb3f56765462a23ed52f0",
       "format": "module"
     },
     {

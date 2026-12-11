@@ -60,6 +60,8 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  const generation=fields(transport.generation,['generationId','generationVersion']);text(generation.generationId,128);if(!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(generation.generationId))fail();integer(generation.generationVersion,1,Number.MAX_SAFE_INTEGER);
  const limits=captureServiceCreditBoundedHttpsIngressLimits(F(fields(transport.limits,SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_LIMIT_FIELDS)));if(limits===null)fail();
  if(limits.maxRequestStarts<106||limits.maxConnectionStarts<106)fail();
+ // The retained funding POST sends Host, Connection, Content-Length and PAYMENT-SIGNATURE.
+ if(c.applicationMode==='FRESH'&&limits.maxHeaderCount<4)fail();
  const bind=fields(transport.bind,['host','port','exclusive']);text(bind.host,255);if(!/^[A-Za-z0-9.:[\]-]+$/.test(bind.host)||bind.exclusive!==true)fail();integer(bind.port,1,65535);if(bind.port!==Number(u.port||443))fail();
  const j=fields(c.journal,['directory','allowedRoot','maxRecords','maxFileBytes']);child(j.directory,j.allowedRoot);integer(j.maxRecords,1,10000);integer(j.maxFileBytes,1024,16777216);
  const recovery=c.applicationMode==='FRESH'?null:captureIssuedFundingGrantRecoveryExpectation(c.recovery);if(c.applicationMode==='FRESH'&&c.recovery!==null)fail();
