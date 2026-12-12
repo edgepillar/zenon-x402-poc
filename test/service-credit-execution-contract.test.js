@@ -218,6 +218,77 @@ test('stored result commitments preserve the original receipt encoding', () => {
   }
 });
 
+test('persisted execution IDs match recursively sorted JSON for every request field', () => {
+  // Build the expected bytes independently of the contract's field order.
+  function ordered(value) {
+    if (typeof value !== 'object' || value === null) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, ordered(value[key])]));
+  }
+  function identity(domain, value) {
+    return 'sha256:' + createHash('sha256').update(domain + '\0')
+      .update(JSON.stringify(ordered(value))).digest('hex');
+  }
+  const ledgerId = 'ledger.A:1';
+  const policy = { policyVersion: 7, maxDurationMs: 500, policyId: 'policy-A:1' };
+  const state = create({ policy, ledgerId, capacity: 100 });
+  const generationId = identity('zenon-x402-service-credit-execution-generation-v1', {
+    ledgerId, policy, contractVersion: 1, sequence: 1, capacity: state.capacity,
+  });
+  assert.equal(state.generation.generationId, generationId);
+  const wallClockStartMs = Number.MAX_SAFE_INTEGER - 500;
+  const selectedDurationMs = 500;
+  const changes = {
+    modelVersion: 3, grantId: 'other.grant', requestId: 'R'.repeat(128), requestDigest: SHA_C,
+    method: 'GET', routeId: 'service-credit.execute.v2', canonicalBodyDigest: SHA_C,
+    selectedContentType: 'application/problem+json', maxCostUnits: Number.MAX_SAFE_INTEGER, costUnits: 1,
+  };
+  const ids = new Set();
+  for (const [name, value] of Object.entries(changes)) {
+    const item = request('r', { [name]: value });
+    const shuffled = Object.fromEntries(Object.entries(item).reverse());
+    const prepared = prepare(state, shuffled, { policy, selectedDurationMs, wallClockStartMs });
+    const expected = identity('zenon-x402-service-credit-execution-contract-v1', {
+      ledgerId, contractVersion: 1, generationId, policy, request: item, selectedDurationMs,
+      wallClockStartMs, wallClockDeadlineMs: Number.MAX_SAFE_INTEGER,
+    });
+    assert.equal(prepared.execution.executionId, expected);
+    ids.add(expected);
+    const persisted = JSON.parse(JSON.stringify(prepared.state));
+    persisted.executions[0].request = shuffled;
+    assert.deepEqual(hydrateServiceCreditExecutionContract(persisted), prepared.state);
+    persisted.executions[0].request = request('r');
+    errorCode(() => hydrateServiceCreditExecutionContract(persisted), 'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_STATE');
+  }
+  assert.equal(ids.size, Object.keys(changes).length);
+});
+
+test('history validation rejects misplaced or repeated keys and equal-size field substitutions', () => {
+  const a = prepare(create(), request('same', { grantId: 'g' }));
+  const b = prepare(a.state, request('same', { grantId: 'g.1' }));
+  const c = prepare(b.state, request('same.1', { grantId: 'g' }));
+  const original = JSON.stringify(c.state);
+  const rows = JSON.parse(original).executions;
+  // Same request key, distinct valid execution ID. An execution ID set
+  // alone cannot reject this row.
+  const duplicate = prepare(create(), request('same', { grantId: 'g' }), { wallClockStartMs: 11_000 });
+  assert.notEqual(duplicate.execution.executionId, rows[0].executionId);
+  assert.deepEqual(rows.map(row => row.request.grantId), ['g', 'g', 'g.1']);
+  assert.equal(JSON.stringify(hydrateServiceCreditExecutionContract(JSON.parse(original))), original);
+  for (const mutate of [
+    entries => { entries.reverse(); },
+    entries => { entries[1] = duplicate.execution; },
+    entries => { entries[1] = entries[0]; },
+    entries => { entries[2] = entries[0]; },
+    entries => { delete entries[2].policy.policyId; entries[2].policy.other = POLICY.policyId; },
+    entries => { delete entries[2].request.method; entries[2].request[Symbol('method')] = 'POST'; },
+    entries => { Object.defineProperty(entries[2], 'request', { enumerable: false }); },
+  ]) {
+    const restored = JSON.parse(original);
+    mutate(restored.executions);
+    errorCode(() => hydrateServiceCreditExecutionContract(restored), 'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_STATE');
+  }
+});
+
 test('generation and execution identities are deterministic and domain separated', () => {
   const state = create();
   const first = prepare(state);
