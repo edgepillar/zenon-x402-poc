@@ -151,12 +151,19 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
           test "$(node --version)" = 'v24.19.0'
-          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching)
+          test -z "$worktree"
+          tracked_dependencies=$(git ls-files -- node_modules)
+          test -z "$tracked_dependencies"
           tree=$(git rev-parse 'HEAD^{tree}')
           printf 'source-head=%s\nsource-tree=%s\nnode=%s\nnpm=%s\n' \
             "$SOURCE_REVISION" "$tree" "$(node --version)" "$(npm --version)"
           printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
           npm ci --ignore-scripts --no-audit --no-fund
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          git diff --quiet HEAD --
+          worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching -- . ':(top,exclude)node_modules')
+          test -z "$worktree"
           scratch=$(mktemp -d "${RUNNER_TEMP:?}/x402-integration.XXXXXX")
           printf 'TMPDIR=%s\n' "$scratch" >> "$GITHUB_ENV"
 
@@ -243,7 +250,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
-          git diff --exit-code HEAD --
+          git diff --quiet HEAD --
+          worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching -- . ':(top,exclude)node_modules')
+          test -z "$worktree"
 
       - name: Summarize the selected integration checks
         if: ${{ always() }}

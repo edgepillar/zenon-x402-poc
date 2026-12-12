@@ -334,6 +334,10 @@ before and after the run.
 The durable job includes the four-store SQLite smoke check in its private
 runner directory. It accepts the smoke process only after a zero exit and
 the exact success marker, and it lists the outcome in the job summary.
+The durable job checks the clean checkout before dependency installation and
+checks the source again after installation and after the tests. It permits
+the installed `node_modules` directory while rejecting changes to tracked files
+and new files elsewhere in the checkout, including ignored files.
 
 The requested integration workflow uses the same check definitions and
 reports under separate job names. Same-repository labels select the exact
