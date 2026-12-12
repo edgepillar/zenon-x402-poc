@@ -302,6 +302,13 @@ function rawHeaderValues(request, wantedName) {
   }
 }
 
+/** Shared framing rule for service admission and the provider's mixed ingress. */
+export function isEmptyServiceCreditPostFraming(contentLength, hasContentType, hasTransferEncoding) {
+  return hasContentType === false
+    && hasTransferEncoding === false
+    && (contentLength === undefined || contentLength === '0');
+}
+
 function framingIsEmpty(request) {
   const contentTypes = rawHeaderValues(request, 'content-type');
   const transferEncodings = rawHeaderValues(request, 'transfer-encoding');
@@ -309,11 +316,12 @@ function framingIsEmpty(request) {
   return contentTypes !== null
     && transferEncodings !== null
     && contentLengths !== null
-    && contentTypes.length === 0
-    && transferEncodings.length === 0
-    && (contentLengths.length === 0 || (
-      contentLengths.length === 1 && contentLengths[0] === '0'
-    ));
+    && contentLengths.length <= 1
+    && isEmptyServiceCreditPostFraming(
+      contentLengths.length === 0 ? undefined : contentLengths[0],
+      contentTypes.length !== 0,
+      transferEncodings.length !== 0,
+    );
 }
 
 function authorizationHeader(request) {

@@ -27,6 +27,9 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
 2. Exactly 106 command frames: prepare, commit with the ready original-grant
    query, submit funding, original handoff, 100 different service request IDs,
    an exact replay of the first request, and close.
+   Each service request is a bodyless POST with no Content-Type or
+   Transfer-Encoding and with Content-Length either omitted or set to zero.
+   Provider routing and service admission use the same framing rule.
 3. Exactly 105 expected reply frames. The first four match in full. Each
    service reply has two copies of one receipt template, in the result code
    and in its JSON body. A receipt repeated for a distinct original stops the
