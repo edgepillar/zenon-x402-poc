@@ -24,6 +24,7 @@ import {
   projectZenonFundingObservationCandidate,
   serializeZenonFundingObserverState,
   ZENON_FUNDING_OBSERVATION_CANDIDATE_TYPE,
+  ZENON_FUNDING_OBSERVER_ATTESTATION_DOMAINS,
   ZENON_FUNDING_OBSERVER_STATUS,
   ZENON_FUNDING_OBSERVER_SQLITE_STORE_SCHEMA_VERSION,
   ZENON_FUNDING_OBSERVER_STATE_SCHEMA_VERSION,
@@ -55,8 +56,8 @@ const TABLE_SQL = 'CREATE TABLE zenon_funding_observer_state(singleton INTEGER P
 const INDEX_SQL = 'CREATE UNIQUE INDEX zenon_funding_observer_state_record_key ON zenon_funding_observer_state(record_key)';
 const ENVELOPE_DOMAIN = 'zenon-x402:funding-observer-sqlite-envelope-v3';
 const READY_ARTIFACT_DOMAIN = 'zenon-x402:funding-observer-ready-artifact-v1';
-const ATTESTATION_AUDIENCE_DOMAIN = 'zenon-x402:funding-provider-attestation-audience-v1';
-const ATTESTATION_CANDIDATE_DOMAIN = 'zenon-x402:funding-provider-attestation-candidate-v1';
+const { audience: ATTESTATION_AUDIENCE_DOMAIN, candidate: ATTESTATION_CANDIDATE_DOMAIN } =
+  ZENON_FUNDING_OBSERVER_ATTESTATION_DOMAINS;
 const ATTESTATION_EVIDENCE_DOMAIN = 'zenon-x402:funding-provider-attestation-evidence-v1';
 const ATTESTATION_ID_DOMAIN = 'zenon-x402:funding-provider-attestation-id-v1';
 const ATTESTATION_REQUEST_TYPE = 'zenon-funding-provider-attestation-request';

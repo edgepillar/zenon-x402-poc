@@ -14,7 +14,8 @@ import {
 } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { captureApiCreditOfferRefusalAcceptanceSelection } from './api-credit-linux-offer-refusal-contract.mjs';
 import {
-  predictFixtureGrantIdentity, predictFixtureObserverIdentity, requireFixtureObserverIdentity, selectObserverPreparation,
+  predictFixtureGrantIdentity, predictFixtureObserverIdentity, replayFixtureObserverCandidate,
+  requireFixtureObserverCandidate, requireFixtureObserverIdentity, selectObserverPreparation,
 } from './api-credit-linux-observer-preparation.mjs';
 
 // The acceptance contract already checked the canonical command transcript.
@@ -39,7 +40,7 @@ export function captureLinuxFixtureProofInputs(commands, capabilityCommitment) {
 
 export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   const nowEpochSeconds = Math.floor(nowMs / 1000);
-  const { observerPreparation, ...base } = input;
+  const { observerPreparation, observerSteps, ...base } = input;
   const { summary } = captureApiCreditOfferRefusalAcceptanceSelection(base);
   const { providerProfile, providerActivation } = base;
   const selected = selectObserverPreparation({ providerProfile, providerActivation, observerPreparation }, scratch, nowEpochSeconds);
@@ -48,10 +49,14 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   const { request, envelope } = selected.attestation;
   const { funding, serviceStore, executionSetup, service: serviceConfiguration } = JSON.parse(providerProfile);
   const resourceUrl = buyer.configuration.storeOptions.resourceUrl;
-  requireFixtureObserverIdentity(request, predictFixtureObserverIdentity({
+  const observer = {
     authorityRecord: selected.database.authorityRecord, purchase, resourceUrl,
     transactionHash: selected.transactionId.slice('zenontx:'.length), observerCatchUp: funding.observerCatchUp,
-  }));
+  };
+  requireFixtureObserverIdentity(request, predictFixtureObserverIdentity(observer));
+  if (observerSteps !== undefined) {
+    requireFixtureObserverCandidate(request, replayFixtureObserverCandidate(observer, selected, observerSteps));
+  }
   verifyZenonFundingProviderAttestationEnvelope({
     authorityRecord: selected.database.authorityRecord, request, envelope, nowEpochSeconds, replayMode: 'INITIAL',
   });
@@ -70,7 +75,8 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     sha256: createHash('sha256').update(observerPreparation).digest('hex'),
   };
   return { ...summary, observerPreparationPin, predictedGrantId: predicted.grantId,
-    observerRecordIdentityMatched: true, originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
+    observerRecordIdentityMatched: true, observerCandidateMatched: observerSteps !== undefined,
+    originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
     minimumProviderStateBytes: predicted.minimumProviderStateBytes };
 }
 

@@ -13,7 +13,8 @@ import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import {
-  predictFixtureGrantIdentity, prepareSelectedObserver, requireFixtureObserverIdentity, selectObserverPreparation,
+  predictFixtureGrantIdentity, prepareSelectedObserver, replayFixtureObserverCandidate,
+  requireFixtureObserverCandidate, requireFixtureObserverIdentity, selectObserverPreparation,
 } from './api-credit-linux-observer-preparation.mjs';
 import {
   captureLinuxFixtureProofInputs, predictLinuxFixtureGrant, predictLinuxFixtureObserver,
@@ -185,6 +186,54 @@ check('unsigned-fixture-observer-prediction-binds-the-selected-original-and-pres
   }
   assert.throws(() => predictLinuxFixtureObserver({ ...predictionInput, observerCatchUp: { ...observerCatchUp, maximumPageEntries: 65 } }));
   assert.throws(() => predictLinuxFixtureObserver({ ...predictionInput, resourceUrl: resourceUrl + '/different' }));
+});
+
+check('fixture-observer-candidate-commits-the-first-threshold-lineage-before-funding', async () => {
+  const { scratch, hash, input, purchase, resourceUrl } = await createLinuxObserverPreparationDataFixture();
+  const fixture = JSON.parse(input.observerPreparation);
+  fixture.observations[1].expectedRevision = 3;
+  fixture.attestation.observerRevision = 5;
+  const selected = selectObserverPreparation({ ...input, observerPreparation: canonicalJson(fixture) + '\n' },
+    scratch, 1_000_005);
+  const { request } = selected.attestation;
+  const options = { authorityRecord: selected.database.authorityRecord, purchase, resourceUrl,
+    transactionHash: hash, observerCatchUp: { maximumPageEntries: 5, maximumBackfillSpan: 8, maximumMembersPerMomentum: 4 } };
+  const inclusion = request.unsignedFundingEvidence.inclusionEvidence;
+  const firstCheckpoint = { height: 22, hash: 'e'.repeat(64) };
+  let previousHash = firstCheckpoint.hash;
+  const laterEntries = Array.from({ length: 5 }, (_, index) => {
+    const height = index + 23;
+    const entry = { height, hash: height.toString(16).padStart(64, '0'), previousHash, containsOriginal: false };
+    previousHash = entry.hash;
+    return entry;
+  });
+  const steps = [
+    { expectedRevision: 0, maxV1Height: 22, minV2Height: null, frontier: firstCheckpoint, confirmed: true, entries: [
+      { height: 21, hash: inclusion.momentumHash, previousHash: request.bootstrapCheckpoint.hash, containsOriginal: true },
+      { ...firstCheckpoint, previousHash: inclusion.momentumHash, containsOriginal: false },
+    ] },
+    { expectedRevision: 3, maxV1Height: 27, minV2Height: null, frontier: { height: 27, hash: previousHash },
+      confirmed: true, entries: laterEntries },
+  ];
+  const expected = replayFixtureObserverCandidate(options, selected, steps);
+  const matchedRequest = { ...request, ...expected };
+  assert.equal(requireFixtureObserverCandidate(matchedRequest, expected), undefined);
+  for (const key of Object.keys(expected)) {
+    assert.match(expected[key], /^sha256:[a-f0-9]{64}$/u);
+    assert.throws(() => requireFixtureObserverCandidate({ ...matchedRequest, [key]: 'sha256:' + 'f'.repeat(64) }, expected),
+      /FIXTURE_OBSERVER_CANDIDATE_MISMATCH/u);
+  }
+
+  const changed = structuredClone(steps);
+  const foreignCheckpoint = 'c'.repeat(64);
+  changed[0].frontier.hash = foreignCheckpoint;
+  changed[0].entries[1].hash = foreignCheckpoint;
+  changed[1].entries[0].previousHash = foreignCheckpoint;
+  const different = replayFixtureObserverCandidate(options, selected, changed);
+  assert.equal(different.audienceDigest, expected.audienceDigest);
+  assert.equal(different.inclusionAuthorizationId, expected.inclusionAuthorizationId);
+  assert.notEqual(different.candidateDigest, expected.candidateDigest);
+  assert.throws(() => requireFixtureObserverCandidate(matchedRequest, different), /FIXTURE_OBSERVER_CANDIDATE_MISMATCH/u);
 });
 
 check('fixture-grant-prediction-binds-the-complete-selected-attestation-to-the-purchase', async () => {

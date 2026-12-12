@@ -883,6 +883,7 @@ def require_selected_observer_pages(preparation, tip, limits, decode):
     included = False
     expected_revision = 0
     max_v1_height = min_v2_height = None
+    steps = []
     for observation in observations:
         require(type(observation["expectedRevision"]) is int and observation["expectedRevision"] == expected_revision)
         page = decode(observation["reply"])
@@ -917,6 +918,7 @@ def require_selected_observer_pages(preparation, tip, limits, decode):
             height, _ = cursor(momentum)
             require(type(momentum["version"]) is int and momentum["version"] in (1, 2))
             (v1 if momentum["version"] == 1 else v2).append(height)
+        observed_bounds = (max(v1, default=None), min(v2, default=None))
         if max_v1_height is not None:
             v1.append(max_v1_height)
         if min_v2_height is not None:
@@ -926,6 +928,7 @@ def require_selected_observer_pages(preparation, tip, limits, decode):
         revision_step = int(version_bounds != (max_v1_height, min_v2_height))
         max_v1_height, min_v2_height = version_bounds
 
+        projected_entries = []
         for entry in entries:
             height, digest = cursor(entry)
             require(height == current[0] + 1 and height <= expected_tip[0]
@@ -939,6 +942,8 @@ def require_selected_observer_pages(preparation, tip, limits, decode):
                 require(confirmation is not None and digest == inclusion["momentumHash"]
                         and all(member.get("address") == block["address"] and member.get("height") == block["height"]
                                 for member in target_members))
+            projected_entries.append(dict(height=height, hash=digest, previousHash=entry["previousHash"],
+                                          containsOriginal=bool(target_members)))
             current = height, digest
         require(current[0] != frontier[0] or current == frontier)
         revision_step += int(bool(entries))
@@ -947,6 +952,9 @@ def require_selected_observer_pages(preparation, tip, limits, decode):
             revision_step += int(not included)
             included = True
         require(revision_step > 0)  # The runner accepts only APPLIED observations.
+        steps.append(dict(expectedRevision=expected_revision, maxV1Height=observed_bounds[0],
+                          minV2Height=observed_bounds[1], frontier=dict(height=frontier[0], hash=frontier[1]),
+                          entries=projected_entries, confirmed=confirmation is not None))
         expected_revision += revision_step
         confirmations = current[0] - inclusion_height + 1
         if first_threshold is None and confirmations >= minimum:
@@ -954,6 +962,7 @@ def require_selected_observer_pages(preparation, tip, limits, decode):
     require(first_threshold == observed and current == expected_tip
             and type(attestation["observerRevision"]) is int and attestation["observerRevision"] == expected_revision
             and type(attestation["outboxRevision"]) is int and attestation["outboxRevision"] == 1)
+    return steps
 
 
 def funding_spv_payload(data, selected_fixture):
@@ -999,20 +1008,19 @@ def funding_spv_payload(data, selected_fixture):
             and type(inclusion["momentumHeight"]) is int and height == inclusion["momentumHeight"]
             and type(confirmations) is int and 1 <= confirmations <= tip["height"] - height + 1)
     limits = decode(data["providerProfile"])["funding"]["observerCatchUp"]
-    require_selected_observer_pages(preparation, tip, limits, decode)
+    observer_steps = require_selected_observer_pages(preparation, tip, limits, decode)
     timeout = configuration["childTimeoutMs"]
     require(type(timeout) is int and 1 <= timeout <= 60000)
     payload = dict(input=dict(serializedCheckpoint=original["serializedCheckpoint"],
                               expectedPins=original["expectedPins"], selection=selection),
                    configuration=configuration)
-    return payload, 2 * timeout + 3000, tip
+    return {"request": payload, "process_ms": 2 * timeout + 3000, "tip": tip, "observer_steps": observer_steps}
 
 
 def observe_selected_funding_spv(node, repo, outdir, scratch, prepared, deadline, environment):
-    request, process_ms, tip, selection_pin = prepared
     remaining_ms = int((deadline - time.monotonic()) * 1000)
-    require(process_ms < remaining_ms <= 120000)
-    request = {**request, "maximumOpenMs": remaining_ms}
+    require(prepared["process_ms"] < remaining_ms <= 120000)
+    request = {**prepared["request"], "maximumOpenMs": remaining_ms}
     payload = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode() + b"\n"
     require(len(payload) <= FUNDING_SPV_INPUT_CAP)
     bounded_stage(node, repo, outdir, payload, deadline,
@@ -1021,7 +1029,8 @@ def observe_selected_funding_spv(node, repo, outdir, scratch, prepared, deadline
     receipt = dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE", inputSha256=input_pin["sha256"])
     expected = json.dumps(receipt, separators=(",", ":")).encode() + b"\n"
     require(checked(outdir / "funding-spv-local.stdout.private.json", 1024, True) == expected)
-    return {"result": receipt, "selectionPin": selection_pin, "inputPin": input_pin,
+    tip = prepared["tip"]
+    return {"result": receipt, "selectionPin": prepared["selection_pin"], "inputPin": input_pin,
             "verificationTipPin": pin(canonical_line(tip))}, tip
 
 
@@ -1078,9 +1087,9 @@ def read_fixture_inputs(scratch, manifest):
     selected = checked(scratch / "funding-spv.json", FUNDING_SPV_INPUT_CAP, True)
     selection_pin = pin(selected)
     require(selection_pin == pins["fundingSpv"])
-    request, process_ms, tip = funding_spv_payload(data, selected)
-    require(process_ms < manifest["totalMs"])
-    return data, (request, process_ms, tip, selection_pin)
+    prepared = funding_spv_payload(data, selected)
+    require(prepared["process_ms"] < manifest["totalMs"])
+    return data, {**prepared, "selection_pin": selection_pin}
 
 
 def source_pins_digest(rows):
@@ -1103,7 +1112,7 @@ def main():
         data, spv = read_fixture_inputs(scratch, manifest)
         selected = {name: manifest["fixturePins"][name] for name in data}
         if spv is not None:
-            selected["fundingSpv"] = spv[3]
+            selected["fundingSpv"] = spv["selection_pin"]
         print(canonical_line({
             "version": 2,
             "status": "PINNED_FIXTURE_INPUTS_MATCH",
@@ -1146,13 +1155,17 @@ def main():
     save(outdir / "inputs.private.json", input_selection)
     # Pure preflight precedes both TLS material and buyer credential. No
     # observed response selects any of its independently pinned inputs.
-    payload = json.dumps({k: v.decode("utf-8") for k, v in data.items()}, ensure_ascii=True, separators=(",", ":")).encode()
+    preflight_input = {k: v.decode("utf-8") for k, v in data.items()}
+    if spv is not None:
+        preflight_input["observerSteps"] = spv["observer_steps"]
+    payload = json.dumps(preflight_input, ensure_ascii=True, separators=(",", ":")).encode()
     bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight")
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
             and preflight["inputPins"] == {k: pin(v) for k, v in data.items() if k != "observerPreparation"}
             and preflight["observerPreparationPin"] == pin(data["observerPreparation"])
-            and preflight["observerRecordIdentityMatched"] is True)
+            and preflight["observerRecordIdentityMatched"] is True
+            and preflight["observerCandidateMatched"] is (spv is not None))
     commands = data["commands"].splitlines(keepends=True)
     expected = data["runReplies"].splitlines(keepends=True)
     max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]

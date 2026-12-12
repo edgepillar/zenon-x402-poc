@@ -335,7 +335,12 @@ class ExchangeTests(unittest.TestCase):
         stage = Mock()
         scope = observe.__globals__
         pin_data = scope["pin"]
-        prepared = (*scope["funding_spv_payload"](data, selected), pin_data(selected))
+        prepared = {**scope["funding_spv_payload"](data, selected), "selection_pin": pin_data(selected)}
+        projected = prepared["observer_steps"]
+        self.assertEqual([step["expectedRevision"] for step in projected], [0, 3])
+        self.assertEqual([step["maxV1Height"] for step in projected], [23, 28])
+        self.assertTrue(projected[0]["entries"][0]["containsOriginal"])
+        self.assertFalse(any(entry["containsOriginal"] for entry in projected[1]["entries"]))
 
         def receipt_for_input(*_):
             return (json.dumps(dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE",
@@ -359,7 +364,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(observation["selectionPin"], pin_data(selected))
             self.assertEqual(tip, fixture["selection"]["verificationTip"])
             self.assertEqual(observation["verificationTipPin"], pin_data(observe.__globals__["canonical_line"](tip)))
-            self.assertNotIn("maximumOpenMs", prepared[0])
+            self.assertNotIn("maximumOpenMs", prepared["request"])
 
             stage.reset_mock()
             with self.assertRaises(ValueError):
@@ -381,7 +386,7 @@ class ExchangeTests(unittest.TestCase):
         data = funding_spv_data(original, observer)
         selected = json.dumps(fixture).encode()
 
-        self.assertEqual(payload(data, selected)[0]["input"]["serializedCheckpoint"],
+        self.assertEqual(payload(data, selected)["request"]["input"]["serializedCheckpoint"],
                          original["serializedCheckpoint"])
         for changed in ({**original, "serializedCheckpoint": "changed"}, {**original, "expectedPins": {"binding": "foreign"}}):
             with self.assertRaises(ValueError):
@@ -445,7 +450,7 @@ class ExchangeTests(unittest.TestCase):
                 for item in (reply["checkpoint"], reply["frontier"], reply["inclusionMomentum"], *reply["momentums"]["list"]):
                     item["version"] = version
                 row["reply"] = json.dumps(reply)
-            self.assertEqual(payload(funding_spv_data(original, case), selected)[2], fixture["selection"]["verificationTip"])
+            self.assertEqual(payload(funding_spv_data(original, case), selected)["tip"], fixture["selection"]["verificationTip"])
             for field, record, bad in (
                 ("expectedRevision", case["observations"][0], 1),
                 ("expectedRevision", case["observations"][1], 2),
@@ -462,7 +467,7 @@ class ExchangeTests(unittest.TestCase):
         payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]
         original, fixture, observer = funding_spv_fixture(first_page_end=24)
         selected = json.dumps(fixture).encode()
-        self.assertEqual(payload(funding_spv_data(original, observer), selected)[2],
+        self.assertEqual(payload(funding_spv_data(original, observer), selected)["tip"],
                          fixture["selection"]["verificationTip"])
         inclusion = observer["attestation"]["request"]["unsignedFundingEvidence"]["inclusionEvidence"]
         for observed in (2, 4, 7):
@@ -476,7 +481,7 @@ class ExchangeTests(unittest.TestCase):
         selected = json.dumps(fixture).encode()
         for field in ("maximumPageEntries", "maximumBackfillSpan"):
             fitting = funding_spv_data(original, observer, **{field: 5})
-            self.assertEqual(payload(fitting, selected)[2], fixture["selection"]["verificationTip"])
+            self.assertEqual(payload(fitting, selected)["tip"], fixture["selection"]["verificationTip"])
             for maximum in (1, 4):
                 with self.subTest(field=field, maximum=maximum), self.assertRaises(ValueError):
                     payload(funding_spv_data(original, observer, **{field: maximum}), selected)
@@ -1210,10 +1215,12 @@ class ExchangeTests(unittest.TestCase):
                     "runtimeBinaryPin": runtime_pin}
         save = Mock()
         evidence_path = scratch / "linux-cli-acceptance" / "inputs.private.json"
+        observer_steps = [{"expectedRevision": 0, "declaredProjection": True}]
 
         def preflight(*args):
             self.assertEqual(args[-1], "preflight")
             save.assert_called_once_with(evidence_path, expected)
+            self.assertEqual(json.loads(args[3]), {"commands": "declared fixture", "observerSteps": observer_steps})
             raise RuntimeError("simulated preflight refusal")
 
         ports = {
@@ -1221,7 +1228,9 @@ class ExchangeTests(unittest.TestCase):
             "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
             "read_manifest": Mock(return_value=(manifest, manifest_pin)),
             "read_installation": Mock(return_value=(Path("/repo"), Path("/runtime/node"), runtime_pin)),
-            "read_fixture_inputs": Mock(return_value=({"commands": b"declared fixture"}, None)),
+            "read_fixture_inputs": Mock(return_value=(
+                {"commands": b"declared fixture"}, {"observer_steps": observer_steps},
+            )),
             "save": save, "bounded_stage": Mock(side_effect=preflight),
         }
         with patch.dict(scope, ports), patch.object(Path, "mkdir"):

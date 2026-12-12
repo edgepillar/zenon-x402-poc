@@ -43,6 +43,10 @@ export const ZENON_FUNDING_OBSERVER_STORE_STATE_LIMITS = OBJECT_FREEZE({
   minimum: 4_096,
   maximum: 1024 * 1024,
 });
+export const ZENON_FUNDING_OBSERVER_ATTESTATION_DOMAINS = OBJECT_FREEZE({
+  audience: 'zenon-x402:funding-provider-attestation-audience-v1',
+  candidate: 'zenon-x402:funding-provider-attestation-candidate-v1',
+});
 
 /** Project a service-store capacity into the retained observer's own range. */
 export function projectZenonFundingObserverStoreMaxStateBytes(serviceMaxStateBytes) {
@@ -725,6 +729,15 @@ export function deriveZenonFundingObserverStoreRecordKey(observerRecordId, targe
     observerRecordId,
     targetBindingDigest,
     authorityRecordDigest,
+  });
+}
+
+/** Commit the observer target and candidate as DATA. No verification or authorization occurs. */
+export function deriveZenonFundingObserverCandidateDigests(target, candidate) {
+  const { audience, candidate: candidateDomain } = ZENON_FUNDING_OBSERVER_ATTESTATION_DOMAINS;
+  return deepFreeze({
+    audienceDigest: commitment(audience, snapshotJson(target)),
+    candidateDigest: commitment(candidateDomain, snapshotJson(candidate)),
   });
 }
 

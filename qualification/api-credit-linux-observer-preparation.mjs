@@ -16,7 +16,9 @@ import {
 } from '../src/service-credit-zenon-funding-evidence.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import {
-  createZenonFundingObserverState, deriveZenonFundingObserverStoreRecordKey, projectZenonFundingObserverStoreMaxStateBytes,
+  applyZenonFundingInclusionObservation, applyZenonFundingMomentumVersionLineage, applyZenonFundingObserverPage,
+  createZenonFundingObserverState, deriveZenonFundingObserverCandidateDigests, deriveZenonFundingObserverStoreRecordKey,
+  planZenonFundingObserverBackfill, projectZenonFundingObservationCandidate, projectZenonFundingObserverStoreMaxStateBytes,
 } from '../src/service-credit-zenon-funding-observer-state.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
@@ -33,7 +35,7 @@ function requireThat(condition) {
   if (!condition) throw new TypeError(UNKNOWN);
 }
 
-export function predictFixtureObserverIdentity({ authorityRecord, purchase, resourceUrl, transactionHash, observerCatchUp }) {
+function createFixtureObserver({ authorityRecord, purchase, resourceUrl, transactionHash, observerCatchUp }) {
   const authority = parseZenonFundingProviderAttestationAuthorityRecord(authorityRecord);
   const { offer, selection, terms, authorityProfile } = purchase;
   requireThat(canonicalJson(authorityProfile) === canonicalJson(authority.authorityProfile));
@@ -44,16 +46,81 @@ export function predictFixtureObserverIdentity({ authorityRecord, purchase, reso
   const target = deriveZenonFundingObserverTarget({
     offer, challenge, authorityProfile, resourceUrl, transactionHash, payer: selection.holderId,
   });
-  const { observerRecordId, targetBindingDigest } = createZenonFundingObserverState({
+  const state = createZenonFundingObserverState({
     observerPolicy: authority.observerPolicy, authorityGeneration: authority.authorityGeneration,
     chainProfile: authority.chainProfile, confirmationPolicy: authority.confirmationPolicy,
     target, checkpoint: authority.bootstrapCheckpoint, catchUp: observerCatchUp,
   });
+  return { state, authority };
+}
+
+export function predictFixtureObserverIdentity(options) {
+  const { state, authority } = createFixtureObserver(options);
+  const { observerRecordId, targetBindingDigest, target } = state;
   return Object.freeze({
-    transactionId: target.transactionId, observerFileName: `funding-observer-${transactionHash}.sqlite`,
+    transactionId: target.transactionId, observerFileName: `funding-observer-${options.transactionHash}.sqlite`,
     observerRecordId, targetBindingDigest,
     recordKey: deriveZenonFundingObserverStoreRecordKey(observerRecordId, targetBindingDigest, authority.authorityRecordDigest),
   });
+}
+
+function observerContext(state) {
+  return { observerRecordId: state.observerRecordId, targetBindingDigest: state.targetBindingDigest,
+    authorityGeneration: structuredClone(state.authorityGeneration), chainProfile: structuredClone(state.chainProfile) };
+}
+
+// The pinned parent projects each retained page. Replay through the actual
+// observer state transitions without opening a store or validating signatures.
+export function replayFixtureObserverCandidate(options, selection, steps) {
+  let { state } = createFixtureObserver(options);
+  requireThat(Array.isArray(steps) && steps.length === selection.observations.length);
+  const { request, observerRevision } = selection.attestation;
+  const inclusion = request.unsignedFundingEvidence.inclusionEvidence;
+  for (const [index, step] of steps.entries()) {
+    exact(step, ['expectedRevision', 'maxV1Height', 'minV2Height', 'frontier', 'entries', 'confirmed']);
+    const { expectedRevision, maxV1Height, minV2Height, frontier, entries, confirmed } = step;
+    requireThat(state.revision === expectedRevision && selection.observations[index].expectedRevision === expectedRevision
+      && typeof confirmed === 'boolean' && Array.isArray(entries) && entries.length <= state.catchUp.maximumPageEntries);
+    state = applyZenonFundingMomentumVersionLineage({ state, expectedRevision, maxV1Height, minV2Height }).state;
+    const context = observerContext(state);
+    const { plan } = planZenonFundingObserverBackfill({ state, ...context, expectedRevision: state.revision,
+      source: { status: 'AVAILABLE', frontier, checkpointHash: state.checkpoint.hash } });
+    if (plan !== null) {
+      const momentums = entries.map(entry => {
+        exact(entry, ['height', 'hash', 'previousHash', 'containsOriginal']);
+        const { containsOriginal, ...momentum } = entry;
+        requireThat(typeof containsOriginal === 'boolean');
+        return { ...momentum, members: containsOriginal
+          ? [{ transactionId: state.target.transactionId, targetBindingDigest: state.targetBindingDigest }] : [] };
+      });
+      state = applyZenonFundingObserverPage({ state, expectedRevision: state.revision, plan, page: {
+        pageVersion: 1, ...context, planId: plan.planId, startCheckpoint: structuredClone(plan.startCheckpoint),
+        frontier: structuredClone(plan.frontier), entries: momentums,
+      } }).state;
+    } else {
+      requireThat(entries.length === 0);
+    }
+    if (confirmed && inclusion.momentumHeight <= state.checkpoint.height) {
+      state = applyZenonFundingInclusionObservation({ state, ...context, expectedRevision: state.revision, observation: {
+        status: 'FOUND', transactionId: state.target.transactionId, targetBindingDigest: state.targetBindingDigest,
+        momentumHeight: inclusion.momentumHeight, momentumHash: inclusion.momentumHash,
+        pageDigest: state.catchUp.lastAppliedPage.pageDigest,
+      } }).state;
+    }
+    requireThat(state.revision > expectedRevision);
+  }
+  const candidate = projectZenonFundingObservationCandidate(state);
+  requireThat(candidate !== null && state.revision === observerRevision
+    && candidate.firstThreshold.confirmations === inclusion.observedConfirmations);
+  return Object.freeze({ ...deriveZenonFundingObserverCandidateDigests(state.target, candidate),
+    inclusionAuthorizationId: candidate.inclusionAuthorizationId });
+}
+
+export function requireFixtureObserverCandidate(request, expected) {
+  if (request.audienceDigest !== expected.audienceDigest || request.candidateDigest !== expected.candidateDigest
+      || request.inclusionAuthorizationId !== expected.inclusionAuthorizationId) {
+    throw new TypeError('FIXTURE_OBSERVER_CANDIDATE_MISMATCH');
+  }
 }
 
 export function requireFixtureObserverIdentity(request, expected) {

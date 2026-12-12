@@ -450,8 +450,13 @@ checkpoint. A frontier advertised beyond the available entries cannot supply
 it. The projection counts observer revisions from changed Momentum version
 bounds, applied pages and the first linked inclusion. Each declared starting
 revision and the final observer revision must match. The fresh attestation
-outbox must be at its first PREPARED revision. The producer and store still
-validate the complete DTOs, revisions and attestation before activation.
+outbox must be at its first PREPARED revision. For version 10, the parent passes
+these projected pages to full preflight. Preflight replays the observer state
+transitions in memory and checks the attestation request's audience digest,
+candidate digest and inclusion authorization ID against the resulting state.
+This catches request drift even when the selected tip and confirmation count
+stay the same. The producer and store still validate the complete DTOs,
+revisions and attestation before activation.
 
 The fixed observer verifies the bundle, genesis, context and selected tip
 before provider startup or credential loading. The SPV command counts input
