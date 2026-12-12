@@ -281,11 +281,20 @@ One existing signer and spending owner must close after matching the
 original checkpoint and grant-query record. The same single unresolved
 reservation counts in both daily and total exposure.
 
-The parent validates the closed probe report against its independently
-selected original, exact funding amount and source selection. The dedicated
-provider response-loss cutpoint and buyer stop still need to be connected to
-this probe. Real Linux funding acknowledgement-loss acceptance and full G2
-acceptance remain `NOT_ESTABLISHED`.
+The V11 source candidate selects `--execute-funding-ack-loss` and manifest
+scenario `FUNDING_ACK_LOSS`. It pins the buyer's first three commands and
+two replies. The provider receives a separate selection containing the
+original payment, provider profile and cutpoint pins. It matches the original
+funding request and reads one committed intake snapshot from its owned store
+before withholding the `BOUND` reply.
+
+The buyer must exit with the exact unknown-close marker. The provider accepts
+only close, then emits its stop receipt. The parent compares the receipt's
+BOUND row digest and official record hash with a single stopped read-only
+observation of the same files. The candidate stops before observer preparation,
+grant activation or any service command. Real Linux funding
+acknowledgement-loss acceptance and full G2 acceptance remain
+`NOT_ESTABLISHED`.
 
 ## Future managed invocation
 

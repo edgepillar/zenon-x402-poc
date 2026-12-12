@@ -7,6 +7,7 @@ import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootst
 import { decodeIssuedProviderJournalSetup } from '../src/issued-provider-journal-setup.js';
 import { decodeIssuedProviderControlCommand } from '../src/issued-provider-operator-control.js';
 import { inspectOfficialFundingPostCustodyRecord } from '../src/official-funding-post-custody-record.js';
+import { captureOfficialFundingPostHttpsRequest, captureOfficialFundingPostHttpsRoute } from '../src/x402-official-funding-post-https-request-binding.js';
 import { captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest } from '../src/service-credit-original-grant-http-binding.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
@@ -17,6 +18,7 @@ import { runApiCreditFundingSnapshotInspection } from '../src/api-credit-funding
 import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-signer-contract.mjs';
 
 const F=Object.freeze,STATES=new WeakMap();
+const FUNDING_LOSS_STATES=new WeakMap();
 const BASE=['runProfile','commands','runReplies','recoveryProfile','recoveryReply','ledgerProfile','signerProfile'];
 const EXTRA=['providerProfile','providerJournalProfile','providerActivation'];
 function fail(stage='INPUT'){const e=new TypeError('API_CREDIT_LINUX_PROVIDER_ACCEPTANCE');Object.defineProperty(e,'stage',{value:stage});throw e;}
@@ -113,11 +115,7 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     const grantId=commands[3].input.selectedGrantId;
     if(activation.argument.observerFileName!=='funding-observer-'+hashValue+'.sqlite')fail();
     const originalPayment = commands[3].input.originalPayment;
-    const { serializedCheckpoint, expectedPins } = originalPayment;
-    const checkpoint = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
-    const requirements = decodeB64Json(checkpoint.originalBytes.paymentRequirements, { maxDecodedBytes: 4096, maxEncodedBytes: 5464 });
-    const intake = F({ options: provider.intakeStore, selection: canonicalJson(provider.funding.selection),
-      resourceUrl: provider.funding.resourceUrl, issuedHeader: Buffer.from(canonicalJson(requirements)).toString('base64'), checkpoint });
+    const intake = selectOriginalIntake(provider, originalPayment);
     const plan=F({
       journalReply:line({providerJournalSetupResultVersion:1,status:'INITIALIZED',exitCode:0,records:0,revision:0,authority:'NONE',physicalRelease:'NOT_ESTABLISHED',nativeAcceptance:'NOT_ESTABLISHED'}),
       startupReply:reply('startup','START',{status:'LISTENING'}),
@@ -139,12 +137,81 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       selectedBuyerReadProfile:run.operatorBootstrapVersion===3?'LOOPBACK_QUALIFICATION_V1':'PUBLIC_PINNED_READS',
       buyerPublicReadFallback:false,publicReadRoutePolicyChanged:false});
     const token=F({providerAcceptanceVersion:1,summary});
-    STATES.set(token,{plan,signer,intake,originalPayment,payerOptions:JSON.parse(c.recoveryProfile).payerOptions,
+    STATES.set(token,{plan,signer,intake,originalPayment,providerProfile:c.providerProfile,payerOptions:JSON.parse(c.recoveryProfile).payerOptions,
       intakeReadEntered:false,payerReadEntered:false});return token;
   }catch{fail(stage);}
 }
 export function apiCreditProviderAcceptancePlan(token){if(arguments.length!==1)fail();return state(token).plan;}
 export function apiCreditProviderAcceptanceSignerSelection(token){if(arguments.length!==1)fail();return state(token).signer;}
+
+function selectOriginalIntake(provider, originalPayment) {
+  const { serializedCheckpoint, expectedPins, resourceUrl } = fields(originalPayment, ['serializedCheckpoint','expectedPins','resourceUrl']);
+  if (resourceUrl !== provider.funding.resourceUrl) fail('INTAKE');
+  const checkpoint = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
+  const requirements = decodeB64Json(checkpoint.originalBytes.paymentRequirements, { maxDecodedBytes: 4096, maxEncodedBytes: 5464 });
+  return F({ options: provider.intakeStore, selection: canonicalJson(provider.funding.selection),
+    resourceUrl, issuedHeader: Buffer.from(canonicalJson(requirements)).toString('base64'), checkpoint });
+}
+
+function fundingCutpointPin(intake, providerProfile, providerSelectionDigest, commandPin) {
+  return pin(canonicalJson({ providerProfilePin: pin(providerProfile), providerSelectionDigest, commandPin,
+    originalHeaderSha256: hash(intake.checkpoint.originalBytes.paymentPayload),
+    challengeHeaderSha256: hash(intake.issuedHeader), transactionHash: intake.checkpoint.binding.paymentHash }));
+}
+
+export function apiCreditFundingAckLossCutpointPin(token) {
+  if (arguments.length !== 1) fail('FUNDING_ACK_LOSS_CUTPOINT');
+  const selection = state(token);
+  return fundingCutpointPin(selection.intake, selection.providerProfile, token.summary.selectionDigest,
+    token.summary.fundingAckLossTranscriptPins.submitCommand);
+}
+
+/** Independently reconstruct the provider's one selected original without
+ * passing any buyer command list, service proof, or credential on this pipe. */
+export function captureApiCreditFundingAckLossProviderSelection(input) {
+  if (arguments.length !== 1) fail('FUNDING_ACK_LOSS_CUTPOINT');
+  const { providerProfile, originalPayment, providerSelectionDigest, cutpointPin, commandPin } = fields(input,
+    ['providerProfile', 'originalPayment', 'providerSelectionDigest', 'cutpointPin', 'commandPin']);
+  const stage = 'FUNDING_ACK_LOSS_CUTPOINT';
+  const command = fields(commandPin, ['bytes', 'sha256']);
+  if (typeof providerSelectionDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(providerSelectionDigest)
+      || !Number.isSafeInteger(command.bytes) || command.bytes < 1 || command.bytes > 262144
+      || typeof command.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(command.sha256)) fail(stage);
+  const provider = readIssuedProviderOperatorBootstrap(decodeIssuedProviderOperatorBootstrap(providerProfile));
+  if (provider.providerBootstrapVersion !== 3 || provider.applicationMode !== 'FRESH'
+      || provider.funding.pendingObservationMode !== 'JOURNAL_ONLY'
+      || provider.transport.bind.host !== '127.0.0.1'
+      || Number(loopbackOrigin(provider.transport.origin).port || 443) !== provider.transport.bind.port) fail(stage);
+  const rpc = new URL(provider.chain.rpcUrl);
+  if (rpc.protocol !== 'ws:' || rpc.hostname !== '127.0.0.1' || rpc.username || rpc.password || rpc.search || rpc.hash || rpc.pathname !== '/') fail(stage);
+  const intake = selectOriginalIntake(provider, originalPayment);
+  const expected = fundingCutpointPin(intake, providerProfile, providerSelectionDigest, command);
+  same(expected, fields(cutpointPin, ['bytes', 'sha256']));
+  const route = captureOfficialFundingPostHttpsRoute(intake.resourceUrl);
+  const token = F({});
+  FUNDING_LOSS_STATES.set(token, { intake, route, commandPin: F(command), cutpointPin: expected, entered: false });
+  return token;
+}
+
+export function prepareApiCreditFundingAckLossCutpoint(token) {
+  const stage = 'FUNDING_ACK_LOSS_CUTPOINT';
+  const selected = FUNDING_LOSS_STATES.get(token);
+  if (arguments.length !== 1 || selected === undefined || selected.entered) fail(stage);
+  selected.entered = true;
+  const { intake, route, commandPin, cutpointPin } = selected;
+  const header = intake.checkpoint.originalBytes.paymentPayload;
+  const matchesOriginal = F(request => {
+    try { return captureOfficialFundingPostHttpsRequest(request, route).paymentSignature === header; }
+    catch { return false; }
+  });
+  const verifySnapshot = F(snapshot => {
+    const observed = observeProviderIntake(snapshot, intake, true);
+    return F({ version: 1, status: 'FUNDING_ACK_LOSS_STOP_REQUESTED', commandPin, cutpointPin,
+      transactionHash: observed.transactionHash, boundRowDigest: observed.boundRowDigest,
+      officialRecordSha256: observed.officialRecordSha256, authority: 'NONE', nativeDeliveryLoss: 'NOT_ESTABLISHED' });
+  });
+  return F({ matchesOriginal, verifySnapshot });
+}
 
 export function captureApiCreditProviderLedgerProbeEnvelope(input) {
   if (arguments.length !== 1) fail();
@@ -171,7 +238,12 @@ function readProviderIntake(token, readSnapshot, acknowledgementLost) {
   if (selected.intakeReadEntered) fail('INTAKE');
   selected.intakeReadEntered = true;
   const { intake } = selected;
-  const { rows, outcome } = fields(readSnapshot(intake.options), ['rows', 'outcome']);
+  const observed = observeProviderIntake(readSnapshot(intake.options), intake, acknowledgementLost);
+  return F({ ...observed, storeCloseReturned: true });
+}
+
+function observeProviderIntake(snapshot, intake, acknowledgementLost) {
+  const { rows, outcome } = fields(snapshot, ['rows', 'outcome']);
   if (!Array.isArray(rows) || types.isProxy(rows) || rows.length !== 1 || Reflect.ownKeys(rows).length !== 2) fail('INTAKE');
   const row = Object.getOwnPropertyDescriptor(rows, '0')?.value;
   const boundRowDigest = issuedFundingGrantBoundRowDigest(row);
@@ -192,7 +264,7 @@ function readProviderIntake(token, readSnapshot, acknowledgementLost) {
     ...(acknowledgementLost ? { officialObservations: record.observations } : {}),
     purchaseRequirementsSha256: checkpoint.digests.paymentRequirements,
     paymentPayloadSha256: checkpoint.digests.paymentPayload,
-    atomicSnapshot: true, storeCloseReturned: true, authority: 'NONE' });
+    atomicSnapshot: true, authority: 'NONE' });
 }
 
 /** Inspect only the retained payer's original after its read-only owner has

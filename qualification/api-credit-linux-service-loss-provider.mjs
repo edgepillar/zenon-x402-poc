@@ -19,6 +19,11 @@ export function createApiCreditServiceLossProviderPorts(text) {
   if (provider.summary.selectedBuyerReadProfile !== 'LOOPBACK_QUALIFICATION_V1'
       || canonicalJson(input) + '\n' !== text) fail();
   const selection = apiCreditProviderAcceptanceSignerSelection(provider);
+  return createApiCreditLossProviderPorts(input.providerProfile, (read, downstream) =>
+    createApiCreditServiceCommitLossDownstream(selection, read, downstream));
+}
+
+export function createApiCreditLossProviderPorts(expectedProfile, mountDownstream) {
   let profileEntered = false;
   let profileMatched = false;
   let mountEntered = false;
@@ -27,14 +32,14 @@ export function createApiCreditServiceLossProviderPorts(text) {
     selectProfile: F(function selectProfile(profile) {
       if (arguments.length !== 1 || profileEntered) fail();
       profileEntered = true;
-      if (profile !== input.providerProfile) fail();
+      if (profile !== expectedProfile) fail();
       profileMatched = true;
       return profile;
     }),
     mount: F(function mount(readCommittedSnapshot, downstream) {
       if (arguments.length !== 2 || !profileMatched || mountEntered) fail();
       mountEntered = true;
-      delivery = createApiCreditServiceCommitLossDownstream(selection, readCommittedSnapshot, downstream);
+      delivery = mountDownstream(readCommittedSnapshot, downstream);
       return delivery.downstream;
     }),
     receipt: F(function receipt() {
@@ -44,33 +49,36 @@ export function createApiCreditServiceLossProviderPorts(text) {
   });
 }
 
-function readSelection() {
+function readSelection(cap) {
   if (!fstatSync(0).isFIFO()) fail();
   const parts = [];
   let total = 0;
   for (;;) {
-    const part = Buffer.alloc(Math.min(65536, selectionCap + 1 - total));
+    const part = Buffer.alloc(Math.min(65536, cap + 1 - total));
     const count = readSync(0, part);
     if (count === 0) break;
     total += count;
-    if (total > selectionCap) fail();
+    if (total > cap) fail();
     parts.push(part.subarray(0, count));
   }
   return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts, total));
 }
 
-async function run(argv) {
-  if (process.platform !== 'linux' || process.versions.node !== '24.19.0') fail();
+export async function runApiCreditLossProvider(argv, createPorts, fundingLoss) {
+  if (arguments.length !== 3 || typeof fundingLoss !== 'boolean'
+      || process.platform !== 'linux' || process.versions.node !== '24.19.0') fail();
   const args = captureIssuedProviderCliInvocation(argv, process.versions.node, process.release.name,
     process.platform, process.arch, { execArgv: process.execArgv, nodeOptions: process.env.NODE_OPTIONS,
       nodePath: process.env.NODE_PATH, preserveSymlinks: process.env.NODE_PRESERVE_SYMLINKS });
   if (args.mode !== 'RUN') fail();
-  const ports = createApiCreditServiceLossProviderPorts(readSelection());
+  const ports = createPorts(readSelection(fundingLoss ? 524288 : selectionCap));
   const admission = await import('../src/issued-provider-native-package-admission.js');
   if (admission.admitNativeIssuedProviderPackages() !== 'READY') fail();
-  const { runNativeIssuedProviderServiceLossOperator } = await import('../src/issued-provider-native-operator.js');
+  const { runNativeIssuedProviderServiceLossOperator, runNativeIssuedProviderFundingLossOperator } =
+    await import('../src/issued-provider-native-operator.js');
   if (admission.readNativeIssuedProviderPackageAdmissionState() !== 'READY') fail();
-  const result = await runNativeIssuedProviderServiceLossOperator(args, admission.readNativeIssuedProviderPackageAdmissionState,
+  const run = fundingLoss ? runNativeIssuedProviderFundingLossOperator : runNativeIssuedProviderServiceLossOperator;
+  const result = await run(args, admission.readNativeIssuedProviderPackageAdmissionState,
     ports.selectProfile, ports.mount);
   if (result.exitCode !== 0 || result.status !== 'CLOSED') fail();
   const line = canonicalJson(ports.receipt()) + '\n';
@@ -80,7 +88,7 @@ async function run(argv) {
 }
 
 if (import.meta.main) {
-  try { await run(process.argv.slice(2)); }
+  try { await runApiCreditLossProvider(process.argv.slice(2), createApiCreditServiceLossProviderPorts, false); }
   catch {
     process.stderr.write('ISSUED_PROVIDER_HELD\n');
     process.exitCode = 4;

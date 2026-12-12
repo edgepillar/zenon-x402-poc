@@ -145,6 +145,12 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
         || recovered.grantId !== commands[4].input.grantId || recovered.requestId !== commands[4].input.requestId) fail();
     const inputs = {};
     for (const name of NAMES) inputs[name] = textPin(texts[name]);
+    const fundingAckLossTranscriptPins = F({
+      commands: textPin(commandRows.slice(0, 3).join('\n') + '\n'),
+      submitCommand: textPin(commandRows[2] + '\n'),
+      replies: textPin(replyRows.slice(0, 2).join('\n') + '\n'),
+      marker: textPin(SERVICE_COMMIT_LOSS_MARKER),
+    });
     const serviceCommitLossTranscriptPins = F({
       commands: textPin(commandRows.slice(0, 5).join('\n') + '\n'),
       submitCommand: textPin(commandRows[4] + '\n'),
@@ -153,7 +159,7 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
     });
     return F({ version: 1, status: 'PREFLIGHT_PASS', inputPins: F(inputs), commandFrames: 106, runReplyFrames: 105,
       distinctRequests: 100, exactReplays: 1, freshReadProcesses: 1, credentialProcesses: 1,
-      receiptCodesDeferred: receiptTemplates === service.length, serviceCommitLossTranscriptPins,
+      receiptCodesDeferred: receiptTemplates === service.length, fundingAckLossTranscriptPins, serviceCommitLossTranscriptPins,
       candidatePinsAutomaticallyAdopted: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   } catch { fail(); }
   finally {

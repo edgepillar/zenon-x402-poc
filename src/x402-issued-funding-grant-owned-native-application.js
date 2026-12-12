@@ -9,7 +9,8 @@ import { captureIssuedProviderOwnedConfiguration } from './issued-provider-owned
 import { createIssuedProviderStoreOwner, ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH } from './issued-provider-store-owner.js';
 import { ServiceCreditSqliteStore } from './service-credit-sqlite-store.js';
 import { ZenonFundingIntakeSqliteStore,createZenonFundingIntakeOfficialCustodySqliteStore,openZenonFundingIntakeOfficialCustodySqliteStore } from './service-credit-zenon-funding-intake-sqlite-store.js';
-import { createIssuedFundingGrantNativeApplication, createIssuedFundingGrantNativeApplicationForServiceLoss } from './x402-issued-funding-grant-native-application.js';
+import { createIssuedFundingGrantNativeApplication, createIssuedFundingGrantNativeApplicationForFundingLoss,
+  createIssuedFundingGrantNativeApplicationForServiceLoss } from './x402-issued-funding-grant-native-application.js';
 import { restoreIssuedFundingGrantNativeApplication } from './x402-issued-funding-grant-native-recovery-application.js';
 import { restoreIssuedFundingGrantNativeJournalRecovery,restoreIssuedFundingGrantNativeWitnessedJournalRecovery } from './x402-issued-funding-grant-native-journal-recovery.js';
 
@@ -33,9 +34,13 @@ export function createOwnedIssuedFundingGrantNativeApplication(configuration){
 }
 export function createOwnedIssuedFundingGrantNativeApplicationForServiceLoss(configuration,mount){
  if(arguments.length!==2||typeof mount!=='function'||types.isProxy(mount)||!Object.isFrozen(mount))fail();
- return createOwnedApplication(configuration,mount);
+ return createOwnedApplication(configuration,mount,false);
 }
-function createOwnedApplication(configuration,mount){
+export function createOwnedIssuedFundingGrantNativeApplicationForFundingLoss(configuration,mount){
+ if(arguments.length!==2||typeof mount!=='function'||types.isProxy(mount)||!Object.isFrozen(mount))fail();
+ return createOwnedApplication(configuration,mount,true);
+}
+function createOwnedApplication(configuration,mount,fundingLoss=false){
  const lease=captureIssuedProviderOwnedConfiguration(configuration),c=lease.configuration;
  if(c.executionSetup===null||mount!==null&&c.applicationMode!=='FRESH'){lease.release();fail();}
  const paths = issuedProviderDatabasePaths(c.serviceStore, c.intakeStore);
@@ -76,7 +81,8 @@ function createOwnedApplication(configuration,mount){
    }
    const options=F({funding:F({...c.funding,intake:F({...c.funding.intake,store:intake,serviceCreditStore:service})}),service:F({...c.service,store:service}),transport:c.transport,
     ...(c.applicationMode==='FRESH'?{}:{recovery:c.recovery}),...(['JOURNAL','WITNESSED'].includes(c.applicationMode)?{observation:c.observation}:{})});
-   frame.opening=mount!==null?createIssuedFundingGrantNativeApplicationForServiceLoss(options,mount)
+   frame.opening=mount!==null?(fundingLoss?createIssuedFundingGrantNativeApplicationForFundingLoss(options,mount)
+    :createIssuedFundingGrantNativeApplicationForServiceLoss(options,mount))
     :c.applicationMode==='FRESH'?createIssuedFundingGrantNativeApplication(options):c.applicationMode==='RECORDED'?restoreIssuedFundingGrantNativeApplication(options)
     :c.applicationMode==='JOURNAL'?restoreIssuedFundingGrantNativeJournalRecovery(options):restoreIssuedFundingGrantNativeWitnessedJournalRecovery(options);
    frame.root=await frame.opening;return frame.root;

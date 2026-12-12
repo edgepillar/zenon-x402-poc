@@ -77,6 +77,12 @@ check('fixture-pins-bind-every-exact-private-input-without-echoing-it', async ()
     replies: pin(replies.slice(0, 4).join('\n') + '\n'),
     marker: pin('API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n'),
   });
+  assert.deepEqual(result.fundingAckLossTranscriptPins, {
+    commands: pin(commands.slice(0, 3).join('\n') + '\n'),
+    submitCommand: pin(commands[2] + '\n'),
+    replies: pin(replies.slice(0, 2).join('\n') + '\n'),
+    marker: pin('API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n'),
+  });
   for (const forbidden of ['ServiceCredit ', 'serializedCheckpoint', '/synthetic/', 'DECLARED_INVALID_SIGNATURE_BYTES']) assert.equal(text.includes(forbidden), false);
   assert.equal(result.candidatePinsAutomaticallyAdopted, false); assert.equal(result.G1Acceptance, 'NOT_ESTABLISHED'); assert.equal(result.G2Acceptance, 'NOT_ESTABLISHED');
 });

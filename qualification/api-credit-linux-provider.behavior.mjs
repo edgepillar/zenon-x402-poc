@@ -15,9 +15,11 @@ import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-prov
 import { predictFixtureGrantIdentity, prepareSelectedObserver } from './api-credit-linux-observer-preparation.mjs';
 import { captureLinuxFixtureProofInputs } from './api-credit-linux-acceptance-preflight.mjs';
 import { createApiCreditServiceLossProviderPorts } from './api-credit-linux-service-loss-provider.mjs';
+import { createApiCreditFundingLossProviderPorts } from './api-credit-linux-funding-loss-provider.mjs';
 import { projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
+  apiCreditFundingAckLossCutpointPin as fundingLossPin,
   readApiCreditFundingAckLossPayerFunding as readLostPayer, readApiCreditFundingAckLossProviderIntake as readLostIntake,
   readApiCreditProviderAcceptanceIntake as readIntake } from './api-credit-linux-provider-contract.mjs';
 
@@ -264,7 +266,7 @@ check('linux-provider-ledger-probe-requires-the-original-ten-input-selection', a
   assert.throws(() => ledgerProbe({ ...input, maximumOpenMs: 0 }));
 });
 
-check('linux-provider-intake-probe-requires-the-same-original-and-settled-history', async () => {
+async function fundingIntakeFixture() {
   const input = await fixture(), provider = capture(input);
   const profile = JSON.parse(input.providerProfile);
   const { originalPayment } = JSON.parse(input.commands.split('\n')[3]).input;
@@ -291,6 +293,18 @@ check('linux-provider-intake-probe-requires-the-same-original-and-settled-histor
   });
   const outcome = settle(entered);
   const row = { status: 'BOUND', issue: { resourceUrl, selection, frame: issuedFrame }, binding: { transactionHash } };
+  const pending = createOfficialFundingPostOutcomeRecord(entered, {
+    phase: 'INTAKE_BOUND_OFFICIAL_PENDING', intake: bound, transactionHash,
+    official: { type: 'payment-error', response: { status: 402, body: 'Declared pending', headers: {} } },
+    acknowledgementDomainsIndependent: true, authority: 'NONE', grantActivation: 'NOT_ESTABLISHED', serviceDelivery: 'NOT_ESTABLISHED',
+  });
+  return { input, provider, profile, originalPayment, checkpoint, originalHeader, transactionHash, issuedFrame,
+    context, bound, entered, settle, outcome, row, pending };
+}
+
+check('linux-provider-intake-probe-requires-the-same-original-and-settled-history', async () => {
+  const { input, provider, profile, checkpoint, originalHeader, transactionHash, issuedFrame,
+    context, bound, entered, settle, outcome, row, pending } = await fundingIntakeFixture();
   const read = snapshot => readIntake(capture(input), F(options => {
     assert.deepEqual(options, profile.intakeStore);
     return snapshot;
@@ -301,11 +315,6 @@ check('linux-provider-intake-probe-requires-the-same-original-and-settled-histor
   assert.equal(result.paymentPayloadSha256, checkpoint.digests.paymentPayload);
   assert.equal(result.officialRecordSha256, sha256Hex(outcome));
   assert.equal(result.transactionHash, transactionHash);
-  const pending = createOfficialFundingPostOutcomeRecord(entered, {
-    phase: 'INTAKE_BOUND_OFFICIAL_PENDING', intake: bound, transactionHash,
-    official: { type: 'payment-error', response: { status: 402, body: 'Declared pending', headers: {} } },
-    acknowledgementDomainsIndependent: true, authority: 'NONE', grantActivation: 'NOT_ESTABLISHED', serviceDelivery: 'NOT_ESTABLISHED',
-  });
   const readLoss = raw => readLostIntake(capture(input), F(() => ({ rows: [row], outcome: raw })));
   assert.equal(readLoss(pending).officialPhase, 'PENDING');
   assert.equal(readLoss(outcome).officialObservations, 0);
@@ -326,6 +335,62 @@ check('linux-provider-intake-probe-requires-the-same-original-and-settled-histor
     { rows: [{ ...row, binding: { transactionHash: 'a'.repeat(64) } }], outcome },
     { rows: [{ ...row, issue: { ...row.issue, frame: { ...issuedFrame, paymentRequiredHeader: originalHeader } } }], outcome },
   ]) assert.throws(() => read(candidate));
+});
+check('funding loss provider withholds only its selected original BOUND reply and binds the retained row', async () => {
+  const { input, provider, originalPayment, originalHeader, row, pending, entered } = await fundingIntakeFixture();
+  const payload = { providerProfile: input.providerProfile, originalPayment,
+    providerSelectionDigest: provider.summary.selectionDigest,
+    commandPin: provider.summary.fundingAckLossTranscriptPins.submitCommand, cutpointPin: fundingLossPin(provider) };
+  const envelope = value => canonicalJson(value) + '\n';
+  for (const changed of [{ providerSelectionDigest: 'f'.repeat(64) },
+    { commandPin: { ...payload.commandPin, sha256: 'e'.repeat(64) } },
+    { providerProfile: canonicalJson({ ...JSON.parse(input.providerProfile), chain: {
+      ...JSON.parse(input.providerProfile).chain, rpcUrl: 'ws://127.0.0.1:39999/',
+    } }) }]) {
+    assert.throws(() => createApiCreditFundingLossProviderPorts(envelope({ ...payload, ...changed })));
+  }
+  const url = new URL(originalPayment.resourceUrl);
+  for (const variant of ['selected', 'foreign', 'non-BOUND', 'unknown stop', 'uncommitted', 'normal refusal']) {
+    const trace = [];
+    const ports = createApiCreditFundingLossProviderPorts(envelope(payload));
+    assert.equal(ports.selectProfile(input.providerProfile), input.providerProfile);
+    const read = F(() => { trace.push('read'); return F({ rows: F([row]), outcome: variant === 'uncommitted' ? entered : pending }); });
+    const downstream = ports.mount(read, F({
+      handle: F((_request, response) => {
+        trace.push('handle');
+        response.statusCode = variant === 'normal refusal' ? 409 : 202;
+        response.setHeader('Content-Type', 'text/plain');
+        response.end(variant === 'non-BOUND' ? 'OTHER' : 'BOUND');
+      }),
+      close: F(() => { trace.push('close'); }),
+    }));
+    const request = { method: 'POST', url: url.pathname, httpVersion: '1.1', socket: { encrypted: true },
+      rawHeaders: ['Host', url.host, 'Content-Length', '0', 'Payment-Signature', variant === 'foreign' ? 'foreign' : originalHeader] };
+    const response = { setHeader() { trace.push('header'); }, end(body) { trace.push(body); } };
+    const transport = F({ abort: F(() => { trace.push('stop'); if (variant === 'unknown stop') return false; }) });
+    if (variant === 'selected') {
+      downstream.handle(request, response, transport, undefined);
+      assert.deepEqual(trace, ['handle', 'read', 'stop']);
+      const reopened = readLostIntake(capture(input), F(() => ({ rows: [row], outcome: pending })));
+      assert.deepEqual(ports.receipt(), { version: 1, status: 'FUNDING_ACK_LOSS_STOP_REQUESTED',
+        commandPin: payload.commandPin, cutpointPin: payload.cutpointPin, transactionHash: reopened.transactionHash,
+        boundRowDigest: reopened.boundRowDigest, officialRecordSha256: reopened.officialRecordSha256,
+        authority: 'NONE', nativeDeliveryLoss: 'NOT_ESTABLISHED' });
+    } else if (variant === 'foreign' || variant === 'normal refusal') {
+      downstream.handle(request, response, transport, undefined);
+      assert.deepEqual(trace, ['handle', 'header', 'BOUND']);
+    } else {
+      assert.throws(() => downstream.handle(request, response, transport, undefined));
+      assert.deepEqual(trace, variant === 'unknown stop' ? ['handle', 'read', 'stop']
+        : variant === 'uncommitted' ? ['handle', 'read'] : ['handle']);
+    }
+    if (variant !== 'foreign' && variant !== 'normal refusal') {
+      const prior = [...trace];
+      assert.throws(() => downstream.handle(request, response, transport, undefined));
+      assert.deepEqual(trace, prior);
+    }
+    assert.throws(() => ports.receipt());
+  }
 });
 check('lost acknowledgement retains the exact payer original with ambiguity latched and no service records', async () => {
   const input = await fixture();

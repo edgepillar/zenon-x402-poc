@@ -18,6 +18,7 @@ const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply;
 const INTAKE=ZenonFundingIntakeSqliteStore.prototype,SERVICE=ServiceCreditSqliteStore.prototype;
 const LOAD=D(INTAKE,'loadBound').value,GET=D(SERVICE,'getGrant').value;
 const DURABLE_LEDGER=D(SERVICE,'getDurableLedgerSnapshot').value;
+const BOUND_INTAKE=D(INTAKE,'readBoundOfficialSnapshot').value;
 const CUSTODY=D(INTAKE,'officialOutcomeCustody').value;
 const CLOCK=hrtime.bigint,SCHEDULE=setTimeout,CANCEL=clearTimeout;
 function exact(value,keys){
@@ -39,10 +40,16 @@ export async function createIssuedFundingGrantNativeApplication(options){
 export async function createIssuedFundingGrantNativeApplicationForServiceLoss(options,mount){
   if(arguments.length!==2||typeof mount!=='function'||types.isProxy(mount)||!Object.isFrozen(mount))
     throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_CONFIGURATION');
-  return createNativeApplication(options,mount);
+  return createNativeApplication(options,mount,false);
 }
 
-async function createNativeApplication(options,mount){
+export async function createIssuedFundingGrantNativeApplicationForFundingLoss(options,mount){
+  if(arguments.length!==2||typeof mount!=='function'||types.isProxy(mount)||!Object.isFrozen(mount))
+    throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_CONFIGURATION');
+  return createNativeApplication(options,mount,true);
+}
+
+async function createNativeApplication(options,mount,fundingLoss=false){
   const c=exact(options,['funding','service','transport']);
   const f=exact(c.funding,['intake','official','maxIntakeAttempts','closeBudgetMs']);
   const i=exact(f.intake,['store','serviceCreditStore','authorityRecord','deriveFundingTerms','now','observerRoot','observerCatchUp','selection','resourceUrl']);
@@ -68,6 +75,10 @@ async function createNativeApplication(options,mount){
         const readCommittedSnapshot=F(function readCommittedSnapshot(){
           if(arguments.length!==0||readEntered)throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_STORE');
           readEntered=true;
+          if(fundingLoss){
+            brand(i.store,INTAKE,'readBoundOfficialSnapshot',BOUND_INTAKE);
+            return A(BOUND_INTAKE,i.store,[]);
+          }
           brand(s.store,SERVICE,'getDurableLedgerSnapshot',DURABLE_LEDGER);
           const {ledger,execution}=A(DURABLE_LEDGER,s.store,[]);
           return F({ledger:canonicalJson(ledger),execution:canonicalJson(execution)});

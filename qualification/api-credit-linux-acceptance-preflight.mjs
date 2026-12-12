@@ -7,7 +7,9 @@ import { createHash } from 'node:crypto';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-credit-zenon-funding-provider-attestation.js';
-import { captureApiCreditOfferRefusalAcceptanceSelection } from './api-credit-linux-offer-refusal-contract.mjs';
+import { apiCreditOfferRefusalNegativeSelection, captureApiCreditOfferRefusalAcceptanceSelection } from './api-credit-linux-offer-refusal-contract.mjs';
+import { apiCreditNegativeAcceptanceProviderSelection } from './api-credit-linux-negative-contract.mjs';
+import { apiCreditFundingAckLossCutpointPin } from './api-credit-linux-provider-contract.mjs';
 import { predictFixtureGrantIdentity, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
 
 // The full acceptance codec validates these command frames first. Exact
@@ -33,7 +35,9 @@ export function captureLinuxFixtureProofInputs(commands, capabilityCommitment) {
 export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   const nowEpochSeconds = Math.floor(nowMs / 1000);
   const { observerPreparation, ...base } = input;
-  const { summary } = captureApiCreditOfferRefusalAcceptanceSelection(base);
+  const selection = captureApiCreditOfferRefusalAcceptanceSelection(base);
+  const { summary } = selection;
+  const provider = apiCreditNegativeAcceptanceProviderSelection(apiCreditOfferRefusalNegativeSelection(selection));
   const { providerProfile, providerActivation } = base;
   const selected = selectObserverPreparation({ providerProfile, providerActivation, observerPreparation }, scratch, nowEpochSeconds);
   const buyer = JSON.parse(base.runProfile);
@@ -60,6 +64,7 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     sha256: createHash('sha256').update(observerPreparation).digest('hex'),
   };
   return { ...summary, observerPreparationPin, predictedGrantId, minimumProviderStateBytes,
+    fundingAckLossCutpointPin: apiCreditFundingAckLossCutpointPin(provider),
     originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
     fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt } };
 }

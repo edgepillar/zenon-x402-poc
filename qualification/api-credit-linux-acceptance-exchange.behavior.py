@@ -132,7 +132,7 @@ class Transcript:
         self.observer_preparations += 1
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
-                 prepare_observer=None, service_commit_loss_pins=None):
+                 prepare_observer=None, service_commit_loss_pins=None, funding_ack_loss_pins=None):
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -143,7 +143,7 @@ class Transcript:
         peer = None
         if activate:
             peer = SimpleNamespace(activate=self.activate, require_running=lambda: None, watch=lambda _: None)
-            if prepare_observer is None:
+            if prepare_observer is None and funding_ack_loss_pins is None:
                 prepare_observer = self.prepare_observer
         with patch.dict(harness.__globals__, {
             "os": os_port, "selectors": SimpleNamespace(DefaultSelector=lambda: selector,
@@ -155,7 +155,7 @@ class Transcript:
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
                            FUNDING_WINDOW if activate else None, 125 if activate else None,
-                           service_commit_loss_pins=service_commit_loss_pins)
+                           service_commit_loss_pins=service_commit_loss_pins, funding_ack_loss_pins=funding_ack_loss_pins)
 
 
 def closed_streams(marker=CLOSED):
@@ -465,6 +465,46 @@ class ExchangeTests(unittest.TestCase):
                 ports.exchange(self.harness, frames, replies, **{**config, "service_commit_loss_pins": selected})
             self.assertEqual(ports.files_created, 0)
 
+    def test_funding_ack_loss_buyer_stops_without_observer_or_activation(self):
+        scope = self.harness.__globals__
+        encode, pin = scope["canonical_line"], scope["pin"]
+        commands = [encode(dict(operation=name)) for name in ("prepare", "commit", "submitFunding")]
+        replies = [b"prepared\n", b"committed\n"]
+        marker = scope["SERVICE_COMMIT_LOSS_MARKER"]
+        pins = dict(commands=pin(b"".join(commands)), submitCommand=pin(commands[-1]),
+                    replies=pin(b"".join(replies)), marker=pin(marker))
+        self.assertEqual(scope["funding_ack_loss_plan"](commands + [CLOSE_COMMAND], replies + [b"BOUND\n"], pins),
+                         (commands, replies))
+        config = dict(phase=scope["FUNDING_ACK_LOSS_PHASE"], activate=True, funding_ack_loss_pins=pins)
+        for variant in ("exact", "extra reply", "wrong exit", "wrong marker"):
+            with self.subTest(variant=variant):
+                steps = [("profile", PROFILE), ("credential", CREDENTIAL),
+                         ("command", commands[0]), ("output", replies[0]),
+                         ("command", commands[1]), ("output", replies[1]),
+                         ("command", commands[2][:3]), ("command", commands[2][3:])]
+                if variant == "extra reply":
+                    steps.append(("output", b"BOUND\n"))
+                ports = Transcript(steps + closed_streams(CLOSED if variant == "wrong marker" else marker),
+                                   exit_code=0 if variant == "wrong exit" else 4)
+                if variant == "exact":
+                    report = ports.exchange(self.harness, commands, replies, **config)
+                    self.assertEqual(report["status"], scope["FUNDING_ACK_LOSS_BUYER_STATUS"])
+                    self.assertEqual(report["fundingSubmitBytesWritten"], len(commands[-1]))
+                    self.assertEqual(report["fundingAckLossTranscriptPins"], pins)
+                    self.assertEqual((report["commandsWritten"], report["repliesMatched"], report["childExit"]), (3, 2, 4))
+                    self.assertNotIn("providerActivationMatchedBeforeHandoff", report)
+                else:
+                    with self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, replies, **config)
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertEqual((ports.observer_preparations, ports.activations), (0, 0))
+        for frames, selected in ((commands + [CLOSE_COMMAND], pins),
+                                 (commands, {**pins, "submitCommand": pin(b"foreign")})):
+            ports = Transcript([])
+            with self.assertRaises(ValueError):
+                ports.exchange(self.harness, frames, replies, **{**config, "funding_ack_loss_pins": selected})
+            self.assertEqual(ports.files_created, 0)
+
     def test_service_loss_recovery_requires_correlated_stop_close_and_commit_evidence(self):
         scope = self.harness.__globals__
         _, observed, _ = service_loss_fixture(scope)
@@ -580,6 +620,12 @@ class ExchangeTests(unittest.TestCase):
                 selector.close.assert_called_once()
 
     def test_service_loss_acceptance_entry_uses_one_provider_and_buyer_then_keyless_recovery(self):
+        self.assert_response_loss_acceptance_entry(funding_loss=False)
+
+    def test_funding_loss_acceptance_entry_uses_one_provider_and_buyer_then_read_only_observation(self):
+        self.assert_response_loss_acceptance_entry(funding_loss=True)
+
+    def assert_response_loss_acceptance_entry(self, *, funding_loss):
         scope = runpy.run_path(str(HARNESS))
         main, line, pin = scope["main"], scope["canonical_line"], scope["pin"]
         expectation, observed, reply = service_loss_fixture(scope)
@@ -599,13 +645,16 @@ class ExchangeTests(unittest.TestCase):
         commands = list(map(line, originals))
         placeholder = scope["EXECUTION_RECEIPT_TEMPLATE"]
         replies = [b"declared reply\n"] * 4 + [placeholder + b" " + placeholder + b"\n"] * 101
-        expected_pins = dict(commands=pin(b"".join(commands[:5])), submitCommand=pin(commands[4]),
-                             replies=pin(b"".join(replies[:4])), marker=pin(scope["SERVICE_COMMIT_LOSS_MARKER"]))
+        prefix_size = 3 if funding_loss else 5
+        expected_pins = dict(commands=pin(b"".join(commands[:prefix_size])), submitCommand=pin(commands[prefix_size - 1]),
+                             replies=pin(b"".join(replies[:prefix_size - 1])), marker=pin(scope["SERVICE_COMMIT_LOSS_MARKER"]))
+        cutpoint_pin = pin(b"selected cutpoint")
         data = dict.fromkeys(scope["CAPS"], b"declared")
         data.update(commands=b"".join(commands), runReplies=b"".join(replies), recoveryReply=replies[4],
                     providerActivation=line(dict(id="selected-activation"))[:-1],
                     runProfile=line(dict(configuration=dict(fundingOptions=dict(deadlineMs=125)),
-                                         purchaseExpectationJson=json.dumps(dict(terms=dict(totalUnits=120, expiresAt=1010000))))),
+                                         purchaseExpectationJson=json.dumps(dict(terms=dict(totalUnits=120, expiresAt=1010000,
+                                                                                           requirement=dict(amount="200")))))),
                     providerProfile=line(dict(serviceStore=dict(maxStateBytes=1048576),
                                               intakeStore=dict(databasePath=str(scratch / "intake")))),
                     recoveryProfile=line(dict(payerOptions=dict(databasePath=str(scratch / "payer")),
@@ -614,25 +663,53 @@ class ExchangeTests(unittest.TestCase):
         plan = scope["provider_plan"](data)
         preflight = dict(status="PREFLIGHT_PASS", version=7, inputPins={k: pin(v) for k, v in data.items() if k != "observerPreparation"},
                          observerPreparationPin=pin(data["observerPreparation"]), commandFrames=106, runReplyFrames=105,
-                         serviceCommitLossTranscriptPins=expected_pins, afterBuyerReply=2, receiptCodesDeferred=True,
+                         afterBuyerReply=2, receiptCodesDeferred=True,
                          originalGrantQueryProofVerified=True, serviceProofsVerified=100, distinctRequests=100, minimumProviderStateBytes=1,
                          providerReplyPins={k: pin(v) for k, v in plan.items()}, predictedGrantId=selected_grant["grantId"],
                          fundingWindow=FUNDING_WINDOW, signerSelectionDigest="d" * 64, budgetSelectionDigest="e" * 64,
                          ledgerSelectionDigest=expectation["ledgerSelectionDigest"], providerSelectionDigest=expectation["providerSelectionDigest"])
+        if funding_loss:
+            preflight.update(fundingAckLossTranscriptPins=expected_pins, fundingAckLossCutpointPin=cutpoint_pin)
+        else:
+            preflight["serviceCommitLossTranscriptPins"] = expected_pins
         data.update(credential=b"x" * 32, providerTls=b"synthetic TLS")
         files = {scratch / scope["FILES"][k]: v for k, v in data.items()}
-        files[scratch / "candidate.json"] = line(dict(version=10, scenario="SERVICE_COMMIT_LOSS", node=selected_node,
+        files[scratch / "candidate.json"] = line(dict(version=11 if funding_loss else 10,
+                                                     scenario="FUNDING_ACK_LOSS" if funding_loss else "SERVICE_COMMIT_LOSS", node=selected_node,
                                                      repository=str(repo), sourcePins=[], fixturePins={k: pin(v) for k, v in data.items()},
                                                      bootstrapMs=100, totalMs=5000))
         files[scratch / "linux-cli-acceptance/preflight.stdout.private.json"] = line(preflight)
-        evidence = service_loss_evidence(scope, observed, transcript_pins=expected_pins)
+        if funding_loss:
+            intake = observed["providerIntake"]
+            evidence = dict(
+                buyer=dict(phase=scope["FUNDING_ACK_LOSS_PHASE"], status=scope["FUNDING_ACK_LOSS_BUYER_STATUS"],
+                           commandsWritten=3, repliesMatched=2, childExit=4, childObservedLive=False, outputEOF=True,
+                           stdoutBytes=0, signalsSent=0, retries=0, fundingWindowRefused=False, fundingBudgetRefused=False,
+                           fundingAckLossTranscriptPins=expected_pins),
+                provider=dict(status="PROVIDER_PROCESS_PROTOCOL_PASS", startupMatched=True, activationEntered=False,
+                              closeMatched=True, childExit=0, childObservedLive=False, outputEOF=True,
+                              signalsSent=0, commandsWritten=1, repliesMatched=2),
+                cutpoint=dict(version=1, status="FUNDING_ACK_LOSS_STOP_REQUESTED", commandPin=expected_pins["submitCommand"],
+                              cutpointPin=cutpoint_pin, transactionHash=expectation["transactionHash"], authority="NONE",
+                              nativeDeliveryLoss="NOT_ESTABLISHED", boundRowDigest=intake["boundRowDigest"],
+                              officialRecordSha256=intake["officialRecordSha256"]),
+            )
+        else:
+            evidence = service_loss_evidence(scope, observed, transcript_pins=expected_pins)
         buyer = {**evidence["buyer"], "fundingSubmitBytesWritten": len(commands[2])}
         trace = []
 
         def start(profile, tls, *, loss_selection):
             self.assertEqual(profile, data["providerProfile"])
             self.assertEqual(bytes(tls), data["providerTls"])
-            self.assertEqual(loss_selection, line({k: data[k].decode() for k in scope["PROVIDER_INPUT"]}))
+            if funding_loss:
+                self.assertEqual(loss_selection, line(dict(
+                    providerProfile=data["providerProfile"].decode(), originalPayment=originals[3]["input"]["originalPayment"],
+                    providerSelectionDigest=expectation["providerSelectionDigest"], commandPin=expected_pins["submitCommand"],
+                    cutpointPin=cutpoint_pin,
+                )))
+            else:
+                self.assertEqual(loss_selection, line({k: data[k].decode() for k in scope["PROVIDER_INPUT"]}))
             trace.append("provider-start")
 
         def exchange(_node, _repo, _outdir, phase, profile, credential, frames, expected, *_rest, **ports):
@@ -640,11 +717,16 @@ class ExchangeTests(unittest.TestCase):
             if phase == "provider-journal":
                 self.assertIsNone(credential)
                 self.assertEqual(expected, [plan["journalReply"]])
-            elif phase == scope["SERVICE_COMMIT_LOSS_PHASE"]:
+            elif phase == scope["FUNDING_ACK_LOSS_PHASE" if funding_loss else "SERVICE_COMMIT_LOSS_PHASE"]:
                 self.assertEqual(credential, data["credential"])
-                self.assertEqual((frames, expected), (commands[:5], replies[:4]))
-                self.assertEqual(ports["service_commit_loss_pins"], expected_pins)
-                ports["prepare_observer"]()
+                self.assertEqual((frames, expected), (commands[:prefix_size], replies[:prefix_size - 1]))
+                if funding_loss:
+                    self.assertEqual(ports["funding_ack_loss_pins"], expected_pins)
+                    self.assertIsNone(ports["service_commit_loss_pins"])
+                    self.assertIsNone(ports["prepare_observer"])
+                else:
+                    self.assertEqual(ports["service_commit_loss_pins"], expected_pins)
+                    ports["prepare_observer"]()
                 return buyer
             else:
                 self.assertEqual(phase, "recovery")
@@ -653,28 +735,41 @@ class ExchangeTests(unittest.TestCase):
 
         def probe(_node, _repo, _outdir, _payload, _deadline, _environment, phase, _node_pin, _sources, expected):
             trace.append(phase)
+            if funding_loss:
+                self.assertEqual(expected["fundingAmount"], "200")
+                self.assertEqual(expected["transactionHash"], expectation["transactionHash"])
+                return observed
             return scope["validate_service_loss_ledger_observation"](line(observed), expected)
 
         provider = SimpleNamespace(start=start, require_running=lambda: None,
                                    close=lambda: trace.append("provider-close"), dispose=lambda: trace.append("provider-dispose"),
                                    cutpoint=evidence["cutpoint"], report=evidence["provider"])
         save = Mock()
+        mode = scope["FUNDING_ACK_LOSS_MODE" if funding_loss else "SERVICE_COMMIT_LOSS_MODE"]
+        provider_process = Mock(return_value=provider)
         with (patch.dict(main.__globals__, {
-            "sys": SimpleNamespace(platform="linux", argv=["harness", scope["SERVICE_COMMIT_LOSS_MODE"], str(scratch / "candidate.json")]),
+            "sys": SimpleNamespace(platform="linux", argv=["harness", mode, str(scratch / "candidate.json")]),
             "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=os.getuid),
             "time": SimpleNamespace(monotonic=lambda: 0, time_ns=lambda: 1001000 * 1000000),
             "checked": lambda path, *_: files[path],
             "verify_sources": Mock(), "fixture_paths": Mock(), "binary_pin": lambda _node: pin(b"node"),
-            "bounded_stage": lambda *args: trace.append(args[6]), "ProviderProcess": lambda *_: provider,
+            "bounded_stage": lambda *args: trace.append(args[6]), "ProviderProcess": provider_process,
             "prepare_provider_observer": lambda *_: trace.append("observer"), "exchange": exchange,
             "ledger_stage": probe, "recovery_file_identities": lambda _: "selected files", "save": save, "print": Mock(),
         }), patch.object(Path, "is_dir", return_value=True), patch.object(Path, "mkdir"),
                 patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=os.getuid(), st_mode=0o700))):
             main()
-            main.__globals__["verify_sources"].assert_any_call(repo, [], service_loss=True)
-        self.assertEqual(trace, ["preflight", "provider-journal", "provider-start", "service-commit-loss", "observer",
-                                 "provider-close", "provider-dispose", "service-loss-ledger-before", "recovery", "service-loss-ledger-after"])
-        self.assertEqual(save.call_args.args[1]["status"], "SERVICE_COMMIT_LOSS_REOPEN_OBSERVATIONS_MATCHED")
+            main.__globals__["verify_sources"].assert_any_call(repo, [], service_loss=not funding_loss, funding_loss=funding_loss)
+        self.assertEqual(provider_process.call_count, 1)
+        self.assertEqual(provider_process.call_args.kwargs, {"funding_loss": funding_loss})
+        if funding_loss:
+            self.assertEqual(trace, ["preflight", "provider-journal", "provider-start", "funding-ack-loss",
+                                     "provider-close", "provider-dispose", "funding-ack-loss-ledger"])
+            self.assertEqual(save.call_args.args[1]["status"], "FUNDING_ACK_LOSS_OBSERVATIONS_MATCHED")
+        else:
+            self.assertEqual(trace, ["preflight", "provider-journal", "provider-start", "service-commit-loss", "observer",
+                                     "provider-close", "provider-dispose", "service-loss-ledger-before", "recovery", "service-loss-ledger-after"])
+            self.assertEqual(save.call_args.args[1]["status"], "SERVICE_COMMIT_LOSS_REOPEN_OBSERVATIONS_MATCHED")
         self.assertEqual(save.call_args.args[1]["G2Acceptance"], "NOT_ESTABLISHED")
 
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
@@ -1360,9 +1455,14 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(read_counts, dict.fromkeys(sources, 1))
             with self.assertRaises(ValueError):
                 scope["verify_sources"](Path("/repo"), pins, service_loss=True)
-            for key in ("SERVICE_LOSS_PROVIDER_ENTRY", "SERVICE_LOSS_DOWNSTREAM"):
+            for key in ("SERVICE_LOSS_PROVIDER_ENTRY", "SERVICE_LOSS_DOWNSTREAM", "LOSS_RESPONSE_ADAPTER"):
                 sources[scope[key]] = key.encode()
             scope["verify_sources"](Path("/repo"), source_pins(), service_loss=True)
+            with self.assertRaises(ValueError):
+                scope["verify_sources"](Path("/repo"), source_pins(), funding_loss=True)
+            for key in ("FUNDING_LOSS_PROVIDER_ENTRY", "FUNDING_LOSS_DOWNSTREAM"):
+                sources[scope[key]] = key.encode()
+            scope["verify_sources"](Path("/repo"), source_pins(), funding_loss=True)
             for missing in (scope["ACCEPTANCE_ENTRY"], scope["OBSERVER_PREPARATION"], scope["OBSERVATION_PRODUCER"],
                             *supplements, package_entry):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):

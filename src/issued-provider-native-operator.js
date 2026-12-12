@@ -13,7 +13,8 @@ import { createIssuedProviderOperatorControl, decodeIssuedProviderControlCommand
 import { createIssuedProviderStartupStop } from './issued-provider-startup-stop.js';
 import { createNativeIssuedProviderOperatorPipes } from './issued-provider-native-pipes.js';
 import { createBuyerCommandLineChannel } from './buyer-command-line-channel.js';
-import { createOwnedIssuedFundingGrantNativeApplication, createOwnedIssuedFundingGrantNativeApplicationForServiceLoss } from './x402-issued-funding-grant-owned-native-application.js';
+import { createOwnedIssuedFundingGrantNativeApplication, createOwnedIssuedFundingGrantNativeApplicationForFundingLoss,
+  createOwnedIssuedFundingGrantNativeApplicationForServiceLoss } from './x402-issued-funding-grant-owned-native-application.js';
 import { createIssuedProviderNativeFundingRoles } from './issued-provider-native-funding-roles.js';
 import { SettlementJournal } from './settlement-journal.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord } from './service-credit-zenon-funding-provider-attestation.js';
@@ -42,10 +43,15 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
 
 export async function runNativeIssuedProviderServiceLossOperator(args,readPackageState,selectProfile,mount){
  if(arguments.length!==4||![selectProfile,mount].every(fn=>typeof fn==='function'&&!types.isProxy(fn)&&Object.isFrozen(fn)))fail();
- return runOperator(args,readPackageState,selectProfile,mount);
+ return runOperator(args,readPackageState,selectProfile,mount,false);
 }
 
-async function runOperator(args,readPackageState,selectProfile,mount){
+export async function runNativeIssuedProviderFundingLossOperator(args,readPackageState,selectProfile,mount){
+ if(arguments.length!==4||![selectProfile,mount].every(fn=>typeof fn==='function'&&!types.isProxy(fn)&&Object.isFrozen(fn)))fail();
+ return runOperator(args,readPackageState,selectProfile,mount,true);
+}
+
+async function runOperator(args,readPackageState,selectProfile,mount,fundingLoss=false){
  if(entered||FAILED.size!==0||typeof readPackageState!=='function'||types.isProxy(readPackageState))fail();entered=true;
   const frame={pipes:null,pipesEntered:false,prepared:null,config:null,tls:null,journal:null,roles:null,witness:null,witnessEntered:false,app:null,appEntered:false,
   channel:null,channelEntered:false,commandsEntered:false,observer:null,observerEntered:false,observerName:null,observerKey:null,observerClosed:false,auxEntered:false,auxClosed:false,auxHeld:false,control:null,deadline:null,pendingJournal:null};
@@ -125,16 +131,18 @@ async function runOperator(args,readPackageState,selectProfile,mount){
   const configuration=bindIssuedProviderOperatorBootstrap(frame.prepared,official,frame.tls.material,now,observation);
   frame.appEntered=true;
   frame.app=mount===null?createOwnedIssuedFundingGrantNativeApplication(configuration)
+   :fundingLoss?createOwnedIssuedFundingGrantNativeApplicationForFundingLoss(configuration,mount)
    :createOwnedIssuedFundingGrantNativeApplicationForServiceLoss(configuration,mount);
   frame.tls.release();guard();
   frame.commandsEntered=true;const streams=frame.pipes.adoptCommands(guard);frame.channelEntered=true;frame.channel=createBuyerCommandLineChannel({input:streams.input,output:streams.output,limits:frame.prepared.channelLimits});
+  const qualificationPlan=fundingLoss?['CLOSE']:['ACTIVATE','CLOSE'];
   let qualificationCommands=0;
   const readQualificationCommand=F(async()=>{
    guard();
    const line=await frame.channel.readCommand();
    guard();
    const command=decodeIssuedProviderControlCommand(line,'FRESH',frame.prepared.channelLimits.maxLineBytes);
-   if(command.operation!==['ACTIVATE','CLOSE'][qualificationCommands])fail();
+   if(command.operation!==qualificationPlan[qualificationCommands])fail();
    qualificationCommands++;
    return line;
   });
