@@ -2547,8 +2547,8 @@
     },
     {
       "path": "src/api-credit-recorded-result-inspection.js",
-      "bytes": 8960,
-      "sha256": "042d7f5eeec959de5c3b0cbd619967945009f42592d0b1cfab4650ed8b8897f1",
+      "bytes": 9366,
+      "sha256": "73af7c7313e87f342d43bd488a45aadd164ff3a1eaa807873c4be127494bb22a",
       "format": "module"
     },
     {
@@ -2697,8 +2697,8 @@
     },
     {
       "path": "src/original-funding-spending-file-owner.js",
-      "bytes": 12517,
-      "sha256": "9b0d6e3cbe3a19880c678f563225e597bcf17cdf64c124c86a523b5e0ceb0121",
+      "bytes": 12632,
+      "sha256": "fdc574617484e870cfd87f9de8d8158c9b4b623a5e1fc2789313859f08b51b4f",
       "format": "module"
     },
     {
@@ -2763,8 +2763,8 @@
     },
     {
       "path": "src/service-credit-custodied-backend-recovery-core.js",
-      "bytes": 17558,
-      "sha256": "357989fce13f990d860bb7dc9fcfe374468b2951b641d9738f966b2d480f9c4a",
+      "bytes": 17742,
+      "sha256": "4f85431117566dc9f23d1119d0f30e6e8984eedce6ecb3341cf5f4efd447dcc3",
       "format": "module"
     },
     {

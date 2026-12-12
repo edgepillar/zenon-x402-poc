@@ -82,20 +82,16 @@ function pinPilotPromise(value) {
   }
 }
 
-async function report() {
+try {
+  const completion = main();
+  if (!pinPilotPromise(completion)) throw FAILURE;
+  await completion;
+  writeFixedDescriptor(1, SUCCESS);
+} catch {
+  process.exitCode = 1;
   try {
-    const completion = main();
-    if (!pinPilotPromise(completion)) throw FAILURE;
-    await completion;
-    writeFixedDescriptor(1, SUCCESS);
+    writeFixedDescriptor(2, FAILURE);
   } catch {
-    process.exitCode = 1;
-    try {
-      writeFixedDescriptor(2, FAILURE);
-    } catch {
-      // Nonzero termination remains the only signal if stderr is unavailable.
-    }
+    // Nonzero termination remains the only signal if stderr is unavailable.
   }
 }
-
-await report();

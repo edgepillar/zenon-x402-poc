@@ -35,15 +35,15 @@ match the admitted input. The consumed profile can issue one fixed opener and
 enter it once; profile release or opening expiry prevents acquisition.
 
 The envelope and EOF pass DATA admission before the literal native file import.
-The inspection owner opens the existing private ledger with SQLite
-`query_only` enabled and checks it in deferred transactions. Its only
+The inspection owner opens the existing private ledger read-only, enables
+SQLite `query_only` and checks it in deferred transactions. Its only
 application operations read retained history under the current epoch and
 profile. The Linux acceptance probe uses the same inspection owner.
 Versions 2 and 3 also bracket the same owner's spending-history loads with
 current-owner guards and apply the selected uncertainty-age limit. They keep
 UNKNOWN reservations unchanged, including after the escalation age. A
-reserved writer can coexist with these reads. The connection retains SQLite's
-normal rollback-journal recovery behavior when opening an existing file.
+reserved writer can coexist with these reads. If SQLite requires rollback
+journal recovery, inspection stops and the owner remains held.
 
 Output is one bounded JSON record on the owned output FIFO only:
 

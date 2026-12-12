@@ -995,6 +995,7 @@ test('incomplete phase-two response validation retains state and never retries',
 
 test('a swapped owned directory is quarantined and never recursively deleted', async () => {
   await withTempParent(async parent => {
+    const { runDurableServiceCreditLoopbackDemo } = await import(CORE_URL);
     const operation = runDurableServiceCreditLoopbackDemo();
     const entries = readdirSync(parent);
     assert.equal(entries.length, 1);

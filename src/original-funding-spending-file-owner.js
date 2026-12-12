@@ -102,8 +102,9 @@ function openFile(configuration, signerCustodyEnabled, signerContextEnabled = fa
       finally { closeSync(fd); }
     } else fileIdentity = identity(checkedFile(file, c.filePolicy.maxDatabaseBytes, true));
     guard();
+    // Retained-history readers must also refuse automatic journal recovery.
     db = new DatabaseSync(path, { enableForeignKeyConstraints: true, enableDoubleQuotedStringLiterals: false,
-      allowExtension: false, timeout: 0, defensive: true }); slot.database = db;
+      allowExtension: false, timeout: 0, defensive: true, readOnly: inspectionProfile !== null }); slot.database = db;
     if (p.mode === 'CREATE_NEW') APPLY(EXEC, db, ['PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;']);
     APPLY(EXEC, db, ['PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA ignore_check_constraints=OFF; PRAGMA busy_timeout=0;']);
     if (inspectionProfile !== null) APPLY(EXEC, db, ['PRAGMA query_only=ON']);

@@ -199,9 +199,9 @@ output remains redacted.
 The new closed output includes a bounded backend cached result, if available.
 `responseJson` is the exact already-recorded local response only when it also
 matches the cache and original funding context. A backend-only cache leaves
-`responseJson: null`; an HTTP body is not fabricated. UNAUTHORIZED, absent or
-unknown outcomes return no cache payload. Client reconciliation remains set
-even when the backend claims cached success. No result clears a HELD/UNKNOWN
+`responseJson: null` and requires client reconciliation even when no dispatch
+intent or uncertainty flag was retained by the payer. UNAUTHORIZED, absent or
+unknown outcomes return no cache payload. No result clears a HELD/UNKNOWN
 reservation, confirms delivery, renews authority or permits another dispatch.
 
 The existing checkpoint is checked around the combined query; the V6 core also
@@ -221,10 +221,14 @@ The native entry remains unexecuted and G1/G2 acceptance remains OPEN.
 The recorded-result owner supplies independently retained serialized checkpoint
 bytes to a module-branded V6 no-dispatch read. The same combined core checks
 them before querying the backend and checks the identical checkpoint after it,
-alongside its original/funding/intent/response fences. The outer product owner
-no longer repeats those two reads. Legacy redacted inspection and the existing
-three-argument core method stay unchanged; no method is added to the frozen
-client facade. A copied, dispatch-enabled or closed connection cannot revive
+alongside its original/funding/intent/response fences. If the first local read
+finds no request, the exact reader rechecks absence after validating the second
+checkpoint. Both local reads must report absence before it returns that result.
+A changed or unconfirmed read stops the inspection before any backend query.
+The outer product owner uses the two checkpoint reads from that same query.
+Legacy inspection without independent checkpoint bytes uses the existing
+three-argument method on the frozen client facade. A copied, dispatch-enabled
+or closed connection cannot revive
 this exact-read capability. The DATA call-chain checkpoint read count drops
 from four to two; native latency and I/O improvement are not established.
 Output and ordered-close bounds stay unchanged.
