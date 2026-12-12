@@ -19,7 +19,9 @@ async function probe() {
   const args = process.argv.slice(2);
   const serviceCommitLoss = args.length === 1 && args[0] === '--service-commit-loss';
   const fundingAckLoss = args.length === 1 && args[0] === '--funding-ack-loss';
-  if (args.length !== 0 && !serviceCommitLoss && !fundingAckLoss) throw new TypeError('MODE');
+  const handoffRefusal = args.length === 1 && args[0] === '--handoff-refusal';
+  if (args.length !== 0 && !serviceCommitLoss && !fundingAckLoss && !handoffRefusal) throw new TypeError('MODE');
+  const beforeActivation = fundingAckLoss || handoffRefusal;
   const chunks = []; let total = 0;
   for (;;) {
     const bytes = Buffer.alloc(Math.min(65536, 9437185 - total)), n = readSync(0, bytes);
@@ -35,7 +37,7 @@ async function probe() {
   const options = apiCreditSignerAcceptanceLedgerOptions(selection);
   requireOpening();
   const store = ServiceCreditSqliteStore.openExistingReadOnly({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
-  const readLedger = fundingAckLoss ? readApiCreditSignerFundingAckLossLedger : serviceCommitLoss
+  const readLedger = beforeActivation ? readApiCreditSignerFundingAckLossLedger : serviceCommitLoss
     ? readApiCreditSignerServiceCommitLossLedger : readApiCreditSignerAcceptanceProviderLedger;
   const observation = readLedger(selection, Object.freeze({
     snapshot: () => {
@@ -47,13 +49,21 @@ async function probe() {
   }));
   requireOpening();
   const { readExistingZenonFundingIntakeOfficialSnapshot } = await import('../src/service-credit-zenon-funding-intake-sqlite-store.js');
-  const readIntake = fundingAckLoss ? readApiCreditFundingAckLossProviderIntake : readApiCreditProviderAcceptanceIntake;
+  const readIntake = beforeActivation ? readApiCreditFundingAckLossProviderIntake : readApiCreditProviderAcceptanceIntake;
   const providerIntake = readIntake(envelope.provider, Object.freeze(intakeOptions => {
     requireOpening();
     const snapshot = readExistingZenonFundingIntakeOfficialSnapshot(intakeOptions);
     requireOpening();
     return snapshot;
   }));
+  if (handoffRefusal) {
+    const ledger = { ...observation, status: 'HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED', atomicSnapshot: true };
+    const result = { version: 1, status: 'HANDOFF_REFUSAL_STOPPED_PROVIDER_MATCHED',
+      providerSelectionDigest: envelope.provider.summary.selectionDigest, ledger, providerIntake,
+      snapshotAtomicAcrossStores: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED' };
+    process.stdout.write(canonicalJson(result) + '\n');
+    return;
+  }
   if (serviceCommitLoss) {
     requireOpening();
     const { ledger, recoveryReply } = observation;

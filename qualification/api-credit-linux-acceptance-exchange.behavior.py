@@ -132,7 +132,8 @@ class Transcript:
         self.observer_preparations += 1
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
-                 prepare_observer=None, service_commit_loss_pins=None, funding_ack_loss_pins=None):
+                 prepare_observer=None, service_commit_loss_pins=None, funding_ack_loss_pins=None,
+                 handoff_refusal_transcript_pins=None):
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -143,7 +144,7 @@ class Transcript:
         peer = None
         if activate:
             peer = SimpleNamespace(activate=self.activate, require_running=lambda: None, watch=lambda _: None)
-            if prepare_observer is None and funding_ack_loss_pins is None:
+            if prepare_observer is None and funding_ack_loss_pins is None and handoff_refusal_transcript_pins is None:
                 prepare_observer = self.prepare_observer
         with patch.dict(harness.__globals__, {
             "os": os_port, "selectors": SimpleNamespace(DefaultSelector=lambda: selector,
@@ -155,7 +156,8 @@ class Transcript:
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
                            FUNDING_WINDOW if activate else None, 125 if activate else None,
-                           service_commit_loss_pins=service_commit_loss_pins, funding_ack_loss_pins=funding_ack_loss_pins)
+                           service_commit_loss_pins=service_commit_loss_pins, funding_ack_loss_pins=funding_ack_loss_pins,
+                           handoff_refusal_transcript_pins=handoff_refusal_transcript_pins)
 
 
 def closed_streams(marker=CLOSED):
@@ -540,6 +542,77 @@ class ExchangeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ports.exchange(self.harness, frames, replies, **{**config, "funding_ack_loss_pins": selected})
             self.assertEqual(ports.files_created, 0)
+
+    def test_handoff_refusal_stops_at_the_correlated_reply_before_activation(self):
+        scope = self.harness.__globals__
+        encode, pin = scope["canonical_line"], scope["pin"]
+        original = "0" * 64
+        interface = dict(version=1, id="selected-handoff", operation="handoff")
+        handoff = dict(**interface, input=dict(originalPayment=dict(
+            serializedCheckpoint="original", expectedPins=dict(binding=dict(paymentHash=original)))))
+        commands = [encode(dict(operation=op)) for op in ("prepare", "commit", "submitFunding")]
+        reply = dict(**interface, outcome="INPUT_REFUSED",
+                     result=dict(reason="PAYMENT_HASH_MISMATCH", authority="NONE", serviceDelivery="NOT_ESTABLISHED"))
+        prefix = [b"prepared\n", b"committed\n", b"BOUND\n"]
+        expected = prefix + [encode(reply)]
+        changed = json.loads(encode(handoff))
+        changed["input"]["originalPayment"]["expectedPins"]["binding"]["paymentHash"] = "1" + original[1:]
+        selected = commands + [encode(changed)]
+        marker = scope["SERVICE_COMMIT_LOSS_MARKER"]
+        pins = dict(commands=pin(b"".join(selected)), replies=pin(b"".join(expected)), marker=pin(marker))
+        self.assertEqual(scope["handoff_refusal_plan"](commands + [encode(handoff), CLOSE_COMMAND],
+                         prefix + [b"handoff success\n"], pins), (selected, expected))
+        self.assertEqual(handoff["input"]["originalPayment"]["expectedPins"]["binding"]["paymentHash"], original)
+        config = dict(phase=scope["HANDOFF_REFUSAL_PHASE"], activate=True, handoff_refusal_transcript_pins=pins)
+        for variant in ("exact", "missing", "wrong id", "extra reply", "wrong exit", "wrong marker"):
+            with self.subTest(variant=variant):
+                steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
+                for command, response in zip(commands, prefix, strict=True):
+                    steps.extend((("command", command), ("output", response)))
+                steps.append(("command", selected[-1]))
+                if variant != "missing":
+                    actual = encode({**reply, "id": "foreign"}) if variant == "wrong id" else expected[-1]
+                    steps.extend((("output", actual[:-1]), ("output", actual[-1:])))
+                if variant == "extra reply":
+                    steps.append(("output", expected[-1]))
+                ports = Transcript(steps + closed_streams(CLOSED if variant == "wrong marker" else marker),
+                                   exit_code=0 if variant == "wrong exit" else 4)
+                if variant == "exact":
+                    report = ports.exchange(self.harness, selected, expected, **config)
+                    self.assertEqual(report["status"], scope["HANDOFF_REFUSAL_BUYER_STATUS"])
+                    self.assertEqual(report["handoffRefusalPins"], pins)
+                    self.assertEqual((report["commandsWritten"], report["repliesMatched"], report["childExit"]), (4, 4, 4))
+                else:
+                    with self.assertRaises(ValueError):
+                        ports.exchange(self.harness, selected, expected, **config)
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertEqual((ports.observer_preparations, ports.activations), (0, 0))
+        for frames, exact in ((selected + [CLOSE_COMMAND], pins), (selected, {**pins, "commands": pin(b"foreign")})):
+            ports = Transcript([])
+            with self.assertRaises(ValueError):
+                ports.exchange(self.harness, frames, expected, **{**config, "handoff_refusal_transcript_pins": exact})
+            self.assertEqual(ports.files_created, 0)
+
+    def test_handoff_refusal_observation_preserves_bound_original_without_grant_or_service(self):
+        scope = self.harness.__globals__
+        expected, _, _ = service_loss_fixture(scope)
+        validate, line = scope["validate_handoff_refusal_observation"], scope["canonical_line"]
+        ledger = dict(version=1, status="HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED", revision=2, offers=1,
+                      grants=0, requests=0, executions=0, atomicSnapshot=True, storeCloseReturned=True,
+                      selectionDigest=expected["ledgerSelectionDigest"], ledgerDigest="1" * 64, executionDigest="2" * 64,
+                      authority="NONE", physicalRelease="NOT_ESTABLISHED")
+        intake = {**provider_intake_fixture(expected), "officialObservations": 0}
+        observed = dict(version=1, status="HANDOFF_REFUSAL_STOPPED_PROVIDER_MATCHED",
+                        providerSelectionDigest=expected["providerSelectionDigest"], ledger=ledger, providerIntake=intake,
+                        snapshotAtomicAcrossStores=False, authority="NONE", G1Acceptance="NOT_ESTABLISHED")
+        self.assertEqual(validate(line(observed), expected), observed)
+        for name, changes in (("ledger", {"grants": 1}), ("ledger", {"requests": 1}), ("ledger", {"executions": 1}),
+                              ("ledger", {"revision": 3}), ("ledger", {"storeCloseReturned": False}),
+                              ("ledger", {"selectionDigest": "f" * 64}),
+                              ("providerIntake", {"transactionHash": "f" * 64}),
+                              ("providerIntake", {"officialObservations": 1})):
+            with self.subTest(name=name, changes=changes), self.assertRaises(ValueError):
+                validate(line({**observed, name: {**observed[name], **changes}}), expected)
 
     def test_service_loss_recovery_requires_correlated_stop_close_and_commit_evidence(self):
         scope = self.harness.__globals__
@@ -1205,7 +1278,7 @@ class ExchangeTests(unittest.TestCase):
         plan = dict(closeCommand=b"control\n", closeReply=b"closed\n")
         provider = provider_type("node", Path("/repo"), Path("/out"), plan, 100, 5, {})
         provider.control_fd = 4
-        provider.report["activationMatched"] = True
+        provider.report.update(activationEntered=True, activationMatched=True)
         ports = Transcript([])
 
         def wait_at_deadline(*, timeout):
@@ -1264,7 +1337,7 @@ class ExchangeTests(unittest.TestCase):
             with self.subTest(complete=raw == encoded, size=len(raw)):
                 provider = scope["ProviderProcess"]("node", Path("/repo"), Path("/out"), plan, 100, 5, {})
                 provider.control_fd = 4
-                provider.report["activationMatched"] = True
+                provider.report.update(activationEntered=True, activationMatched=True)
                 provider.loss_output = bytearray()
                 provider.readers["stdout"] = dict(fd=20, stream=io.BytesIO(), cap=4096, size=0)
                 provider.readers["stderr"] = dict(fd=21)

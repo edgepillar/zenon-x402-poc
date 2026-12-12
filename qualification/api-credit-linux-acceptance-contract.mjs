@@ -3,7 +3,9 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { decodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
+import { decodeBuyerApiCreditCommand, encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult,
+  encodeBuyerApiCreditHandoffPaymentHashRefusal } from '../src/buyer-original-funding-command.js';
+import { captureOriginalFundingServiceHandoffRequest } from '../src/zenon/dynamic-plasma-original-funding-service-handoff-request.js';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { captureApiCreditServiceCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
 import { decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
@@ -50,6 +52,23 @@ function noAuthority(result) {
 function shape(value, names) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)
       || Object.keys(value).length !== names.length || names.some(name => !Object.hasOwn(value, name))) fail();
+}
+
+function handoffRefusalTranscript(command, retained, commands, replies, maxLineBytes) {
+  captureOriginalFundingServiceHandoffRequest(command.input, retained);
+  const different = JSON.parse(canonicalJson(command));
+  const binding = different.input.originalPayment.expectedPins.binding;
+  if (!/^[a-f0-9]{64}$/u.test(binding.paymentHash)) fail();
+  binding.paymentHash = (binding.paymentHash[0] === '0' ? '1' : '0') + binding.paymentHash.slice(1);
+  try { captureOriginalFundingServiceHandoffRequest(different.input, retained); }
+  catch (error) {
+    if (error?.code !== 'original_funding_service_handoff_request_rejected') throw error;
+    const refused = encodeBuyerApiCreditCommand(different, maxLineBytes);
+    const reply = encodeBuyerApiCreditHandoffPaymentHashRefusal(different, maxLineBytes);
+    return F({ commands: textPin(commands + refused), replies: textPin(replies + reply),
+      marker: textPin(SERVICE_COMMIT_LOSS_MARKER) });
+  }
+  fail();
 }
 
 /** All expectations are supplied BEFORE launch. In particular, a prepare
@@ -161,9 +180,14 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
       replies: textPin(replyRows.slice(0, 4).join('\n') + '\n'),
       marker: textPin(SERVICE_COMMIT_LOSS_MARKER),
     });
+    const handoffRefusalPins = handoffRefusalTranscript(commands[3], {
+      resourceUrl: payerStore.resourceUrl, serializedCheckpoint: prepared.serializedCheckpoint,
+      paymentRequiredHeader: prepared.paymentRequiredHeader,
+    }, commandRows.slice(0, 3).join('\n') + '\n', replyRows.slice(0, 3).join('\n') + '\n', limits.maxLineBytes);
     return F({ version: 1, status: 'PREFLIGHT_PASS', inputPins: F(inputs), commandFrames: 106, runReplyFrames: 105,
       distinctRequests: 100, exactReplays: 1, freshReadProcesses: 1, credentialProcesses: 1,
       receiptCodesDeferred: receiptTemplates === service.length, fundingAckLossTranscriptPins, serviceCommitLossTranscriptPins,
+      handoffRefusalPins,
       candidatePinsAutomaticallyAdopted: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   } catch { fail(); }
   finally {

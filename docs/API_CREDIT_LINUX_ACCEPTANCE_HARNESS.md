@@ -305,6 +305,25 @@ journal state and initialization marker identities across the probe. Real
 Linux funding acknowledgement-loss acceptance and full G2 acceptance remain
 `NOT_ESTABLISHED`.
 
+### Payment hash refusal before grant activation
+
+The V12 source candidate selects `--execute-handoff-payment-hash-refusal`
+with manifest scenario `HANDOFF_PAYMENT_HASH_REFUSAL`. It uses the original
+prepare, commit and funding submit through the exact `BOUND` reply. The
+fourth command changes only the first hex digit of the payment hash in the
+handoff's expected binding. The fixture pins that command and the exact
+correlated `INPUT_REFUSED` reply with reason `PAYMENT_HASH_MISMATCH`.
+The buyer must close its output and exit 4 with the unknown-close marker.
+The runner sends no activation, service command or replay.
+
+After the provider accepts close and exits, the stopped read-only probe
+checks the two original provider files. It requires the exact startup
+ledger at revision two, with one offer and zero grants, requests or
+executions, and one original BOUND intake record with zero follow-up
+observations. The two stores are observed separately. The current checks
+exercise preflight and simulated process transcripts. Native execution and
+G1/G2 acceptance of this candidate remain `NOT_ESTABLISHED`.
+
 ## Future managed invocation
 
 After separate native approval and source/dependency/runtime/resource review,
