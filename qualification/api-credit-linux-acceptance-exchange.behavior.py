@@ -1541,12 +1541,14 @@ class ExchangeTests(unittest.TestCase):
         sources[package_entry] = b"module.exports = {};"
         sources["node_modules/example/package.json"] = b'{"type":"commonjs"}'
         read_counts = {}
+        stat_paths = []
 
         def select_catalog(catalog, selected):
-            rows = [{"path": name, **scope["pin"](sources[name])} for name in selected]
+            entry, admission = scope["CATALOG_PROFILES"][catalog]
+            rows = [{"path": name, **scope["pin"](sources[name])} for name in [entry, *selected]]
             sources[catalog] = json.dumps({"version": 1, "rows": rows}).encode()
             catalog_pin = scope["pin"](sources[catalog])
-            sources[scope["CATALOG_ADMISSION"][catalog]] = (
+            sources[admission] = (
                 f"const CATALOG = '{catalog}';\n"
                 f"const CATALOG_BYTES = {catalog_pin['bytes']}; // reviewed bytes\n"
                 f"const CATALOG_SHA256 = '{catalog_pin['sha256']}';\n"
@@ -1555,8 +1557,8 @@ class ExchangeTests(unittest.TestCase):
         def source_pins():
             return [{"path": name, **scope["pin"](contents)} for name, contents in sources.items()]
 
-        base_rows = [scope["ENTRY"], "package.json", package_entry, "node_modules/example/package.json"]
-        for catalog in scope["CATALOG_ADMISSION"]:
+        base_rows = ["package.json", package_entry, "node_modules/example/package.json"]
+        for catalog in scope["CATALOG_PROFILES"]:
             select_catalog(catalog, [*base_rows, package_scope])
 
         def read_source(path, cap):
@@ -1567,7 +1569,9 @@ class ExchangeTests(unittest.TestCase):
             return sources[name]
 
         def stat_package_scope(path):
-            if str(path.relative_to("/repo")) not in sources:
+            relative = str(path.relative_to("/repo"))
+            stat_paths.append(relative)
+            if relative not in sources:
                 raise FileNotFoundError
             return SimpleNamespace(st_mode=stat.S_IFREG)
 
@@ -1599,7 +1603,7 @@ class ExchangeTests(unittest.TestCase):
                 scope["verify_sources"](Path("/repo"), source_pins())
             select_catalog(provider_catalog, [*base_rows, package_scope])
 
-            for catalog, admission in scope["CATALOG_ADMISSION"].items():
+            for catalog, (_, admission) in scope["CATALOG_PROFILES"].items():
                 original = sources[admission]
                 catalog_pin = scope["pin"](sources[catalog])
                 mismatches = {
@@ -1613,6 +1617,44 @@ class ExchangeTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             scope["verify_sources"](Path("/repo"), source_pins())
                 sources[admission] = original
+
+            # The handoff refusal uses the ordinary provider; only the
+            # acknowledgement-loss mode uses both loss launchers.
+            source_plan = scope["source_pin_plan"]
+            modes = (
+                ("--execute-candidate", False, False),
+                (scope["HANDOFF_REFUSAL_MODE"], False, False),
+                (scope["SERVICE_COMMIT_LOSS_MODE"], True, False),
+                (scope["FUNDING_ACK_LOSS_MODE"], True, True),
+            )
+            for execution_mode, service_loss, funding_loss in modes:
+                with self.subTest(execution_mode=execution_mode):
+                    read_counts.clear()
+                    stat_paths.clear()
+                    rows = source_plan(Path("/repo"), execution_mode)
+                    reviewed = {row["path"]: row for row in rows}
+                    self.assertEqual(list(reviewed), sorted(reviewed))
+                    self.assertEqual(scope["SERVICE_LOSS_PROVIDER_ENTRY"] in reviewed, service_loss)
+                    self.assertEqual(scope["FUNDING_LOSS_PROVIDER_ENTRY"] in reviewed, funding_loss)
+                    self.assertEqual(reviewed[package_entry]["sha256"], scope["pin"](sources[package_entry])["sha256"])
+                    self.assertFalse(any(name.startswith("node_modules/") for name in (*read_counts, *stat_paths)))
+                    self.assertTrue(set(reviewed).issuperset(read_counts))
+
+            mode = scope["HANDOFF_REFUSAL_MODE"]
+            original_source = sources[scope["ENTRY"]]
+            sources[scope["ENTRY"]] += b"changed"
+            with self.assertRaises(ValueError):
+                source_plan(Path("/repo"), mode)
+            sources[scope["ENTRY"]] = original_source
+            original_package = sources[package_entry]
+            sources[package_entry] += b"changed"
+            select_catalog(provider_catalog, [*base_rows, package_scope])
+            sources[package_entry] = original_package
+            with self.assertRaises(ValueError):
+                source_plan(Path("/repo"), mode)
+            select_catalog(provider_catalog, [*base_rows, package_scope])
+            with self.assertRaises(ValueError):
+                source_plan(Path("/repo"), "--unrecognized")
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ExchangeTests)

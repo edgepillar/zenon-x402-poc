@@ -334,6 +334,22 @@ for the selected checkout and runtime.
 
 ## Future managed invocation
 
+Prepare the source list from the exact checkout and scenario before assembling
+the private manifest. For the payment-hash refusal candidate, run:
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --source-pin-plan --execute-handoff-payment-hash-refusal
+```
+
+Use the output's `sourcePins` array and independently retain its
+`sourcePinsSha256` digest. The plan checks local source bytes against both
+catalogs, adds the selected scenario's runner and probe sources, and checks the
+admission modules' catalog declarations. Package pins come from those catalogs.
+The source plan runs no application and reads no installed package bytes,
+runtime binary or private fixtures. The later native admission still checks the
+selected files and installed packages against the reviewed manifest.
+
 After separate native approval and source/dependency/runtime/resource review,
 an owned task may invoke the following source candidate:
 

@@ -50,10 +50,11 @@ NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
 OBSERVER_PREPARATION = "qualification/api-credit-linux-observer-preparation.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
-CATALOG_ADMISSION = {
-    "src/api-credit-module-catalog.json": "src/api-credit-native-package-admission.js",
-    "src/issued-provider-module-catalog.json": "src/issued-provider-native-package-admission.js",
+CATALOG_PROFILES = {
+    "src/api-credit-module-catalog.json": (ENTRY, "src/api-credit-native-package-admission.js"),
+    "src/issued-provider-module-catalog.json": (PROVIDER_ENTRY, "src/issued-provider-native-package-admission.js"),
 }
+ADMISSION_PATHS = {admission for _, admission in CATALOG_PROFILES.values()}
 FIRST_SERVICE_REPLY = 4
 FUNDING_SUBMIT_INDEX = 2
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
@@ -74,6 +75,12 @@ HANDOFF_REFUSAL_PHASE = "handoff-payment-hash-refusal"
 HANDOFF_REFUSAL_MODE = "--execute-" + HANDOFF_REFUSAL_PHASE
 HANDOFF_REFUSAL_BUYER_STATUS = "HANDOFF_PAYMENT_HASH_REFUSAL_OBSERVED"
 HANDOFF_REFUSAL_LEDGER_STAGE = "handoff-refusal-ledger"
+EXECUTION_MODES = {
+    "--execute-candidate": (9, None),
+    SERVICE_COMMIT_LOSS_MODE: (10, "SERVICE_COMMIT_LOSS"),
+    FUNDING_ACK_LOSS_MODE: (11, "FUNDING_ACK_LOSS"),
+    HANDOFF_REFUSAL_MODE: (12, "HANDOFF_PAYMENT_HASH_REFUSAL"),
+}
 
 
 def canonical_line(value):
@@ -190,38 +197,80 @@ def save(path, value):
         write_json(out, value)
 
 
-def verify_sources(repo, rows, *, service_loss=False, funding_loss=False):
+def source_cap(name):
+    return 262144 if name in CATALOG_PROFILES else 2097152
+
+
+def source_pin_details(row):
+    require(type(row) is dict and set(row) == {"path", "bytes", "sha256"})
+    name = row["path"]
+    require(type(name) is str and "\\" not in name and "\0" not in name
+            and all(part not in ("", ".", "..") for part in name.split("/")))
+    require(type(row["bytes"]) is int and 0 <= row["bytes"] <= source_cap(name)
+            and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
+    return name, {"bytes": row["bytes"], "sha256": row["sha256"]}
+
+
+def unique_json_members(pairs):
+    selected = {}
+    for key, value in pairs:
+        require(key not in selected)
+        selected[key] = value
+    return selected
+
+
+def catalog_selection(raw, entry):
+    catalog = json.loads(raw, object_pairs_hook=unique_json_members)
+    require(type(catalog) is dict and type(catalog.get("version")) is int and catalog["version"] == 1
+            and type(catalog.get("rows")) is list and 1 <= len(catalog["rows"]) <= 1024)
+    selected, folded_paths = {}, set()
+    for row in catalog["rows"]:
+        require(type(row) is dict)
+        name, details = source_pin_details({key: row.get(key) for key in ("path", "bytes", "sha256")})
+        folded = name.lower()
+        require(folded not in folded_paths)
+        selected[name] = details
+        folded_paths.add(folded)
+    require(entry in selected and "package.json" in selected)
+    return selected
+
+
+def required_source_paths(service_loss, funding_loss):
+    paths = {
+        ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
+        LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
+        OBSERVER_PREPARATION, OBSERVATION_PRODUCER,
+        "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
+        *CATALOG_PROFILES, *ADMISSION_PATHS,
+    }
+    if service_loss or funding_loss:
+        paths.update({SERVICE_LOSS_PROVIDER_ENTRY, SERVICE_LOSS_DOWNSTREAM, LOSS_RESPONSE_ADAPTER})
+    if funding_loss:
+        paths.update({FUNDING_LOSS_PROVIDER_ENTRY, FUNDING_LOSS_DOWNSTREAM})
+    return paths
+
+
+def verify_sources(repo, rows, *, service_loss=False, funding_loss=False, check_packages=True):
     require(type(rows) is list and 3 <= len(rows) <= 1024)
     catalogs = {}
     admissions = {}
     pins = {}
     for row in rows:
-        require(type(row) is dict and set(row) == {"path", "bytes", "sha256"})
-        name = row["path"]
-        require(type(name) is str and name not in pins and "\\" not in name)
-        parts = name.split("/")
-        require(all(part not in ("", ".", "..") for part in parts) and not Path(name).is_absolute())
-        cap = 262144 if name in CATALOG_ADMISSION else 2097152
-        require(type(row["bytes"]) is int and 0 <= row["bytes"] <= cap
-                and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
-        pins[name] = {"bytes": row["bytes"], "sha256": row["sha256"]}
-        data = checked(repo / name, cap)
-        require(pin(data) == pins[name])
-        if name in CATALOG_ADMISSION:
-            catalogs[name] = json.loads(data)
-        elif name in CATALOG_ADMISSION.values():
+        name, details = source_pin_details(row)
+        require(name not in pins)
+        pins[name] = details
+        if not check_packages and name.startswith("node_modules/"):
+            continue
+        data = checked(repo / name, source_cap(name))
+        require(pin(data) == details)
+        if name in CATALOG_PROFILES:
+            catalogs[name] = data
+        elif name in ADMISSION_PATHS:
             admissions[name] = data
-    require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
-             PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
-             OBSERVER_PREPARATION, OBSERVATION_PRODUCER,
-             "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
-             *CATALOG_ADMISSION, *CATALOG_ADMISSION.values()}.issubset(pins))
-    if service_loss or funding_loss:
-        require({SERVICE_LOSS_PROVIDER_ENTRY, SERVICE_LOSS_DOWNSTREAM, LOSS_RESPONSE_ADAPTER}.issubset(pins))
-    if funding_loss:
-        require({FUNDING_LOSS_PROVIDER_ENTRY, FUNDING_LOSS_DOWNSTREAM}.issubset(pins))
-    for path, catalog in catalogs.items():
-        admission = admissions[CATALOG_ADMISSION[path]]
+    require(required_source_paths(service_loss, funding_loss).issubset(pins))
+    for path, raw in catalogs.items():
+        entry, admission_path = CATALOG_PROFILES[path]
+        admission = admissions[admission_path]
         expected = pins[path]
         # The CLI checks these fixed values before registering loader hooks.
         # Compare the selected bytes here without importing the CLI or packages.
@@ -231,19 +280,37 @@ def verify_sources(repo, rows, *, service_loss=False, funding_loss=False):
                 == [str(expected["bytes"]).encode("ascii")])
         require(re.findall(rb"^const CATALOG_SHA256 = '([0-9a-f]{64})';\r?$", admission, re.MULTILINE)
                 == [expected["sha256"].encode("ascii")])
-        require(catalog["version"] == 1 and type(catalog["rows"]) is list and len(catalog["rows"]) <= 1024)
-        selected = set()
-        for row in catalog["rows"]:
-            require(row["path"] in pins and pins[row["path"]] == {k: row[k] for k in ("bytes", "sha256")})
-            selected.add(row["path"])
+        selected = catalog_selection(raw, entry)
+        require(all(pins.get(name) == details for name, details in selected.items()))
         # Each runtime resolves package scopes against its own catalog.
-        scopes = {str(parent / "package.json") for name in selected for parent in PurePosixPath(name).parents}
-        for scope in sorted(scopes - selected):
+        scopes = {str(parent / "package.json") for name in selected
+                  if check_packages or not name.startswith("node_modules/") for parent in PurePosixPath(name).parents}
+        for scope in sorted(scopes - selected.keys()):
             try:
                 (repo / scope).lstat()
             except FileNotFoundError:
                 continue
             require(False)
+
+
+def source_pin_plan(repo, execution_mode):
+    require(execution_mode in EXECUTION_MODES)
+    service_loss = execution_mode == SERVICE_COMMIT_LOSS_MODE
+    funding_loss = execution_mode == FUNDING_ACK_LOSS_MODE
+    pins = {}
+    for path, (entry, _) in CATALOG_PROFILES.items():
+        raw = checked(repo / path, source_cap(path))
+        pins[path] = pin(raw)
+        for name, details in catalog_selection(raw, entry).items():
+            require(name == "package.json" or name.startswith(("src/", "node_modules/")))
+            require(pins.setdefault(name, details) == details)
+    for name in sorted(required_source_paths(service_loss, funding_loss) - pins.keys()):
+        pins[name] = pin(checked(repo / name, source_cap(name)))
+    require(len({name.lower() for name in pins}) == len(pins))
+    rows = [dict(path=name, **pins[name]) for name in sorted(pins)]
+    verify_sources(repo, rows, service_loss=service_loss, funding_loss=funding_loss, check_packages=False)
+    return rows
+
 
 def fixture_paths(scratch, data):
     # A future approved synthetic fixture may only select databases inside
@@ -1235,10 +1302,20 @@ def prepare_provider_observer(node, repo, outdir, data, deadline, environment, p
 
 
 def main():
-    versions = {"--execute-candidate": (9, None), SERVICE_COMMIT_LOSS_MODE: (10, "SERVICE_COMMIT_LOSS"),
-                FUNDING_ACK_LOSS_MODE: (11, "FUNDING_ACK_LOSS"), HANDOFF_REFUSAL_MODE: (12, "HANDOFF_PAYMENT_HASH_REFUSAL")}
-    require(sys.platform == "linux" and len(sys.argv) == 3 and sys.argv[1] in versions)
-    version, scenario = versions[sys.argv[1]]
+    if len(sys.argv) == 3 and sys.argv[1] == "--source-pin-plan":
+        mode = sys.argv[2]
+        rows = source_pin_plan(Path(__file__).resolve().parents[1], mode)
+        version, scenario = EXECUTION_MODES[mode]
+        packages = sum(row["path"].startswith("node_modules/") for row in rows)
+        report = dict(version=1, status="SOURCE_PIN_PLAN_MATCHED", executionMode=mode,
+                      manifestVersion=version, scenario=scenario, sourcePins=rows,
+                      sourcePinsSha256=pin(canonical_line(rows))["sha256"],
+                      sourceFilesChecked=len(rows) - packages, packagePinsDeclared=packages,
+                      packageFilesChecked=0, applicationProgramsExecuted=0)
+        print(canonical_line(report).decode("utf-8"), end="")
+        return
+    require(sys.platform == "linux" and len(sys.argv) == 3 and sys.argv[1] in EXECUTION_MODES)
+    version, scenario = EXECUTION_MODES[sys.argv[1]]
     service_loss = sys.argv[1] == SERVICE_COMMIT_LOSS_MODE
     funding_loss = sys.argv[1] == FUNDING_ACK_LOSS_MODE
     handoff_refusal = sys.argv[1] == HANDOFF_REFUSAL_MODE
