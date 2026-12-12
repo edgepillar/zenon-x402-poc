@@ -191,7 +191,7 @@ if sys.version_info < (3, 10):
 '
   # Isolate module hooks and require each suite to meet its own minimum.
   run_recovery_suite 3 test/sqlite-database-open-state.test.mjs
-  run_recovery_suite 11 test/payer-v6-read-only-ownership.test.mjs
+  run_recovery_suite 24 test/payer-v6-read-only-ownership.test.mjs
   run_recovery_suite 15 test/service-credit-sqlite-read-only-ownership.test.mjs
   run_recovery_suite 18 test/zenon-funding-intake-official-read.test.mjs
   run_recovery_suite 5 test/original-funding-spending-inspection-transaction.test.mjs
@@ -199,7 +199,7 @@ if sys.version_info < (3, 10):
   run_recovery_suite 71 test/funding-spv-commitment-expectations.test.js
 
   python3 -I -S -B qualification/api-credit-linux-acceptance-exchange.behavior.py |
-    check_behavior_receipt exchange 64 SIMULATED_TRANSCRIPT
+    check_behavior_receipt exchange 67 SIMULATED_TRANSCRIPT
 }
 
 check_behavior_receipt() {
@@ -231,7 +231,7 @@ if suite == "exchange":
         or result["scope"] != qualification or result["passed"] is not True
         or type(result["cases"]) is not int or result["cases"] < int(minimum)
         or type(result["nativeExecutions"]) is not int or result["nativeExecutions"] != 0):
-        sys.exit("The transcript suite did not report a complete passing receipt.")
+        sys.exit(f"The transcript suite requires at least {minimum} passing cases and zero native executions.")
     print(json.dumps(result))
     sys.exit(0)
 
