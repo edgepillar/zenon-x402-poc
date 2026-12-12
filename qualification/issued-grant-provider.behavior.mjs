@@ -33,7 +33,7 @@ function proof(q){return {proofVersion:1,grantId:query(q).request.grantId,reques
 function queryRequest(change=null){const q={queryVersion:1,requestId:'query-1',originalFunding:identity()};if(change)change(q);const selected=route(URL,q.originalFunding.paymentResourceDigest),w=wire(selected,q,proof(q));
   return {method:'GET',url:selected.requestTarget,httpVersion:'1.1',rawHeaders:['Host',selected.authority,'Connection','close',...Object.entries(w.headers).flat()],socket:{encrypted:true}};}
 function fundingRequest(paid=false){return {method:'POST',url:'/funding',httpVersion:'1.1',socket:{encrypted:true},rawHeaders:['Host',new globalThis.URL(URL).host,'Content-Length','0',...(paid?['PAYMENT-SIGNATURE','DECLARED_ORIGINAL']:[])]};}
-function serviceRequest(){return {method:'POST',url:SERVICE,httpVersion:'1.1',socket:{encrypted:true},rawHeaders:['Host',new globalThis.URL(URL).host,'Content-Type','application/json','Content-Length','2','Authorization','ServiceCredit DECLARED']};}
+function serviceRequest(){return {method:'POST',url:SERVICE,httpVersion:'1.1',socket:{encrypted:true},rawHeaders:['Host',new globalThis.URL(URL).host,'Content-Length','0','Authorization','ServiceCredit DECLARED']};}
 function response(){const r={statusCode:0,destroyed:false,writableEnded:false,headers:{},body:null};r.setHeader=F((k,v)=>{r.headers[k]=v;});r.end=F(body=>{r.body=body;r.writableEnded=true;});return r;}
 function context(){return F({peerToken:F(Object.create(null)),abort:F(()=>{throw Error('abort not owned by controller');})});}
 function completion(){const counts={success:0,failure:0},cap=F({success:F(()=>{counts.success++;}),failure:F(()=>{counts.failure++;})});return {counts,cap};}
@@ -161,7 +161,29 @@ check('issued-provider-foreign-host-is-rejected-for-all-three-routes',async()=>{
 check('issued-provider-query-method-cannot-reach-funding-or-service',async()=>{const selected=routes(route(URL,identity().paymentResourceDigest));for(const r of [fundingRequest(true),serviceRequest()]){r.method='GET';assert.throws(()=>admit(r,selected));}});
 check('issued-provider-post-cannot-reach-original-grant-query',()=>{const r=queryRequest();r.method='POST';assert.throws(()=>admit(r,routes(route(URL,identity().paymentResourceDigest))));});
 check('issued-provider-service-chunked-or-query-headers-are-rejected',()=>{for(const extra of [['Transfer-Encoding','chunked'],['Original-Funding-Query','DECLARED'],['PAYMENT-SIGNATURE','DECLARED']]){const r=serviceRequest();r.rawHeaders.push(...extra);assert.throws(()=>admit(r,routes(route(URL,identity().paymentResourceDigest))));}});
-check('issued-provider-service-body-size-and-content-type-are-closed',()=>{for(const [k,v]of [['Content-Length','16385'],['Content-Type','text/plain'],['Content-Length','02']]){const r=serviceRequest();rewrite(r,k,v);assert.throws(()=>admit(r,routes(route(URL,identity().paymentResourceDigest))));}});
+check('issued-provider-service-uses-the-same-empty-post-framing-as-the-buyer', async () => {
+  const f = await admitted();
+  const implicit = serviceRequest();
+  implicit.rawHeaders.splice(2, 2);
+  for (const request of [implicit, serviceRequest()]) {
+    const result = f.send(request);
+    await flush();
+    assert.equal(result.response.statusCode, 200);
+  }
+  assert.equal(f.s.serviceCalls, 2);
+  for (const length of ['2', '00', '16385']) {
+    const request = serviceRequest();
+    rewrite(request, 'Content-Length', length);
+    assert.equal(f.send(request).response.statusCode, 400);
+  }
+  for (const contentType of ['application/json', 'text/plain']) {
+    const request = serviceRequest();
+    request.rawHeaders.push('Content-Type', contentType);
+    assert.equal(f.send(request).response.statusCode, 400);
+  }
+  assert.equal(f.s.serviceCalls, 2);
+  await f.s.root.close();
+});
 check('issued-provider-query-foreign-resource-is-rejected-before-verifier',async()=>{const f=await fixture(),r=queryRequest();const q={queryVersion:1,requestId:'query-1',originalFunding:{...identity(),paymentResourceDigest:'sha256:'+'f'.repeat(64)}};rewrite(r,'Original-Funding-Query',Buffer.from(canonicalJson(q)).toString('base64url'));assert.equal(f.send(r).response.statusCode,400);assert.equal(f.s.verifies,0);await f.s.root.close();});
 check('issued-provider-descriptor-only-metadata-never-enters-a-getter',()=>{let hooks=0;const r=serviceRequest();Object.defineProperty(r,'method',{get(){hooks++;throw Error();}});assert.throws(()=>admit(r,routes(route(URL,identity().paymentResourceDigest))));assert.equal(hooks,0);});
 check('issued-provider-proxy-metadata-never-enters-a-trap',()=>{let hooks=0;const r=new Proxy({}, {getOwnPropertyDescriptor(){hooks++;throw Error();}});assert.throws(()=>admit(r,routes(route(URL,identity().paymentResourceDigest))));assert.equal(hooks,0);});

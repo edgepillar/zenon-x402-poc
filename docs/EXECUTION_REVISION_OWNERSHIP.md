@@ -101,8 +101,10 @@ for a reviewed same-repository pull request. It selects one complete round
 of that same test on Ubuntu 24.04 and Node 24.19.0, with temporary SQLite
 fixtures under the runner's temporary directory. The job uses Node's
 built-in SQLite module and skips package installation. Its result covers
-the two contention cases in that round. The existing `run-native-v2` lane
-still selects the 50-round run and the other native integration suites.
+the two contention cases in that round. The job verifies the clean source
+tree before contention and checks it again after a success or failure.
+A cancelled run can lack the final source check. The existing `run-native-v2`
+lane still selects the 50-round run and the other native integration suites.
 
 The native execution-owner suite selects four interruption points in an owned
 test process. A bounded marker identifies a preparation COMMIT, an invocation
