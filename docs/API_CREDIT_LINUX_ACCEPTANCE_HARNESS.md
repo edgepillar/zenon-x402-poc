@@ -230,14 +230,21 @@ two grants with repeated request IDs. They also cover read transaction
 failures and inconsistent epoch readback. SQLite latency, lock contention
 and durable recovery still require a native run.
 
-The probe subsequently opens the existing payer spending file using the
-actual four-table grant-recovery owner used by the product. It derives the
-OPEN_EXISTING profile from the independently declared CREATE_NEW selection:
-the same account, policy, store/owner identity, epoch one, device, private root
-and file limits are retained. It never adopts metadata from a database,
+Before and after recovery, the probe opens the existing payer spending file
+with the four-table `GRANT_RECOVERY_V1` inspection owner. Each connection
+uses `readOnly`, enables `PRAGMA query_only=ON` and uses deferred `BEGIN`.
+There is no fallback to a writer or `BEGIN IMMEDIATE`. A memory test checks
+both opens, identical retained history, nine read transactions per connection
+and both closes under a simulated writer reservation. Real SQLite locking
+and the Linux run remain unverified.
+
+The probe derives the OPEN_EXISTING profile from the independently declared
+CREATE_NEW selection. It retains the same account, policy, store/owner
+identity, epoch one, device, private root and file limits. It never adopts
+metadata from a database,
 transfers ownership, creates a missing file or falls back to a signer-only
-schema. The actual opener also validates its retained signer/grant-query rows;
-the probe has no signing, record-retention or grant-query-write operation.
+schema. The opener also validates its retained signer and grant-query rows.
+The probe has no signing, record-retention or grant-query-write operation.
 
 Four current-owner guards bracket two complete spending loads and one retained
 signer read through the actual same-owned signer/age protocol. That read also
