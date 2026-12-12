@@ -324,11 +324,18 @@ runs each Node suite in a separate process with SQLite disabled. The Python
 suite uses declared process and descriptor ports. Use the Node version
 specified by the selected workflow when reproducing hosted evidence.
 
-The optional `run-recovery-contracts` label selects the exact head of a
-same-repository PR to `main`. The job checks the source tree before and after
-the run and installs no project dependencies. These checks cover the mock
-and simulated contracts. Native SQLite, provider HTTPS, SPV observer and
-Linux product acceptance require separate execution evidence.
+The integration workflow proposes three automatic checks for PRs to
+`main` and pushes to `main`: one contention round, durable SQLite and
+loopback tests, and the recovery contract checks. Automatic PR jobs select
+the GitHub merge commit. The existing same-repository labels keep their
+exact-head selection. The recovery job installs no project dependencies
+and checks the source tree before and after the run.
+
+The 50-round contention test runs after the durable suite passes on
+a push to `main`, or during the explicit extended integration run.
+Official x402 interop and the extended demo and benchmark commands remain
+part of that explicit run. Branch protection and hosted runtime evidence
+are tracked separately.
 
 ## Future managed invocation
 

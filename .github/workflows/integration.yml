@@ -1,13 +1,17 @@
 name: Native integration
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
-  # Manual dispatch requires the workflow on the default branch. Qualify the
-  # reviewed same-repository PR revision before merging via explicit labels.
   pull_request:
     branches:
       - main
     types:
+      - opened
+      - reopened
+      - synchronize
       - labeled
 
 permissions:
@@ -17,13 +21,15 @@ jobs:
   ownership-smoke:
     name: V2 ownership contention (one round)
     if: >-
-      github.event_name == 'pull_request' &&
-      github.event.label.name == 'run-native-v2-smoke' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request' &&
+      (github.event.action != 'labeled' ||
+      (github.event.label.name == 'run-native-v2-smoke' &&
+      github.event.pull_request.head.repo.full_name == github.repository)))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
-      SOURCE_REVISION: ${{ github.event.pull_request.head.sha }}
+      SOURCE_REVISION: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Check out the selected revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
@@ -76,13 +82,15 @@ jobs:
   recovery-contracts:
     name: Recovery contracts (mocked stores and processes)
     if: >-
-      github.event_name == 'pull_request' &&
-      github.event.label.name == 'run-recovery-contracts' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request' &&
+      (github.event.action != 'labeled' ||
+      (github.event.label.name == 'run-recovery-contracts' &&
+      github.event.pull_request.head.repo.full_name == github.repository)))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
-      SOURCE_REVISION: ${{ github.event.pull_request.head.sha }}
+      SOURCE_REVISION: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Check out the selected revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
@@ -128,15 +136,19 @@ jobs:
           printf 'verified-source-tree=%s\n' "$EXPECTED_TREE"
 
   integration:
-    name: Durable SQLite, loopback HTTP and x402 interop
+    name: Durable SQLite and loopback HTTP
     if: >-
+      github.event_name == 'push' ||
       github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+      (github.event.action != 'labeled' ||
       (github.event.label.name == 'run-native-v2' &&
-      github.event.pull_request.head.repo.full_name == github.repository)
+      github.event.pull_request.head.repo.full_name == github.repository)))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      SOURCE_REVISION: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.pull_request.head.sha || github.sha }}
+      EXTENDED_RUN: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'labeled') }}
     steps:
       - name: Check out the selected revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
@@ -157,12 +169,15 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          test "$(node --version)" = 'v24.19.0'
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
           tree=$(git rev-parse 'HEAD^{tree}')
           printf 'source-head=%s\nsource-tree=%s\nnode=%s\nnpm=%s\n' \
             "$SOURCE_REVISION" "$tree" "$(node --version)" "$(npm --version)"
           printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
           npm ci --ignore-scripts --no-audit --no-fund
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/x402-integration.XXXXXX")
+          printf 'TMPDIR=%s\n' "$scratch" >> "$GITHUB_ENV"
 
       - name: Run the durable store, HTTP and demo tests
         id: durable
@@ -179,17 +194,19 @@ jobs:
 
       - name: Run the funding observation producer regressions
         id: observer
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.EXTENDED_RUN == 'true' }}
         run: bash scripts/test-native-integration.sh test test/service-credit-zenon-funding-observation-producer.test.js
 
       - name: Repeat the two-process SQLite contention test 50 times
         id: contention
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: >-
+          ${{ !cancelled() && steps.install.outcome == 'success' &&
+          (env.EXTENDED_RUN == 'true' || (github.event_name == 'push' && steps.durable.outcome == 'success')) }}
         run: bash scripts/test-native-integration.sh contention
 
       - name: Run official x402 interop against synthetic payment fixtures
         id: interop
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.EXTENDED_RUN == 'true' }}
         run: |
           bash scripts/test-native-integration.sh test \
             test/official-x402-client-interop.test.js \
@@ -199,7 +216,7 @@ jobs:
 
       - name: Run provider behavior controls
         id: provider
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.EXTENDED_RUN == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -216,7 +233,7 @@ jobs:
 
       - name: Run the six synthetic demo, pilot and benchmark entry points
         id: demos
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.EXTENDED_RUN == 'true' }}
         shell: bash
         run: bash scripts/test-native-integration.sh demos
 
