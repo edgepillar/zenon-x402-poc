@@ -19,6 +19,7 @@ import {
   createServiceCreditCustodiedHttpClientV3,
   createServiceCreditCustodiedHttpClientV4,
   createServiceCreditCustodiedHttpClientV5,
+  createServiceCreditCustodiedHttpClientV6,
 } from './service-credit-custodied-http-client.js';
 import {
   snapshotOriginalServiceRequestCustodyPolicy,
@@ -59,6 +60,7 @@ const CREATE_CLIENT = createServiceCreditCustodiedHttpClient;
 const CREATE_CLIENT_V3 = createServiceCreditCustodiedHttpClientV3;
 const CREATE_CLIENT_V4 = createServiceCreditCustodiedHttpClientV4;
 const CREATE_CLIENT_V5 = createServiceCreditCustodiedHttpClientV5;
+const CREATE_CLIENT_V6 = createServiceCreditCustodiedHttpClientV6;
 const POLICY = snapshotOriginalServiceRequestCustodyPolicy;
 const KEY = snapshotOriginalServiceRequestCustodyKey;
 const NATIVE_CLOSE_BOUNDARY = createNativeGuardedStoreCloseBoundary;
@@ -153,9 +155,9 @@ export function openServiceCreditCustodiedSqliteHttpClientV5(configuration) {
   return openOwnedClient(configuration, true, true, true);
 }
 /**
- * Explicit EXISTING V6 owner. The existing V5 child/one-close lifecycle is
- * reused. Only a caller-pinned, read-only original-payment checkpoint view is
- * added; it never calls funding prepare/recovery, dispatch or signing. It is
+ * Explicit EXISTING V6 owner. The V6 child reads related custody records
+ * together and retains the V5 submission and one-close lifecycle. The
+ * caller-pinned, read-only original-payment checkpoint view is separate. It is
  * not returned by snapshots or reduced to grant/service-request metadata.
  * No V5 adoption, missing-checkpoint repair, new transport or default cutover.
  * Normal close/reopen proves neither restart safety nor payment authority.
@@ -294,7 +296,8 @@ function openOwnedClient(configuration, dispatchIntentEnabled, persistentCustody
 
 function composeOwned(slot, input, policy, selectedGrantId, dispatchIntentEnabled, persistentCustody,
   responseObservationEnabled, originalPaymentCheckpointEnabled, inspectionOnly) {
-  let child = (responseObservationEnabled ? CREATE_CLIENT_V5 : persistentCustody ? CREATE_CLIENT_V4
+  let child = (originalPaymentCheckpointEnabled ? CREATE_CLIENT_V6
+    : responseObservationEnabled ? CREATE_CLIENT_V5 : persistentCustody ? CREATE_CLIENT_V4
     : dispatchIntentEnabled ? CREATE_CLIENT_V3 : CREATE_CLIENT)({
     store: slot.store,
     fundingResourceUrl: input.fundingResourceUrl,

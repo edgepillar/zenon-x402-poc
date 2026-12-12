@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { canonicalJson } from '../src/canonical.js';
-import { validateApiCreditRecordedResponseBinding } from '../src/api-credit-recorded-service-result.js';
+import {
+  createApiCreditRecordedServiceResultApplication, validateApiCreditRecordedResponseBinding,
+} from '../src/api-credit-recorded-service-result.js';
 import {
   captureOriginalServiceDispatchIntent, captureOriginalServiceRequestCustody,
   serializeOriginalServiceDispatchIntent, serializeOriginalServiceRequestCustody,
@@ -74,17 +76,23 @@ async function fixture(selection = config) {
   files.clear();
   const storeUrl = new URL(storeLocation);
   storeUrl.searchParams.set('fixture', ++fixtureNumber);
+  const clientUrl = new URL('../src/service-credit-custodied-sqlite-http-client.js', import.meta.url);
+  clientUrl.search = storeUrl.search;
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (context.parentURL === clientUrl.href && new URL(specifier, clientUrl).href === storeLocation.href) {
+        return { url: storeUrl.href, shortCircuit: true };
+      }
       if (context.parentURL === storeUrl.href && ['node:sqlite', 'node:fs'].includes(specifier)) {
         return { url: fixturePortUrl, shortCircuit: true };
       }
       return nextResolve(specifier, context);
     },
   });
-  let store;
+  let store, clients;
   try {
     store = await import(storeUrl.href);
+    clients = await import(clientUrl.href);
   } finally {
     hook.deregister();
   }
@@ -174,6 +182,14 @@ async function fixture(selection = config) {
         } };
         const count = /^SELECT COUNT\(\*\) AS count FROM (original_\w+)$/u.exec(sql);
         if (count) return { get: () => ({ count: file.rows?.[count[1]]?.length ?? 0 }) };
+        if (sql.startsWith('SELECT i.grant_id,i.request_id FROM original_dispatch_intents AS i')) {
+          return { all(grant, limit) {
+            trace.push('legacy pending join');
+            return file.rows.original_dispatch_intents.filter(row => row.grant_id === grant
+              && !file.rows.original_response_observations.some(response => response.grant_id === grant
+                && response.request_id === row.request_id)).slice(0, limit);
+          } };
+        }
         const select = /^SELECT (?:\*|singleton,envelope) FROM (original_\w+|payer_recovery_state)\b/u.exec(sql);
         if (select) {
           const rows = file.rows?.[select[1]] ?? [];
@@ -212,6 +228,7 @@ async function fixture(selection = config) {
   store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(selection).close();
   trace.length = 0;
   return {
+    clients,
     create: store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
     readOnly: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
     readFunding: store.readZenonFundingPayerFundingSnapshotV6,
@@ -232,21 +249,21 @@ async function fixture(selection = config) {
 const sha = value => createHash('sha256').update(value).digest('hex');
 const digest = (domain, value) => 'sha256:' + sha('zenon-x402:' + domain + '-v1\0'
   + (typeof value === 'string' ? value : canonicalJson(value)));
-function populateHistory(selection, count, grants = 1) {
+function populateHistory(selection, count, grants = 1, { revision = 3, ambiguityLatched = false } = {}) {
   const custodyPolicy = selection.custodyPolicy;
   const { serviceResourceUrl } = custodyPolicy;
   const { serializedCheckpoint } = fundingPostPreparationInputFixture({ resourceUrl }).checkpoint();
   const { binding, originalBytes } = JSON.parse(serializedCheckpoint);
   const { paymentPayload: paymentHeader, paymentRequirements: challengeHeader } = originalBytes;
-  const state = { schemaVersion: 1, revision: 3, status: 'BOUND', ambiguityLatched: false,
+  const state = { schemaVersion: 1, revision, status: 'BOUND', ambiguityLatched,
     resourceUrl, challengeHeader, paymentHeader };
   const envelope = canonicalJson({ ...state, checksum: digest('payer-recovery-envelope', state) });
   const challengeDigest = digest('payer-recovery-challenge', challengeHeader);
   const paymentDigest = digest('payer-recovery-payment', paymentHeader);
   const funding = { fundingResourceUrl: resourceUrl, paymentHash: binding.paymentHash, network: 'zenon:testnet' };
-  const intentBinding = { fundingRevision: 3, challengeDigest, paymentDigest, custodyPolicy };
+  const intentBinding = { fundingRevision: revision, challengeDigest, paymentDigest, custodyPolicy };
   const rows = {
-    payer_recovery_state: [{ singleton: 1, revision: 3, status: 'BOUND', ambiguity_latched: 0,
+    payer_recovery_state: [{ singleton: 1, revision, status: 'BOUND', ambiguity_latched: Number(ambiguityLatched),
       challenge_digest: challengeDigest, payment_digest: paymentDigest, envelope }],
     original_payment_checkpoint: [{ singleton: 1, envelope: serializedCheckpoint }],
     original_service_requests: [], original_dispatch_intents: [], original_response_observations: [],
@@ -499,6 +516,199 @@ test('V6 pending keys include only the selected grant and only fenced requests w
   }
 });
 
+function clientOptions(selection, grantId = serviceKey.grantId) {
+  const { databasePath, allowedRoot, resourceUrl, custodyPolicy } = selection;
+  return {
+    databasePath, allowedRoot, fundingResourceUrl: resourceUrl, custodyPolicy, selectedGrantId: grantId,
+    deadlineMs: 1000, requestImpl() { assert.fail('recovery must not dispatch'); },
+  };
+}
+
+test('V6 owned clients read one linked result between independent funding reads after 100 requests', async () => {
+  const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
+  const { clients, trace } = await fixture(selected);
+  const { expected } = populateHistory(selected, 100, 2);
+  for (const open of [clients.openServiceCreditCustodiedSqliteHttpClientV6,
+    clients.openServiceCreditCustodiedSqliteHistoryV6]) {
+    const client = open(clientOptions(selected));
+    try {
+      const before = client.snapshot().client.owner.counts;
+      assert.throws(() => client.readOriginalRecoveryState({ ...serviceKey, grantId: 'grant.1' }),
+        { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_FOREIGN_GRANT' });
+      assert.deepEqual(client.snapshot().client.owner.counts, before);
+      for (const [index, requestId] of [[0, 'item.000'], [49, 'item.049'], [0, 'item.000'], [null, 'missing']]) {
+        trace.length = 0;
+        const state = client.readOriginalRecoveryState({ ...serviceKey, requestId });
+        if (index === null) assert.equal(state, null);
+        else {
+          assert.equal(state.original.originalRequestJson, expected.requests[index].originalRequestJson);
+          assert.equal(state.responseObservation.resultCode, expected.requests[index].resultCode);
+          assert.equal(state.authority, 'NONE');
+          assert.deepEqual(Object.values(state.uncertainty), [false, false, false, false]);
+          validateApiCreditRecordedResponseBinding(state.original, state.funding, state.dispatchIntent,
+            state.responseObservation);
+        }
+        assert.deepEqual(boundaries(trace), ['BEGIN', 'COMMIT', 'BEGIN', 'COMMIT', 'BEGIN', 'COMMIT']);
+        assert.deepEqual(custodyScans(trace), [...oneScan, ...oneScan, ...oneScan]);
+      }
+      const { counts } = client.snapshot().client.owner;
+      assert.equal(counts.recoverySnapshotReads - before.recoverySnapshotReads, 4);
+      assert.equal(counts.loadReads - before.loadReads, 8);
+      assert.equal(counts.dispatchCalls, 0);
+      assert.equal(counts.retainCalls + counts.intentWrites + counts.responseWrites + counts.quarantineWrites, 0);
+    } finally { await client.close(); }
+  }
+});
+
+const custodyUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_CUSTODY_OUTCOME_UNKNOWN' };
+const childUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_SQLITE_HTTP_CLIENT_CHILD_OUTCOME_UNKNOWN' };
+
+test('the recorded-result application replays the first of 100 V6 requests without a second submission', async () => {
+  const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
+  const { clients, trace } = await fixture(selected);
+  const { rows, expected } = populateHistory(selected, 100);
+  const before = structuredClone(rows);
+  const reader = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(selected));
+  // Only the service phase is declared. No wallet, signature or transport runs.
+  const hash = JSON.parse(rows.original_payment_checkpoint[0].envelope).binding.paymentHash;
+  const freeze = Object.freeze;
+  const view = freeze({
+    lifecycle: 'OPEN', held: false, publicOperationActive: false, closeRequested: false, phase: 'SERVICE',
+    fundingBound: true, walletClose: 'CLOSED',
+    wallet: freeze({ held: false, lifecycle: 'CLOSED', signingOutcome: 'RETURNED_DATA',
+      wallet: freeze({ signedOriginal: freeze({ hash }) }) }),
+  });
+  let calls = 0;
+  const unexpected = freeze(() => { calls++; assert.fail('unexpected submission'); });
+  const application = freeze({
+    prepareOriginalFunding: unexpected, commitOriginalFunding: unexpected, submitOriginalFunding: unexpected,
+    handoffToService: unexpected, submitOriginal: unexpected, inspect: freeze(() => view), close: reader.close,
+  });
+  const root = createApiCreditRecordedServiceResultApplication({
+    application, readState: reader.readOriginalRecoveryState, fundingResourceUrl: resourceUrl,
+    serviceResourceUrl: policy.serviceResourceUrl, network: 'zenon:testnet',
+  });
+  const request = expected.requests[0];
+  function input(maxCostUnits) {
+    const proof = { grantId: request.grantId, maxCostUnits, proofVersion: 1, publicKey: 'DECLARED_PUBLIC_BYTES',
+      requestId: request.requestId, signature: 'DECLARED_INVALID_SIGNATURE_BYTES' };
+    return {
+      ...serviceKey, originalBodyBase64: '', serviceResourceUrl: policy.serviceResourceUrl,
+      originalRequestJson: JSON.stringify({ ...JSON.parse(request.originalRequestJson), maxCostUnits }),
+      authorizationHeader: 'ServiceCredit ' + Buffer.from(JSON.stringify(proof)).toString('base64url'),
+    };
+  }
+  try {
+    trace.length = 0;
+    await assert.rejects(root.submitOriginal(input(2)), { code: 'ORIGINAL_CONFLICT' });
+    const result = await root.submitOriginal(input(1));
+    assert.equal(result.replayed, true);
+    assert.equal(result.newDispatchRequested, false);
+    assert.equal(result.responseJson, JSON.stringify({ ok: true, resultCode: request.resultCode }));
+    assert.equal(root.inspect().recordedServiceResults.submissionCallbacksEntered, 0);
+    assert.equal(calls, 0);
+    assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+    assert.deepEqual(rows, before);
+    assert.equal(root.inspect().recordedServiceResults.held, false);
+  } finally {
+    const stop = root.close();
+    const child = reader.close();
+    // node:test may attach async tracking symbols to the child's promise.
+    // Keep the strict wrapper contract and verify the child's own close.
+    const tracking = Object.getOwnPropertySymbols(Promise.resolve());
+    assert.deepEqual(Reflect.ownKeys(child), tracking);
+    if (tracking.length) await assert.rejects(stop, { code: 'CLOSE_UNKNOWN' });
+    else await stop;
+    await child;
+    assert.equal(root.inspect().recordedServiceResults.held, tracking.length > 0);
+    assert.equal(reader.snapshot().resource.storeCloseAttempts, 1);
+    assert.equal(reader.snapshot().resource.storeCloseOutcome, 'RETURNED');
+  }
+});
+
+test('V6 binds the middle snapshot to both funding reads even when the requested key is absent', async () => {
+  for (const key of [serviceKey, { ...serviceKey, requestId: 'absent' }]) {
+    for (const changeAfter of [1, 2]) {
+      const { clients, controls, trace } = await fixture();
+      populateHistory(config, 4, 2);
+      const reader = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(config));
+      let commits = 0;
+      controls.afterCommit = () => {
+        if (++commits === changeAfter) populateHistory(config, 4, 2, { revision: 4 });
+      };
+      trace.length = 0;
+      try {
+        assert.throws(() => reader.readOriginalRecoveryState(key), custodyUnknown);
+        assert.equal(commits, changeAfter + 1);
+        assert.equal(reader.snapshot().client.owner.uncertainty.custody, true);
+        assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+      } finally { await assert.rejects(reader.close(), childUnknown); }
+    }
+  }
+});
+
+test('V6 withholds a previously observed response that disappears on the next read', async () => {
+  const { clients } = await fixture();
+  const { rows } = populateHistory(config, 4, 2);
+  const reader = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(config));
+  try {
+    assert.equal(reader.readOriginalRecoveryState(serviceKey).responseObservation.resultCode, 'result.0');
+    rows.original_response_observations.shift();
+    assert.throws(() => reader.readOriginalRecoveryState(serviceKey), custodyUnknown);
+    assert.equal(reader.snapshot().client.owner.counts.dispatchCalls, 0);
+  } finally { await assert.rejects(reader.close(), childUnknown); }
+});
+
+test('V6 grant quarantine cannot return an ordinary miss for a new request', async () => {
+  const { clients, writer } = await fixture();
+  populateHistory(config, 4, 2);
+  const owner = writer(config);
+  try { owner.latchOriginalRequestCustodyQuarantine({ grantId: serviceKey.grantId }); }
+  finally { owner.close(); }
+  const reader = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(config));
+  try {
+    assert.equal(reader.readOriginalRecoveryState(serviceKey).uncertainty.custody, true);
+    assert.throws(() => reader.readOriginalRecoveryState({ ...serviceKey, requestId: 'absent' }), custodyUnknown);
+    assert.equal(reader.snapshot().client.owner.counts.dispatchCalls, 0);
+  } finally { await assert.rejects(reader.close(), childUnknown); }
+});
+
+test('V6 retains historical funding uncertainty on a miss without creating a custody quarantine', async () => {
+  const { clients, trace } = await fixture();
+  populateHistory(config, 4, 2, { revision: 5, ambiguityLatched: true });
+  const reader = clients.openServiceCreditCustodiedSqliteHttpClientV6(clientOptions(config));
+  try {
+    trace.length = 0;
+    const state = reader.readOriginalRecoveryState(serviceKey);
+    assert.equal(state.funding.status, 'BOUND');
+    assert.equal(state.uncertainty.declaredFundingAmbiguitySeen, true);
+    assert.throws(() => reader.readOriginalRecoveryState({ ...serviceKey, requestId: 'absent' }),
+      { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_FUNDING_AMBIGUITY' });
+    const owner = reader.snapshot().client.owner;
+    assert.equal(owner.uncertainty.custody, false);
+    assert.equal(owner.counts.quarantineWrites + owner.counts.dispatchCalls, 0);
+    assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+  } finally { await reader.close(); }
+});
+
+test('V6 linked reads omit raw payment and checkpoint data and still validate foreign records', async () => {
+  const { readOnly } = await fixture();
+  const { rows } = populateHistory(config, 4, 2);
+  const owner = readOnly(config);
+  try {
+    const value = owner.getOriginalRecoverySnapshotV6(serviceKey);
+    assert.ok(Object.isFrozen(value) && Object.isFrozen(value.funding));
+    assert.deepEqual(Object.keys(value).sort(),
+      ['dispatchIntent', 'funding', 'grantId', 'original', 'quarantine', 'requestId', 'responseObservation']);
+    assert.deepEqual(Object.keys(value.funding).sort(),
+      ['ambiguityLatched', 'fundingResourceUrl', 'network', 'paymentHash', 'revision', 'status']);
+    assert.equal(value.quarantine, null);
+    assert.equal(value.responseObservation.resultCode, 'result.0');
+    rows.original_response_observations.at(-1).envelope += ' ';
+    assert.throws(() => owner.getOriginalRecoverySnapshotV6(serviceKey), corrupt);
+  } finally { owner.close(); }
+});
+
 test('V6 repeated custody writes validate once and keep the original outcomes', async () => {
   const { writer, trace } = await fixture();
   const { expected } = populateHistory(config, 4, 2);
@@ -637,7 +847,10 @@ test('V6 keys require the full ordered snapshot including other grants and the o
 });
 
 test('V2 through V5 keep their existing read boundaries and reject duplicate dispatches where enabled', async () => {
-  const { legacy, trace } = await fixture();
+  const { legacy, trace, clients } = await fixture();
+  const openers = [clients.openServiceCreditCustodiedSqliteHttpClient,
+    clients.openServiceCreditCustodiedSqliteHttpClientV3, clients.openServiceCreditCustodiedSqliteHttpClientV4,
+    clients.openServiceCreditCustodiedSqliteHttpClientV5];
   for (const [index, create] of legacy.entries()) {
     const selected = { ...config, databasePath: root + '/v' + (index + 2) + '.sqlite' };
     const owner = create(selected);
@@ -648,6 +861,8 @@ test('V2 through V5 keep their existing read boundaries and reject duplicate dis
       if (index === 0) delete rows.original_dispatch_intents;
       trace.length = 0;
       const { originalRequestJson } = expected.requests[0];
+      assert.throws(() => owner.getOriginalRecoverySnapshotV6(serviceKey),
+        { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_NOT_ENABLED' });
       assert.equal(owner.getOriginalRequest(serviceKey).originalRequestJson, originalRequestJson);
       if (index > 0) {
         assert.deepEqual(owner.listOriginalRequestKeys()[0], serviceKey);
@@ -661,6 +876,17 @@ test('V2 through V5 keep their existing read boundaries and reject duplicate dis
       if (index > 0) assert.throws(() => owner.fenceOriginalDispatchIntent(serviceKey),
         { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_DISPATCH_INTENT_EXISTS' });
     } finally { owner.close(); }
+    const client = openers[index](clientOptions(selected));
+    try {
+      assert.equal(trace.includes('legacy pending join'), index === 3);
+      trace.length = 0;
+      const state = client.readOriginalRecoveryState(serviceKey);
+      assert.equal(state.original.grantId, serviceKey.grantId);
+      assert.equal(Object.hasOwn(state, 'dispatchIntent'), index > 0);
+      assert.equal(Object.hasOwn(state, 'responseObservation'), index === 3);
+      assert.equal(Object.hasOwn(client.snapshot().client.owner.counts, 'recoverySnapshotReads'), false);
+      assert.deepEqual(boundaries(trace), []);
+    } finally { await client.close(); }
   }
 });
 

@@ -1817,9 +1817,33 @@ export class ZenonFundingPayerRecoverySqliteStore {
     });
   }
 
+  /** Single-key V6 DATA. No headers, checkpoint bytes or dispatch authority. */
+  getOriginalRecoverySnapshotV6(input) {
+    if (!originalPaymentCheckpointEnabled(this.#configuration)) {
+      fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_NOT_ENABLED');
+    }
+    if (arguments.length !== 1) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT');
+    let key;
+    try { key = CUSTODY_KEY(input); }
+    catch { fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT'); }
+    return this.#run(() => {
+      const { current, original, intent, response, quarantine } = this.#readV6Custody(key);
+      return Object.freeze({
+        grantId: key.grantId, requestId: key.requestId,
+        funding: current === null ? null : Object.freeze({
+          ...custodyBinding(current), revision: current.revision, status: current.status,
+          ambiguityLatched: current.ambiguityLatched,
+        }),
+        original, dispatchIntent: intent, responseObservation: response, quarantine,
+      });
+    });
+  }
+
   #readV6Custody(key) {
-    const selection = { key, original: null, intent: null, response: null, quarantine: null };
-    this.#validateDispatchProfile({ selection });
+    const selection = { key, original: null, intent: null, response: null, quarantine: null, current: null };
+    const snapshot = this.#validateDispatchProfile({ selection });
+    if (snapshot === null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
+    selection.current = snapshot.current;
     return selection;
   }
 
