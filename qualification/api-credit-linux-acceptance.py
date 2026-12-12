@@ -373,6 +373,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                   launchEntered=False, launchReturned=False, inputPipeClosedEarly=False, outputEOF=False)
     child = None
     offset = 0
+    diagnostics = bytearray()
     sizes = {"stdout": 0, "stderr": 0}
     # Reserve all evidence files before acquiring a process.
     report_file = fresh_file(outdir / (stage + ".process.private.json"))
@@ -437,13 +438,18 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                     accepted = chunk[:max(0, cap - sizes[label])]
                     sizes[label] += len(chunk)
                     require(target.write(accepted) == len(accepted) and sizes[label] <= cap)
+                    if label == "stderr":
+                        diagnostics.extend(accepted)
             report["outputEOF"] = True
             remaining = deadline - time.monotonic()
             require(remaining > 0)
             child_exit = child.wait(timeout=remaining)
             report.update(childExit=child_exit, childObservedLive=False)
             require(offset == len(payload) and not report["inputPipeClosedEarly"] and child_exit == 0)
-            require(stage != "preflight" or sizes["stderr"] == 0)
+            if stage in ("ledger-before", "ledger-after", "observer-preparation"):
+                require(matches_sqlite_diagnostics(child.pid, diagnostics, b""))
+            else:
+                require(not diagnostics)
             if peer is not None: peer.require_running()
         require(time.monotonic() < deadline)
         report["status"] = "BOUNDED_STAGE_PROCESS_PASS"
@@ -670,13 +676,18 @@ class ProviderProcess:
         self.node, self.repo, self.outdir, self.plan = node, repo, outdir, plan
         self.bootstrap_ms, self.deadline, self.environment = bootstrap_ms, deadline, environment
         self.child = None; self.fds = set(); self.readers = {}; self.writers = {}; self.logs = []
+        self.report_file = None
+        self.report_reservation_entered = False
         self.waiting = None; self.buffer = bytearray(); self.errors = bytearray(); self.control_fd = None
         self.report = dict(status="UNKNOWN", pid=None, repliesMatched=0, commandsWritten=0,
                            signalsSent=0, activationEntered=False, closeEntered=False, childExit=None,
                            launchEntered=False, launchReturned=False, childObservedLive=None)
 
     def start(self, profile, tls):
-        require(self.child is None and self.waiting is None and time.monotonic() < self.deadline)
+        require(self.child is None and self.waiting is None and not self.report_reservation_entered
+                and time.monotonic() < self.deadline)
+        self.report_reservation_entered = True
+        self.report_file = fresh_file(self.outdir / "provider.process.private.json")
         child_ends = []
         def incoming(data, label):
             read_fd, write_fd = os.pipe(); self.fds.update((read_fd, write_fd)); child_ends.append(read_fd)
@@ -807,24 +818,36 @@ class ProviderProcess:
         code = self.child.wait(timeout=remaining)
         self.report.update(childExit=code, childObservedLive=False, outputEOF=True)
         require(time.monotonic() < self.deadline and code == 0
-                and bytes(self.errors) == b"ISSUED_PROVIDER_CLOSED\n"
+                and matches_sqlite_diagnostics(self.child.pid, self.errors, b"ISSUED_PROVIDER_CLOSED\n")
                 and self.report["repliesMatched"] == 3 and self.report["commandsWritten"] == 2)
         self.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", closeMatched=True)
 
     def dispose(self):
-        if self.child is not None:
-            self.report["childExit"] = self.child.poll(); self.report["childObservedLive"] = self.report["childExit"] is None
-        for fd in self.fds:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        self.fds.clear()
-        for stream in self.logs:
-            stream.close()
-        if self.child is not None:
-            self.child.stdout.close(); self.child.stderr.close()
-        save(self.outdir / "provider.process.private.json", self.report)
+        try:
+            with ExitStack() as owned:
+                if self.child is not None:
+                    owned.callback(self.child.stdout.close)
+                    owned.callback(self.child.stderr.close)
+                for stream in self.logs:
+                    owned.callback(stream.close)
+                self.logs.clear()
+                for fd in self.fds:
+                    owned.callback(os.close, fd)
+                self.fds.clear()
+                if self.child is not None:
+                    code = self.child.poll()
+                    self.report.update(childExit=code, childObservedLive=code is None)
+        except Exception:
+            self.report.update(status="UNKNOWN", cleanupOutcomeUnknown=True)
+            raise
+        finally:
+            if self.report_file is not None:
+                report_file, self.report_file = self.report_file, None
+                with report_file:
+                    write_json(report_file, self.report)
+            elif not self.report_reservation_entered:
+                self.report_reservation_entered = True
+                save(self.outdir / "provider.process.private.json", self.report)
 
 
 def sqlite_warning(pid):
@@ -832,6 +855,10 @@ def sqlite_warning(pid):
         f"(node:{pid}) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n"
         "(Use `node --trace-warnings ...` to show where the warning was created)\n"
     ).encode("ascii")
+
+
+def matches_sqlite_diagnostics(pid, observed, expected):
+    return observed == expected or observed == sqlite_warning(pid) + expected
 
 
 def receipt_reply(template, code):
@@ -1066,7 +1093,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         marker = (b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if offer_refusal else
                   b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n")
         require(time.monotonic() < deadline and report["childExit"] == (1 if offer_refusal else 0)
-                and bytes(errors) in (marker, sqlite_warning(child.pid) + marker))
+                and matches_sqlite_diagnostics(child.pid, errors, marker))
         if peer is not None:
             peer.require_running(); require(report.get("providerActivationMatchedBeforeHandoff") is True)
         report.update(status="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" if offer_refusal else "PROCESS_PROTOCOL_PASS", outputEOF=True, stdoutBytes=sizes["stdout"], stderrBytes=sizes["stderr"])

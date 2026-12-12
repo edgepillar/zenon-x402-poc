@@ -457,17 +457,22 @@ is used. Application children have no Node flags or loader environment. Binary
 and full selected source/package pins are rechecked before each application
 entry. Binary hashing streams 64-KiB chunks without copying the runtime.
 
-Each exact reply has its existing aggregate cap; unexpected stdout is refused
-and application stderr is capped at 64 KiB. Preflight stdout/stderr are capped
-at 8192/128 bytes. The observer prep and each ledger or service-negative probe have a 4096-byte output and 64-KiB stderr
+Each exact reply has its existing aggregate cap. Unexpected stdout is refused
+and application stderr is capped at 64 KiB. The provider's clean exit requires
+its exact close marker, with an optional single SQLite warning tied to its PID.
+Successful observer and ledger probes may emit only that PID's SQLite warning.
+Preflight and service-negative probes require empty stderr on success.
+Preflight stdout/stderr are capped at 8192/128 bytes. The observer prep and each ledger or service-negative probe have a 4096-byte output and 64-KiB stderr
 cap. No full ledger snapshot or second database copy is written by the probe;
 only bounded observations/digests are retained; raw signer/checkpoint bytes never enter probe stdout. Raw bounded observations and per-process outcomes are kept
 under a newly created private `linux-cli-acceptance` directory. The first
 offending bounded prefix remains evidence. No historical output is overwritten,
 deleted, repackaged or reclassified, and no output or fixture is public by default.
 
-Before launching a bounded probe, the runner reserves both output files and
-its private process report. A file collision stops before launch. If the child
+Before launching the provider or a bounded probe, the runner reserves the
+private process report and output files. A file collision stops before launch.
+The provider retains the observed child state in its reserved report when
+closing an owned log or pipe fails. If the child
 closes its input early, the runner keeps reading within the existing limits and
 records the observed exit and output EOF. Incomplete input leaves the stage
 UNKNOWN even if the child exits with code zero.
