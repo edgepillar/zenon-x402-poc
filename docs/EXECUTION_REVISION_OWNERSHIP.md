@@ -58,6 +58,11 @@ Actual mutations still reserve their writer inside their own transaction.
 An exact conflict or a missing request keeps its existing result, and the
 recorded-only read never enters preparation.
 
+The `sqlite-store` integration command runs the complete
+`test/service-credit-sqlite-store.test.js` file by itself. It requires at least
+150 passing tests and a complete report with no failures, skips, cancellations
+or TODOs. Results from other integration files cannot satisfy this count.
+
 Normal writes reuse that atomic CAS and do not add full snapshot reads before
 and after every write. Read-only request lookup is checked on both sides. The
 fixed native owner additionally checks its revision immediately before entering
@@ -85,6 +90,10 @@ Those bindings require separate native qualification. The approved hosted
 outside that hosted selection. No installation, SDK, socket, signature, nonce,
 actual PREPARE, payment, native reopening or process interruption is authorized
 by this source candidate.
+
+The launcher caps contention TAP stdout at 64 KiB before parsing and
+caps the combined diagnostic capture at 64 KiB. Either overflow fails
+the round. The launcher consumes excess bytes without retaining them.
 
 The process-contention regression makes two owners observe the same revision
 before either starts preparation. It covers the same original and two
