@@ -734,7 +734,7 @@ class ExchangeTests(unittest.TestCase):
             "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PREFLIGHT", "CONTRACT", "LEDGER_CONTRACT",
             "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
-            "OBSERVER_PREPARATION", "OBSERVATION_PRODUCER",
+            "OBSERVER_PREPARATION", "OBSERVATION_PRODUCER", "OBSERVATION_PRODUCER_CORE",
         )]
         supplements = ["package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
         names.extend(supplements)
@@ -783,6 +783,7 @@ class ExchangeTests(unittest.TestCase):
             scope["verify_sources"](Path("/repo"), pins)
             self.assertEqual(read_counts, dict.fromkeys(sources, 1))
             for missing in (scope["ACCEPTANCE_ENTRY"], scope["OBSERVER_PREPARATION"], scope["OBSERVATION_PRODUCER"],
+                            scope["OBSERVATION_PRODUCER_CORE"],
                             *supplements, package_entry):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
                     scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])

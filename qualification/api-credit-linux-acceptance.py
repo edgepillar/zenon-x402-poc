@@ -46,6 +46,7 @@ NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
 OBSERVER_PREPARATION = "qualification/api-credit-linux-observer-preparation.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
+OBSERVATION_PRODUCER_CORE = "src/service-credit-zenon-funding-observation-producer-core.js"
 CATALOG_PROFILES = {
     "src/api-credit-module-catalog.json": (ENTRY, "src/api-credit-native-package-admission.js"),
     "src/issued-provider-module-catalog.json": (PROVIDER_ENTRY, "src/issued-provider-native-package-admission.js"),
@@ -187,7 +188,7 @@ def verify_sources(repo, rows):
             admissions[name] = data
     require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
              PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
-             OBSERVER_PREPARATION, OBSERVATION_PRODUCER,
+             OBSERVER_PREPARATION, OBSERVATION_PRODUCER, OBSERVATION_PRODUCER_CORE,
              "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
              *CATALOG_PROFILES, *admission_paths}.issubset(pins))
     for path, catalog in catalogs.items():
@@ -895,7 +896,8 @@ def main():
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
             and preflight["inputPins"] == {k: pin(v) for k, v in data.items() if k != "observerPreparation"}
             and preflight["observerPreparationPin"] == pin(data["observerPreparation"])
-            and preflight["observerRecordIdentityMatched"] is True)
+            and preflight["observerRecordIdentityMatched"] is True
+            and preflight["observerCandidateMatched"] is True)
     commands = data["commands"].splitlines(keepends=True)
     expected = data["runReplies"].splitlines(keepends=True)
     max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]

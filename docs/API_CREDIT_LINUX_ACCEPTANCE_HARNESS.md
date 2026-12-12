@@ -71,6 +71,12 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
     verifies the public envelope against the selected authority. Preparation
     repeats the identity check before opening the observer store.
 
+Before funding, the same observation decoder and transition ordering used by
+the SQLite-backed producer replay the retained replies against the initial
+state in memory. The resulting revision, inclusion and first-threshold
+commitments must match the attestation. The provider preparation stage still
+requires a matching prepared request and known close from the real store.
+
 The pure preflight uses the real non-DP bootstrap, command, service-wire,
 ready-query, original-checkpoint and recorded-result codecs before any TLS
 material or buyer credential is read. Using the verified attestation and the
@@ -270,7 +276,7 @@ ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
 modules, the shared module source guard, and the service command codec. Pin
 the fixed preflight, provider, ledger, spending, and signer contracts and
 probes, the negative and offer-refusal modules, the observer preparation entry
-and observation producer, and every source and package
+and observation producer and its shared core, and every source and package
 row in both catalogs, plus `package-lock.json`. The runner uses catalog rows from the bytes it just
 verified. Before launching Node it also checks each catalog's path, byte
 count and SHA-256 against its own CLI admission module. Each catalog must
