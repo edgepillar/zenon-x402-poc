@@ -71,6 +71,11 @@ HANDOFF_REFUSAL_PHASE = "handoff-payment-hash-refusal"
 HANDOFF_REFUSAL_MODE = "--execute-" + HANDOFF_REFUSAL_PHASE
 HANDOFF_REFUSAL_STATUS = "HANDOFF_PAYMENT_HASH_REFUSAL_OBSERVED"
 HANDOFF_REFUSAL_LEDGER_STAGE = "handoff-refusal-ledger"
+FUNDING_ACK_LOSS_LEDGER_STAGE = "funding-ack-loss-ledger"
+PRE_GRANT_LEDGER_ARGUMENTS = {
+    HANDOFF_REFUSAL_LEDGER_STAGE: "--handoff-refusal",
+    FUNDING_ACK_LOSS_LEDGER_STAGE: "--funding-ack-loss",
+}
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
 PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation")
@@ -468,9 +473,8 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
     # timeout can kill the child, and communicate accumulates complete output.
     spv_command = FUNDING_SPV_COMMANDS.get(stage)
     preflight = stage in ("preflight", FIXTURE_PREFLIGHT_STAGE)
-    require(spv_command is not None or preflight
-            or stage in ("ledger-before", "ledger-after", "service-negatives", "observer-preparation",
-                         HANDOFF_REFUSAL_LEDGER_STAGE))
+    require(spv_command is not None or preflight or stage in PRE_GRANT_LEDGER_ARGUMENTS
+            or stage in ("ledger-before", "ledger-after", "service-negatives", "observer-preparation"))
     require((peer is not None) == (stage in ("service-negatives", "observer-preparation")))
     require(time.monotonic() < deadline)
     strict_stderr = preflight or spv_command is not None
@@ -490,8 +494,8 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
     else:
         entry = {"service-negatives": NEGATIVE_PROBE, "observer-preparation": OBSERVER_PREPARATION}.get(stage, LEDGER_PROBE)
         arguments = [str(node), entry]
-        if stage == HANDOFF_REFUSAL_LEDGER_STAGE:
-            arguments.append("--handoff-refusal")
+        if stage in PRE_GRANT_LEDGER_ARGUMENTS:
+            arguments.append(PRE_GRANT_LEDGER_ARGUMENTS[stage])
     require(time.monotonic() < deadline)
     report = dict(status="UNKNOWN", pid=None, signalsSent=0, childExit=None, childObservedLive=None,
                   launchEntered=False, launchReturned=False, inputPipeClosedEarly=False, outputEOF=False)
@@ -590,21 +594,25 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
     return validate_ledger_observation(checked(outdir / (stage + ".stdout.private.json"), 4096, True), expectation)
 
 
-def handoff_refusal_ledger_stage(node, repo, outdir, data, deadline, environment, expected_node, source_pins, expectation):
+def pre_grant_ledger_stage(node, repo, outdir, data, deadline, environment, expected_node, source_pins, expectation, stage):
+    require(stage in PRE_GRANT_LEDGER_ARGUMENTS)
+    acknowledgement_lost = stage == FUNDING_ACK_LOSS_LEDGER_STAGE
     provider_profile = data["providerProfile"]
     paths = tuple(recovery_databases(data).values())
     verify_sources(repo, source_pins)
     require(binary_pin(node) == expected_node)
     before = recovery_file_identities(paths)
     payload = canonical_line({name: data[name].decode("utf-8") for name in PROVIDER_INPUT})
-    bounded_stage(node, repo, outdir, payload, deadline, environment, HANDOFF_REFUSAL_LEDGER_STAGE)
-    raw = checked(outdir / (HANDOFF_REFUSAL_LEDGER_STAGE + ".stdout.private.json"), 4096, True)
+    bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
+    raw = checked(outdir / (stage + ".stdout.private.json"), 4096, True)
     observed = json.loads(raw)
     require(type(observed) is dict and canonical_line(observed) == raw
             and set(observed) == {"version", "ledger", "providerIntake", "payerFunding", "snapshotAtomicAcrossStores"}
-            and type(observed["version"]) is int and observed["version"] == 2
+            and type(observed["version"]) is int and observed["version"] == (3 if acknowledgement_lost else 2)
             and observed["snapshotAtomicAcrossStores"] is False)
-    expected = dict(version=1, status="HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED", profilePin=pin(provider_profile),
+    ledger_status = ("FUNDING_ACK_LOSS_PROVIDER_LEDGER_MATCHED" if acknowledgement_lost
+                     else "HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED")
+    expected = dict(version=1, status=ledger_status, profilePin=pin(provider_profile),
                     revision=2, offers=1, grants=0, requests=0, executions=0, atomicSnapshot=True,
                     storeCloseReturned=True, authority="NONE", physicalRelease="NOT_ESTABLISHED")
     ledger = observed["ledger"]
@@ -614,21 +622,23 @@ def handoff_refusal_ledger_stage(node, repo, outdir, data, deadline, environment
         require(type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value) is not None)
         expected[name] = value
     require(canonical_line(expected) == canonical_line(ledger))
-    validate_intake_observation(observed["providerIntake"], expectation, handoff_refusal=True)
+    validate_intake_observation(observed["providerIntake"], expectation, stopped_before_grant=True)
     payer = observed["payerFunding"]
-    expected_payer = dict(status="HANDOFF_REFUSAL_PAYER_FUNDING_MATCHED", localStatus="BOUND", revision=3,
+    payer_status = ("FUNDING_ACK_LOSS_PAYER_ORIGINAL_MATCHED" if acknowledgement_lost
+                    else "HANDOFF_REFUSAL_PAYER_FUNDING_MATCHED")
+    expected_payer = dict(status=payer_status, localStatus="OUTCOME_UNKNOWN" if acknowledgement_lost else "BOUND", revision=3,
                           paymentHash=expectation["transactionHash"], fundingCheckpointSha256=expectation["fundingCheckpointSha256"],
-                          serviceRecordsAbsent=True, ambiguityLatched=False, storeCloseObserved=True, authority="NONE")
+                          serviceRecordsAbsent=True, ambiguityLatched=acknowledgement_lost, storeCloseObserved=True, authority="NONE")
     require(canonical_line(expected_payer) == canonical_line(payer))
     require(recovery_file_identities(paths) == before and time.monotonic() < deadline)
     return observed
 
 
-def validate_intake_observation(intake, expectation, *, handoff_refusal=False):
+def validate_intake_observation(intake, expectation, *, stopped_before_grant=False):
     require(type(intake) is dict and set(intake) == {"status", "originals", "transactionHash", "boundRowDigest",
             "officialRecordSha256", "officialPhase", "purchaseRequirementsSha256", "paymentPayloadSha256",
             "atomicSnapshot", "storeCloseReturned", "authority"})
-    accepted_phases = ("SETTLED", "PENDING") if handoff_refusal else ("SETTLED",)
+    accepted_phases = ("SETTLED", "PENDING") if stopped_before_grant else ("SETTLED",)
     require(intake["status"] == "PROVIDER_ORIGINAL_INTAKE_MATCHED" and type(intake["originals"]) is int
             and intake["originals"] == 1 and intake["officialPhase"] in accepted_phases
             and intake["transactionHash"] == expectation["transactionHash"]
@@ -1664,8 +1674,9 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
     if refusal is not None:
         attempt["stage"] = HANDOFF_REFUSAL_LEDGER_STAGE
-        observation = handoff_refusal_ledger_stage(node, repo, outdir, data, deadline, environment,
-                                                    expected_node, manifest["sourcePins"], ledger_expectation)
+        observation = pre_grant_ledger_stage(node, repo, outdir, data, deadline, environment,
+                                             expected_node, manifest["sourcePins"], ledger_expectation,
+                                             HANDOFF_REFUSAL_LEDGER_STAGE)
         attempt["stage"] = "result"
         require(time.monotonic() < deadline)
         save(outdir / "handoff-refusal-result.private.json", {

@@ -24,7 +24,8 @@ import {
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
   readApiCreditProviderAcceptanceIntake as readIntake,
-  readApiCreditHandoffRefusalPayerFunding as readRefusedPayer } from './api-credit-linux-provider-contract.mjs';
+  readApiCreditHandoffRefusalPayerFunding as readRefusedPayer,
+  readApiCreditFundingAckLossPayerFunding as readUncertainPayer } from './api-credit-linux-provider-contract.mjs';
 
 const F=Object.freeze,checks=[];let saved=null;
 function check(id,run){checks.push(F({id,run}));}
@@ -564,6 +565,36 @@ check('handoff-refusal keeps the exact stopped payer original without service re
   assert.throws(() => readRefusedPayer(token(), reader, F(() => {
     if (++deadlineChecks === 2) throw Error('expired before admitting receipt');
   })), /expired before admitting receipt/u);
+});
+check('funding ACK loss keeps revision three ambiguous and matches the exact payer bytes', async () => {
+  const input = await fixture();
+  const token = () => ledgerProbe({ version: 1, maximumOpenMs: 12000, selection: input }, true).provider;
+  const { serializedCheckpoint, expectedPins } = JSON.parse(input.commands.split('\n')[3]).input.originalPayment;
+  const { originalBytes } = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
+  const receipt = F({ status: 'OUTCOME_UNKNOWN', revision: 3, ambiguityLatched: true, serializedCheckpoint,
+    challengeHeader: originalBytes.paymentRequirements, paymentHeader: originalBytes.paymentPayload, serviceRecordsAbsent: true });
+  const selection = token(), trace = [];
+  const guard = F(() => { trace.push('guard'); });
+  const read = F(() => { trace.push('read'); return receipt; });
+  assert.deepEqual(readUncertainPayer(selection, read, guard), {
+    status: 'FUNDING_ACK_LOSS_PAYER_ORIGINAL_MATCHED', localStatus: 'OUTCOME_UNKNOWN', revision: 3,
+    paymentHash: expectedPins.binding.paymentHash, fundingCheckpointSha256: sha256Hex(serializedCheckpoint),
+    serviceRecordsAbsent: true, ambiguityLatched: true, storeCloseObserved: true, authority: 'NONE',
+  });
+  assert.throws(() => readUncertainPayer(selection, read, guard), { stage: 'FUNDING_ACK_LOSS_PAYER' });
+  assert.throws(() => readRefusedPayer(selection, read, guard), { stage: 'REFUSAL_PAYER' });
+  assert.deepEqual(trace, ['guard', 'read', 'guard']);
+  for (const changed of [
+    { status: 'BOUND', ambiguityLatched: false },
+    { status: 'ATTEMPT_FENCED', revision: 2 },
+    { ambiguityLatched: false },
+    { revision: 4 },
+    { serviceRecordsAbsent: false },
+    { serializedCheckpoint: serializedCheckpoint + ' ' },
+    { paymentHeader: 'different' },
+  ]) {
+    assert.throws(() => readUncertainPayer(token(), F(() => F({ ...receipt, ...changed })), F(() => {})));
+  }
 });
 check('linux-provider-intake-probe-requires-the-same-original-and-settled-history', async () => {
   const input = await fixture(), provider = capture(input);

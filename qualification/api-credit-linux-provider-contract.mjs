@@ -151,20 +151,20 @@ export function apiCreditProviderAcceptancePlan(token){if(arguments.length!==1)f
 export function apiCreditProviderAcceptanceSignerSelection(token){if(arguments.length!==1)fail();return state(token).signer;}
 
 /** Rebuild the same provider-bound selection before any ledger acquisition. */
-export function captureApiCreditProviderLedgerProbeEnvelope(input, handoffRefusal = false) {
-  if (arguments.length < 1 || arguments.length > 2 || typeof handoffRefusal !== 'boolean') fail();
+export function captureApiCreditProviderLedgerProbeEnvelope(input, stoppedBeforeGrant = false) {
+  if (arguments.length < 1 || arguments.length > 2 || typeof stoppedBeforeGrant !== 'boolean') fail();
   const { version, maximumOpenMs, selection } = fields(input, ['version', 'maximumOpenMs', 'selection']);
   if (version !== 1 || !Number.isSafeInteger(maximumOpenMs) || maximumOpenMs < 1 || maximumOpenMs > 120000) fail();
   const provider = captureApiCreditProviderAcceptanceSelection(selection);
-  const ledgerSelection = handoffRefusal
+  const ledgerSelection = stoppedBeforeGrant
     ? captureApiCreditHandoffRefusalLedger(state(provider).providerProfile)
     : apiCreditProviderAcceptanceSignerSelection(provider);
   return F({ maximumOpenMs, provider, selection: ledgerSelection });
 }
 
 /** Project history after the selected intake reader has returned and closed. */
-export function readApiCreditProviderAcceptanceIntake(token, readSnapshot, handoffRefusal = false) {
-  if (arguments.length < 2 || arguments.length > 3 || typeof handoffRefusal !== 'boolean') fail('INTAKE');
+export function readApiCreditProviderAcceptanceIntake(token, readSnapshot, stoppedBeforeGrant = false) {
+  if (arguments.length < 2 || arguments.length > 3 || typeof stoppedBeforeGrant !== 'boolean') fail('INTAKE');
   const { intake } = state(token);
   const { rows, outcome } = readSnapshot(intake.options);
   const record = inspectOfficialFundingPostCustodyRecord(outcome);
@@ -172,7 +172,7 @@ export function readApiCreditProviderAcceptanceIntake(token, readSnapshot, hando
   const { checkpoint } = intake;
   // An intake BOUND reply also permits a first PENDING result. Only the
   // completed service scenario requires a SETTLED result for activation.
-  const phaseMatches = handoffRefusal
+  const phaseMatches = stoppedBeforeGrant
     ? record.observations === 0 && (record.phase === 'SETTLED' || record.phase === 'PENDING')
     : record.phase === 'SETTLED';
   if (rows.length !== 1 || row.status !== 'BOUND' || !phaseMatches
@@ -193,10 +193,22 @@ export function readApiCreditProviderAcceptanceIntake(token, readSnapshot, hando
 
 /** The refused handoff must retain the exact BOUND original and no service history. */
 export function readApiCreditHandoffRefusalPayerFunding(token, readSnapshot, requireOpening) {
-  if (arguments.length !== 3 || typeof readSnapshot !== 'function' || types.isProxy(readSnapshot)
-      || !Object.isFrozen(readSnapshot)) fail('REFUSAL_PAYER');
+  if (arguments.length !== 3) fail('REFUSAL_PAYER');
+  return readPreGrantPayerFunding(token, readSnapshot, requireOpening, false);
+}
+
+/** After a lost acknowledgement, observe the original with ambiguity still latched. */
+export function readApiCreditFundingAckLossPayerFunding(token, readSnapshot, requireOpening) {
+  if (arguments.length !== 3) fail('FUNDING_ACK_LOSS_PAYER');
+  return readPreGrantPayerFunding(token, readSnapshot, requireOpening, true);
+}
+
+function readPreGrantPayerFunding(token, readSnapshot, requireOpening, acknowledgementLost) {
+  const stage = acknowledgementLost ? 'FUNDING_ACK_LOSS_PAYER' : 'REFUSAL_PAYER';
+  if (typeof readSnapshot !== 'function' || types.isProxy(readSnapshot)
+      || !Object.isFrozen(readSnapshot)) fail(stage);
   const selected = state(token);
-  if (selected.payerReadEntered) fail('REFUSAL_PAYER');
+  if (selected.payerReadEntered) fail(stage);
   selected.payerReadEntered = true;
   const { databasePath, allowedRoot, custodyPolicy } = selected.payerOptions;
   const profile = decodeApiCreditFundingInspectionProfile(canonicalJson({
@@ -217,10 +229,13 @@ export function readApiCreditHandoffRefusalPayerFunding(token, readSnapshot, req
         return receipt;
       }),
     }));
-    // The selected fresh prefix writes PREPARED, ATTEMPT_FENCED and BOUND once.
-    if (observed.localStatus !== 'BOUND' || observed.revision !== 3
-        || observed.ambiguityLatched || serviceRecordsAbsent !== true) fail('REFUSAL_PAYER');
-    return F({ status: 'HANDOFF_REFUSAL_PAYER_FUNDING_MATCHED', localStatus: observed.localStatus,
+    // The fresh prefix writes PREPARED, ATTEMPT_FENCED and one original outcome.
+    const expectedStatus = acknowledgementLost ? 'OUTCOME_UNKNOWN' : 'BOUND';
+    if (observed.localStatus !== expectedStatus || observed.revision !== 3
+        || observed.ambiguityLatched !== acknowledgementLost || serviceRecordsAbsent !== true) fail(stage);
+    const status = acknowledgementLost ? 'FUNDING_ACK_LOSS_PAYER_ORIGINAL_MATCHED'
+      : 'HANDOFF_REFUSAL_PAYER_FUNDING_MATCHED';
+    return F({ status, localStatus: observed.localStatus,
       revision: observed.revision, paymentHash: observed.paymentHash, fundingCheckpointSha256: profile.checkpointDigest,
       serviceRecordsAbsent, ambiguityLatched: observed.ambiguityLatched, storeCloseObserved: observed.storeCloseObserved,
       authority: observed.authority });

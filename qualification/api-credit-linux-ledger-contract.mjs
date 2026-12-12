@@ -217,14 +217,23 @@ export function readApiCreditAcceptanceLedger(token, ports) {
 
 export function readApiCreditHandoffRefusalLedger(token, ports) {
   if (arguments.length !== 2) fail();
+  return readPreGrantLedger(token, ports, 'HANDOFF_REFUSAL');
+}
+
+export function readApiCreditFundingAckLossLedger(token, ports) {
+  if (arguments.length !== 2) fail();
+  return readPreGrantLedger(token, ports, 'FUNDING_ACK_LOSS');
+}
+
+function readPreGrantLedger(token, ports, scenario) {
   const selected = REFUSAL_LEDGERS.get(token);
   if (selected === undefined || selected.readEntered) fail();
   const p = captureLedgerPorts(ports);
   selected.readEntered = true;
   const matches = withLedgerSnapshot(p, (ledger, execution) => ledger === selected.ledger && execution === selected.execution);
-  if (!matches) fail('HANDOFF_REFUSAL_LEDGER');
+  if (!matches) fail(`${scenario}_LEDGER`);
   const hashText = value => createHash('sha256').update(value).digest('hex');
-  return F({ version: 1, status: 'HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED', profilePin: selected.profilePin,
+  return F({ version: 1, status: `${scenario}_PROVIDER_LEDGER_MATCHED`, profilePin: selected.profilePin,
     revision: selected.revision, ledgerDigest: hashText(selected.ledger), executionDigest: hashText(selected.execution),
     offers: 1, grants: 0, requests: 0, executions: 0, atomicSnapshot: true, storeCloseReturned: true,
     authority: 'NONE', physicalRelease: 'NOT_ESTABLISHED' });

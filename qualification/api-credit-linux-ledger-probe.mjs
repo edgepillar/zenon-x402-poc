@@ -7,9 +7,9 @@ import { canonicalJson } from '../src/canonical.js';
 import { apiCreditSignerAcceptanceLedgerOptions,
   readApiCreditSignerAcceptanceProviderLedger, readApiCreditSignerAcceptancePayerHistory,
   readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
-import { readApiCreditHandoffRefusalLedger } from './api-credit-linux-ledger-contract.mjs';
+import { readApiCreditHandoffRefusalLedger, readApiCreditFundingAckLossLedger } from './api-credit-linux-ledger-contract.mjs';
 import { captureApiCreditProviderLedgerProbeEnvelope, readApiCreditHandoffRefusalPayerFunding,
-  readApiCreditProviderAcceptanceIntake } from './api-credit-linux-provider-contract.mjs';
+  readApiCreditProviderAcceptanceIntake, readApiCreditFundingAckLossPayerFunding } from './api-credit-linux-provider-contract.mjs';
 import { captureApiCreditOperatorUtcDay } from '../src/api-credit-operator-clock.js';
 
 async function run() {
@@ -17,20 +17,22 @@ async function run() {
   if (process.versions.node !== '24.19.0' || process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)) throw new TypeError('RUNTIME');
   const args = process.argv.slice(2);
   const handoffRefusal = args.length === 1 && args[0] === '--handoff-refusal';
-  if (!handoffRefusal && args.length !== 0) throw new TypeError('MODE');
+  const acknowledgementLost = args.length === 1 && args[0] === '--funding-ack-loss';
+  const stoppedBeforeGrant = handoffRefusal || acknowledgementLost;
+  if (!stoppedBeforeGrant && args.length !== 0) throw new TypeError('MODE');
   const chunks = []; let total = 0;
   for (;;) {
     const bytes = Buffer.alloc(Math.min(65536, 9437185 - total)), n = readSync(0, bytes);
     if (n === 0) break; total += n; if (total > 9437184) throw new TypeError('BOUND'); chunks.push(bytes.subarray(0, n));
   }
   const input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, total)));
-  const envelope = captureApiCreditProviderLedgerProbeEnvelope(input, handoffRefusal);
+  const envelope = captureApiCreditProviderLedgerProbeEnvelope(input, stoppedBeforeGrant);
   const selection = envelope.selection, deadline = started + BigInt(envelope.maximumOpenMs) * 1000000n;
   const requireOpening = Object.freeze(() => { if (process.hrtime.bigint() > deadline) throw new TypeError('OPENING_EXPIRED'); });
   requireOpening();
   // Fixed read-only store import, after complete EOF and pure fixture admission.
   const { ServiceCreditSqliteStore } = await import('../src/service-credit-sqlite-store.js');
-  const options = handoffRefusal ? selection.options : apiCreditSignerAcceptanceLedgerOptions(selection);
+  const options = stoppedBeforeGrant ? selection.options : apiCreditSignerAcceptanceLedgerOptions(selection);
   requireOpening();
   const store = ServiceCreditSqliteStore.openExistingReadOnly({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
   const ports = Object.freeze({
@@ -41,9 +43,9 @@ async function run() {
     },
     close: () => store.close(),
   });
-  const ledger = handoffRefusal
-    ? readApiCreditHandoffRefusalLedger(selection, ports)
-    : readApiCreditSignerAcceptanceProviderLedger(selection, ports);
+  const readLedger = acknowledgementLost ? readApiCreditFundingAckLossLedger
+    : handoffRefusal ? readApiCreditHandoffRefusalLedger : readApiCreditSignerAcceptanceProviderLedger;
+  const ledger = readLedger(selection, ports);
   requireOpening();
   const { readExistingZenonFundingIntakeOfficialSnapshot } = await import('../src/service-credit-zenon-funding-intake-sqlite-store.js');
   const providerIntake = readApiCreditProviderAcceptanceIntake(envelope.provider, intakeOptions => {
@@ -51,14 +53,16 @@ async function run() {
     const snapshot = readExistingZenonFundingIntakeOfficialSnapshot(intakeOptions);
     requireOpening();
     return snapshot;
-  }, handoffRefusal);
-  if (handoffRefusal) {
+  }, stoppedBeforeGrant);
+  if (stoppedBeforeGrant) {
     const { readZenonFundingPayerFundingSnapshotV6 } =
       await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
-    const payerFunding = readApiCreditHandoffRefusalPayerFunding(envelope.provider,
+    const readPayer = acknowledgementLost ? readApiCreditFundingAckLossPayerFunding : readApiCreditHandoffRefusalPayerFunding;
+    const payerFunding = readPayer(envelope.provider,
       Object.freeze(options => readZenonFundingPayerFundingSnapshotV6(options)), requireOpening);
     requireOpening();
-    process.stdout.write(canonicalJson({ version: 2, ledger, providerIntake, payerFunding, snapshotAtomicAcrossStores: false }) + '\n');
+    process.stdout.write(canonicalJson({ version: acknowledgementLost ? 3 : 2, ledger, providerIntake,
+      payerFunding, snapshotAtomicAcrossStores: false }) + '\n');
     return;
   }
   const { readZenonFundingPayerOriginalServiceHistoryV6 } =

@@ -621,8 +621,8 @@ class ExchangeTests(unittest.TestCase):
                 self.assertFalse(report["outputEOF"])
                 self.assertTrue(report["childObservedLive"])
 
-    def test_handoff_refusal_requires_both_originals_zero_service_and_unchanged_files(self):
-        check = runpy.run_path(str(HARNESS))["handoff_refusal_ledger_stage"]
+    def test_pre_grant_observation_requires_both_originals_zero_service_and_unchanged_files(self):
+        check = runpy.run_path(str(HARNESS))["pre_grant_ledger_stage"]
         scope = check.__globals__
         outdir = Path("/fixture/out")
         payer, database, spending, intake = (Path("/fixture") / name for name in
@@ -638,7 +638,6 @@ class ExchangeTests(unittest.TestCase):
                            purchaseRequirementsSha256="3" * 64, paymentPayloadSha256="4" * 64)
         runtime = scope["pin"](b"declared runtime")
         selection = [scope["pin"](b"declared source")]
-        stage_name = scope["HANDOFF_REFUSAL_LEDGER_STAGE"]
         receipt = dict(
             version=2, snapshotAtomicAcrossStores=False,
             ledger=dict(version=1, status="HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED", profilePin=scope["pin"](profile),
@@ -664,37 +663,50 @@ class ExchangeTests(unittest.TestCase):
             "different provider transaction": ("providerIntake", "transactionHash", "f" * 64),
             "different payer checkpoint": ("payerFunding", "fundingCheckpointSha256", "e" * 64),
             "payer service records": ("payerFunding", "serviceRecordsAbsent", False),
-            "payer outcome unknown": ("payerFunding", "localStatus", "OUTCOME_UNKNOWN"),
             "additional payer transition": ("payerFunding", "revision", 5),
             "unknown payer close": ("payerFunding", "storeCloseObserved", False),
         }
-        for case, mutation in mutations.items():
-            with self.subTest(case=case):
-                selected = json.loads(line(receipt))
-                if mutation:
-                    section, key, value = mutation
-                    selected[section][key] = value
-                if case == "legacy ledger only":
-                    selected = selected["ledger"]
-                changed = identity[:-1] + (((1, 9, 3), None),)
-                ident = Mock(side_effect=(identity, changed if case == "write drift" else identity))
-                read = Mock(return_value=line(selected))
-                run, verify = Mock(), Mock()
-                ports = {"bounded_stage": run, "checked": read, "verify_sources": verify,
-                         "recovery_file_identities": ident, "binary_pin": Mock(return_value=runtime),
-                         "time": SimpleNamespace(monotonic=lambda: 0)}
-                arguments = (Path("/node"), Path("/repo"), outdir, data, 5, {}, runtime, selection, expectation)
-                with patch.dict(scope, ports):
-                    if case in ("match", "first pending"):
-                        self.assertEqual(check(*arguments), selected)
-                    else:
-                        with self.assertRaises(ValueError):
-                            check(*arguments)
-                verify.assert_called_once_with(Path("/repo"), selection)
-                run.assert_called_once_with(Path("/node"), Path("/repo"), outdir,
-                                            line({name: content.decode() for name, content in data.items()}), 5, {}, stage_name)
-                read.assert_called_once_with(outdir / (stage_name + ".stdout.private.json"), 4096, True)
-                self.assertTrue(all(call.args == ((payer, database, spending, intake),) for call in ident.call_args_list))
+        for lost in (False, True):
+            stage_name = scope["FUNDING_ACK_LOSS_LEDGER_STAGE" if lost else "HANDOFF_REFUSAL_LEDGER_STAGE"]
+            for case, mutation in {
+                    **mutations,
+                    "other scenario receipt": (),
+                    "wrong payer outcome": ("payerFunding", "localStatus", "BOUND" if lost else "OUTCOME_UNKNOWN"),
+                    "wrong ambiguity flag": ("payerFunding", "ambiguityLatched", not lost),
+            }.items():
+                with self.subTest(stage_name=stage_name, case=case):
+                    selected = json.loads(line(receipt))
+                    use_loss_receipt = not lost if case == "other scenario receipt" else lost
+                    if use_loss_receipt:
+                        selected["version"] = 3
+                        selected["ledger"]["status"] = "FUNDING_ACK_LOSS_PROVIDER_LEDGER_MATCHED"
+                        selected["payerFunding"].update(status="FUNDING_ACK_LOSS_PAYER_ORIGINAL_MATCHED",
+                                                        localStatus="OUTCOME_UNKNOWN", ambiguityLatched=True)
+                    if mutation:
+                        section, key, value = mutation
+                        selected[section][key] = value
+                    if case == "legacy ledger only":
+                        selected = selected["ledger"]
+                    changed = identity[:-1] + (((1, 9, 3), None),)
+                    ident = Mock(side_effect=(identity, changed if case == "write drift" else identity))
+                    read = Mock(return_value=line(selected))
+                    run, verify = Mock(), Mock()
+                    ports = {"bounded_stage": run, "checked": read, "verify_sources": verify,
+                             "recovery_file_identities": ident, "binary_pin": Mock(return_value=runtime),
+                             "time": SimpleNamespace(monotonic=lambda: 0)}
+                    arguments = (Path("/node"), Path("/repo"), outdir, data, 5, {}, runtime, selection,
+                                 expectation, stage_name)
+                    with patch.dict(scope, ports):
+                        if case in ("match", "first pending"):
+                            self.assertEqual(check(*arguments), selected)
+                        else:
+                            with self.assertRaises(ValueError):
+                                check(*arguments)
+                    verify.assert_called_once_with(Path("/repo"), selection)
+                    run.assert_called_once_with(Path("/node"), Path("/repo"), outdir,
+                                                line({name: content.decode() for name, content in data.items()}), 5, {}, stage_name)
+                    read.assert_called_once_with(outdir / (stage_name + ".stdout.private.json"), 4096, True)
+                    self.assertTrue(all(call.args == ((payer, database, spending, intake),) for call in ident.call_args_list))
 
     def test_ledger_observation_requires_complete_and_selected_recovery_evidence(self):
         scope = runpy.run_path(str(HARNESS))
@@ -1031,6 +1043,27 @@ class ExchangeTests(unittest.TestCase):
                     self.assertFalse(report["launchEntered"])
                     self.assertFalse(report["launchReturned"])
                     self.assertIsNone(report["childExit"])
+
+    def test_pre_grant_stages_select_only_their_fixed_read_only_ledger_entry(self):
+        run = runpy.run_path(str(HARNESS))["bounded_stage"]
+        scope = run.__globals__
+        for stage, mode in (
+                (scope["HANDOFF_REFUSAL_LEDGER_STAGE"], "--handoff-refusal"),
+                (scope["FUNDING_ACK_LOSS_LEDGER_STAGE"], "--funding-ack-loss"),
+        ):
+            with self.subTest(stage=stage):
+                files = {}
+                launch = Mock(side_effect=OSError("declared launch refusal"))
+                with patch.dict(scope, {
+                    "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
+                    "selectors": SimpleNamespace(DefaultSelector=lambda: SimpleNamespace(close=lambda: None)),
+                    "time": SimpleNamespace(monotonic=lambda: 0),
+                    "fresh_file": lambda path: capture_file(files, path.name),
+                }), self.assertRaisesRegex(OSError, "declared launch refusal"):
+                    run("node", Path("/repo"), Path("/out"), b"{}", 5, {}, stage)
+                launch.assert_called_once_with(["node", scope["LEDGER_PROBE"], mode], cwd=Path("/repo"),
+                                               env={}, stdin=None, stdout=None, stderr=None, close_fds=True, shell=False)
+                self.assertEqual(json.loads(files[stage + ".process.private.json"])["status"], "UNKNOWN")
 
     def test_buyer_and_provider_reserve_the_process_report_and_logs_before_launch(self):
         plan = dict(startupReply=b"ready\n", activationReply=b"active\n", closeReply=b"closed\n")

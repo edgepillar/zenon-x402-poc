@@ -16,6 +16,7 @@ import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-prov
 import { captureApiCreditLedgerAcceptanceSelection as select, apiCreditLedgerProbeOptions as options,
   verifyApiCreditAcceptanceLedger as verify, readApiCreditAcceptanceLedger as read,
   captureApiCreditHandoffRefusalLedger as selectRefusal, readApiCreditHandoffRefusalLedger as readRefusal,
+  readApiCreditFundingAckLossLedger as readAckLoss,
   readApiCreditAcceptancePayerHistory as readPayer } from './api-credit-linux-ledger-contract.mjs';
 
 const F = Object.freeze, checks = [], clone = v => JSON.parse(JSON.stringify(v));
@@ -308,6 +309,23 @@ check('handoff refusal requires the selected fresh ledger after offer and execut
   }
   const closeUnknown = ports({ before: ledger, execution: executions }, { close() { return false; } });
   assert.throws(() => readRefusal(selectRefusal(input.providerProfile), closeUnknown.value));
+});
+check('funding ACK loss observes a fresh provider ledger with no grant, request or execution', async () => {
+  const { input, provider } = await createApiCreditLinuxProviderDataFixture();
+  const model = new InMemoryServiceCreditModel({ now: () => 0, deriveCost: () => 1 });
+  model.registerOffer(provider.offer);
+  const ledger = canonicalJson(envelope(model.exportState(), 2));
+  const execution = canonicalJson({ revision: 2, executionState: createServiceCreditExecutionContract(provider.executionSetup) });
+  const selection = selectRefusal(input.providerProfile);
+  const original = ports({ before: ledger, execution });
+  const result = readAckLoss(selection, original.value);
+  assert.equal(result.status, 'FUNDING_ACK_LOSS_PROVIDER_LEDGER_MATCHED');
+  assert.deepEqual([result.grants, result.requests, result.executions], [0, 0, 0]);
+  assert.deepEqual(original.trace, ['snapshot', 'close']);
+  assert.throws(() => readRefusal(selection, original.value));
+  const changed = ports({ before: mutated(ledger, v => v.state.grants.push({ grantId: 'declared.unexpected' })), execution });
+  assert.throws(() => readAckLoss(selectRefusal(input.providerProfile), changed.value), { stage: 'FUNDING_ACK_LOSS_LEDGER' });
+  assert.deepEqual(changed.trace, ['snapshot', 'close']);
 });
 check('copied-tokens-and-proxy-callbacks-cannot-acquire-a-store-read', async () => {
   const r = await fixture(), p = ports(r); assert.throws(() => options({ ...r.token })); assert.throws(() => read(F({ ...r.token }), p.value));
