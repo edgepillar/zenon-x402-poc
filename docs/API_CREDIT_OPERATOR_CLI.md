@@ -195,16 +195,19 @@ G3 trust/DP and G4/G5 pilot/economic acceptance remain separate gates.
 This source candidate accepts the same one-original recovery envelope and EOF
 as `--inspect-fd`, using two distinct exclusive owned FIFO ends. Independently
 retained original funding checkpoint bytes/pins and the existing service proof
-are required. It opens only the existing backend and V6 no-dispatch payer. It
-never selects a key pipe, wallet, signer, nonce search, PREPARE, new payment or
-service transport. Existing `--inspect-fd` output remains redacted.
+are required. It opens only the existing backend and V6 no-dispatch payer. The
+payer uses a read-only SQLite connection and preserves the existing owner epoch.
+Reads are refused when the payer file changes or its rollback journal cannot
+be verified as inactive. The command never selects a key pipe, wallet, signer,
+nonce search, PREPARE, new payment or service transport. Existing `--inspect-fd`
+output remains redacted.
 
 The new closed output includes a bounded backend cached result, if available.
 `responseJson` is the exact already-recorded local response only when it also
 matches the cache and original funding context. A backend-only cache leaves
-`responseJson: null`; an HTTP body is not fabricated. UNAUTHORIZED, absent or
-unknown outcomes return no cache payload. Client reconciliation remains set
-even when the backend claims cached success. No result clears a HELD/UNKNOWN
+`responseJson: null` and requires client reconciliation even when no dispatch
+intent or uncertainty flag was retained by the payer. UNAUTHORIZED, absent or
+unknown outcomes return no cache payload. No result clears a HELD/UNKNOWN
 reservation, confirms delivery, renews authority or permits another dispatch.
 
 The existing checkpoint is checked around the combined query; the V6 core also
@@ -250,12 +253,13 @@ cleanup protocol is inferred from the epoch counter.
 
 The same runtime/plain-process and exclusive-pipe admission supports one existing
 V6 funding record before a grant or service proof is known. Independent original
-checkpoint bytes/pins are still mandatory. A fixed no-SDK store reader compares
-those bytes around the query and closes the known store before private output.
+checkpoint bytes/pins are still mandatory. The V6 reader takes a read-only
+snapshot and verifies connection closure before comparing the snapshot with
+the independently retained original. It leaves the payer owner epoch unchanged.
 No new funding/payment, grant or spending decision is made. See the complete
 [funding inspection input/output and ownership contract](API_CREDIT_FUNDING_INSPECTION.md).
-The native entry, SQL writes at existing-store open, physical close and Linux
-acceptance remain unexecuted.
+The native entry, SQLite snapshot, physical close and Linux acceptance remain
+unexecuted.
 
 ## Returned client on failed opening
 

@@ -30,9 +30,13 @@ function noAuthority(v){
  if(data(v,'authority')!=='NONE'||data(v,'serviceDelivery')!=='NOT_ESTABLISHED')fail();
 }
 function localResponse(local,key,cached){
- const response=data(local,'responseObservation');if(response===null)return null;
+ const response=data(local,'responseObservation'),responseStatus=data(local,'responseStatus');
+ if(response===null){
+  if(responseStatus!=='NOT_OBSERVED')fail();
+  return null;
+ }
  const original=data(local,'original'),funding=data(local,'funding');
- if(data(local,'responseStatus')!=='LOCAL_DECLARED_SUCCESS_RESPONSE_OBSERVED'||data(response,'responseObservationVersion')!==1
+ if(responseStatus!=='LOCAL_DECLARED_SUCCESS_RESPONSE_OBSERVED'||data(response,'responseObservationVersion')!==1
   ||data(response,'scope')!=='LOCAL_DECLARED_HTTP_SUCCESS_RESPONSE'||data(response,'status')!=='DECLARED_SUCCESS_RESPONSE_OBSERVED')fail();
  noAuthority(response);
  for(const name of ['grantId','requestId'])if(data(response,name)!==key[name])fail();
@@ -80,9 +84,12 @@ export function captureApiCreditRecordedResultInspection(observed,manifest){
    responseJson=localResponse(local,key,cached);
   }else if(data(backend,'cachedResult')!==null)fail();
  }
- return captureApiCreditRecordedResultInspectionOutput(F({recordedResultInspectionVersion:1,...key,status:current,backendStatus,
+ // A terminal provider result does not account for a missing local receipt,
+ // including when a reopened payer has no persisted intent or uncertainty flag.
+ const inspectionStatus=cached!==null&&responseJson===null?'CLIENT_RECONCILIATION_REQUIRED':current;
+ return captureApiCreditRecordedResultInspectionOutput(F({recordedResultInspectionVersion:1,...key,status:inspectionStatus,backendStatus,
   resultAvailable:cached!==null,cachedResult:cached,responseJson,source:cached===null?'NONE':responseJson===null?'BACKEND_CACHE':'LOCAL_RESPONSE_AND_BACKEND_CACHE',
-  originalCheckpointPinsMatched:true,localReconciliationRequired:current==='CLIENT_RECONCILIATION_REQUIRED',authority:'NONE',mayStartPayment:false,maySignPayment:false,mayDispatchService:false,
+  originalCheckpointPinsMatched:true,localReconciliationRequired:inspectionStatus==='CLIENT_RECONCILIATION_REQUIRED',authority:'NONE',mayStartPayment:false,maySignPayment:false,mayDispatchService:false,
   deliveryConfirmed:false,serviceDelivery:'NOT_ESTABLISHED',currentAuthority:'NOT_ESTABLISHED',sameProcessObservationOnly:true,snapshotAtomicAcrossStores:false}));
 }
 /** Closed bounded product output. Legacy redacted inspection rejects this shape. */
@@ -99,7 +106,7 @@ export function captureApiCreditRecordedResultInspectionOutput(value){
    captureApiCreditRecordedServiceResult(F({apiCreditServiceResultVersion:1,...key,responseJson:c.responseJson,resultCode:c.cachedResult.resultCode,replayed:true,
     source:'LOCAL_RECORDED_RESPONSE',newDispatchRequested:false,authority:'NONE',serviceDelivery:'NOT_ESTABLISHED'}));
    if(c.source!=='LOCAL_RESPONSE_AND_BACKEND_CACHE')fail();
-  }else if(c.source!=='BACKEND_CACHE')fail();
+  }else if(c.source!=='BACKEND_CACHE'||c.status!=='CLIENT_RECONCILIATION_REQUIRED')fail();
  }else if(c.cachedResult!==null||c.responseJson!==null||c.source!=='NONE'||c.backendStatus==='CACHED_SUCCESS')fail();
  const out=F({...c,...key});if(Buffer.byteLength(JSON.stringify(out))>4096)fail();return out;
 }
