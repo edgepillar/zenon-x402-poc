@@ -20,11 +20,11 @@ export function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{
 export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=128,wrapDeclaredApplication=null,wrapDeclaredReadState=null}={}){
  let h,s;
  h=commands.fixture({createLifecycle(c){
-  s={current:true,closed:false,held:false,currentCalls:0,reads:0,submissions:0,reserves:0,begins:0,completes:0,records:new Map(),onRead,onSubmit};
-  const owner=F({backend:c.spending.backend,assertCurrent:F(()=>{s.currentCalls++;if(!s.current||s.closed){s.held=true;throw Error('declared owner unavailable');}}),
-   inspect:F(()=>F({spendingFileOwnerVersion:1,lifecycle:s.held?'HELD':s.closed?'CLOSED':'OPEN',held:s.held,busy:false,
-    backendClosed:s.closed,databaseOpen:!s.closed,physicalCloseEntered:s.closed,physicalCloseReturned:s.closed})),
-   revoke:F(()=>{s.closed=true;}),close:F(()=>{s.closed=true;})});
+  s={current:true,revoked:false,closed:false,held:false,currentCalls:0,reads:0,submissions:0,reserves:0,begins:0,completes:0,records:new Map(),onRead,onSubmit};
+  const owner=F({backend:c.spending.backend,assertCurrent:F(()=>{s.currentCalls++;if(!s.current||s.revoked){s.held=true;throw Error('declared owner unavailable');}}),
+   inspect:F(()=>F({spendingFileOwnerVersion:1,lifecycle:s.held?'HELD':s.closed?'CLOSED':s.revoked?'REVOKED':'OPEN',held:s.held,busy:false,
+    backendClosed:s.revoked,databaseOpen:!s.closed,physicalCloseEntered:s.closed,physicalCloseReturned:s.closed})),
+   revoke:F(()=>{s.revoked=true;}),close:F(()=>{assert.equal(s.revoked,true);s.closed=true;})});
   s.owner=owner;
   const client=F({...c.client,submitOriginal:F(async function submitOriginal(input){
    s.submissions++;const request=JSON.parse(input.originalRequestJson),key={grantId:input.grantId,requestId:input.requestId};
