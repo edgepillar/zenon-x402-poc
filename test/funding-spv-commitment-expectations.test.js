@@ -402,6 +402,17 @@ test('builds the fixed local command using the staged funding expectations and i
   assert.equal(Object.isFrozen(result.retainedInputs[2]), true);
 });
 
+test('each SPV window reserves room for its target header and the required later headers', () => {
+  for (const [window, requiredDepth] of [['low', 6], ['medium', 60], ['high', 360]]) {
+    const input = { ...localConfiguration(), window, retainHeaders: requiredDepth };
+    assert.throws(() => buildFundingSpvLocalInvocation(input, SCRATCH, CONTEXT), LOCAL_REJECTED);
+    const minimum = { ...input, retainHeaders: requiredDepth + 1 };
+    const invocation = buildFundingSpvLocalInvocation(minimum, SCRATCH, CONTEXT);
+    assert.equal(invocation.requiredDepth, requiredDepth);
+    assert.equal(invocation.retainHeaders, requiredDepth + 1);
+  }
+});
+
 test('matches the verifier genesis anchor to the retained funding chain', () => {
   const { chainProfile } = fixture().selection;
   const anchor = { height: 1, header_hash: chainProfile.genesisMomentumHash, chain_id: 7 };
@@ -440,7 +451,6 @@ const refusedLocalConfigurations = {
   'extra genesis pin field': input => { input.genesisConfig.network = 'foreign'; },
   'invalid verifier digest': input => { input.verifier.sha256 = 'A'.repeat(64); },
   'unsupported window': input => { input.window = 'auto'; },
-  'retention equal to the required depth': input => { input.retainHeaders = 6; },
   'unbounded retention': input => { input.retainHeaders = 4097; },
   'unbounded timeout': input => { input.childTimeoutMs = 60_001; },
 };
