@@ -6,6 +6,7 @@ import { canonicalJson } from '../src/canonical.js';
 import { captureOriginalServiceRequestCustody } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditRecordedResultInspection } from '../src/api-credit-recorded-result-inspection.js';
 import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
+import { createIssuedProviderExecutionSetupOwner } from '../src/issued-provider-execution-setup.js';
 
 const storeUrl = new URL('../src/service-credit-sqlite-store.js', import.meta.url).href;
 const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
@@ -41,9 +42,28 @@ const databasePortUrl = 'data:text/javascript,' + encodeURIComponent(`
     }
   }
 `);
+// Count only the store's result commitments. Keep the real SHA-256 inputs
+// and outputs, without retaining calls or patching the shared crypto module.
+const hashPortUrl = 'data:text/javascript,' + encodeURIComponent(`
+  import { createHash } from 'node:crypto';
+  export let resultHashes = 0;
+  export default {
+    createHash(...args) {
+      const hash = createHash(...args);
+      const update = hash.update;
+      hash.update = function (value, encoding) {
+        if (value === 'zenon-x402:service-credit-sqlite-result-v1') resultHashes++;
+        return update.call(this, value, encoding);
+      };
+      return hash;
+    },
+  };
+`);
+const hashes = await import(hashPortUrl);
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL === storeUrl) {
+      if (specifier === 'node:crypto') return { url: hashPortUrl, shortCircuit: true };
       if (specifier === 'node:sqlite') return { url: databasePortUrl, shortCircuit: true };
       if (specifier === 'node:fs') return { url: filePortUrl, shortCircuit: true };
     }
@@ -85,7 +105,7 @@ function storedEnvelope(state, executionState, revision) {
 
 function useDatabase({
   failAt = [], onClose, readOnly = true, state = ledgerState, compoundWrites = false, executionState = null, revision = 0,
-  observe, onRead,
+  observe, onRead, missUpdate = false,
 } = {}) {
   let envelope = storedEnvelope(state, executionState, revision);
   const selected = () => observe ? observe(envelope) : envelope;
@@ -140,7 +160,7 @@ function useDatabase({
             assert.equal(readOnly, false);
             assert.equal(transaction, 'BEGIN IMMEDIATE');
             assert.equal(pending, null);
-            if (previous !== envelope) return { changes: 0 };
+            if (previous !== envelope || missUpdate) return { changes: 0 };
             trace.push('update');
             pending = next;
             return { changes: 1 };
@@ -250,7 +270,8 @@ function durableStore(t, inode, testHooks = {}, {
     evidenceState: 'MOMENTUM_INCLUDED',
     confirmationPolicy: { policyId: 'mock.momentum-included', policyVersion: 1, minimumConfirmations: 1 },
   };
-  const { grantId } = model.activateGrantFromTrustedRecord(activation);
+  const expectedGrant = model.activateGrantFromTrustedRecord(activation);
+  const { grantId } = expectedGrant;
   const otherGrant = twoHolders ? model.activateGrantFromTrustedRecord({
     ...activation, holderId: 'other.holder', payer: 'other.holder', capabilityCommitment: digest('b'),
     sourceSettlementId: 'other.settlement', transactionId: 'mocktx:' + '2'.repeat(64),
@@ -260,7 +281,7 @@ function durableStore(t, inode, testHooks = {}, {
     model.reserveRequest(request);
     model.releaseBeforeExecution({ grantId, requestId: request.requestId });
   }
-  const trace = useDatabase({ readOnly: false, state: model.exportState(), compoundWrites: true });
+  const trace = useDatabase({ readOnly: false, state: issued ? ledgerState : model.exportState(), compoundWrites: true });
   const calls = { now: 0, price: 0 };
   let time = start;
   const config = {
@@ -272,13 +293,25 @@ function durableStore(t, inode, testHooks = {}, {
   };
   const store = Store.openExisting(config);
   t.after(() => store.close());
-  store.initializeDurableExecution({
-    expectedRevision: 0,
-    ...(issued?.executionSetup ?? {
-      ledgerId: 'ledger.local', capacity,
+  if (issued) {
+    // Start at an empty memory row. Register the offer and initialize the
+    // execution policy before accepting the declared activation record.
+    assert.deepEqual(store.registerOffer(offer), offer);
+    const setup = createIssuedProviderExecutionSetupOwner(issued.executionSetup, 'CREATE_NEW', Object.freeze({
+      read: Object.freeze(() => store.getDurableExecutionSnapshot()),
+      initialize: Object.freeze(input => store.initializeDurableExecution(input)),
+    }), Object.freeze({ costPolicyId, selectedDurationMs: issued.service.selectedDurationMs }));
+    assert.deepEqual(setup.run(), { status: 'INITIALIZED', revision: 2, generationState: 'OPEN', authority: 'NONE' });
+    assert.deepEqual(store.activateGrantFromTrustedRecord(activation), expectedGrant);
+    const initial = store.load();
+    assert.equal(initial.revision, 3);
+    assert.deepEqual(initial.state, model.exportState());
+  } else {
+    store.initializeDurableExecution({
+      expectedRevision: 0, ledgerId: 'ledger.local', capacity,
       policy: { policyId: 'execution.fixed', policyVersion: 1, maxDurationMs: 5_000 },
-    }),
-  });
+    });
+  }
   function runInput(id) {
     const request = {
       modelVersion: SERVICE_CREDIT_MODEL_VERSION, grantId, requestId: `request.${id}`,
@@ -289,7 +322,7 @@ function durableStore(t, inode, testHooks = {}, {
     return { request, selectedDurationMs: issued?.service.selectedDurationMs ?? 1_000 };
   }
   const prepare = (expectedRevision, id) => store.prepareDurableExecution({ expectedRevision, ...runInput(id) });
-  return { store, trace, calls, prepare, runInput, config, otherGrant, advance(ms) { time += ms; } };
+  return { store, trace, calls, prepare, runInput, config, activation, otherGrant, advance(ms) { time += ms; } };
 }
 
 // Use the actual committed request and execution from the in-memory store.
@@ -331,9 +364,9 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
   });
   const issued = bindIssuedProviderOperatorBootstrap(decodeIssuedProviderOperatorBootstrap(canonicalJson(provider)),
     null, null, Object.freeze(() => 0), null);
-  // Only pricing, execution and replay use the product. The grant, clock
-  // and storage are declared DATA. No authentication or transport runs.
-  const { store, runInput, calls, trace, config } =
+  // The activation record, clock and storage are declared DATA.
+  // No funding authentication or transport runs.
+  const { store, runInput, calls, trace, config, activation } =
     durableStore(t, 273n, {}, { issued, totalUnits: provider.funding.terms.totalUnits });
   const started = [];
   const owner = createOwner({
@@ -349,7 +382,7 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
     results.set(original.request.requestId, result.cachedResult);
   }
   const before = store.getDurableLedgerSnapshot();
-  assert.equal(before.ledger.revision, 301);
+  assert.equal(before.ledger.revision, 303);
   assert.equal(before.ledger.state.requests.length, 100);
   assert.equal(before.execution.executionState.executions.length, 100);
   for (const row of before.execution.executionState.executions) {
@@ -361,8 +394,16 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
   }
   const [grant] = before.ledger.state.grants;
   assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [0, 0, 100]);
-  const offset = trace.length;
   const effects = { ...calls };
+  const repeatedGrant = store.activateGrantFromTrustedRecord(activation);
+  assert.equal(repeatedGrant.grantId, grant.grantId);
+  assert.equal(repeatedGrant.availableUnits, 0);
+  assert.equal(repeatedGrant.consumedUnits, 100);
+  assert.throws(() => store.activateGrantFromTrustedRecord({ ...activation, totalUnits: 101 }),
+    { code: 'GRANT_IDENTITY_CONFLICT' });
+  assert.equal(trace.filter(event => event === 'update').length, 303);
+  assert.deepEqual(store.getDurableLedgerSnapshot(), before);
+  const offset = trace.length;
   assert.deepEqual(await owner.run(runInput(101)), { status: 'RECOVERY_REQUIRED', cachedResult: null });
   const changed = runInput(1);
   changed.request.maxCostUnits = 2;
@@ -423,7 +464,7 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
   // A new completion cannot consume a unit using a different execution's
   // receipt. Keep the committed fence and its held unit for reconciliation.
   const fresh = durableStore(t, 274n, {}, { issued, totalUnits: provider.funding.terms.totalUnits });
-  const prepared = fresh.prepare(1, 'other');
+  const prepared = fresh.prepare(3, 'other');
   const { executionId } = prepared.execution;
   const fenced = fresh.store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
   const pending = fresh.store.getDurableLedgerSnapshot();
@@ -521,22 +562,31 @@ test('100 durable calls validate each read and each changed ledger once, includi
     return count;
   }
   const counts = { prepare: 0, fence: 0, complete: 0 };
+  const initialHashes = hashes.resultHashes;
   let revision = 1;
   for (let id = 1; id <= 100; id++) {
+    const start = hashes.resultHashes;
+    const earlier = id - 1;
     const prepared = prepare(revision, id);
+    assert.equal(hashes.resultHashes - start, earlier);
     counts.prepare += countRestores();
     const { executionId } = prepared.execution;
     const fenced = store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
+    assert.equal(hashes.resultHashes - start, 2 * earlier);
     counts.fence += countRestores();
     const completed = store.completeDurableExecution({
       expectedRevision: fenced.revision, executionId,
       cachedResult: { statusCode: 200, contentType: 'application/json', resultCode: `completed.${id}` },
     });
     counts.complete += countRestores();
+    assert.equal(hashes.resultHashes - start, 3 * earlier + 2);
     assert.equal(completed.winner, 'SUCCEEDED');
     revision = completed.revision;
   }
   assert.equal(revision, 301);
+  // Three fresh reads per original. Each validates every earlier success.
+  // Completion also hashes its input and the new linked result independently.
+  assert.equal(hashes.resultHashes - initialHashes, 3 * 100 * 99 / 2 + 2 * 100);
   const replay = prepare(revision, 1);
   assert.equal(replay.disposition, 'UNCHANGED');
   const repeated = store.completeDurableExecution({
@@ -581,6 +631,112 @@ test('100 durable calls validate each read and each changed ledger once, includi
   assert.equal(trace.slice(readStart).includes('update'), false);
   assert.deepEqual(reopened.getDurableLedgerSnapshot(), snapshot);
   assert.deepEqual(calls, { now: 300, price: 100 });
+});
+
+test('a retained execution cannot authorize a changed cached result in the proposed write', t => {
+  const { store, trace, prepare } = durableStore(t, 285n);
+  const first = prepare(1, 'middle');
+  const { executionId } = first.execution;
+  const fenced = store.persistDurableExecutionFence({ expectedRevision: first.revision, executionId });
+  const completed = store.completeDurableExecution({
+    expectedRevision: fenced.revision, executionId,
+    cachedResult: { statusCode: 200, contentType: 'application/json', resultCode: 'first' },
+  });
+  const before = store.getDurableLedgerSnapshot();
+  // Inject a valid model export with a different prior result after inserting
+  // a new request ahead of it. Only the execution link contradicts that result.
+  const original = InMemoryServiceCreditModel.prototype.exportState;
+  let injected = false;
+  const exporter = t.mock.method(InMemoryServiceCreditModel.prototype, 'exportState', function () {
+    const state = original.call(this);
+    if (injected || state.requests.length !== 2) return state;
+    const altered = structuredClone(state);
+    assert.equal(altered.requests[1].requestId, 'request.middle');
+    altered.requests[1].cachedResult.resultCode = 'other';
+    injected = true;
+    return altered;
+  });
+  try {
+    assert.throws(() => prepare(completed.revision, 'ahead'), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    assert.equal(injected, true);
+    assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+  } finally { exporter.mock.restore(); }
+  assert.deepEqual(store.getDurableLedgerSnapshot(), before);
+  assert.equal(prepare(completed.revision, 'ahead').disposition, 'APPLIED');
+});
+
+test('a new writer transaction rechecks old results even at the same revision', t => {
+  const { store, config, prepare, runInput, calls } = durableStore(t, 286n);
+  const first = prepare(1, 'first');
+  const { executionId } = first.execution;
+  const fenced = store.persistDurableExecutionFence({ expectedRevision: first.revision, executionId });
+  store.completeDurableExecution({
+    expectedRevision: fenced.revision, executionId,
+    cachedResult: { statusCode: 200, contentType: 'application/json', resultCode: 'first' },
+  });
+  const { ledger, execution } = store.getDurableLedgerSnapshot();
+  store.close();
+  const effects = { ...calls };
+  const changed = structuredClone(ledger.state);
+  changed.requests[0].cachedResult.resultCode = 'other';
+  const replacement = storedEnvelope(changed, execution.executionState, execution.revision);
+  let replace = false;
+  const trace = useDatabase({
+    readOnly: false, compoundWrites: true, state: ledger.state, ...execution,
+    observe: text => replace ? replacement : text,
+  });
+  const writer = Store.openExisting(config);
+  try {
+    const replay = { expectedRevision: execution.revision, ...runInput('first') };
+    assert.equal(writer.prepareDurableExecution(replay).disposition, 'UNCHANGED');
+    replace = true;
+    assert.throws(() => writer.prepareDurableExecution({
+      expectedRevision: execution.revision, ...runInput('second'),
+    }), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+    assert.ok(!trace.includes('update'));
+    assert.deepEqual(calls, effects);
+    replace = false;
+    assert.equal(writer.prepareDurableExecution(replay).request.cachedResult.resultCode, 'first');
+  } finally { writer.close(); }
+});
+
+test('grant expiry compares the prior envelope and preserves the charged execution on a missed write', t => {
+  const { store, config, prepare, advance, calls, runInput } = durableStore(t, 287n);
+  const first = prepare(1, 'metered');
+  const { executionId } = first.execution;
+  const fence = store.persistDurableExecutionFence({ expectedRevision: first.revision, executionId });
+  const cachedResult = { statusCode: 200, contentType: 'application/json', resultCode: 'first' };
+  store.completeDurableExecution({ expectedRevision: fence.revision, executionId, cachedResult });
+  const before = store.getDurableLedgerSnapshot();
+  const { grantId } = before.ledger.state.grants[0];
+  store.close();
+  advance(10_000);
+  for (const missUpdate of [true, false]) {
+    const trace = useDatabase({
+      readOnly: false, compoundWrites: true, state: before.ledger.state, ...before.execution, missUpdate,
+    });
+    const writer = Store.openExisting(config);
+    try {
+      const start = hashes.resultHashes;
+      if (missUpdate) {
+        assert.throws(() => writer.getGrant(grantId), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+        assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+        assert.deepEqual(writer.getDurableLedgerSnapshot(), before);
+        continue;
+      }
+      assert.equal(writer.getGrant(grantId).lifecycle, 'EXPIRED');
+      assert.equal(hashes.resultHashes - start, 1);
+      assert.deepEqual(trace.slice(-3), ['BEGIN IMMEDIATE', 'update', 'COMMIT']);
+      const after = writer.getDurableLedgerSnapshot();
+      assert.equal(after.ledger.revision, before.ledger.revision + 1);
+      assert.equal(after.ledger.state.grants[0].consumedUnits, 1);
+      assert.equal(after.ledger.state.grants[0].lifecycle, 'EXPIRED');
+      assert.deepEqual(after.execution.executionState, before.execution.executionState);
+      assert.deepEqual(inspectStoredResponse(writer, runInput('metered').request).cachedResult, cachedResult);
+      assert.equal(calls.price, 1);
+    } finally { writer.close(); }
+  }
 });
 
 test('a rolled-back preparation cannot reach the next transaction or change deadline release', t => {
