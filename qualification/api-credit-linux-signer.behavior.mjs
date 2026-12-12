@@ -1,8 +1,11 @@
 // Real pure V3 selector, signer owner and budget verifier over declared memory.
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
+import { createApiCreditFundingGrantRecoveryRecord } from '../src/api-credit-funding-grant-recovery-record.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { decodeB64Json, MAX_X402_HEADER_ENCODED_BYTES } from '../src/x402-wire.js';
 import { captureOriginalFundingSignerPreparation, captureOriginalFundingSignerPreSignContext,
@@ -33,17 +36,25 @@ async function fixture(options = {}) {
     preSignCheckpointJson: canonicalJson({ accountBlock: unsigned, checkpointVersion: 1, phase: 'UNSIGNED', quote: plan.quote }) });
   const intent = createOriginalFundingSignerContextIntent(row, unsigned, context);
   const signedRecord = completeOriginalFundingSignerContextRecord(intent, signed, row);
+  const grantQueryProfile = commands[1].input.originalGrantQueryProfile;
+  const grantRecord = createApiCreditFundingGrantRecoveryRecord(row, signedRecord, grantQueryProfile);
   const profile = { signerInspectionVersion: 3, spendingStoreProfile: 'GRANT_RECOVERY_V1', spendingFile: file,
     expectedOriginal: { paymentId: row.paymentId, originalDigest: row.originalDigest, fundingResourceUrl },
     uncertaintyAgeLimits: { version: 1, maximumUnresolvedAgeDays: 1 } };
   const selectionInput = { ...b.input, signerProfile: canonicalJson(profile) };
-  const r = { b, packet, row, intent, signedRecord, profile, input: selectionInput, token: select(selectionInput), raw: b.raw,
+  const r = { b, packet, row, intent, signedRecord, grantRecord, grantQueryProfile, profile, input: selectionInput, token: select(selectionInput), raw: b.raw,
     revoked: false, closed: false, expired: false, trace: [],
-    calls: { open: 0, legacy: 0, load: 0, current: 0, signer: 0, revoke: 0, close: 0, day: 0 } };
+    calls: { open: 0, legacy: 0, load: 0, current: 0, signer: 0, grantQuery: 0, revoke: 0, close: 0, day: 0 } };
   const owner = F({ backend: F({ load(account) { assert.equal(account, b.storage.policy.accountId);
     r.calls.load++; r.trace.push('load'); return options.load ? options.load(r) : r.raw; } }),
     signerCustody: F({ requirePreparationContext: true, readSignerRecord: F(id => { r.calls.signer++; r.trace.push('signer'); assert.equal(id, row.paymentId);
       return options.signer ? options.signer(r) : signedRecord; }) }),
+    grantQueryCustody: F({ read: F(id => {
+      r.calls.grantQuery++;
+      r.trace.push('grant-query');
+      assert.equal(id, row.paymentId);
+      return options.grantQuery ? options.grantQuery(r) : grantRecord;
+    }) }),
     assertCurrent: F(() => { r.calls.current++; r.trace.push('current'); if (options.current) return options.current(r); }),
     inspect: F(() => F({ spendingFileOwnerVersion: 1, lifecycle: r.closed ? 'CLOSED' : r.revoked ? 'REVOKED' : 'OPEN', held: false, busy: false,
       backendClosed: r.revoked, databaseOpen: !r.closed, physicalCloseEntered: r.closed, physicalCloseReturned: r.closed })),
@@ -63,13 +74,14 @@ check('linux-signer-one-current-owner-binds-the-same-budget-and-original-packet'
   const r = await fixture(), before = r.raw, v = r.run(); assert.equal(v.signer.status, 'SIGNED_HISTORY_OBSERVATION_MATCHED');
   assert.equal(v.spending.totalExposure, r.row.amount); assert.equal(v.spending.spent, 1); assert.equal(v.spending.unresolved, 0);
   assert.equal(v.spending.selectionDigest, r.token.summary.selectionDigest); assert.equal(v.spending.budgetSelectionDigest, r.b.token.summary.selectionDigest);
+  assert.equal(v.signer.grantQueryRecordSha256, createHash('sha256').update(r.grantRecord).digest('hex'));
   assert.equal(v.signer.sharedExistingFileOwner, true); assert.equal(v.signer.storeCloseReturned, true); assert.equal(r.closed, true); assert.equal(r.raw, before);
-  assert.deepEqual(r.calls, { open: 1, legacy: 0, load: 2, current: 4, signer: 1, revoke: 1, close: 1, day: 2 });
+  assert.deepEqual(r.calls, { open: 1, legacy: 0, load: 2, current: 4, signer: 1, grantQuery: 1, revoke: 1, close: 1, day: 2 });
 });
 check('linux-signer-selection-adds-only-one-explicit-profile-with-no-extra-process-or-connection', async () => {
   const r = await fixture(), s = r.token.summary; assert.equal(s.version, 4); assert.equal(Object.keys(s.inputPins).length, 7);
   assert.equal(s.commandFrames, 106); assert.equal(s.distinctRequests, 100); assert.equal(s.ledgerProbeProcesses, 2);
-  assert.equal(s.additionalProbeProcesses, 0); assert.equal(s.additionalDatabaseConnections, 0); assert.equal(s.signerReadsPerProbe, 1);
+  assert.equal(s.additionalProbeProcesses, 0); assert.equal(s.additionalDatabaseConnections, 0); assert.equal(s.signerReadsPerProbe, 1); assert.equal(s.grantQueryReadsPerProbe, 1);
   assert.equal(s.signerHistoryAcceptance, 'NOT_EXECUTED'); assert.equal(s.signerResponseLoss, 'NOT_ESTABLISHED');
 });
 check('linux-signer-legacy-schema-or-absent-age-selection-cannot-silently-open-current-data', async () => {
@@ -107,7 +119,27 @@ check('linux-signer-internal-envelope-bounds-the-parent-selected-opening-allowan
   assert.throws(() => envelope({ ...r.input })); assert.throws(() => envelope({ version: 1, maximumOpenMs: 1, selection: r.input, extra: true }));
 });
 check('linux-signer-same-owned-read-uses-the-actual-four-guard-close-protocol', async () => {
-  const r = await fixture(); r.run(); assert.deepEqual(r.trace, ['open', 'current', 'load', 'current', 'signer', 'current', 'load', 'current', 'revoke', 'close']);
+  const r = await fixture(); r.run(); assert.deepEqual(r.trace, ['open', 'current', 'load', 'current', 'signer', 'grant-query', 'current', 'load', 'current', 'revoke', 'close']);
+});
+check('linux-signer-requires-the-original-grant-query-even-for-the-same-signed-payment', async () => {
+  const changed = r => {
+    const query = JSON.parse(r.grantQueryProfile);
+    query.transport.caBase64 = Buffer.from('different declared CA', 'ascii').toString('base64');
+    return createApiCreditFundingGrantRecoveryRecord(r.row, r.signedRecord, canonicalJson(query));
+  };
+  for (const grantQuery of [changed, () => null]) {
+    const r = await fixture({ grantQuery });
+    assert.throws(r.run, error => error.stage === 'GRANT_QUERY_ORIGINAL');
+    assert.deepEqual([r.calls.open, r.calls.grantQuery, r.calls.revoke, r.calls.close], [1, 1, 1, 1]);
+  }
+});
+check('linux-signer-opaque-grant-query-receipt-retains-the-same-owner-without-close-or-retry', async () => {
+  let entered = 0;
+  const r = await fixture({ grantQuery() { return { get then() { entered++; throw Error(); } }; } });
+  assert.throws(r.run);
+  assert.equal(entered, 0);
+  assert.throws(r.run);
+  assert.deepEqual([r.calls.open, r.calls.grantQuery, r.calls.revoke, r.calls.close], [1, 1, 1, 0]);
 });
 check('linux-signer-historical-observation-is-stable-across-different-current-days', async () => {
   const a = await fixture({ days: [12, 12] }), b = await fixture({ days: [13, 13] });
@@ -115,7 +147,7 @@ check('linux-signer-historical-observation-is-stable-across-different-current-da
 });
 check('linux-signer-output-hashes-do-not-publish-private-originals-signatures-or-paths', async () => {
   const r = await fixture(), text = JSON.stringify(r.run());
-  for (const marker of [r.row.paymentId, r.row.originalDigest, r.packet.transactionHash, r.packet.serializedCheckpoint, '/synthetic/', 'ServiceCredit ']) assert.equal(text.includes(marker), false);
+  for (const marker of [r.row.paymentId, r.row.originalDigest, r.packet.transactionHash, r.packet.serializedCheckpoint, r.grantQueryProfile, r.grantRecord, '/synthetic/', 'ServiceCredit ']) assert.equal(text.includes(marker), false);
 });
 check('linux-signer-existing-ordinary-unfrozen-backend-reader-is-admitted', async () => {
   const r = await fixture(); assert.equal(r.run().spending.storeCloseReturned, true); assert.equal(r.calls.load, 2);

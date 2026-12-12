@@ -180,12 +180,13 @@ foreign or different signed original cannot qualify the clean scenario.
 
 The actual V3 selector and signer/age owner perform the existing read, UTC-day,
 current-owner, revoke and close protocol. A read-only facade records only its
-two bounded journal loads; it forwards original method returns unchanged and
-exposes no CAS, signing or record-retention method. The existing budget verifier
-checks those same bytes after the same known close. There is one payer owner,
-with no extra connection, probe process or database copy. Throwing or opaque
-reads retain the original protocol's UNKNOWN behavior without a forced close
-or another acquisition.
+two bounded journal loads and one read of the original grant query from the
+same owner. After known close, the budget verifier checks those loads and
+the grant-query reader matches the retained record against the commit frame's
+exact payment, checkpoint and query pins. The report retains only a hash of the
+query record. This observation reuses the same spending connection in the
+existing probe. Throwing or opaque reads retain the original protocol's UNKNOWN
+behavior without a forced close or another acquisition.
 
 Budget arithmetic observes the stored day. The signer owner separately checks
 its current UTC observations and selected uncertainty-age policy. The redacted
@@ -206,6 +207,13 @@ Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete
 provider-and-spending observation after recovery. An accepted native fixture,
 externally managed synthetic RPC and release evidence remain prerequisites.
+
+Before keyless recovery, the parent checks the complete selected ledger
+observation, including canonical output, unit counts and the retained query
+digest. At the boundaries of both ledger probes and the recovery process, it
+compares metadata for the four existing payer, service, spending and intake
+files. The comparison uses device, inode, owner, mode, link count, size and
+change times. These samples bind the selected files at the observed boundaries.
 
 The accompanying provider fixture is pure codec DATA with deliberately invalid
 signature-shaped bytes, synthetic authority text and a declared CA. It is not

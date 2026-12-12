@@ -3,6 +3,7 @@
 from collections import deque
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 from selectors import EVENT_READ, EVENT_WRITE
@@ -177,6 +178,95 @@ def dialogue(reply_count, activate=False, *, marker=CLOSED):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_recovery_checks_all_four_existing_file_identities_without_opening_them(self):
+        sample = runpy.run_path(str(HARNESS))["recovery_file_identities"]
+        root = Path("/synthetic")
+        paths = tuple(root / name for name in ("payer", "service", "spending", "provider-intake"))
+        directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)
+        files = {
+            path: SimpleNamespace(st_dev=1, st_ino=index, st_uid=os.getuid(),
+                                  st_mode=stat.S_IFREG | 0o600, st_size=4096,
+                                  st_mtime_ns=100, st_ctime_ns=200, st_nlink=1)
+            for index, path in enumerate(paths, 10)
+        }
+
+        def lstat(path):
+            if path in (root, root.parent):
+                return directory
+            if path not in files:
+                raise FileNotFoundError
+            return files[path]
+
+        with patch.object(Path, "lstat", autospec=True, side_effect=lstat), patch.object(os, "open") as opened:
+            selected = sample(paths)
+            self.assertEqual(len(selected), 4)
+            self.assertEqual(sample(paths), selected)
+            for file in files.values():
+                for field in ("st_ino", "st_ctime_ns"):
+                    with self.subTest(inode=file.st_ino, field=field), patch.object(file, field, 300):
+                        self.assertNotEqual(sample(paths), selected)
+            for field, value in (("st_ino", selected[0][1]), ("st_nlink", 2), ("st_mode", stat.S_IFREG | 0o640)):
+                with self.subTest(field=field), patch.object(files[paths[-1]], field, value), self.assertRaises(ValueError):
+                    sample(paths)
+            with patch.object(directory, "st_mode", stat.S_IFLNK | 0o777), self.assertRaises(ValueError):
+                sample(paths)
+            del files[paths[-1]]
+            with self.assertRaises(FileNotFoundError):
+                sample(paths)
+            opened.assert_not_called()
+
+    def test_ledger_observation_requires_complete_original_recovery_evidence(self):
+        scope = runpy.run_path(str(HARNESS))
+        validate, encode = scope["validate_ledger_observation"], scope["canonical_line"]
+        expectation = dict(signerSelectionDigest="1" * 64, providerSelectionDigest="2" * 64,
+                           budgetSelectionDigest="3" * 64, totalUnits=120, fundingCheckpointSha256="4" * 64,
+                           transactionHash="5" * 64, purchaseRequirementsSha256="6" * 64, paymentPayloadSha256="7" * 64)
+        observed = dict(
+            version=6, status="LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+            selectionDigest=expectation["signerSelectionDigest"], providerSelectionDigest=expectation["providerSelectionDigest"],
+            snapshotAtomicAcrossStores=False, authority="NONE", G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED",
+            providerIntake=dict(status="PROVIDER_ORIGINAL_INTAKE_MATCHED", originals=1, transactionHash=expectation["transactionHash"],
+                                boundRowDigest="sha256:" + "8" * 64, officialRecordSha256="9" * 64, officialPhase="SETTLED",
+                                purchaseRequirementsSha256=expectation["purchaseRequirementsSha256"],
+                                paymentPayloadSha256=expectation["paymentPayloadSha256"], atomicSnapshot=True,
+                                storeCloseReturned=True, authority="NONE"),
+            ledger=dict(status="LEDGER_OBSERVATION_MATCHED", storeCloseReturned=True, authority="NONE",
+                        atomicSnapshot=True, physicalRelease="NOT_ESTABLISHED", mayDispatchService=False,
+                        grants=1, requests=100, successfulExecutions=100, revision=401,
+                        totalUnits=120, availableUnits=20, consumedUnits=100, heldUnits=0,
+                        ledgerDigest="a" * 64, executionDigest="b" * 64, receiptCodesDigest="c" * 64),
+            payerHistory=dict(status="PAYER_REQUEST_HISTORY_MATCHED", requests=100, storeCloseReturned=True,
+                              authority="NONE", ownerEpoch=1, fundingCheckpointSha256=expectation["fundingCheckpointSha256"],
+                              historyDigest="sha256:" + "d" * 64),
+            spending=dict(status="SPENDING_OBSERVATION_MATCHED", selectionDigest=expectation["signerSelectionDigest"],
+                          budgetSelectionDigest=expectation["budgetSelectionDigest"], spendingDigest="e" * 64,
+                          revision=2, storeCloseReturned=True, authority="NONE", records=1, spent=1, unresolved=0,
+                          physicalRelease="NOT_ESTABLISHED", atomicSnapshot=False, daySource="RECORDED_HISTORY_ONLY",
+                          mayPrepareFunding=False, mayDispatchService=False),
+            signer=dict(status="SIGNED_HISTORY_OBSERVATION_MATCHED", sharedExistingFileOwner=True,
+                        storeCloseReturned=True, existingFileProfile="GRANT_RECOVERY_V1", agePolicyCheckedByOwner=True,
+                        authority="NONE", historyDigest="f" * 64, grantQueryRecordSha256="1" * 64,
+                        mayStartPayment=False, automaticRetry=False, maySignPayment=False, mayDispatchFunding=False,
+                        mayDispatchService=False, physicalRelease="NOT_ESTABLISHED",
+                        signatureValidation="NOT_PERFORMED", signerResponseLoss="NOT_ESTABLISHED"),
+        )
+        raw = encode(observed)
+        self.assertEqual(validate(raw, expectation), observed)
+        for section, replacements in (
+            ("ledger", {"totalUnits": 121, "availableUnits": 21}),
+            ("ledger", {"heldUnits": False}),
+            ("ledger", {"executionDigest": "unavailable"}),
+            ("providerIntake", {"paymentPayloadSha256": "4" * 64}),
+            ("payerHistory", {"fundingCheckpointSha256": "5" * 64}),
+            ("signer", {"grantQueryRecordSha256": None}),
+        ):
+            with self.subTest(section=section, replacements=replacements), self.assertRaises(ValueError):
+                changed = json.loads(raw)
+                changed[section].update(replacements)
+                validate(encode(changed), expectation)
+        with self.assertRaises(ValueError):
+            validate(b'{"version":6,' + raw[1:], expectation)
+
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
         for incomplete in ("short", "blocked"):

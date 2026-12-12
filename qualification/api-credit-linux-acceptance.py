@@ -99,6 +99,21 @@ def identity(s):
     return (s.st_dev, s.st_ino, s.st_uid, s.st_mode, s.st_size, s.st_mtime_ns)
 
 
+def recovery_file_identities(paths):
+    identities = []
+    uid = os.getuid()
+    for path in paths:
+        require(path.is_absolute() and ".." not in path.parts)
+        for ancestor in reversed(path.parents):
+            require(stat.S_ISDIR(ancestor.lstat().st_mode))
+        status = path.lstat()
+        require(stat.S_ISREG(status.st_mode) and stat.S_IMODE(status.st_mode) == 0o600
+                and status.st_uid == uid and status.st_nlink == 1)
+        identities.append((*identity(status), status.st_ctime_ns))
+    require(len({observed[:2] for observed in identities}) == len(paths))
+    return tuple(identities)
+
+
 def checked(path, cap, private=False):
     path = Path(path)
     require(path.is_absolute())
@@ -344,12 +359,19 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
 def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expected_node, source_pins, expectation):
     verify_sources(repo, source_pins); require(binary_pin(node) == expected_node)
     bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
-    observed = json.loads(checked(outdir / (stage + ".stdout.private.json"), 4096, True))
+    return validate_ledger_observation(checked(outdir / (stage + ".stdout.private.json"), 4096, True), expectation)
+
+
+def validate_ledger_observation(raw, expectation):
+    observed = json.loads(raw)
+    require(type(observed) is dict and canonical_line(observed) == raw)
     selection_digest = expectation["signerSelectionDigest"]
+    total_units = expectation["totalUnits"]
     require(observed["version"] == 6 and observed["status"] == "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
             and observed["selectionDigest"] == selection_digest
             and observed["providerSelectionDigest"] == expectation["providerSelectionDigest"]
-            and observed["snapshotAtomicAcrossStores"] is False and observed["authority"] == "NONE")
+            and observed["snapshotAtomicAcrossStores"] is False and observed["authority"] == "NONE"
+            and observed.get("G1Acceptance") == observed.get("G2Acceptance") == "NOT_ESTABLISHED")
     intake = observed["providerIntake"]
     require(type(intake) is dict and set(intake) == {"status", "originals", "transactionHash", "boundRowDigest",
             "officialRecordSha256", "officialPhase", "purchaseRequirementsSha256", "paymentPayloadSha256",
@@ -363,12 +385,18 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and intake["authority"] == "NONE"
             and type(intake["boundRowDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", intake["boundRowDigest"])
             and type(intake["officialRecordSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", intake["officialRecordSha256"]))
-    ledger = observed["ledger"]; spending = observed["spending"]
+    ledger, spending, signer = (observed[name] for name in ("ledger", "spending", "signer"))
+    for section, digests in ((ledger, ("ledgerDigest", "executionDigest", "receiptCodesDigest")),
+                             (spending, ("spendingDigest",)), (signer, ("historyDigest", "grantQueryRecordSha256"))):
+        require(all(type(section.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", section[key]) for key in digests))
     require(ledger["status"] == "LEDGER_OBSERVATION_MATCHED" and ledger["storeCloseReturned"] is True
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
             and ledger["requests"] == ledger["successfulExecutions"] == 100
-            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True
-            and type(ledger["receiptCodesDigest"]) is str and re.fullmatch(r"[a-f0-9]{64}", ledger["receiptCodesDigest"]))
+            and type(ledger.get("revision")) is int and ledger["revision"] > 0
+            and all(type(ledger.get(key)) is int for key in ("totalUnits", "availableUnits", "consumedUnits", "heldUnits"))
+            and ledger["totalUnits"] == total_units and ledger["availableUnits"] == total_units - 100
+            and ledger["consumedUnits"] == 100 and ledger["heldUnits"] == 0 and ledger.get("mayDispatchService") is False
+            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True)
     payer = observed["payerHistory"]
     require(type(payer) is dict and set(payer) == {"status", "requests", "fundingCheckpointSha256",
             "historyDigest", "ownerEpoch", "storeCloseReturned", "authority"})
@@ -382,10 +410,10 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and spending["budgetSelectionDigest"] == expectation["budgetSelectionDigest"]
             and spending["storeCloseReturned"] is True and spending["authority"] == "NONE"
             and spending["records"] == spending["spent"] == 1 and spending["unresolved"] == 0
+            and type(spending.get("revision")) is int and spending["revision"] >= 2
             and spending["physicalRelease"] == "NOT_ESTABLISHED" and spending["atomicSnapshot"] is False
             and spending["daySource"] == "RECORDED_HISTORY_ONLY" and spending["mayPrepareFunding"] is False
             and spending["mayDispatchService"] is False)
-    signer = observed["signer"]
     require(signer["status"] == "SIGNED_HISTORY_OBSERVATION_MATCHED" and signer["sharedExistingFileOwner"] is True
             and signer["storeCloseReturned"] is True and signer["existingFileProfile"] == "GRANT_RECOVERY_V1"
             and signer["agePolicyCheckedByOwner"] is True and signer["authority"] == "NONE"
@@ -959,12 +987,22 @@ def main():
         tls[:] = b"\0" * len(tls)
         provider.dispose()
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
+    recovery_profile = json.loads(data["recoveryProfile"])
+    signer_profile = json.loads(data["signerProfile"])
+    recovery_files = (
+        Path(recovery_profile["payerOptions"]["databasePath"]),
+        Path(recovery_profile["backendOptions"]["databasePath"]),
+        Path(signer_profile["spendingFile"]["storageProfile"]["databasePath"]),
+        Path(json.loads(data["providerProfile"])["intakeStore"]["databasePath"]),
+    )
+    selected_files = recovery_file_identities(recovery_files)
     ledger_payload = json.dumps({k: data[k].decode("utf-8") for k in PROVIDER_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
     original = json.loads(commands[3])["input"]["originalPayment"]
     original_pins = original["expectedPins"]
     ledger_expectation = dict(signerSelectionDigest=preflight["signerSelectionDigest"],
                               providerSelectionDigest=preflight["providerSelectionDigest"],
                               budgetSelectionDigest=preflight["budgetSelectionDigest"],
+                              totalUnits=purchase["terms"]["totalUnits"],
                               fundingCheckpointSha256=pin(original["serializedCheckpoint"].encode("utf-8"))["sha256"],
                               transactionHash=original_pins["binding"]["paymentHash"],
                               purchaseRequirementsSha256=original_pins["digests"]["paymentRequirements"],
@@ -975,16 +1013,20 @@ def main():
     require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
+    require(recovery_file_identities(recovery_files) == selected_files)
     recovery = exchange(node, repo, outdir, "recovery", data["recoveryProfile"], None, [],
                         [receipt_reply(data["recoveryReply"], receipts[0])], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
+    require(recovery_file_identities(recovery_files) == selected_files)
     after = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after)
-    save(outdir / "result.private.json", {"version": 11, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
+    require(recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
+    save(outdir / "result.private.json", {"version": 12, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakePayerSpendingAndSignerObservation": after,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
          "observerPreparationProcesses": 1, "providerObserverPreparedBeforeActivation": True,
+         "recoveryFileIdentitiesMatched": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,
          "executionReceiptCodesDigest": receipt_digest,
          "changedOfferAcceptance": "NOT_ESTABLISHED", "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
