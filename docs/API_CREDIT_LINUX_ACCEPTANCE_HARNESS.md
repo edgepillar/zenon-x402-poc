@@ -359,7 +359,12 @@ use the same input and limit. The runner also checks the 106 buyer command
 frames, 105 reply frames and deferred receipt
 placeholders for service and recovery. The total deadline must leave time
 beyond the funding allowance and service admission pause. The Node preflight
-checks the fixture semantics. The loader, libraries and Node version still
+checks the fixture semantics. Before starting the public-offer refusal probe,
+the parent checks that the attestation and purchase remain usable for the
+selected funding allowance and that the parent budget still covers the
+funding, pause and any selected retained funding observation. It checks
+funding admission again before starting RPC and before reading the buyer
+credential. The loader, libraries and Node version still
 require runtime evidence. The file check reads metadata only for the buyer
 credential and both TLS bundles and emits its report to standard output.
 

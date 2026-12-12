@@ -1442,6 +1442,85 @@ class ExchangeTests(unittest.TestCase):
     def test_full_transcript_writes_the_unanswered_close_after_105_replies(self):
         self.check_completion(105, activate=True)
 
+    def test_preflight_requires_enough_funding_time_before_the_offer_probe(self):
+        scope = runpy.run_path(str(HARNESS))
+        main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
+        clock = SimpleNamespace(now=10)
+        wall_ms = 1001000
+        runtime = pin(b"runtime")
+        rejected = b"declared offer profile"
+        digest = "a" * 64
+        plan = {"activationReply": encode({"result": {"grantId": "selected.grant"}})}
+        checkpoint = {
+            "serializedCheckpoint": "declared checkpoint",
+            "expectedPins": {"binding": {"paymentHash": digest},
+                             "digests": {"paymentRequirements": digest, "paymentPayload": digest}},
+        }
+        commands = [b"{}\n"] * 106
+        commands[3] = encode({"input": {"originalPayment": checkpoint}})
+        scratch = Path("/owned")
+        argv = ["runner", "--execute-candidate", str(scratch / "manifest.private.json"),
+                "--manifest-sha256", digest]
+        cases = ((1002150, 0, False), (1010000, 4, False), (1010000, 0, True))
+        for expires_at, pin_seconds, allow_offer in cases:
+            with self.subTest(expires_at=expires_at, pin_seconds=pin_seconds):
+                clock.now = 10
+                data = {key: b"{}" for key in scope["CAPS"]}
+                data["runProfile"] = encode({"configuration": {"fundingOptions": {"deadlineMs": 100}},
+                                             "purchaseExpectationJson": encode({"terms": {"expiresAt": expires_at}}).decode()})
+                data["providerProfile"] = encode({"serviceStore": {"maxStateBytes": 1000}})
+                fixture_pin = pin(data["rpcFixture"])
+                manifest = {"version": 11, "node": {"path": "/selected/node", **runtime},
+                            "repository": str(HARNESS.resolve().parents[1]), "sourcePins": [],
+                            "fixturePins": {"rpcFixture": fixture_pin}, "bootstrapMs": 100, "totalMs": 5000}
+                receipt = {
+                    "status": "PREFLIGHT_PASS", "version": 7,
+                    "inputPins": {key: pin(value) for key, value in data.items()
+                                  if key not in ("observerPreparation", "rpcFixture")},
+                    "observerPreparationPin": pin(data["observerPreparation"]),
+                    "observerRecordIdentityMatched": True, "observerCandidateMatched": True,
+                    "rpcSelection": {"status": "RPC_SELECTION_MATCHED", "rpcFixturePin": fixture_pin},
+                    "commandFrames": 106, "runReplyFrames": 105, "afterBuyerReply": 2,
+                    "receiptCodesDeferred": True, "originalGrantQueryProofVerified": True,
+                    "serviceProofsVerified": 100, "distinctRequests": 100, "minimumProviderStateBytes": 1,
+                    "ledgerSelectionDigest": digest, "budgetSelectionDigest": digest,
+                    "signerSelectionDigest": digest, "providerSelectionDigest": digest,
+                    "providerReplyPins": {"activationReply": pin(plan["activationReply"])},
+                    "predictedGrantId": "selected.grant", "fundingWindow": {**FUNDING_WINDOW, "purchaseExpiresAtMs": expires_at},
+                    "offerRefusalProfilePin": pin(rejected),
+                    "offerRefusalMarkerPin": pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"),
+                }
+                stages = []
+                preflight = Mock()
+                offer_probe = Mock(side_effect=RuntimeError("declared offer boundary"))
+
+                def verify_sources(*_args):
+                    if preflight.called:
+                        clock.now += pin_seconds
+
+                with patch.dict(main.__globals__, {
+                        "sys": SimpleNamespace(argv=argv, platform="linux"),
+                        "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+                        "time": SimpleNamespace(monotonic=lambda: clock.now, time_ns=lambda: wall_ms * 1000000),
+                        "read_manifest": Mock(return_value=(manifest, {})), "binary_pin": Mock(return_value=runtime),
+                        "verify_sources": verify_sources, "read_fixture_inputs": Mock(return_value=(data, ())),
+                        "capture_buyer_transcript": Mock(return_value=(commands, [b"{}\n"] * 105)),
+                        "bounded_stage": preflight, "checked": Mock(return_value=encode(receipt)), "save": Mock(),
+                        "provider_plan": Mock(return_value=plan), "offer_refusal_plan": Mock(return_value=rejected),
+                        "exchange": offer_probe,
+                }), patch.object(Path, "mkdir"):
+                    if allow_offer:
+                        with self.assertRaisesRegex(RuntimeError, "declared offer boundary"):
+                            main(stages.append)
+                        self.assertEqual(offer_probe.call_args.args[3], "offer-refusal")
+                        self.assertEqual(stages[-1], "OFFER_REFUSAL")
+                    else:
+                        with self.assertRaises(ValueError):
+                            main(stages.append)
+                        offer_probe.assert_not_called()
+                        self.assertEqual(stages[-1], "FUNDING_WINDOW")
+                    preflight.assert_called_once()
+
     def test_funding_window_checks_purchase_expiry_and_attestation_boundaries(self):
         capture = self.harness.__globals__["capture_funding_window"]
         covers_budget = self.harness.__globals__["funding_window_covers_budget"]

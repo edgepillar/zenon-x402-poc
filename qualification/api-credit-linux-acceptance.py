@@ -1018,6 +1018,12 @@ def funding_window_covers_budget(window, now_ms, budget_ms, service_pause_ms=0):
             and through_seconds - window["issuedAtSeconds"] <= window["maximumInitialAgeSeconds"])
 
 
+def require_funding_admission(window, funding_budget_ms, deadline, reserved_ms):
+    require(funding_window_covers_budget(window, time.time_ns() // 1000000,
+                                         funding_budget_ms, BUYER_SERVICE_PAUSE_MS)
+            and deadline - time.monotonic() > reserved_ms / 1000)
+
+
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
              peer=None, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
@@ -1440,7 +1446,8 @@ def main(mark_stage=lambda _stage: None):
     run_profile = json.loads(data["runProfile"])
     funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
     require(type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
-    reserved_ms = funding_budget_ms + BUYER_SERVICE_PAUSE_MS
+    funding_and_pause_ms = funding_budget_ms + BUYER_SERVICE_PAUSE_MS
+    reserved_ms = funding_and_pause_ms
     retained_funding_reserved_ms = None
     if retained_funding:
         _, observer_budget_ms = read_retained_funding_spv_fixture(data[SPV_FIXTURE])
@@ -1521,11 +1528,14 @@ def main(mark_stage=lambda _stage: None):
     require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"])
     # The real fixed CLI must reject the changed public offer before the
     # provider starts and before this parent reads TLS or credential material.
-    mark_stage("OFFER_REFUSAL")
+    mark_stage("OFFER_REFUSAL_INPUTS")
     rejected_profile = offer_refusal_plan(data)
     require(pin(rejected_profile) == preflight["offerRefusalProfilePin"]
             and pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n") == preflight["offerRefusalMarkerPin"])
     verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+    mark_stage("FUNDING_WINDOW")
+    require_funding_admission(funding_window, funding_budget_ms, deadline, reserved_ms)
+    mark_stage("OFFER_REFUSAL")
     offer_refusal = exchange(node, repo, outdir, "offer-refusal", rejected_profile, b"", [], [],
                              manifest["bootstrapMs"], deadline, environment)
     require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
@@ -1534,14 +1544,11 @@ def main(mark_stage=lambda _stage: None):
     if retained_funding:
         mark_stage("RETAINED_FUNDING")
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
-        spv_deadline = deadline - (funding_budget_ms + BUYER_SERVICE_PAUSE_MS) / 1000
+        spv_deadline = deadline - funding_and_pause_ms / 1000
         spv_observation["fundingSpvObservation"] = observe_retained_funding(
             node, repo, outdir, original, data, spv_deadline, environment)
     mark_stage("FUNDING_WINDOW")
-    require(
-        funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms, BUYER_SERVICE_PAUSE_MS)
-        and deadline - time.monotonic() > (funding_budget_ms + BUYER_SERVICE_PAUSE_MS) / 1000
-    )
+    require_funding_admission(funding_window, funding_budget_ms, deadline, funding_and_pause_ms)
     tls = bytearray()
     credential = bytearray()
     receipts = []
@@ -1582,15 +1589,13 @@ def main(mark_stage=lambda _stage: None):
         # the first buyer credential read and buyer process acquisition.
         mark_stage("BUYER_EXCHANGE")
         provider.require_running()
-        require(
-            funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms, BUYER_SERVICE_PAUSE_MS)
-            and deadline - time.monotonic() > (funding_budget_ms + BUYER_SERVICE_PAUSE_MS) / 1000
-        )
+        require_funding_admission(funding_window, funding_budget_ms, deadline, funding_and_pause_ms)
         credential.extend(checked(scratch / FILES["credential"], 32, True))
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
         rpc.require_running()
+        require_funding_admission(funding_window, funding_budget_ms, deadline, funding_and_pause_ms)
         run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
                        commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
                        receipts=receipts, prepare_observer=prepare_observer,
