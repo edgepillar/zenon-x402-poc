@@ -2931,8 +2931,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-native-recovery-application.js",
-      "bytes": 7479,
-      "sha256": "e39b14e02595182e74cf7d708d3ae2fe71057e9683c9b84dbbc93a2df73f1229",
+      "bytes": 7430,
+      "sha256": "b63ebe8e9baae37027ba5c2cd76d3e80767b032114ceae13a773522e00e7a0f4",
       "format": "module"
     },
     {
