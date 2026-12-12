@@ -282,6 +282,30 @@ preflight can require the two expectations to agree. The full native
 preflight still checks the proof signatures, provider, RPC, observer,
 spending and ledger selections together.
 
+## Assemble the clean candidate manifest
+
+Use the runner from the exact checkout selected for the clean Linux run. The
+source plan combines both application catalogs with the runner and its fixed
+probes. It validates the checked-out source bytes and the catalog admissions.
+Package rows come from the catalogs. The later candidate file check compares
+those rows with the installed package bytes.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py --source-pin-plan
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --prepare-candidate-manifest --selection-sha256 "$REVIEWED_SELECTION_SHA256" \
+  < "$SPV_TASK_SCRATCH/manifest-selection.private.json"
+```
+
+Keep both outputs in the managed task's private capture. The input selection
+contains `version: 1`, the reviewed `sourcePinsSha256`, `bootstrapMs`,
+`totalMs`, and the independently reviewed `node` and `fixturePins` objects.
+The buyer preparation output supplies the pins for its two transcript files.
+The manifest assembly verifies the input digest and reproduces the reviewed
+source plan before emitting the version-11 manifest. It leaves the runtime and
+fixture files unopened. Review the emitted manifest digest for the separate
+candidate file check and later execution.
+
 ## Future managed invocation
 
 The runner can check the selected manifest, runtime binary, source tree and

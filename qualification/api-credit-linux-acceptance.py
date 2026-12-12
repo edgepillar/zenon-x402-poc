@@ -55,6 +55,16 @@ CATALOG_PROFILES = {
     "src/api-credit-module-catalog.json": (ENTRY, "src/api-credit-native-package-admission.js"),
     "src/issued-provider-module-catalog.json": (PROVIDER_ENTRY, "src/issued-provider-native-package-admission.js"),
 }
+ADMISSION_PATHS = {admission for _, admission in CATALOG_PROFILES.values()}
+REQUIRED_SOURCES = {
+    ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
+    LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
+    OBSERVER_PREPARATION, RPC_FIXTURE_CONTRACT, RPC_FIXTURE_SERVER, OBSERVATION_PRODUCER, OBSERVATION_PRODUCER_CORE,
+    "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
+    *CATALOG_PROFILES, *ADMISSION_PATHS,
+}
+MANIFEST_VERSION = 11
+MANIFEST_CAP = 262144
 FIRST_SERVICE_REPLY = 4
 FUNDING_SUBMIT_INDEX = 2
 SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
@@ -201,34 +211,62 @@ def save(path, value):
         write_json(out, value)
 
 
-def verify_sources(repo, rows):
+def require_pin(row, minimum, maximum):
+    require(type(row) is dict and set(row) == {"bytes", "sha256"}
+            and type(row["bytes"]) is int and minimum <= row["bytes"] <= maximum
+            and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
+
+
+def source_cap(name):
+    return MANIFEST_CAP if name in CATALOG_PROFILES else 2097152
+
+
+def source_pin_details(row):
+    require(type(row) is dict and set(row) == {"path", "bytes", "sha256"})
+    name = row["path"]
+    require(type(name) is str and "\\" not in name and "\0" not in name
+            and all(part not in ("", ".", "..") for part in name.split("/")))
+    selected = {key: row[key] for key in ("bytes", "sha256")}
+    require_pin(selected, 0, source_cap(name))
+    return name, selected
+
+
+def catalog_selection(raw, entry):
+    catalog = json.loads(raw, object_pairs_hook=unique_manifest_members)
+    require(type(catalog) is dict and type(catalog.get("version")) is int and catalog["version"] == 1
+            and type(catalog.get("rows")) is list and 1 <= len(catalog["rows"]) <= 1024)
+    selected = {}
+    folded_paths = set()
+    for row in catalog["rows"]:
+        require(type(row) is dict)
+        name, details = source_pin_details({key: row.get(key) for key in ("path", "bytes", "sha256")})
+        folded = name.lower()
+        require(folded not in folded_paths and details["bytes"] <= 1048576)
+        selected[name] = details
+        folded_paths.add(folded)
+    require(entry in selected and "package.json" in selected)
+    return selected
+
+
+def verify_sources(repo, rows, *, check_packages=True):
     require(type(rows) is list and 3 <= len(rows) <= 1024)
     catalogs = {}
     admissions = {}
     pins = {}
-    admission_paths = {admission for _, admission in CATALOG_PROFILES.values()}
     for row in rows:
-        require(type(row) is dict and set(row) == {"path", "bytes", "sha256"})
-        name = row["path"]
-        require(type(name) is str and name not in pins and "\\" not in name)
-        parts = name.split("/")
-        require(all(part not in ("", ".", "..") for part in parts) and not Path(name).is_absolute())
-        cap = 262144 if name in CATALOG_PROFILES else 2097152
-        require(type(row["bytes"]) is int and 0 <= row["bytes"] <= cap
-                and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
-        pins[name] = {"bytes": row["bytes"], "sha256": row["sha256"]}
-        data = checked(repo / name, cap)
-        require(pin(data) == pins[name])
+        name, details = source_pin_details(row)
+        require(name not in pins)
+        pins[name] = details
+        if not check_packages and name.startswith("node_modules/"):
+            continue
+        data = checked(repo / name, source_cap(name))
+        require(pin(data) == details)
         if name in CATALOG_PROFILES:
-            catalogs[name] = json.loads(data)
-        elif name in admission_paths:
+            catalogs[name] = data
+        elif name in ADMISSION_PATHS:
             admissions[name] = data
-    require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
-             PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
-             OBSERVER_PREPARATION, RPC_FIXTURE_CONTRACT, RPC_FIXTURE_SERVER, OBSERVATION_PRODUCER, OBSERVATION_PRODUCER_CORE,
-             "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
-             *CATALOG_PROFILES, *admission_paths}.issubset(pins))
-    for path, catalog in catalogs.items():
+    require(REQUIRED_SOURCES.issubset(pins))
+    for path, raw in catalogs.items():
         entry, admission_path = CATALOG_PROFILES[path]
         admission = admissions[admission_path]
         expected = pins[path]
@@ -240,28 +278,32 @@ def verify_sources(repo, rows):
                 == [str(expected["bytes"]).encode("ascii")])
         require(re.findall(rb"^const CATALOG_SHA256 = '([0-9a-f]{64})';\r?$", admission, re.MULTILINE)
                 == [expected["sha256"].encode("ascii")])
-        require(type(catalog) is dict and type(catalog.get("version")) is int and catalog["version"] == 1
-                and type(catalog.get("rows")) is list and 1 <= len(catalog["rows"]) <= 1024)
-        selected = set()
-        folded_paths = set()
-        for row in catalog["rows"]:
-            require(type(row) is dict and type(row.get("path")) is str
-                    and type(row.get("bytes")) is int and 0 <= row["bytes"] <= 1048576)
-            name = row["path"]
-            folded = name.lower()
-            require(name in pins and folded not in folded_paths
-                    and pins[name] == {key: row.get(key) for key in ("bytes", "sha256")})
-            selected.add(name)
-            folded_paths.add(folded)
-        require(entry in selected and "package.json" in selected)
-        # Each runtime resolves package scopes against its own catalog.
-        scopes = {str(parent / "package.json") for name in selected for parent in PurePosixPath(name).parents}
-        for scope in sorted(scopes - selected):
-            try:
-                (repo / scope).lstat()
-            except FileNotFoundError:
-                continue
-            require(False)
+        selected = catalog_selection(raw, entry)
+        require(all(pins.get(name) == details for name, details in selected.items()))
+        # Each runtime resolves package scopes against its own catalog. The
+        # source plan defers installed package and package-scope observations.
+        scopes = {str(parent / "package.json") for name in selected
+                  if check_packages or not name.startswith("node_modules/") for parent in PurePosixPath(name).parents}
+        for scope in sorted(scopes - selected.keys()):
+            require(optional_lstat(repo / scope) is None)
+
+
+def source_pin_plan(repo):
+    """Derive the candidate source list from the two fixed catalogs."""
+    pins = {}
+    for path, (entry, _) in CATALOG_PROFILES.items():
+        raw = checked(repo / path, source_cap(path))
+        pins[path] = pin(raw)
+        for name, details in catalog_selection(raw, entry).items():
+            require(name == "package.json" or name.startswith(("src/", "node_modules/")))
+            require(pins.setdefault(name, details) == details)
+    for name in sorted(REQUIRED_SOURCES - pins.keys()):
+        pins[name] = pin(checked(repo / name, source_cap(name)))
+    require(len({name.lower() for name in pins}) == len(pins))
+    rows = [dict(path=name, **pins[name]) for name in sorted(pins)]
+    verify_sources(repo, rows, check_packages=False)
+    return rows
+
 
 def fixture_paths(scratch, data):
     # A future approved synthetic fixture may only select databases inside
@@ -1011,33 +1053,60 @@ def unique_manifest_members(pairs):
     return value
 
 
-def read_manifest(scratch, manifest_path, expected_digest):
-    require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid() and scratch.stat().st_mode & 0o077 == 0)
-    require(manifest_path.parent == scratch)
-    raw = checked(manifest_path, 262144, True)
-    manifest_pin = pin(raw)
-    require(manifest_pin["sha256"] == expected_digest)
-    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_manifest_members)
+def validate_manifest(manifest):
     require(type(manifest) is dict
             and set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
-            and type(manifest["version"]) is int and manifest["version"] == 11)
+            and type(manifest["version"]) is int and manifest["version"] == MANIFEST_VERSION)
     require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
     require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
     node = manifest["node"]
     require(type(node) is dict and set(node) == {"path", "bytes", "sha256"}
-            and type(node["path"]) is str and type(node["bytes"]) is int and 0 < node["bytes"] <= 268435456
-            and type(node["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", node["sha256"]) is not None)
+            and type(node["path"]) is str and "\0" not in node["path"])
+    node_path = Path(node["path"])
+    require(node_path.is_absolute() and str(node_path) == node["path"] and ".." not in node_path.parts)
+    require_pin({key: node[key] for key in ("bytes", "sha256")}, 1, 268435456)
+
+
+def read_manifest(scratch, manifest_path, expected_digest):
+    require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid() and scratch.stat().st_mode & 0o077 == 0)
+    require(manifest_path.parent == scratch)
+    raw = checked(manifest_path, MANIFEST_CAP, True)
+    manifest_pin = pin(raw)
+    require(manifest_pin["sha256"] == expected_digest)
+    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_manifest_members)
+    validate_manifest(manifest)
     return manifest, manifest_pin
 
 
-def read_fixture_inputs(scratch, pins):
-    require(type(pins) is dict and set(pins) == set(FILES))
+def require_fixture_pins(fixtures):
+    require(type(fixtures) is dict and set(fixtures) == set(FILES))
+    for name, cap in CAPS.items():
+        require_pin(fixtures[name], 1, cap)
     for name, (minimum, maximum) in PRIVATE_FIXTURE_SIZES.items():
-        row = pins[name]
-        require(type(row) is dict and set(row) == {"bytes", "sha256"}
-                and type(row["bytes"]) is int and minimum <= row["bytes"] <= maximum
-                and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
-        require(checked_stat(scratch / FILES[name], maximum, True).st_size == row["bytes"])
+        require_pin(fixtures[name], minimum, maximum)
+
+
+def prepare_candidate_manifest(repo, selection):
+    require(type(selection) is dict and set(selection) == {
+        "version", "node", "bootstrapMs", "totalMs", "fixturePins", "sourcePinsSha256",
+    } and type(selection["version"]) is int and selection["version"] == 1)
+    require_fixture_pins(selection["fixturePins"])
+    manifest = dict(version=MANIFEST_VERSION, repository=str(repo), sourcePins=[],
+                    **{key: selection[key] for key in ("node", "bootstrapMs", "totalMs", "fixturePins")})
+    validate_manifest(manifest)
+    require(type(selection["sourcePinsSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", selection["sourcePinsSha256"]) is not None)
+    rows = source_pin_plan(repo)
+    require(pin(canonical_line(rows))["sha256"] == selection["sourcePinsSha256"])
+    manifest["sourcePins"] = rows
+    raw = canonical_line(manifest)
+    require(len(raw) <= MANIFEST_CAP)
+    return raw
+
+
+def read_fixture_inputs(scratch, pins):
+    require_fixture_pins(pins)
+    for name, (_, maximum) in PRIVATE_FIXTURE_SIZES.items():
+        require(checked_stat(scratch / FILES[name], maximum, True).st_size == pins[name]["bytes"])
     data = {}
     for name, cap in CAPS.items():
         value = checked(scratch / FILES[name], cap, True)
@@ -1048,6 +1117,22 @@ def read_fixture_inputs(scratch, pins):
 
 def main():
     args = sys.argv[1:]
+    if args == ["--source-pin-plan"]:
+        rows = source_pin_plan(Path(__file__).resolve().parents[1])
+        packages = sum(row["path"].startswith("node_modules/") for row in rows)
+        print(canonical_line(dict(version=1, status="SOURCE_PIN_PLAN_MATCHED", sourcePins=rows,
+                                  sourcePinsSha256=pin(canonical_line(rows))["sha256"],
+                                  sourceFilesChecked=len(rows) - packages, packagePinsDeclared=packages,
+                                  packageFilesChecked=0, applicationProgramsExecuted=0)).decode("utf-8"), end="")
+        return
+    if len(args) == 3 and args[:2] == ["--prepare-candidate-manifest", "--selection-sha256"]:
+        require(re.fullmatch(r"[a-f0-9]{64}", args[2]) is not None)
+        raw = sys.stdin.buffer.read(MANIFEST_CAP + 1)
+        require(0 < len(raw) <= MANIFEST_CAP and pin(raw)["sha256"] == args[2])
+        selection = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_manifest_members)
+        manifest = prepare_candidate_manifest(Path(__file__).resolve().parents[1], selection)
+        require(sys.stdout.buffer.write(manifest) == len(manifest))
+        return
     require(len(args) == 4 and args[0] in ("--check-candidate", "--execute-candidate")
             and args[2] == "--manifest-sha256" and re.fullmatch(r"[a-f0-9]{64}", args[3]) is not None)
     check_only = args[0] == "--check-candidate"
