@@ -246,6 +246,14 @@ checkpoint. The writer compares the exact funding envelope with its
 readback before committing. Only a confirmed funding transition updates
 the comparison value. A rollback preserves the previous value.
 
+Taking ownership must also preserve every grant's request history. V6
+compares a private digest of the ordered original, intent, quarantine and
+response checksums before and after the epoch change. A stopped result
+reader compares each scan with its opening digest, even for a key it has
+never read. This catches loss of a complete request or a different valid
+result at the same key without another query. An active writer can still
+append records after opening. No history digest is persisted by this check.
+
 An unexpected change stops the operation and quarantines that handle,
 even if the replacement checkpoint has valid checksums for the same
 payment. The comparison ends at close. Reopening still requires independent
