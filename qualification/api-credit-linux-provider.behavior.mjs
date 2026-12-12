@@ -10,6 +10,7 @@ import { createApiCreditModuleSourceGuard } from '../src/api-credit-module-sourc
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
+import { captureOriginalSelectedFundingJournalBinding } from '../src/official-funding-post-original-journal-observation.js';
 import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnteredRecord, createOfficialFundingPostObservationRecord,
   createOfficialFundingPostOutcomeRecord } from '../src/official-funding-post-custody-record.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
@@ -22,6 +23,8 @@ import { projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-cr
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
   apiCreditFundingAckLossCutpointPin as fundingLossPin,
+  apiCreditFundingAckLossJournalOriginalSha256 as fundingJournalPin,
+  readApiCreditFundingAckLossJournal as readFundingJournal,
   readApiCreditFundingAckLossPayerFunding as readLostPayer, readApiCreditFundingAckLossProviderIntake as readLostIntake,
   readApiCreditProviderAcceptanceIntake as readIntake } from './api-credit-linux-provider-contract.mjs';
 
@@ -367,6 +370,45 @@ check('linux-provider-intake-probe-requires-the-same-original-and-settled-histor
     { rows: [{ ...row, issue: { ...row.issue, frame: { ...issuedFrame, paymentRequiredHeader: originalHeader } } }], outcome },
   ]) assert.throws(() => read(candidate));
 });
+check('funding loss matches only the selected journal original and keeps settlement evidence separate', async () => {
+  const { input, provider, profile, originalHeader, issuedFrame } = await fundingIntakeFixture();
+  const payload = JSON.parse(Buffer.from(originalHeader, 'base64'));
+  const challenge = JSON.parse(Buffer.from(issuedFrame.paymentRequiredHeader, 'base64'));
+  const { original } = captureOriginalSelectedFundingJournalBinding(payload, payload.accepted, challenge);
+  const expectedDigest = sha256Hex(original);
+  assert.equal(fundingJournalPin(provider), expectedDigest);
+  const at = '2026-12-12T00:00:00.000Z';
+  const included = { ...original, evidenceState: 'MOMENTUM_INCLUDED', deliveryState: 'NONE', cachedResponse: null,
+    momentumEvidence: { observedAt: at, confirmationDetail: {
+      numConfirmations: payload.accepted.extra.minimumMomentumConfirmations, momentumHeight: 2,
+      momentumHash: 'a'.repeat(64), momentumTimestamp: 1000,
+    } }, createdAt: at, updatedAt: at };
+  const unknown = { ...included, evidenceState: 'SUBMISSION_OUTCOME_UNKNOWN', momentumEvidence: null };
+  const select = (records, revision = records.length ? 2 : 0, schemaVersion = 1) => F(() =>
+    Promise.resolve({ records, revision, schemaVersion }));
+  const none = await readFundingJournal(provider, 'PENDING', F(options => {
+    assert.deepEqual(options, profile.journal);
+    return select([])();
+  }));
+  assert.deepEqual([none.records, none.revision, none.evidenceState, none.recordSha256], [0, 0, null, null]);
+  await assert.rejects(readFundingJournal(provider, 'PENDING', F(() => assert.fail('journal read repeated'))));
+  const pending = await readFundingJournal(capture(input), 'PENDING', select([unknown]));
+  assert.equal(pending.evidenceState, 'SUBMISSION_OUTCOME_UNKNOWN');
+  assert.equal(pending.originalSha256, expectedDigest);
+  const settled = await readFundingJournal(capture(input), 'SETTLED', select([included]));
+  assert.equal(settled.recordSha256, sha256Hex(included));
+  assert.equal(settled.currentCanonicality, 'NOT_ESTABLISHED');
+  const shallow = { ...included, momentumEvidence: { ...included.momentumEvidence,
+    confirmationDetail: { ...included.momentumEvidence.confirmationDetail, numConfirmations: 1 } } };
+  for (const [phase, read] of [
+    ['SETTLED', select([])], ['SETTLED', select([unknown])], ['SETTLED', select([shallow])],
+    ['PENDING', select([], 1)], ['PENDING', select([unknown], 2, 2)], ['PENDING', select([unknown, unknown])],
+    ['PENDING', select([{ ...unknown, transactionHash: 'f'.repeat(64) }])],
+    ['PENDING', select([{ ...unknown, signedAccountBlock: { ...unknown.signedAccountBlock, data: '' } }])],
+    ['PENDING', select([{ ...unknown, deliveryState: 'DELIVERED' }])],
+  ]) await assert.rejects(readFundingJournal(capture(input), phase, read));
+});
+
 check('funding loss provider withholds only its selected original BOUND reply and binds the retained row', async () => {
   const { input, provider, originalPayment, originalHeader, row, pending, entered } = await fundingIntakeFixture();
   const payload = { providerProfile: input.providerProfile, originalPayment,

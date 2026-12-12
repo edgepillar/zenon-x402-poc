@@ -474,10 +474,26 @@ def validate_funding_ack_loss_observation(raw, expectation):
                  selectionDigest=expectation["signerSelectionDigest"], providerSelectionDigest=expectation["providerSelectionDigest"],
                  snapshotAtomicAcrossStores=False, authority="NONE", maySubmitFunding=False, mayActivateGrant=False,
                  mayDispatchService=False, G2Acceptance="NOT_ESTABLISHED")
-    sections = {"ledger", "providerIntake", "payerFunding", "spending", "signer"}
+    sections = {"ledger", "providerIntake", "settlementJournal", "payerFunding", "spending", "signer"}
     require(set(observed) == set(fixed) | sections
             and canonical_line({name: observed[name] for name in fixed}) == canonical_line(fixed))
     validate_provider_intake(observed["providerIntake"], expectation, acknowledgement_lost=True)
+    journal = observed["settlementJournal"]
+    selected_journal = dict(status="FUNDING_ACK_LOSS_SETTLEMENT_JOURNAL_MATCHED", schemaVersion=1,
+                            originalSha256=expectation["fundingJournalOriginalSha256"], authority="NONE",
+                            currentCanonicality="NOT_ESTABLISHED")
+    require(type(journal) is dict and set(journal) == set(selected_journal) | {"revision", "records", "evidenceState", "recordSha256"}
+            and canonical_line({name: journal[name] for name in selected_journal}) == canonical_line(selected_journal)
+            and type(journal["revision"]) is int and 0 <= journal["revision"] <= 9007199254740991
+            and type(journal["records"]) is int and journal["records"] in (0, 1))
+    if journal["records"] == 0:
+        require(observed["providerIntake"]["officialPhase"] == "PENDING"
+                and journal["revision"] == 0 and journal["evidenceState"] is None and journal["recordSha256"] is None)
+    else:
+        require(journal["revision"] > 0 and type(journal["recordSha256"]) is str
+                and re.fullmatch(r"[a-f0-9]{64}", journal["recordSha256"])
+                and journal["evidenceState"] in ("VALIDATED", "SUBMISSION_OUTCOME_UNKNOWN", "SUBMISSION_ACKNOWLEDGED", "MOMENTUM_INCLUDED")
+                and (observed["providerIntake"]["officialPhase"] != "SETTLED" or journal["evidenceState"] == "MOMENTUM_INCLUDED"))
     expected_payer = dict(status="FUNDING_ACK_LOSS_PAYER_ORIGINAL_MATCHED", localStatus="OUTCOME_UNKNOWN", revision=3,
                           paymentHash=expectation["transactionHash"], fundingCheckpointSha256=expectation["fundingCheckpointSha256"],
                           serviceRecordsAbsent=True, ambiguityLatched=True, storeCloseObserved=True, authority="NONE")
@@ -1209,7 +1225,11 @@ def main():
         run_commands, run_replies = funding_ack_loss_plan(commands, expected, funding_pins)
     elif service_loss:
         run_commands, run_replies = service_commit_loss_plan(commands, expected, service_pins)
-    max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]
+    provider_profile = json.loads(data["providerProfile"])
+    max_provider_state = provider_profile["serviceStore"]["maxStateBytes"]
+    if funding_loss:
+        journal_original_sha256 = preflight["fundingAckLossJournalOriginalSha256"]
+        require(type(journal_original_sha256) is str and re.fullmatch(r"[a-f0-9]{64}", journal_original_sha256))
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)
             and preflight["afterBuyerReply"] == FUNDING_SUBMIT_INDEX
@@ -1321,7 +1341,7 @@ def main():
         Path(recovery_profile["payerOptions"]["databasePath"]),
         Path(recovery_profile["backendOptions"]["databasePath"]),
         Path(signer_profile["spendingFile"]["storageProfile"]["databasePath"]),
-        Path(json.loads(data["providerProfile"])["intakeStore"]["databasePath"]),
+        Path(provider_profile["intakeStore"]["databasePath"]),
     )
     first_request = json.loads(commands[FIRST_SERVICE_REPLY])["input"]
     ledger_expectation = dict(signerSelectionDigest=preflight["signerSelectionDigest"],
@@ -1351,6 +1371,9 @@ def main():
         validate_funding_ack_loss_stop(run, provider.report, provider.cutpoint, funding_pins, cutpoint_pin,
                                        ledger_expectation["transactionHash"])
         ledger_expectation["fundingAmount"] = purchase["terms"]["requirement"]["amount"]
+        ledger_expectation["fundingJournalOriginalSha256"] = journal_original_sha256
+        journal_directory = Path(provider_profile["journal"]["directory"])
+        recovery_files += (journal_directory / "settlement-journal.json", journal_directory / ".settlement-journal.initialized")
         selected_files = sample_files()
         observed = read_ledger(FUNDING_ACK_LOSS_LEDGER_STAGE)
         intake = observed["providerIntake"]

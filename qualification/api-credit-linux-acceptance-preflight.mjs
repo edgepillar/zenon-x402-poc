@@ -9,7 +9,7 @@ import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-cr
 import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { apiCreditOfferRefusalNegativeSelection, captureApiCreditOfferRefusalAcceptanceSelection } from './api-credit-linux-offer-refusal-contract.mjs';
 import { apiCreditNegativeAcceptanceProviderSelection } from './api-credit-linux-negative-contract.mjs';
-import { apiCreditFundingAckLossCutpointPin } from './api-credit-linux-provider-contract.mjs';
+import { apiCreditFundingAckLossCutpointPin, apiCreditFundingAckLossJournalOriginalSha256 } from './api-credit-linux-provider-contract.mjs';
 import { predictFixtureGrantIdentity, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
 
 // The full acceptance codec validates these command frames first. Exact
@@ -65,6 +65,7 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   };
   return { ...summary, observerPreparationPin, predictedGrantId, minimumProviderStateBytes,
     fundingAckLossCutpointPin: apiCreditFundingAckLossCutpointPin(provider),
+    fundingAckLossJournalOriginalSha256: apiCreditFundingAckLossJournalOriginalSha256(provider),
     originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
     fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt } };
 }

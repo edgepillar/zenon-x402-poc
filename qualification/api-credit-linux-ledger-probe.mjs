@@ -9,7 +9,8 @@ import { apiCreditSignerAcceptanceLedgerOptions,
   readApiCreditAcceptanceSignerSpending, readApiCreditFundingAckLossSignerSpending,
   readApiCreditSignerFundingAckLossLedger, readApiCreditSignerServiceCommitLossLedger } from './api-credit-linux-signer-contract.mjs';
 import { captureApiCreditProviderLedgerProbeEnvelope, readApiCreditFundingAckLossPayerFunding,
-  readApiCreditFundingAckLossProviderIntake, readApiCreditProviderAcceptanceIntake } from './api-credit-linux-provider-contract.mjs';
+  readApiCreditFundingAckLossJournal, readApiCreditFundingAckLossProviderIntake,
+  readApiCreditProviderAcceptanceIntake } from './api-credit-linux-provider-contract.mjs';
 import { captureApiCreditOperatorUtcDay } from '../src/api-credit-operator-clock.js';
 
 async function probe() {
@@ -87,9 +88,17 @@ async function probe() {
   }));
   requireOpening();
   if (fundingAckLoss) {
+    const { SettlementJournal } = await import('../src/settlement-journal.js');
+    const settlementJournal = await readApiCreditFundingAckLossJournal(envelope.provider, providerIntake.officialPhase,
+      Object.freeze(async options => {
+        requireOpening();
+        const original = await new SettlementJournal({ ...options, existingOnly: true }).load();
+        requireOpening();
+        return original;
+      }));
     const stopped = Object.freeze({ version: 1, status: 'FUNDING_ACK_LOSS_STOPPED_ORIGINAL_OBSERVATIONS_MATCHED',
       selectionDigest: selection.summary.selectionDigest, providerSelectionDigest: envelope.provider.summary.selectionDigest,
-      ledger: { ...observation, atomicSnapshot: true }, providerIntake, payerFunding: payerHistory,
+      ledger: { ...observation, atomicSnapshot: true }, providerIntake, settlementJournal, payerFunding: payerHistory,
       spending: retained.spending, signer: retained.signer, snapshotAtomicAcrossStores: false, authority: 'NONE',
       maySubmitFunding: false, mayActivateGrant: false, mayDispatchService: false, G2Acceptance: 'NOT_ESTABLISHED' });
     process.stdout.write(canonicalJson(stopped) + '\n');

@@ -296,8 +296,13 @@ the exact unknown-close marker. The provider accepts
 only close, then emits its stop receipt. The parent compares the receipt's
 BOUND row digest and official record hash with a single stopped read-only
 observation of the same files. The candidate stops before observer preparation,
-grant activation or any service command. Real Linux funding
-acknowledgement-loss acceptance and full G2 acceptance remain
+grant activation or any service command. The same stopped probe reads the
+existing settlement journal and verifies any retained record against the exact
+original payment and untouched delivery state. An official settled outcome
+requires a journaled inclusion meeting the original confirmation threshold.
+An official pending outcome may have no journal entry. The parent checks the
+journal state and initialization marker identities across the probe. Real
+Linux funding acknowledgement-loss acceptance and full G2 acceptance remain
 `NOT_ESTABLISHED`.
 
 ## Future managed invocation

@@ -12,6 +12,8 @@ import { captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
 import { decodeB64Json } from '../src/x402-wire.js';
+import { captureOriginalSelectedFundingJournalBinding,
+  projectOriginalSelectedFundingJournalSnapshot } from '../src/official-funding-post-original-journal-observation.js';
 import { consumeApiCreditFundingInspectionProfile, decodeApiCreditFundingInspectionProfile,
   releaseApiCreditFundingInspectionProfile } from '../src/api-credit-funding-inspection-profile.js';
 import { runApiCreditFundingSnapshotInspection } from '../src/api-credit-funding-inspection-owner.js';
@@ -137,8 +139,9 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       selectedBuyerReadProfile:run.operatorBootstrapVersion===3?'LOOPBACK_QUALIFICATION_V1':'PUBLIC_PINNED_READS',
       buyerPublicReadFallback:false,publicReadRoutePolicyChanged:false});
     const token=F({providerAcceptanceVersion:1,summary});
-    STATES.set(token,{plan,signer,intake,originalPayment,providerProfile:c.providerProfile,payerOptions:JSON.parse(c.recoveryProfile).payerOptions,
-      intakeReadEntered:false,payerReadEntered:false});return token;
+    STATES.set(token,{plan,signer,intake,originalPayment,journal:provider.journal,providerProfile:c.providerProfile,
+      payerOptions:JSON.parse(c.recoveryProfile).payerOptions,
+      intakeReadEntered:false,payerReadEntered:false,journalReadEntered:false});return token;
   }catch{fail(stage);}
 }
 export function apiCreditProviderAcceptancePlan(token){if(arguments.length!==1)fail();return state(token).plan;}
@@ -164,6 +167,55 @@ export function apiCreditFundingAckLossCutpointPin(token) {
   const selection = state(token);
   return fundingCutpointPin(selection.intake, selection.providerProfile, token.summary.selectionDigest,
     token.summary.fundingAckLossTranscriptPins.submitCommand);
+}
+
+function fundingJournalBinding(intake) {
+  const caps = { maxDecodedBytes: 4096, maxEncodedBytes: 5464 };
+  const payload = decodeB64Json(intake.checkpoint.originalBytes.paymentPayload, caps);
+  const challenge = decodeB64Json(intake.issuedHeader, caps);
+  return captureOriginalSelectedFundingJournalBinding(payload, payload.accepted, challenge);
+}
+
+export function apiCreditFundingAckLossJournalOriginalSha256(token) {
+  if (arguments.length !== 1) fail('FUNDING_ACK_LOSS_JOURNAL');
+  return hash(canonicalJson(fundingJournalBinding(state(token).intake).original));
+}
+
+/** Interpret the existingOnly journal's validated read after provider exit. */
+export async function readApiCreditFundingAckLossJournal(token, officialPhase, readSnapshot) {
+  const stage = 'FUNDING_ACK_LOSS_JOURNAL';
+  if (arguments.length !== 3 || !['PENDING', 'SETTLED'].includes(officialPhase)
+      || typeof readSnapshot !== 'function' || types.isProxy(readSnapshot) || !Object.isFrozen(readSnapshot)) fail(stage);
+  const selected = state(token);
+  if (selected.journalReadEntered) fail(stage);
+  selected.journalReadEntered = true;
+  const binding = fundingJournalBinding(selected.intake);
+  const { schemaVersion, revision, records } = fields(await readSnapshot(selected.journal),
+    ['schemaVersion', 'revision', 'records']);
+  // This fixed FRESH journal starts at v1. Tombstoning would upgrade it to v2.
+  if (schemaVersion !== 1 || !Number.isSafeInteger(revision) || !Array.isArray(records)
+      || types.isProxy(records) || records.length > 1 || Reflect.ownKeys(records).length !== records.length + 1) fail(stage);
+  let evidenceState = null, recordSha256 = null;
+  if (records.length === 0) {
+    if (revision !== 0 || officialPhase !== 'PENDING') fail(stage);
+  } else {
+    if (revision < 1) fail(stage);
+    const identity = Object.keys(binding.original);
+    const record = fields(Object.getOwnPropertyDescriptor(records, '0')?.value,
+      [...identity, 'evidenceState', 'momentumEvidence', 'deliveryState', 'cachedResponse', 'createdAt', 'updatedAt']);
+    same(Object.fromEntries(identity.map(key => [key, record[key]])), binding.original);
+    evidenceState = record.evidenceState;
+    if (record.deliveryState !== 'NONE' || record.cachedResponse !== null) fail(stage);
+    if (evidenceState === 'SUBMISSION_ACKNOWLEDGED' || evidenceState === 'MOMENTUM_INCLUDED') {
+      const projected = projectOriginalSelectedFundingJournalSnapshot({ revision, kind: 'record', entry: record }, binding);
+      if (officialPhase === 'SETTLED' && !projected.success) fail(stage);
+    } else if (officialPhase !== 'PENDING' || record.momentumEvidence !== null
+        || !['VALIDATED', 'SUBMISSION_OUTCOME_UNKNOWN'].includes(evidenceState)) fail(stage);
+    recordSha256 = hash(canonicalJson(record));
+  }
+  return F({ status: 'FUNDING_ACK_LOSS_SETTLEMENT_JOURNAL_MATCHED', schemaVersion, revision, records: records.length,
+    originalSha256: hash(canonicalJson(binding.original)), evidenceState, recordSha256,
+    authority: 'NONE', currentCanonicality: 'NOT_ESTABLISHED' });
 }
 
 /** Independently reconstruct the provider's one selected original without

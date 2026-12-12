@@ -193,6 +193,12 @@ def funding_loss_reply_fixture(command_id, transaction_hash):
                             inclusion="NOT_ESTABLISHED", grant="NOT_ESTABLISHED", serviceDelivery="NOT_ESTABLISHED"))
 
 
+def funding_loss_journal_fixture(original_sha256):
+    return dict(status="FUNDING_ACK_LOSS_SETTLEMENT_JOURNAL_MATCHED", schemaVersion=1, revision=2, records=1,
+                originalSha256=original_sha256, evidenceState="SUBMISSION_OUTCOME_UNKNOWN", recordSha256="b" * 64,
+                authority="NONE", currentCanonicality="NOT_ESTABLISHED")
+
+
 def service_loss_fixture(scope):
     expectation = dict(providerSelectionDigest="2" * 64, ledgerSelectionDigest="3" * 64, totalUnits=120,
                        grantId="declared-grant", requestId="declared-first-request", transactionHash="5" * 64,
@@ -361,12 +367,14 @@ class ExchangeTests(unittest.TestCase):
         encode, validate = scope["canonical_line"], scope["validate_funding_ack_loss_observation"]
         expectation = dict(signerSelectionDigest="1" * 64, providerSelectionDigest="2" * 64, ledgerSelectionDigest="3" * 64,
                            budgetSelectionDigest="4" * 64, transactionHash="5" * 64, purchaseRequirementsSha256="6" * 64,
-                           paymentPayloadSha256="7" * 64, fundingCheckpointSha256="8" * 64, fundingAmount="200")
+                           paymentPayloadSha256="7" * 64, fundingCheckpointSha256="8" * 64, fundingAmount="200",
+                           fundingJournalOriginalSha256="a" * 64)
         observed = dict(version=1, status="FUNDING_ACK_LOSS_STOPPED_ORIGINAL_OBSERVATIONS_MATCHED",
                         selectionDigest=expectation["signerSelectionDigest"], providerSelectionDigest=expectation["providerSelectionDigest"],
                         snapshotAtomicAcrossStores=False, authority="NONE", maySubmitFunding=False, mayActivateGrant=False,
                         mayDispatchService=False, G2Acceptance="NOT_ESTABLISHED",
                         providerIntake={**provider_intake_fixture(expectation), "officialObservations": 0, "officialPhase": "PENDING"},
+                        settlementJournal=funding_loss_journal_fixture(expectation["fundingJournalOriginalSha256"]),
                         payerFunding=dict(status="FUNDING_ACK_LOSS_PAYER_ORIGINAL_MATCHED", localStatus="OUTCOME_UNKNOWN",
                                           revision=3, paymentHash=expectation["transactionHash"],
                                           fundingCheckpointSha256=expectation["fundingCheckpointSha256"],
@@ -391,6 +399,9 @@ class ExchangeTests(unittest.TestCase):
         for name, changes in (
             ("ledger", {"grants": 1}), ("ledger", {"executions": 1}), ("ledger", {"selectionDigest": "0" * 64}),
             ("providerIntake", {"officialObservations": 1}), ("providerIntake", {"officialPhase": "EXHAUSTED"}),
+            ("providerIntake", {"officialPhase": "SETTLED"}),
+            ("settlementJournal", {"originalSha256": "f" * 64}), ("settlementJournal", {"schemaVersion": 2}),
+            ("settlementJournal", {"records": 2}), ("settlementJournal", {"revision": 0}),
             ("payerFunding", {"ambiguityLatched": False}), ("payerFunding", {"serviceRecordsAbsent": False}),
             ("payerFunding", {"paymentHash": "f" * 64}), ("spending", {"unresolved": 0, "spent": 1}),
             ("spending", {"dailyExposure": "0"}), ("spending", {"totalExposure": "201"}),
@@ -679,6 +690,8 @@ class ExchangeTests(unittest.TestCase):
         expected_pins = dict(commands=pin(b"".join(commands[:prefix_size])), submitCommand=pin(commands[prefix_size - 1]),
                              replies=pin(b"".join(selected_replies)), marker=pin(scope["SERVICE_COMMIT_LOSS_MARKER"]))
         cutpoint_pin = pin(b"selected cutpoint")
+        original_journal_digest = "a" * 64
+        journal_directory = scratch / "journal"
         data = dict.fromkeys(scope["CAPS"], b"declared")
         data.update(commands=b"".join(commands), runReplies=b"".join(replies), recoveryReply=replies[4],
                     providerActivation=line(dict(id="selected-activation"))[:-1],
@@ -686,6 +699,7 @@ class ExchangeTests(unittest.TestCase):
                                          purchaseExpectationJson=json.dumps(dict(terms=dict(totalUnits=120, expiresAt=1010000,
                                                                                            requirement=dict(amount="200")))))),
                     providerProfile=line(dict(serviceStore=dict(maxStateBytes=1048576),
+                                              journal=dict(directory=str(journal_directory)),
                                               intakeStore=dict(databasePath=str(scratch / "intake")))),
                     recoveryProfile=line(dict(payerOptions=dict(databasePath=str(scratch / "payer")),
                                               backendOptions=dict(databasePath=str(scratch / "provider")))),
@@ -699,7 +713,8 @@ class ExchangeTests(unittest.TestCase):
                          fundingWindow=FUNDING_WINDOW, signerSelectionDigest="d" * 64, budgetSelectionDigest="e" * 64,
                          ledgerSelectionDigest=expectation["ledgerSelectionDigest"], providerSelectionDigest=expectation["providerSelectionDigest"])
         if funding_loss:
-            preflight.update(fundingAckLossTranscriptPins=expected_pins, fundingAckLossCutpointPin=cutpoint_pin)
+            preflight.update(fundingAckLossTranscriptPins=expected_pins, fundingAckLossCutpointPin=cutpoint_pin,
+                             fundingAckLossJournalOriginalSha256=original_journal_digest)
         else:
             preflight["serviceCommitLossTranscriptPins"] = expected_pins
         data.update(credential=b"x" * 32, providerTls=b"synthetic TLS")
@@ -768,7 +783,8 @@ class ExchangeTests(unittest.TestCase):
             if funding_loss:
                 self.assertEqual(expected["fundingAmount"], "200")
                 self.assertEqual(expected["transactionHash"], expectation["transactionHash"])
-                return observed
+                self.assertEqual(expected["fundingJournalOriginalSha256"], original_journal_digest)
+                return {**observed, "settlementJournal": funding_loss_journal_fixture(original_journal_digest)}
             return scope["validate_service_loss_ledger_observation"](line(observed), expected)
 
         provider = SimpleNamespace(start=start, require_running=lambda: None,
@@ -777,6 +793,7 @@ class ExchangeTests(unittest.TestCase):
         save = Mock()
         mode = scope["FUNDING_ACK_LOSS_MODE" if funding_loss else "SERVICE_COMMIT_LOSS_MODE"]
         provider_process = Mock(return_value=provider)
+        sample_files = Mock(side_effect=lambda selected: selected)
         with (patch.dict(main.__globals__, {
             "sys": SimpleNamespace(platform="linux", argv=["harness", mode, str(scratch / "candidate.json")]),
             "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=os.getuid),
@@ -785,7 +802,7 @@ class ExchangeTests(unittest.TestCase):
             "verify_sources": Mock(), "fixture_paths": Mock(), "binary_pin": lambda _node: pin(b"node"),
             "bounded_stage": lambda *args: trace.append(args[6]), "ProviderProcess": provider_process,
             "prepare_provider_observer": lambda *_: trace.append("observer"), "exchange": exchange,
-            "ledger_stage": probe, "recovery_file_identities": lambda _: "selected files", "save": save, "print": Mock(),
+            "ledger_stage": probe, "recovery_file_identities": sample_files, "save": save, "print": Mock(),
         }), patch.object(Path, "is_dir", return_value=True), patch.object(Path, "mkdir"),
                 patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=os.getuid(), st_mode=0o700))):
             main()
@@ -796,6 +813,9 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(trace, ["preflight", "provider-journal", "provider-start", "funding-ack-loss",
                                      "provider-close", "provider-dispose", "funding-ack-loss-ledger"])
             self.assertEqual(save.call_args.args[1]["status"], "FUNDING_ACK_LOSS_OBSERVATIONS_MATCHED")
+            self.assertEqual(sample_files.call_count, 2)
+            self.assertEqual(sample_files.call_args.args[0][-2:],
+                             (journal_directory / "settlement-journal.json", journal_directory / ".settlement-journal.initialized"))
         else:
             self.assertEqual(trace, ["preflight", "provider-journal", "provider-start", "service-commit-loss", "observer",
                                      "provider-close", "provider-dispose", "service-loss-ledger-before", "recovery", "service-loss-ledger-after"])
