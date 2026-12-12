@@ -12,6 +12,13 @@ on:
       stress_after_durable:
         type: boolean
         default: false
+    outputs:
+      ownership_tree:
+        value: ${{ jobs.ownership-smoke.outputs.verified_tree }}
+      recovery_tree:
+        value: ${{ jobs.recovery-contracts.outputs.verified_tree }}
+      durable_tree:
+        value: ${{ jobs.integration.outputs.verified_tree }}
 
 permissions:
   contents: read
@@ -25,6 +32,8 @@ jobs:
     if: inputs.profile == 'automatic' || inputs.profile == 'ownership-smoke'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      verified_tree: ${{ steps.smoke_verified.outputs.tree }}
     steps:
       - name: Check out the selected revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
@@ -54,6 +63,7 @@ jobs:
           printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
 
       - name: Check same-original and distinct-original contention
+        id: smoke
         shell: bash
         run: |
           set -euo pipefail
@@ -62,10 +72,12 @@ jobs:
           bash scripts/test-native-integration.sh contention-smoke
 
       - name: Verify the checkout after contention
+        id: smoke_verified
         if: ${{ !cancelled() && steps.smoke_source.outcome == 'success' }}
         shell: bash
         env:
           EXPECTED_TREE: ${{ steps.smoke_source.outputs.source_tree }}
+          SMOKE_COMPLETE: ${{ steps.smoke.outcome == 'success' && steps.smoke.outputs.rounds_passed == '1' }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
@@ -73,12 +85,17 @@ jobs:
           worktree=$(git status --porcelain=v1 --untracked-files=all --ignored=matching)
           test -z "$worktree"
           printf 'verified-source-tree=%s\n' "$EXPECTED_TREE"
+          if [[ $SMOKE_COMPLETE == true ]]; then
+            printf 'tree=%s\n' "$EXPECTED_TREE" >> "$GITHUB_OUTPUT"
+          fi
 
   recovery-contracts:
     name: Recovery contracts (mocked stores and processes)
     if: inputs.profile == 'automatic' || inputs.profile == 'recovery-contracts'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      verified_tree: ${{ steps.recovery_verified.outputs.tree }}
     steps:
       - name: Check out the selected revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
@@ -108,13 +125,16 @@ jobs:
           printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
 
       - name: Run recovery contracts and the simulated exchange
+        id: recovery
         run: bash scripts/test-native-integration.sh recovery-contracts
 
       - name: Verify the checkout after the recovery contracts
+        id: recovery_verified
         if: ${{ !cancelled() && steps.recovery_source.outcome == 'success' }}
         shell: bash
         env:
           EXPECTED_TREE: ${{ steps.recovery_source.outputs.source_tree }}
+          RECOVERY_COMPLETE: ${{ steps.recovery.outcome == 'success' }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
@@ -122,12 +142,17 @@ jobs:
           worktree=$(git status --porcelain=v1 --untracked-files=all --ignored=matching)
           test -z "$worktree"
           printf 'verified-source-tree=%s\n' "$EXPECTED_TREE"
+          if [[ $RECOVERY_COMPLETE == true ]]; then
+            printf 'tree=%s\n' "$EXPECTED_TREE" >> "$GITHUB_OUTPUT"
+          fi
 
   integration:
     name: Durable SQLite and loopback HTTP
     if: inputs.profile == 'automatic' || inputs.profile == 'extended'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      verified_tree: ${{ steps.source.outputs.tree }}
     env:
       EXTENDED_RUN: ${{ inputs.profile == 'extended' }}
     steps:
@@ -246,6 +271,8 @@ jobs:
         shell: bash
         env:
           EXPECTED_TREE: ${{ steps.install.outputs.source_tree }}
+          REQUIRED_TESTS_COMPLETE: ${{ steps.sqlite_reopen.outcome == 'success' && steps.durable.outcome == 'success' }}
+          REQUIRED_STRESS_COMPLETE: ${{ !inputs.stress_after_durable || (steps.contention.outcome == 'success' && steps.contention.outputs.rounds_passed == '50') }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
@@ -253,6 +280,9 @@ jobs:
           git diff --quiet HEAD --
           worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching -- . ':(top,exclude)node_modules')
           test -z "$worktree"
+          if [[ $REQUIRED_TESTS_COMPLETE == true && $REQUIRED_STRESS_COMPLETE == true ]]; then
+            printf 'tree=%s\n' "$EXPECTED_TREE" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Summarize the selected integration checks
         if: ${{ always() }}

@@ -24,3 +24,28 @@ jobs:
       source_revision: ${{ github.sha }}
       profile: automatic
       stress_after_durable: ${{ github.event_name == 'push' }}
+
+  integration-verdict:
+    name: Automatic native integration verdict
+    needs: merge-candidate
+    if: ${{ always() }}
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all three verification receipts
+        shell: bash
+        env:
+          CHECK_RESULT: ${{ needs.merge-candidate.result }}
+          SOURCE_REVISION: ${{ github.sha }}
+          OWNERSHIP_TREE: ${{ needs.merge-candidate.outputs.ownership_tree }}
+          RECOVERY_TREE: ${{ needs.merge-candidate.outputs.recovery_tree }}
+          DURABLE_TREE: ${{ needs.merge-candidate.outputs.durable_tree }}
+        run: |
+          set -euo pipefail
+          if [[ $CHECK_RESULT != success || ! $OWNERSHIP_TREE =~ ^[0-9a-f]{40}$ ||
+                $RECOVERY_TREE != "$OWNERSHIP_TREE" || $DURABLE_TREE != "$OWNERSHIP_TREE" ]]; then
+            printf '%s\n' 'Automatic integration requires three completed checks of the same source tree.' >&2
+            exit 1
+          fi
+          printf 'verified-source-head=%s\nverified-source-tree=%s\n' "$SOURCE_REVISION" "$OWNERSHIP_TREE"

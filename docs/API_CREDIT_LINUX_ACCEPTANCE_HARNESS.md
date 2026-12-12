@@ -341,9 +341,12 @@ and new files elsewhere in the checkout, including ignored files.
 
 The requested integration workflow uses the same check definitions and
 reports under separate job names. Same-repository labels select the exact
-PR head. Use the automatic workflow's observed check names when reviewing
-branch protection. A requested or skipped check supplies no evidence for
-the automatic merge candidate.
+PR head. The **Automatic native integration verdict** requires successful
+automatic checks and the same verified source tree from contention, recovery
+and the durable suite. Each receipt requires its selected checks to complete,
+followed by source verification. For a push to `main`, the durable receipt
+also requires all 50 contention rounds. Use the observed verdict check name
+when reviewing branch protection.
 
 The 50-round contention test runs after the SQLite smoke and durable suite
 pass on a push to `main`, or during the explicit extended integration run.
