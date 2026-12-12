@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {source-tree|test [NODE_OPTIONS] FILE...|sqlite-store|contention-smoke|contention|recovery-contracts|linux-behavior|demos}' >&2
+  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {source-tree|test [NODE_OPTIONS] FILE...|sqlite-store|durable|contention-smoke|contention|recovery-contracts|linux-behavior|demos}' >&2
   exit 2
 }
 
@@ -162,6 +162,21 @@ run_required_tests() {
   '
 }
 
+run_durable_suite() {
+  printf 'Durable integration suite %s\n' "$2"
+  run_required_tests stream "$1" "$2"
+}
+
+run_required_durable() {
+  # The TAP summary includes nested cases. Keep each file in its own report.
+  run_durable_suite 71 test/service-credit-durable-execution-owner.test.js
+  run_durable_suite 17 test/service-credit-durable-http-session.test.js
+  run_durable_suite 18 test/service-credit-durable-http-integration.test.js
+  run_durable_suite 48 test/service-credit-durable-loopback-demo.test.js
+  run_durable_suite 24 test/service-credit-durable-local-load-pilot.test.js
+  run_durable_suite 27 test/service-credit-local-benchmark.test.js
+}
+
 run_recovery_suite() {
   printf 'Recovery contract suite %s\n' "$2"
   run_required_tests stream "$1" --no-experimental-sqlite --test-isolation=none "$2"
@@ -296,6 +311,10 @@ case ${1:-} in
   sqlite-store)
     [[ $# == 1 ]] || usage
     run_required_tests stream 150 test/service-credit-sqlite-store.test.js
+    ;;
+  durable)
+    [[ $# == 1 ]] || usage
+    run_required_durable
     ;;
   contention)
     [[ $# == 1 ]] || usage

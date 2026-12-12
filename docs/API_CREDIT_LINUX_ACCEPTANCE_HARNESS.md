@@ -394,7 +394,12 @@ directory before installing packages. The smoke check uses the pinned Node
 runtime and repository modules. A zero exit and the exact success marker are
 required before the job proceeds to dependency installation.
 The full SQLite store suite runs separately and must report at least 150
-passing tests with no skips. The durable receipt requires that suite to pass.
+passing tests with no skips. The `durable` command verifies the other six
+files separately. Minimum passing counts include nested tests and come from
+the selected source. They are 71 for execution ownership, 17 for HTTP
+sessions, 18 for HTTP integration, 48 for the loopback demo, 24 for the
+local load pilot and 27 for the benchmark tests. A short report or a skipped
+case in any file prevents the job from issuing its durable receipt.
 The durable job verifies the clean checkout before the smoke check, again
 before and after dependency installation, and at the end. Once installation
 has started, source verification permits the `node_modules` directory and

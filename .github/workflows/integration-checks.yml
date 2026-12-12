@@ -272,14 +272,7 @@ jobs:
       - name: Run the durable owner, HTTP and demo tests
         id: durable
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          bash scripts/test-native-integration.sh test \
-            test/service-credit-durable-execution-owner.test.js \
-            test/service-credit-durable-http-session.test.js \
-            test/service-credit-durable-http-integration.test.js \
-            test/service-credit-durable-loopback-demo.test.js \
-            test/service-credit-durable-local-load-pilot.test.js \
-            test/service-credit-local-benchmark.test.js
+        run: bash scripts/test-native-integration.sh durable
 
       - name: Run the funding observation producer regressions
         id: observer
