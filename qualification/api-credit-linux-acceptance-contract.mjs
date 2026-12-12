@@ -3,7 +3,8 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { decodeBuyerApiCreditCommand } from '../src/buyer-original-funding-command.js';
+import { decodeBuyerApiCreditCommand, encodeBuyerApiCreditCommand,
+  encodeBuyerApiCreditHandoffPaymentHashRefusal } from '../src/buyer-original-funding-command.js';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { captureApiCreditServiceCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
 import { decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
@@ -49,7 +50,8 @@ function shape(value, names) {
       || Object.keys(value).length !== names.length || names.some(name => !Object.hasOwn(value, name))) fail();
 }
 
-function requireHandoffPaymentPinCheck(handoff, prepared, resourceUrl) {
+function handoffPaymentRefusalPins(command, prepared, resourceUrl, maxLineBytes) {
+  const handoff = command.input;
   const retained = { resourceUrl, serializedCheckpoint: prepared.serializedCheckpoint,
     paymentRequiredHeader: prepared.paymentRequiredHeader };
   const accepted = captureOriginalFundingServiceHandoffRequest(handoff, retained);
@@ -67,10 +69,16 @@ function requireHandoffPaymentPinCheck(handoff, prepared, resourceUrl) {
   try {
     captureOriginalFundingServiceHandoffRequest(different, retained);
   } catch (error) {
-    if (error?.code === 'original_funding_service_handoff_request_rejected') return;
-    throw error;
+    if (error?.code !== 'original_funding_service_handoff_request_rejected') throw error;
+    const selected = { ...command, input: different };
+    return F({ command: textPin(encodeBuyerApiCreditCommand(selected, maxLineBytes)),
+      reply: textPin(encodeBuyerApiCreditHandoffPaymentHashRefusal(selected, maxLineBytes)) });
   }
   fail();
+}
+
+function textPin(text) {
+  return F({ bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
 }
 
 /** All expectations are supplied BEFORE launch. In particular, a prepare
@@ -130,7 +138,7 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
     if (handoff.originalPayment.serializedCheckpoint !== prepared.serializedCheckpoint
         || handoff.originalPayment.resourceUrl !== payerStore.resourceUrl
         || handoff.paymentRequiredHeader !== profile.paymentRequiredHeader) fail();
-    requireHandoffPaymentPinCheck(handoff, prepared, payerStore.resourceUrl);
+    const handoffRefusalPins = handoffPaymentRefusalPins(commands[3], prepared, payerStore.resourceUrl, limits.maxLineBytes);
     const service = [], requestIds = new Set();
     for (let i = 4; i <= 104; i++) {
       const c = commands[i], captured = captureApiCreditServiceCommand({ id: c.id,
@@ -166,10 +174,11 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
         || recovered.responseJson !== service[0].responseJson || recovered.cachedResult.resultCode !== service[0].resultCode
         || recovered.grantId !== commands[4].input.grantId || recovered.requestId !== commands[4].input.requestId) fail();
     const inputs = {};
-    for (const name of NAMES) inputs[name] = F({ bytes: Buffer.byteLength(texts[name]), sha256: createHash('sha256').update(texts[name]).digest('hex') });
+    for (const name of NAMES) inputs[name] = textPin(texts[name]);
     return F({ version: 1, status: 'PREFLIGHT_PASS', inputPins: F(inputs), commandFrames: 106, runReplyFrames: 105,
       distinctRequests: 100, exactReplays: 1, freshReadProcesses: 1, credentialProcesses: 1,
       receiptCodesDeferred: receiptTemplates === service.length, handoffPaymentPinCheck: 'EXACT_ACCEPTED_CHANGED_REFUSED_DATA',
+      handoffRefusalPins,
       candidatePinsAutomaticallyAdopted: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   } catch { fail(); }
   finally {

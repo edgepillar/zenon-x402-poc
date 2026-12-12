@@ -153,6 +153,9 @@ the command session emit a correlated `INPUT_REFUSED` frame with reason
 refusal before the first handoff custody read or grant query. The session
 stops after that frame. A separate native refusal observation remains
 required, including the actual output and process result.
+Preflight also pins the exact changed handoff command and expected refusal
+frame. The parent reconstructs both from the reviewed transcript and requires
+the two pins before the separate refusal scenario can advance.
 
 After pure preflight, the parent first runs the selected public-offer refusal
 attempt described below. Its specific marker, exit and EOF barrier must match
@@ -404,6 +407,25 @@ an owned task may invoke the following source candidate:
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \
   --execute-candidate "$SPV_TASK_SCRATCH/manifest.private.json"
 ```
+
+The separate payment-hash refusal candidate has its own explicit invocation
+and requires a fresh owned task and its own native approval.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --execute-handoff-payment-hash-refusal "$SPV_TASK_SCRATCH/manifest.private.json"
+```
+
+This candidate uses the same reviewed fixture and original funding prefix
+through BOUND. Its fourth and last buyer command is the preflight-pinned
+handoff with only the expected payment hash changed. It requires all four
+exact reply frames, EOF, the buyer's `CLOSE_UNKNOWN` marker and exit 4.
+The parent sends no provider activation and sends one provider CLOSE only
+after the terminal buyer observation matches. It requires the provider's
+exact CLOSE reply, EOF and exit 0. It writes
+`handoff-refusal-result.private.json` with both process observations and the
+manifest and frame pins. No service or recovery command is selected.
+The result keeps physical release and the full G1 and G2 verdicts open.
 
 No approved native invocation has occurred. The outer approved task-storage
 launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,

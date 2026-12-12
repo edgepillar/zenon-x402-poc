@@ -1010,6 +1010,78 @@ class ExchangeTests(unittest.TestCase):
     def test_one_reply_followed_by_close_can_finish(self):
         self.check_completion(1)
 
+    def test_terminal_handoff_requires_the_selected_frame_and_close_unknown_exit(self):
+        scope = self.harness.__globals__
+        line = scope["canonical_line"]
+        prefix = [line({"operation": "prepare"}), line({"operation": "commit"}), SUBMIT_COMMAND]
+        binding = {"paymentHash": "a" * 64}
+        original = dict(id="same-id", operation="handoff", input={"originalPayment": {"expectedPins": {"binding": binding}}})
+        positive = [b"prepared\n", b"committed\n", b"bound\n", b"original-handoff\n"]
+        pinned = [*prefix, line(original)]
+        binding["paymentHash"] = "0" + "a" * 63
+        expected_refusal = line(dict(version=1, id="same-id", operation="handoff", outcome="INPUT_REFUSED",
+                                     result=dict(reason="PAYMENT_HASH_MISMATCH", authority="NONE", serviceDelivery="NOT_ESTABLISHED")))
+        pins = {"command": scope["pin"](line(original)), "reply": scope["pin"](expected_refusal)}
+        commands, expected = scope["handoff_refusal_plan"](pinned, positive, pins)
+        self.assertEqual((commands, expected), ([*prefix, line(original)], [*positive[:3], expected_refusal]))
+        self.assertIn(b'"paymentHash":"' + b"a" * 64 + b'"', pinned[3])
+        with self.assertRaises(ValueError):
+            scope["handoff_refusal_plan"](pinned, positive, {**pins, "reply": scope["pin"](b"generic failure")})
+
+        window = dict(purchaseExpiresAtMs=6000, issuedAtSeconds=0, validUntilSeconds=6,
+                      maximumFutureSkewSeconds=0, maximumInitialAgeSeconds=6)
+        for case in ("complete", "missing refusal", "wrong correlation", "wrong exit", "wrong marker"):
+            with self.subTest(case=case):
+                steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
+                for command, reply in zip(commands, expected, strict=True):
+                    steps.extend((("command", command[:3]), ("command", command[3:])))
+                    if reply == expected_refusal and case == "missing refusal":
+                        continue
+                    if reply == expected_refusal and case == "wrong correlation":
+                        reply = reply.replace(b"same-id", b"else-id")
+                    steps.extend((("output", reply[:-1]), ("output", reply[-1:])))
+                marker = CLOSED if case == "wrong marker" else b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n"
+                ports = Transcript(steps + closed_streams(marker), exit_code=0 if case == "wrong exit" else 4)
+                config = dict(phase=scope["HANDOFF_REFUSAL_PHASE"], activate=True, funding_window=window)
+                if case == "complete":
+                    report = ports.exchange(self.harness, commands, expected, **config)
+                    self.assertEqual(report["status"], scope["HANDOFF_REFUSAL_STATUS"])
+                    self.assertEqual(report["commandsWritten"], 4)
+                    self.assertEqual(report["repliesMatched"], 4)
+                    self.assertEqual(report["childExit"], 4)
+                else:
+                    with self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, expected, **config)
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertEqual(ports.activations, 0)
+
+    def test_provider_requires_the_selected_activation_history_before_close(self):
+        scope = self.harness.__globals__
+        for activated in (False, True):
+            provider = scope["ProviderProcess"]("node", Path("/repo"), Path("/out"),
+                                               {"closeCommand": b"close\n", "closeReply": b"closed\n"}, 100, float("inf"), {})
+            provider.require_running = Mock()
+            provider.report.update(startupMatched=True, activationEntered=activated, activationMatched=activated,
+                                   repliesMatched=1 + int(activated), commandsWritten=int(activated))
+            provider.control_fd = 11
+            provider.child = SimpleNamespace(wait=Mock(return_value=0))
+
+            def observe(closing):
+                self.assertTrue(closing)
+                self.assertEqual(provider.waiting, b"closed\n")
+                self.assertEqual(provider.writers[11]["data"], b"close\n")
+                provider.report["repliesMatched"] += 1
+                provider.report["commandsWritten"] += 1
+                provider.errors = b"ISSUED_PROVIDER_CLOSED\n"
+
+            provider.observe = Mock(side_effect=observe)
+            with self.assertRaises(ValueError):
+                provider.close(activated=not activated)
+            provider.observe.assert_not_called()
+            provider.close(activated=activated)
+            provider.observe.assert_called_once_with(True)
+            self.assertEqual(provider.report["status"], "PROVIDER_PROCESS_PROTOCOL_PASS")
+
     def test_buyer_close_requires_exact_terminal_diagnostics(self):
         warning = (
             b"(node:1) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n"

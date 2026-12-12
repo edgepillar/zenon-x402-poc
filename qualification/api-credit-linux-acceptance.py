@@ -60,6 +60,9 @@ FUNDING_SPV_COMMANDS = {"funding-spv-local": "--observe", "funding-spv-bundle-ch
 FUNDING_SPV_INPUT_CAP = 256 * 1024
 FUNDING_SUBMIT_COMMAND = 2
 FIRST_SERVICE_REPLY = 4
+HANDOFF_REFUSAL_PHASE = "handoff-payment-hash-refusal"
+HANDOFF_REFUSAL_MODE = "--execute-" + HANDOFF_REFUSAL_PHASE
+HANDOFF_REFUSAL_STATUS = "HANDOFF_PAYMENT_HASH_REFUSAL_OBSERVED"
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
 NEGATIVE_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation", "negativeProfile")
@@ -96,6 +99,20 @@ def offer_refusal_plan(data):
     purchase["offer"]["offerVersion"] = selected["offerVersion"]
     run["purchaseExpectationJson"] = canonical_line(purchase).decode()[:-1]
     return canonical_line(run)[:-1]
+
+
+def handoff_refusal_plan(commands, expected, selected):
+    handoff = json.loads(commands[3])
+    require(handoff["operation"] == "handoff")
+    binding = handoff["input"]["originalPayment"]["expectedPins"]["binding"]
+    payment_hash = binding["paymentHash"]
+    require(type(payment_hash) is str and re.fullmatch(r"[a-f0-9]{64}", payment_hash) is not None)
+    binding["paymentHash"] = ("1" if payment_hash[0] == "0" else "0") + payment_hash[1:]
+    command = canonical_line(handoff)
+    reply = canonical_line(dict(version=1, id=handoff["id"], operation="handoff", outcome="INPUT_REFUSED",
+        result=dict(reason="PAYMENT_HASH_MISMATCH", authority="NONE", serviceDelivery="NOT_ESTABLISHED")))
+    require(selected == {"command": pin(command), "reply": pin(reply)})
+    return [*commands[:3], command], [*expected[:3], reply]
 
 
 def require(condition):
@@ -674,9 +691,13 @@ class ProviderProcess:
         require(self.report["repliesMatched"] == 2 and self.report["commandsWritten"] == 1)
         self.report["activationMatched"] = True
 
-    def close(self):
+    def close(self, *, activated=True):
         self.require_running()
-        require(self.report.get("activationMatched") is True and self.waiting is None and not self.writers)
+        require(self.waiting is None and not self.writers)
+        require(self.report["startupMatched"] is True and self.report["activationEntered"] is activated
+                and self.report.get("activationMatched", False) is activated
+                and self.report["commandsWritten"] == int(activated)
+                and self.report["repliesMatched"] == 1 + int(activated))
         self.report["closeEntered"] = True
         self.waiting = self.plan["closeReply"]
         self.writers[self.control_fd] = dict(data=self.plan["closeCommand"], offset=0, label="command")
@@ -686,7 +707,8 @@ class ProviderProcess:
         child_exit = self.child.wait(timeout=remaining)
         require(time.monotonic() < self.deadline and child_exit == 0
                 and bytes(self.errors) == b"ISSUED_PROVIDER_CLOSED\n"
-                and self.report["repliesMatched"] == 3 and self.report["commandsWritten"] == 2)
+                and self.report["repliesMatched"] == 2 + int(activated)
+                and self.report["commandsWritten"] == 1 + int(activated))
         self.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", outputEOF=True, closeMatched=True)
 
     def dispose(self):
@@ -745,9 +767,14 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     require(time.monotonic() < deadline)
     journal = name == "provider-journal"
     offer_refusal = name == "offer-refusal"
+    handoff_refusal = name == HANDOFF_REFUSAL_PHASE
     require(not journal or credential is None and not commands and peer is None)
     require(not offer_refusal or credential == b"" and not commands and not expected and peer is None)
-    if credential is not None and not offer_refusal:
+    if handoff_refusal:
+        require(credential is not None and peer is not None and receipts is None and prepare_observer is None
+                and funding_window is not None and len(commands) == len(expected) == 4)
+        require([json.loads(line)["operation"] for line in commands] == ["prepare", "commit", "submitFunding", "handoff"])
+    elif credential is not None and not offer_refusal:
         # The buyer acknowledges each command except the terminal close.
         require(0 < len(expected) == len(commands) - 1)
         close_command = json.loads(commands[-1])
@@ -758,7 +785,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                 and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
     require(prepare_observer is None or name == "run" and credential is not None and peer is not None)
     if funding_window is not None:
-        require(name == "run" and credential is not None and len(expected) > FUNDING_SUBMIT_COMMAND
+        require(name in ("run", HANDOFF_REFUSAL_PHASE) and credential is not None and len(expected) > FUNDING_SUBMIT_COMMAND
                 and json.loads(commands[FUNDING_SUBMIT_COMMAND])["operation"] == "submitFunding")
     writers = []
     child_ends = []
@@ -892,7 +919,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                 receipts.append(code)
                             report["repliesMatched"] += 1
                             if command_writer is not None and at + 1 < len(commands):
-                                if peer is not None and at == FUNDING_SUBMIT_COMMAND:
+                                if peer is not None and at == FUNDING_SUBMIT_COMMAND and not handoff_refusal:
                                     # BOUND provisions the observer. Commit the
                                     # independently selected evidence before ACTIVATE.
                                     if prepare_observer is not None:
@@ -909,12 +936,16 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         report["childExit"] = child.wait(timeout=remaining)
         require(time.monotonic() < deadline)
         marker = (b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if offer_refusal else
+                  b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n" if handoff_refusal else
                   b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n")
-        require(report["childExit"] == (1 if offer_refusal else 0)
+        require(report["childExit"] == (1 if offer_refusal else 4 if handoff_refusal else 0)
                 and bytes(errors) in (marker, sqlite_warning(child.pid) + marker))
         if peer is not None:
-            peer.require_running(); require(report.get("providerActivationMatchedBeforeHandoff") is True)
-        report.update(status="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" if offer_refusal else "PROCESS_PROTOCOL_PASS", outputEOF=True, stdoutBytes=sizes["stdout"], stderrBytes=sizes["stderr"])
+            peer.require_running()
+            require(report.get("providerActivationMatchedBeforeHandoff", False) is not handoff_refusal)
+        status = ("PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" if offer_refusal else
+                  HANDOFF_REFUSAL_STATUS if handoff_refusal else "PROCESS_PROTOCOL_PASS")
+        report.update(status=status, outputEOF=True, stdoutBytes=sizes["stdout"], stderrBytes=sizes["stderr"])
         if offer_refusal: report.update(credentialBytesProvided=0, commandFramesProvided=0, credentialEOFNotUsedAsRefusalEvidence=True)
         return report
     finally:
@@ -1205,10 +1236,10 @@ def main():
         print(canonical_line(rows).decode("utf-8"), end="")
         return
     require(len(sys.argv) == 3 and sys.argv[1] in (
-        "--check-installation", "--check-fixture-inputs", "--check-funding-spv-bundle", "--execute-candidate",
+        "--check-installation", "--check-fixture-inputs", "--check-funding-spv-bundle", "--execute-candidate", HANDOFF_REFUSAL_MODE,
     ))
     mode = sys.argv[1]
-    require(mode != "--execute-candidate" or sys.platform == "linux")
+    require(mode not in ("--execute-candidate", HANDOFF_REFUSAL_MODE) or sys.platform == "linux")
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
     manifest, manifest_pin = read_manifest(scratch, Path(sys.argv[2]))
     check_spv = mode == "--check-funding-spv-bundle"
@@ -1266,13 +1297,16 @@ def main():
                               "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
         return
     attempt = {"version": 1, "status": "UNKNOWN", "stage": "preflight", "inputSelection": input_selection}
+    if mode == HANDOFF_REFUSAL_MODE:
+        attempt["scenario"] = HANDOFF_REFUSAL_PHASE
     with fresh_file(outdir / "attempt.private.json") as report:
         try:
             execute_candidate(repo, node, scratch, outdir, manifest, data, spv, attempt=attempt, deadline=deadline)
             attempt.update(status="OBSERVATIONS_MATCHED", stage="complete")
         finally:
             write_json(report, attempt)
-    print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
+    print("API_CREDIT_LINUX_" + HANDOFF_REFUSAL_STATUS if mode == HANDOFF_REFUSAL_MODE else
+          "API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
 
 
 def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attempt, deadline):
@@ -1309,6 +1343,8 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     purchase = json.loads(json.loads(data["runProfile"])["purchaseExpectationJson"])
     funding_window = capture_funding_window(preflight["fundingWindow"])
     require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"])
+    refusal = (handoff_refusal_plan(commands, expected, preflight["handoffRefusalPins"])
+               if attempt.get("scenario") == HANDOFF_REFUSAL_PHASE else None)
     original = json.loads(commands[3])["input"]["originalPayment"]["serializedCheckpoint"]
     ledger_expectation = dict(selectionDigest=preflight["signerSelectionDigest"],
                               budgetSelectionDigest=preflight["budgetSelectionDigest"],
@@ -1374,36 +1410,54 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
-        attempt["stage"] = "buyer-run"
-        run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
-                       commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
-                       receipts=receipts, prepare_observer=prepare_observer, funding_window=funding_window)
-        require(run["status"] == "PROCESS_PROTOCOL_PASS" and run["childObservedLive"] is False
-                and run["providerObserverPreparedBeforeActivation"] is True and run["fundingWindowRefused"] is False
-                and run["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_COMMAND]))
-        require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
-        # No further buyer command, credential or economic operation. Three
-        # preselected service proof mutations run while this provider is live.
-        attempt["stage"] = "service-negatives"
-        verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
-        provider.require_running()
-        negative_payload = json.dumps({k: data[k].decode("utf-8") for k in NEGATIVE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
-        bounded_stage(node, repo, outdir, negative_payload, deadline, environment, "service-negatives", peer=provider)
-        negative = json.loads(checked(outdir / "service-negatives.stdout.private.json", 4096, True))
-        require(negative["version"] == 6 and negative["status"] == "SERVICE_NEGATIVE_REPLIES_MATCHED"
-                and negative["selectionDigest"] == preflight["negativeSelectionDigest"] and negative["negativeRequests"] == 3
-                and [row["kind"] for row in negative["observations"]] == preflight["negativeRequestKinds"]
-                and all(row["statusCode"] == 401 for row in negative["observations"])
-                and negative["authority"] == "NONE" and negative["mayDispatchFunding"] is False
-                and negative["additionalGrant"] is False and negative["mayRetry"] is False
-                and negative["physicalRelease"] == "NOT_ESTABLISHED")
+        if refusal is not None:
+            attempt["stage"] = HANDOFF_REFUSAL_PHASE
+            refused = exchange(node, repo, outdir, HANDOFF_REFUSAL_PHASE, data["runProfile"], credential,
+                               *refusal, manifest["bootstrapMs"], deadline, environment, peer=provider,
+                               funding_window=funding_window)
+            require(refused["status"] == HANDOFF_REFUSAL_STATUS and refused["childObservedLive"] is False
+                    and refused["fundingWindowRefused"] is False
+                    and refused["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_COMMAND]))
+        else:
+            attempt["stage"] = "buyer-run"
+            run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
+                           commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
+                           receipts=receipts, prepare_observer=prepare_observer, funding_window=funding_window)
+            require(run["status"] == "PROCESS_PROTOCOL_PASS" and run["childObservedLive"] is False
+                    and run["providerObserverPreparedBeforeActivation"] is True and run["fundingWindowRefused"] is False
+                    and run["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_COMMAND]))
+            require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
+            # No further buyer command, credential or economic operation.
+            attempt["stage"] = "service-negatives"
+            verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+            provider.require_running()
+            negative_payload = json.dumps({k: data[k].decode("utf-8") for k in NEGATIVE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
+            bounded_stage(node, repo, outdir, negative_payload, deadline, environment, "service-negatives", peer=provider)
+            negative = json.loads(checked(outdir / "service-negatives.stdout.private.json", 4096, True))
+            require(negative["version"] == 6 and negative["status"] == "SERVICE_NEGATIVE_REPLIES_MATCHED"
+                    and negative["selectionDigest"] == preflight["negativeSelectionDigest"] and negative["negativeRequests"] == 3
+                    and [row["kind"] for row in negative["observations"]] == preflight["negativeRequestKinds"]
+                    and all(row["statusCode"] == 401 for row in negative["observations"])
+                    and negative["authority"] == "NONE" and negative["mayDispatchFunding"] is False
+                    and negative["additionalGrant"] is False and negative["mayRetry"] is False
+                    and negative["physicalRelease"] == "NOT_ESTABLISHED")
         attempt["stage"] = "provider-close"
-        provider.close()
+        provider.close(activated=refusal is None)
     finally:
         credential[:] = b"\0" * len(credential)
         tls[:] = b"\0" * len(tls)
         provider.dispose()
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
+    if refusal is not None:
+        attempt["stage"] = "result"
+        require(time.monotonic() < deadline)
+        save(outdir / "handoff-refusal-result.private.json", {
+            "version": 1, "status": HANDOFF_REFUSAL_STATUS, "inputSelection": input_selection,
+            "handoffRefusalPins": preflight["handoffRefusalPins"], "buyer": refused, "provider": provider.report,
+            "authority": "NONE", "physicalRelease": "NOT_ESTABLISHED", "automaticRetries": 0,
+            "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED", **funding_spv,
+        })
+        return
     attempt["stage"] = "ledger-before"
     recovery_profile = json.loads(data["recoveryProfile"])
     signer_profile = json.loads(data["signerProfile"])
@@ -1455,6 +1509,7 @@ if __name__ == "__main__":
             "--check-fixture-inputs": "API_CREDIT_FIXTURE_INPUTS_CHECK_REFUSED",
             "--check-funding-spv-bundle": "API_CREDIT_FUNDING_SPV_BUNDLE_CHECK_UNKNOWN",
             "--emit-source-pins": "API_CREDIT_SOURCE_PIN_SELECTION_REFUSED",
+            HANDOFF_REFUSAL_MODE: "API_CREDIT_LINUX_HANDOFF_PAYMENT_HASH_REFUSAL_UNKNOWN",
         }.get(sys.argv[1] if len(sys.argv) > 1 else "", "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN")
         print(marker, file=sys.stderr)
         sys.exit(1)

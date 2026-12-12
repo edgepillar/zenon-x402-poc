@@ -2,6 +2,7 @@
 // grant, proof and response bytes below are declared memory DATA.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
@@ -137,6 +138,17 @@ check('the selected positive handoff cannot carry a different original payment h
       const binding = c.input.originalPayment.expectedPins.binding;
       binding.paymentHash = (binding.paymentHash[0] === '0' ? '1' : '0') + binding.paymentHash.slice(1);
     });
+  });
+});
+check('the terminal handoff refusal pins bind one changed command and its exact correlated result', async () => {
+  const f = await fixture(), handoff = JSON.parse(f.commands.split('\n')[3]);
+  const binding = handoff.input.originalPayment.expectedPins.binding;
+  binding.paymentHash = (binding.paymentHash[0] === '0' ? '1' : '0') + binding.paymentHash.slice(1);
+  const reply = { version: 1, id: handoff.id, operation: 'handoff', outcome: 'INPUT_REFUSED',
+    result: { reason: 'PAYMENT_HASH_MISMATCH', authority: 'NONE', serviceDelivery: 'NOT_ESTABLISHED' } };
+  const pin = text => ({ bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
+  assert.deepEqual(capture(f).handoffRefusalPins, {
+    command: pin(encodeBuyerApiCreditCommand(handoff)), reply: pin(canonicalJson(reply) + '\n'),
   });
 });
 check('ready-query-profile-must-pass-the-existing-original-byte-contract', async () => {
