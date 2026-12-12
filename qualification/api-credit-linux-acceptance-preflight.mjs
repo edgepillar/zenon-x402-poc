@@ -14,7 +14,8 @@ export function summarizeLinuxAcceptancePreflight(input, scratch, nowEpochSecond
   const { providerProfile, providerActivation } = base;
   const selected = selectObserverPreparation({ providerProfile, providerActivation, observerPreparation }, scratch, nowEpochSeconds);
   const buyer = JSON.parse(base.runProfile);
-  bindObserverPreparationToPurchase(selected, JSON.parse(buyer.purchaseExpectationJson), buyer.configuration.storeOptions.resourceUrl);
+  const purchase = JSON.parse(buyer.purchaseExpectationJson);
+  bindObserverPreparationToPurchase(selected, purchase, buyer.configuration.storeOptions.resourceUrl);
   const { request, envelope } = selected.attestation;
   verifyZenonFundingProviderAttestationEnvelope({
     authorityRecord: selected.database.authorityRecord, request, envelope, nowEpochSeconds, replayMode: 'INITIAL',
@@ -23,7 +24,8 @@ export function summarizeLinuxAcceptancePreflight(input, scratch, nowEpochSecond
     bytes: Buffer.byteLength(observerPreparation),
     sha256: createHash('sha256').update(observerPreparation).digest('hex'),
   };
-  return { ...summary, observerPreparationPin };
+  return { ...summary, observerPreparationPin,
+    fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt } };
 }
 
 function run() {

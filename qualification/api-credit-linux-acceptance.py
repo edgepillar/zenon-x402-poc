@@ -50,7 +50,7 @@ CATALOG_PROFILES = {
     "src/issued-provider-module-catalog.json": (PROVIDER_ENTRY, "src/issued-provider-native-package-admission.js"),
 }
 FIRST_SERVICE_REPLY = 4
-FUNDING_BOUND_REPLY = 2
+FUNDING_SUBMIT_INDEX = 2
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
 PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation")
@@ -583,8 +583,27 @@ def receipt_reply(template, code):
     return template.replace(EXECUTION_RECEIPT_TEMPLATE, code)
 
 
+def capture_funding_window(window):
+    require(type(window) is dict and set(window) == {
+        "purchaseExpiresAtMs", "issuedAtSeconds", "validUntilSeconds", "maximumFutureSkewSeconds", "maximumInitialAgeSeconds",
+    })
+    require(all(type(value) is int and 0 <= value <= 9007199254740991 for value in window.values())
+            and window["purchaseExpiresAtMs"] > 0 and window["validUntilSeconds"] > window["issuedAtSeconds"])
+    return window
+
+
+def funding_window_covers_budget(window, now_ms, budget_ms):
+    now_seconds = now_ms // 1000
+    through_ms = now_ms + budget_ms
+    through_seconds = through_ms // 1000
+    return (0 <= now_ms and through_ms < window["purchaseExpiresAtMs"]
+            and through_seconds < window["validUntilSeconds"]
+            and window["issuedAtSeconds"] - now_seconds <= window["maximumFutureSkewSeconds"]
+            and through_seconds - window["issuedAtSeconds"] <= window["maximumInitialAgeSeconds"])
+
+
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
-             peer=None, receipts=None, prepare_observer=None):
+             peer=None, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
     socket-backed extra stdio. Only this call's child ends are inherited.
     Every next command waits for the complete, predeclared preceding reply.
@@ -603,9 +622,11 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                 and len(expected) > FIRST_SERVICE_REPLY + 1
                 and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
     require((peer is not None) == (prepare_observer is not None))
+    require((peer is not None) == (funding_window is not None) == (funding_budget_ms is not None))
     if peer is not None:
-        require(name == "run" and credential is not None and len(expected) > FUNDING_BOUND_REPLY + 1
-                and callable(prepare_observer))
+        require(name == "run" and credential is not None and len(expected) > FUNDING_SUBMIT_INDEX + 1
+                and callable(prepare_observer) and json.loads(commands[FUNDING_SUBMIT_INDEX])["operation"] == "submitFunding"
+                and type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
     writers = []
     child_ends = []
     all_fds = set()
@@ -613,6 +634,9 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     report = {"phase": name, "status": "UNKNOWN", "childExit": None, "childObservedLive": None,
               "commandsWritten": 0, "repliesMatched": 0, "signalsSent": 0, "retries": 0,
               "launchEntered": False, "launchReturned": False}
+    if peer is not None:
+        report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
+                      fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
     output = fresh_file(outdir / (name + ".output.private.bin"))
     stdout = fresh_file(outdir / (name + ".stdout.private.bin"))
     stderr = fresh_file(outdir / (name + ".stderr.private.bin"))
@@ -675,11 +699,19 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                     continue
                 if events & selectors.EVENT_WRITE:
                     writer = key.data
+                    funding_submit = peer is not None and writer["commands"] and command_index == FUNDING_SUBMIT_INDEX
+                    if funding_submit:
+                        report["fundingWindowRefused"] = not funding_window_covers_budget(
+                            funding_window, time.time_ns() // 1000000, funding_budget_ms)
+                        report["fundingBudgetRefused"] = deadline - time.monotonic() <= funding_budget_ms / 1000
+                        require(not report["fundingWindowRefused"] and not report["fundingBudgetRefused"])
                     try:
                         count = os.write(fd, memoryview(writer["data"])[writer["offset"]:])
                     except BlockingIOError:
                         continue
                     require(count > 0); writer["offset"] += count
+                    if funding_submit:
+                        report["fundingSubmitBytesWritten"] = writer["offset"]
                     if writer["offset"] == len(writer["data"]):
                         selector.unregister(fd)
                         if writer["commands"]:
@@ -726,7 +758,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                 receipts.append(code)
                             report["repliesMatched"] += 1
                             if command_writer is not None and at + 1 < len(commands):
-                                if peer is not None and at == FUNDING_BOUND_REPLY:
+                                if peer is not None and at == FUNDING_SUBMIT_INDEX:
                                     # BOUND provisions the original observer. Only
                                     # its prepared, closed record can precede ACTIVATE.
                                     require(child.poll() is None and time.monotonic() < deadline)
@@ -814,7 +846,7 @@ def main():
     expected = data["runReplies"].splitlines(keepends=True)
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)
-            and preflight["afterBuyerReply"] == FUNDING_BOUND_REPLY
+            and preflight["afterBuyerReply"] == FUNDING_SUBMIT_INDEX
             and preflight["receiptCodesDeferred"] is True
             and len(expected) == len(commands) - 1
             and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])
@@ -833,6 +865,12 @@ def main():
                               paymentPayloadSha256=original_pins["digests"]["paymentPayload"])
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
+    run_profile = json.loads(data["runProfile"])
+    purchase = json.loads(run_profile["purchaseExpectationJson"])
+    funding_window = capture_funding_window(preflight["fundingWindow"])
+    funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
+    require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"]
+            and type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
     # The real fixed CLI must reject the changed public offer before the
     # provider starts and before this parent reads TLS or credential material.
     rejected_profile = offer_refusal_plan(data)
@@ -843,6 +881,8 @@ def main():
                              manifest["bootstrapMs"], deadline, environment)
     require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
             and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
+    require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms)
+            and deadline - time.monotonic() > funding_budget_ms / 1000)
     # Explicitly initialize only the selected new private journal. The known
     # close/exit barrier precedes the provider's opener for that same journal.
     verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
@@ -867,15 +907,19 @@ def main():
         # An exact LISTENING reply from the selected provider must precede
         # the first buyer credential read and buyer process acquisition.
         provider.require_running()
+        require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms)
+                and deadline - time.monotonic() > funding_budget_ms / 1000)
         credential.extend(checked(scratch / FILES["credential"], 32, True))
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
         run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
                        commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
-                       receipts=receipts, prepare_observer=prepare_observer)
+                       receipts=receipts, prepare_observer=prepare_observer,
+                       funding_window=funding_window, funding_budget_ms=funding_budget_ms)
         require(run["status"] == "PROCESS_PROTOCOL_PASS" and run["childObservedLive"] is False
-                and run["providerObserverPreparedBeforeActivation"] is True)
+                and run["providerObserverPreparedBeforeActivation"] is True
+                and run["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_INDEX]))
         require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
         # No further buyer command, credential or economic operation. Three
         # preselected service proof mutations run while this provider is live.

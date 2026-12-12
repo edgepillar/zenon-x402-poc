@@ -17,6 +17,9 @@ PROFILE = b"synthetic profile"
 CREDENTIAL = b"synthetic input"
 CLOSED = b"API_CREDIT_OPERATOR_CLOSED\n"
 CLOSE_COMMAND = b'{"id":"close","input":{},"operation":"close","version":1}\n'
+SUBMIT_COMMAND = b'{"id":"submit","input":{},"operation":"submitFunding","version":1}\n'
+FUNDING_WINDOW = dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUntilSeconds=1006,
+                      maximumFutureSkewSeconds=2, maximumInitialAgeSeconds=3)
 
 
 def capture_file(files, name, *, incomplete=None):
@@ -46,6 +49,8 @@ class Transcript:
         self.report = None
         self.activations = 0
         self.observer_preparations = 0
+        self.now = 0
+        self.wall_ms = 1001000
 
     def pipe(self):
         reader = 3 + 2 * len(self.pipe_writers)
@@ -142,11 +147,13 @@ class Transcript:
         with patch.dict(harness.__globals__, {
             "os": os_port, "selectors": SimpleNamespace(DefaultSelector=lambda: selector,
                                                         EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
-            "subprocess": process, "time": SimpleNamespace(monotonic=lambda: 0),
+            "subprocess": process,
+            "time": SimpleNamespace(monotonic=lambda: self.now, time_ns=lambda: self.wall_ms * 1000000),
             "fresh_file": self.open_file, "save": self.save,
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
-                           commands, expected, 100, 5, {}, peer, receipts, prepare_observer)
+                           commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
+                           FUNDING_WINDOW if activate else None, 125 if activate else None)
 
 
 def closed_streams(marker=CLOSED):
@@ -155,6 +162,8 @@ def closed_streams(marker=CLOSED):
 
 def dialogue(reply_count, activate=False, *, marker=CLOSED):
     commands = [f"command {index:03d}\n".encode() for index in range(reply_count)]
+    if activate:
+        commands[2] = SUBMIT_COMMAND
     expected = [f"reply {index:03d}\n".encode() for index in range(reply_count)]
     steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
     for index, (command, reply) in enumerate(zip(commands, expected, strict=True)):
@@ -410,9 +419,55 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(ports.observer_preparations, int(activate))
         self.assertEqual(report.get("providerActivationMatchedBeforeHandoff", False), activate)
         self.assertEqual(report.get("providerObserverPreparedBeforeActivation", False), activate)
+        if activate:
+            self.assertEqual(report["fundingSubmitBytesWritten"], len(SUBMIT_COMMAND))
+            self.assertFalse(report["fundingWindowRefused"])
+            self.assertFalse(report["fundingBudgetRefused"])
 
     def test_full_transcript_writes_the_unanswered_close_after_105_replies(self):
         self.check_completion(105, activate=True)
+
+    def test_funding_window_checks_purchase_expiry_and_attestation_boundaries(self):
+        capture = self.harness.__globals__["capture_funding_window"]
+        covers_budget = self.harness.__globals__["funding_window_covers_budget"]
+        window = capture(FUNDING_WINDOW)
+        for now, accepted in ((-1, False), (997999, False), (998000, True), (1003874, True), (1003875, False)):
+            with self.subTest(now=now):
+                self.assertEqual(covers_budget(window, now, 125), accepted)
+        valid_age = {**window, "maximumInitialAgeSeconds": 20}
+        self.assertTrue(covers_budget(valid_age, 1005874, 125))
+        self.assertFalse(covers_budget(valid_age, 1005875, 125))
+        short_purchase = {**window, "purchaseExpiresAtMs": 1000225}
+        self.assertTrue(covers_budget(short_purchase, 1000099, 125))
+        self.assertFalse(covers_budget(short_purchase, 1000100, 125))
+        with self.assertRaises(ValueError):
+            capture({**window, "issuedAtSeconds": True})
+
+    def test_funding_checks_each_partial_submit_write(self):
+        for reason, timing in (("fundingWindowRefused", {"wall_ms": 1003875}),
+                               ("fundingBudgetRefused", {"now": 4.875})):
+            for chunk, written in ((SUBMIT_COMMAND[:3], 0), (SUBMIT_COMMAND[3:], 3)):
+                with self.subTest(reason=reason, written=written):
+                    ports, commands, expected = dialogue(4, activate=True)
+                    select = ports.select
+
+                    def select_at_limit(timeout):
+                        ready = select(timeout)
+                        if ports.steps[0] == ("command", chunk):
+                            for clock, value in timing.items():
+                                setattr(ports, clock, value)
+                        return ready
+
+                    with patch.object(ports, "select", side_effect=select_at_limit), self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, expected, activate=True)
+                    self.assertEqual(ports.steps[0], ("command", chunk))
+                    self.assertEqual(ports.report["fundingSubmitBytesWritten"], written)
+                    self.assertTrue(ports.report[reason])
+                    self.assertEqual(ports.report["commandsWritten"], 2)
+                    self.assertEqual(ports.report["repliesMatched"], 2)
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                    self.assertEqual(ports.observer_preparations, 0)
+                    self.assertEqual(ports.activations, 0)
 
     def test_unknown_observer_preparation_stops_at_the_bound_reply(self):
         ports, commands, expected = dialogue(4, activate=True)
@@ -531,6 +586,7 @@ class ExchangeTests(unittest.TestCase):
         codes = [b"sha256:" + sha256(bytes([i])).hexdigest().encode() for i in range(100)]
         frames = 105
         commands = [f"command {i:03d}\n".encode() for i in range(frames)] + [CLOSE_COMMAND]
+        commands[2] = SUBMIT_COMMAND
         expected = [f"reply {i:03d}\n".encode() for i in range(4)]
         for index in [*range(100), 0]:
             expected.append(b'{"body":"' + placeholder + b'","code":"' + placeholder
