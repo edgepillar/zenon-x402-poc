@@ -68,6 +68,29 @@ check('recorded-inspection-unknown-and-unrecorded-backend-outcomes-return-no-cac
  for(const backendStatus of ['OUTCOME_UNKNOWN','NOT_RECORDED','RECONCILIATION_REQUIRED']){const r=await fixture({backendStatus}),v=await r.run();
   assert.equal(v.backendStatus,backendStatus);assert.equal(v.resultAvailable,false);assert.equal(v.responseJson,null);powerless(v);}
 });
+check('recorded-inspection-refuses-unrecognized-statuses-and-incomplete-local-backend-observations', async () => {
+  const r = await fixture({ backendStatus: 'NOT_RECORDED' });
+  const observation = r.observation(), manifest = r.manifest(), valid = project(observation, manifest);
+  assert.equal(valid.backendStatus, 'NOT_RECORDED');
+  for (const status of ['UNRECOGNIZED', 'CLIENT_RECONCILIATION_REQUIRED']) {
+    assert.throws(() => project(F({
+      ...observation, status, backend: F({ ...observation.backend, status: 'UNRECOGNIZED' }),
+    }), manifest));
+    assert.throws(() => output(F({
+      ...valid, status, backendStatus: 'UNRECOGNIZED', localReconciliationRequired: status === 'CLIENT_RECONCILIATION_REQUIRED',
+    })));
+  }
+  assert.throws(() => project(F({ ...observation, local: null }), manifest));
+  assert.throws(() => project(F({ ...observation, status: 'CLIENT_ORIGINAL_NOT_RECORDED', backend: null }), manifest));
+  assert.throws(() => project(F({
+    ...observation, status: 'CLIENT_ORIGINAL_NOT_RECORDED', backend: F({ ...observation.backend, status: null }),
+  }), manifest));
+  const unsupported = await fixture({ backendStatus: 'UNRECOGNIZED' });
+  await assert.rejects(unsupported.run(), { stage: 'RECORDED_RESULT' });
+  assert.equal(unsupported.backendReads, 1);
+  assert.equal(unsupported.payerCloseCalls, 1);
+  assert.equal(unsupported.backendCloseCalls, 1);
+});
 check('recorded-inspection-absent-client-original-does-not-query-the-backend-or-create-one',async()=>{
  const r=await fixture({absentOriginal:true}),before=JSON.stringify(r.model.exportState()),v=await r.run();assert.equal(v.status,'CLIENT_ORIGINAL_NOT_RECORDED');
  assert.equal(v.backendStatus,null);assert.equal(v.resultAvailable,false);assert.equal(r.backendReads,0);assert.equal(r.backendCloseCalls,1);unchanged(r,before);

@@ -114,6 +114,8 @@ check('inspection-redaction-keeps-cache-and-absence-powerless-and-excludes-extra
     ['CLIENT_RECONCILIATION_REQUIRED', 'CACHED_SUCCESS'],
     ['CLIENT_RECONCILIATION_REQUIRED', 'OUTCOME_UNKNOWN'],
     ['UNAUTHORIZED', 'UNAUTHORIZED'],
+    ...['NOT_INVOKED', 'RECONCILIATION_REQUIRED', 'ORIGINAL_BINDING_MISMATCH', 'REQUEST_ID_CONFLICT',
+      'CLOSED', 'UNAVAILABLE', 'NOT_FOUND', 'METHOD_NOT_ALLOWED', 'BAD_REQUEST'].map(status => [status, status]),
   ];
   for (const [status, backendStatus] of statuses) {
     const r = output(redact(observed(status, backendStatus)));
@@ -131,11 +133,16 @@ check('inspection-redaction-requires-consistent-client-and-backend-statuses', ()
     ['CLIENT_ORIGINAL_NOT_RECORDED', 'NOT_RECORDED'],
     ['CLIENT_RECONCILIATION_REQUIRED', null],
     ['CACHED_SUCCESS', 'OUTCOME_UNKNOWN'],
+    ['UNRECOGNIZED', 'UNRECOGNIZED'],
+    ['CLIENT_RECONCILIATION_REQUIRED', 'UNRECOGNIZED'],
   ]) {
     const localReconciliationRequired = status === 'CLIENT_RECONCILIATION_REQUIRED';
     assert.throws(() => redact(observed(status, backendStatus)), { stage: 'REDACTED_RESULT' });
     assert.throws(() => output(F({ ...valid, status, backendStatus, localReconciliationRequired })), { stage: 'REDACTED_RESULT' });
   }
+  assert.throws(() => redact(F({
+    ...observed('CLIENT_ORIGINAL_NOT_RECORDED', null), backend: F({ status: null }),
+  })), { stage: 'REDACTED_RESULT' });
 });
 check('inspection-owner-rejects-an-inconsistent-observation-and-closes-each-owner-once', async () => {
   const r = owned({ result: observed('CACHED_SUCCESS', null) });

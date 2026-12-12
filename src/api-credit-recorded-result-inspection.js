@@ -9,17 +9,23 @@ const OUTPUT=['recordedResultInspectionVersion','grantId','requestId','status','
  'originalCheckpointPinsMatched','localReconciliationRequired','authority','mayStartPayment','maySignPayment','mayDispatchService','deliveryConfirmed',
  'serviceDelivery','currentAuthority','sameProcessObservationOnly','snapshotAtomicAcrossStores'];
 const REQUEST=['modelVersion','grantId','requestId','method','routeId','canonicalBodyDigest','selectedContentType','maxCostUnits'];
+// Historical outcomes from the original-outcome reader, including its
+// admission, custody and lifecycle refusals.
+const BACKEND_STATUSES = F([
+  'CACHED_SUCCESS', 'NOT_RECORDED', 'RECONCILIATION_REQUIRED', 'OUTCOME_UNKNOWN', 'NOT_INVOKED',
+  'ORIGINAL_BINDING_MISMATCH', 'REQUEST_ID_CONFLICT', 'CLOSED', 'UNAVAILABLE',
+  'UNAUTHORIZED', 'NOT_FOUND', 'METHOD_NOT_ALLOWED', 'BAD_REQUEST',
+]);
 function fail(){throw new TypeError('API_CREDIT_RECORDED_RESULT_INSPECTION');}
 function record(v){if(v===null||typeof v!=='object'||types.isProxy(v)||!Object.isFrozen(v)||Object.getPrototypeOf(v)!==Object.prototype)fail();return v;}
 function data(v,key){record(v);const d=D(v,key);if(!d?.enumerable||!OWN(d,'value'))fail();return d.value;}
 function exact(v,names){record(v);if(Reflect.ownKeys(v).length!==names.length)fail();const out={};for(const k of names)out[k]=data(v,k);return out;}
-function status(v){if(typeof v!=='string'||!/^[A-Z_]{1,64}$/.test(v))fail();return v;}
 
 // A missing local original skips the backend read. After a backend read,
 // local reconciliation is the only reason to override the observed status.
 export function recoveryInspectionStatusMatchesBackend(clientStatus, backendStatus) {
   if (backendStatus === null) return clientStatus === 'CLIENT_ORIGINAL_NOT_RECORDED';
-  return clientStatus !== 'CLIENT_ORIGINAL_NOT_RECORDED'
+  return BACKEND_STATUSES.includes(backendStatus)
     && (clientStatus === 'CLIENT_RECONCILIATION_REQUIRED' || clientStatus === backendStatus);
 }
 
@@ -55,14 +61,16 @@ function localResponse(local,key,cached){
  * Only an already-observed local response is returned as exact response JSON. */
 export function captureApiCreditRecordedResultInspection(observed,manifest){
  if(arguments.length!==2)fail();record(manifest);const key=snapshotOriginalServiceRequestCustodyKey(data(manifest,'requestKey'));
- noAuthority(observed);const current=status(data(observed,'status')),local=data(observed,'local'),backend=data(observed,'backend');
+ noAuthority(observed);const current=data(observed,'status'),local=data(observed,'local'),backend=data(observed,'backend');
+ if ((local === null) !== (backend === null)) fail();
  let cached=null,responseJson=null,backendStatus=null;
  if(local!==null){
   const original=validateOriginalServiceRequestCustody(data(local,'original'));
   if(original.grantId!==key.grantId||original.requestId!==key.requestId||original.fundingResourceUrl!==data(manifest,'fundingResourceUrl'))fail();
  }
  if(backend!==null){
-  backendStatus=status(data(backend,'status'));
+  backendStatus=data(backend,'status');
+  if(backendStatus===null)fail();
   for(const name of ['executionAuthorized','paymentAuthorized','signingAuthorized'])if(data(backend,name)!==false)fail();
   if(data(backend,'deliveryStatus')!=='NOT_ESTABLISHED')fail();
   if(backendStatus==='CACHED_SUCCESS'){
@@ -95,7 +103,7 @@ export function captureApiCreditRecordedResultInspection(observed,manifest){
 /** Closed bounded product output. Legacy redacted inspection rejects this shape. */
 export function captureApiCreditRecordedResultInspectionOutput(value){
  if(arguments.length!==1)fail();const c=exact(value,OUTPUT),key=snapshotOriginalServiceRequestCustodyKey({grantId:c.grantId,requestId:c.requestId});
- status(c.status);if(c.backendStatus!==null)status(c.backendStatus);noAuthority(value);
+ noAuthority(value);
  if(c.recordedResultInspectionVersion!==1||c.originalCheckpointPinsMatched!==true||c.currentAuthority!=='NOT_ESTABLISHED'||c.sameProcessObservationOnly!==true
   ||c.snapshotAtomicAcrossStores!==false||c.localReconciliationRequired!==(c.status==='CLIENT_RECONCILIATION_REQUIRED')||typeof c.resultAvailable!=='boolean')fail();
  if (!recoveryInspectionStatusMatchesBackend(c.status, c.backendStatus)) fail();

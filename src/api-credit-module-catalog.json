@@ -2547,8 +2547,8 @@
     },
     {
       "path": "src/api-credit-recorded-result-inspection.js",
-      "bytes": 9366,
-      "sha256": "73af7c7313e87f342d43bd488a45aadd164ff3a1eaa807873c4be127494bb22a",
+      "bytes": 9671,
+      "sha256": "820be2ba290ee010c5eb73a4ebb55bb0d6f2e078d488c80b5baca9ca6a3cacef",
       "format": "module"
     },
     {
@@ -2925,8 +2925,8 @@
     },
     {
       "path": "src/service-credit-recovery-inspection-owner.js",
-      "bytes": 13353,
-      "sha256": "b1433531d1a795a2b7ac8a2ba6151f64902c2e84e0007eedd41aac45a1be66ac",
+      "bytes": 13033,
+      "sha256": "a58e99c0ee783391f460bfe09bb9947a031e4b3e780996575ab520dde90e67dd",
       "format": "module"
     },
     {

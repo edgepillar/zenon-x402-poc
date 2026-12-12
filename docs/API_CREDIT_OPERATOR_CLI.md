@@ -209,6 +209,10 @@ matches the cache and original funding context. A backend-only cache leaves
 intent or uncertainty flag was retained by the payer. UNAUTHORIZED, absent or
 unknown outcomes return no cache payload. No result clears a HELD/UNKNOWN
 reservation, confirms delivery, renews authority or permits another dispatch.
+Both inspection modes accept only the historical backend outcomes defined by
+the original-outcome reader. Recorded-result inspection requires a local
+original with every backend observation. An absent local original produces
+only the explicit no-backend result.
 
 The existing checkpoint is checked around the combined query; the V6 core also
 compares original/funding/intent/response observations before and after it. The
