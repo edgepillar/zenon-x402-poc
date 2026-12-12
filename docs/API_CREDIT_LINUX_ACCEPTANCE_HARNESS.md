@@ -439,7 +439,11 @@ The fixed ledger probe
 captures an observed local monotonic deadline before reading that envelope and
 checks it before acquisition and subsequent admission. Neither allowance is a
 preemptive timeout, a common-clock proof or an OS/process lifetime guarantee. No child
-entry starts after an observed total-deadline expiry. The original product byte limits
+entry starts after an observed total-deadline expiry. Buyer and provider
+bootstrap use no more than the whole milliseconds remaining immediately
+before launch. Pipe readiness and terminal success are checked against the
+same deadline. A late event leaves the phase unknown even when the child exit
+code is zero. The original product byte limits
 remain unchanged. The operator must choose an adequate outer task quota for
 all retained fixtures, source aliases, outputs and receipts before admission.
 

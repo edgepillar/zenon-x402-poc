@@ -117,6 +117,12 @@ def require(condition):
         raise ValueError("API_CREDIT_LINUX_ACCEPTANCE_REFUSED")
 
 
+def remaining_bootstrap_ms(bootstrap_ms, deadline):
+    remaining = int((deadline - time.monotonic()) * 1000)
+    require(remaining >= 1)
+    return min(bootstrap_ms, remaining)
+
+
 def identity(s):
     return (s.st_dev, s.st_ino, s.st_uid, s.st_mode, s.st_size, s.st_mtime_ns)
 
@@ -439,6 +445,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             require(offset == len(payload) and not report["inputPipeClosedEarly"] and child_exit == 0)
             require(stage != "preflight" or sizes["stderr"] == 0)
             if peer is not None: peer.require_running()
+        require(time.monotonic() < deadline)
         report["status"] = "BOUNDED_STAGE_PROCESS_PASS"
     finally:
         with report_file:
@@ -578,6 +585,7 @@ class RpcFixtureProcess:
                 remaining = deadline - time.monotonic()
                 require(remaining > 0)
                 for key, _ in selector.select(min(remaining, 0.05)):
+                    require(time.monotonic() < deadline)
                     label, log = self.streams[key.fd]
                     try:
                         chunk = os.read(key.fd, 4096)
@@ -626,7 +634,8 @@ class RpcFixtureProcess:
         require(self.report["fundingCheckpointMatched"] and time.monotonic() < self.deadline
                 and self.child.poll() is None)
         self.close_control()
-        require(self.wait_after_close(self.terminal, self.deadline) == 0)
+        require(self.wait_after_close(self.terminal, self.deadline) == 0
+                and time.monotonic() < self.deadline)
         self.report["status"] = self.result["status"]
         return self.result
 
@@ -635,7 +644,8 @@ class RpcFixtureProcess:
             if self.child is not None and self.report["status"] == "UNKNOWN":
                 try:
                     self.close_control()
-                    self.wait_after_close(None, min(self.deadline, time.monotonic() + 1))
+                    if self.report["childObservedLive"] is not False:
+                        self.wait_after_close(None, min(self.deadline, time.monotonic() + 1))
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     pass
         finally:
@@ -680,9 +690,10 @@ class ProviderProcess:
             stream = fresh_file(self.outdir / ("provider." + label + ".private.bin")); self.logs.append(stream)
             self.readers[label] = dict(stream=stream, cap=cap, size=0, fd=None)
         self.waiting = self.plan["startupReply"]
+        bootstrap_ms = remaining_bootstrap_ms(self.bootstrap_ms, self.deadline)
         self.report["launchEntered"] = True
         self.child = subprocess.Popen([str(self.node), PROVIDER_ENTRY, "--profile-fd", str(profile_fd), "--tls-fd", str(tls_fd),
-            "--input-fd", str(control_read), "--output-fd", str(output_write), "--bootstrap-ms", str(self.bootstrap_ms)],
+            "--input-fd", str(control_read), "--output-fd", str(output_write), "--bootstrap-ms", str(bootstrap_ms)],
             cwd=self.repo, env=self.environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             close_fds=True, pass_fds=tuple(child_ends), shell=False)
         self.report["pid"] = self.child.pid; self.report["launchReturned"] = True
@@ -697,7 +708,8 @@ class ProviderProcess:
         self.report["startupMatched"] = True
 
     def require_running(self):
-        require(self.child is not None and self.child.poll() is None and not self.report["closeEntered"]
+        require(time.monotonic() < self.deadline and self.child is not None
+                and self.child.poll() is None and not self.report["closeEntered"]
                 and all(r["fd"] is not None for r in self.readers.values()))
 
     def read_fds(self):
@@ -753,6 +765,7 @@ class ProviderProcess:
                     selector.register(fd, selectors.EVENT_WRITE)
                 require(selector.get_map())
                 for key, event in selector.select(min(0.05, max(0, self.deadline - time.monotonic()))):
+                    require(time.monotonic() < self.deadline)
                     if event & selectors.EVENT_READ:
                         self.pump_read(key.fd)
                     else:
@@ -768,7 +781,7 @@ class ProviderProcess:
                                 self.report["commandsWritten"] += 1
                             if writer["label"] != "command" or closing:
                                 os.close(key.fd); self.fds.remove(key.fd)
-            require(not self.buffer)
+            require(not self.buffer and time.monotonic() < self.deadline)
         finally:
             selector.close()
 
@@ -789,11 +802,14 @@ class ProviderProcess:
         self.waiting = self.plan["closeReply"]
         self.writers[self.control_fd] = dict(data=self.plan["closeCommand"], offset=0, label="command")
         self.observe(True)
-        require(time.monotonic() < self.deadline)
-        require(self.child.wait(timeout=self.deadline - time.monotonic()) == 0
+        remaining = self.deadline - time.monotonic()
+        require(remaining > 0)
+        code = self.child.wait(timeout=remaining)
+        self.report.update(childExit=code, childObservedLive=False, outputEOF=True)
+        require(time.monotonic() < self.deadline and code == 0
                 and bytes(self.errors) == b"ISSUED_PROVIDER_CLOSED\n"
                 and self.report["repliesMatched"] == 3 and self.report["commandsWritten"] == 2)
-        self.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", outputEOF=True, closeMatched=True)
+        self.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", closeMatched=True)
 
     def dispose(self):
         if self.child is not None:
@@ -908,8 +924,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         else:
             args += ["--profile-fd", str(profile_fd), "--key-fd", str(key_fd),
                      "--input-fd", str(command_read), "--output-fd", str(output_write)]
-        args += ["--bootstrap-ms", str(bootstrap_ms)]
-        require(time.monotonic() < deadline)
+        args += ["--bootstrap-ms", str(remaining_bootstrap_ms(bootstrap_ms, deadline))]
         report["launchEntered"] = True
         child = subprocess.Popen(args, cwd=repo, env=environment, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
@@ -1050,7 +1065,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         report["childExit"] = child.wait(timeout=remaining)
         marker = (b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if offer_refusal else
                   b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n")
-        require(report["childExit"] == (1 if offer_refusal else 0)
+        require(time.monotonic() < deadline and report["childExit"] == (1 if offer_refusal else 0)
                 and bytes(errors) in (marker, sqlite_warning(child.pid) + marker))
         if peer is not None:
             peer.require_running(); require(report.get("providerActivationMatchedBeforeHandoff") is True)
