@@ -265,6 +265,8 @@ qualification selection on a dedicated input pipe. The provider checks the
 exact profile on its normal descriptor, uses the ordinary module admission,
 and borrows one committed snapshot from its existing store. Observer creation
 and reopening use the same capacity within the observer store's own range.
+Both loss entries delegate the native operator import to the cataloged
+provider CLI so the active loader can verify the importing module.
 The provider emits a receipt only after explicit operator close returns. The ordinary
 V9 invocation retains the 100-request and authorization-refusal flow.
 Both native invocations and full G2 acceptance remain `NOT_ESTABLISHED`.

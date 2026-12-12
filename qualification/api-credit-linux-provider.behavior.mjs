@@ -2,9 +2,11 @@
 // process, native module, installed package, key, SQL or RPC is executed.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { createApiCreditModuleSourceGuard } from '../src/api-credit-module-source-guard.js';
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
@@ -33,6 +35,35 @@ check('observer preparation and reopening use the observer capacity range', () =
   const project = projectZenonFundingObserverStoreMaxStateBytes;
   assert.deepEqual([512, 4096, 16384, 1048576, 4194304].map(project), [4096, 4096, 16384, 1048576, 1048576]);
   for (const invalid of [0, 1.5, '4096', Infinity]) assert.throws(() => project(invalid));
+});
+
+check('response-loss launch resolves the operator from the cataloged CLI', () => {
+  const root = new URL('../', import.meta.url);
+  const cli = 'src/issued-provider-cli.js';
+  const operator = 'src/issued-provider-native-operator.js';
+  const service = 'qualification/api-credit-linux-service-loss-provider.mjs';
+  const funding = 'qualification/api-credit-linux-funding-loss-provider.mjs';
+  const sources = new Map([cli, operator, service, funding].map(path => [path, readFileSync(new URL(path, root))]));
+  const catalog = JSON.parse(readFileSync(new URL('src/issued-provider-module-catalog.json', root), 'utf8'));
+  const rows = catalog.rows.filter(row => row.path === cli || row.path === operator);
+  assert.equal(rows.length, 2);
+  const importsOperator = /\bimport\s*\(\s*['"][^'"]*issued-provider-native-operator\.js['"]\s*\)/u;
+  const source = path => sources.get(path).toString('utf8');
+  assert.match(source(cli), importsOperator);
+  assert.doesNotMatch(source(service), importsOperator);
+  assert.doesNotMatch(source(funding), importsOperator);
+  assert.match(source(service), /\bimport\s*\{\s*runIssuedProviderQualificationLoss\s*\}\s*from\s*'\.\.\/src\/issued-provider-cli\.js'/u);
+  assert.match(source(service), /\bawait runIssuedProviderQualificationLoss\(/u);
+  const guard = createApiCreditModuleSourceGuard(root.href, {
+    version: 1, rows, edges: [{ parent: cli, specifier: 'declared-example', path: operator }],
+  }, F(path => F({ mode: 'SOURCE', source: sources.get(path) })), F(() => false));
+  assert.equal(guard.preflight(), 'READY');
+  const destination = { url: new URL(operator, root).href, format: 'module' };
+  const resolveFrom = (path, next) => guard.resolve('./issued-provider-native-operator.js',
+    { parentURL: new URL(path, root).href }, next);
+  assert.equal(resolveFrom(cli, () => destination), destination);
+  assert.throws(() => resolveFrom(service, () => assert.fail('uncataloged parent entered resolution')));
+  assert.equal(guard.status(), 'REFUSED');
 });
 
 check('service loss provider entry selects one loopback fixture and matches the exact provider profile before mounting', async () => {

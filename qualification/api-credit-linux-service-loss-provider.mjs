@@ -5,6 +5,7 @@ import process from 'node:process';
 import { TextDecoder } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { captureIssuedProviderCliInvocation } from '../src/issued-provider-cli-invocation.js';
+import { runIssuedProviderQualificationLoss } from '../src/issued-provider-cli.js';
 import { apiCreditProviderAcceptanceSignerSelection, captureApiCreditProviderAcceptanceSelection } from './api-credit-linux-provider-contract.mjs';
 import { createApiCreditServiceCommitLossDownstream } from './api-credit-linux-service-loss-downstream.mjs';
 
@@ -72,14 +73,7 @@ export async function runApiCreditLossProvider(argv, createPorts, fundingLoss) {
       nodePath: process.env.NODE_PATH, preserveSymlinks: process.env.NODE_PRESERVE_SYMLINKS });
   if (args.mode !== 'RUN') fail();
   const ports = createPorts(readSelection(fundingLoss ? 524288 : selectionCap));
-  const admission = await import('../src/issued-provider-native-package-admission.js');
-  if (admission.admitNativeIssuedProviderPackages() !== 'READY') fail();
-  const { runNativeIssuedProviderServiceLossOperator, runNativeIssuedProviderFundingLossOperator } =
-    await import('../src/issued-provider-native-operator.js');
-  if (admission.readNativeIssuedProviderPackageAdmissionState() !== 'READY') fail();
-  const run = fundingLoss ? runNativeIssuedProviderFundingLossOperator : runNativeIssuedProviderServiceLossOperator;
-  const result = await run(args, admission.readNativeIssuedProviderPackageAdmissionState,
-    ports.selectProfile, ports.mount);
+  const result = await runIssuedProviderQualificationLoss(args, ports.selectProfile, ports.mount, fundingLoss);
   if (result.exitCode !== 0 || result.status !== 'CLOSED') fail();
   const line = canonicalJson(ports.receipt()) + '\n';
   if (Buffer.byteLength(line) > 4096) fail();
