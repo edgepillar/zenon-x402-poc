@@ -37,7 +37,8 @@ def buyer_transcript_data(template):
 def timing_fixture_data(encode, budget_ms, window=FUNDING_WINDOW):
     authority = {name: window[name] for name in ("maximumInitialAgeSeconds", "maximumFutureSkewSeconds")}
     envelope = {"issuedAt": window["issuedAtSeconds"], "validUntil": window["validUntilSeconds"]}
-    purchase = {"terms": {"expiresAt": window["purchaseExpiresAtMs"]}}
+    purchase = {"terms": {"expiresAt": window["purchaseExpiresAtMs"], "totalUnits": 125,
+                          "requirement": {"amount": "12345678901234567890"}}}
     return {
         "runProfile": encode({"configuration": {"fundingOptions": {"deadlineMs": budget_ms}}, "limits": {},
                               "spendingFile": {"allowedRoot": "/owned/spending", "filePolicy": {
@@ -1181,9 +1182,29 @@ class ExchangeTests(unittest.TestCase):
             rpc.child.wait.assert_called_once()
             rpc.child.stdin.close.assert_called_once_with()
 
+    def test_purchase_terms_keep_integer_units_and_exact_decimal_amounts(self):
+        capture = runpy.run_path(str(HARNESS))["read_fixture_purchase_terms"]
+
+        def selected(units, amount):
+            terms = {"totalUnits": units, "requirement": {"amount": amount}}
+            return capture({"purchaseExpectationJson": json.dumps({"terms": terms})})
+
+        for units, amount in ((100, "1"), (125, "12345678901234567890"), (9007199254740991, "9" * 77)):
+            with self.subTest(units=units, amount=amount):
+                terms = selected(units, amount)
+                self.assertEqual(terms["totalUnits"], units)
+                self.assertEqual(terms["requirement"]["amount"], amount)
+        for units in (True, 99, 100.0, "100", 9007199254740992):
+            with self.subTest(units=units), self.assertRaises(ValueError):
+                selected(units, "1")
+        for amount in (True, 1, "0", "05", "1.0", "1e2", "1\n", "9" * 78):
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                selected(100, amount)
+
     def test_ledger_stage_binds_ledger_intake_and_payer_to_the_selected_original(self):
         stage = runpy.run_path(str(HARNESS))["ledger_stage"]
         preflight = {
+            "totalUnits": 125, "amount": "12345678901234567890",
             "signerSelectionDigest": "1" * 64,
             "budgetSelectionDigest": "2" * 64,
             "ledgerSelectionDigest": "3" * 64,
@@ -1209,6 +1230,8 @@ class ExchangeTests(unittest.TestCase):
             "ledger": {"status": "LEDGER_OBSERVATION_MATCHED",
                        "selectionDigest": preflight["ledgerSelectionDigest"], "storeCloseReturned": True,
                        "authority": "NONE", "grants": 1, "requests": 100, "successfulExecutions": 100,
+                       "totalUnits": 125, "consumedUnits": 100, "availableUnits": 25, "heldUnits": 0,
+                       "revision": 401, "ledgerDigest": "d" * 64, "executionDigest": "e" * 64,
                        "physicalRelease": "NOT_ESTABLISHED", "atomicSnapshot": True,
                        "receiptCodesDigest": "c" * 64},
             "payerHistory": {
@@ -1221,6 +1244,7 @@ class ExchangeTests(unittest.TestCase):
                          "selectionDigest": preflight["signerSelectionDigest"],
                          "budgetSelectionDigest": preflight["budgetSelectionDigest"], "authority": "NONE",
                          "records": 1, "spent": 1, "unresolved": 0, "physicalRelease": "NOT_ESTABLISHED",
+                         "totalExposure": preflight["amount"], "dailyExposure": "0",
                          "atomicSnapshot": False, "daySource": "RECORDED_HISTORY_ONLY",
                          "mayPrepareFunding": False, "mayDispatchService": False},
             "signer": {"status": "SIGNED_HISTORY_OBSERVATION_MATCHED", "sharedExistingFileOwner": True,
@@ -1234,11 +1258,39 @@ class ExchangeTests(unittest.TestCase):
         ports = {"verify_sources": Mock(), "binary_pin": Mock(return_value={}),
                  "bounded_stage": Mock(), "checked": lambda *_: json.dumps(receipt).encode()}
         with patch.dict(stage.__globals__, ports):
-            inputs = (Path("/node"), Path("/repo"), Path("/out"), b"", 5, {}, "ledger-before", {}, [], preflight)
-            self.assertEqual(stage(*inputs), receipt)
+            def probe(name):
+                return stage(Path("/node"), Path("/repo"), Path("/out"), b"", 5, {}, name, {}, [], preflight)
+
+            for daily in ("0", preflight["amount"]):
+                receipt["spending"]["dailyExposure"] = daily
+                self.assertEqual(probe("ledger-before"), receipt)
+                self.assertEqual(probe("ledger-after"), receipt)
+            # A second debit for the replay must fail even if the balance still adds up.
+            receipt["ledger"].update(consumedUnits=101, availableUnits=24)
+            with self.assertRaises(ValueError):
+                probe("ledger-after")
+            receipt["ledger"].update(consumedUnits=100, availableUnits=25)
+            # An internally consistent balance for a different purchase also fails.
+            receipt["ledger"].update(totalUnits=126, availableUnits=26)
+            with self.assertRaises(ValueError):
+                probe("ledger-before")
+            receipt["ledger"].update(totalUnits=125, availableUnits=25)
             for record, field, replacement in (
                 ("ledger", "selectionDigest", "f" * 64),
                 ("ledger", "receiptCodesDigest", "invalid"),
+                ("ledger", "ledgerDigest", "invalid"),
+                ("ledger", "executionDigest", "invalid"),
+                ("ledger", "revision", False),
+                ("ledger", "grants", True),
+                ("ledger", "successfulExecutions", 100.0),
+                ("ledger", "heldUnits", False),
+                ("ledger", "heldUnits", 1),
+                ("ledger", "availableUnits", 0),
+                ("spending", "records", True),
+                ("spending", "spent", True),
+                ("spending", "unresolved", False),
+                ("spending", "totalExposure", "12345678901234567891"),
+                ("spending", "dailyExposure", "1"),
                 ("providerIntake", "transactionHash", "f" * 64),
                 ("providerIntake", "purchaseRequirementsSha256", "f" * 64),
                 ("providerIntake", "paymentPayloadSha256", "f" * 64),
@@ -1253,11 +1305,15 @@ class ExchangeTests(unittest.TestCase):
                     expected = receipt[record][field]
                     receipt[record][field] = replacement
                     with self.assertRaises(ValueError):
-                        stage(*inputs)
+                        probe("ledger-before")
                     receipt[record][field] = expected
+            with patch.dict(stage.__globals__, {"checked": lambda *_: json.dumps(receipt).replace(
+                    '"consumedUnits": 100', '"consumedUnits": 101, "consumedUnits": 100').encode()}):
+                with self.assertRaises(ValueError):
+                    probe("ledger-after")
             del receipt["signer"]["grantQueryRecordSha256"]
             with self.assertRaises(ValueError):
-                stage(*inputs)
+                probe("ledger-before")
 
     def test_retained_funding_observation_requires_the_original_and_exact_receipt(self):
         scope = runpy.run_path(str(HARNESS))

@@ -146,6 +146,12 @@ checks the provider ledger's selection digest against preflight in both
 probes. One original grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
+The parent checks both probe replies against the purchase terms. It requires
+one spent funding record for the exact decimal amount, one grant, 100 units
+consumed, zero held units and the purchased balance minus 100 still available.
+For example, a 125-unit purchase must retain 25 units after replay and after
+the fresh read. A second debit fails even if the counters still add up.
+
 The clean transcript uses two batches of 50 metered requests. After the
 50th metered reply is matched, the runner leaves the next buyer command
 unwritten for at least 1,050 ms. This crosses the provider's 1,000 ms
