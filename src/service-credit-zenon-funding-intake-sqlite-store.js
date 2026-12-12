@@ -607,8 +607,10 @@ function openDatabase(config, identity, { creating, officialCustody, inspection 
     inspect(config, identity);
     return database;
   } catch (error) {
-    if (readOnly && database !== undefined) closeStoppedIntakeInspection(database, inspection);
-    else { try { database?.close(); } catch {} }
+    if (readOnly && database !== undefined) {
+      closeStoppedIntakeInspection(database, inspection);
+      inspectStoppedFile(config, identity);
+    } else { try { database?.close(); } catch {} }
     throw new ZenonFundingIntakeSqliteStoreError(
       knownCode(error) ?? 'ZENON_FUNDING_INTAKE_STORE_OPEN_FAILED',
     );
