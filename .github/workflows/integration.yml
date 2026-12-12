@@ -164,12 +164,16 @@ jobs:
           printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
           npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Run the durable store, HTTP and demo tests
+      - name: Run the complete native SQLite store suite
+        id: sqlite_store
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bash scripts/test-native-integration.sh sqlite-store
+
+      - name: Run the durable owner, HTTP and demo tests
         id: durable
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           bash scripts/test-native-integration.sh test \
-            test/service-credit-sqlite-store.test.js \
             test/service-credit-durable-execution-owner.test.js \
             test/service-credit-durable-http-session.test.js \
             test/service-credit-durable-http-integration.test.js \
@@ -238,6 +242,7 @@ jobs:
         env:
           SOURCE_TREE: ${{ steps.install.outputs.source_tree }}
           INSTALL: ${{ steps.install.outcome }}
+          SQLITE_STORE: ${{ steps.sqlite_store.outcome }}
           DURABLE: ${{ steps.durable.outcome }}
           OBSERVER: ${{ steps.observer.outcome }}
           CONTENTION: ${{ steps.contention.outcome }}
@@ -252,6 +257,7 @@ jobs:
             printf '| Check | Outcome |\n| --- | --- |\n'
             printf '| %s | %s |\n' \
               'Locked dependency installation' "${INSTALL:-unobserved}" \
+              'Complete SQLite store suite (at least 150 tests)' "${SQLITE_STORE:-unobserved}" \
               'Durable SQLite and HTTP tests' "${DURABLE:-unobserved}" \
               'Funding observation producer tests' "${OBSERVER:-unobserved}" \
               'Owner contention rounds' "${CONTENTION:-unobserved} (${CONTENTION_ROUNDS:-unobserved}/50)" \
