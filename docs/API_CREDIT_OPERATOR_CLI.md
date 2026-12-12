@@ -303,6 +303,15 @@ acceptance and does not expand history or payment authority.
 
 ## Recorded execution identity binding
 
+Before returning a cached success, the buyer recomputes the V1 request
+digest from the retained request, recorded offer ID, offer version and
+charged units. The charge must be a positive safe integer within the
+original ceiling. The request ID is compared separately because the digest
+covers the terms shared by requests. The reader never asks for a new price.
+Success also requires the durable `MAY_HAVE_STARTED` fence and no refusal or
+uncertainty reason. These checks apply even if the local response is missing.
+The ledger remains responsible for verifying the grant's offer and balance.
+
 The existing `--recorded-result-fd` projection releases a cached result only when the ledger request and execution request identify the same retained original. Both records must match the original model version, grant and request IDs, method, route, body digest, content type and cost ceiling. The execution request commitment and charged cost must also match the ledger row. These comparisons precede cache and local-response projection. Missing, foreign, accessor or proxy execution request data withholds the result.
 
 The existing success classification, ledger/cache agreement, exact checkpoint witnesses, no-authority output and payer-before-backend close ordering remain. An unknown backend still yields no cache or response. No query retry, new debit, execution, payment, signing or grant authority is added. The SQL snapshot reader, backend reader, combined read core and pure execution-contract implementation are unchanged. This projection compares their request fields; it does not independently authenticate execution IDs, generations, SQL checksums or provider funding.

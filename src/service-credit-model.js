@@ -220,12 +220,12 @@ function sha256Commitment(value) {
   return `sha256:${sha256Hex(value)}`;
 }
 
-function requestDigestInput(request, grant, costUnits) {
+function requestDigestInput(request, offer, costUnits) {
   return {
     modelVersion: request.modelVersion,
     grantId: request.grantId,
-    offerId: grant.offerId,
-    offerVersion: grant.offerVersion,
+    offerId: offer.offerId,
+    offerVersion: offer.offerVersion,
     method: request.method,
     routeId: request.routeId,
     canonicalBodyDigest: request.canonicalBodyDigest,
@@ -233,6 +233,24 @@ function requestDigestInput(request, grant, costUnits) {
     maxCostUnits: request.maxCostUnits,
     costUnits,
   };
+}
+
+function requestChargeDigest(request, offer, costUnits) {
+  if (costUnits > request.maxCostUnits) fail('COST_NOT_AUTHORIZED');
+  return sha256Commitment(requestDigestInput(request, offer, costUnits));
+}
+
+/** Rebuild a V1 digest without pricing, reserving or consulting a live grant.
+ * The caller must compare the request ID separately and obtain the recorded
+ * offer and cost from the original ledger. */
+export function computeServiceCreditRequestDigest(request, charge) {
+  if (arguments.length !== 2 || IS_PROXY(request) || IS_PROXY(charge)) fail('INVALID_INPUT');
+  const original = normalizeRequest(request);
+  const recorded = captureObjectShape(charge, ['offerId', 'offerVersion', 'costUnits']);
+  assertIdentifier(recorded.offerId);
+  assertPositiveSafeInteger(recorded.offerVersion);
+  assertPositiveSafeInteger(recorded.costUnits);
+  return requestChargeDigest(original, recorded, recorded.costUnits);
 }
 
 function sameJson(left, right) {
@@ -1237,9 +1255,8 @@ export class InMemoryServiceCreditModel {
       const offer = this.#offers.get(offerKey(grant.offerId, grant.offerVersion));
       if (!offer) fail('INVARIANT_VIOLATION');
       const costUnits = this.#serverCost(offer, grant, normalized);
-      const requestDigest = sha256Commitment(requestDigestInput(normalized, grant, costUnits));
+      const requestDigest = requestChargeDigest(normalized, grant, costUnits);
 
-      if (costUnits > normalized.maxCostUnits) fail('COST_NOT_AUTHORIZED');
       if (costUnits > grant.availableUnits) fail('INSUFFICIENT_UNITS');
       const record = {
         ...normalized,

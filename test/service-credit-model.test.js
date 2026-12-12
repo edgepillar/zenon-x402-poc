@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import {
   GRANT_LIFECYCLE,
   InMemoryServiceCreditModel,
+  computeServiceCreditRequestDigest,
   REQUEST_STATE,
   SERVICE_CREDIT_ACTIVATION_VERSION,
   SERVICE_CREDIT_MODEL_VERSION,
@@ -2369,6 +2370,42 @@ test('maxCostUnits is persisted and enforced before any reservation mutation', (
   assert.equal(reserved.request.maxCostUnits, 3);
   assert.equal(reserved.request.costUnits, 3);
   assert.equal(pricingCalls, 2);
+});
+
+test('recorded charges reconstruct the reservation digest without consulting the current price', () => {
+  const { model, activeGrant, currentCost } = setup({ cost: 3 });
+  const original = request(activeGrant.grantId, { maxCostUnits: 4 });
+  const { request: row } = model.reserveRequest(original);
+  const { offerId, offerVersion, costUnits } = row;
+  const charge = { offerId, offerVersion, costUnits };
+  const before = model.exportState();
+  currentCost.value = 10;
+  const expected = deterministicRequestDigest(row);
+  assert.equal(row.requestDigest, expected);
+  assert.equal(computeServiceCreditRequestDigest(original, charge), expected);
+  assert.equal(computeServiceCreditRequestDigest({ ...original, requestId: 'another' }, charge), expected);
+  for (const edit of [{ offerId: 'other' }, { offerVersion: 2 }, { costUnits: 4 }]) {
+    assert.notEqual(computeServiceCreditRequestDigest(original, { ...charge, ...edit }), expected);
+  }
+  expectCode(() => computeServiceCreditRequestDigest(original, { ...charge, costUnits: 5 }), 'COST_NOT_AUTHORIZED');
+  assert.deepEqual(model.exportState(), before);
+});
+
+test('recorded charges require exact terms and positive safe units', () => {
+  const original = request('grant.a');
+  const charge = { offerId: 'offer.a', offerVersion: 1, costUnits: 2 };
+  for (const edit of [
+    { costUnits: 0 }, { costUnits: -1 }, { costUnits: 1.5 }, { costUnits: Number.MAX_SAFE_INTEGER + 1 },
+    { offerId: '' }, { offerVersion: 0 }, { extra: true },
+  ]) {
+    expectCode(() => computeServiceCreditRequestDigest(original, { ...charge, ...edit }), 'INVALID_INPUT');
+  }
+  let reads = 0;
+  const accessor = { ...charge, get costUnits() { reads++; return 2; } };
+  const wrapped = new Proxy(original, { ownKeys() { reads++; return Reflect.ownKeys(original); } });
+  expectCode(() => computeServiceCreditRequestDigest(original, accessor), 'INVALID_INPUT');
+  expectCode(() => computeServiceCreditRequestDigest(wrapped, charge), 'INVALID_INPUT');
+  assert.equal(reads, 0);
 });
 
 test('a changed maxCostUnits conflicts before repricing or mutation', () => {
