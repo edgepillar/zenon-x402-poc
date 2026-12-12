@@ -93,11 +93,13 @@ function planObservation(manifest, catalogs) {
 }
 
 function prepareObservation(commit) {
-  const template = readManifest(resolveCommit('HEAD'));
+  const templateCommit = resolveCommit('HEAD');
+  const template = readManifest(templateCommit);
   const observation = JSON.parse(template);
   if (!COMMIT.test(observation.sourceBaseline)) throw new Error('Invalid template baseline');
   const previous = resolveCommit(observation.sourceBaseline);
-  planObservation(template, readBlobs(previous, CATALOGS));
+  const templatePlan = planObservation(template, readBlobs(previous, CATALOGS));
+  const templatePins = JSON.stringify([observation.catalogs, observation.supplementalSources]);
 
   const catalogs = readBlobs(commit, CATALOGS);
   const supplemental = readBlobs(commit, observation.supplementalSources.map(source => source.path));
@@ -122,12 +124,18 @@ function prepareObservation(commit) {
   for (const source of observation.supplementalSources) {
     Object.assign(source, blobPin(supplemental.get(source.path)));
   }
+  const candidatePins = JSON.stringify([observation.catalogs, observation.supplementalSources]);
   observation.sourceBaseline = commit;
-  const candidate = Buffer.from(JSON.stringify(observation, null, 2) + '\n');
-  const plan = planObservation(candidate, catalogs);
-  const verified = compareCommit(commit, plan, listCurrentApiCreditSourceProfileInputPaths(plan));
-  if (verified.status !== 'BASELINE_INPUTS_MATCH') throw new Error('Candidate source drift');
-  return candidate;
+  const manifest = Buffer.from(JSON.stringify(observation, null, 2) + '\n');
+  const plan = planObservation(manifest, catalogs);
+  const result = compareCommit(commit, plan, listCurrentApiCreditSourceProfileInputPaths(plan));
+  return {
+    manifest,
+    result,
+    templateCommit,
+    templateManifestSha256: templatePlan.profileSha256,
+    publicationRefreshRequired: result.status === 'BASELINE_INPUTS_MATCH' ? candidatePins !== templatePins : null,
+  };
 }
 
 function verifyObservation(commit) {
@@ -149,10 +157,24 @@ function verifyObservation(commit) {
 
 try {
   const args = process.argv.slice(2);
-  if (args[0] === '--emit-source-observation') {
-    const [, ref] = args;
+  if (args[0] === '--emit-source-observation' || args[0] === '--check-candidate') {
+    const [mode, ref] = args;
     if (args.length !== 2 || !COMMIT.test(ref)) throw new Error('Expected an exact candidate commit');
-    process.stdout.write(prepareObservation(resolveCommit(ref)));
+    const { manifest, result, ...template } = prepareObservation(resolveCommit(ref));
+    if (mode === '--emit-source-observation') {
+      if (result.status !== 'BASELINE_INPUTS_MATCH') throw new Error('Candidate source drift');
+      process.stdout.write(manifest);
+    } else {
+      const status = result.status === 'BASELINE_INPUTS_MATCH' ? 'CANDIDATE_INPUTS_MATCH' : result.status;
+      process.stdout.write(JSON.stringify({
+        ...result,
+        ...template,
+        kind: 'API_CREDIT_GIT_SOURCE_CANDIDATE_REPORT',
+        status,
+        publicationObservationVerified: false,
+      }) + '\n');
+      if (status !== 'CANDIDATE_INPUTS_MATCH') process.exitCode = status === 'SOURCE_DRIFT' ? 2 : 1;
+    }
   } else {
     const [ref = 'HEAD', ...extra] = args;
     if (extra.length || (ref !== 'HEAD' && !COMMIT.test(ref))) throw new Error('Invalid revision');
