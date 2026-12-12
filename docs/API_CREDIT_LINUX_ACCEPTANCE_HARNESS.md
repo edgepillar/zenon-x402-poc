@@ -226,6 +226,42 @@ Declared pins establish byte equality, not operator identity or authenticity.
 | `providerTls` | `provider-tls.bin` | 131080 |
 | `credential` | `credential.bin` | exactly 32 |
 
+Manifest version 8 additionally requires a `fundingSpv` pin for the private
+`funding-spv.json` selection (up to 262144 bytes). The file contains the
+reviewed `selection` and local observer `configuration`, including the byte
+length and SHA-256 of each retained file. Pin the qualification
+[observer entry](../qualification/funding-spv-local-observer-cli.mjs), the
+[process owner](../src/zenon/funding-spv-local-observer.js) and the
+[expectations builder](../src/zenon/funding-spv-commitment-expectations.js) in
+`sourcePins`. The registered `funding-spv-expectations.json` must contain the
+exact staged expectations for the same original, as described in the
+[local SPV contract](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md).
+
+The version-8 selection requires an independently pinned
+`commitmentMomentumHash` beside `selection` and `configuration`. The runner
+forwards it to the bounded observer command. The command checks the hash at
+the selected commitment height in the pinned retained state before starting
+the observer process. The
+[standalone bundle check](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md#qualification-command)
+can verify those same inputs and the three executable digests before scheduling
+the native run. The version-8 pin covers the fixture bytes. A comparison with
+the provider's attested hash needs the later acceptance profile that selects
+that attestation.
+
+The runner joins the independently pinned COMMIT original to the same
+HANDOFF after the normal public preflight. The fixed observer reads the local
+bundle and verifies the selected genesis and context before provider startup
+or credential loading. The parent passes the remaining task allowance to
+the observer command. Reading the input and checking the files counts
+against that allowance before the child may start. The observer command
+checks the returned context, tip and commitment target. The parent requires
+the exact version-2 receipt with the SHA-256 of the submitted input within
+the managed deadline. The private report records the observed inclusion and
+the selection and input pins. The authority stays
+`NONE`. Active-rule acceptance, signature authentication, canonicality and
+finality still need separate evidence. Manifest version 7 selects the
+existing flow without the SPV stage.
+
 Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed
 root must remain beneath this task's own scratch; operator data directories

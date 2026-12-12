@@ -74,3 +74,100 @@ funding acceptance, grant authority and service dispatch are separate
 decisions. The application supplies the process owner. Current checks
 exercise the bridge with synthetic in-memory checkpoints and captures.
 An actual observer run with selected trust inputs remains open.
+
+## Managed local bundle
+
+For the source candidate's local process owner, use
+`observeFundingSpvCommitmentFromLocalBundle(input, configuration)` on Linux
+or macOS from an approved foreground task. Before starting the task's
+command, register `funding-spv-expectations.json` in its private scratch
+directory with mode `0600`. Write the exact UTF-8 bytes of
+`JSON.stringify(buildFundingSpvCommitmentExpectations(input)) + '\n'`.
+The owner compares the staged file with the same original immediately
+before launch. The command leaves the registered file under storage
+manager ownership.
+
+The configuration requires `observer`, `verifier` and `consumer`, each
+with an absolute `path` and independently reviewed `sha256`. Supply `path`,
+`bytes` and `sha256` for each of `genesisConfig`, `protocolProfile`, `schedule`,
+`state` and `bundle`. Use physical paths with stable, protected parent
+directories. The selected `window`, `retainHeaders` and `childTimeoutMs`
+complete the configuration. The selected window requires 6, 60 or 360
+headers strictly after the commitment for `low`, `medium` or `high`,
+respectively. The owner refuses a retention capacity that cannot meet the
+selected depth or a target outside that capacity before opening any file.
+A depth and capacity match still requires the actual header in the retained
+state. See the pinned [SPV retention policy](https://github.com/edgepillar/zenon-spv/blob/8cc35ce89cf0c88b5eb4983051755f570a568614/docs/retention-policy.md).
+The owner checks the reviewed byte length and
+digest of each retained input. It compares the checked file identities before
+and after the observer invocation and withholds the result if one changes.
+It also checks the genesis chain identifier, height one, and hash against
+the retained funding profile. For a checkpoint anchor, the generic observer
+entry requires the caller to establish the chain and genesis relationship
+independently. The local owner checks the observer binary before launch
+and compares all three executable identities before and after the invocation.
+The observer checks the verifier and consumer digests and applies the
+selected trust and retention policy and the independent context pin. The
+local owner also checks that the private staging directory keeps its device,
+inode, ownership and mode. The observer may create and remove files there
+during a successful invocation.
+
+The bounded calls can supply the expected commitment Momentum hash from an
+independently pinned input selection. When supplied, the local owner
+matches that hash at the target height in the same pinned state used by the
+SPV verifier and checks the retained tip. This reads the state as bounded JSON
+within the existing 64 MiB input limit and adds no file or child process. The
+existing verifier and consumer still interpret the proof. [Pinned state format](https://github.com/edgepillar/zenon-spv/blob/8cc35ce89cf0c88b5eb4983051755f570a568614/internal/verify/state_file.go)
+
+The owner passes only the local bundle and fixed commitment command. It
+caps each outer output stream at 1,024 bytes, captures the actual status
+and stream completion, and rejects output returned after its execution
+deadline. The Linux acceptance runner passes its remaining allowance to the
+observer command. Time spent reading stdin, checking inputs and comparing
+file identities counts against that allowance on the command's monotonic
+clock. An exhausted allowance prohibits launch. The observer process timeout
+is capped by the time still available at launch. Retained input hashing and
+pinned JSON reads check that allowance between chunks and stop processing
+the file when it expires. The approved task owner provides the outer
+deadline and process-group supervision for stalled I/O.
+The sampled identity checks rely on the protected directories for
+the full lifetime of the invocation. A refused or interrupted attempt reuses
+no process result.
+Current controls exercise the command selection in memory. Native
+launch, pipe completion, and storage release remain unqualified.
+
+### Qualification command
+
+Use `node qualification/funding-spv-local-observer-cli.mjs` with one of
+these arguments. Send a single private UTF-8 document on stdin, encoded as
+`JSON.stringify(value) + '\n'`, up to 256 KiB.
+
+With `maximumOpenMs`, both bundle commands accept the additional
+`commitmentMomentumHash` field as a nonzero lowercase 64-digit hexadecimal
+string. Their receipt digests cover the field when supplied. Manifest version
+8 requires this hash in the Linux acceptance selection.
+
+- `--prepare-expectations` reads the builder's `input` and returns the exact
+  expectations bytes for the task owner to register privately.
+- `--check-bundle` reads `{ input, configuration, maximumOpenMs }` with a
+  required 1–120000 ms allowance. Use the same input and configuration selected
+  for the observer. It checks the registered expectations against the original,
+  the genesis anchor against the selected chain, the retained files against
+  their length and digest pins, and all three executables against their digest
+  pins. It also checks file identity and the owned scratch directory. The
+  receipt binds the exact stdin bytes, reports nine checked file roles and
+  carries `PINNED_LOCAL_BUNDLE_INPUTS_MATCH`, `nativeExecutions: 0` and
+  `authority: "NONE"`. The command opens files read-only and starts no child.
+  It leaves proof interpretation and inclusion to the separate observation.
+- `--observe` reads `{ input, configuration }` and calls the local bundle
+  observer under the managed task described above. Use the same `input`
+  that produced the registered expectations. The command checks the returned
+  context fingerprint, verification tip and entire selected target. The task
+  owner retains the invocation and selected inputs with the observation.
+  Success returns version 1, `CONTENT_INCLUSION_OBSERVED` and `authority: "NONE"`.
+  Refusal exits with code 4 and a fixed diagnostic.
+  The optional integer `maximumOpenMs` field in that document supplies an
+  allowance of 1–120000 ms from command entry through result observation.
+  With this field, the command returns version 2 and `inputSha256`, the
+  SHA-256 of the exact stdin document including the terminating newline.
+  The Linux parent compares it with the input for that invocation.

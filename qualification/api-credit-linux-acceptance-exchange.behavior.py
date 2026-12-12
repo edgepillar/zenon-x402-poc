@@ -157,6 +157,87 @@ def dialogue(count, activate=False, *, marker=CLOSED):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_funding_spv_observes_one_selected_original_with_a_bounded_stage(self):
+        observe = runpy.run_path(str(HARNESS))["observe_selected_funding_spv"]
+        pins = {"binding": {"paymentHash": "a" * 64}}
+        original = {"serializedCheckpoint": "synthetic checkpoint", "expectedPins": pins}
+        commit = {"operation": "commit", "input": {"expectedPins": pins,
+                  "originalGrantQueryProfile": json.dumps({"originalPayment": original})}}
+        handoff = {"operation": "handoff", "input": {"originalPayment": original}}
+        commands = b"".join(json.dumps(frame).encode() + b"\n" for frame in
+                            [{"operation": "prepare"}, commit, {"operation": "submitFunding"}, handoff])
+        selected = json.dumps({"selection": {"commitmentMomentumHeight": 22},
+                               "configuration": {"childTimeoutMs": 100},
+                               "commitmentMomentumHash": "b" * 64}).encode()
+        stage = Mock()
+        pin_data = observe.__globals__["pin"]
+
+        def receipt_for_input(*_):
+            return (json.dumps(dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE",
+                                    inputSha256=pin_data(stage.call_args.args[3])["sha256"]),
+                               separators=(",", ":")) + "\n").encode()
+
+        read = Mock(side_effect=receipt_for_input)
+        scratch, outdir = Path("/synthetic"), Path("/synthetic/out")
+        with patch.dict(observe.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0),
+                                             "bounded_stage": stage, "checked": read}):
+            observation = observe("node", Path("/repo"), outdir, scratch, commands, selected, 20, {"LANG": "C"})
+            stage.assert_called_once()
+            payload = stage.call_args.args[3]
+            self.assertEqual(json.loads(payload)["input"], {**original, "selection": {"commitmentMomentumHeight": 22}})
+            self.assertEqual(json.loads(payload)["maximumOpenMs"], 20000)
+            self.assertEqual(json.loads(payload)["commitmentMomentumHash"], "b" * 64)
+            self.assertEqual(stage.call_args.args[5:], ({"LANG": "C", "SPV_TASK_SCRATCH": str(scratch)}, "funding-spv-local"))
+            read.assert_called_once_with(outdir / "funding-spv-local.stdout.private.json", 1024, True)
+            expected = receipt_for_input()
+            self.assertEqual(observation["result"], json.loads(expected))
+            self.assertEqual(observation["inputPin"], pin_data(payload))
+            self.assertEqual(observation["selectionPin"], pin_data(selected))
+
+            stage.reset_mock()
+            with self.assertRaises(ValueError):
+                observe("node", Path("/repo"), outdir, scratch, commands, selected, 2, {})
+            stage.assert_not_called()
+            missing_hash = json.loads(selected)
+            del missing_hash["commitmentMomentumHash"]
+            with self.assertRaises(ValueError):
+                observe("node", Path("/repo"), outdir, scratch, commands, json.dumps(missing_hash).encode(), 20, {})
+            stage.assert_not_called()
+            read.side_effect = None
+            for unbound in (expected[:-1], expected.replace(pin_data(payload)["sha256"].encode(), b"0" * 64),
+                            b'{"version":1,"status":"CONTENT_INCLUSION_OBSERVED","authority":"NONE"}\n'):
+                with self.subTest(receipt=unbound):
+                    stage.reset_mock()
+                    read.return_value = unbound
+                    with self.assertRaises(ValueError):
+                        observe("node", Path("/repo"), outdir, scratch, commands, selected, 20, {})
+                    stage.assert_called_once()
+
+    def test_funding_spv_refuses_mismatched_original_pins_and_duplicate_selection(self):
+        payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]
+        original = {"serializedCheckpoint": "original", "expectedPins": {"binding": "pinned"}}
+        commit = {"operation": "commit", "input": {"expectedPins": original["expectedPins"],
+                  "originalGrantQueryProfile": json.dumps({"originalPayment": original})}}
+        selected = json.dumps(dict(selection={}, configuration=dict(childTimeoutMs=100),
+                                   commitmentMomentumHash="b" * 64)).encode()
+
+        def commands(retained):
+            return b"{}\n" + json.dumps(commit).encode() + b"\n{}\n" + json.dumps(
+                {"operation": "handoff", "input": {"originalPayment": retained}}).encode() + b"\n"
+
+        request, _ = payload(commands(original), selected)
+        self.assertEqual(request["input"]["serializedCheckpoint"], "original")
+        self.assertEqual(request["commitmentMomentumHash"], "b" * 64)
+        for changed in ({**original, "serializedCheckpoint": "changed"}, {**original, "expectedPins": {"binding": "foreign"}}):
+            with self.assertRaises(ValueError):
+                payload(commands(changed), selected)
+        with self.assertRaises(ValueError):
+            payload(commands(original), b'{"selection":{},"configuration":{},"selection":{}}')
+        for digest in (None, "0" * 64, "B" * 64, "b" * 63):
+            changed = {**json.loads(selected), "commitmentMomentumHash": digest}
+            with self.subTest(digest=digest), self.assertRaises(ValueError):
+                payload(commands(original), json.dumps(changed).encode())
+
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
         for incomplete in ("short", "blocked"):
