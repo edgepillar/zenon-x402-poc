@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { recordedResultFixture as fixture } from './api-credit-recorded-result.fixture.mjs';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
+import { validateApiCreditRecordedResponseBinding } from '../src/api-credit-recorded-service-result.js';
 import { captureOriginalServiceRequestCustody, captureOriginalServiceDispatchIntent,
  serializeOriginalServiceRequestCustody, serializeOriginalServiceDispatchIntent } from '../src/service-credit-original-request-custody-contract.js';
 
@@ -117,6 +118,78 @@ check('response-provenance-intent-checksum-accessor-is-not-entered',async()=>{
 });
 check('response-provenance-first-dispatch-with-a-mismatched-record-withholds-result-without-resend',async()=>{
  await refuse(v=>response(v,{dispatchIntentDigest:digest}),{afterFirstDispatch:true});
+});
+for(const mode of ['readback','replay','rebound']){
+ check('response-provenance-consistent-foreign-payment-withholds-'+mode,async()=>{
+  const r=fixture({nonDp:mode==='rebound'});let root=r.root;
+  try{
+   await r.start();
+   const input=r.request(),payment=r.h.raw(),foreign=r.recordForPayment(input,'f'.repeat(64));
+   assert.notEqual(foreign.original.paymentHash,r.h.packet.expectedPins.binding.paymentHash);
+   assert.equal(foreign.original.originalRequestJson,input.originalRequestJson);
+   // The history forms a valid receipt in isolation. It belongs to a different funding.
+   validateApiCreditRecordedResponseBinding(foreign.original,foreign.funding,foreign.dispatchIntent,foreign.responseObservation);
+   if(mode!=='readback'){
+    const first=await root.submitOriginal(input);
+    assert.equal(foreign.responseObservation.responseJson,first.responseJson);
+    if(mode==='rebound'){r.hydrate();root=r.bind();}
+   }
+   const before=JSON.stringify(r.h.model.exportState()),results=root.inspect().recordedServiceResults.recordedResults;
+   r.onRead=v=>v===null?null:foreign;
+   await assert.rejects(root.submitOriginal(input),{code:'UNKNOWN'});
+   const view=root.inspect().recordedServiceResults;
+   assert.equal(view.held,true);assert.equal(view.recordedResults,results);assert.equal(view.replaysReturned,0);
+   const reads=r.reads;
+   r.onRead=null;
+   await assert.rejects(root.submitOriginal(input),{code:'INPUT_OR_UNAVAILABLE'});
+   assert.equal(r.reads,reads);assert.equal(r.h.raw(),payment);
+   assert.deepEqual([r.h.counts.funding,r.h.counts.grants,r.submissions,r.begins,r.completes],[1,1,1,1,1]);
+   if(mode!=='readback')assert.equal(JSON.stringify(r.h.model.exportState()),before);
+  }finally{if(root!==r.root)await root.close().catch(()=>{});await r.cleanup();}
+ });
+}
+check('response-provenance-owner-payment-change-during-empty-lookup-prevents-dispatch',async()=>{
+ let changed=false;
+ const r=fixture({onRead(value){changed=true;return value;},wrapDeclaredApplication(_s,app){
+  return F({...app,inspect:F(()=>{
+   const v=app.inspect();if(!changed)return v;
+   const wallet=v.wallet.wallet,signedOriginal=F({...wallet.signedOriginal,hash:'f'.repeat(64)});
+   return F({...v,wallet:F({...v.wallet,wallet:F({...wallet,signedOriginal})})});
+  })});
+ }});
+ try{
+  await r.start();const before=JSON.stringify(r.h.model.exportState());
+  assert.notEqual(r.h.packet.expectedPins.binding.paymentHash,'f'.repeat(64));
+  await assert.rejects(r.root.submitOriginal(r.request()),{code:'UNKNOWN'});
+  assert.deepEqual([r.reads,r.submissions,r.reserves,r.begins],[1,0,0,0]);
+  assert.equal(r.root.inspect().recordedServiceResults.held,true);
+  assert.equal(JSON.stringify(r.h.model.exportState()),before);
+ }finally{await r.cleanup();}
+});
+check('response-provenance-missing-owner-hash-after-success-stops-further-reads',async()=>{
+ let missing=false,hooks=0;
+ const r=fixture({wrapDeclaredApplication(_s,app){
+  return F({...app,inspect:F(()=>{
+   const v=app.inspect();if(!missing)return v;
+   const signedOriginal=F({get hash(){hooks++;return v.wallet.wallet.signedOriginal.hash;}});
+   return F({...v,wallet:F({...v.wallet,wallet:F({...v.wallet.wallet,signedOriginal})})});
+  })});
+ }});
+ try{
+  await r.start();
+  const input=r.request();await r.root.submitOriginal(input);
+  const reads=r.reads,before=JSON.stringify(r.h.model.exportState());
+  missing=true;
+  await assert.rejects(r.root.submitOriginal(input),{code:'INPUT_OR_UNAVAILABLE'});
+  assert.equal(hooks,0);
+  missing=false;
+  const state=r.root.inspect().recordedServiceResults;
+  assert.equal(state.held,true);assert.equal(state.recordedResults,1);
+  assert.equal(JSON.stringify(state).includes(r.h.packet.expectedPins.binding.paymentHash),false);
+  await assert.rejects(r.root.submitOriginal(r.request('next')),{code:'INPUT_OR_UNAVAILABLE'});
+  assert.equal(r.reads,reads);assert.equal(r.submissions,1);
+  assert.equal(JSON.stringify(r.h.model.exportState()),before);
+ }finally{await r.cleanup();}
 });
 check('response-provenance-input-conflict-keeps-the-unchanged-original-replay-available',async()=>{
  const r=await ready();try{
