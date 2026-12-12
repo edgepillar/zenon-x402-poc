@@ -125,20 +125,21 @@ before either starts preparation. It covers the same original and two
 distinct originals. Each case requires one callback, one durable debit and no
 held units. Each worker returns a distinct synthetic result. A new owner must
 return the winner's exact cached result after reopening, with no further
-callback or write. The native integration draft requires 50 complete rounds
-on Node 24.19.0 and reports how many passed if an earlier round fails.
+callback or write. The stress check requires 50 complete rounds on Node
+24.19.0 and reports how many passed if an earlier round fails.
 The declared-memory suite checks 100 alternating winner schedules. Those
 checks do not execute SQLite or establish native contention behavior.
 
-The native workflow also defines a separate `run-native-v2-smoke` opt-in
-for a reviewed same-repository pull request. It selects one complete round
-of that same test on Ubuntu 24.04 and Node 24.19.0, with temporary SQLite
-fixtures under the runner's temporary directory. The job uses Node's
-built-in SQLite module and skips package installation. Its result covers
-the two contention cases in that round. The job verifies the clean source
-tree before contention and checks it again after a success or failure.
-A cancelled run can lack the final source check. The existing `run-native-v2`
-lane still selects the 50-round run and the other native integration suites.
+The automatic workflow runs one complete round on the PR merge candidate
+and on pushes to `main`. The `run-native-v2-smoke` label requests the same
+check for the exact head of a reviewed same-repository pull request under
+a separate job name. Both use Ubuntu 24.04 and Node 24.19.0, with temporary
+SQLite fixtures under the runner's temporary directory. The job uses
+Node's built-in SQLite module and skips package installation. Its result
+covers the two contention cases in that round. The job verifies the clean
+source tree before contention and checks it again after a success or failure.
+A cancelled run can lack the final source check. The `run-native-v2` lane
+selects the 50-round run and the other native integration suites.
 
 The standalone SQLite reopen smoke provides an explicit `--p0-owner-reopen`
 selection for the P0 stack. In a separately approved Linux task, run

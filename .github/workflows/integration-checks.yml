@@ -1,0 +1,383 @@
+name: Native integration checks
+
+on:
+  workflow_call:
+    inputs:
+      source_revision:
+        required: true
+        type: string
+      profile:
+        required: true
+        type: string
+      verify_pull_request_parents:
+        type: boolean
+        default: false
+      pr_base_revision:
+        type: string
+        default: ''
+      pr_head_revision:
+        type: string
+        default: ''
+      stress_after_durable:
+        type: boolean
+        default: false
+    outputs:
+      ownership_tree:
+        value: ${{ jobs.ownership-smoke.outputs.verified_tree }}
+      recovery_tree:
+        value: ${{ jobs.recovery-contracts.outputs.verified_tree }}
+      durable_tree:
+        value: ${{ jobs.integration.outputs.verified_tree }}
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_REVISION: ${{ inputs.source_revision }}
+  VERIFY_PR_PARENTS: ${{ inputs.verify_pull_request_parents }}
+  PR_BASE_REVISION: ${{ inputs.pr_base_revision }}
+  PR_HEAD_REVISION: ${{ inputs.pr_head_revision }}
+
+jobs:
+  ownership-smoke:
+    name: V2 ownership contention (one round)
+    if: inputs.profile == 'automatic' || inputs.profile == 'ownership-smoke'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      verified_tree: ${{ steps.smoke_verified.outputs.tree }}
+    steps:
+      - name: Check out the selected revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          ref: ${{ env.SOURCE_REVISION }}
+          persist-credentials: false
+
+      - name: Set up the selected Node.js runtime
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # actions/setup-node v7.0.0
+        with:
+          node-version: '24.19.0'
+          check-latest: false
+          package-manager-cache: false
+
+      - name: Verify the selected clean source revision
+        id: smoke_source
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree=$(bash scripts/test-native-integration.sh source-tree)
+          version=$(node --version)
+          test "$version" = 'v24.19.0'
+          worktree=$(git status --porcelain=v1 --untracked-files=all --ignored=matching)
+          test -z "$worktree"
+          printf 'source-head=%s\nsource-tree=%s\nnode=%s\n' "$SOURCE_REVISION" "$tree" "$version"
+          printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Check same-original and distinct-original contention
+        id: smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMPDIR=$(mktemp -d "${RUNNER_TEMP:?}/x402-v2-smoke.XXXXXX")
+          export TMPDIR
+          bash scripts/test-native-integration.sh contention-smoke
+
+      - name: Verify the checkout after contention
+        id: smoke_verified
+        if: ${{ !cancelled() && steps.smoke_source.outcome == 'success' }}
+        shell: bash
+        env:
+          EXPECTED_TREE: ${{ steps.smoke_source.outputs.source_tree }}
+          SMOKE_COMPLETE: ${{ steps.smoke.outcome == 'success' && steps.smoke.outputs.rounds_passed == '1' }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          worktree=$(git status --porcelain=v1 --untracked-files=all --ignored=matching)
+          test -z "$worktree"
+          printf 'verified-source-tree=%s\n' "$EXPECTED_TREE"
+          if [[ $SMOKE_COMPLETE == true ]]; then
+            printf 'tree=%s\n' "$EXPECTED_TREE" >> "$GITHUB_OUTPUT"
+          fi
+
+  recovery-contracts:
+    name: Recovery contracts (mocked stores and processes)
+    if: inputs.profile == 'automatic' || inputs.profile == 'recovery-contracts'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      verified_tree: ${{ steps.recovery_verified.outputs.tree }}
+    steps:
+      - name: Check out the selected revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          ref: ${{ env.SOURCE_REVISION }}
+          # The candidate verifier reads the observation's pinned ancestor locally.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up the selected Node.js runtime
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # actions/setup-node v7.0.0
+        with:
+          node-version: '24.19.0'
+          check-latest: false
+          package-manager-cache: false
+
+      - name: Verify the selected clean source revision
+        id: recovery_source
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree=$(bash scripts/test-native-integration.sh source-tree)
+          test "$(node --version)" = 'v24.19.0'
+          worktree=$(git status --porcelain=v1 --untracked-files=all --ignored=matching)
+          test -z "$worktree"
+          printf 'source-head=%s\nsource-tree=%s\nnode=%s\npython=%s\n' \
+            "$SOURCE_REVISION" "$tree" "$(node --version)" "$(python3 --version)"
+          printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Verify catalog admissions, source bytes and relative imports
+        id: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/check-current-api-credit-baseline.mjs --check-candidate "$SOURCE_REVISION"
+
+      - name: Run recovery contracts and the simulated exchange
+        id: recovery
+        run: bash scripts/test-native-integration.sh recovery-contracts
+
+      - name: Run Linux API credit behavior checks with declared data
+        id: linux_behavior
+        if: inputs.profile == 'automatic'
+        run: bash scripts/test-native-integration.sh linux-behavior
+
+      - name: Verify the checkout after the recovery contracts
+        id: recovery_verified
+        if: ${{ !cancelled() && steps.recovery_source.outcome == 'success' }}
+        shell: bash
+        env:
+          EXPECTED_TREE: ${{ steps.recovery_source.outputs.source_tree }}
+          RECOVERY_COMPLETE: >-
+            ${{ steps.candidate.outcome == 'success' && steps.recovery.outcome == 'success' &&
+            (inputs.profile == 'recovery-contracts' || steps.linux_behavior.outcome == 'success') }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          worktree=$(git status --porcelain=v1 --untracked-files=all --ignored=matching)
+          test -z "$worktree"
+          printf 'verified-source-tree=%s\n' "$EXPECTED_TREE"
+          if [[ $RECOVERY_COMPLETE == true ]]; then
+            printf 'tree=%s\n' "$EXPECTED_TREE" >> "$GITHUB_OUTPUT"
+          fi
+
+  integration:
+    name: Durable SQLite and loopback HTTP
+    if: inputs.profile == 'automatic' || inputs.profile == 'extended'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      verified_tree: ${{ steps.source.outputs.tree }}
+    env:
+      EXTENDED_RUN: ${{ inputs.profile == 'extended' }}
+    steps:
+      - name: Check out the selected revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          ref: ${{ env.SOURCE_REVISION }}
+          persist-credentials: false
+
+      - name: Set up the selected Node.js runtime
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # actions/setup-node v7.0.0
+        with:
+          node-version: '24.19.0'
+          check-latest: false
+          package-manager-cache: false
+
+      - name: Verify the clean revision and prepare temporary storage
+        id: clean_source
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree=$(bash scripts/test-native-integration.sh source-tree)
+          test "$(node --version)" = 'v24.19.0'
+          worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching)
+          test -z "$worktree"
+          tracked_dependencies=$(git ls-files -- node_modules)
+          test -z "$tracked_dependencies"
+          printf 'source-head=%s\nsource-tree=%s\nnode=%s\n' "$SOURCE_REVISION" "$tree" "$(node --version)"
+          printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/x402-integration.XXXXXX")
+          printf 'TMPDIR=%s\n' "$scratch" >> "$GITHUB_ENV"
+
+      - name: Check the SQLite scratch filesystem and device
+        id: sqlite_storage
+        if: ${{ !cancelled() && steps.clean_source.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -B1 --output=fstype,avail -- "${TMPDIR:?}"
+          # Check a new regular file on this mount, outside all store directories.
+          probe=$(mktemp "$TMPDIR/device.XXXXXX")
+          directory_device=$(stat -c '%d' -- "$TMPDIR")
+          file_device=$(stat -c '%d' -- "$probe")
+          if [[ ! $directory_device =~ ^[0-9]+$ || $directory_device != "$file_device" ]]; then
+            echo '::error::SQLite scratch needs a directory and new files on the same device. Use a single-device volume.'
+            exit 1
+          fi
+
+      - name: Close and reopen the four SQLite stores
+        id: sqlite_reopen
+        if: ${{ !cancelled() && steps.sqlite_storage.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          marker='SQLITE_INSTANCE_OPEN_STATE_SMOKE_PASS'
+          if ! SPV_TASK_SCRATCH="${TMPDIR:?}" node qualification/sqlite-open-state-native-smoke.mjs \
+            | cmp -s - <(printf '%s\n' "$marker"); then
+            printf '%s\n' 'SQLite reopen smoke failed to return its complete success receipt.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$marker"
+
+      - name: Install locked dependencies after the reopen check
+        id: install
+        if: ${{ !cancelled() && steps.sqlite_reopen.outcome == 'success' }}
+        shell: bash
+        env:
+          EXPECTED_TREE: ${{ steps.clean_source.outputs.source_tree }}
+        run: |
+          set -euo pipefail
+          verify_checkout() {
+            local worktree
+            test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+            test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+            git diff --quiet HEAD --
+            worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching -- . "$@")
+            test -z "$worktree"
+          }
+          verify_checkout
+          npm_version=$(npm --version)
+          printf 'npm=%s\n' "$npm_version"
+          printf 'started=true\n' >> "$GITHUB_OUTPUT"
+          npm ci --ignore-scripts --no-audit --no-fund
+          verify_checkout ':(top,exclude)node_modules'
+
+      - name: Run the complete native SQLite store suite
+        id: sqlite_store
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bash scripts/test-native-integration.sh sqlite-store
+
+      - name: Run the durable owner, HTTP and demo tests
+        id: durable
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bash scripts/test-native-integration.sh durable
+
+      - name: Run the funding observation producer regressions
+        id: observer
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.EXTENDED_RUN == 'true' }}
+        run: bash scripts/test-native-integration.sh test test/service-credit-zenon-funding-observation-producer.test.js
+
+      - name: Repeat the two-process SQLite contention test 50 times
+        id: contention
+        if: >-
+          ${{ !cancelled() && steps.install.outcome == 'success' &&
+          (env.EXTENDED_RUN == 'true' || (inputs.stress_after_durable &&
+          steps.sqlite_reopen.outcome == 'success' && steps.sqlite_store.outcome == 'success' &&
+          steps.durable.outcome == 'success')) }}
+        run: bash scripts/test-native-integration.sh contention
+
+      - name: Run official x402 interop against synthetic payment fixtures
+        id: interop
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.EXTENDED_RUN == 'true' }}
+        run: |
+          bash scripts/test-native-integration.sh test \
+            test/official-x402-client-interop.test.js \
+            test/official-x402-client-resource-server-interop.test.js \
+            test/official-x402-http-interop.test.js \
+            test/official-x402-resource-server-interop.test.js
+
+      - name: Run provider behavior controls
+        id: provider
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.EXTENDED_RUN == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for suite in cli execution-setup funding-roles journal-setup recovery \
+            retained-resource startup-stop store-owner; do
+            node --no-experimental-sqlite "qualification/issued-provider-${suite}.behavior.mjs"
+          done
+          bash scripts/test-native-integration.sh test --no-experimental-sqlite \
+            test/service-credit-execution-preparation-owner.test.mjs \
+            test/x402-official-upfront-https-router.test.mjs
+          bash scripts/test-native-integration.sh test --no-experimental-sqlite --experimental-test-module-mocks \
+            test/service-credit-recorded-http-adapter.test.mjs \
+            test/service-credit-loopback-response.test.mjs
+
+      - name: Run the six synthetic demo, pilot and benchmark entry points
+        id: demos
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.EXTENDED_RUN == 'true' }}
+        shell: bash
+        run: bash scripts/test-native-integration.sh demos
+
+      - name: Verify the tested revision
+        id: source
+        if: ${{ !cancelled() && steps.clean_source.outcome == 'success' }}
+        shell: bash
+        env:
+          EXPECTED_TREE: ${{ steps.clean_source.outputs.source_tree }}
+          INSTALL_STARTED: ${{ steps.install.outputs.started }}
+          REQUIRED_TESTS_COMPLETE: >-
+            ${{ steps.sqlite_reopen.outcome == 'success' && steps.sqlite_store.outcome == 'success' &&
+            steps.durable.outcome == 'success' }}
+          REQUIRED_STRESS_COMPLETE: ${{ !inputs.stress_after_durable || (steps.contention.outcome == 'success' && steps.contention.outputs.rounds_passed == '50') }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          git diff --quiet HEAD --
+          status_paths=(.)
+          if [[ $INSTALL_STARTED == true ]]; then
+            status_paths+=(':(top,exclude)node_modules')
+          fi
+          worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching -- "${status_paths[@]}")
+          test -z "$worktree"
+          if [[ $REQUIRED_TESTS_COMPLETE == true && $REQUIRED_STRESS_COMPLETE == true ]]; then
+            printf 'tree=%s\n' "$EXPECTED_TREE" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Summarize the selected integration checks
+        if: ${{ always() }}
+        shell: bash
+        env:
+          SOURCE_TREE: ${{ steps.clean_source.outputs.source_tree }}
+          INSTALL: ${{ steps.install.outcome }}
+          SQLITE_STORAGE: ${{ steps.sqlite_storage.outcome }}
+          SQLITE_REOPEN: ${{ steps.sqlite_reopen.outcome }}
+          SQLITE_STORE: ${{ steps.sqlite_store.outcome }}
+          DURABLE: ${{ steps.durable.outcome }}
+          OBSERVER: ${{ steps.observer.outcome }}
+          CONTENTION: ${{ steps.contention.outcome }}
+          CONTENTION_ROUNDS: ${{ steps.contention.outputs.rounds_passed }}
+          INTEROP: ${{ steps.interop.outcome }}
+          PROVIDER: ${{ steps.provider.outcome }}
+          DEMOS: ${{ steps.demos.outcome }}
+          SOURCE: ${{ steps.source.outcome }}
+        run: |
+          {
+            printf '### Selected native integration\n\nCommit `%s`\n\nTree `%s`\n\n' "$SOURCE_REVISION" "${SOURCE_TREE:-unverified}"
+            printf '| Check | Outcome |\n| --- | --- |\n'
+            printf '| %s | %s |\n' \
+              'SQLite scratch filesystem and device' "${SQLITE_STORAGE:-unobserved}" \
+              'Four SQLite store close and reopen checks' "${SQLITE_REOPEN:-unobserved}" \
+              'Locked dependency installation' "${INSTALL:-unobserved}" \
+              'Complete SQLite store suite (at least 150 tests)' "${SQLITE_STORE:-unobserved}" \
+              'Durable SQLite and HTTP tests' "${DURABLE:-unobserved}" \
+              'Funding observation producer tests' "${OBSERVER:-unobserved}" \
+              'Owner contention rounds' "${CONTENTION:-unobserved} (${CONTENTION_ROUNDS:-unobserved}/50)" \
+              'Official x402 interop' "${INTEROP:-unobserved}" \
+              'Provider and response ownership controls' "${PROVIDER:-unobserved}" \
+              'Six demo, pilot and benchmark commands' "${DEMOS:-unobserved}" \
+              'Tested source verification' "${SOURCE:-unobserved}"
+          } >> "$GITHUB_STEP_SUMMARY"

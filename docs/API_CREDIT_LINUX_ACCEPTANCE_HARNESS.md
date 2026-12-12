@@ -408,23 +408,101 @@ source plan before emitting the version-11 manifest. It leaves the runtime and
 fixture files unopened. Review the emitted manifest digest for the separate
 candidate file check and later execution.
 
-## Recovery contract checks
+## Recovery contracts and Linux behavior checks
 
-Run the six contract suites and the simulated exchange with
+Run the seven contract suites and the simulated exchange with
 `bash scripts/test-native-integration.sh recovery-contracts`. The launcher
-runs each Node suite in a separate process with SQLite disabled. The Python
-suite uses declared process and descriptor ports. Its receipt passes only
-when all selected cases run and pass, with zero skips or expected failures.
+runs each Node suite in a separate process with SQLite disabled. Each suite
+has its own minimum passing count, so additional tests in one suite cannot
+mask a missing group in another. The counts are 3 for mock SQLite open
+state, 28 for payer ownership, 33 for ledger ownership, 18 for intake,
+5 for spending, 15 for V2 preparation and 71 for SPV commitments.
+The Python exchange uses declared process and descriptor ports. Its receipt
+requires at least 67 cases with zero skips, failures or expected failures.
 The launcher checks that Python is at least 3.10 before starting any suite.
 Use the Node version specified by the selected workflow when reproducing hosted evidence.
 
-The optional `run-recovery-contracts` label selects the exact head of a
-same-repository PR to `main`. The job checks the source tree before and after
-the run and installs no project dependencies. These checks cover the mock
-and simulated contracts. Native SQLite, provider HTTPS, SPV observer and
-Linux product acceptance require separate execution evidence.
+Run the Linux behavior checks with
+`bash scripts/test-native-integration.sh linux-behavior`. They use declared
+data for CLI preflight (40 cases), ledger (32), spending (29), signer
+history (30), provider lifecycle (37), service refusal (36) and public
+offer refusal (21). Each suite must exit successfully and report at least
+its listed count with distinct passing case IDs and zero native executions.
+The signer suite must include the read-only spending test for both ledger
+probes, even when other cases exceed the minimum. These checks do not
+start the Linux acceptance processes or establish G1.
+
+The automatic integration workflow selects one contention round, durable
+SQLite and loopback tests, and the recovery contract checks for PRs to
+`main` and pushes to `main`. PR jobs select the GitHub merge commit. Each
+job verifies that its two parents match the event base and head in that
+order before running its tests. The verdict includes those revision IDs
+and the tested merge revision. The jobs also run on PR edits so retargeting
+to `main` triggers the checks. The recovery job installs no project
+dependencies and checks the source tree before and after the run.
+Only that job fetches full history, so the catalog verifier can read the
+observation's pinned baseline. Before the contracts, it runs
+`node scripts/check-current-api-credit-baseline.mjs --check-candidate "$SOURCE_REVISION"`.
+Its tree receipt requires the candidate check and the contracts to pass.
+The automatic profile also requires all seven Linux behavior suites before
+issuing that receipt. The recovery-only label keeps its existing selection.
+The candidate check parses static relative imports separately for each role.
+It does not evaluate the application or refresh the published observation.
+
+The durable job runs the four-store SQLite smoke check in its private runner
+directory before installing packages. The smoke check uses the pinned Node
+runtime and repository modules. A zero exit and the exact success marker are
+required before the job proceeds to dependency installation.
+The full SQLite store suite runs separately and must report at least 150
+passing tests with no skips. The `durable` command verifies the other six
+files separately. Minimum passing counts include nested tests and come from
+the selected source. They are 71 for execution ownership, 17 for HTTP
+sessions, 18 for HTTP integration, 48 for the loopback demo, 24 for the
+local load pilot and 27 for the benchmark tests. A short report or a skipped
+case in any file prevents the job from issuing its durable receipt.
+The durable job verifies the clean checkout before the smoke check, again
+before and after dependency installation, and at the end. Once installation
+has started, source verification permits the `node_modules` directory and
+still checks all tracked files and new files elsewhere, including ignored
+files.
+
+The requested integration workflow uses the same check definitions and
+reports under separate job names. Same-repository labels select the exact
+PR head. The **Automatic native integration verdict** requires successful
+automatic checks and the same verified source tree from contention, recovery
+and the durable suite. Each receipt requires its selected checks to complete,
+followed by source verification. For a push to `main`, the durable receipt
+also requires all 50 contention rounds. Use the observed verdict check name
+when reviewing branch protection.
+
+The 50-round contention test runs after the SQLite smoke, full store suite
+and durable suite pass on a push to `main`, or during the explicit extended
+integration run.
+Official x402 interop and the extended demo and benchmark commands remain
+part of that explicit run. Branch protection and hosted runtime evidence
+are tracked separately.
 
 ## Future managed invocation
+
+### SQLite storage requirements
+
+Use a private directory on a single-device volume for the spending store.
+In containers, prefer a dedicated ext4 or XFS bind mount. Check that the
+scratch directory, store directory and newly created files report the same
+`st_dev`. Some overlay configurations report different devices for files and
+directories. The integration job reports filesystem type and available bytes,
+then checks a new regular file against the directory before the reopen test.
+It stops on a mismatch without switching volumes.
+
+Allow at least 10 GiB of available space plus reserved bytes, twice the
+database limit and 65,536 bytes for journal overhead. The smoke profile
+requires 10,737,614,848 bytes with a 65,536-byte limit and zero profile
+reservations. Leave additional room for the task and other reservations.
+The smoke checks the selected profile before creation and reports
+`SPENDING_CAPACITY` with available and required bytes on a shortfall.
+The owner continues to check actual capacity and device identity during use.
+
+### Reopen and acceptance sequence
 
 Before the full Linux run, qualify the four SQLite ownership paths with
 [`sqlite-open-state-native-smoke.mjs`](../qualification/sqlite-open-state-native-smoke.mjs)

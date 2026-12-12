@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, realpathSync, statfsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import process from 'node:process';
 
@@ -43,7 +43,9 @@ async function run() {
     openOriginalFundingSpendingGrantRecoveryFileOwner,
     openOriginalFundingSpendingInspectionFileOwner,
   } = await import('../src/original-funding-spending-file-owner.js');
-  stage = 'SPENDING_CREATE';
+  const { captureOriginalFundingSpendingFileProfile, requireOriginalFundingSpendingFileCapacity } =
+    await import('../src/original-funding-spending-file-profile.js');
+  stage = 'SPENDING_PROFILE';
   const spending = storage('spending');
   const policy = { version: 1, policyId: 'synthetic.policy', accountId: 'synthetic.account',
     network: 'synthetic.network', asset: 'synthetic.asset', recipients: ['synthetic.provider'],
@@ -52,10 +54,22 @@ async function run() {
     accountId: policy.accountId, epoch: 1, minimumRevision: 0 };
   const filePolicy = { expectedDevice: String(info.dev), reservedBytes: '0', maxDatabaseBytes: 65536 };
   const spendingSetup = { version: 1, databasePath: spending.databasePath, policy };
-  const writer = openOriginalFundingSpendingGrantRecoveryFileOwner({
+  const createOptions = {
     allowedRoot: spending.allowedRoot, filePolicy, storageProfile: { ...spendingSetup, mode: 'CREATE_NEW',
       storeId: ownerToken.storeId, ownerId: ownerToken.ownerId },
-  });
+  };
+  const profile = captureOriginalFundingSpendingFileProfile(createOptions);
+  stage = 'SPENDING_STATFS';
+  const { bavail, bsize } = statfsSync(spending.allowedRoot, { bigint: true });
+  const available = bavail * bsize;
+  stage = 'SPENDING_CAPACITY';
+  if (available < BigInt(profile.requiredFreeBytes)) {
+    process.stderr.write(`spending-available-bytes=${available} spending-required-bytes=${profile.requiredFreeBytes}\n`);
+  }
+  requireOriginalFundingSpendingFileCapacity(profile, String(available));
+  // The owner repeats the check against current storage during creation.
+  stage = 'SPENDING_CREATE';
+  const writer = openOriginalFundingSpendingGrantRecoveryFileOwner(createOptions);
   writer.revoke();
   writer.close();
   stage = 'SPENDING_REOPEN';
