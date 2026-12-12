@@ -281,7 +281,8 @@ class ExchangeTests(unittest.TestCase):
                     "journal": {"directory": str(store_root / "journal"), "allowedRoot": str(store_root)}}
         run = {"configuration": {"storeOptions": {"databasePath": payer, "allowedRoot": str(store_root)}},
                "spendingFile": {"storageProfile": {"databasePath": spending}, "allowedRoot": str(spending_root),
-                                "filePolicy": {"expectedDevice": "7"}}}
+                                "filePolicy": {"expectedDevice": "7", "reservedBytes": "0", "maxDatabaseBytes": 65536}}}
+        signer = {**run["spendingFile"], "filePolicy": dict(reversed(run["spendingFile"]["filePolicy"].items()))}
         recovery = {"payerOptions": {"databasePath": payer, "allowedRoot": str(store_root)},
                     "backendOptions": {"databasePath": service}}
         existing = {path: private_directory for path in (Path("/"), scratch, store_root, spending_root, observer)}
@@ -296,7 +297,7 @@ class ExchangeTests(unittest.TestCase):
             return {name: json.dumps(profile).encode() for name, profile in (
                 ("runProfile", run), ("providerProfile", provider), ("recoveryProfile", recovery),
                 ("providerActivation", activation),
-                ("signerProfile", {"spendingFile": run["spendingFile"]}),
+                ("signerProfile", {"spendingFile": signer}),
                 ("providerJournalProfile", {"journal": provider["journal"], "expectedDevice": "7"}),
             )}
 
@@ -304,6 +305,21 @@ class ExchangeTests(unittest.TestCase):
                 patch.object(Path, "iterdir", autospec=True, side_effect=lambda path: iter(children.get(path, ()))):
             expected = tuple(map(Path, (payer, spending, service, intake, observer / observer_name)))
             self.assertEqual(select(scratch, fixture()), expected)
+            for name in ("runProfile", "signerProfile", "providerJournalProfile"):
+                ambiguous = fixture()
+                ambiguous[name] = ambiguous[name].replace(b'"expectedDevice":', b'"expectedDevice":"8","expectedDevice":')
+                with self.subTest(duplicate=name), self.assertRaises(ValueError):
+                    select(scratch, ambiguous)
+            for key, other in (("expectedDevice", "8"), ("reservedBytes", "1"), ("maxDatabaseBytes", 69632),
+                               ("maxDatabaseBytes", 65536.0), ("extra", True)):
+                with self.subTest(policy=key, value=other), patch.dict(signer["filePolicy"], {key: other}), \
+                        self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            with patch.dict(signer["filePolicy"], {"reservedBytes": "8192"}), \
+                    patch.dict(run["spendingFile"]["filePolicy"], {"maxDatabaseBytes": 69632}), \
+                    self.assertRaises(ValueError):
+                # Both policies project the same total but select different limits.
+                select(scratch, fixture())
             for name in ("other.sqlite", "../" + observer_name, observer_name + "-journal", observer_name.upper()):
                 with self.subTest(name=name), patch.dict(activation["argument"], observerFileName=name), self.assertRaises(ValueError):
                     select(scratch, fixture())
@@ -646,10 +662,13 @@ class ExchangeTests(unittest.TestCase):
         volume = SimpleNamespace(f_bavail=10737623040 // 4096, f_frsize=4096, f_bsize=4096)
         directory = SimpleNamespace(st_dev=7, st_uid=12, st_mode=stat.S_IFDIR | 0o700)
         receipt = SimpleNamespace(st_dev=7)
+        profile_info = SimpleNamespace(st_dev=7)
 
         def fixture_stat(path, *_):
             if path.name == "inputs.private.json":
                 return receipt
+            if path.name == files["runProfile"]:
+                return profile_info
             size = private_sizes[path.name] if path.name in private_sizes else len(contents[path.name])
             return SimpleNamespace(st_size=size, st_mode=stat.S_IFREG | mode_overrides.get(path.name, 0o600))
 
@@ -678,6 +697,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(report["spendingAvailableFreeBytes"], "10737623040")
             self.assertEqual(report["spendingShortfallBytes"], "0")
             self.assertIs(report["spendingCapacityFitsAtCheck"], True)
+            self.assertEqual(report["spendingFixtureDeviceObservation"], "MATCH")
             self.assertIsNone(report["retainedFundingReservedMs"])
             self.assertIs(report["fundingWindowFitsAtCheck"], True)
             self.assertEqual(report["manifestPin"], pin(raw))
@@ -701,10 +721,25 @@ class ExchangeTests(unittest.TestCase):
             self.assertTrue(report["runtimeElfHeaderChecked"])
             self.assertTrue(report["privateFixtureMetadataChecked"])
             self.assertFalse(report["privateFixtureContentsChecked"])
-            self.assertEqual({call.args[0].name for call in stat_file.call_args_list}, set(private_sizes) | rpc_names)
+            self.assertEqual({call.args[0].name for call in stat_file.call_args_list},
+                             set(private_sizes) | rpc_names | {files["runProfile"]})
             self.assertEqual({call.args[0].name for call in read.call_args_list}, set(contents))
             check_sources.assert_called_once_with(repo, rows)
             check_paths.assert_called_once_with(scratch, text_inputs)
+
+            for root_device, file_device, observation in ((7, 8, "FILE_DEVICE_DIFFERS"), (8, 7, "OTHER_DIRECTORY_DEVICE")):
+                scratch_info = SimpleNamespace(**{**vars(directory), "st_dev": root_device})
+                with self.subTest(observation=observation), patch.object(profile_info, "st_dev", file_device), \
+                        patch.object(Path, "lstat", lambda path: scratch_info if path == scratch else directory):
+                    stdout.seek(0); stdout.truncate()
+                    main()
+                    observed = json.loads(stdout.getvalue())
+                    self.assertEqual(observed["spendingFixtureDeviceObservation"], observation)
+                    self.assertIs(observed["spendingCapacityFitsAtCheck"], True)
+                    self.assertEqual(observed["applicationProgramsExecuted"], 0)
+                    self.assertEqual(observed["productAcceptance"], "NOT_ESTABLISHED")
+                    for operation in (mkdir, save, launch):
+                        operation.assert_not_called()
 
             exact_limits = {
                 "maxCommands": 106, "maxLineBytes": len(long_command) - 1,
@@ -909,6 +944,7 @@ class ExchangeTests(unittest.TestCase):
                 "binary_pin": Mock(return_value=runtime), "verify_sources": Mock(),
                 "read_fixture_inputs": Mock(return_value=(data, ())),
                 "spending_available_bytes": Mock(return_value=10737623040),
+                "spending_device_observation": Mock(return_value="MATCH"),
                 "bounded_stage": launch, "save": save,
         }), patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", io.StringIO()) as stdout:
             for flag in ("--check-candidate", mode, "--execute-candidate"):
@@ -952,6 +988,7 @@ class ExchangeTests(unittest.TestCase):
                 "binary_pin": Mock(return_value=runtime), "verify_sources": Mock(),
                 "read_fixture_inputs": fixtures, "bounded_stage": launch, "save": save,
                 "spending_available_bytes": Mock(return_value=10737623040),
+                "spending_device_observation": Mock(return_value="MATCH"),
                 "checked": Mock(side_effect=AssertionError("unexpected child evidence read")),
         }), patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", stdout):
             for name, window, limit_ms in windows:
