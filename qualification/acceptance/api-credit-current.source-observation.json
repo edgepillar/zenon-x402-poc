@@ -39,19 +39,19 @@
     "sdkVersion": "1.0.5",
     "x402CoreVersion": "2.23.0"
   },
-  "sourceBaseline": "90ef1928bcb221dc41b890568d06207bac00926a",
+  "sourceBaseline": "20daa05576b78b23002ca39f3d2c124f5cd7b562",
   "supplementalSources": [
     {
       "bytes": 6414,
       "format": "module",
       "path": "src/api-credit-native-package-admission.js",
-      "sha256": "0e6376c2d04559fd0fe1a357849376e9414f73451e6f03eeec31e69be23b03b5"
+      "sha256": "02c04093389a344a13ef90d2bca35f77811cac08da9872a82fd311c63f1d632b"
     },
     {
       "bytes": 6429,
       "format": "module",
       "path": "src/issued-provider-native-package-admission.js",
-      "sha256": "cd234a60ebbf688ee13e8d24e404069f6f8c47e295118c3a4536179e28880c03"
+      "sha256": "6ec55413bb3b5996330762906cc8a34d14dc9dba1807e6ec997aeb41a1be7781"
     },
     {
       "bytes": 9649,
