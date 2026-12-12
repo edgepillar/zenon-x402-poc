@@ -2019,6 +2019,8 @@ const PROCESS_RACE_SOURCE = String.raw`
   let owner;
   let input;
   let callbackCalls = 0;
+  let prepareAttempts = 0;
+  const committedChanges = [];
   let snapshotBarrierPassed = false;
   process.on('message', async message => {
     if (message.type === 'initialize') {
@@ -2030,7 +2032,11 @@ const PROCESS_RACE_SOURCE = String.raw`
         now: () => message.now,
         deriveCost: () => message.cost,
         testHooks: {
-          afterCommit({ operation }) {
+          beforeBegin({ operation }) {
+            if (operation === 'prepareDurableExecution') prepareAttempts += 1;
+          },
+          afterCommit({ operation, changed }) {
+            if (changed) committedChanges.push(operation);
             if (operation !== 'getDurableExecutionSnapshot' || !firstSnapshot) return;
             firstSnapshot = false;
             // The snapshot transaction released its lock. Both owners must
@@ -2072,7 +2078,9 @@ const PROCESS_RACE_SOURCE = String.raw`
     }
     await owner.close();
     store.close();
-    process.send({ type: 'done', outcome, callbackCalls, snapshotBarrierPassed }, error => {
+    process.send({
+      type: 'done', outcome, callbackCalls, snapshotBarrierPassed, prepareAttempts, committedChanges,
+    }, error => {
       if (error) process.exitCode = 1;
       if (process.connected) process.disconnect();
     });
@@ -2133,7 +2141,12 @@ function processRace(config, inputs, signal) {
           if (message.snapshotBarrierPassed !== true || ready.size !== children.length) {
             return abortRace(new Error('race result without both workers at the snapshot barrier'));
           }
-          outcomes[index] = { ...message.outcome, callbackCalls: message.callbackCalls };
+          outcomes[index] = {
+            ...message.outcome,
+            callbackCalls: message.callbackCalls,
+            prepareAttempts: message.prepareAttempts,
+            committedChanges: message.committedChanges,
+          };
         }
       });
       child.send({
@@ -2347,8 +2360,24 @@ test('real-process SQLite contention admits exactly one fresh callback fence win
       const winnerIndex = outcomes.findIndex(({ status }) => status === 'SUCCEEDED');
       assert.ok(winnerIndex >= 0, `no successful worker: ${JSON.stringify(outcomes)}`);
       const expectedResult = { statusCode: 200, contentType: 'application/json', resultCode: `owner.process.${winnerIndex}` };
-      assert.deepEqual(outcomes[winnerIndex], { status: 'SUCCEEDED', callbackCalls: 1, cachedResult: expectedResult });
-      assert.deepEqual(outcomes[1 - winnerIndex], { status: 'STALE', callbackCalls: 0, cachedResult: null });
+      assert.deepEqual(outcomes[winnerIndex], {
+        status: 'SUCCEEDED',
+        callbackCalls: 1,
+        cachedResult: expectedResult,
+        prepareAttempts: 1,
+        committedChanges: [
+          'prepareDurableExecution',
+          'persistDurableExecutionFence',
+          'completeDurableExecution',
+        ],
+      });
+      assert.deepEqual(outcomes[1 - winnerIndex], {
+        status: 'STALE',
+        callbackCalls: 0,
+        cachedResult: null,
+        prepareAttempts: 1,
+        committedChanges: [],
+      });
       const original = inputs[winnerIndex];
       const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
       child.after(() => safeClose(reopened));

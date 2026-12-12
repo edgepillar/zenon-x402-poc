@@ -87,8 +87,11 @@ by this source candidate.
 
 The process-contention regression makes two owners observe the same revision
 before either starts preparation. It covers the same original and two
-distinct originals. Each case requires one callback, one durable debit and no
-held units. Each worker returns a distinct synthetic result. A new owner must
+distinct originals. Both processes must attempt preparation exactly once.
+Only the winner may report a transaction that changed the store. Its committed
+changes must be preparation, fence and completion in that order. Each case
+also requires one callback, one durable debit and no held units. Each worker
+has a distinct synthetic result. A new owner must
 return the winner's exact cached result after reopening, with no further
 callback or write. The native integration draft requires 50 complete rounds
 on Node 24.19.0 and reports how many passed if an earlier round fails.
