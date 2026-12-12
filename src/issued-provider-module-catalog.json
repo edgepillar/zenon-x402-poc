@@ -2733,8 +2733,8 @@
     },
     {
       "path": "src/service-credit-durable-execution-owner.js",
-      "bytes": 42719,
-      "sha256": "2fa94112aed09a626ea44d535843b6da67555e2514d459c86c61b4fc7233dacb",
+      "bytes": 43728,
+      "sha256": "f476d51fc79b1b39dac0660e51f1c845dff963cecbdb0ea8ee67e6cd1eda8465",
       "format": "module"
     },
     {
