@@ -84,7 +84,8 @@ PROBE_INPUT_CAPS = {
     "ledger-after": LEDGER_PROBE_INPUT_CAP,
 }
 FIRST_SERVICE_REPLY = 4
-BUYER_REPLY_FRAMES = FIRST_SERVICE_REPLY + 101
+DISTINCT_SERVICE_REQUESTS = 100
+BUYER_REPLY_FRAMES = FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS + 1  # exact replay
 # The service accepts at most 64 starts per one-second window. The second
 # batch includes 50 originals, one replay and the three later refusal probes.
 BUYER_SERVICE_BATCH_SIZE = 50
@@ -589,7 +590,8 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
 def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expected_node, source_pins, expectation):
     verify_sources(repo, source_pins); require(binary_pin(node) == expected_node)
     bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
-    observed = json.loads(checked(outdir / (stage + ".stdout.private.json"), 4096, True))
+    observed = json.loads(checked(outdir / (stage + ".stdout.private.json"), 4096, True),
+                          object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     selection_digest = expectation["signerSelectionDigest"]
     require(observed["version"] == 6 and observed["status"] == "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
             and observed["selectionDigest"] == selection_digest
@@ -609,12 +611,21 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and type(intake["boundRowDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", intake["boundRowDigest"])
             and type(intake["officialRecordSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", intake["officialRecordSha256"]))
     ledger = observed["ledger"]; spending = observed["spending"]
+    # Each original costs one unit. Replay and the fresh read must preserve
+    # the independently selected purchase, including any unused balance.
+    require(all(type(ledger.get(key)) is int for key in (
+        "revision", "grants", "requests", "successfulExecutions", "totalUnits", "consumedUnits", "heldUnits", "availableUnits")))
+    require(0 <= ledger["revision"] <= 9007199254740991
+            and ledger["totalUnits"] == expectation["totalUnits"] and ledger["heldUnits"] == 0
+            and ledger["consumedUnits"] == DISTINCT_SERVICE_REQUESTS
+            and ledger["availableUnits"] == expectation["totalUnits"] - DISTINCT_SERVICE_REQUESTS)
+    require(all(type(ledger.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", ledger[key])
+                for key in ("ledgerDigest", "executionDigest", "receiptCodesDigest")))
     require(ledger["status"] == "LEDGER_OBSERVATION_MATCHED" and ledger["storeCloseReturned"] is True
             and ledger["selectionDigest"] == expectation["ledgerSelectionDigest"]
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
-            and ledger["requests"] == ledger["successfulExecutions"] == 100
-            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True
-            and type(ledger["receiptCodesDigest"]) is str and re.fullmatch(r"[a-f0-9]{64}", ledger["receiptCodesDigest"]))
+            and ledger["requests"] == ledger["successfulExecutions"] == DISTINCT_SERVICE_REQUESTS
+            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True)
     payer = observed["payerHistory"]
     require(type(payer) is dict and set(payer) == {"status", "requests", "fundingCheckpointSha256",
             "historyDigest", "ownerEpoch", "storeCloseReturned", "authority"})
@@ -624,6 +635,9 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and 1 <= payer["ownerEpoch"] <= 9007199254740991
             and payer["fundingCheckpointSha256"] == expectation["fundingCheckpointSha256"]
             and type(payer["historyDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", payer["historyDigest"]))
+    require(all(type(spending.get(key)) is int for key in ("records", "spent", "unresolved"))
+            and spending.get("totalExposure") == expectation["amount"]
+            and spending.get("dailyExposure") in ("0", expectation["amount"]))
     require(spending["status"] == "SPENDING_OBSERVATION_MATCHED" and spending["selectionDigest"] == selection_digest
             and spending["budgetSelectionDigest"] == expectation["budgetSelectionDigest"]
             and spending["storeCloseReturned"] is True and spending["authority"] == "NONE"
@@ -1114,13 +1128,21 @@ def capture_funding_window(window):
     return window
 
 
-def read_fixture_funding_window(run_profile, provider_profile, observer_preparation):
-    purchase = json.loads(run_profile["purchaseExpectationJson"], object_pairs_hook=unique_json_members)
+def read_fixture_purchase_terms(run_profile):
+    terms = json.loads(run_profile["purchaseExpectationJson"], object_pairs_hook=unique_json_members,
+                       parse_constant=reject_json_constant)["terms"]
+    units, amount = terms["totalUnits"], terms["requirement"]["amount"]
+    require(type(units) is int and DISTINCT_SERVICE_REQUESTS <= units <= 9007199254740991)
+    require(type(amount) is str and re.fullmatch(r"[1-9][0-9]{0,76}", amount) is not None)
+    return terms
+
+
+def read_fixture_funding_window(terms, provider_profile, observer_preparation):
     authority = json.loads(provider_profile["funding"]["authorityRecord"], object_pairs_hook=unique_json_members)
     observer = json.loads(observer_preparation, object_pairs_hook=unique_json_members)
     envelope = observer["attestation"]["envelope"]
     return capture_funding_window({
-        "purchaseExpiresAtMs": purchase["terms"]["expiresAt"],
+        "purchaseExpiresAtMs": terms["expiresAt"],
         "issuedAtSeconds": envelope["issuedAt"],
         "validUntilSeconds": envelope["validUntil"],
         "maximumFutureSkewSeconds": authority["maximumFutureSkewSeconds"],
@@ -1588,7 +1610,8 @@ def main(mark_stage=lambda _stage: None):
         reserved_ms += observer_budget_ms
         retained_funding_reserved_ms = reserved_ms
     require(manifest["totalMs"] > reserved_ms)
-    funding_window = read_fixture_funding_window(run_profile, provider_profile, data["observerPreparation"])
+    terms = read_fixture_purchase_terms(run_profile)
+    funding_window = read_fixture_funding_window(terms, provider_profile, data["observerPreparation"])
     # Any later start can only reduce the remaining purchase and attestation time.
     earliest_start_ms = max(0, funding_window["issuedAtSeconds"] - funding_window["maximumFutureSkewSeconds"]) * 1000
     require(funding_window_covers_budget(funding_window, earliest_start_ms, funding_budget_ms, BUYER_SERVICE_PAUSE_MS))
@@ -1668,14 +1691,16 @@ def main(mark_stage=lambda _stage: None):
             and preflight["receiptCodesDeferred"] is True
             and preflight["originalGrantQueryProofVerified"] is True
             and type(preflight["serviceProofsVerified"]) is int
-            and preflight["serviceProofsVerified"] == preflight["distinctRequests"] == 100
+            and type(preflight["distinctRequests"]) is int
+            and preflight["serviceProofsVerified"] == preflight["distinctRequests"] == DISTINCT_SERVICE_REQUESTS
             and type(preflight["minimumProviderStateBytes"]) is int
             and 0 < preflight["minimumProviderStateBytes"] <= max_provider_state)
     for key in ("ledgerSelectionDigest", "budgetSelectionDigest", "signerSelectionDigest", "providerSelectionDigest"):
         require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
     original = json.loads(commands[3])["input"]["originalPayment"]
     original_pins = original["expectedPins"]
-    ledger_expectation = dict(ledgerSelectionDigest=preflight["ledgerSelectionDigest"],
+    ledger_expectation = dict(totalUnits=terms["totalUnits"], amount=terms["requirement"]["amount"],
+                              ledgerSelectionDigest=preflight["ledgerSelectionDigest"],
                               signerSelectionDigest=preflight["signerSelectionDigest"],
                               providerSelectionDigest=preflight["providerSelectionDigest"],
                               budgetSelectionDigest=preflight["budgetSelectionDigest"],

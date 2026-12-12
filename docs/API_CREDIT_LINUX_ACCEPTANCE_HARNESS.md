@@ -146,6 +146,12 @@ checks the provider ledger's selection digest against preflight in both
 probes. One original grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
+The parent checks both probe replies against the purchase terms. It requires
+one spent funding record for the exact decimal amount, one grant, 100 units
+consumed, zero held units and the purchased balance minus 100 still available.
+For example, a 125-unit purchase must retain 25 units after replay and after
+the fresh read. A second debit fails even if the counters still add up.
+
 The clean transcript uses two batches of 50 metered requests. After the
 50th metered reply is matched, the runner leaves the next buyer command
 unwritten for at least 1,050 ms. This crosses the provider's 1,000 ms
@@ -153,6 +159,13 @@ admission window, which permits 64 starts. The second batch and its exact
 replay leave room for the three later refusal probes. The selector keeps
 observing the processes during the pause. The grant expiry and run deadline
 remain in effect throughout, and an early buyer EOF leaves the run unknown.
+
+Before opening the ledger, each probe derives the expected execution
+generation from the selected provider's ledger ID, policy and capacity.
+The stored generation must match, and all 100 executions must use the
+provider's selected duration. The policy maximum alone cannot determine
+that duration. A mismatch withholds the observation and stops the probe
+before it opens the payer history.
 
 The provider ledger re-derives each receipt from the durable execution ID
 after validating its link to the original request. The ordered digest must

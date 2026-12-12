@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
+import { createServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { decodeIssuedProviderJournalSetup } from '../src/issued-provider-journal-setup.js';
 import { decodeIssuedProviderControlCommand } from '../src/issued-provider-operator-control.js';
 import { inspectOfficialFundingPostCustodyRecord } from '../src/official-funding-post-custody-record.js';
@@ -95,6 +96,10 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     const commands=c.commands.trimEnd().split('\n').map(JSON.parse);
     if (!providerWireFits(commands, origin, provider.transport.limits)) fail();
     stage='PROVIDER_LEDGER';
+    // The product's generation ID commits to the ledger ID, policy and capacity.
+    // The per-request duration is selected separately from the policy maximum.
+    const { generation } = createServiceCreditExecutionContract(provider.executionSetup);
+    const expectedExecution = F({ generationId: generation.generationId, selectedDurationMs: provider.service.selectedDurationMs });
     const limits={};for(const name of ['busyTimeoutMs','maxStateBytes','maxOffers','maxGrants','maxRequests'])limits[name]=provider.serviceStore[name];
     same({databasePath:provider.serviceStore.databasePath,limits},ledger.backendOptions);
     if(provider.serviceStore.allowedRoot!==ledger.allowedRoot||provider.intakeStore.databasePath===run.configuration.storeOptions.databasePath
@@ -133,7 +138,7 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       buyerReadRoutesIsolation:'NOT_ESTABLISHED',nativeFixtureAcceptance:'NOT_ESTABLISHED',
       selectedBuyerReadProfile:run.operatorBootstrapVersion===3?'LOOPBACK_QUALIFICATION_V1':'PUBLIC_PINNED_READS',
       buyerPublicReadFallback:false,publicReadRoutePolicyChanged:false});
-    const token=F({providerAcceptanceVersion:1,summary});STATES.set(token,{plan,signer,intake,intakeReadEntered:false});return token;
+    const token=F({providerAcceptanceVersion:1,summary});STATES.set(token,{plan,signer,intake,expectedExecution,intakeReadEntered:false});return token;
   }catch{fail(stage);}
 }
 export function apiCreditProviderAcceptancePlan(token){if(arguments.length!==1)fail();return state(token).plan;}
@@ -144,7 +149,8 @@ export function captureApiCreditProviderLedgerProbeEnvelope(input) {
   const { version, maximumOpenMs, selection } = fields(input, ['version', 'maximumOpenMs', 'selection']);
   if (version !== 1 || !Number.isSafeInteger(maximumOpenMs) || maximumOpenMs < 1 || maximumOpenMs > 120000) fail();
   const provider = captureApiCreditProviderAcceptanceSelection(selection);
-  return F({ maximumOpenMs, provider, selection: apiCreditProviderAcceptanceSignerSelection(provider) });
+  return F({ maximumOpenMs, provider, selection: apiCreditProviderAcceptanceSignerSelection(provider),
+    expectedExecution: state(provider).expectedExecution });
 }
 
 /** Project the independently selected original after the fixed intake reader closes. */
