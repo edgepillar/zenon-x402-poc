@@ -229,8 +229,8 @@ of the four original SQLite files and any rollback journals. The same files
 and journal metadata must match before and after the keyless recovery and
 after the second observation. WAL or SHM sidecars cause refusal in this
 DELETE-journal scenario. The parent opens no additional SQLite handle for
-these boundary observations. An accepted native fixture,
-externally managed synthetic RPC and release evidence remain prerequisites.
+these boundary observations. An accepted native fixture and release evidence
+remain prerequisites.
 
 The accompanying provider fixture is pure codec DATA with deliberately invalid
 signature-shaped bytes, synthetic authority text and a declared CA. It is not
@@ -258,8 +258,8 @@ withhold the result.
 The runner can check the selected manifest, runtime binary, source tree and
 text fixtures before native execution. Supply the manifest digest retained
 from the independent review. The check reads only file metadata for the buyer
-credential and provider TLS bundle. It launches no application and writes
-no evidence files.
+credential and both TLS bundles. It launches no application and writes no
+evidence files.
 
 ```sh
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \
@@ -281,17 +281,17 @@ launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
 global reservations, ten-GiB floor and foreground process-group supervision.
 This harness neither creates/adopts a storage root nor supplies an OS sandbox.
 
-The private manifest has exactly `version: 10`, `node`, `repository`,
+The private manifest has exactly `version: 11`, `node`, `repository`,
 `sourcePins`, `fixturePins`, `bootstrapMs` and `totalMs`. `node` has an absolute
 path plus exact `bytes` and `sha256`; `repository` is the reviewed absolute
 ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
 `sha256` rows, including this runner, both CLIs, their catalogs and admission
 modules, the shared module source guard, and the service command codec. Pin
 the fixed preflight, provider, ledger, spending, and signer contracts and
-probes, the negative and offer-refusal modules, the RPC fixture contract, the observer preparation entry
-and observation producer and its shared core, and every source and package
-row in both catalogs, plus `package-lock.json`. The runner uses catalog rows from the bytes it just
-verified. Before launching Node it also checks each catalog's path, byte
+probes, the negative and offer-refusal modules, the RPC fixture contract and
+listener, the observer preparation entry, the observation producer and its
+shared core, every source and package row in both catalogs, and
+`package-lock.json`. The runner uses catalog rows from the bytes it just verified. Before launching Node it also checks each catalog's path, byte
 count and SHA-256 against its own CLI admission module. Each catalog must
 list its CLI, the root package manifest, and all existing ancestor package
 scopes for its selected files, even when the other catalog lists the same
@@ -303,7 +303,7 @@ opening the binary or fixture files and refuses duplicate JSON keys. It
 saves the manifest digest, source selection digest and runtime pin in `inputs.private.json`
 before launch and includes the same selection in the completed result.
 
-`fixturePins` binds the following sixteen fixed names in the owned scratch directory:
+`fixturePins` binds the following seventeen fixed names in the owned scratch directory:
 
 | Key | File | Maximum bytes |
 | --- | --- | ---: |
@@ -320,6 +320,7 @@ before launch and includes the same selection in the completed result.
 | `negativeProfile` | `negative-profile.json` | 8192 |
 | `offerRefusalProfile` | `offer-refusal-profile.json` | 8192 |
 | `providerTls` | `provider-tls.bin` | 131080 |
+| `rpcTls` | `rpc-tls.bin` | 131080 |
 | `credential` | `credential.bin` | exactly 32 |
 | `observerPreparation` | `observer-preparation.json` | 262144 |
 | `rpcFixture` | `rpc-fixture.json` | 4194304 |
@@ -343,9 +344,17 @@ absent lookup before publication, and a confirmed lookup at the same inclusion
 position as the selected observer. The two RPC ports must differ from each
 other and from the provider's service port. The reviewed fixture pin is
 checked before the public-offer refusal process or either application launch.
-The fixture provides selected expectations. The native runner still requires
-a separately provisioned loopback RPC fixture and does not observe server-side
-transcript exhaustion.
+The runner starts one fixed fixture child with the verified transcript and a
+separate, independently pinned RPC TLS frame on private, regular descriptors.
+The child rechecks both byte pins before binding the numeric loopback listeners.
+The parent's exact readiness frame must match before journal initialization or
+provider launch. After the buyer observes BOUND, the parent requires the full
+transcript to have been exchanged with no reply still pending before preparing
+the observer or activating the grant. After provider closure, the parent closes
+the fixture's control pipe and requires the exact terminal frame, output EOF
+and exit code zero before proceeding to ledger observations and recovery.
+The fixture answers requests from recorded inputs and connects to no upstream.
+Its observations qualify only the selected synthetic exchange.
 
 Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed

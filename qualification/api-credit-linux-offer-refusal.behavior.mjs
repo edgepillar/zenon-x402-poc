@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
 import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x402-wire.js';
 import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
-import { checkCleanFundingRpcSelection } from './api-credit-linux-rpc-fixture.mjs';
+import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture } from './api-credit-linux-rpc-fixture.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
@@ -191,6 +191,26 @@ check('linux-clean-rpc-selection-refuses-published-bytes-drift-and-another-obser
   mutate(changed);
   await assert.rejects(checkCleanFundingRpcSelection(canonicalJson(changed), buyer, provider, commands, inclusion));
  }
+});
+
+check('linux-owned-rpc-keeps-the-transcript-closed-after-its-last-declared-reply', async () => {
+ const { selected } = await rpcSelectionFixture();
+ const text = canonicalJson(selected);
+ const rpc = createApiCreditLinuxRpcFixture(text, createHash('sha256').update(text).digest('hex'));
+ for (const [route, steps] of Object.entries(selected.transcript)) {
+  for (const [id, step] of steps.entries()) {
+   const reply = JSON.parse(rpc.reply(route, canonicalJson({
+    jsonrpc: '2.0', id, method: step.method, params: step.params,
+   })));
+   assert.deepEqual(reply, { jsonrpc: '2.0', id, result: step.result });
+  }
+ }
+ assert.equal(rpc.inspect().complete, true);
+ assert.throws(() => rpc.reply('/rpc/first', canonicalJson({
+  jsonrpc: '2.0', id: 'extra', method: 'ledger.getFrontierMomentum', params: [],
+ })));
+ assert.equal(rpc.inspect().complete, false);
+ assert.equal(rpc.inspect().refused, true);
 });
 
 export async function runLinuxOfferRefusalBehavior(){
