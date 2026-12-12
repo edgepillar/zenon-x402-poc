@@ -64,13 +64,14 @@ export function captureApiCreditLedgerAcceptanceSelection(input, providerExecuti
       profile.configuration.storeOptions.resourceUrl);
     stage = 'SELECTION_EXECUTION_PROFILE';
     let executionProfile;
+    let initialExecution;
     if (providerExecution !== undefined) {
       const { executionSetup, selectedDurationMs } = record(providerExecution, ['executionSetup', 'selectedDurationMs']);
-      const initial = createServiceCreditExecutionContract(executionSetup);
+      initialExecution = createServiceCreditExecutionContract(executionSetup);
       if (!Number.isSafeInteger(selectedDurationMs) || selectedDurationMs < 1
-          || selectedDurationMs > initial.policy.maxDurationMs || initial.capacity < 100
-          || initial.capacity > ledger.backendOptions.limits.maxRequests) fail();
-      executionProfile = F({ generationId: initial.generation.generationId, selectedDurationMs });
+          || selectedDurationMs > initialExecution.policy.maxDurationMs || initialExecution.capacity < 100
+          || initialExecution.capacity > ledger.backendOptions.limits.maxRequests) fail();
+      executionProfile = F({ generationId: initialExecution.generation.generationId, selectedDurationMs });
     }
     // The existing wire codec already validated every original's fixed field order.
     // Parse its fields without imposing the unrelated sorted-key snapshot encoding.
@@ -87,6 +88,7 @@ export function captureApiCreditLedgerAcceptanceSelection(input, providerExecuti
     const token = F({ ledgerAcceptanceVersion: 1, summary });
     const payer = recovery.payerOptions;
     STATES.set(token, { expected, readEntered: false, providerObserved: false, payerReadEntered: false,
+      initialExecution, initialOffer: json(profile.purchaseExpectationJson, 16384).offer,
       firstService: commands[4].input,
       options: F({ ...ledger.backendOptions.limits, databasePath: ledger.backendOptions.databasePath, allowedRoot: ledger.allowedRoot }),
       payer: F({ databasePath: payer.databasePath, allowedRoot: payer.allowedRoot, resourceUrl: payer.fundingResourceUrl,
@@ -211,12 +213,12 @@ function verifyLedgerSnapshot(token, ledgerText, executionText, serviceCommitLos
  * No unknown close is retried and no observation is published before close. */
 export function readApiCreditAcceptanceLedger(token, ports) {
   if (arguments.length !== 2) fail();
-  const result = readLedger(token, ports, false);
+  const result = readLedger(token, ports, (ledger, execution) => verifyLedgerSnapshot(token, ledger, execution));
   state(token).providerObserved = result;
   return result;
 }
 
-function readLedger(token, ports, serviceCommitLoss) {
+function readLedger(token, ports, verify) {
   const s = state(token);
   if (s.readEntered) fail();
   const p = record(ports, ['snapshot', 'close']);
@@ -225,7 +227,7 @@ function readLedger(token, ports, serviceCommitLoss) {
   const snapshot = record(p.snapshot(), ['ledger', 'execution']);
   const ledger = text(snapshot.ledger, 1048576), execution = text(snapshot.execution, 1048576);
   let result;
-  try { result = verifyLedgerSnapshot(token, ledger, execution, serviceCommitLoss); }
+  try { result = verify(ledger, execution); }
   finally { if (p.close() !== undefined) fail(); }
   return F({ ...result, storeCloseReturned: true });
 }
@@ -236,7 +238,7 @@ export function readApiCreditServiceCommitLossLedger(token, ports) {
   if (arguments.length !== 2) fail();
   const { expected } = state(token);
   if (expected.executionProfile === undefined || !token.summary.receiptCodesDeferred) fail('EXECUTION_PROFILE');
-  const ledger = readLedger(token, ports, true);
+  const ledger = readLedger(token, ports, (stored, execution) => verifyLedgerSnapshot(token, stored, execution, true));
   const recoveryReply = canonicalJson(captureApiCreditRecordedResultInspectionOutput(F({
     recordedResultInspectionVersion: 1,
     grantId: expected.grantId,
@@ -260,6 +262,28 @@ export function readApiCreditServiceCommitLossLedger(token, ports) {
     snapshotAtomicAcrossStores: false,
   }))) + '\n';
   return F({ ledger, recoveryReply });
+}
+
+/** A lost funding reply stops before activation. Match the untouched startup
+ * ledger, including its exact selected offer, generation and zero histories. */
+export function readApiCreditFundingAckLossLedger(token, ports) {
+  if (arguments.length !== 2) fail();
+  const { initialExecution, initialOffer } = state(token);
+  if (initialExecution === undefined) fail('FUNDING_ACK_LOSS_LEDGER');
+  const forbidden = () => { fail('FUNDING_ACK_LOSS_LEDGER'); };
+  const model = new InMemoryServiceCreditModel({ now: forbidden, deriveCost: forbidden });
+  model.registerOffer(initialOffer);
+  // Fresh startup commits offer registration and execution initialization.
+  const envelope = { schemaVersion: 1, revision: 2, state: model.exportState() };
+  const ledger = { ...envelope, checksum: 'sha256:' + digest(envelope) };
+  const execution = { revision: envelope.revision, executionState: initialExecution };
+  return readLedger(token, ports, (storedLedger, storedExecution) => {
+    if (canonicalJson(ledger) !== storedLedger || canonicalJson(execution) !== storedExecution) fail('FUNDING_ACK_LOSS_LEDGER');
+    return F({ version: 1, status: 'FUNDING_ACK_LOSS_PROVIDER_LEDGER_MATCHED', selectionDigest: token.summary.selectionDigest,
+      revision: envelope.revision, ledgerDigest: digest(ledger), executionDigest: digest(execution),
+      offers: 1, grants: 0, requests: 0, executions: 0, atomicSnapshot: false, authority: 'NONE',
+      physicalRelease: 'NOT_ESTABLISHED' });
+  });
 }
 
 /** Compare the stopped payer's read-only history with every selected original

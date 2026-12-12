@@ -16,6 +16,7 @@ import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-prov
 import { captureApiCreditProviderLedgerProbeEnvelope } from './api-credit-linux-provider-contract.mjs';
 import { createApiCreditServiceCommitLossDownstream } from './api-credit-linux-service-loss-downstream.mjs';
 import { readApiCreditSignerAcceptancePayerHistory, readApiCreditSignerAcceptanceProviderLedger,
+  readApiCreditSignerFundingAckLossLedger as readAckLoss,
   readApiCreditSignerServiceCommitLossLedger as readLoss } from './api-credit-linux-signer-contract.mjs';
 import { captureApiCreditLedgerAcceptanceSelection as select, apiCreditLedgerProbeOptions as options,
   verifyApiCreditAcceptanceLedger as verify, readApiCreditAcceptanceLedger as read,
@@ -99,6 +100,39 @@ async function serviceLossFixture(overrides = {}) {
   const { selection } = captureApiCreditProviderLedgerProbeEnvelope({ version: 1, maximumOpenMs: 500, selection: input });
   return { ...snapshot, token: selection };
 }
+
+check('funding acknowledgement loss preserves the exact pre-grant startup ledger', async () => {
+  const { input, provider } = await createApiCreditLinuxProviderDataFixture();
+  const selection = () => captureApiCreditProviderLedgerProbeEnvelope({ version: 1, maximumOpenMs: 500, selection: input }).selection;
+  const model = new InMemoryServiceCreditModel({ now: () => assert.fail('no clock'), deriveCost: () => assert.fail('no pricing') });
+  model.registerOffer(provider.offer);
+  const startup = createServiceCreditExecutionContract(provider.executionSetup);
+  const before = canonicalJson(envelope(model.exportState(), 2));
+  const execution = canonicalJson({ revision: 2, executionState: startup });
+  const token = selection(), p = ports({ before, execution });
+  const observed = readAckLoss(token, p.value);
+  assert.deepEqual(p.trace, ['snapshot', 'close']);
+  assert.deepEqual([observed.revision, observed.offers, observed.grants, observed.requests, observed.executions], [2, 1, 0, 0, 0]);
+  assert.equal(observed.selectionDigest, token.summary.ledgerSelectionDigest);
+  assert.equal(observed.status, 'FUNDING_ACK_LOSS_PROVIDER_LEDGER_MATCHED');
+  assert.equal(observed.storeCloseReturned, true);
+  assert.throws(() => readAckLoss(token, p.value));
+  assert.throws(() => readApiCreditSignerAcceptancePayerHistory(token, F(() => assert.fail('no service history'))));
+  const otherSetup = createServiceCreditExecutionContract({ ...provider.executionSetup, ledgerId: 'foreign.ledger' });
+  for (const conflict of [
+    { before: canonicalJson(envelope(model.exportState(), 3)), execution: canonicalJson({ revision: 3, executionState: startup }) },
+    { before, execution: canonicalJson({ revision: 2, executionState: otherSetup }) },
+    { before: mutated(before, v => { v.state.offers[0].costPolicyId = 'foreign.cost'; }), execution },
+    await serviceLossFixture(),
+  ]) {
+    const candidate = selection(), q = ports(conflict);
+    assert.throws(() => readAckLoss(candidate, q.value), { stage: 'FUNDING_ACK_LOSS_LEDGER' });
+    assert.throws(() => readAckLoss(candidate, q.value));
+    assert.deepEqual(q.trace, ['snapshot', 'close']);
+  }
+  const q = ports({ before, execution }, { close() { return true; } });
+  assert.throws(() => readAckLoss(selection(), q.value));
+});
 
 function serviceLossDelivery(fixture, options = {}) {
   const { input: command } = JSON.parse(fixture.input.commands.split('\n')[4]);

@@ -59,6 +59,7 @@ PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "pro
 NEGATIVE_INPUT = PROVIDER_INPUT + ("negativeProfile",)
 CLEAN_LEDGER_STAGES = ("ledger-before", "ledger-after")
 SERVICE_LOSS_LEDGER_STAGES = ("service-loss-ledger-before", "service-loss-ledger-after")
+FUNDING_ACK_LOSS_LEDGER_STAGE = "funding-ack-loss-ledger"
 SERVICE_COMMIT_LOSS_PHASE = "service-commit-loss"
 SERVICE_COMMIT_LOSS_MARKER = b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n"
 SERVICE_COMMIT_LOSS_BUYER_STATUS = "SERVICE_COMMIT_LOSS_BUYER_STOP_OBSERVED"
@@ -267,7 +268,8 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
     # timeout can kill the child, and communicate accumulates complete output.
     entries = {"preflight": [PREFLIGHT], **{name: [LEDGER_PROBE] for name in CLEAN_LEDGER_STAGES},
                "service-negatives": [NEGATIVE_PROBE], "observer-preparation": [OBSERVER_PREPARATION],
-               **{name: [LEDGER_PROBE, "--service-commit-loss"] for name in SERVICE_LOSS_LEDGER_STAGES}}
+               **{name: [LEDGER_PROBE, "--service-commit-loss"] for name in SERVICE_LOSS_LEDGER_STAGES},
+               FUNDING_ACK_LOSS_LEDGER_STAGE: [LEDGER_PROBE, "--funding-ack-loss"]}
     require(stage in entries)
     require((peer is not None) == (stage in ("service-negatives", "observer-preparation")))
     require(time.monotonic() < deadline)
@@ -368,21 +370,31 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
 
 
 def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expected_node, source_pins, expectation):
-    require(stage in CLEAN_LEDGER_STAGES or stage in SERVICE_LOSS_LEDGER_STAGES)
+    require(stage in (*CLEAN_LEDGER_STAGES, *SERVICE_LOSS_LEDGER_STAGES, FUNDING_ACK_LOSS_LEDGER_STAGE))
     verify_sources(repo, source_pins); require(binary_pin(node) == expected_node)
     bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
     raw = checked(outdir / (stage + ".stdout.private.json"), 4096, True)
     if stage in SERVICE_LOSS_LEDGER_STAGES:
         return validate_service_loss_ledger_observation(raw, expectation)
+    if stage == FUNDING_ACK_LOSS_LEDGER_STAGE:
+        return validate_funding_ack_loss_observation(raw, expectation)
     return validate_ledger_observation(raw, expectation)
 
 
-def validate_provider_intake(intake, expectation):
-    require(type(intake) is dict and set(intake) == {"status", "originals", "transactionHash", "boundRowDigest",
+def validate_provider_intake(intake, expectation, *, acknowledgement_lost=False):
+    fields = {"status", "originals", "transactionHash", "boundRowDigest",
             "officialRecordSha256", "officialPhase", "purchaseRequirementsSha256", "paymentPayloadSha256",
-            "atomicSnapshot", "storeCloseReturned", "authority"})
+            "atomicSnapshot", "storeCloseReturned", "authority"}
+    if acknowledgement_lost:
+        fields.add("officialObservations")
+    require(type(intake) is dict and set(intake) == fields)
+    if acknowledgement_lost:
+        require(type(intake["officialObservations"]) is int and intake["officialObservations"] == 0
+                and intake["officialPhase"] in ("PENDING", "SETTLED"))
+    else:
+        require(intake["officialPhase"] == "SETTLED")
     require(intake["status"] == "PROVIDER_ORIGINAL_INTAKE_MATCHED" and type(intake["originals"]) is int
-            and intake["originals"] == 1 and intake["officialPhase"] == "SETTLED"
+            and intake["originals"] == 1
             and intake["transactionHash"] == expectation["transactionHash"]
             and intake["purchaseRequirementsSha256"] == expectation["purchaseRequirementsSha256"]
             and intake["paymentPayloadSha256"] == expectation["paymentPayloadSha256"]
@@ -390,6 +402,16 @@ def validate_provider_intake(intake, expectation):
             and intake["authority"] == "NONE"
             and type(intake["boundRowDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", intake["boundRowDigest"])
             and type(intake["officialRecordSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", intake["officialRecordSha256"]))
+
+
+def validate_signer_history(signer):
+    require(signer["status"] == "SIGNED_HISTORY_OBSERVATION_MATCHED" and signer["sharedExistingFileOwner"] is True
+            and signer["storeCloseReturned"] is True and signer["existingFileProfile"] == "GRANT_RECOVERY_V1"
+            and signer["agePolicyCheckedByOwner"] is True and signer["authority"] == "NONE"
+            and signer["mayStartPayment"] is False and signer["automaticRetry"] is False
+            and signer["maySignPayment"] is False and signer["mayDispatchFunding"] is False
+            and signer["mayDispatchService"] is False and signer["physicalRelease"] == "NOT_ESTABLISHED"
+            and signer["signatureValidation"] == "NOT_PERFORMED" and signer["signerResponseLoss"] == "NOT_ESTABLISHED")
 
 
 def validate_ledger_observation(raw, expectation):
@@ -433,13 +455,54 @@ def validate_ledger_observation(raw, expectation):
             and spending["physicalRelease"] == "NOT_ESTABLISHED" and spending["atomicSnapshot"] is False
             and spending["daySource"] == "RECORDED_HISTORY_ONLY" and spending["mayPrepareFunding"] is False
             and spending["mayDispatchService"] is False)
-    require(signer["status"] == "SIGNED_HISTORY_OBSERVATION_MATCHED" and signer["sharedExistingFileOwner"] is True
-            and signer["storeCloseReturned"] is True and signer["existingFileProfile"] == "GRANT_RECOVERY_V1"
-            and signer["agePolicyCheckedByOwner"] is True and signer["authority"] == "NONE"
-            and signer["mayStartPayment"] is False and signer["automaticRetry"] is False
-            and signer["maySignPayment"] is False and signer["mayDispatchFunding"] is False
-            and signer["mayDispatchService"] is False and signer["physicalRelease"] == "NOT_ESTABLISHED"
-            and signer["signatureValidation"] == "NOT_PERFORMED" and signer["signerResponseLoss"] == "NOT_ESTABLISHED")
+    validate_signer_history(signer)
+    return observed
+
+
+def validate_funding_ack_loss_observation(raw, expectation):
+    observed = json.loads(raw)
+    require(type(observed) is dict and canonical_line(observed) == raw)
+    fixed = dict(version=1, status="FUNDING_ACK_LOSS_STOPPED_ORIGINAL_OBSERVATIONS_MATCHED",
+                 selectionDigest=expectation["signerSelectionDigest"], providerSelectionDigest=expectation["providerSelectionDigest"],
+                 snapshotAtomicAcrossStores=False, authority="NONE", maySubmitFunding=False, mayActivateGrant=False,
+                 mayDispatchService=False, G2Acceptance="NOT_ESTABLISHED")
+    sections = {"ledger", "providerIntake", "payerFunding", "spending", "signer"}
+    require(set(observed) == set(fixed) | sections
+            and canonical_line({name: observed[name] for name in fixed}) == canonical_line(fixed))
+    validate_provider_intake(observed["providerIntake"], expectation, acknowledgement_lost=True)
+    expected_payer = dict(status="FUNDING_ACK_LOSS_PAYER_ORIGINAL_MATCHED", localStatus="OUTCOME_UNKNOWN", revision=3,
+                          paymentHash=expectation["transactionHash"], fundingCheckpointSha256=expectation["fundingCheckpointSha256"],
+                          serviceRecordsAbsent=True, ambiguityLatched=True, storeCloseObserved=True, authority="NONE")
+    require(canonical_line(observed["payerFunding"]) == canonical_line(expected_payer))
+    expected_ledger = dict(version=1, status="FUNDING_ACK_LOSS_PROVIDER_LEDGER_MATCHED",
+                           selectionDigest=expectation["ledgerSelectionDigest"], revision=2, offers=1, grants=0,
+                           requests=0, executions=0, atomicSnapshot=True, authority="NONE",
+                           physicalRelease="NOT_ESTABLISHED", storeCloseReturned=True)
+    amount = expectation["fundingAmount"]
+    require(type(amount) is str and re.fullmatch(r"[1-9][0-9]{0,76}", amount))
+    expected_spending = dict(spendingAcceptanceVersion=1, status="FUNDING_ACK_LOSS_SPENDING_MATCHED",
+                             selectionDigest=expectation["signerSelectionDigest"], budgetSelectionDigest=expectation["budgetSelectionDigest"],
+                             revision=2, records=1, spent=0, unresolved=1, totalExposure=amount, dailyExposure=amount,
+                             daySource="RECORDED_HISTORY_ONLY", authority="NONE", mayPrepareFunding=False, mayDispatchService=False,
+                             atomicSnapshot=False, physicalRelease="NOT_ESTABLISHED", storeCloseReturned=True,
+                             G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED")
+    for name, expected, extras in (("ledger", expected_ledger, {"ledgerDigest", "executionDigest"}),
+                                  ("spending", expected_spending, {"spendingDigest", "observationDay"})):
+        actual = observed[name]
+        require(type(actual) is dict and set(actual) == set(expected) | extras
+                and canonical_line({key: actual[key] for key in expected}) == canonical_line(expected))
+    day = observed["spending"]["observationDay"]
+    require(type(day) is int and 0 <= day <= 9007199254740991)
+    signer = observed["signer"]
+    require(type(signer) is dict and set(signer) == {"signerAcceptanceVersion", "status", "historyDigest", "grantQueryRecordSha256",
+            "existingFileProfile", "sharedExistingFileOwner", "storeCloseReturned", "agePolicyCheckedByOwner", "authority",
+            "mayStartPayment", "maySignPayment", "mayDispatchFunding", "mayDispatchService", "automaticRetry",
+            "signatureValidation", "physicalRelease", "signerResponseLoss"}
+            and type(signer["signerAcceptanceVersion"]) is int and signer["signerAcceptanceVersion"] == 1)
+    for section, digests in ((observed["ledger"], ("ledgerDigest", "executionDigest")), (observed["spending"], ("spendingDigest",)),
+                             (signer, ("historyDigest", "grantQueryRecordSha256"))):
+        require(all(type(section.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", section[key]) for key in digests))
+    validate_signer_history(signer)
     return observed
 
 

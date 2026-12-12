@@ -11,6 +11,9 @@ import { captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
 import { decodeB64Json } from '../src/x402-wire.js';
+import { consumeApiCreditFundingInspectionProfile, decodeApiCreditFundingInspectionProfile,
+  releaseApiCreditFundingInspectionProfile } from '../src/api-credit-funding-inspection-profile.js';
+import { runApiCreditFundingSnapshotInspection } from '../src/api-credit-funding-inspection-owner.js';
 import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-signer-contract.mjs';
 
 const F=Object.freeze,STATES=new WeakMap();
@@ -109,7 +112,8 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     const hashValue=commands[1].input.expectedPins.binding.paymentHash;
     const grantId=commands[3].input.selectedGrantId;
     if(activation.argument.observerFileName!=='funding-observer-'+hashValue+'.sqlite')fail();
-    const { serializedCheckpoint, expectedPins } = commands[3].input.originalPayment;
+    const originalPayment = commands[3].input.originalPayment;
+    const { serializedCheckpoint, expectedPins } = originalPayment;
     const checkpoint = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
     const requirements = decodeB64Json(checkpoint.originalBytes.paymentRequirements, { maxDecodedBytes: 4096, maxEncodedBytes: 5464 });
     const intake = F({ options: provider.intakeStore, selection: canonicalJson(provider.funding.selection),
@@ -134,7 +138,9 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       buyerReadRoutesIsolation:'NOT_ESTABLISHED',nativeFixtureAcceptance:'NOT_ESTABLISHED',
       selectedBuyerReadProfile:run.operatorBootstrapVersion===3?'LOOPBACK_QUALIFICATION_V1':'PUBLIC_PINNED_READS',
       buyerPublicReadFallback:false,publicReadRoutePolicyChanged:false});
-    const token=F({providerAcceptanceVersion:1,summary});STATES.set(token,{plan,signer,intake,intakeReadEntered:false});return token;
+    const token=F({providerAcceptanceVersion:1,summary});
+    STATES.set(token,{plan,signer,intake,originalPayment,payerOptions:JSON.parse(c.recoveryProfile).payerOptions,
+      intakeReadEntered:false,payerReadEntered:false});return token;
   }catch{fail(stage);}
 }
 export function apiCreditProviderAcceptancePlan(token){if(arguments.length!==1)fail();return state(token).plan;}
@@ -150,8 +156,17 @@ export function captureApiCreditProviderLedgerProbeEnvelope(input) {
 
 /** Project the independently selected original after the fixed intake reader closes. */
 export function readApiCreditProviderAcceptanceIntake(token, readSnapshot) {
-  if (arguments.length !== 2 || typeof readSnapshot !== 'function' || types.isProxy(readSnapshot)
-      || !Object.isFrozen(readSnapshot)) fail('INTAKE');
+  if (arguments.length !== 2) fail('INTAKE');
+  return readProviderIntake(token, readSnapshot, false);
+}
+
+export function readApiCreditFundingAckLossProviderIntake(token, readSnapshot) {
+  if (arguments.length !== 2) fail('INTAKE');
+  return readProviderIntake(token, readSnapshot, true);
+}
+
+function readProviderIntake(token, readSnapshot, acknowledgementLost) {
+  if (typeof readSnapshot !== 'function' || types.isProxy(readSnapshot) || !Object.isFrozen(readSnapshot)) fail('INTAKE');
   const selected = state(token);
   if (selected.intakeReadEntered) fail('INTAKE');
   selected.intakeReadEntered = true;
@@ -162,7 +177,10 @@ export function readApiCreditProviderAcceptanceIntake(token, readSnapshot) {
   const boundRowDigest = issuedFundingGrantBoundRowDigest(row);
   const record = inspectOfficialFundingPostCustodyRecord(outcome);
   const { checkpoint } = intake;
-  if (row.status !== 'BOUND' || record.phase !== 'SETTLED'
+  const phaseMatches = acknowledgementLost
+    ? JSON.parse(outcome).version === 1 && record.observations === 0 && (record.phase === 'PENDING' || record.phase === 'SETTLED')
+    : record.phase === 'SETTLED';
+  if (row.status !== 'BOUND' || !phaseMatches
       || row.issue.resourceUrl !== intake.resourceUrl || canonicalJson(row.issue.selection) !== intake.selection
       || row.binding?.transactionHash !== checkpoint.binding.paymentHash
       || row.issue.frame.paymentRequiredHeader !== intake.issuedHeader
@@ -171,7 +189,45 @@ export function readApiCreditProviderAcceptanceIntake(token, readSnapshot) {
   return F({ status: 'PROVIDER_ORIGINAL_INTAKE_MATCHED', originals: 1,
     transactionHash: row.binding.transactionHash, boundRowDigest,
     officialRecordSha256: hash(outcome), officialPhase: record.phase,
+    ...(acknowledgementLost ? { officialObservations: record.observations } : {}),
     purchaseRequirementsSha256: checkpoint.digests.paymentRequirements,
     paymentPayloadSha256: checkpoint.digests.paymentPayload,
     atomicSnapshot: true, storeCloseReturned: true, authority: 'NONE' });
+}
+
+/** Inspect only the retained payer's original after its read-only owner has
+ * closed. A provider BOUND result leaves this client outcome ambiguous. */
+export function readApiCreditFundingAckLossPayerFunding(token, readSnapshot, requireOpening) {
+  const stage = 'FUNDING_ACK_LOSS_PAYER';
+  if (arguments.length !== 3 || [readSnapshot, requireOpening].some(fn =>
+    typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn))) fail(stage);
+  const selected = state(token);
+  if (selected.payerReadEntered) fail(stage);
+  selected.payerReadEntered = true;
+  const { databasePath, allowedRoot, custodyPolicy } = selected.payerOptions;
+  const profile = decodeApiCreditFundingInspectionProfile(canonicalJson({
+    fundingInspectionVersion: 1, originalPayment: selected.originalPayment,
+    payerOptions: { databasePath, allowedRoot, custodyPolicy },
+  }));
+  try {
+    let serviceRecordsAbsent;
+    const captured = consumeApiCreditFundingInspectionProfile(profile);
+    const observed = runApiCreditFundingSnapshotInspection(F({ profile: captured, requireOpening,
+      readSnapshot: F(options => {
+        const receipt = readSnapshot(F({ databasePath: options.databasePath, allowedRoot: options.allowedRoot,
+          resourceUrl: options.fundingResourceUrl, custodyPolicy: options.custodyPolicy }));
+        // The product reader still owns validation of opaque receipts.
+        if (receipt !== null && typeof receipt === 'object' && !types.isProxy(receipt)) {
+          serviceRecordsAbsent = Object.getOwnPropertyDescriptor(receipt, 'serviceRecordsAbsent')?.value;
+        }
+        return receipt;
+      }),
+    }));
+    if (observed.localStatus !== 'OUTCOME_UNKNOWN' || observed.revision !== 3
+        || !observed.ambiguityLatched || serviceRecordsAbsent !== true) fail(stage);
+    return F({ status: 'FUNDING_ACK_LOSS_PAYER_ORIGINAL_MATCHED', localStatus: observed.localStatus,
+      revision: observed.revision, paymentHash: observed.paymentHash, fundingCheckpointSha256: profile.checkpointDigest,
+      serviceRecordsAbsent, ambiguityLatched: true, storeCloseObserved: observed.storeCloseObserved,
+      authority: observed.authority });
+  } finally { releaseApiCreditFundingInspectionProfile(profile); }
 }

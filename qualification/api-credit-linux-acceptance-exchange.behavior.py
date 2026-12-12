@@ -349,6 +349,59 @@ class ExchangeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate(b'{"version":1,' + raw[1:], expectation)
 
+    def test_funding_ack_loss_probe_preserves_original_exposure_and_proves_no_grant_or_service(self):
+        scope = runpy.run_path(str(HARNESS))
+        encode, validate = scope["canonical_line"], scope["validate_funding_ack_loss_observation"]
+        expectation = dict(signerSelectionDigest="1" * 64, providerSelectionDigest="2" * 64, ledgerSelectionDigest="3" * 64,
+                           budgetSelectionDigest="4" * 64, transactionHash="5" * 64, purchaseRequirementsSha256="6" * 64,
+                           paymentPayloadSha256="7" * 64, fundingCheckpointSha256="8" * 64, fundingAmount="200")
+        observed = dict(version=1, status="FUNDING_ACK_LOSS_STOPPED_ORIGINAL_OBSERVATIONS_MATCHED",
+                        selectionDigest=expectation["signerSelectionDigest"], providerSelectionDigest=expectation["providerSelectionDigest"],
+                        snapshotAtomicAcrossStores=False, authority="NONE", maySubmitFunding=False, mayActivateGrant=False,
+                        mayDispatchService=False, G2Acceptance="NOT_ESTABLISHED",
+                        providerIntake={**provider_intake_fixture(expectation), "officialObservations": 0, "officialPhase": "PENDING"},
+                        payerFunding=dict(status="FUNDING_ACK_LOSS_PAYER_ORIGINAL_MATCHED", localStatus="OUTCOME_UNKNOWN",
+                                          revision=3, paymentHash=expectation["transactionHash"],
+                                          fundingCheckpointSha256=expectation["fundingCheckpointSha256"],
+                                          serviceRecordsAbsent=True, ambiguityLatched=True, storeCloseObserved=True, authority="NONE"),
+                        ledger=dict(version=1, status="FUNDING_ACK_LOSS_PROVIDER_LEDGER_MATCHED", revision=2,
+                                    selectionDigest=expectation["ledgerSelectionDigest"], ledgerDigest="a" * 64,
+                                    executionDigest="b" * 64, offers=1, grants=0, requests=0, executions=0, atomicSnapshot=True,
+                                    authority="NONE", physicalRelease="NOT_ESTABLISHED", storeCloseReturned=True),
+                        spending=dict(spendingAcceptanceVersion=1, status="FUNDING_ACK_LOSS_SPENDING_MATCHED",
+                                      selectionDigest=expectation["signerSelectionDigest"], budgetSelectionDigest=expectation["budgetSelectionDigest"],
+                                      revision=2, records=1, spent=0, unresolved=1, totalExposure="200", dailyExposure="200",
+                                      daySource="RECORDED_HISTORY_ONLY", authority="NONE", mayPrepareFunding=False, mayDispatchService=False,
+                                      atomicSnapshot=False, physicalRelease="NOT_ESTABLISHED", storeCloseReturned=True,
+                                      G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED", observationDay=11, spendingDigest="c" * 64),
+                        signer=dict(signerAcceptanceVersion=1, status="SIGNED_HISTORY_OBSERVATION_MATCHED", historyDigest="d" * 64,
+                                    grantQueryRecordSha256="e" * 64, existingFileProfile="GRANT_RECOVERY_V1", sharedExistingFileOwner=True,
+                                    agePolicyCheckedByOwner=True, storeCloseReturned=True, authority="NONE", mayStartPayment=False,
+                                    maySignPayment=False, mayDispatchFunding=False, mayDispatchService=False, automaticRetry=False,
+                                    signatureValidation="NOT_PERFORMED", physicalRelease="NOT_ESTABLISHED", signerResponseLoss="NOT_ESTABLISHED"))
+        raw = encode(observed)
+        self.assertEqual(validate(raw, expectation), observed)
+        for name, changes in (
+            ("ledger", {"grants": 1}), ("ledger", {"executions": 1}), ("ledger", {"selectionDigest": "0" * 64}),
+            ("providerIntake", {"officialObservations": 1}), ("providerIntake", {"officialPhase": "EXHAUSTED"}),
+            ("payerFunding", {"ambiguityLatched": False}), ("payerFunding", {"serviceRecordsAbsent": False}),
+            ("payerFunding", {"paymentHash": "f" * 64}), ("spending", {"unresolved": 0, "spent": 1}),
+            ("spending", {"dailyExposure": "0"}), ("spending", {"totalExposure": "201"}),
+            ("signer", {"mayDispatchFunding": True}), ("signer", {"storeCloseReturned": False}),
+        ):
+            with self.subTest(section=name, changes=changes), self.assertRaises(ValueError):
+                changed = json.loads(raw)
+                changed[name].update(changes)
+                validate(encode(changed), expectation)
+        stage = scope["ledger_stage"]
+        bounded = Mock()
+        pin = scope["pin"](b"node")
+        with patch.dict(stage.__globals__, {"checked": lambda *_: raw, "verify_sources": Mock(),
+                                           "binary_pin": lambda _: pin, "bounded_stage": bounded}):
+            self.assertEqual(stage("node", Path("/repo"), Path("/out"), b"fixed selection", 5, {},
+                                   scope["FUNDING_ACK_LOSS_LEDGER_STAGE"], pin, [], expectation), observed)
+        self.assertEqual(bounded.call_args.args[6], scope["FUNDING_ACK_LOSS_LEDGER_STAGE"])
+
     def test_service_loss_rejects_a_changed_reply_before_keyless_recovery(self):
         scope = runpy.run_path(str(HARNESS))
         expectation, observed, reply = service_loss_fixture(scope)

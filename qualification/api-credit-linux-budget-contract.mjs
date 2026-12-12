@@ -9,7 +9,8 @@ import { inspectOriginalFundingSpendingState, createOriginalFundingSpendingReser
 import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zenon/dynamic-plasma-funding-post-preparation-input.js';
 import { captureApiCreditLedgerAcceptanceSelection, apiCreditLedgerProbeOptions,
   readApiCreditAcceptanceLedger, readApiCreditAcceptancePayerHistory,
-  prepareApiCreditServiceCommitLoss, readApiCreditServiceCommitLossLedger } from './api-credit-linux-ledger-contract.mjs';
+  prepareApiCreditServiceCommitLoss, readApiCreditFundingAckLossLedger,
+  readApiCreditServiceCommitLossLedger } from './api-credit-linux-ledger-contract.mjs';
 
 const F = Object.freeze, STATES = new WeakMap();
 const VIEW = ['spendingFileOwnerVersion', 'lifecycle', 'held', 'busy', 'backendClosed', 'databaseOpen',
@@ -74,6 +75,9 @@ export function readApiCreditAcceptanceProviderLedger(token, ports) {
 export function readApiCreditBudgetServiceCommitLossLedger(token, ports) {
   if (arguments.length !== 2) fail(); return readApiCreditServiceCommitLossLedger(state(token).ledger, ports);
 }
+export function readApiCreditBudgetFundingAckLossLedger(token, ports) {
+  if (arguments.length !== 2) fail(); return readApiCreditFundingAckLossLedger(state(token).ledger, ports);
+}
 export function prepareApiCreditBudgetServiceCommitLoss(token) {
   if (arguments.length !== 1) fail(); return prepareApiCreditServiceCommitLoss(state(token).ledger);
 }
@@ -85,24 +89,39 @@ export function readApiCreditBudgetAcceptancePayerHistory(token, readSnapshot) {
  * the budget arithmetic. Observation of the recorded day grants no new day,
  * admission, release, replacement or dispatch permission. */
 export function verifyApiCreditAcceptanceSpending(token, beforeText, afterText) {
-  if (arguments.length !== 3) fail(); let stage = 'SPENDING_BYTES';
+  if (arguments.length !== 3) fail();
+  return verifyOriginalSpending(token, beforeText, afterText, false);
+}
+
+export function verifyApiCreditFundingAckLossSpending(token, beforeText, afterText) {
+  if (arguments.length !== 3) fail();
+  return verifyOriginalSpending(token, beforeText, afterText, true);
+}
+
+function verifyOriginalSpending(token, beforeText, afterText, acknowledgementLost) {
+  let stage = 'SPENDING_BYTES';
   try {
     const s = state(token), raw = text(beforeText); text(afterText); if (raw !== afterText) fail();
     stage = 'SPENDING_HISTORY';
     const decoded = inspectOriginalFundingSpendingState(raw, s.options.storageProfile.policy);
-    if (decoded.revision < 2 || decoded.reservations.length !== 1) fail();
+    if ((acknowledgementLost ? decoded.revision !== 2 : decoded.revision < 2)
+        || decoded.reservations.length !== 1) fail();
     const row = decoded.reservations[0];
     for (const k of Object.keys(s.original)) if (row[k] !== s.original[k]) fail();
-    if (row.status !== 'SPENT') fail();
+    if (row.status !== (acknowledgementLost ? 'UNKNOWN' : 'SPENT')) fail();
     stage = 'SPENDING_ARITHMETIC';
     const journal = createOriginalFundingSpendingReservations(decoded.policy, F({ load() { return raw; }, compareAndSwap() { fail('UNSELECTED_WRITE'); } }));
     let observed;
     try { observed = journal.inspect(decoded.lastDay); }
     finally { journal.close(); }
-    if (observed.totalExposure !== s.original.amount || observed.unresolved !== 0 || observed.records !== 1 || observed.held || observed.closed
-        || observed.dailyExposure !== (row.spentDay === decoded.lastDay ? s.original.amount : '0')) fail();
-    return F({ spendingAcceptanceVersion: 1, status: 'SPENDING_OBSERVATION_MATCHED', selectionDigest: token.summary.selectionDigest,
-      spendingDigest: hash(raw), revision: decoded.revision, records: 1, spent: 1, unresolved: 0,
+    const unresolved = acknowledgementLost ? 1 : 0;
+    const dailyExposure = acknowledgementLost || row.spentDay === decoded.lastDay ? s.original.amount : '0';
+    if (observed.totalExposure !== s.original.amount || observed.unresolved !== unresolved
+        || observed.records !== 1 || observed.held || observed.closed || observed.dailyExposure !== dailyExposure) fail();
+    return F({ spendingAcceptanceVersion: 1,
+      status: acknowledgementLost ? 'FUNDING_ACK_LOSS_SPENDING_MATCHED' : 'SPENDING_OBSERVATION_MATCHED',
+      selectionDigest: token.summary.selectionDigest,
+      spendingDigest: hash(raw), revision: decoded.revision, records: 1, spent: 1 - unresolved, unresolved,
       totalExposure: observed.totalExposure, dailyExposure: observed.dailyExposure, observationDay: decoded.lastDay,
       daySource: 'RECORDED_HISTORY_ONLY', authority: 'NONE', mayPrepareFunding: false, mayDispatchService: false,
       atomicSnapshot: false, physicalRelease: 'NOT_ESTABLISHED', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });

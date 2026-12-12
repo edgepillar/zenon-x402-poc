@@ -8,7 +8,7 @@ import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
-import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnteredRecord,
+import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnteredRecord, createOfficialFundingPostObservationRecord,
   createOfficialFundingPostOutcomeRecord } from '../src/official-funding-post-custody-record.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
@@ -18,6 +18,7 @@ import { createApiCreditServiceLossProviderPorts } from './api-credit-linux-serv
 import { projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
+  readApiCreditFundingAckLossPayerFunding as readLostPayer, readApiCreditFundingAckLossProviderIntake as readLostIntake,
   readApiCreditProviderAcceptanceIntake as readIntake } from './api-credit-linux-provider-contract.mjs';
 
 const F=Object.freeze,checks=[];let saved=null;
@@ -276,7 +277,7 @@ check('linux-provider-intake-probe-requires-the-same-original-and-settled-histor
   const { resourceUrl, selection } = profile.funding;
   const issuedFrame = { status: 402, paymentRequiredHeader: issuedHeader, body: 'Payment Required' };
   const context = captureOfficialFundingPostCustodyContext({
-    issuedFrame, resourceUrl, serviceSelection: selection, maximumPendingReconciliations: 0,
+    issuedFrame, resourceUrl, serviceSelection: selection, maximumPendingReconciliations: 1,
   });
   const bound = Object.freeze(Object.assign(Object.create(null), {
     status: 'BOUND', transactionHash, observerRecordKey: 'sha256:' + '2'.repeat(64),
@@ -300,6 +301,17 @@ check('linux-provider-intake-probe-requires-the-same-original-and-settled-histor
   assert.equal(result.paymentPayloadSha256, checkpoint.digests.paymentPayload);
   assert.equal(result.officialRecordSha256, sha256Hex(outcome));
   assert.equal(result.transactionHash, transactionHash);
+  const pending = createOfficialFundingPostOutcomeRecord(entered, {
+    phase: 'INTAKE_BOUND_OFFICIAL_PENDING', intake: bound, transactionHash,
+    official: { type: 'payment-error', response: { status: 402, body: 'Declared pending', headers: {} } },
+    acknowledgementDomainsIndependent: true, authority: 'NONE', grantActivation: 'NOT_ESTABLISHED', serviceDelivery: 'NOT_ESTABLISHED',
+  });
+  const readLoss = raw => readLostIntake(capture(input), F(() => ({ rows: [row], outcome: raw })));
+  assert.equal(readLoss(pending).officialPhase, 'PENDING');
+  assert.equal(readLoss(outcome).officialObservations, 0);
+  assert.throws(() => read({ rows: [row], outcome: pending }));
+  assert.throws(() => readLoss(settle(createOfficialFundingPostObservationRecord(pending))), { stage: 'INTAKE' });
+  assert.throws(() => readLostIntake(capture(input), F(() => ({ rows: [row, row], outcome }))), { stage: 'INTAKE' });
   assert.throws(() => readIntake(provider, F(() => { throw Error('declared close failed'); })), /declared close failed/u);
   assert.throws(() => readIntake(provider, F(() => assert.fail('uncertain read was retried'))),
     /API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/u);
@@ -314,6 +326,30 @@ check('linux-provider-intake-probe-requires-the-same-original-and-settled-histor
     { rows: [{ ...row, binding: { transactionHash: 'a'.repeat(64) } }], outcome },
     { rows: [{ ...row, issue: { ...row.issue, frame: { ...issuedFrame, paymentRequiredHeader: originalHeader } } }], outcome },
   ]) assert.throws(() => read(candidate));
+});
+check('lost acknowledgement retains the exact payer original with ambiguity latched and no service records', async () => {
+  const input = await fixture();
+  const { serializedCheckpoint, expectedPins } = JSON.parse(input.commands.split('\n')[3]).input.originalPayment;
+  const checkpoint = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
+  const receipt = F({ status: 'OUTCOME_UNKNOWN', revision: 3, ambiguityLatched: true, serializedCheckpoint,
+    challengeHeader: checkpoint.originalBytes.paymentRequirements, paymentHeader: checkpoint.originalBytes.paymentPayload, serviceRecordsAbsent: true });
+  const token = capture(input), trace = [], guard = F(() => { trace.push('guard'); });
+  const read = F(options => {
+    assert.equal(options.resourceUrl, JSON.parse(input.providerProfile).funding.resourceUrl);
+    trace.push('read');
+    return receipt;
+  });
+  assert.deepEqual(readLostPayer(token, read, guard), {
+    status: 'FUNDING_ACK_LOSS_PAYER_ORIGINAL_MATCHED', localStatus: 'OUTCOME_UNKNOWN', revision: 3,
+    paymentHash: expectedPins.binding.paymentHash, fundingCheckpointSha256: sha256Hex(serializedCheckpoint),
+    serviceRecordsAbsent: true, ambiguityLatched: true, storeCloseObserved: true, authority: 'NONE',
+  });
+  assert.throws(() => readLostPayer(token, read, guard), { stage: 'FUNDING_ACK_LOSS_PAYER' });
+  assert.deepEqual(trace, ['guard', 'read', 'guard']);
+  for (const changes of [{ status: 'BOUND', ambiguityLatched: false }, { ambiguityLatched: false },
+    { revision: 4 }, { serviceRecordsAbsent: false }, { paymentHeader: 'foreign' }]) {
+    assert.throws(() => readLostPayer(capture(input), F(() => F({ ...receipt, ...changes })), F(() => {})));
+  }
 });
 check('linux-provider-start-and-close-frames-match-the-existing-control-protocol',async()=>{
   const p=plan(capture(await fixture()));assert.deepEqual(JSON.parse(p.startupReply),{version:1,id:'startup',operation:'START',outcome:'RETURNED',result:{status:'LISTENING'}});

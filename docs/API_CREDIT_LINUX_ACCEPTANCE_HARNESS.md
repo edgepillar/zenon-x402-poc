@@ -269,6 +269,24 @@ The provider emits a receipt only after explicit operator close returns. The ord
 V9 invocation retains the 100-request and authorization-refusal flow.
 Both native invocations and full G2 acceptance remain `NOT_ESTABLISHED`.
 
+### Funding acknowledgement loss before grant activation
+
+The read-only funding acknowledgement-loss probe matches the provider
+ledger against its exact startup revision with one offer, zero grants,
+zero requests and zero executions. It requires one original BOUND intake
+record with the first official outcome and zero follow-up observations.
+The payer must retain the exact original at revision three with
+`OUTCOME_UNKNOWN`, ambiguity latched and no retained service history.
+One existing signer and spending owner must close after matching the
+original checkpoint and grant-query record. The same single unresolved
+reservation counts in both daily and total exposure.
+
+The parent validates the closed probe report against its independently
+selected original, exact funding amount and source selection. The dedicated
+provider response-loss cutpoint and buyer stop still need to be connected to
+this probe. Real Linux funding acknowledgement-loss acceptance and full G2
+acceptance remain `NOT_ESTABLISHED`.
+
 ## Future managed invocation
 
 After separate native approval and source/dependency/runtime/resource review,
