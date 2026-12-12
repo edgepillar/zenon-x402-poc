@@ -386,8 +386,11 @@ with their maximum deadline field and checks the child input limits of
 records these upper bounds for the selected inputs. Both ledger observations
 use the same input and limit. The runner requires 106 buyer command frames,
 105 reply frames and one recovery frame. Each frame is an LF-terminated UTF-8
-JSON object with unique member names. It also checks the deferred receipt
-placeholders for service and recovery. The total deadline must leave time
+JSON object with unique member names. The buyer command count, line sizes and
+total command and reply bytes must fit the selected buyer limits. Line sizes
+exclude the framing LF and totals include it. Recovery uses its separate
+4 KiB cap. The runner also checks the deferred receipt placeholders for
+service and recovery. The total deadline must leave time
 beyond the funding allowance and service admission pause. The Node preflight
 checks canonical encoding and fixture semantics. Before starting the public-offer refusal probe,
 the parent checks that the attestation and purchase remain usable for the
@@ -397,6 +400,10 @@ funding admission again before starting RPC and before reading the buyer
 credential. The loader, libraries and Node version still
 require runtime evidence. The file check reads metadata only for the buyer
 credential and both TLS bundles and emits its report to standard output.
+The output path `linux-cli-acceptance` must be absent at the start of both
+modes. The file check verifies its absence again before reporting success.
+Execution reserves it with exclusive directory creation before starting a
+process. An existing path or a failure to inspect it stops the run.
 
 ```sh
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \
@@ -599,10 +606,10 @@ under a newly created private `linux-cli-acceptance` directory. The first
 offending bounded prefix remains evidence. No historical output is overwritten,
 deleted, repackaged or reclassified, and no output or fixture is public by default.
 
-Before launching the provider or a bounded probe, the runner reserves the
-private process report and output files. A file collision stops before launch.
-The provider retains the observed child state in its reserved report when
-closing an owned log or pipe fails. If the child
+Before launching an exchange, the provider or a bounded probe, the runner
+reserves the private process report and output files. A file collision stops
+before launch. Exchanges and the provider retain the observed child state in
+their reserved reports when closing an owned log or pipe fails. If the child
 closes its input early, the runner keeps reading within the existing limits and
 records the observed exit and output EOF. Incomplete input leaves the stage
 UNKNOWN even if the child exits with code zero.

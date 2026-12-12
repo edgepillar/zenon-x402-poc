@@ -112,9 +112,6 @@ class Transcript:
         self.files_created += 1
         return io.BytesIO()
 
-    def save(self, _path, report):
-        self.report = dict(report)
-
     def register(self, fd, events, data):
         assert (fd, events) in self.channels.values()
         assert fd in self.open_fds or fd in (100, 101)
@@ -164,6 +161,12 @@ class Transcript:
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
                  prepare_observer=None):
+        write_json = harness.__globals__["write_json"]
+
+        def capture_report(stream, report):
+            write_json(stream, report)
+            self.report = dict(report)
+
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -181,7 +184,7 @@ class Transcript:
                                                         EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
             "subprocess": process,
             "time": SimpleNamespace(monotonic=lambda: self.now, time_ns=lambda: self.wall_ms * 1000000),
-            "fresh_file": self.open_file, "save": self.save,
+            "fresh_file": self.open_file, "write_json": capture_report,
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
@@ -469,6 +472,7 @@ class ExchangeTests(unittest.TestCase):
                     "sys": SimpleNamespace(argv=selected_args, platform="linux", stderr=stderr),
                     "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
                     "read_manifest": Mock(return_value=(manifest, {})),
+                    "optional_lstat": Mock(return_value=None),
                     "binary_pin": Mock(return_value=runtime),
                     "verify_sources": Mock(),
                     "bounded_stage": Mock(),
@@ -502,6 +506,42 @@ class ExchangeTests(unittest.TestCase):
             for operation in (check_runtime, check_sources, check_fixtures, launch):
                 operation.assert_not_called()
 
+    def test_existing_output_refuses_checks_and_execution_before_runtime_reads(self):
+        scope = runpy.run_path(str(HARNESS))
+        cli = scope["cli"]
+        scratch = Path("/owned")
+        outdir = scratch / "linux-cli-acceptance"
+        runtime = {"bytes": 64, "sha256": "a" * 64}
+        manifest = {"node": {"path": "/selected/node", **runtime}, "sourcePins": [],
+                    "repository": str(HARNESS.resolve().parents[1]), "fixturePins": {}}
+        args = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
+                "--manifest-sha256", "a" * 64]
+        stderr = io.StringIO()
+        ports = {
+            "sys": SimpleNamespace(argv=args, platform="linux", stderr=stderr),
+            "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+            "read_manifest": Mock(return_value=(manifest, {})),
+            "binary_pin": Mock(return_value=runtime), "verify_sources": Mock(),
+            "read_fixture_inputs": Mock(), "save": Mock(), "bounded_stage": Mock(),
+        }
+        with patch.dict(cli.__globals__, ports), patch.object(Path, "mkdir") as mkdir, \
+                patch.object(Path, "lstat", autospec=True) as lstat:
+            for mode in ("--check-candidate", "--execute-candidate", scope["SPV_MODE"]):
+                args[1] = mode
+                manifest["fixturePins"] = {scope["SPV_FIXTURE"]: {}} if mode == scope["SPV_MODE"] else {}
+                for kind in (stat.S_IFDIR, stat.S_IFREG, stat.S_IFLNK, stat.S_IFIFO, None):
+                    with self.subTest(mode=mode, file_kind=kind):
+                        stderr.seek(0); stderr.truncate()
+                        lstat.reset_mock()
+                        lstat.side_effect = PermissionError("private path") if kind is None else None
+                        lstat.return_value = SimpleNamespace(st_mode=kind)
+                        self.assertEqual(cli(), 1)
+                        self.assertEqual(stderr.getvalue(), "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage=OUTPUT_RESERVATION\n")
+                        lstat.assert_called_once_with(outdir)
+            for name in ("binary_pin", "verify_sources", "read_fixture_inputs", "save", "bounded_stage"):
+                ports[name].assert_not_called()
+            mkdir.assert_not_called()
+
     def test_check_candidate_reuses_execute_inputs_without_opening_secrets_or_writing(self):
         scope = runpy.run_path(str(HARNESS))
         main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
@@ -510,8 +550,10 @@ class ExchangeTests(unittest.TestCase):
         node = Path("/selected/node")
         files = scope["FILES"]
         text_inputs = {name: name.encode() for name in scope["CAPS"]}
-        text_inputs["runProfile"] = encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}})
+        text_inputs["runProfile"] = encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}, "limits": {}})
         text_inputs.update(buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]))
+        long_command = b'{"note":"' + "é".encode() * 130 + b'"}\n'
+        text_inputs["commands"] = long_command + text_inputs["commands"].partition(b"\n")[2]
         preflight_bytes = json.dumps({name: raw.decode("utf-8") for name, raw in text_inputs.items()},
                                      ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         contents = {files[name]: value for name, value in text_inputs.items()}
@@ -527,6 +569,7 @@ class ExchangeTests(unittest.TestCase):
         argv = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
                 "--manifest-sha256", pin(raw)["sha256"]]
         read = Mock(side_effect=lambda path, *_: contents[path.name])
+        output_path = Mock(return_value=None)
         rpc_names = {files["rpcFixture"], files["rpcTls"]}
         mode_overrides = {}
 
@@ -541,6 +584,7 @@ class ExchangeTests(unittest.TestCase):
         with patch.dict(main.__globals__, {
                 "sys": selected_sys,
                 "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12),
+                "optional_lstat": output_path,
                 "checked": read, "checked_stat": stat_file, "binary_pin": Mock(return_value=runtime),
                 "verify_sources": check_sources, "fixture_paths": check_paths, "bounded_stage": launch, "save": save,
         }), patch.object(Path, "is_dir", return_value=True), \
@@ -576,6 +620,34 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual({call.args[0].name for call in read.call_args_list}, set(contents))
             check_sources.assert_called_once_with(repo, rows)
             check_paths.assert_called_once_with(scratch, text_inputs)
+
+            exact_limits = {
+                "maxCommands": 106, "maxLineBytes": len(long_command) - 1,
+                "maxInputBytes": len(text_inputs["commands"]), "maxOutputBytes": len(text_inputs["runReplies"]),
+            }
+            valid_selection = ("--check-candidate", "exact", exact_limits)
+            refused_selections = [(mode, key, {**exact_limits, key: limit - 1})
+                                  for mode in ("--check-candidate", "--execute-candidate")
+                                  for key, limit in exact_limits.items()]
+            selected_sys.platform = "linux"
+            for mode, case, limits in (valid_selection, *refused_selections):
+                with self.subTest(mode=mode, limit=case):
+                    profile = json.loads(text_inputs["runProfile"])
+                    profile["limits"] = limits
+                    changed = encode(profile)
+                    new_manifest = json.loads(raw)
+                    new_manifest["fixturePins"]["runProfile"] = pin(changed)
+                    contents[files["runProfile"]] = changed
+                    contents["manifest.private.json"] = encode(new_manifest)
+                    argv[1], argv[-1] = mode, pin(contents["manifest.private.json"])["sha256"]
+                    if case == "exact":
+                        main()
+                    else:
+                        with self.assertRaises(ValueError):
+                            main()
+            contents[files["runProfile"]] = text_inputs["runProfile"]
+            contents["manifest.private.json"] = raw
+            argv[1], argv[-1] = "--check-candidate", pin(raw)["sha256"]
 
             for name in ("commands", "rpcFixture"):
                 with self.subTest(changed_fixture=name):
@@ -634,6 +706,24 @@ class ExchangeTests(unittest.TestCase):
             for operation in (mkdir, save, launch):
                 operation.assert_not_called()
 
+            contents["manifest.private.json"] = raw
+            argv[-1] = pin(raw)["sha256"]
+            stdout.seek(0); stdout.truncate()
+            output_path.side_effect = [None, SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)]
+            with self.assertRaises(ValueError):
+                main()
+            self.assertEqual(stdout.getvalue(), "")
+            mkdir.assert_not_called()
+
+            argv[1] = "--execute-candidate"
+            output_path.side_effect = None
+            mkdir.side_effect = FileExistsError
+            with self.assertRaises(FileExistsError):
+                main()
+            mkdir.assert_called_once_with(mode=0o700)
+            save.assert_not_called()
+            launch.assert_not_called()
+
     def test_retained_funding_budget_must_fit_before_writing_or_launching(self):
         scope = runpy.run_path(str(HARNESS))
         main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
@@ -642,7 +732,7 @@ class ExchangeTests(unittest.TestCase):
         data = {
             **{name: b"fixture" for name in scope["CAPS"]},
             **buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]),
-            "runProfile": encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}}),
+            "runProfile": encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}, "limits": {}}),
             fixture: encode({"selection": {"commitmentMomentumHeight": 42},
                              "configuration": {"childTimeoutMs": 200},
                              "commitmentMomentumHash": "b" * 64}),
@@ -659,6 +749,7 @@ class ExchangeTests(unittest.TestCase):
                 "sys": SimpleNamespace(argv=argv, platform="linux"),
                 "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": "/owned"}),
                 "read_manifest": Mock(return_value=(manifest, pin(b"manifest"))),
+                "optional_lstat": Mock(return_value=None),
                 "binary_pin": Mock(return_value=runtime), "verify_sources": Mock(),
                 "read_fixture_inputs": Mock(return_value=(data, ())),
                 "bounded_stage": launch, "save": save,
@@ -706,7 +797,7 @@ class ExchangeTests(unittest.TestCase):
         capture = scope["capture_buyer_transcript"]
         template = scope["EXECUTION_RECEIPT_TEMPLATE"]
         data = buyer_transcript_data(template)
-        commands, replies = capture(data)
+        commands, replies = capture(data, {})
         self.assertEqual((len(commands), len(replies)), (106, 105))
         self.assertEqual(commands[-1], CLOSE_COMMAND)
         self.assertEqual(b"".join(commands), data["commands"])
@@ -719,7 +810,7 @@ class ExchangeTests(unittest.TestCase):
             ("recoveryReply", data["recoveryReply"] * 2),
         ):
             with self.subTest(name=name), self.assertRaises(ValueError):
-                capture({**data, name: raw})
+                capture({**data, name: raw}, {})
 
     def test_buyer_transcript_rejects_malformed_object_frames(self):
         scope = runpy.run_path(str(HARNESS))
@@ -738,7 +829,7 @@ class ExchangeTests(unittest.TestCase):
         )
         for name, raw in variants:
             with self.subTest(name=name, invalid_frame=raw.partition(b"\n")[0][:30]), self.assertRaises(ValueError):
-                capture({**data, name: raw})
+                capture({**data, name: raw}, {})
 
     def test_acceptance_children_share_the_fixed_websocket_package_profile(self):
         environment = runpy.run_path(str(HARNESS))["acceptance_child_environment"]
@@ -1371,6 +1462,56 @@ class ExchangeTests(unittest.TestCase):
                     self.assertFalse(report["launchReturned"])
                     self.assertIsNone(report["childExit"])
 
+    def test_exchange_reserves_process_report_before_acquiring_pipes(self):
+        for collision in ("process.private.json", "output.private.bin", "stdout.private.bin", "stderr.private.bin"):
+            with self.subTest(collision=collision):
+                ports, commands, expected = dialogue(1)
+                files = {}
+
+                def fresh(path):
+                    if path.name == "run." + collision:
+                        raise FileExistsError()
+                    return capture_file(files, path.name)
+
+                with patch.object(ports, "open_file", side_effect=fresh), patch.object(ports, "pipe") as pipe, \
+                        patch.object(ports, "spawn") as spawn, self.assertRaises(FileExistsError):
+                    ports.exchange(self.harness, commands, expected)
+                pipe.assert_not_called()
+                spawn.assert_not_called()
+                if collision == "process.private.json":
+                    self.assertEqual(files, {})
+                else:
+                    report = json.loads(files["run.process.private.json"])
+                    self.assertEqual(report["status"], "UNKNOWN")
+                    self.assertFalse(report["launchEntered"])
+                    self.assertFalse(report["launchReturned"])
+                    self.assertIsNone(report["childObservedLive"])
+
+    def test_exchange_retains_observed_exit_when_a_log_close_fails(self):
+        ports, commands, expected = dialogue(1)
+        files = {}
+
+        def fresh(path):
+            stream = capture_file(files, path.name)
+            if path.name == "run.stderr.private.bin":
+                close = stream.close
+
+                def fail_close():
+                    close()
+                    raise OSError("declared close failure")
+
+                stream.close = fail_close
+            return stream
+
+        with patch.object(ports, "open_file", side_effect=fresh), self.assertRaises(OSError):
+            ports.exchange(self.harness, commands, expected)
+        self.assertEqual(files["run.output.private.bin"], expected[0])
+        report = json.loads(files["run.process.private.json"])
+        self.assertEqual(report["status"], "UNKNOWN")
+        self.assertTrue(report["cleanupOutcomeUnknown"])
+        self.assertEqual(report["childExit"], 0)
+        self.assertFalse(report["childObservedLive"])
+
     def test_bounded_stage_keeps_diagnostics_after_partial_input_and_early_close(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
         for exit_code in (0, 4):
@@ -1487,7 +1628,7 @@ class ExchangeTests(unittest.TestCase):
             with self.subTest(expires_at=expires_at, pin_seconds=pin_seconds):
                 clock.now = 10
                 data = {key: b"{}" for key in scope["CAPS"]}
-                data["runProfile"] = encode({"configuration": {"fundingOptions": {"deadlineMs": 100}},
+                data["runProfile"] = encode({"configuration": {"fundingOptions": {"deadlineMs": 100}}, "limits": {},
                                              "purchaseExpectationJson": encode({"terms": {"expiresAt": expires_at}}).decode()})
                 data["providerProfile"] = encode({"serviceStore": {"maxStateBytes": 1000}})
                 fixture_pin = pin(data["rpcFixture"])
@@ -1524,6 +1665,7 @@ class ExchangeTests(unittest.TestCase):
                         "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
                         "time": SimpleNamespace(monotonic=lambda: clock.now, time_ns=lambda: wall_ms * 1000000),
                         "read_manifest": Mock(return_value=(manifest, {})), "binary_pin": Mock(return_value=runtime),
+                        "optional_lstat": Mock(return_value=None),
                         "verify_sources": verify_sources, "read_fixture_inputs": Mock(return_value=(data, ())),
                         "capture_buyer_transcript": Mock(return_value=(commands, [b"{}\n"] * 105)),
                         "bounded_stage": preflight, "checked": Mock(return_value=encode(receipt)), "save": Mock(),
