@@ -157,6 +157,66 @@ def dialogue(count, activate=False, *, marker=CLOSED):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_ledger_stage_binds_ledger_and_intake_to_the_selected_original(self):
+        stage = runpy.run_path(str(HARNESS))["ledger_stage"]
+        preflight = {
+            "signerSelectionDigest": "1" * 64,
+            "budgetSelectionDigest": "2" * 64,
+            "ledgerSelectionDigest": "3" * 64,
+            "providerSelectionDigest": "4" * 64,
+            "transactionHash": "5" * 64,
+            "purchaseRequirementsSha256": "6" * 64,
+            "paymentPayloadSha256": "7" * 64,
+        }
+        receipt = {
+            "version": 5, "status": "LEDGER_INTAKE_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+            "selectionDigest": preflight["signerSelectionDigest"],
+            "providerSelectionDigest": preflight["providerSelectionDigest"],
+            "snapshotAtomicAcrossStores": False, "authority": "NONE",
+            "providerIntake": {
+                "status": "PROVIDER_ORIGINAL_INTAKE_MATCHED", "originals": 1,
+                "transactionHash": preflight["transactionHash"], "boundRowDigest": "sha256:" + "8" * 64,
+                "officialRecordSha256": "9" * 64, "officialPhase": "SETTLED",
+                "purchaseRequirementsSha256": preflight["purchaseRequirementsSha256"],
+                "paymentPayloadSha256": preflight["paymentPayloadSha256"],
+                "atomicSnapshot": True, "storeCloseReturned": True, "authority": "NONE",
+            },
+            "ledger": {"status": "LEDGER_OBSERVATION_MATCHED",
+                       "selectionDigest": preflight["ledgerSelectionDigest"], "storeCloseReturned": True,
+                       "authority": "NONE", "grants": 1, "requests": 100, "successfulExecutions": 100,
+                       "physicalRelease": "NOT_ESTABLISHED", "atomicSnapshot": True},
+            "spending": {"status": "SPENDING_OBSERVATION_MATCHED", "storeCloseReturned": True,
+                         "selectionDigest": preflight["signerSelectionDigest"],
+                         "budgetSelectionDigest": preflight["budgetSelectionDigest"], "authority": "NONE",
+                         "records": 1, "spent": 1, "unresolved": 0, "physicalRelease": "NOT_ESTABLISHED",
+                         "atomicSnapshot": False, "daySource": "RECORDED_HISTORY_ONLY",
+                         "mayPrepareFunding": False, "mayDispatchService": False},
+            "signer": {"status": "SIGNED_HISTORY_OBSERVATION_MATCHED", "sharedExistingFileOwner": True,
+                       "storeCloseReturned": True, "existingFileProfile": "GRANT_RECOVERY_V1",
+                       "agePolicyCheckedByOwner": True, "authority": "NONE", "mayStartPayment": False,
+                       "automaticRetry": False, "maySignPayment": False, "mayDispatchFunding": False,
+                       "mayDispatchService": False, "physicalRelease": "NOT_ESTABLISHED",
+                       "signatureValidation": "NOT_PERFORMED", "signerResponseLoss": "NOT_ESTABLISHED"},
+        }
+        ports = {"verify_sources": Mock(), "binary_pin": Mock(return_value={}),
+                 "bounded_stage": Mock(), "checked": lambda *_: json.dumps(receipt).encode()}
+        with patch.dict(stage.__globals__, ports):
+            inputs = (Path("/node"), Path("/repo"), Path("/out"), b"", 5, {}, "ledger-before", {}, [], preflight)
+            self.assertEqual(stage(*inputs), receipt)
+            for record, field in (
+                ("ledger", "selectionDigest"),
+                ("providerIntake", "transactionHash"),
+                ("providerIntake", "purchaseRequirementsSha256"),
+                ("providerIntake", "paymentPayloadSha256"),
+                ("providerIntake", "storeCloseReturned"),
+            ):
+                with self.subTest(record=record, field=field):
+                    expected = receipt[record][field]
+                    receipt[record][field] = False if field == "storeCloseReturned" else "a" * 64
+                    with self.assertRaises(ValueError):
+                        stage(*inputs)
+                    receipt[record][field] = expected
+
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
         for incomplete in ("short", "blocked"):

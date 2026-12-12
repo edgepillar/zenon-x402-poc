@@ -38,21 +38,40 @@ jobs:
           check-latest: false
           package-manager-cache: false
 
-      - name: Check same-original and distinct-original contention
+      - name: Verify the selected clean source revision
+        id: smoke_source
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
-          test "$(node --version)" = 'v24.19.0'
-          test -z "$(git status --porcelain=v1 --untracked-files=all --ignored=matching)"
+          version=$(node --version)
+          test "$version" = 'v24.19.0'
+          worktree=$(git status --porcelain=v1 --untracked-files=all --ignored=matching)
+          test -z "$worktree"
           tree=$(git rev-parse 'HEAD^{tree}')
+          printf 'source-head=%s\nsource-tree=%s\nnode=%s\n' "$SOURCE_REVISION" "$tree" "$version"
+          printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Check same-original and distinct-original contention
+        shell: bash
+        run: |
+          set -euo pipefail
           TMPDIR=$(mktemp -d "${RUNNER_TEMP:?}/x402-v2-smoke.XXXXXX")
           export TMPDIR
-          printf 'source-head=%s\nsource-tree=%s\nnode=%s\n' "$SOURCE_REVISION" "$tree" "$(node --version)"
           bash scripts/test-native-integration.sh contention-smoke
+
+      - name: Verify the checkout after contention
+        if: ${{ !cancelled() && steps.smoke_source.outcome == 'success' }}
+        shell: bash
+        env:
+          EXPECTED_TREE: ${{ steps.smoke_source.outputs.source_tree }}
+        run: |
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
-          test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
-          test -z "$(git status --porcelain=v1 --untracked-files=all --ignored=matching)"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          worktree=$(git status --porcelain=v1 --untracked-files=all --ignored=matching)
+          test -z "$worktree"
+          printf 'verified-source-tree=%s\n' "$EXPECTED_TREE"
 
   integration:
     name: Durable SQLite, loopback HTTP and x402 interop

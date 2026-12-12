@@ -4,9 +4,10 @@ import {
 } from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { setTimeout as setTimer, clearTimeout as clearTimer } from 'node:timers';
+import { captureIssuedFundingGrantRequest, captureIssuedFundingGrantRoutes } from '../src/x402-issued-funding-grant-request-binding.js';
+import { captureOriginalFundingGrantRoute } from '../src/service-credit-original-grant-http-binding.js';
 
-// Isolated injected-transport lifecycle entry. Existing helpers and all eight
-// scenarios are unchanged; the original server/client-DATA-pinned unit remains.
+// Isolated injected-transport lifecycle entry with no native transport.
 
 const selectorArguments = import.meta.main === false || process.execArgv.includes('--test')
   ? [] : process.argv.slice(2);
@@ -369,6 +370,15 @@ const scenarios = [
     q(f.request.endCalls, 1);
     same(f.request.endArguments, [[]]);
     q(f.request.writeCalls, 0);
+    const route = captureOriginalFundingGrantRoute(FUNDING, EMPTY);
+    const routes = captureIssuedFundingGrantRoutes(route);
+    const rawHeaders = ['Host', route.authority, 'Connection', 'close', ...Object.entries(call.options.headers).flat()];
+    const incoming = { method: call.options.method, url: new URL(call.url).pathname, httpVersion: '1.1',
+      socket: { encrypted: true }, rawHeaders };
+    for (const framing of [rawHeaders, [...rawHeaders, 'Content-Length', '0']]) {
+      same(captureIssuedFundingGrantRequest({ ...incoming, rawHeaders: framing }, routes),
+        { role: 'SERVICE', target: '/service-credit/v1/execute' });
+    }
 
     const response = f.makeResponse();
     f.respond(response);

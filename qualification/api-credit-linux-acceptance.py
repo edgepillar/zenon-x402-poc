@@ -327,6 +327,7 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and type(intake["officialRecordSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", intake["officialRecordSha256"]))
     ledger = observed["ledger"]; spending = observed["spending"]
     require(ledger["status"] == "LEDGER_OBSERVATION_MATCHED" and ledger["storeCloseReturned"] is True
+            and ledger["selectionDigest"] == expectation["ledgerSelectionDigest"]
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
             and ledger["requests"] == ledger["successfulExecutions"] == 100
             and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True)
@@ -709,6 +710,16 @@ def main():
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
             and preflight["inputPins"] == {k: pin(v) for k, v in data.items()})
+    for key in ("ledgerSelectionDigest", "budgetSelectionDigest", "signerSelectionDigest", "providerSelectionDigest"):
+        require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
+    original_pins = json.loads(data["commands"].splitlines()[3])["input"]["originalPayment"]["expectedPins"]
+    ledger_expectation = dict(ledgerSelectionDigest=preflight["ledgerSelectionDigest"],
+                              signerSelectionDigest=preflight["signerSelectionDigest"],
+                              providerSelectionDigest=preflight["providerSelectionDigest"],
+                              budgetSelectionDigest=preflight["budgetSelectionDigest"],
+                              transactionHash=original_pins["binding"]["paymentHash"],
+                              purchaseRequirementsSha256=original_pins["digests"]["paymentRequirements"],
+                              paymentPayloadSha256=original_pins["digests"]["paymentPayload"])
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     # The real fixed CLI must reject the changed public offer before the
@@ -767,13 +778,6 @@ def main():
         provider.dispose()
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
     ledger_payload = json.dumps({k: data[k].decode("utf-8") for k in PROVIDER_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
-    original_pins = json.loads(data["commands"].splitlines()[3])["input"]["originalPayment"]["expectedPins"]
-    ledger_expectation = dict(signerSelectionDigest=preflight["signerSelectionDigest"],
-                              providerSelectionDigest=preflight["providerSelectionDigest"],
-                              budgetSelectionDigest=preflight["budgetSelectionDigest"],
-                              transactionHash=original_pins["binding"]["paymentHash"],
-                              purchaseRequirementsSha256=original_pins["digests"]["paymentRequirements"],
-                              paymentPayloadSha256=original_pins["digests"]["paymentPayload"])
     before = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
     verify_sources(repo, manifest["sourcePins"])
