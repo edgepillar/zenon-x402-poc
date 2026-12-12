@@ -30,25 +30,45 @@ function selectedMethods(v){if(!Array.isArray(v)||types.isProxy(v)||Object.getPr
  const n=D(v,'length')?.value;if(!Number.isSafeInteger(n)||n<1||n>8||K(v).length!==n+1)fail();const names=[];
  for(let i=0;i<n;i++){const d=D(v,String(i));if(!d?.enumerable||!O(d,'value')||typeof d.value!=='string'||!O(ARITY,d.value)||names.includes(d.value))fail();names.push(d.value);}return F(names);}
 
+function singleton(state, name) {
+ const rows = own(state, name);
+ if (types.isProxy(rows) || !Array.isArray(rows) || !Object.isFrozen(rows)
+     || rows.length > 1 || K(rows).length !== rows.length + 1) fail();
+ if (!rows.length) return null;
+ return result(own(rows, '0'));
+}
+
 /** The owned opener supplies the validated configuration and the store's
- * detached compound snapshot. Keep the offer and execution checks on that
- * same revision. Only the store handle crosses the admission boundary. */
+ * detached compound snapshot. Keep offer, grant selection and execution on
+ * one revision. Only the store handle crosses the admission boundary. */
 export function admitRecordedIssuedProviderStore(service, selection, readLedger) {
  if (arguments.length !== 3 || typeof readLedger !== 'function'
      || types.isProxy(readLedger) || !Object.isFrozen(readLedger)) fail();
- const { offer, executionSetup, selectedDurationMs } = fields(selection, ['offer', 'executionSetup', 'selectedDurationMs']);
+ const { offer, serviceSelection, executionSetup, selectedDurationMs } = fields(selection,
+   ['offer', 'serviceSelection', 'executionSetup', 'selectedDurationMs']);
+ const selected = fields(serviceSelection, ['offerId', 'offerVersion', 'holderId', 'capabilityCommitment']);
  const costPolicyId = own(offer, 'costPolicyId');
  const { ledger, execution } = fields(A(readLedger, undefined, [service]), ['ledger', 'execution']);
  const revision = own(ledger, 'revision');
  if (!Number.isSafeInteger(revision) || revision < 0 || Object.is(revision, -0)
      || !Object.is(revision, own(execution, 'revision'))) fail();
- const offers = own(own(ledger, 'state'), 'offers');
- // The owned provider requires maxOffers=1. A second offer cannot come
- // from this store. The normalized model-v1 offer contains only primitives.
- if (types.isProxy(offers) || !Array.isArray(offers) || !Object.isFrozen(offers) || offers.length > 1) fail();
+ // This provider owns at most one offer and one grant. The original payment
+ // can be recorded before grant activation, so an empty grant list is valid.
+ const state = own(ledger, 'state');
+ const storedOffer = singleton(state, 'offers'), grant = singleton(state, 'grants');
  const mismatch = () => F({ [ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH]: service });
  const keys = K(offer);
- if (offers.length === 0 || !same(fields(own(offers, '0'), keys), fields(offer, keys))) return mismatch();
+ if (storedOffer === null || !same(fields(storedOffer, keys), fields(offer, keys))) return mismatch();
+ if (grant !== null) {
+  const activation = own(grant, 'activation');
+  let matches = true;
+  for (const key of K(selected)) {
+   const value = own(grant, key);
+   if (value !== own(activation, key)) fail();
+   if (value !== selected[key]) matches = false;
+  }
+  if (!matches) return mismatch();
+ }
  const setup = createIssuedProviderExecutionSetupOwner(executionSetup, 'OPEN_EXISTING',
    F({ read: F(() => execution) }), F({ costPolicyId, selectedDurationMs }));
  const result = setup.run();

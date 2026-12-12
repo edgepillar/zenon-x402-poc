@@ -23,8 +23,8 @@ function fail(){throw new TypeError('ISSUED_PROVIDER_OWNED_NATIVE_APPLICATION');
 function brand(v,prototype,name,fn){if(v===null||typeof v!=='object'||types.isProxy(v)||Object.getPrototypeOf(v)!==prototype||Object.hasOwn(v,name)||D(prototype,name)?.value!==fn)fail();}
 
 /** Inert creation, explicit one-shot start. Fresh creates two NEW files and one
- * selected offer. Recorded modes check the original offer and execution history
- * together before opening intake. Never migrate, adopt, replace or fall back.
+ * selected offer. Recorded modes check the original selection and execution
+ * history before intake, then match any existing grant to its bound payment.
  * The canonical-path lease is process-local, not physical/cross-process fencing.
  * Journal, witness, observer and facilitator capabilities remain borrowed. */
 export function createOwnedIssuedFundingGrantNativeApplication(configuration){
@@ -33,6 +33,7 @@ export function createOwnedIssuedFundingGrantNativeApplication(configuration){
  const paths = issuedProviderDatabasePaths(c.serviceStore, c.intakeStore, c.funding.intake.observerRoot);
  if (paths === null) { lease.release(); fail(); }
  const frame={paths,service:null,executionSetup:null,intake:null,root:null,opening:null,claimed:false,released:false};
+ let recordedGrant;
  const port=F({
   claim:F(()=>{if(frame.claimed||frame.released)fail();
    if(ACTIVE.size>=16||[...ACTIVE].some(other=>issuedProviderDatabasePathsOverlap(frame.paths,other.paths)))return 'REFUSED';
@@ -43,10 +44,15 @@ export function createOwnedIssuedFundingGrantNativeApplication(configuration){
    brand(frame.service,SERVICE,'close',SCLOSE);
    if (c.storageMode === 'OPEN_EXISTING') {
     return admitRecordedIssuedProviderStore(frame.service, F({
-     offer:c.offer, executionSetup:c.executionSetup, selectedDurationMs:c.service.selectedDurationMs,
+     offer:c.offer, serviceSelection:c.funding.intake.selection,
+     executionSetup:c.executionSetup, selectedDurationMs:c.service.selectedDurationMs,
     }), F(store => {
      brand(store,SERVICE,'getDurableLedgerSnapshot',LEDGER);
-     return A(LEDGER,store,[]);
+     // Carry only the immutable grant from this read across intake open.
+     const snapshot = A(LEDGER,store,[]);
+     const grants = snapshot.ledger.state.grants;
+     recordedGrant = grants.length === 0 ? null : grants[0];
+     return snapshot;
     }));
    }
    brand(frame.service,SERVICE,'registerOffer',REGISTER);
@@ -70,7 +76,13 @@ export function createOwnedIssuedFundingGrantNativeApplication(configuration){
     brand(intake,INTAKE,'loadBound',LOAD);
     const authority=parseZenonFundingProviderAttestationAuthorityRecord(c.funding.intake.authorityRecord);
     const readRows=F(()=>{brand(intake,INTAKE,'loadBound',LOAD);return A(LOAD,intake,[]);});
-    admitRetainedIssuedProviderFundingResource(F({applicationMode:c.applicationMode,offer:c.offer,selection:c.funding.intake.selection,resourceUrl:c.funding.intake.resourceUrl,deriveFundingTerms:c.funding.intake.deriveFundingTerms,authorityProfile:authority.authorityProfile}),c.recovery,c.funding.intake.authorityRecord,readRows);
+    const funding = c.funding.intake;
+    admitRetainedIssuedProviderFundingResource(F({
+     applicationMode: c.applicationMode, offer: c.offer, selection: funding.selection,
+     resourceUrl: funding.resourceUrl, deriveFundingTerms: funding.deriveFundingTerms,
+     authorityProfile: authority.authorityProfile,
+    }), c.recovery, funding.authorityRecord, readRows, recordedGrant);
+    recordedGrant = undefined;
    }
    const options=F({funding:F({...c.funding,intake:F({...c.funding.intake,store:intake,serviceCreditStore:service})}),service:F({...c.service,store:service}),transport:c.transport,
     ...(c.applicationMode==='FRESH'?{}:{recovery:c.recovery}),...(['JOURNAL','WITNESSED'].includes(c.applicationMode)?{observation:c.observation}:{})});

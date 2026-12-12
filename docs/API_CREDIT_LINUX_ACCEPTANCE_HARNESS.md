@@ -152,6 +152,16 @@ consumed, zero held units and the purchased balance minus 100 still available.
 For example, a 125-unit purchase must retain 25 units after replay and after
 the fresh read. A second debit fails even if the counters still add up.
 
+On provider restart, the service ledger can be empty of grants when payment
+binding preceded activation. If a grant exists, the provider checks its offer,
+holder and capability commitment alongside the execution history before
+opening intake. It then compares that same grant with the transaction in the
+pinned intake row and the original challenge, including the purchased units,
+expiry and authority profile. A mismatch stops startup before the listener
+opens. These checks neither renew the grant nor authorize a service call.
+The two stores are read separately. The comparison provides no cross-store
+transaction or proof of an actual restart.
+
 The stopped provider reader keeps the immutable ledger and execution history
 validated on open. Each projection still checks file identity, connection
 settings, schema and integrity and reads the full bounded row in a new
@@ -539,12 +549,14 @@ Run the seven contract suites and the simulated exchange with
 runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
-state, 88 for payer ownership, 42 for ledger ownership, 18 for intake,
+state, 88 for payer ownership, 44 for ledger ownership, 18 for intake,
 5 for spending, 15 for V2 preparation and 71 for SPV commitments.
 The issued provider test starts with an empty memory ledger, registers the
 offer, initializes the execution policy and applies a synthetic activation
-record. After 100 requests the same activation returns the exhausted grant.
-Changing the unit count fails. Replaying the original request returns its
+record derived from the selected public terms. After 100 requests the same
+activation returns the exhausted grant. An internally consistent grant for a
+different payment, unit count or expiry fails the retained funding check.
+Replaying the original request returns its
 first receipt without another charge. Other cases cover a missed conditional
 update at expiry and the capacity used by released requests from before
 durable setup. The tests use a declared clock and no funding verifier.

@@ -242,7 +242,7 @@ test('the maximum offer count rolls back excess admission and preserves replay',
 
 function durableStore(t, inode, testHooks = {}, {
   capacity = 100, maxRequests, totalUnits = 125, twoHolders = false, legacyRelease = false, issued = null,
-  offerVersion = 1, otherOffers = [],
+  offerVersion = 1, otherOffers = [], issuedActivation = null,
 } = {}) {
   const start = 2_000_000_000_000;
   const digest = value => 'sha256:' + value.repeat(64);
@@ -257,7 +257,7 @@ function durableStore(t, inode, testHooks = {}, {
   const model = new InMemoryServiceCreditModel({ deriveCost: price, now: () => start });
   model.registerOffer(offer);
   for (const other of otherOffers) model.registerOffer({ ...offer, ...other });
-  const activation = {
+  const activation = issuedActivation ?? {
     ...scope, activationVersion: 1, authorityProfileId: 'authority.mock.reference',
     authorityProfileVersion: 1, verifierVersion: 1, authorityRecordDigest: digest('d'),
     sourceSettlementId: 'settlement', transactionId: 'mocktx:' + '1'.repeat(64),
@@ -327,14 +327,14 @@ function durableStore(t, inode, testHooks = {}, {
 
 // Use the actual committed request and execution from the in-memory store.
 // Payer history and backend admission are declared, with no local response.
-function inspectStoredResponse(store, request) {
+function inspectStoredResponse(store, request, payment) {
   const { grantId, requestId } = request;
-  const funding = Object.freeze({
+  const funding = payment ?? Object.freeze({
     paymentHash: '1'.repeat(64), network: 'zenon:mock', fundingResourceUrl: 'https://provider.example/fund',
   });
   const original = captureOriginalServiceRequestCustody({
     originalRequestJson: JSON.stringify(request), originalBodyBase64: '',
-    serviceResourceUrl: 'https://provider.example/service-credit/v1/execute',
+    serviceResourceUrl: new URL('/service-credit/v1/execute', funding.fundingResourceUrl).href,
   }, funding);
   const stored = store.getOriginalRequestExecutionSnapshot(request);
   return captureApiCreditRecordedResultInspection(Object.freeze({
@@ -353,21 +353,113 @@ function inspectStoredResponse(store, request) {
   }));
 }
 
-test('issued receipt pricing and execution charge 100 originals once and verify history on reopen', async t => {
+async function issuedLedgerFixture(inode) {
   const { createApiCreditLinuxProviderProfile } = await import('../qualification/api-credit-linux-provider.fixture.mjs');
   const { purchaseExpectationFixture } = await import('../qualification/api-credit-purchase-expectation.fixture.mjs');
   const { decodeIssuedProviderOperatorBootstrap, bindIssuedProviderOperatorBootstrap } =
     await import('../src/issued-provider-operator-bootstrap.js');
-  const { provider } = createApiCreditLinuxProviderProfile(purchaseExpectationFixture().purchaseExpectationJson, {
-    allowedRoot: '/declared', databasePath: '/declared/durable-273.sqlite',
+  const { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } =
+    await import('../src/service-credit-zenon-funding-evidence.js');
+  const { issuedFundingGrantBoundRowDigest } = await import('../src/x402-issued-funding-grant-recovery.js');
+  const { admitRetainedIssuedProviderFundingResource } = await import('../src/issued-provider-funding-resource-admission.js');
+  const { encodeB64Json } = await import('../src/x402-wire.js');
+  const { provider, expectation, url } = createApiCreditLinuxProviderProfile(purchaseExpectationFixture().purchaseExpectationJson, {
+    allowedRoot: '/declared', databasePath: `/declared/durable-${inode}.sqlite`,
     busyTimeoutMs: 5000, maxStateBytes: 1048576, maxOffers: 1, maxGrants: 1, maxRequests: 100,
   });
   const issued = bindIssuedProviderOperatorBootstrap(decodeIssuedProviderOperatorBootstrap(canonicalJson(provider)),
     null, null, Object.freeze(() => 0), null);
-  // The activation record, clock and storage are declared DATA.
-  // No funding authentication or transport runs.
-  const { store, runInput, calls, trace, config, activation } =
-    durableStore(t, 273n, {}, { issued, totalUnits: provider.funding.terms.totalUnits });
+  // Use the public purchase terms and the provider's fixed policy. The
+  // transaction, inclusion digest and authority are unauthenticated DATA.
+  const { authorityProfile, offer, selection } = expectation;
+  const resource = {
+    offer, selection, resourceUrl: url, deriveFundingTerms: issued.funding.intake.deriveFundingTerms, authorityProfile,
+  };
+  const { challenge } = captureZenonFundingResourceConfiguration(resource);
+  const paymentHash = '1'.repeat(64);
+  const { settlement, ...target } = deriveZenonFundingObserverTarget({
+    offer, challenge, authorityProfile, resourceUrl: url, transactionHash: paymentHash, payer: selection.holderId,
+  });
+  assert.equal(settlement, 'account-block');
+  const issuedActivation = {
+    ...target, activationVersion: 2, evidenceVersion: 1, inclusionAuthorizationDigest: 'sha256:' + 'e'.repeat(64),
+    authorityProfileId: authorityProfile.profileId, authorityProfileVersion: authorityProfile.profileVersion,
+    verifierVersion: authorityProfile.verifierVersion, authorityRecordDigest: authorityProfile.recordDigest,
+    confirmationPolicy: authorityProfile.confirmationPolicy, chainProfile: authorityProfile.chainProfile,
+    sourceSettlementId: 'acceptance.synthetic', holderId: selection.holderId, evidenceState: 'MOMENTUM_INCLUDED',
+  };
+  const payment = Object.freeze({ paymentHash, network: target.network, fundingResourceUrl: url });
+  const admission = Object.freeze({
+    offer: issued.offer, serviceSelection: issued.funding.intake.selection,
+    executionSetup: issued.executionSetup, selectedDurationMs: issued.service.selectedDurationMs,
+  });
+  const { authorityRecord } = issued.funding.intake;
+  const row = {
+    status: 'BOUND', binding: { transactionHash: paymentHash },
+    issue: {
+      authorityRecord, authorityRecordDigest: authorityProfile.recordDigest, selection, resourceUrl: url,
+      challenge, frame: { paymentRequiredHeader: encodeB64Json(challenge.paymentRequired) },
+    },
+  };
+  const pins = { boundRowDigest: issuedFundingGrantBoundRowDigest(row), outcomeRecordDigest: 'sha256:' + 'b'.repeat(64) };
+  function match(grant, applicationMode = 'RECORDED') {
+    let reads = 0;
+    const result = admitRetainedIssuedProviderFundingResource({ applicationMode, ...resource }, pins, authorityRecord,
+      Object.freeze(() => { reads++; return [row]; }), grant);
+    assert.equal(reads, 2);
+    assert.equal(result.authority, 'NONE');
+    assert.equal(result.clockEligibilityChecked, false);
+    assert.equal(result.outcomeRecordChecked, false);
+    assert.equal(result.mayDispatchService, false);
+  }
+  return { issued, issuedActivation, payment, admission, match };
+}
+
+test('issued provider refuses a different holder or capability before reopening intake', async t => {
+  const fixture = await issuedLedgerFixture(275n);
+  const { config, store, calls } = durableStore(t, 275n, {}, fixture);
+  const { ledger, execution } = store.getDurableLedgerSnapshot();
+  store.close();
+  const effects = { ...calls };
+  const { admission } = fixture;
+  for (const changed of [{ holderId: 'another.holder' }, { capabilityCommitment: 'sha256:' + 'f'.repeat(64) }]) {
+    const serviceSelection = Object.freeze({ ...admission.serviceSelection, ...changed });
+    assert.notDeepEqual(serviceSelection, admission.serviceSelection);
+    const reads = useDatabase({ readOnly: false, state: ledger.state, ...execution });
+    await checkReceiptRefusal(config, Object.freeze({ ...admission, serviceSelection }),
+      Object.freeze(reader => reader.getDurableLedgerSnapshot()), reads, true);
+    assert.deepEqual(calls, effects);
+  }
+});
+
+test('recorded funding must match the grant even when its own ledger is internally consistent', async () => {
+  const { issued, issuedActivation, match } = await issuedLedgerFixture(276n);
+  function grantWith(change) {
+    const model = new InMemoryServiceCreditModel({ now: () => 2_000_000_000_000, deriveCost: () => 1 });
+    model.registerOffer(issued.offer);
+    return model.activateGrantFromTrustedRecord({ ...issuedActivation, ...change });
+  }
+  for (const mode of ['RECORDED', 'JOURNAL', 'WITNESSED']) {
+    match(null, mode);
+    match(grantWith({}), mode);
+  }
+  const refusal = { name: 'TypeError', message: 'ISSUED_PROVIDER_FUNDING_RESOURCE_ADMISSION' };
+  for (const change of [
+    { transactionId: 'zenontx:' + '2'.repeat(64) }, { totalUnits: 101 }, { expiresAt: issuedActivation.expiresAt + 1 },
+    { authorityProfileVersion: 2 }, { chainProfile: { ...issuedActivation.chainProfile, chainIdentifier: '12345' } },
+    { authorityRecordDigest: 'sha256:' + '9'.repeat(64) }, { amount: '31' }, { payee: 'another.payee' },
+    { paymentIntentDigest: 'sha256:' + '8'.repeat(64) }, { grantFundingCommitment: 'sha256:' + '7'.repeat(64) },
+  ]) {
+    const other = grantWith(change);
+    assert.throws(() => match(other), refusal, Object.keys(change)[0]);
+  }
+  assert.throws(() => match(undefined), refusal);
+});
+
+test('issued receipt pricing and execution charge 100 originals once and verify history on reopen', async t => {
+  const fixture = await issuedLedgerFixture(273n);
+  const { issued, admission: selection, payment } = fixture;
+  const { store, runInput, calls, trace, config, activation } = durableStore(t, 273n, {}, fixture);
   const started = [];
   const owner = createOwner({
     store, deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
@@ -417,16 +509,20 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
   assert.equal(new Set(started).size, 100);
   assert.deepEqual(store.getDurableLedgerSnapshot(), before);
   const { admitRecordedIssuedProviderStore } = await import('../src/issued-provider-store-owner.js');
-  const selection = Object.freeze({
-    offer: issued.offer, executionSetup: issued.executionSetup, selectedDurationMs: issued.service.selectedDurationMs,
+  let recordedGrant;
+  const read = Object.freeze(reader => {
+    const snapshot = reader.getDurableLedgerSnapshot();
+    recordedGrant = snapshot.ledger.state.grants[0];
+    return snapshot;
   });
-  const read = Object.freeze(reader => reader.getDurableLedgerSnapshot());
   await owner.close();
   store.close();
   const reopened = Store.openExisting(config);
   const start = trace.length;
   try { assert.equal(admitRecordedIssuedProviderStore(reopened, selection, read), reopened); }
   finally { reopened.close(); }
+  fixture.match(recordedGrant);
+  assert.equal(recordedGrant.grantId, grant.grantId);
   assert.deepEqual(trace.slice(start), ['BEGIN', 'COMMIT', 'close']);
   assert.deepEqual(trace.slice(offset).filter(sql => sql === 'BEGIN IMMEDIATE' || sql === 'update'), []);
 
@@ -448,7 +544,7 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
     assert.deepEqual(stopped.getDurableExecutionSnapshot(), before.execution);
     for (let id = 100; id > 0; id--) {
       const input = runInput(id);
-      const result = inspectStoredResponse(stopped, input.request);
+      const result = inspectStoredResponse(stopped, input.request, payment);
       assert.deepEqual(result.cachedResult, results.get(input.request.requestId));
       assert.equal(result.mayDispatchService, false);
     }
@@ -463,7 +559,7 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
 
   // A new completion cannot consume a unit using a different execution's
   // receipt. Keep the committed fence and its held unit for reconciliation.
-  const fresh = durableStore(t, 274n, {}, { issued, totalUnits: provider.funding.terms.totalUnits });
+  const fresh = durableStore(t, 274n, {}, await issuedLedgerFixture(274n));
   const prepared = fresh.prepare(3, 'other');
   const { executionId } = prepared.execution;
   const fenced = fresh.store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
@@ -492,8 +588,8 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
   const wrong = runInput(requests.at(-1).requestId.slice('request.'.length));
   const expectedRevision = execution.revision;
   try {
-    assert.deepEqual(inspectStoredResponse(reader, first.request).cachedResult, requests[0].cachedResult);
-    assert.throws(() => inspectStoredResponse(reader, wrong.request), mismatch);
+    assert.deepEqual(inspectStoredResponse(reader, first.request, payment).cachedResult, requests[0].cachedResult);
+    assert.throws(() => inspectStoredResponse(reader, wrong.request, payment), mismatch);
     assert.throws(() => reader.getOriginalRequestExecutionSnapshot({ ...wrong.request, maxCostUnits: 2 }),
       { code: 'REQUEST_ID_CONFLICT' });
     assert.deepEqual(reader.readDurableExecutionPreparation({ ...wrong, expectedRevision: expectedRevision - 1 }),
