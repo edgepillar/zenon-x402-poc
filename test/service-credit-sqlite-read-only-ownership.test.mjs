@@ -381,6 +381,22 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
   assert.deepEqual(trace.slice(start), ['BEGIN', 'COMMIT', 'close']);
   assert.deepEqual(trace.slice(offset).filter(sql => sql === 'BEGIN IMMEDIATE' || sql === 'update'), []);
 
+  // A new completion cannot consume a unit using a different execution's
+  // receipt. Keep the committed fence and its held unit for reconciliation.
+  const fresh = durableStore(t, 274n, {}, { issued, totalUnits: provider.funding.terms.totalUnits });
+  const prepared = fresh.prepare(1, 'other');
+  const { executionId } = prepared.execution;
+  const fenced = fresh.store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
+  const pending = fresh.store.getDurableLedgerSnapshot();
+  const mismatch = { code: 'SERVICE_CREDIT_STORE_INVARIANT_VIOLATION' };
+  assert.throws(() => fresh.store.completeDurableExecution({
+    expectedRevision: fenced.revision, executionId, cachedResult: results.get('request.1'),
+  }), mismatch);
+  assert.equal(fresh.trace.at(-1), 'ROLLBACK');
+  assert.equal(pending.ledger.state.grants[0].heldUnits, 1);
+  assert.deepEqual(fresh.store.getDurableLedgerSnapshot(), pending);
+  fresh.store.close();
+
   // Both the stored response and the execution commitment refer to the
   // first receipt. The ordinary store verifies their agreement on open.
   const { ledger, execution } = structuredClone(before);
@@ -389,6 +405,26 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
   assert.equal(requests.at(-1).requestId, history.at(-1).request.requestId);
   requests.at(-1).cachedResult = { ...requests[0].cachedResult };
   history.at(-1).resultCommitment = history[0].resultCommitment;
+  const reads = useDatabase({ state: ledger.state, ...execution });
+  const { testHooks, ...readOnly } = config;
+  const reader = Store.openExistingReadOnly(readOnly);
+  const readStart = reads.length;
+  const first = runInput(requests[0].requestId.slice('request.'.length));
+  const wrong = runInput(requests.at(-1).requestId.slice('request.'.length));
+  const expectedRevision = execution.revision;
+  try {
+    assert.deepEqual(inspectStoredResponse(reader, first.request).cachedResult, requests[0].cachedResult);
+    assert.throws(() => inspectStoredResponse(reader, wrong.request), mismatch);
+    assert.throws(() => reader.getOriginalRequestExecutionSnapshot({ ...wrong.request, maxCostUnits: 2 }),
+      { code: 'REQUEST_ID_CONFLICT' });
+    assert.deepEqual(reader.readDurableExecutionPreparation({ ...wrong, expectedRevision: expectedRevision - 1 }),
+      { disposition: 'STALE', revision: expectedRevision, request: null, execution: null });
+    assert.throws(() => reader.readDurableExecutionPreparation({ ...wrong, expectedRevision }), mismatch);
+  } finally { reader.close(); }
+  assert.deepEqual(reads.slice(readStart), [
+    'BEGIN', 'COMMIT', 'BEGIN', 'ROLLBACK', 'BEGIN', 'ROLLBACK',
+    'BEGIN', 'COMMIT', 'BEGIN', 'ROLLBACK', 'close',
+  ]);
   for (const confirmedClose of [true, false]) {
     const reads = useDatabase({
       readOnly: false, state: ledger.state, ...execution, onClose: confirmedClose ? undefined : () => {},

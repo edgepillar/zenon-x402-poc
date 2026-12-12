@@ -34,6 +34,7 @@ import {
   prepareServiceCreditExecution,
   recoverServiceCreditExecutions,
 } from './service-credit-execution-contract.js';
+import { ISSUED_RECEIPT_COST_POLICY, matchesIssuedReceiptExecution } from './service-credit-execution-receipt.js';
 
 export const SERVICE_CREDIT_SQLITE_SCHEMA_VERSION = 2;
 
@@ -910,6 +911,19 @@ function findLedgerRequest(ledgerState, grantId, requestId) {
   return findRequestRecord(ledgerState.requests, { grantId, requestId }, request => request);
 }
 
+// Select the product from the same hydrated revision as the execution.
+// No additional store read, clock sample or pricing call is needed.
+function checkExecutionReceipt(model, original, execution) {
+  if (execution?.terminalClassification !== 'SUCCEEDED') return;
+  if (original === null) failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
+  const offer = REFLECT_APPLY(READ_ONLY_MODEL_METHODS.getOffer, model, [{
+    offerId: original.offerId, offerVersion: original.offerVersion,
+  }]);
+  if (offer === null || (offer.costPolicyId === ISSUED_RECEIPT_COST_POLICY && !matchesIssuedReceiptExecution(execution))) {
+    failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
+  }
+}
+
 /** Finds the request in a validated execution snapshot. The caller must
  * still match the request and expected revision in its own transaction. */
 export function findDurableExecutionByRequest(executionState, grantId, requestId) {
@@ -1386,7 +1400,7 @@ export class ServiceCreditSqliteStore {
       const input = captureReservationInput(request);
       return this.#runTransaction('getOriginalRequestExecutionSnapshot', () => {
         this.#validateDatabase();
-        const { executionState, physicalEnvelope } = this.#readLedger();
+        const { executionState, physicalEnvelope, model } = this.#readLedger();
         const original = findLedgerRequest(
           physicalEnvelope.ledgerState,
           input.grantId,
@@ -1400,6 +1414,7 @@ export class ServiceCreditSqliteStore {
           input.grantId,
           input.requestId,
         );
+        checkExecutionReceipt(model, original, execution);
         return receipt({ revision: physicalEnvelope.revision, request: original, execution });
       }, 'BEGIN');
     });
@@ -1568,6 +1583,7 @@ export class ServiceCreditSqliteStore {
           if (existingExecution.selectedDurationMs !== input.selectedDurationMs) {
             failStore('SERVICE_CREDIT_STORE_EXECUTION_CONFLICT');
           }
+          checkExecutionReceipt(previous.model, existingRequest, existingExecution);
           return {
             changed: false,
             result: receipt({
@@ -1776,6 +1792,12 @@ export class ServiceCreditSqliteStore {
           resultCommitment,
           wallClockNowMs: completionWallClockNowMs,
         }));
+        const requestState = findLedgerRequest(
+          physicalEnvelope.ledgerState,
+          current.request.grantId,
+          current.request.requestId,
+        );
+        checkExecutionReceipt(previous.model, requestState, completed.execution);
         if (!completed.transitioned) {
           if (completed.winner === 'SUCCEEDED') {
             previous.model.completeExecution({
@@ -1784,11 +1806,6 @@ export class ServiceCreditSqliteStore {
               cachedResult,
             });
           }
-          const requestState = findLedgerRequest(
-            physicalEnvelope.ledgerState,
-            current.request.grantId,
-            current.request.requestId,
-          );
           return {
             changed: false,
             result: receipt({
