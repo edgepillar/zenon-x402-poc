@@ -9,6 +9,7 @@ import runpy
 from selectors import EVENT_READ, EVENT_WRITE
 import stat
 import struct
+from subprocess import TimeoutExpired
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -80,6 +81,7 @@ class Transcript:
         self.open_fds = set()
         self.registered = {}
         self.files_created = 0
+        self.files = {}
         self.report = None
         self.activations = 0
         self.observer_preparations = 0
@@ -106,6 +108,7 @@ class Transcript:
             "--initialize-journal-fd": "profile",
             "--recorded-result-fd": "profile",
             "--key-fd": "credential",
+            "--tls-fd": "tls",
             "--input-fd": "command",
         }
         output_writer = int(descriptors.pop("--output-fd"))
@@ -123,11 +126,11 @@ class Transcript:
         self.child_exit = self.exit_code
         return self.exit_code
 
-    def open_file(self, _path):
+    def open_file(self, path):
         self.files_created += 1
-        return io.BytesIO()
+        return capture_file(self.files, path.name)
 
-    def register(self, fd, events, data):
+    def register(self, fd, events, data=None):
         assert (fd, events) in self.channels.values()
         assert fd in self.open_fds or fd in (100, 101)
         assert fd not in self.registered
@@ -158,6 +161,8 @@ class Transcript:
 
     def write(self, fd, data):
         payload = self.transfer(fd, EVENT_WRITE)
+        if payload is None:
+            raise BrokenPipeError()
         assert bytes(data[:len(payload)]) == payload
         return len(payload)
 
@@ -174,8 +179,7 @@ class Transcript:
         assert self.steps.popleft() == ("prepare-observer", b"")
         self.observer_preparations += 1
 
-    def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
-                 prepare_observer=None):
+    def patched_ports(self, harness):
         write_json = harness.__globals__["write_json"]
 
         def capture_report(stream, report):
@@ -188,19 +192,23 @@ class Transcript:
         selector = SimpleNamespace(register=self.register, unregister=self.registered.pop,
                                    get_map=lambda: self.registered, select=self.select,
                                    close=self.registered.clear)
-        process = SimpleNamespace(Popen=self.spawn, DEVNULL=object(), PIPE=object())
-        peer = None
-        if activate:
-            peer = SimpleNamespace(activate=self.activate, require_running=lambda: None, watch=lambda _: None)
-            if prepare_observer is None:
-                prepare_observer = self.prepare_observer
-        with patch.dict(harness.__globals__, {
+        process = SimpleNamespace(Popen=self.spawn, DEVNULL=object(), PIPE=object(), TimeoutExpired=TimeoutExpired)
+        return patch.dict(harness.__globals__, {
             "os": os_port, "selectors": SimpleNamespace(DefaultSelector=lambda: selector,
                                                         EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
             "subprocess": process,
             "time": SimpleNamespace(monotonic=lambda: self.now, time_ns=lambda: self.wall_ms * 1000000),
             "fresh_file": self.open_file, "write_json": capture_report,
-        }):
+        })
+
+    def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
+                 prepare_observer=None):
+        peer = None
+        if activate:
+            peer = SimpleNamespace(activate=self.activate, require_running=lambda: None, watch=lambda _: None)
+            if prepare_observer is None:
+                prepare_observer = self.prepare_observer
+        with self.patched_ports(harness):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
                            FUNDING_WINDOW if activate else None, 125 if activate else None)
@@ -2046,6 +2054,134 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(ports.report["commandsWritten"], 0)
         self.assertEqual(ports.report["repliesMatched"], 0)
         self.assertEqual(ports.report["status"], "UNKNOWN")
+
+    def test_broken_bootstrap_keeps_diagnostics_even_when_exit_matches(self):
+        for phase, credential, channel, code, marker in (
+            ("run", CREDENTIAL, "profile", 4, b"API_CREDIT_OPERATOR_BOOTSTRAP_REFUSED\n"),
+            ("run", CREDENTIAL, "credential", 0, CLOSED),
+            ("offer-refusal", b"", "profile", 1, b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"),
+            ("provider-journal", None, "profile", 0, b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n"),
+            ("recovery", None, "profile", 0, CLOSED),
+        ):
+            with self.subTest(phase=phase, channel=channel):
+                ports = Transcript([("stderr", marker[:3]), (channel, b"syn"), (channel, None),
+                                    *closed_streams(marker[3:])], exit_code=code)
+                commands = [b"pending\n", CLOSE_COMMAND] if phase == "run" else []
+                replies = [] if phase == "offer-refusal" else [b"reply\n"]
+                with self.assertRaises(BrokenPipeError):
+                    ports.exchange(self.harness, commands, replies, phase=phase, credential=credential)
+                report = json.loads(ports.files[phase + ".process.private.json"])
+                self.assertEqual(report["status"], "UNKNOWN")
+                self.assertTrue(report["inputPipeClosedEarly"] and report["outputEOF"])
+                self.assertEqual((report["failedInput"], report["failedInputBytesWritten"]), (channel, 3))
+                self.assertEqual(report["commandsWritten"], 0)
+                self.assertEqual(report["childExit"], code)
+                self.assertFalse(report["childObservedLive"])
+                self.assertEqual(report["stderrBytes"], len(marker))
+                self.assertEqual(ports.files[phase + ".stderr.private.bin"], marker)
+                self.assertFalse(ports.open_fds)
+
+    def test_partial_funding_command_never_advances_from_diagnostic_output(self):
+        _, commands, replies = dialogue(4, activate=True)
+        ports = Transcript([("profile", PROFILE), ("credential", CREDENTIAL),
+                            ("command", commands[0]), ("output", replies[0]),
+                            ("command", commands[1]), ("output", replies[1]),
+                            ("command", commands[2][:4]), ("command", None),
+                            ("output", replies[2]), *closed_streams()])
+        with self.assertRaises(BrokenPipeError):
+            ports.exchange(self.harness, commands, replies, activate=True)
+        self.assertEqual(ports.report["failedInput"], "command")
+        self.assertEqual(ports.report["fundingSubmitBytesWritten"], 4)
+        self.assertEqual(ports.report["repliesMatched"], 2)
+        self.assertEqual(ports.report["commandsWritten"], 2)
+        self.assertEqual(ports.files["run.output.private.bin"], b"".join(replies[:3]))
+        self.assertEqual((ports.observer_preparations, ports.activations), (0, 0))
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+
+    def test_provider_early_input_close_retains_exit_without_advancing(self):
+        provider_type = self.harness.__globals__["ProviderProcess"]
+        plan = dict(startupReply=b"started\n", activationCommand=b"activate\n",
+                    activationReply=b"activated\n", closeReply=b"closed\n")
+        marker = b"ISSUED_PROVIDER_HELD\n"
+        for channel in ("tls", "command"):
+            with self.subTest(channel=channel):
+                provider = provider_type("node", Path("."), Path("."), plan, 100, 5, {})
+                startup = [("profile", PROFILE)]
+                if channel == "command":
+                    startup.extend([("tls", b"test"), ("output", plan["startupReply"])])
+                ports = Transcript([*startup, (channel, None), ("output", plan["activationReply"]),
+                                    *closed_streams(marker)], exit_code=4)
+                with ports.patched_ports(provider.start), self.assertRaises(BrokenPipeError):
+                    try:
+                        provider.start(PROFILE, b"test")
+                        provider.activate()
+                    finally:
+                        provider.dispose()
+                report = json.loads(ports.files["provider.process.private.json"])
+                self.assertEqual(report["status"], "UNKNOWN")
+                self.assertEqual(report["failedInput"], channel)
+                self.assertEqual(report["repliesMatched"], int(channel == "command"))
+                self.assertEqual(report["commandsWritten"], 0)
+                self.assertTrue(report["outputEOF"])
+                self.assertEqual(report["childExit"], 4)
+                self.assertFalse(report["childObservedLive"])
+                self.assertEqual(ports.files["provider.stderr.private.bin"], marker)
+                self.assertFalse(ports.open_fds)
+
+    def test_broken_input_drain_shares_the_existing_output_limit(self):
+        ports = Transcript([("stderr", b"a"), ("profile", None)] + [("stderr", b"b" * 4096)] * 16)
+        with self.assertRaises(ValueError):
+            ports.exchange(self.harness, [], [b"reply\n"], phase="recovery", credential=None)
+        self.assertEqual(ports.files["recovery.stderr.private.bin"], b"a" + b"b" * 65535)
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+        self.assertFalse(ports.report["outputEOF"])
+        self.assertIsNone(ports.report["childExit"])
+        self.assertFalse(ports.open_fds)
+
+    def test_broken_input_cannot_extend_deadline_or_infer_exit_from_eof(self):
+        for now, budget in ((0, 1), (4.75, 0.25)):
+            with self.subTest(now=now):
+                ports = Transcript([("profile", None), *closed_streams()])
+                ports.now = now
+                with patch.object(ports, "wait", side_effect=TimeoutExpired("child", budget)) as wait, \
+                        self.assertRaises(BrokenPipeError):
+                    ports.exchange(self.harness, [], [b"reply\n"], phase="recovery", credential=None)
+                wait.assert_called_once_with(timeout=budget)
+                self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertTrue(ports.report["outputEOF"])
+                self.assertIsNone(ports.report["childExit"])
+                self.assertTrue(ports.report["childObservedLive"])
+                self.assertFalse(ports.open_fds)
+
+    def test_broken_input_stops_at_the_observation_deadline_and_leaves_the_peer_alone(self):
+        ports = Transcript([("profile", None), ("stderr", b"late diagnostic")])
+        _, commands, expected = dialogue(4, activate=True)
+        peer = Mock()
+        peer_fd = 900
+
+        def watch(selector):
+            ports.registered[peer_fd] = SimpleNamespace(fd=peer_fd, events=EVENT_READ, data=peer)
+
+        def select(timeout):
+            if ports.steps[0][0] == "stderr":
+                self.assertNotIn(peer_fd, ports.registered)
+                self.assertEqual(timeout, 1)
+                ports.now += timeout
+            return original_select(timeout)
+
+        peer.watch.side_effect = watch
+        original_select = ports.select
+        with patch.object(ports, "select", side_effect=select), ports.patched_ports(self.harness), \
+                self.assertRaises(BrokenPipeError):
+            self.harness("node", Path("."), Path("."), "run", PROFILE, CREDENTIAL,
+                         commands, expected, 100, 5, {}, peer, None, ports.prepare_observer, FUNDING_WINDOW, 125)
+        self.assertEqual(ports.files["run.stderr.private.bin"], b"")
+        self.assertFalse(ports.report["outputEOF"])
+        self.assertTrue(ports.report["childObservedLive"])
+        self.assertFalse(ports.open_fds)
+        peer.pump_read.assert_not_called()
+        peer.activate.assert_not_called()
+        peer.close.assert_not_called()
 
     def test_missing_final_reply_remains_unknown(self):
         ports = Transcript([("profile", PROFILE), ("credential", CREDENTIAL),
