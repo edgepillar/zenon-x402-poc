@@ -2130,6 +2130,13 @@ export class ServiceCreditSqliteStore {
         } catch (error) {
           const code = modelErrorCode(error);
           if (code === null) throw error;
+          // At the maximum store limits the model can reject growth before serialization.
+          if (
+            (operation === 'registerOffer' && code === 'OFFER_CAPACITY_EXCEEDED')
+            || (operation === 'activateGrantFromTrustedRecord' && code === 'GRANT_CAPACITY_EXCEEDED')
+          ) {
+            failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
+          }
           deferredDomainError = fixedModelFailure(code);
         }
         // The exact getGrant method refreshes only the matched grant's lifecycle.

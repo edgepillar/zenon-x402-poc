@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { canonicalJson } from '../src/canonical.js';
-import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
+import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
 
 const storeUrl = new URL('../src/service-credit-sqlite-store.js', import.meta.url).href;
 const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
@@ -60,12 +60,6 @@ const closeFailed = { code: 'SERVICE_CREDIT_STORE_CLOSE_FAILED' };
 const quarantined = { code: 'SERVICE_CREDIT_STORE_QUARANTINED' };
 const deriveCost = () => 1;
 const ledgerState = new InMemoryServiceCreditModel({ deriveCost }).exportState();
-const payload = { physicalVersion: 2, revision: 0, ledgerState, executionState: null };
-const checksum = 'sha256:' + createHash('sha256')
-  .update('zenon-x402:service-credit-sqlite-physical-v2\0')
-  .update(canonicalJson(payload))
-  .digest('hex');
-const envelope = canonicalJson({ ...payload, checksum });
 const table = 'service_credit_ledger';
 const schema = `CREATE TABLE ${table}(singleton INTEGER PRIMARY KEY CHECK(singleton = 1), envelope TEXT NOT NULL) STRICT`;
 
@@ -75,7 +69,13 @@ function configuration(name, inode) {
   return { allowedRoot: '/declared', databasePath, deriveCost };
 }
 
-function useDatabase({ failAt = [], onClose, readOnly = true } = {}) {
+function useDatabase({ failAt = [], onClose, readOnly = true, state = ledgerState } = {}) {
+  const payload = { physicalVersion: 2, revision: 0, ledgerState: state, executionState: null };
+  const checksum = 'sha256:' + createHash('sha256')
+    .update('zenon-x402:service-credit-sqlite-physical-v2\0')
+    .update(canonicalJson(payload))
+    .digest('hex');
+  const envelope = canonicalJson({ ...payload, checksum });
   const trace = [];
   const rows = new Map([
     ['PRAGMA journal_mode', { journal_mode: 'delete' }],
@@ -165,6 +165,30 @@ test('a confirmed read-only close releases the ledger for a new owner', () => {
   Store.openExisting(config).close();
   assert.equal(trace.filter(event => event === 'close').length, 1);
   assert.deepEqual(writable.at(0), ['open', config.databasePath]);
+});
+
+test('the maximum offer count rolls back excess admission and preserves replay', () => {
+  const config = { ...configuration('full-offers', 250n), maxOffers: 10_000 };
+  const offers = Array.from({ length: config.maxOffers }, (_, index) => ({
+    modelVersion: SERVICE_CREDIT_MODEL_VERSION,
+    providerId: 'provider', serviceId: 'service', resourceId: 'resource',
+    resourceBinding: 'sha256:' + 'a'.repeat(64),
+    offerId: 'offer', offerVersion: index + 1,
+    costPolicyId: 'cost', fundingPolicyId: 'funding', fundingPolicyVersion: 1,
+  }));
+  const trace = useDatabase({ readOnly: false, state: { ...ledgerState, offers } });
+  const store = Store.openExisting(config);
+  try {
+    const last = offers.at(-1);
+    const start = trace.length;
+    assert.throws(() => store.registerOffer({ ...last, offerVersion: config.maxOffers + 1 }),
+      { code: 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED' });
+    assert.deepEqual(store.registerOffer(last), last);
+    assert.deepEqual(trace.slice(start).filter(value => /^(?:BEGIN|COMMIT|ROLLBACK)/u.test(value)),
+      ['BEGIN IMMEDIATE', 'ROLLBACK', 'BEGIN IMMEDIATE', 'COMMIT']);
+  } finally {
+    store.close();
+  }
 });
 
 for (const [index, [label, onClose]] of [

@@ -432,6 +432,54 @@ test('100 completed calls preserve schema-v2 bytes and detached results on exact
     '0268b29bf22f1104eb275549eb9cba5d59332c157031020d846d0486b3990a75');
 });
 
+test('offer capacity preserves registered versions and a reloadable state', () => {
+  const options = { deriveCost: () => assert.fail('unexpected pricing'), now: () => assert.fail('unexpected clock') };
+  const model = new InMemoryServiceCreditModel(options);
+  for (let offerVersion = 1; offerVersion <= 10_000; offerVersion++) {
+    model.registerOffer(offer({ offerVersion }));
+  }
+  const state = model.exportState();
+  assert.equal(state.offers.length, 10_000);
+  const restored = InMemoryServiceCreditModel.fromState(options, state);
+  for (const ledger of [model, restored]) {
+    assert.deepEqual(ledger.registerOffer(offer({ offerVersion: 10_000 })), state.offers.at(-1));
+    expectCode(() => ledger.registerOffer(offer({ costPolicyId: 'changed' })), 'OFFER_VERSION_CONFLICT');
+    expectCode(() => ledger.registerOffer(offer({ offerVersion: 10_001 })), 'OFFER_CAPACITY_EXCEEDED');
+    assert.deepEqual(ledger.exportState(), state);
+  }
+});
+
+test('grant capacity preserves replay and conflicts across users and restore', () => {
+  let clocks = 0;
+  const options = { deriveCost: () => 1, now: () => { clocks++; return NOW; } };
+  const model = new InMemoryServiceCreditModel(options);
+  model.registerOffer(offer());
+  const activation = index => grant({
+    holderId: `holder.${index}`,
+    sourceSettlementId: `settlement.${index}`,
+    transactionId: `transaction.${index}`,
+    capabilityCommitment: 'sha256:' + index.toString(16).padStart(64, '0'),
+  });
+  for (let index = 1; index < 10_000; index++) model.activateGrantFromTrustedRecord(activation(index));
+  const last = activation(10_000), overflow = activation(10_001);
+  const { grantId } = model.activateGrantFromTrustedRecord(last);
+  model.reserveRequest(request(grantId));
+  const retained = model.revokeGrant({ grantId });
+  assert.equal(retained.heldUnits, 1);
+  const state = model.exportState();
+  assert.equal(state.grants.length, 10_000);
+  const priorClocks = clocks;
+  const restored = InMemoryServiceCreditModel.fromState(options, state);
+  for (const ledger of [model, restored]) {
+    assert.deepEqual(ledger.activateGrantFromTrustedRecord(last), retained);
+    expectCode(() => ledger.activateGrantFromTrustedRecord({ ...overflow, transactionId: last.transactionId }),
+      'GRANT_IDENTITY_CONFLICT');
+    expectCode(() => ledger.activateGrantFromTrustedRecord(overflow), 'GRANT_CAPACITY_EXCEEDED');
+    assert.equal(clocks, priorClocks);
+    assert.deepEqual(ledger.exportState(), state);
+  }
+});
+
 test('request capacity preserves replay precedence and admits no off-by-one reservation', () => {
   const { model, activeGrant } = setup({ totalUnits: 2, cost: 1 });
   const seedInput = request(activeGrant.grantId, { requestId: 'request.capacity.000000' });
@@ -2220,7 +2268,38 @@ test('fromState recomputes every durable activation binding and rejects duplicat
   );
 });
 
-test('fromState independently rejects duplicate settlement, transaction, and capability identities', async t => {
+test('independently valid grants cannot share settlement, transaction or capability across holders and offers', () => {
+  const options = { now: () => NOW, deriveCost: () => 1 };
+  function single(input) {
+    const model = new InMemoryServiceCreditModel(options);
+    model.registerOffer(offer());
+    model.registerOffer(offer({ offerId: 'offer.other' }));
+    model.activateGrantFromTrustedRecord(input);
+    const state = model.exportState();
+    assert.deepEqual(InMemoryServiceCreditModel.fromState(options, state).exportState(), state);
+    return state;
+  }
+  const first = grant(), baseline = single(first);
+  const other = grant({
+    holderId: 'holder.other', offerId: 'offer.other', sourceSettlementId: 'settlement.other',
+    transactionId: 'transaction.other', capabilityCommitment: digest('c'),
+  });
+  function combine(input) {
+    const grants = [...baseline.grants, ...single(input).grants];
+    grants.sort((a, b) => a.grantId < b.grantId ? -1 : a.grantId > b.grantId ? 1 : 0);
+    return InMemoryServiceCreditModel.fromState(options, { ...baseline, grants });
+  }
+  assert.equal(combine(other).exportState().grants.length, 2);
+  const restored = InMemoryServiceCreditModel.fromState(options, baseline);
+  for (const field of ['sourceSettlementId', 'transactionId', 'capabilityCommitment']) {
+    const conflict = { ...other, [field]: first[field] };
+    expectCode(() => combine(conflict), 'INVALID_STATE');
+    expectCode(() => restored.activateGrantFromTrustedRecord(conflict), 'GRANT_IDENTITY_CONFLICT');
+  }
+  assert.deepEqual(restored.exportState(), baseline);
+});
+
+test('fromState rejects grant identity fields inconsistent with the original activation', async t => {
   const model = new InMemoryServiceCreditModel({ deriveCost: () => 1, now: () => NOW });
   model.registerOffer(offer());
   model.activateGrantFromTrustedRecord(grant());
