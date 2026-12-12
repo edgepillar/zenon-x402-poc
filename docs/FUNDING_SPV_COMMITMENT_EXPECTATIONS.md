@@ -126,8 +126,10 @@ deadline. The Linux acceptance runner passes its remaining allowance to the
 observer command. Time spent reading stdin, checking inputs and comparing
 file identities counts against that allowance on the command's monotonic
 clock. An exhausted allowance prohibits launch. The observer process timeout
-is capped by the time still available at launch. The approved task owner
-provides the outer deadline and process-group supervision for stalled I/O.
+is capped by the time still available at launch. Retained input hashing and
+pinned JSON reads check that allowance between chunks and stop processing
+the file when it expires. The approved task owner provides the outer
+deadline and process-group supervision for stalled I/O.
 The sampled identity checks rely on the protected directories for
 the full lifetime of the invocation. A refused or interrupted attempt reuses
 no process result.
