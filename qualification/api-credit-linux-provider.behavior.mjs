@@ -11,10 +11,12 @@ import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTar
 import { parseZenonFundingProviderAttestationAuthorityRecord } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
+import { writeIssuedApplicationResponse } from '../src/x402-issued-application-response-writer.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnteredRecord, createOfficialFundingPostObservationRecord,
   createOfficialFundingPostOutcomeRecord } from '../src/official-funding-post-custody-record.js';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
+import { createApiCreditFundingAckLossDownstream } from './api-credit-linux-funding-loss-downstream.mjs';
 import {
   predictFixtureGrantIdentity, prepareSelectedObserver, replayFixtureObserverCandidate,
   requireFixtureObserverCandidate, requireFixtureObserverIdentity, selectObserverPreparation,
@@ -126,6 +128,89 @@ check('funding-loss-cutpoint-never-qualifies-missing-foreign-or-opaque-stored-or
   }
   assert.equal(getterEntered, false);
 });
+
+function fundingLossDelivery(token, row, frame, abort = F(() => {})) {
+  const events = [];
+  const response = {
+    setHeader(name, value) { events.push(['header', name, value]); },
+    end(body) { events.push(['body', body]); },
+  };
+  const transport = F({ abort: F(() => { events.push(['abort']); return abort(); }) });
+  const delivery = createApiCreditFundingAckLossDownstream(token, F(key => {
+    events.push(['read', key]);
+    return row;
+  }), F({
+    handle: F((_request, output) => {
+      events.push(['handle']);
+      events.push(['writer', writeIssuedApplicationResponse(output, frame, '/funding')]);
+    }),
+    close: F(done => done.success()),
+  }));
+  return { ...delivery, events, response, transport };
+}
+function fundingResponse(statusCode = 202, body = 'BOUND') {
+  return F({ statusCode, body, headers: F({}), contentType: 'text/plain; charset=utf-8' });
+}
+
+check('funding-loss-downstream-withholds-the-bound-headers-and-body-before-the-single-owned-abort', async () => {
+  const { token, row, request, selectionKey } = await fundingLossFixture();
+  const { downstream, receipt, events, response, transport } = fundingLossDelivery(token, row, fundingResponse());
+  assert.throws(() => receipt());
+  downstream.handle(request, response, transport, undefined);
+  assert.deepEqual(events, [['handle'], ['read', selectionKey], ['abort'], ['writer', true]]);
+  assert.equal(response.statusCode, undefined);
+  assert.equal(receipt().boundRowDigest, issuedFundingGrantBoundRowDigest(row));
+  assert.throws(() => downstream.handle(request, response, transport, undefined));
+  assert.throws(() => receipt());
+  assert.equal(events.filter(([event]) => event === 'handle').length, 1);
+  assert.equal(events.filter(([event]) => event === 'abort').length, 1);
+  let closed = false;
+  downstream.close({ success() { closed = true; } });
+  assert.equal(closed, true);
+});
+
+check('funding-loss-downstream-passes-foreign-and-non-bound-responses-without-a-cutpoint-receipt', async () => {
+  const { input, row, request } = await fundingLossFixture();
+  const foreign = { ...request, rawHeaders: [...request.rawHeaders.slice(0, -1), 'c3ludGhldGlj'] };
+  for (const [incoming, status, body] of [[foreign, 202, 'BOUND'], [request, 503, 'Service Unavailable']]) {
+    const { downstream, receipt, events, response, transport } =
+      fundingLossDelivery(capture(input), row, fundingResponse(status, body));
+    downstream.handle(incoming, response, transport, undefined);
+    assert.equal(response.statusCode, status);
+    assert.deepEqual(events.slice(-2), [['body', body], ['writer', true]]);
+    assert.equal(events.some(([event]) => event === 'read' || event === 'abort'), false);
+    assert.throws(() => receipt());
+  }
+});
+
+check('funding-loss-downstream-rejects-unmatched-rows-malformed-202-and-uncertain-aborts', async () => {
+  const { input, row, request } = await fundingLossFixture();
+  for (const [stored, frame, abort, stops] of [
+    [null, fundingResponse(), F(() => {}), 1],
+    [row, fundingResponse(202, 'unexpected'), F(() => {}), 0],
+    [row, fundingResponse(), F(() => false), 1],
+  ]) {
+    const { downstream, receipt, events, response, transport } = fundingLossDelivery(capture(input), stored, frame, abort);
+    downstream.handle(request, response, transport, undefined);
+    assert.equal(response.statusCode, undefined);
+    assert.deepEqual(events.at(-1), ['writer', false]);
+    assert.equal(events.some(([event]) => event === 'header' || event === 'body'), false);
+    assert.equal(events.filter(([event]) => event === 'abort').length, stops);
+    assert.throws(() => receipt());
+  }
+});
+
+check('funding-loss-downstream-refuses-an-accessor-actuator-before-forwarding-the-original', async () => {
+  const { token, row, request } = await fundingLossFixture();
+  const { downstream, receipt, events, response } = fundingLossDelivery(token, row, fundingResponse());
+  let entered = false;
+  const transport = F({ get abort() { entered = true; return F(() => {}); } });
+  assert.throws(() => downstream.handle(request, response, transport, undefined));
+  assert.deepEqual(events, []);
+  assert.equal(entered, false);
+  assert.throws(() => receipt());
+});
+
 function edit(input,key,change){const value=JSON.parse(input[key]);change(value);input[key]=canonicalJson(value);}
 async function refused(key,change){const input=await fixture();edit(input,key,change);assert.throws(()=>capture(input),/API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/);}
 

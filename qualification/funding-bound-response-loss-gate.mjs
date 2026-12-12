@@ -28,11 +28,11 @@ function matches(pattern, value) {
 function fail() { throw new TypeError('FUNDING_BOUND_RESPONSE_LOSS_GATE_INVALID_INPUT'); }
 
 /**
- * The real intake commits BOUND before entering the official facilitator. The
- * selected facilitator callback synchronously probes the genuine existing row
- * before requesting one stop. Do not call this at intent creation, before SQL
- * commit, or from a different original's callback. A failed read/stop is sticky
- * UNKNOWN. A native caller must independently observe the client's outcome.
+ * The real intake commits BOUND before entering the official facilitator.
+ * Before the application sends the selected BOUND response, the delivery
+ * adapter synchronously probes the genuine existing row and requests one stop.
+ * A failed read or stop leaves the result UNKNOWN. The native caller must
+ * independently observe the client's outcome.
  */
 export function createFundingBoundResponseLossGate(options) {
   const c = arguments.length === 1 ? data(options, ['expected', 'readSnapshot']) : null;

@@ -536,9 +536,15 @@ submission, so the buyer must reach EOF after those replies and exit 4 with the
 exact CLOSE_UNKNOWN marker. The cutpoint and read-only V6 record establish the
 original's outcome. The provider must reach EOF and exit 0 after its one CLOSE
 command, with no activation. The parent requires both stopped process reports
-before the read-only probe. These checks cover simulated transcripts. Linux
-qualification still requires the native response-loss adapter and observed
-process outcomes.
+before the read-only probe. The qualification downstream adapter wraps the
+existing response writer for the selected original. It keeps the 202 headers
+and BOUND body off the native response and calls the ingress-owned abort
+after the BOUND read, at the point where the application has already obtained
+the recorded official outcome. A failed read or abort withholds the receipt.
+Other responses keep their normal delivery path. The adapter and process
+checks have been exercised with in-memory ports and simulated transcripts.
+Linux qualification still requires mounting the adapter in the selected
+provider child and observing the process outcomes.
 
 No approved native invocation has occurred. The outer approved task-storage
 launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,

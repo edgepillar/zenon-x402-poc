@@ -219,13 +219,17 @@ export function createApiCreditFundingAckLossCutpoint(token, readBySelectionKey)
       });
     }),
   }));
+  const matchesOriginal = F(function matchesOriginal(request) {
+    if (arguments.length !== 1) fail('FUNDING_ACK_LOSS_CUTPOINT');
+    try { return captureOfficialFundingPostHttpsRequest(request, route).paymentSignature === originalHeader; }
+    catch { return false; }
+  });
   return F({
     cutpointPin,
+    matchesOriginal,
     armOriginal: F(function armOriginal(request, stopTransport) {
       if (arguments.length !== 2) fail('FUNDING_ACK_LOSS_CUTPOINT');
-      let admitted;
-      try { admitted = captureOfficialFundingPostHttpsRequest(request, route); } catch { return false; }
-      if (admitted.paymentSignature !== originalHeader) return false;
+      if (!matchesOriginal(request)) return false;
       return gate.arm(stopTransport) && gate.beginForward();
     }),
     observeBound: gate.fundingBoundCallback,

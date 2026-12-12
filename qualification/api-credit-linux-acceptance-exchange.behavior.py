@@ -1609,7 +1609,7 @@ class ExchangeTests(unittest.TestCase):
             "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PREFLIGHT", "CONTRACT", "LEDGER_CONTRACT",
             "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT", "OBSERVER_PREPARATION", "OBSERVATION_PRODUCER",
-            "FUNDING_ACK_LOSS_GATE",
+            "FUNDING_ACK_LOSS_GATE", "FUNDING_ACK_LOSS_DOWNSTREAM",
         )]
         names.extend(f"src/{owner}-native-package-admission.js" for owner in ("api-credit", "issued-provider"))
         supplements = ["src/api-credit-module-source-guard.js", "src/api-credit-service-command.js", "package-lock.json"]
@@ -1640,7 +1640,8 @@ class ExchangeTests(unittest.TestCase):
             scope["verify_sources"](Path("/repo"), pins, check_packages=False)
             self.assertEqual(read_counts, dict.fromkeys(set(sources) - {package_path}, 1))
             self.assertEqual(lookup.call_count, 2)
-            for missing in (scope["ACCEPTANCE_ENTRY"], scope["FUNDING_ACK_LOSS_GATE"], *supplements, package_path):
+            for missing in (scope["ACCEPTANCE_ENTRY"], scope["FUNDING_ACK_LOSS_GATE"],
+                            scope["FUNDING_ACK_LOSS_DOWNSTREAM"], *supplements, package_path):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
                     scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])
             sources[package_path] += b" "

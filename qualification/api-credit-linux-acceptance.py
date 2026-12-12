@@ -46,6 +46,7 @@ NEGATIVE_REPLY = "qualification/api-credit-linux-negative-reply.mjs"
 NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
 FUNDING_ACK_LOSS_GATE = "qualification/funding-bound-response-loss-gate.mjs"
+FUNDING_ACK_LOSS_DOWNSTREAM = "qualification/api-credit-linux-funding-loss-downstream.mjs"
 OBSERVER_PREPARATION = "qualification/api-credit-linux-observer-preparation.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
 NATIVE_CATALOG_ADMISSION = {
@@ -58,7 +59,7 @@ ACCEPTANCE_SOURCE_PINS = frozenset({
     ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, "package-lock.json", PREFLIGHT, CONTRACT,
     LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
     LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
-    FUNDING_ACK_LOSS_GATE,
+    FUNDING_ACK_LOSS_GATE, FUNDING_ACK_LOSS_DOWNSTREAM,
     OBSERVER_PREPARATION, OBSERVATION_PRODUCER, *ADMISSION_PATHS, "src/api-credit-module-source-guard.js",
     "src/api-credit-service-command.js", *CATALOG_PATHS,
 })
