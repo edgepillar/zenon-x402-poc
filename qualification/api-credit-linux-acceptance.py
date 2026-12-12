@@ -33,6 +33,8 @@ ENTRY = "src/api-credit-cli.js"
 PROVIDER_ENTRY = "src/issued-provider-cli.js"
 ACCEPTANCE_ENTRY = "qualification/api-credit-linux-acceptance.py"
 PREFLIGHT = "qualification/api-credit-linux-acceptance-preflight.mjs"
+FIXTURE_PREFLIGHT_MODE = "--check-fixture-preflight"
+FIXTURE_PREFLIGHT_STAGE = "fixture-preflight"
 CONTRACT = "qualification/api-credit-linux-acceptance-contract.mjs"
 SIGNER_CONTRACT = "qualification/api-credit-linux-signer-contract.mjs"
 BUDGET_CONTRACT = "qualification/api-credit-linux-budget-contract.mjs"
@@ -276,7 +278,7 @@ def verify_native_catalog_bindings(pins, admissions):
                 and digest == [catalog_pin["sha256"].encode("ascii")])
 
 
-def verify_sources(repo, rows, extra_sources=()):
+def verify_sources(repo, rows, extra_sources=(), *, check_packages=True):
     require(type(rows) is list and 3 <= len(rows) <= 1024)
     catalogs = {}
     admissions = {}
@@ -291,6 +293,8 @@ def verify_sources(repo, rows, extra_sources=()):
         require(type(row["bytes"]) is int and 0 <= row["bytes"] <= cap
                 and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
         pins[name] = {"bytes": row["bytes"], "sha256": row["sha256"]}
+        if not check_packages and name.startswith("node_modules/"):
+            continue
         data = checked(repo / name, cap)
         require(pin(data) == pins[name])
         if name in CATALOG_PATHS:
@@ -301,6 +305,8 @@ def verify_sources(repo, rows, extra_sources=()):
     require(all(pins.get(name) == expected for name, expected in catalog_source_pins(catalogs).items()))
     verify_native_catalog_bindings(pins, admissions)
     for scope in unlisted_catalog_package_scopes(catalogs):
+        if not check_packages and scope.startswith("node_modules/"):
+            continue
         try:
             (repo / scope).lstat()
         except FileNotFoundError:
@@ -461,12 +467,13 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
     # Popen.communicate/run timeout helpers are deliberately avoided: run's
     # timeout can kill the child, and communicate accumulates complete output.
     spv_command = FUNDING_SPV_COMMANDS.get(stage)
-    require(spv_command is not None
-            or stage in ("preflight", "ledger-before", "ledger-after", "service-negatives", "observer-preparation",
+    preflight = stage in ("preflight", FIXTURE_PREFLIGHT_STAGE)
+    require(spv_command is not None or preflight
+            or stage in ("ledger-before", "ledger-after", "service-negatives", "observer-preparation",
                          HANDOFF_REFUSAL_LEDGER_STAGE))
     require((peer is not None) == (stage in ("service-negatives", "observer-preparation")))
     require(time.monotonic() < deadline)
-    strict_stderr = stage == "preflight" or spv_command is not None
+    strict_stderr = preflight or spv_command is not None
     if not strict_stderr:
         remaining = int((deadline - time.monotonic()) * 1000)
         require(1 <= remaining <= 120000)
@@ -477,8 +484,11 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
         if spv_command == "--check-bundle":
             arguments.append("--no-experimental-sqlite")
         arguments.extend((FUNDING_SPV_ENTRY, spv_command))
+    elif preflight:
+        arguments = ([str(node), "--no-experimental-sqlite", PREFLIGHT, FIXTURE_PREFLIGHT_MODE]
+                     if stage == FIXTURE_PREFLIGHT_STAGE else [str(node), PREFLIGHT])
     else:
-        entry = {"preflight": PREFLIGHT, "service-negatives": NEGATIVE_PROBE, "observer-preparation": OBSERVER_PREPARATION}.get(stage, LEDGER_PROBE)
+        entry = {"service-negatives": NEGATIVE_PROBE, "observer-preparation": OBSERVER_PREPARATION}.get(stage, LEDGER_PROBE)
         arguments = [str(node), entry]
         if stage == HANDOFF_REFUSAL_LEDGER_STAGE:
             arguments.append("--handoff-refusal")
@@ -507,7 +517,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             pipes = (child.stdin, child.stdout, child.stderr)
             for stream in pipes:
                 owned.callback(stream.close)
-            stdout_cap = 1024 if spv_command is not None else (8192 if stage == "preflight" else 4096)
+            stdout_cap = 1024 if spv_command is not None else (8192 if preflight else 4096)
             stderr_cap = 128 if strict_stderr else 65536
             streams = {child.stdout.fileno(): (out, "stdout", stdout_cap), child.stderr.fileno(): (err, "stderr", stderr_cap)}
             for stream in pipes:
@@ -1343,12 +1353,13 @@ def read_manifest(scratch, manifest_path):
     return manifest, pin(raw)
 
 
-def read_installation(manifest):
+def read_installation(manifest, *, check_packages=True):
     node = Path(manifest["node"]["path"]); repo = Path(manifest["repository"])
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
-    verify_sources(repo, manifest["sourcePins"], FUNDING_SPV_SOURCE_PINS if manifest["version"] == 10 else ())
+    verify_sources(repo, manifest["sourcePins"], FUNDING_SPV_SOURCE_PINS if manifest["version"] == 10 else (),
+                   check_packages=check_packages)
     return repo, node, expected_node
 
 
@@ -1395,6 +1406,7 @@ def main():
         return
     require(len(sys.argv) == 3 and sys.argv[1] in (
         "--check-installation", "--check-fixture-inputs", "--check-funding-spv-bundle", "--execute-candidate", HANDOFF_REFUSAL_MODE,
+        FIXTURE_PREFLIGHT_MODE,
     ))
     mode = sys.argv[1]
     require(mode not in ("--execute-candidate", HANDOFF_REFUSAL_MODE) or sys.platform == "linux")
@@ -1422,7 +1434,8 @@ def main():
             "authority": "NONE",
         }).decode("utf-8"), end="")
         return
-    repo, node, expected_node = read_installation(manifest)
+    fixture_preflight = mode == FIXTURE_PREFLIGHT_MODE
+    repo, node, expected_node = read_installation(manifest, check_packages=not fixture_preflight)
     source_digest = source_pins_digest(manifest["sourcePins"])
     if mode == "--check-installation":
         rows = manifest["sourcePins"]
@@ -1440,12 +1453,26 @@ def main():
         }).decode("utf-8"), end="")
         return
     data, spv = read_fixture_inputs(scratch, manifest)
-    outdir = scratch / ("linux-cli-spv-bundle-check" if check_spv else "linux-cli-acceptance")
+    outdir = scratch / ("linux-cli-fixture-preflight" if fixture_preflight else
+                        "linux-cli-spv-bundle-check" if check_spv else "linux-cli-acceptance")
     outdir.mkdir(mode=0o700)
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": source_digest, "runtimeBinaryPin": expected_node}
     save(outdir / "inputs.private.json", input_selection)
+    if fixture_preflight:
+        selection = run_selected_preflight(node, repo, outdir, data, spv, deadline, child_environment(node, scratch),
+                                           FIXTURE_PREFLIGHT_STAGE)
+        print(canonical_line({
+            "version": 1, "status": "PINNED_FIXTURE_PREFLIGHT_PASS",
+            "inputSelection": input_selection, "preflightPin": selection["preflightPin"],
+            "serviceProofsVerified": selection["summary"]["serviceProofsVerified"],
+            "originalGrantQueryProofVerified": True,
+            "fundingSpvProjection": "MATCHED" if spv is not None else "NOT_SELECTED",
+            "credentialOpened": False, "tlsMaterialOpened": False, "installedPackageFilesRead": 0,
+            "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED", "authority": "NONE",
+        }).decode("utf-8"), end="")
+        return
     if check_spv:
         verify_sources(repo, manifest["sourcePins"], FUNDING_SPV_SOURCE_PINS)
         require(binary_pin(node) == expected_node)
@@ -1467,25 +1494,14 @@ def main():
           "API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
 
 
-def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attempt, deadline):
-    environment = child_environment(node, scratch)
-    input_selection = attempt["inputSelection"]
-    expected_node = input_selection["runtimeBinaryPin"]
-    # Check the staged file metadata before the first child. The bytes and
-    # their digests are checked later at each file's existing read barrier.
-    attempt["stage"] = "secret-file-metadata"
-    for name, (_, maximum) in SECRET_INPUT_SIZES.items():
-        status = checked_file_stat(scratch / FILES[name], maximum, True)
-        require(status.st_size == manifest["fixturePins"][name]["bytes"])
-    attempt["stage"] = "preflight"
-    # Preflight precedes both TLS material and buyer credential reads. No
-    # observed response selects any of its independently pinned inputs.
+def run_selected_preflight(node, repo, outdir, data, spv, deadline, environment, stage):
     preflight_input = {k: v.decode("utf-8") for k, v in data.items()}
     if spv is not None:
         preflight_input["observerSteps"] = spv["observer_steps"]
     payload = json.dumps(preflight_input, ensure_ascii=True, separators=(",", ":")).encode()
-    bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight")
-    preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
+    bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
+    raw = checked(outdir / (stage + ".stdout.private.json"), 8192, True)
+    preflight = json.loads(raw)
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
             and preflight["inputPins"] == {k: pin(v) for k, v in data.items() if k != "observerPreparation"}
             and preflight["observerPreparationPin"] == pin(data["observerPreparation"])
@@ -1511,6 +1527,30 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     require(type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
     funding_window = capture_funding_window(preflight["fundingWindow"])
     require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"])
+    plan = provider_plan(data)
+    require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
+    require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
+    return dict(summary=preflight, preflightPin=pin(raw), commands=commands, expected=expected, purchase=purchase,
+                fundingWindow=funding_window, fundingBudgetMs=funding_budget_ms, providerPlan=plan)
+
+
+def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attempt, deadline):
+    environment = child_environment(node, scratch)
+    input_selection = attempt["inputSelection"]
+    expected_node = input_selection["runtimeBinaryPin"]
+    # Check the staged secret-file metadata before the first child. The bytes
+    # and digests are checked later at each file's existing read barrier.
+    attempt["stage"] = "secret-file-metadata"
+    for name, (_, maximum) in SECRET_INPUT_SIZES.items():
+        status = checked_file_stat(scratch / FILES[name], maximum, True)
+        require(status.st_size == manifest["fixturePins"][name]["bytes"])
+    attempt["stage"] = "preflight"
+    selected = run_selected_preflight(node, repo, outdir, data, spv, deadline, environment, "preflight")
+    preflight = selected["summary"]
+    commands, expected = selected["commands"], selected["expected"]
+    purchase = selected["purchase"]
+    funding_window, funding_budget_ms = selected["fundingWindow"], selected["fundingBudgetMs"]
+    plan = selected["providerPlan"]
     refusal = (handoff_refusal_plan(commands, expected, preflight["handoffRefusalPins"])
                if attempt.get("scenario") == HANDOFF_REFUSAL_PHASE else None)
     original = json.loads(commands[3])["input"]["originalPayment"]
@@ -1522,9 +1562,6 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
                               transactionHash=original_pins["binding"]["paymentHash"],
                               purchaseRequirementsSha256=original_pins["digests"]["paymentRequirements"],
                               paymentPayloadSha256=original_pins["digests"]["paymentPayload"])
-    plan = provider_plan(data)
-    require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
-    require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
     # The real fixed CLI must reject the changed public offer before the
     # provider starts and before this parent reads TLS or credential material.
     attempt["stage"] = "offer-refusal"
@@ -1685,6 +1722,7 @@ if __name__ == "__main__":
         marker = {
             "--check-installation": "API_CREDIT_INSTALLATION_CHECK_REFUSED",
             "--check-fixture-inputs": "API_CREDIT_FIXTURE_INPUTS_CHECK_REFUSED",
+            FIXTURE_PREFLIGHT_MODE: "API_CREDIT_FIXTURE_PREFLIGHT_CHECK_REFUSED",
             "--check-funding-spv-bundle": "API_CREDIT_FUNDING_SPV_BUNDLE_CHECK_UNKNOWN",
             "--emit-source-pins": "API_CREDIT_SOURCE_PIN_SELECTION_REFUSED",
             HANDOFF_REFUSAL_MODE: "API_CREDIT_LINUX_HANDOFF_PAYMENT_HASH_REFUSAL_UNKNOWN",

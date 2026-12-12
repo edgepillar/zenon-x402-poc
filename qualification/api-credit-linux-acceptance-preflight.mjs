@@ -165,8 +165,13 @@ async function run() {
     process.stdout.write(JSON.stringify(prediction) + '\n');
     return;
   }
-  if (args.length !== 0) throw new PreflightRefusal('ARGUMENTS');
-  if (process.versions.node !== '24.19.0' || process.release.name !== 'node' || process.platform !== 'linux'
+  const fixtureOnly = args.length === 1 && args[0] === '--check-fixture-preflight';
+  if (!fixtureOnly && args.length !== 0) throw new PreflightRefusal('ARGUMENTS');
+  if (fixtureOnly && (process.execArgv.length !== 1 || process.execArgv[0] !== '--no-experimental-sqlite')) {
+    throw new PreflightRefusal('CONTEXT');
+  }
+  if (process.versions.node !== '24.19.0' || process.release.name !== 'node'
+      || (process.platform !== 'linux' && !(fixtureOnly && process.platform === 'darwin'))
       || !['x64', 'arm64'].includes(process.arch)) throw new PreflightRefusal('RUNTIME');
   let input;
   try {

@@ -1101,6 +1101,8 @@ class ExchangeTests(unittest.TestCase):
         stages = (
             ("preflight", 0, ["node", "qualification/api-credit-linux-acceptance-preflight.mjs"]),
             ("preflight", 4, ["node", "qualification/api-credit-linux-acceptance-preflight.mjs"]),
+            ("fixture-preflight", 4, ["node", "--no-experimental-sqlite",
+                                     "qualification/api-credit-linux-acceptance-preflight.mjs", "--check-fixture-preflight"]),
             ("funding-spv-bundle-check", 4, ["node", "--no-experimental-sqlite",
                                              "qualification/funding-spv-local-observer-cli.mjs", "--check-bundle"]),
             ("handoff-refusal-ledger", 4, ["node", "qualification/api-credit-linux-ledger-probe.mjs", "--handoff-refusal"]),
@@ -1462,15 +1464,21 @@ class ExchangeTests(unittest.TestCase):
             return sources[name]
 
         with patch.dict(scope["verify_sources"].__globals__, {"checked": read_source}), \
-                patch.object(Path, "lstat", side_effect=FileNotFoundError):
+                patch.object(Path, "lstat", side_effect=FileNotFoundError) as lookup:
             scope["verify_sources"](Path("/repo"), pins)
             self.assertEqual(read_counts, dict.fromkeys(sources, 1))
+            read_counts.clear()
+            lookup.reset_mock()
+            scope["verify_sources"](Path("/repo"), pins, check_packages=False)
+            self.assertEqual(read_counts, dict.fromkeys(set(sources) - {package_path}, 1))
+            self.assertEqual(lookup.call_count, 2)
             for missing in (scope["ACCEPTANCE_ENTRY"], *supplements, package_path):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
                     scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])
             sources[package_path] += b" "
             with self.assertRaises(ValueError):
                 scope["verify_sources"](Path("/repo"), pins)
+            scope["verify_sources"](Path("/repo"), pins, check_packages=False)
 
     def test_package_scope_is_selected_per_runtime_even_when_the_other_catalog_lists_it(self):
         scope = runpy.run_path(str(HARNESS))
@@ -1603,7 +1611,7 @@ class ExchangeTests(unittest.TestCase):
             scope["main"]()
             checked.assert_called_once_with(manifest_path, 262144, True)
             ports["binary_pin"].assert_called_once_with(binary)
-            verify.assert_called_once_with(repo, rows, scope["FUNDING_SPV_SOURCE_PINS"])
+            verify.assert_called_once_with(repo, rows, scope["FUNDING_SPV_SOURCE_PINS"], check_packages=True)
             launch.assert_not_called()
             self.assertEqual(json.loads(report.call_args.args[0]), {
                 "version": 2, "status": "PINNED_INSTALLATION_INPUTS_MATCH",
@@ -1658,6 +1666,81 @@ class ExchangeTests(unittest.TestCase):
                 "checkedFixtureFiles": len(files), "credentialOpened": False, "tlsMaterialOpened": False,
                 "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED", "authority": "NONE",
             })
+
+    def test_fixture_preflight_runs_the_same_public_protocol_checks_without_installation(self):
+        scope = runpy.run_path(str(HARNESS))["main"].__globals__
+        scratch, repo, node = Path("/synthetic"), Path("/repo"), Path("/runtime/node")
+        outdir = scratch / "linux-cli-fixture-preflight"
+        mode, stage_name = scope["FIXTURE_PREFLIGHT_MODE"], scope["FIXTURE_PREFLIGHT_STAGE"]
+        line, pin = scope["canonical_line"], scope["pin"]
+        template = scope["EXECUTION_RECEIPT_TEMPLATE"]
+        activated = line({"result": {"grantId": "declared grant"}})
+        plan = {"activationReply": activated}
+        purchase = {"terms": {"expiresAt": 1000}}
+        run = {"purchaseExpectationJson": line(purchase).decode(),
+               "configuration": {"fundingOptions": {"deadlineMs": 50}}}
+        data = dict(commands=b"command\n" * 106,
+                    runReplies=b"reply\n" * 4 + (template + b" " + template + b"\n") * 101,
+                    recoveryReply=template + b" " + template + b"\n",
+                    observerPreparation=b"{}", runProfile=line(run),
+                    providerProfile=line({"serviceStore": {"maxStateBytes": 1024}}))
+        manifest_pin, runtime_pin = pin(b"manifest bytes"), pin(b"runtime bytes")
+        source_pins = [{"path": "src/example.js", **pin(b"source bytes")},
+                       {"path": "node_modules/example/index.js", **pin(b"uninstalled bytes")}]
+        for version, spv in ((9, None), (10, {"observer_steps": [{"declared": "page"}]})):
+            manifest = dict(version=version, totalMs=1000, sourcePins=source_pins)
+            summary = dict(status="PREFLIGHT_PASS", version=7, commandFrames=106, runReplyFrames=105,
+                           handoffPaymentPinCheck="EXACT_ACCEPTED_CHANGED_REFUSED_DATA",
+                           serviceProofsVerified=100, distinctRequests=100, originalGrantQueryProofVerified=True,
+                           minimumProviderStateBytes=512, receiptCodesDeferred=True,
+                           observerPreparationPin=pin(data["observerPreparation"]), observerRecordIdentityMatched=True,
+                           observerCandidateMatched=spv is not None,
+                           inputPins={name: pin(value) for name, value in data.items() if name != "observerPreparation"},
+                           providerReplyPins={"activationReply": pin(activated)}, predictedGrantId="declared grant",
+                           fundingWindow={"purchaseExpiresAtMs": 1000, "issuedAtSeconds": 0, "validUntilSeconds": 10,
+                                          "maximumFutureSkewSeconds": 1, "maximumInitialAgeSeconds": 4})
+            for valid in (True, False):
+                with self.subTest(version=version, valid=valid):
+                    raw = line(summary if valid else {**summary, "observerPreparationPin": pin(b"foreign")})
+                    stage, save, report = Mock(), Mock(), Mock()
+                    ports = {
+                        "sys": SimpleNamespace(platform="darwin", argv=["runner", mode, str(scratch / "manifest")]),
+                        "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+                        "time": SimpleNamespace(monotonic=lambda: 0),
+                        "read_manifest": Mock(return_value=(manifest, manifest_pin)),
+                        "read_installation": Mock(return_value=(repo, node, runtime_pin)),
+                        "read_fixture_inputs": Mock(return_value=(data, spv)),
+                        "execute_candidate": Mock(side_effect=AssertionError("application entered")),
+                        "checked_file_stat": Mock(side_effect=AssertionError("secret metadata read")),
+                        "bounded_stage": stage, "save": save, "checked": Mock(return_value=raw),
+                        "print": report, "provider_plan": Mock(return_value=plan),
+                    }
+                    with patch.dict(scope, ports), patch.object(Path, "mkdir") as mkdir:
+                        if valid:
+                            scope["main"]()
+                            receipt = json.loads(report.call_args.args[0])
+                            self.assertEqual(receipt["status"], "PINNED_FIXTURE_PREFLIGHT_PASS")
+                            self.assertEqual(receipt["preflightPin"], pin(raw))
+                            self.assertEqual(receipt["inputSelection"], save.call_args.args[1])
+                            self.assertEqual(receipt["serviceProofsVerified"], 100)
+                            self.assertEqual(receipt["fundingSpvProjection"], "NOT_SELECTED" if spv is None else "MATCHED")
+                            self.assertFalse(receipt["credentialOpened"] or receipt["tlsMaterialOpened"])
+                            self.assertEqual(receipt["applicationProgramsExecuted"], 0)
+                            self.assertEqual(receipt["installedPackageFilesRead"], 0)
+                        else:
+                            with self.assertRaises(ValueError):
+                                scope["main"]()
+                            report.assert_not_called()
+                        mkdir.assert_called_once_with(mode=0o700)
+                        ports["read_installation"].assert_called_once_with(manifest, check_packages=False)
+                        ports["execute_candidate"].assert_not_called()
+                        ports["checked_file_stat"].assert_not_called()
+                        ports["checked"].assert_called_once_with(outdir / (stage_name + ".stdout.private.json"), 8192, True)
+                        self.assertEqual(stage.call_args.args[-1], stage_name)
+                        payload = {name: value.decode() for name, value in data.items()}
+                        if spv is not None:
+                            payload["observerSteps"] = spv["observer_steps"]
+                        self.assertEqual(json.loads(stage.call_args.args[3]), payload)
 
     def test_native_entry_refuses_unusable_spv_before_creating_evidence_or_entering_any_process(self):
         scope = runpy.run_path(str(HARNESS))["main"].__globals__

@@ -417,6 +417,30 @@ eight-byte length prefix and nonempty key and certificate. The command starts
 no child process, checks no signature and writes no output files. The native
 candidate checks the staged file metadata before preflight.
 
+Use the fixture preflight to exercise the selected command and reply
+contracts before scheduling the native candidate. It runs on Linux or macOS
+with the same pinned Node 24.19.0 binary.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --check-fixture-preflight "$SPV_TASK_SCRATCH/manifest.private.json"
+```
+
+The parent verifies the fixture bytes, repository sources and runtime pin,
+then starts one Node process with SQLite disabled. The same preflight used by
+the Linux candidate checks the supplied capability proofs and provider
+attestation, predicts the selected observer and grant, and checks service
+ledger capacity. For version 10 it also checks the projected observer pages.
+It uses public proof material already in the fixture. The credential and TLS
+files stay unopened, installed packages can be absent, and no buyer, provider
+or SPV executable starts.
+
+The private `linux-cli-fixture-preflight` subdirectory retains the input
+selection and bounded process evidence. The success receipt binds the exact
+preflight output to the selected manifest, source pins and runtime. The
+candidate still runs its own preflight and installation checks before
+entering the application.
+
 For version 10, run the [SPV bundle input check](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md#qualification-command)
 against the same manifest in the managed task:
 
