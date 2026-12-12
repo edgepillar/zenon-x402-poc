@@ -258,7 +258,10 @@ Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete
 provider-and-spending observation after recovery. After both application
 owners report close, the parent records the device, inode and stable metadata
-of the four original SQLite files and any rollback journals. The same files
+of five original SQLite files and any rollback journals. The files are the
+payer, spending, service, intake and selected funding observer databases.
+The private result reports `recoveryDatabaseCount: 5` in version 18 for the
+ordinary run and version 19 for retained funding. The same files
 and journal metadata must match before and after the keyless recovery and
 after the second observation. WAL or SHM sidecars cause refusal in this
 DELETE-journal scenario. The parent opens no additional SQLite handle for
@@ -572,7 +575,7 @@ the run at that point. The observer's deadline reserves the selected funding
 and service pacing allowance for the rest of the clean profile.
 
 The runner saves the SPV input and fixture digests before launch so they
-remain available if a later step fails. The version-17 result also includes
+remain available if a later step fails. The version-19 result also includes
 those digests and the exact inclusion receipt with `authority: "NONE"`. This observation
 provides no grant authority. The runner still requires the original
 provider activation and the stopped-store recovery checks. Native execution
@@ -662,10 +665,14 @@ Its observations qualify only the selected synthetic exchange.
 
 Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed
-root must remain beneath this task's own scratch. The four FRESH database paths and their SQLite sidecar names must
-be distinct and absent. Recovery must select the original payer and service
-files, and signer inspection must select the original spending file. The four
-database parents, journal parent and observer root must already be owned
+root must remain beneath this task's own scratch. The five database paths and
+their SQLite sidecar names must be distinct and absent. The ACTIVATE input
+selects the observer filename before any database exists. The payer, intake
+and observer each reserve all sibling names beginning with the database
+filename and a hyphen. This includes planned directories. After shutdown
+only a validated rollback journal may occupy that space. Recovery must select
+the original payer and service files, and signer inspection must select the
+original spending file. All database parents and the journal parent must already be owned
 directories with mode 0700. The spending parent is reserved for that store.
 The spending and observer roots must be empty. The journal directory must be
 absent and distinct from every database and SQLite sidecar path. The device
