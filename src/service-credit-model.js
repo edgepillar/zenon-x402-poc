@@ -569,6 +569,30 @@ function normalizeReference(input) {
   return { grantId: value.grantId, requestId: value.requestId };
 }
 
+// Live models and stopped ledgers accept the same four historical queries.
+// getGrant is deliberately absent because it can refresh expiry.
+export function captureServiceCreditHistoryKey(operation, input) {
+  if (arguments.length !== 2) fail('INVALID_INPUT');
+  switch (operation) {
+    case 'getOffer': {
+      const value = captureObjectShape(input, ['offerId', 'offerVersion']);
+      assertIdentifier(value.offerId);
+      assertPositiveSafeInteger(value.offerVersion);
+      return value;
+    }
+    case 'getRequest':
+      return Object.freeze(normalizeReference(input));
+    case 'getActivation':
+      assertIdentifier(input);
+      return input;
+    case 'readOriginalFundingGrant':
+      try { return captureServiceCreditOriginalFundingIdentity(input); }
+      catch { fail('INVALID_INPUT'); }
+    default:
+      fail('INVALID_INPUT');
+  }
+}
+
 function normalizeCachedResult(input) {
   const value = captureObjectShape(input, ['statusCode', 'contentType', 'resultCode']);
   if (!Number.isSafeInteger(value.statusCode) || value.statusCode < 100 || value.statusCode > 599) {
@@ -1096,9 +1120,7 @@ export class InMemoryServiceCreditModel {
 
   getOffer(input) {
     return this.#runPublicOperation(() => {
-      const value = captureObjectShape(input, ['offerId', 'offerVersion']);
-      assertIdentifier(value.offerId);
-      assertPositiveSafeInteger(value.offerVersion);
+      const value = captureServiceCreditHistoryKey('getOffer', input);
       const existing = this.#offers.get(offerKey(value.offerId, value.offerVersion));
       return existing ? snapshot(existing) : null;
     });
@@ -1179,8 +1201,7 @@ export class InMemoryServiceCreditModel {
 
   getActivation(activationId) {
     return this.#runPublicOperation(() => {
-      assertIdentifier(activationId);
-      const record = this.#activations.get(activationId);
+      const record = this.#activations.get(captureServiceCreditHistoryKey('getActivation', activationId));
       return record ? snapshot(record) : null;
     });
   }
@@ -1200,9 +1221,7 @@ export class InMemoryServiceCreditModel {
   readOriginalFundingGrant(input) {
     if (arguments.length !== 1) fail('INVALID_INPUT');
     return this.#runPublicOperation(() => {
-      let query;
-      try { query = captureServiceCreditOriginalFundingIdentity(input); }
-      catch { fail('INVALID_INPUT'); }
+      const query = captureServiceCreditHistoryKey('readOriginalFundingGrant', input);
       const activationId = this.#activationByTransaction.get(query.transactionId);
       const grantId = this.#grantByCapability.get(query.capabilityCommitment);
       if (activationId === undefined || grantId === undefined) return createServiceCreditOriginalFundingGrantResult(query, null);
@@ -1285,7 +1304,7 @@ export class InMemoryServiceCreditModel {
 
   getRequest(input) {
     return this.#runPublicOperation(() => {
-      const reference = normalizeReference(input);
+      const reference = captureServiceCreditHistoryKey('getRequest', input);
       const grant = this.#grants.get(reference.grantId);
       if (!grant) return null;
       const record = this.#requests.get(reference.grantId)?.get(reference.requestId);

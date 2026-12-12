@@ -19,6 +19,11 @@ import { isDeepStrictEqual, types as utilTypes } from 'node:util';
 import { readOwnedSqliteOpenState } from './sqlite-database-open-state.js';
 import { canonicalJson } from './canonical.js';
 import {
+  createServiceCreditOriginalFundingGrantResult,
+  matchesServiceCreditOriginalFundingGrant,
+} from './service-credit-original-funding-grant.js';
+import {
+  captureServiceCreditHistoryKey,
   InMemoryServiceCreditModel,
   REQUEST_STATE,
   SERVICE_CREDIT_MODEL_VERSION,
@@ -913,23 +918,61 @@ function findLedgerRequest(ledgerState, grantId, requestId) {
 
 // The exported ledger orders offers by ID, then numeric version. Select
 // from that immutable revision without retaining a mutable model on readers.
-function checkExecutionReceipt(ledgerState, original, execution) {
-  if (execution?.terminalClassification !== 'SUCCEEDED') return;
-  if (original === null) failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
+function findLedgerOffer(ledgerState, key) {
   const { offers } = ledgerState;
   let first = 0;
   let last = offers.length;
   while (first < last) {
     const middle = (first + last) >>> 1;
     const offer = offers[middle];
-    if (offer.offerId < original.offerId
-        || (offer.offerId === original.offerId && offer.offerVersion < original.offerVersion)) first = middle + 1;
+    if (offer.offerId < key.offerId
+        || (offer.offerId === key.offerId && offer.offerVersion < key.offerVersion)) first = middle + 1;
     else last = middle;
   }
   const offer = first < offers.length ? offers[first] : null;
-  if (offer === null || offer.offerId !== original.offerId || offer.offerVersion !== original.offerVersion
-      || (offer.costPolicyId === ISSUED_RECEIPT_COST_POLICY && !matchesIssuedReceiptExecution(execution))) {
+  return offer !== null && offer.offerId === key.offerId && offer.offerVersion === key.offerVersion ? offer : null;
+}
+
+function checkExecutionReceipt(ledgerState, original, execution) {
+  if (execution?.terminalClassification !== 'SUCCEEDED') return;
+  const offer = original === null ? null : findLedgerOffer(ledgerState, original);
+  if (offer === null || (offer.costPolicyId === ISSUED_RECEIPT_COST_POLICY && !matchesIssuedReceiptExecution(execution))) {
     failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
+  }
+}
+
+// Hydration already established unique transactions, activations and
+// capabilities. Index references to those frozen records only once per open.
+function indexStoppedGrants(grants) {
+  const byTransaction = OBJECT_CREATE(null);
+  const activations = OBJECT_CREATE(null);
+  for (let i = 0; i < grants.length; i++) {
+    const grant = grants[i];
+    byTransaction[grant.transactionId] = grant;
+    activations[grant.activationId] = grant.activation;
+  }
+  return OBJECT_FREEZE({ byTransaction: OBJECT_FREEZE(byTransaction), activations: OBJECT_FREEZE(activations) });
+}
+
+function readStoppedHistory(view, operation, input) {
+  const key = captureServiceCreditHistoryKey(operation, input);
+  const state = view.physicalEnvelope.ledgerState;
+  switch (operation) {
+    case 'getRequest':
+      return frozenSnapshot(findLedgerRequest(state, key.grantId, key.requestId));
+    case 'getOffer':
+      return frozenSnapshot(findLedgerOffer(state, key));
+    case 'getActivation':
+      return frozenSnapshot(view.grantIndex.activations[key] ?? null);
+    case 'readOriginalFundingGrant': {
+      // A transaction selects a candidate only. Compare the full identity,
+      // including the capability, chain, resource and payment commitments.
+      const grant = view.grantIndex.byTransaction[key.transactionId];
+      const original = grant && matchesServiceCreditOriginalFundingGrant(key, grant) ? grant : null;
+      return createServiceCreditOriginalFundingGrantResult(key, original);
+    }
+    default:
+      failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
   }
 }
 
@@ -1331,8 +1374,7 @@ export class ServiceCreditSqliteStore {
     return this.#modelOperation('getGrant', grantId);
   }
 
-  /** Existing validated ledger, original identity only. The model operation
-   * leaves canonical state unchanged, so no revision or grant write occurs. */
+  /** Read only the original identity without a revision or grant write. */
   readOriginalFundingGrant(input) {
     if (arguments.length !== 1) failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
     return this.#modelOperation('readOriginalFundingGrant', input);
@@ -2151,17 +2193,18 @@ export class ServiceCreditSqliteStore {
     return this.#runPublicOperation(() => {
       const outcome = this.#runTransaction(operation, () => {
         this.#validateDatabase();
-        const previous = this.#readLedger(readOnly ? 'read' : 'update');
+        const stoppedRead = this.#readOnly && readOnly;
+        const previous = stoppedRead ? this.#readProjection() : this.#readLedger(readOnly ? 'read' : 'update');
         const { executionState, physicalEnvelope, model, ledgerStateJson } = previous;
         if (executionState !== null && legacyRequestMutation(operation)) {
           failStore('SERVICE_CREDIT_STORE_LEGACY_EXECUTION_MUTATION_BLOCKED');
         }
         let result;
-        let exactRead = false;
+        let exactRead = stoppedRead;
         let deferredDomainError = null;
         const grantRead = operation === 'getGrant';
         try {
-          if (grantRead || readOnly) {
+          if (!stoppedRead && (grantRead || readOnly)) {
             const prototype = REFLECT_GET_PROTOTYPE_OF(model);
             const descriptor = prototype === InMemoryServiceCreditModel.prototype
               ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(prototype, operation)
@@ -2171,7 +2214,7 @@ export class ServiceCreditSqliteStore {
               && descriptor.value === (grantRead ? MODEL_GET_GRANT : READ_ONLY_MODEL_METHODS[operation])
               && REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(model, operation) === undefined;
           }
-          result = model[operation](input);
+          result = stoppedRead ? readStoppedHistory(previous, operation, input) : model[operation](input);
         } catch (error) {
           const code = modelErrorCode(error);
           if (code === null) throw error;
@@ -2183,6 +2226,12 @@ export class ServiceCreditSqliteStore {
             failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
           }
           deferredDomainError = fixedModelFailure(code);
+        }
+        // Recorded delivery can read a request by key alone. Give a linked
+        // success the same receipt check as the compound request reader.
+        if (operation === 'getRequest' && result?.state === REQUEST_STATE.SUCCEEDED && executionState !== null) {
+          const linked = findDurableExecutionByRequest(executionState, result.grantId, result.requestId);
+          checkExecutionReceipt(physicalEnvelope.ledgerState, result, linked);
         }
         // The exact getGrant method refreshes only the matched grant's lifecycle.
         // A changed lifecycle or a failed read still takes the full write checks.
@@ -2281,6 +2330,7 @@ export class ServiceCreditSqliteStore {
         // hydrate it afresh, and writers never share state across reads.
         this.#stoppedView = OBJECT_FREEZE({
           fingerprint,
+          grantIndex: indexStoppedGrants(normalizedState.grants),
           physicalEnvelope: normalizedEnvelope,
           executionState: normalizedExecutionState,
           // The public checksum can be rebuilt from the frozen state.
