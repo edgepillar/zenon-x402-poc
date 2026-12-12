@@ -1173,6 +1173,14 @@ function validateConnection(database) {
   ) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_SCHEMA_UNSUPPORTED');
 }
 
+function closeWritablePayerDatabase(database) {
+  try {
+    if (database.close() === undefined
+        && readOwnedSqliteOpenState(database, DatabaseSync.prototype) === false) return;
+  } catch {}
+  fail(STORE_CLOSE_FAILED);
+}
+
 function openDatabase(config, identity, creating, storeAdmission = null) {
   if (!creating) assertVersionHeader(config, identity);
   let database;
@@ -1240,9 +1248,7 @@ function openDatabase(config, identity, creating, storeAdmission = null) {
     if (transaction) {
       try { database?.exec('ROLLBACK'); } catch {}
     }
-    let closeFailed = false;
-    try { database?.close(); } catch { closeFailed = true; }
-    if (closeFailed) throw failure(STORE_CLOSE_FAILED);
+    if (database !== undefined) closeWritablePayerDatabase(database);
     if (
       !creating
       && lockAttempted
@@ -2050,9 +2056,8 @@ export class ZenonFundingPayerRecoverySqliteStore {
     try {
       if (this.#inspection !== null) {
         closeReadOnlyV6Database(this.#configuration, this.#database);
-      } else if (this.#database.close() !== undefined
-          || readOwnedSqliteOpenState(this.#database, DatabaseSync.prototype) !== false) {
-        fail(STORE_CLOSE_FAILED);
+      } else {
+        closeWritablePayerDatabase(this.#database);
       }
     }
     catch {
@@ -2177,8 +2182,10 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
     let closed = knownCode(error) !== STORE_CLOSE_FAILED;
     if (inspectionOnly && database !== null) {
       closeReadOnlyV6Database(config, database);
-    } else if (database?.isOpen === true) {
-      try { database.close(); }
+    } else if (database !== null) {
+      try {
+        if (readOwnedSqliteOpenState(database, DatabaseSync.prototype) === true) closeWritablePayerDatabase(database);
+      }
       catch { closed = false; }
     }
     if (closed) releaseStorePath(config.databasePath, inspectionIdentity);
