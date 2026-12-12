@@ -144,6 +144,14 @@ checks the provider ledger's selection digest against preflight in both
 probes. One original grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
+The clean transcript uses two batches of 50 metered requests. After the
+50th metered reply is matched, the runner leaves the next buyer command
+unwritten for at least 1,050 ms. This crosses the provider's 1,000 ms
+admission window, which permits 64 starts. The second batch and its exact
+replay leave room for the three later refusal probes. The selector keeps
+observing the processes during the pause. The grant expiry and run deadline
+remain in effect throughout, and an early buyer EOF leaves the run unknown.
+
 The provider ledger re-derives each receipt from the durable execution ID
 after validating its link to the original request. The ordered digest must
 match the 100 distinct receipts from the buyer transcript. The exact replay
@@ -419,8 +427,8 @@ root must remain beneath this task's own scratch. The four FRESH database paths 
 be distinct and absent. Recovery must select the original payer and service
 files, and signer inspection must select the original spending file. The journal directory
 must be absent and the selected private observer root
-empty. Bootstrap is 1-60000 ms; one total deadline of 1-120000 ms spans
-preflight, journal initialization, provider lifetime, observer preparation, both buyer application
+empty. Bootstrap is 1-60000 ms. One total deadline greater than 1,050 ms
+and at most 120,000 ms spans preflight, journal initialization, provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider
 command/execution/start/close allowances do not renew this parent deadline.

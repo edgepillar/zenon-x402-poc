@@ -66,6 +66,11 @@ REQUIRED_SOURCES = {
 MANIFEST_VERSION = 11
 MANIFEST_CAP = 262144
 FIRST_SERVICE_REPLY = 4
+# The service accepts at most 64 starts per one-second window. The second
+# batch includes 50 originals, one replay and the three later refusal probes.
+BUYER_SERVICE_BATCH_SIZE = 50
+BUYER_SERVICE_PAUSE_MS = 1050
+BUYER_SERVICE_PAUSE_SECONDS = BUYER_SERVICE_PAUSE_MS / 1000
 FUNDING_SUBMIT_INDEX = 2
 SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
@@ -829,11 +834,11 @@ def capture_funding_window(window):
     return window
 
 
-def funding_window_covers_budget(window, now_ms, budget_ms):
+def funding_window_covers_budget(window, now_ms, budget_ms, service_pause_ms=0):
     now_seconds = now_ms // 1000
     through_ms = now_ms + budget_ms
     through_seconds = through_ms // 1000
-    return (0 <= now_ms and through_ms < window["purchaseExpiresAtMs"]
+    return (0 <= now_ms and through_ms + service_pause_ms < window["purchaseExpiresAtMs"]
             and through_seconds < window["validUntilSeconds"]
             and window["issuedAtSeconds"] - now_seconds <= window["maximumFutureSkewSeconds"]
             and through_seconds - window["issuedAtSeconds"] <= window["maximumInitialAgeSeconds"])
@@ -854,10 +859,12 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         require(0 < len(expected) == len(commands) - 1)
         close_command = json.loads(commands[-1])
         require(type(close_command) is dict and close_command.get("operation") == "close")
+    pause_before = None
     if receipts is not None:
-        require(name == "run" and credential is not None and not receipts
-                and len(expected) > FIRST_SERVICE_REPLY + 1
+        require(name == "run" and credential is not None and peer is not None and not receipts
+                and len(expected) == FIRST_SERVICE_REPLY + 101
                 and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
+        pause_before = FIRST_SERVICE_REPLY + BUYER_SERVICE_BATCH_SIZE
     require((peer is not None) == (prepare_observer is not None))
     require((peer is not None) == (funding_window is not None) == (funding_budget_ms is not None))
     if peer is not None:
@@ -871,6 +878,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     report = {"phase": name, "status": "UNKNOWN", "childExit": None, "childObservedLive": None,
               "commandsWritten": 0, "repliesMatched": 0, "signalsSent": 0, "retries": 0,
               "launchEntered": False, "launchReturned": False}
+    if pause_before is not None:
+        report.update(serviceAdmissionPauseEntered=False, serviceAdmissionPauseMatched=False)
     if peer is not None:
         report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
@@ -923,11 +932,24 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         for fd in streams:
             os.set_blocking(fd, False); selector.register(fd, selectors.EVENT_READ, None)
         command_writer = next((w for w in writers if w["commands"]), None)
+        resume_service_at = None
         while any(key.data is not peer or peer is None for key in selector.get_map().values()):
-            require(time.monotonic() < deadline)
+            now = time.monotonic()
+            require(now < deadline)
             if peer is not None:
                 peer.require_running(); peer.watch(selector)
-            for key, events in selector.select(min(0.05, max(0, deadline - time.monotonic()))):
+            timeout = min(0.05, deadline - now)
+            if resume_service_at is not None:
+                require(output_read in selector.get_map() and child.poll() is None
+                        and time.time_ns() // 1000000 < funding_window["purchaseExpiresAtMs"])
+                if now >= resume_service_at:
+                    selector.register(command_writer["fd"], selectors.EVENT_WRITE, command_writer)
+                    resume_service_at = None
+                    report["serviceAdmissionPauseMatched"] = True
+                else:
+                    timeout = min(timeout, resume_service_at - now)
+            for key, events in selector.select(timeout):
+                require(time.monotonic() < deadline)
                 fd = key.fd
                 if peer is not None and key.data is peer:
                     peer.pump_read(fd)
@@ -938,10 +960,15 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                     writer = key.data
                     funding_submit = peer is not None and writer["commands"] and command_index == FUNDING_SUBMIT_INDEX
                     if funding_submit:
+                        now_ms = time.time_ns() // 1000000
+                        extra_ms = BUYER_SERVICE_PAUSE_MS if pause_before is not None else 0
                         report["fundingWindowRefused"] = not funding_window_covers_budget(
-                            funding_window, time.time_ns() // 1000000, funding_budget_ms)
-                        report["fundingBudgetRefused"] = deadline - time.monotonic() <= funding_budget_ms / 1000
+                            funding_window, now_ms, funding_budget_ms, extra_ms)
+                        report["fundingBudgetRefused"] = deadline - time.monotonic() <= (funding_budget_ms + extra_ms) / 1000
                         require(not report["fundingWindowRefused"] and not report["fundingBudgetRefused"])
+                    if pause_before is not None and writer["commands"] and FIRST_SERVICE_REPLY <= command_index < len(expected):
+                        require(output_read in selector.get_map() and child.poll() is None
+                                and time.time_ns() // 1000000 < funding_window["purchaseExpiresAtMs"])
                     try:
                         count = os.write(fd, memoryview(writer["data"])[writer["offset"]:])
                     except BlockingIOError:
@@ -1002,11 +1029,22 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                     prepare_observer()
                                     require(child.poll() is None and time.monotonic() < deadline)
                                     report["providerObserverPreparedBeforeActivation"] = True
+                                    if pause_before is not None:
+                                        require(time.monotonic() + BUYER_SERVICE_PAUSE_SECONDS < deadline
+                                                and time.time_ns() // 1000000 + BUYER_SERVICE_PAUSE_MS
+                                                < funding_window["purchaseExpiresAtMs"])
                                     peer.activate()
                                     report["providerActivationMatchedBeforeHandoff"] = True
                                 command_index = at + 1; command_writer["data"] = commands[command_index]; command_writer["offset"] = 0
-                                selector.register(command_writer["fd"], selectors.EVENT_WRITE, command_writer)
+                                if command_index == pause_before:
+                                    resume_service_at = time.monotonic() + BUYER_SERVICE_PAUSE_SECONDS
+                                    report["serviceAdmissionPauseEntered"] = True
+                                    require(resume_service_at < deadline and time.time_ns() // 1000000 + BUYER_SERVICE_PAUSE_MS
+                                            < funding_window["purchaseExpiresAtMs"])
+                                else:
+                                    selector.register(command_writer["fd"], selectors.EVENT_WRITE, command_writer)
         require(not reply_buffer and report["repliesMatched"] == len(expected))
+        require(pause_before is None or report["serviceAdmissionPauseMatched"])
         require(credential is None or report["commandsWritten"] == len(commands))
         remaining = deadline - time.monotonic(); require(remaining > 0)
         report["childExit"] = child.wait(timeout=remaining)
@@ -1058,7 +1096,7 @@ def validate_manifest(manifest):
             and set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
             and type(manifest["version"]) is int and manifest["version"] == MANIFEST_VERSION)
     require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
-    require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
+    require(type(manifest["totalMs"]) is int and BUYER_SERVICE_PAUSE_MS < manifest["totalMs"] <= 120000)
     node = manifest["node"]
     require(type(node) is dict and set(node) == {"path", "bytes", "sha256"}
             and type(node["path"]) is str and "\0" not in node["path"])
@@ -1219,8 +1257,10 @@ def main():
                              manifest["bootstrapMs"], deadline, environment)
     require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
             and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
-    require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms)
-            and deadline - time.monotonic() > funding_budget_ms / 1000)
+    require(
+        funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms, BUYER_SERVICE_PAUSE_MS)
+        and deadline - time.monotonic() > (funding_budget_ms + BUYER_SERVICE_PAUSE_MS) / 1000
+    )
     tls = bytearray()
     credential = bytearray()
     receipts = []
@@ -1253,8 +1293,10 @@ def main():
         # An exact LISTENING reply from the selected provider must precede
         # the first buyer credential read and buyer process acquisition.
         provider.require_running()
-        require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms)
-                and deadline - time.monotonic() > funding_budget_ms / 1000)
+        require(
+            funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms, BUYER_SERVICE_PAUSE_MS)
+            and deadline - time.monotonic() > (funding_budget_ms + BUYER_SERVICE_PAUSE_MS) / 1000
+        )
         credential.extend(checked(scratch / FILES["credential"], 32, True))
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
@@ -1308,7 +1350,7 @@ def main():
     after = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after and recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
-    save(outdir / "result.private.json", {"version": 15, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+    save(outdir / "result.private.json", {"version": 16, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
          "recoveryFileIdentitiesMatched": True, "recoveryRollbackJournalMetadataMatched": True,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakePayerSpendingAndSignerObservation": after,
@@ -1317,7 +1359,7 @@ def main():
          "rpcFixtureObservation": rpc_observation,
          "observerPreparationProcesses": 1, "providerObserverPreparedBeforeActivation": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,
-         "executionReceiptCodesDigest": receipt_digest,
+         "executionReceiptCodesDigest": receipt_digest, "serviceAdmissionPauseMatched": run["serviceAdmissionPauseMatched"],
          "changedOfferAcceptance": "NOT_ESTABLISHED", "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
          "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED"})
     print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
