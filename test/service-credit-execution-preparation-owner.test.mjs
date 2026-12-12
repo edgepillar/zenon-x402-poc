@@ -17,13 +17,12 @@ function competingOwners({ prepare, current, afterUnresolved } = {}) {
         if (expectedRevision !== revision) {
           return Object.freeze({ disposition: 'STALE', revision, request: null, execution: null });
         }
-        if (operation === 'prepareDurableExecution') {
-          if (hasActiveExecution) {
-            afterUnresolved?.();
-            throw unresolvedExecution;
-          }
-          hasActiveExecution = true;
+        if (hasActiveExecution
+            && ['prepareDurableExecution', 'readDurableExecutionPreparation'].includes(operation)) {
+          afterUnresolved?.();
+          throw unresolvedExecution;
         }
+        if (operation === 'prepareDurableExecution') hasActiveExecution = true;
         if (operation === 'completeDurableExecution') hasActiveExecution = false;
         if (prepare) return prepare(operation, ++revision);
         writes.push({ name, operation });
@@ -118,14 +117,14 @@ test('a read alone cannot authorize a fence', () => {
   assert.deepEqual(writes, []);
 });
 
-test('a contender reading after the first preparation leaves its revision intact', () => {
+test('a contender can classify a different request against pending work without advancing the revision', () => {
   const { first, second, writes } = competingOwners();
   first.call('getDurableExecutionSnapshot', []);
   assert.equal(first.call('prepareDurableExecution', [{ expectedRevision: 10 }]).revision, 11);
 
   assert.equal(second.call('getDurableExecutionSnapshot', []).revision, 11);
   assert.throws(
-    () => second.call('prepareDurableExecution', [{ expectedRevision: 11 }]),
+    () => second.call('readDurableExecutionPreparation', [{ expectedRevision: 11 }]),
     { message: 'UNRESOLVED_EXECUTION' },
   );
   assert.equal(second.snapshot().claimed, false);

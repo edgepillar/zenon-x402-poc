@@ -2317,6 +2317,10 @@ test('a SQLite reserved writer preserves V2 in-flight recovery and conflict resu
     execute: () => assert.fail('a contender cannot invoke an in-flight original'),
   });
   t.after(() => contender.close());
+  const other = {
+    request: request(ledger.activeGrant.grantId, { requestId: 'request.owner.waiting' }),
+    selectedDurationMs: input.selectedDurationMs,
+  };
 
   async function observeUnderWriterLock(fencePhase) {
     const before = ledger.store.getDurableExecutionSnapshot();
@@ -2327,6 +2331,7 @@ test('a SQLite reserved writer preserves V2 in-flight recovery and conflict resu
       assert.deepEqual(await contender.run(input), { status: 'RECOVERY_REQUIRED', cachedResult: null });
       await expectRejectedCode(contender.run({ ...input, selectedDurationMs: 1_001 }),
         'SERVICE_CREDIT_DURABLE_OWNER_CONFLICT');
+      assert.deepEqual(await contender.run(other), { status: 'RECOVERY_REQUIRED', cachedResult: null });
       assert.deepEqual(ledger.store.getDurableExecutionSnapshot(), before);
       assert.equal(startedPreparations, 1);
     } finally {
@@ -2342,7 +2347,7 @@ test('a SQLite reserved writer preserves V2 in-flight recovery and conflict resu
   });
   assert.equal(fenced.disposition, 'APPLIED');
   await observeUnderWriterLock('MAY_HAVE_STARTED');
-  assert.deepEqual(attempted, ['prepareDurableExecution', ...Array(4).fill('readDurableExecutionPreparation')]);
+  assert.deepEqual(attempted, ['prepareDurableExecution', ...Array(6).fill('readDurableExecutionPreparation')]);
 });
 
 test('real-process SQLite contention admits exactly one fresh callback fence winner', async t => {

@@ -2733,8 +2733,8 @@
     },
     {
       "path": "src/service-credit-durable-execution-owner.js",
-      "bytes": 42564,
-      "sha256": "e261926350945340540e993dfc760c9643c3d01ddc705ad365db58dead47b240",
+      "bytes": 42719,
+      "sha256": "2fa94112aed09a626ea44d535843b6da67555e2514d459c86c61b4fc7233dacb",
       "format": "module"
     },
     {
@@ -2835,8 +2835,8 @@
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 94950,
-      "sha256": "ca5ae1ba63227f98cb9082ff8b5542266d37640e1104ad1c6fc444dce79a7be5",
+      "bytes": 94955,
+      "sha256": "41cde2992a5e691bc232339e19b70319a3e3e97c0eff28f1fd228765f59307cd",
       "format": "module"
     },
     {

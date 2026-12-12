@@ -1465,7 +1465,7 @@ export class ServiceCreditSqliteStore {
       if (!NUMBER_IS_SAFE_INTEGER(input.selectedDurationMs) || input.selectedDurationMs < 1) {
         failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
       }
-      const prepare = (existingOnly) => {
+      const prepare = (inspectOnly) => {
         this.#validateDatabase();
         const previous = this.#readLedger();
         const { executionState, physicalEnvelope } = previous;
@@ -1496,9 +1496,6 @@ export class ServiceCreditSqliteStore {
           requestInput.grantId,
           requestInput.requestId,
         );
-        if (existingOnly && existingExecution === null) {
-          return null;
-        }
         if (existingExecution !== null) {
           if (existingExecution.selectedDurationMs !== input.selectedDurationMs) {
             failStore('SERVICE_CREDIT_STORE_EXECUTION_CONFLICT');
@@ -1513,6 +1510,8 @@ export class ServiceCreditSqliteStore {
             }),
           };
         }
+        const pending = hasNonterminalExecution(executionState);
+        if (inspectOnly && !pending) return null;
         if (input.selectedDurationMs > executionState.policy.maxDurationMs) {
           failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
         }
@@ -1525,7 +1524,7 @@ export class ServiceCreditSqliteStore {
         if (executionState.executions.length >= executionState.capacity) {
           failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
         }
-        if (hasNonterminalExecution(executionState)) {
+        if (pending) {
           throw fixedModelFailure('UNRESOLVED_EXECUTION');
         }
         const wallClockStartMs = this.#captureTrustedNow();
@@ -1573,7 +1572,7 @@ export class ServiceCreditSqliteStore {
       } catch (error) {
         if (storeErrorCode(error) !== 'SERVICE_CREDIT_STORE_PREPARATION_BUSY') throw error;
         // BEGIN IMMEDIATE failed before any write. Use the committed
-        // snapshot to classify an existing original or a stale revision.
+        // snapshot to classify an existing original, pending work or a stale revision.
         const recorded = this.#runTransaction(
           'readDurableExecutionAfterBusyPreparation',
           () => prepare(true),
