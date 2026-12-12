@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
 import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x402-wire.js';
 import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
+import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture } from './api-credit-linux-rpc-fixture.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
@@ -129,13 +130,41 @@ function buyerReadTranscript(input, cycles) {
  const { originalBytes } = JSON.parse(originalPayment.serializedCheckpoint);
  const payload = decodeB64Json(originalBytes.paymentPayload, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
  const block = payload.payload.transaction;
+ const ready = [
+  { method: 'stats.networkInfo', params: [], result: { numPeers: 1,
+   self: { ip: '127.0.0.1', publicKey: 'declared.self' }, peers: [{ ip: '127.0.0.1', publicKey: 'declared.peer' }] } },
+  { method: 'stats.syncInfo', params: [], result: { state: 2, currentHeight: 100, targetHeight: 100 } },
+  { method: 'ledger.getFrontierMomentum', params: [], result: momentum },
+  { method: 'ledger.getMomentumsByHeight', params: [2, 1], result: { count: 100, list: [{
+   ...buyerEndpointCycle[1].result.list[0], hash: OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE.observationHash,
+  }] } },
+ ];
+ const providerFrontier = [frontier, ...Array.from({ length: 2 }, () => ({
+  method: 'ledger.getUnconfirmedBlocksByAddress', params: [block.address, 0, 50], result: { count: 0, list: [], more: false },
+ }))];
+ const balance = {
+  address: block.address, accountHeight: block.height - 1,
+  balanceInfoMap: { [block.tokenStandard]: {
+   balance: '50000',
+   token: {
+    tokenStandard: block.tokenStandard, name: 'Synthetic', symbol: 'DATA', domain: '',
+    owner: block.toAddress, totalSupply: '100000', maxSupply: '100000', decimals: 8,
+    isBurnable: false, isMintable: false, isUtility: false,
+   },
+  } },
+ };
+ const missing = { method: 'ledger.getAccountBlockByHash', params: [block.hash], result: null };
  const selected = { version: 1, buyerPort: 4444, providerPort: 35997, originalTransactionHash: block.hash,
   transcript: { '/': [
-   { method: 'ledger.getAccountBlockByHash', params: [block.hash], result: null },
+   ...ready, ...providerFrontier, ...structuredClone(ready),
+   missing, { method: 'ledger.getAccountInfoByAddress', params: [block.address], result: balance }, structuredClone(missing),
+   ...structuredClone(providerFrontier),
+   { method: 'ledger.subscribe', params: ['accountBlocksByAddress', block.address], error: 'METHOD_UNAVAILABLE' },
    { method: 'ledger.publishRawTransaction', params: [block], result: null },
-   { method: 'ledger.getAccountBlockByHash', params: [block.hash], result: { ...block, confirmationDetail: {
-    numConfirmations: effectiveMinimumMomentumConfirmations(payload.accepted),
-    momentumHeight: 104, momentumHash: '38'.repeat(32), momentumTimestamp: 1200 } } },
+   { method: 'ledger.getAccountBlockByHash', params: [block.hash], result: { ...block,
+    basePlasma: block.fusedPlasma, descendantBlocks: [], confirmationDetail: {
+     numConfirmations: effectiveMinimumMomentumConfirmations(payload.accepted),
+     momentumHeight: 104, momentumHash: '38'.repeat(32), momentumTimestamp: 1200 } } },
   ] } };
  selected.transcript['/rpc/first'] = Array.from({ length: cycles }).flatMap(() => structuredClone(buyerEndpointCycle));
  selected.transcript['/rpc/second'] = structuredClone(selected.transcript['/rpc/first']);
@@ -160,8 +189,9 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
  const observed = await checkCleanFundingRpcSelection(rpc, buyer, provider, commands, inclusion);
  assert.deepEqual(observed, {
   status: 'RPC_SELECTION_MATCHED', rpcFixturePin: { bytes: Buffer.byteLength(rpc),
-   sha256: createHash('sha256').update(rpc).digest('hex') }, buyerReadCycles: 5, providerConfirmedLookups: 1,
-  expectedRpcCalls: { '/rpc/first': 25, '/rpc/second': 25, '/rpc/account': 15, '/': 3 },
+   sha256: createHash('sha256').update(rpc).digest('hex') }, buyerReadCycles: 5,
+  providerReadinessSessions: 2, providerLookupCalls: 3, providerConfirmedLookups: 1,
+  expectedRpcCalls: { '/rpc/first': 25, '/rpc/second': 25, '/rpc/account': 15, '/': 20 },
  });
  assert.equal(JSON.stringify(observed).includes(inclusion.transactionHash), false);
 });
@@ -183,14 +213,43 @@ check('linux-clean-rpc-selection-refuses-wrong-ports-and-unused-or-reordered-rea
 check('linux-clean-rpc-selection-refuses-published-bytes-drift-and-another-observer-position', async () => {
  const { selected, provider, buyer, commands, inclusion } = await rpcSelectionFixture();
  for (const mutate of [
-  fixture => fixture.transcript['/'][1].params[0].amount = '0',
-  fixture => fixture.transcript['/'][0].result = { ...fixture.transcript['/'][2].result },
-  fixture => fixture.transcript['/'][2].result.confirmationDetail.momentumHeight++,
+  rows => rows.find(row => row.method === 'ledger.publishRawTransaction').params[0].amount = '0',
+  rows => rows.find(row => row.method === 'ledger.getAccountBlockByHash').result = { ...rows.at(-1).result },
+  rows => rows.at(-1).result.confirmationDetail.momentumHeight++,
  ]) {
   const changed = structuredClone(selected);
-  mutate(changed);
+  mutate(changed.transcript['/']);
   await assert.rejects(checkCleanFundingRpcSelection(canonicalJson(changed), buyer, provider, commands, inclusion));
  }
+});
+
+check('linux-clean-provider-reads-require-both-ready-sessions-and-the-second-hash-lookup', async () => {
+ const { selected, provider, buyer, commands, inclusion } = await rpcSelectionFixture();
+ for (const mutate of [
+  rows => rows.splice(0, 7),
+  rows => rows.filter(row => row.method === 'stats.syncInfo').at(-1).result.state = 1,
+  rows => rows.filter(row => row.method === 'ledger.getMomentumsByHeight').at(-1).result.list[0].hash = '6'.repeat(64),
+  rows => rows.splice(rows.findIndex(row => row.method === 'ledger.getAccountInfoByAddress') + 1, 1),
+  rows => rows.find(row => row.method === 'ledger.getAccountInfoByAddress').result.accountHeight--,
+  rows => Object.values(rows.find(row => row.method === 'ledger.getAccountInfoByAddress').result.balanceInfoMap)[0].balance = '0',
+  rows => rows.splice(rows.findIndex(row => row.method === 'ledger.subscribe'), 1),
+  rows => rows.push(structuredClone(rows.at(-1))),
+ ]) {
+  const changed = structuredClone(selected);
+  mutate(changed.transcript['/']);
+  await assert.rejects(checkCleanFundingRpcSelection(canonicalJson(changed), buyer, provider, commands, inclusion));
+ }
+});
+
+check('linux-clean-provider-keeps-polling-the-selected-hash-until-inclusion', async () => {
+ const { selected, provider, buyer, commands, inclusion } = await rpcSelectionFixture();
+ const rows = selected.transcript['/'];
+ const last = rows.at(-1);
+ rows.splice(rows.length - 1, 0, { ...last, result: null }, { ...last, result: { ...last.result, confirmationDetail: null } });
+ const observation = await checkCleanFundingRpcSelection(canonicalJson(selected), buyer, provider, commands, inclusion);
+ assert.equal(observation.providerLookupCalls, 5);
+ assert.equal(observation.providerConfirmedLookups, 1);
+ assert.equal(observation.expectedRpcCalls['/'], 22);
 });
 
 check('linux-owned-rpc-keeps-the-transcript-closed-after-its-last-declared-reply', async () => {
@@ -202,7 +261,11 @@ check('linux-owned-rpc-keeps-the-transcript-closed-after-its-last-declared-reply
    const reply = JSON.parse(rpc.reply(route, canonicalJson({
     jsonrpc: '2.0', id, method: step.method, params: step.params,
    })));
-   assert.deepEqual(reply, { jsonrpc: '2.0', id, result: step.result });
+   if (Object.hasOwn(step, 'error')) {
+    assert.deepEqual(reply, { jsonrpc: '2.0', id, error: { code: -32601, message: 'Fixture method unavailable' } });
+   } else {
+    assert.deepEqual(reply, { jsonrpc: '2.0', id, result: step.result });
+   }
   }
  }
  assert.equal(rpc.inspect().complete, true);
