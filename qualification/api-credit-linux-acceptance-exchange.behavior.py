@@ -331,6 +331,71 @@ class RecoveryFileIdentityTests(unittest.TestCase):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_fixture_paths_refuse_unready_directories_devices_and_fresh_file_collisions(self):
+        check = runpy.run_path(str(HARNESS))["fixture_paths"]
+        scratch = Path("/fixture")
+        parents = {name: scratch / name for name in ("payer", "spending", "provider", "observer", "journal-parent")}
+        service = parents["provider"] / "service"
+        payer = dict(databasePath=str(parents["payer"] / "payer.sqlite"), allowedRoot=str(parents["payer"]))
+        spending = dict(storageProfile={"databasePath": str(parents["spending"] / "spending.sqlite")},
+                        allowedRoot=str(parents["spending"]), filePolicy={"expectedDevice": "7"})
+        provider = {
+            "serviceStore": dict(databasePath=str(service / "ledger.sqlite"), allowedRoot=str(parents["provider"])),
+            "intakeStore": dict(databasePath=str(parents["provider"] / "intake.sqlite"), allowedRoot=str(parents["provider"])),
+            "funding": {"observerRoot": str(parents["observer"])},
+            "journal": dict(directory=str(parents["journal-parent"] / "journal"), allowedRoot=str(parents["journal-parent"])),
+        }
+        data = {name: json.dumps(value).encode() for name, value in {
+            "runProfile": {"configuration": {"storeOptions": payer}, "spendingFile": spending},
+            "recoveryProfile": {"payerOptions": payer, "backendOptions": provider["serviceStore"]},
+            "signerProfile": {"spendingFile": spending}, "providerProfile": provider,
+            "providerJournalProfile": {"expectedDevice": "7"},
+        }.items()}
+        owned = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=77, st_dev=7)
+        base_paths = {path: owned for path in (Path("/"), scratch, *parents.values(), service)}
+
+        def metadata(path):
+            if path not in status:
+                raise FileNotFoundError(path)
+            return status[path]
+
+        linux = SimpleNamespace(platform="linux")
+        with patch.dict(check.__globals__, {"os": SimpleNamespace(getuid=lambda: 77), "sys": linux}), \
+                patch.object(Path, "lstat", metadata), \
+                patch.object(Path, "iterdir", lambda path: iter(contents.get(path, []))):
+            for case in ("ready", "missing parent", "permissive service", "journal device", "spending device",
+                         "foreign spending entry", "database sidecar", "overlapping file roles", "existing journal"):
+                status = dict(base_paths)
+                contents = {}
+                selected = dict(data)
+                with self.subTest(case=case):
+                    if case == "ready":
+                        check(scratch, data)
+                        continue
+                    if case == "missing parent":
+                        del status[service]
+                    if case == "permissive service":
+                        status[service] = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=77, st_dev=7)
+                    if case == "journal device":
+                        status[parents["journal-parent"]] = SimpleNamespace(st_mode=owned.st_mode, st_uid=77, st_dev=8)
+                    if case == "spending device":
+                        status[parents["spending"]] = SimpleNamespace(st_mode=owned.st_mode, st_uid=77, st_dev=8)
+                    if case == "foreign spending entry":
+                        contents[parents["spending"]] = [parents["spending"] / "unrelated-note"]
+                    if case == "database sidecar":
+                        status[service / "ledger.sqlite-wal"] = SimpleNamespace(st_mode=stat.S_IFREG | 0o600)
+                    if case == "overlapping file roles":
+                        overlapping = {**provider, "intakeStore": dict(databasePath=str(service / "ledger.sqlite-wal"),
+                                                                      allowedRoot=str(service))}
+                        selected["providerProfile"] = json.dumps(overlapping).encode()
+                    if case == "existing journal":
+                        status[parents["journal-parent"] / "journal"] = owned
+                    with self.assertRaises((ValueError, FileNotFoundError)):
+                        check(scratch, selected)
+                    if case == "journal device":
+                        with patch.object(linux, "platform", "darwin"):
+                            check(scratch, data)
+
     def test_funding_spv_observes_one_selected_original_with_a_bounded_stage(self):
         observe = runpy.run_path(str(HARNESS))["observe_selected_funding_spv"]
         original, fixture, observer = funding_spv_fixture()

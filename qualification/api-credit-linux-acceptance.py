@@ -303,8 +303,10 @@ def fixture_paths(scratch, data):
     # A future approved synthetic fixture may only select databases inside
     # this task's own scratch, never an existing operator/user data directory.
     run = json.loads(data["runProfile"]); recovery = json.loads(data["recoveryProfile"])
-    paths = [run["configuration"]["storeOptions"][k] for k in ("databasePath", "allowedRoot")]
-    paths += [run["spendingFile"]["storageProfile"]["databasePath"], run["spendingFile"]["allowedRoot"]]
+    payer = run["configuration"]["storeOptions"]
+    spending = run["spendingFile"]
+    paths = [payer[k] for k in ("databasePath", "allowedRoot")]
+    paths += [spending["storageProfile"]["databasePath"], spending["allowedRoot"]]
     paths += [recovery["payerOptions"][k] for k in ("databasePath", "allowedRoot")]
     paths += [recovery["backendOptions"]["databasePath"]]
     signer = json.loads(data["signerProfile"])["spendingFile"]
@@ -317,16 +319,58 @@ def fixture_paths(scratch, data):
         path = Path(text)
         require(path.is_absolute() and path != scratch and scratch in path.parents
                 and ".." not in path.parts and str(path) == text)
-        for ancestor in (path, *path.parents):
-            if ancestor.exists() or ancestor.is_symlink():
-                require(not stat.S_ISLNK(ancestor.lstat().st_mode))
-    databases = [run["configuration"]["storeOptions"]["databasePath"], run["spendingFile"]["storageProfile"]["databasePath"],
-                 provider["serviceStore"]["databasePath"], provider["intakeStore"]["databasePath"]]
-    require(len(set(databases)) == 4 and all(not Path(path).exists() for path in databases))
-    require(not Path(provider["journal"]["directory"]).exists())
+        for ancestor in reversed((path, *path.parents)):
+            try:
+                status = ancestor.lstat()
+            except FileNotFoundError:
+                break
+            require(not stat.S_ISLNK(status.st_mode))
+
+    def private_directory(directory, permission_mask=0o7777):
+        status = directory.lstat()
+        require(stat.S_ISDIR(status.st_mode) and (status.st_mode & permission_mask) == 0o700 and status.st_uid == os.getuid())
+        return status
+
+    databases = [Path(payer["databasePath"]), Path(spending["storageProfile"]["databasePath"]),
+                 Path(provider["serviceStore"]["databasePath"]), Path(provider["intakeStore"]["databasePath"])]
+    payer_root, spending_root, service_root, intake_root = (
+        Path(store["allowedRoot"]) for store in (payer, spending, provider["serviceStore"], provider["intakeStore"])
+    )
+    require(databases[0].parent == payer_root and databases[1].parent == spending_root and databases[3].parent == intake_root)
+    require(service_root in databases[2].parents)
+    private_directory(payer_root)
+    spending_status = private_directory(spending_root, permission_mask=0o777)
+    private_directory(intake_root)
+    for directory in databases[2].parents:
+        private_directory(directory)
+        if directory == service_root:
+            break
+
+    journal = Path(provider["journal"]["directory"])
+    journal_root = Path(provider["journal"]["allowedRoot"])
+    require(journal.parent == journal_root)
+    journal_status = private_directory(journal_root)
     observer_root = Path(provider["funding"]["observerRoot"])
-    require(observer_root.is_dir() and observer_root.stat().st_uid == os.getuid()
-            and observer_root.stat().st_mode & 0o077 == 0 and next(observer_root.iterdir(), None) is None)
+    private_directory(observer_root)
+    require(observer_root != spending_root)
+    require(next(observer_root.iterdir(), None) is None and next(spending_root.iterdir(), None) is None)
+    require(all(spending_root not in path.parents for path in (databases[0], databases[2], databases[3], journal)))
+
+    # No fresh SQLite role may use another role's database or sidecar path.
+    sidecars = {path.with_name(path.name + suffix) for path in databases for suffix in ("-journal", "-wal", "-shm")}
+    fresh_paths = {*databases, journal}
+    require(len(fresh_paths) == 5 and fresh_paths.isdisjoint(sidecars))
+    for path in fresh_paths | sidecars:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        require(False)
+
+    if sys.platform == "linux":
+        journal_expected = json.loads(data["providerJournalProfile"])["expectedDevice"]
+        require(str(spending_status.st_dev) == spending["filePolicy"]["expectedDevice"]
+                and str(journal_status.st_dev) == journal_expected)
 
 
 def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None):

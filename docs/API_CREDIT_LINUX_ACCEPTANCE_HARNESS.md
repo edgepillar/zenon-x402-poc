@@ -354,7 +354,12 @@ python3 -I -S -B qualification/api-credit-linux-acceptance.py \
 ```
 
 The check compares the pinned fixture bytes and checks the planned database,
-observer and journal paths under the owned scratch directory. Version 10
+observer and journal paths under the owned scratch directory. The selected
+store and journal parents must already exist with the required private mode
+and ownership. Fresh database paths, SQLite sidecars and the journal directory
+must be absent and the spending and observer directories empty. On Linux the
+check compares the spending and journal parent device numbers with their
+independently selected profiles. Version 10
 also projects the SPV selection and provider observation pages against the
 same original and total time budget. The version-2 receipt binds the exact
 manifest bytes and includes a separate digest of the fixture inputs actually
