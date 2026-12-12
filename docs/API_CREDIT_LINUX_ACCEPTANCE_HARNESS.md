@@ -324,6 +324,33 @@ observations. The two stores are observed separately. The current checks
 exercise preflight and simulated process transcripts. Native execution and
 G1/G2 acceptance of this candidate remain `NOT_ESTABLISHED`.
 
+### Clean acceptance with retained funding SPV
+
+Manifest V13 selects `--execute-retained-funding-candidate` with scenario
+`RETAINED_FUNDING_SPV`. It adds the `fundingSpv` fixture pin for
+`funding-spv.json`, a private selection of at most 256 KiB. The file supplies
+`selection`, `configuration` and the independently pinned
+`commitmentMomentumHash`. Pin the [qualification entry](../qualification/funding-spv-local-observer-cli.mjs),
+[local observer owner](../src/zenon/funding-spv-local-observer.js) and
+[expectations builder](../src/zenon/funding-spv-commitment-expectations.js)
+in `sourcePins`. Register the exact expectations file following the
+[SPV contract](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md).
+
+The parent uses the original checkpoint and expected pins from the matched
+COMMIT and HANDOFF commands. It compares the SPV commitment height and hash
+and the original transaction hash with the provider attestation verified by
+public preflight. The bounded SPV command also checks the selected commitment
+in the pinned retained state. The parent requires a complete inclusion receipt
+bound to the exact command input before it initializes the provider journal or
+reads TLS material or the buyer credential. The same overall task deadline
+and the original funding expiry apply.
+
+The clean flow then selects the normal observer preparation, one grant,
+100 original service requests, exact replay and keyless recovery. The private
+report includes the SPV selection, input and observer preparation digests.
+Content inclusion carries authority `NONE`. G3a trust qualification and
+native Linux acceptance of this profile remain `NOT_ESTABLISHED`.
+
 ## Future managed invocation
 
 After separate native approval and source/dependency/runtime/resource review,
