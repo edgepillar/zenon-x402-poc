@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {test [NODE_OPTIONS] FILE...|contention-smoke|contention|demos}' >&2
+  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {test [NODE_OPTIONS] FILE...|sqlite-store|contention-smoke|contention|demos}' >&2
   exit 2
 }
 
@@ -60,8 +60,25 @@ sys.exit(0 if valid else 1)
   fi
 }
 
+cap_contention_report() {
+  python3 -I -S -B -c '
+import sys
+
+limit = 64 * 1024
+stream = sys.stdin.buffer
+prefix = stream.read(limit + 1)
+sys.stdout.buffer.write(prefix[:limit])
+if len(prefix) > limit:
+    while stream.read(limit):
+        pass
+    sys.stderr.write("Contention TAP output exceeded 65536 bytes.\n")
+    sys.exit(1)
+'
+}
+
 run_required_tests() {
-  local argument selected=false
+  local report_mode=$1 minimum_tests=$2 argument selected=false
+  shift 2
   for argument in "$@"; do
     case $argument in
       test/*.test.js|test/*.test.mjs) selected=true ;;
@@ -70,7 +87,12 @@ run_required_tests() {
   "$selected" || usage
 
   local command=(node --test --test-concurrency=1 --test-reporter=tap "$@")
-  "${command[@]}" | TEST_ARGUMENTS="$(printf '%s\n' "$@")" TEST_ROOT="$PWD/" awk '
+  # Bound the contention stream before awk can buffer an oversized TAP line.
+  if [[ $report_mode == bounded ]]; then
+    "${command[@]}" | cap_contention_report
+  else
+    "${command[@]}"
+  fi | TEST_ARGUMENTS="$(printf '%s\n' "$@")" TEST_ROOT="$PWD/" awk -v minimum_tests="$minimum_tests" '
     BEGIN {
       size = split(ENVIRON["TEST_ARGUMENTS"], arguments, "\n")
       for (i = 1; i <= size; i++) {
@@ -107,9 +129,9 @@ run_required_tests() {
         if (count[required[field]] != 1) complete = 0
       }
       if (!complete || empty_file || plans != 1 || top_level_passes != planned || planned == 0 ||
-          summary["tests"] == 0 || summary["pass"] != summary["tests"] ||
+          summary["tests"] < minimum_tests || summary["pass"] != summary["tests"] ||
           summary["fail"] || summary["cancelled"] || summary["skipped"] || summary["todo"]) {
-        print "Required integration tests did not report a complete all-pass result." > "/dev/stderr"
+        printf "Required integration tests did not report a complete all-pass result (minimum %d tests).\n", minimum_tests > "/dev/stderr"
         exit 1
       }
     }
@@ -123,9 +145,9 @@ run_required_contention() {
   local other_cases="^${race} (?!same original\$|distinct originals\$)"
   local rounds=$1 round report passed=0
   for ((round = 1; round <= rounds; round++)); do
-    if ! report="$(run_required_tests --test-name-pattern="^${race}$" \
+    if ! report="$(run_required_tests bounded 3 --test-name-pattern="^${race}$" \
       --test-skip-pattern="$other_cases" \
-      test/service-credit-durable-execution-owner.test.js 2>&1)" \
+      test/service-credit-durable-execution-owner.test.js 2>&1 | cap_contention_report)" \
       || [[ $(grep -Fxc "ok 1 - ${race}" <<< "$report") != 1 ]] \
       || [[ $(grep -Ec '^[[:space:]]+ok 1 - same original$' <<< "$report") != 1 ]] \
       || [[ $(grep -Ec '^[[:space:]]+ok 2 - distinct originals$' <<< "$report") != 1 ]] \
@@ -147,7 +169,11 @@ case ${1:-} in
   test)
     shift
     (( $# > 0 )) || usage
-    run_required_tests "$@"
+    run_required_tests stream 1 "$@"
+    ;;
+  sqlite-store)
+    [[ $# == 1 ]] || usage
+    run_required_tests stream 150 test/service-credit-sqlite-store.test.js
     ;;
   contention)
     [[ $# == 1 ]] || usage
