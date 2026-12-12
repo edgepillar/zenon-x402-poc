@@ -351,6 +351,20 @@ report includes the SPV selection, input and observer preparation digests.
 Content inclusion carries authority `NONE`. G3a trust qualification and
 native Linux acceptance of this profile remain `NOT_ESTABLISHED`.
 
+## Hosted recovery contract controls
+
+The optional `run-recovery-contracts` job belongs to the integration
+workflow. It selects the exact head of a same-repository pull request to
+`main`. The job runs the payer V6, service ledger, funding intake and signer
+spending inspection tests, the retained SPV tests and the Python exchange
+suite. The Node suites run with SQLite disabled. The Python suite uses
+declared process and descriptor ports.
+
+The six suites run sequentially without dependency installation. Hosted
+evidence requires the job to complete at the selected revision. These
+controls establish the mocked contracts. Actual SQLite, provider HTTPS,
+SPV observer execution and Linux product acceptance require their own runs.
+
 ## Future managed invocation
 
 After separate native approval and source/dependency/runtime/resource review,
