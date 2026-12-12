@@ -10,6 +10,7 @@ import { collectApiCreditNegativeHttpReply } from './api-credit-linux-negative-r
 const F=Object.freeze;
 function fail(){throw new TypeError('API_CREDIT_LINUX_NEGATIVE_PROBE_UNKNOWN');}
 try{
+ const started=performance.now();
  if(process.versions.node!=='24.19.0'||process.platform!=='linux')fail();
  const chunks=[];let total=0;
  for await (const chunk of process.stdin) {
@@ -20,12 +21,18 @@ try{
  const input=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks,total)));
  if(input===null||typeof input!=='object'||Object.keys(input).length!==3||input.version!==1
    ||!Object.hasOwn(input,'selection')||!Number.isSafeInteger(input.maximumOpenMs)||input.maximumOpenMs<1||input.maximumOpenMs>120000)fail();
- const token=captureApiCreditNegativeAcceptanceSelection(input.selection),plan=apiCreditNegativeAcceptancePlan(token),deadline=performance.now()+input.maximumOpenMs;
+ const deadline=started+input.maximumOpenMs;
  const remaining=()=>{const ms=Math.floor(deadline-performance.now());if(ms<1)fail();return ms;};
+ remaining();
+ const token=captureApiCreditNegativeAcceptanceSelection(input.selection),plan=apiCreditNegativeAcceptancePlan(token);
+ remaining();
  const result=await runApiCreditNegativeAcceptance(token,F({exchange:F(async selected=>{
-  const budget=remaining(),requestDeadlineMs=Math.min(plan.requestDeadlineMs,budget),ca=Buffer.from(plan.publicCaPem,'utf8');let owner;
-  try{owner=createServiceCreditNativeHttpsClientTransport({origin:plan.origin,ca,maxRequestStarts:1,maxConcurrentRequests:1,
-   requestDeadlineMs,handshakeDeadlineMs:Math.min(plan.handshakeDeadlineMs,requestDeadlineMs),closeGraceMs:Math.min(plan.closeGraceMs,budget)});}
+  const ca=Buffer.from(plan.publicCaPem,'utf8');let owner;
+  try{
+   const budget=remaining(),requestDeadlineMs=Math.min(plan.requestDeadlineMs,budget);
+   owner=createServiceCreditNativeHttpsClientTransport({origin:plan.origin,ca,maxRequestStarts:1,maxConcurrentRequests:1,
+    requestDeadlineMs,handshakeDeadlineMs:Math.min(plan.handshakeDeadlineMs,requestDeadlineMs),closeGraceMs:Math.min(plan.closeGraceMs,budget)});
+  }
   finally{ca.fill(0);}
   let reply;
   try{remaining();reply=await collectApiCreditNegativeHttpReply({resourceUrl:selected.resourceUrl,authorizationHeader:selected.authorizationHeader,requestImpl:owner.requestImpl});}
@@ -35,5 +42,6 @@ try{
     ||closed.trackedRequests!==0||closed.trackedSockets!==0||closed.ownedTimers!==0)fail();
   remaining();return F({...reply,clientCloseReturned:true});
  })}));
+ remaining();
  process.stdout.write(JSON.stringify(result)+'\n');
 }catch{process.stderr.write('API_CREDIT_LINUX_NEGATIVE_PROBE_UNKNOWN\n');process.exitCode=1;}

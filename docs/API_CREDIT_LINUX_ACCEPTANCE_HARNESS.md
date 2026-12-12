@@ -526,7 +526,10 @@ entry starts after an observed total-deadline expiry. Buyer and provider
 bootstrap use no more than the whole milliseconds remaining immediately
 before launch. Pipe readiness and terminal success are checked against the
 same deadline. A late event leaves the phase unknown even when the child exit
-code is zero. The original product byte limits
+code is zero. The service refusal probe charges its input reads and selection
+checks to its child budget. It checks the remaining time before opening a
+client, before sending each request and before reporting a successful sequence.
+The original product byte limits
 remain unchanged. The operator must choose an adequate outer task quota for
 all retained fixtures, source aliases, outputs and receipts before admission.
 
