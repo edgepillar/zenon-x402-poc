@@ -85,10 +85,8 @@ BUYER_SERVICE_PAUSE_SECONDS = BUYER_SERVICE_PAUSE_MS / 1000
 FUNDING_SUBMIT_INDEX = 2
 SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
 ELF_RUNTIME_TARGETS = {
-    "x86_64": (2, 1, 62), "i686": (1, 1, 3), "aarch64": (2, 1, 183),
-    "armv7l": (1, 1, 40), "armv8l": (1, 1, 40), "ppc64le": (2, 1, 21),
-    "ppc64": (2, 2, 21), "s390x": (2, 2, 22), "riscv64": (2, 1, 243),
-    "loongarch64": (2, 1, 258),
+    "x86_64": 62,
+    "aarch64": 183,
 }
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
@@ -221,26 +219,20 @@ def pin(data):
 
 
 def check_runtime_elf_header(header, size):
-    # ELF e_ident selects the header layout. The actual candidate bytes must
-    # describe a Linux or generic System V executable, including PIE.
-    require(len(header) >= 16 and header[:4] == b"\x7fELF" and header[6] == 1 and header[7] in (0, 3))
-    elf_class, byte_order = header[4:6]
-    require(elf_class in (1, 2) and byte_order in (1, 2))
-    word, program_entry_size = ("I", 32) if elf_class == 1 else ("Q", 56)
-    endian = "<" if byte_order == 1 else ">"
-    layout = struct.Struct(f"{endian}HHI{word * 3}IHHHHHH")
+    # The RPC server and ledger probe require x64 or arm64 Node on Linux.
+    # Both use little-endian ELF64, including for position-independent binaries.
+    require(len(header) >= 16 and header[:7] == b"\x7fELF\x02\x01\x01" and header[7] in (0, 3))
+    layout = struct.Struct("<HHIQQQIHHHHHH")
     header_size = 16 + layout.size
     require(len(header) >= header_size)
     file_type, machine, version, entry, program_offset, _, _, declared_header_size, entry_size, entry_count, *_ = (
         layout.unpack_from(header, 16))
-    require(file_type in (2, 3) and machine > 0 and version == 1 and entry > 0
-            and declared_header_size == header_size and entry_size == program_entry_size
+    require(file_type in (2, 3) and machine in ELF_RUNTIME_TARGETS.values() and version == 1 and entry > 0
+            and declared_header_size == header_size and entry_size == 56
             and entry_count > 0 and header_size <= program_offset
             and program_offset + entry_size * entry_count <= size)
     if sys.platform == "linux":
-        expected = ELF_RUNTIME_TARGETS.get(os.uname().machine)
-        if expected is not None:
-            require((elf_class, byte_order, machine) == expected)
+        require(machine == ELF_RUNTIME_TARGETS.get(os.uname().machine))
 
 
 def binary_pin(path):

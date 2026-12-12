@@ -344,8 +344,9 @@ The runner can check the selected manifest, runtime binary, source tree and
 text fixtures before native execution. Supply the manifest digest retained
 from the independent review. Before reading source and fixture files, the
 runner checks the Node file's owner-execute bit, ELF header and full reviewed
-digest in one pass. On recognized Linux architectures it also matches the
-file's class, byte order and machine to the host. It also encodes the exact
+digest in one pass. It accepts little-endian ELF64 for x86-64 or ARM64, the
+architectures supported by the RPC server and ledger probe, and requires a
+binary that matches the host when running on Linux. It also encodes the exact
 preflight request, rejects invalid UTF-8 or a request above the 16 MiB wire
 cap, and reports its encoded length as `preflightPayloadBytes`. It also
 checks the 106 buyer command frames, 105 reply frames and deferred receipt
