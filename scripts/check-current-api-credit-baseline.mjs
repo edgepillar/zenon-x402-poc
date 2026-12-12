@@ -107,10 +107,16 @@ function prepareObservation(commit) {
     const catalog = JSON.parse(raw);
     const sourceRows = catalog.rows.filter(row => row.path.startsWith('src/')).length;
     const packageRows = catalog.rows.filter(row => row.path.startsWith('node_modules/')).length;
-    const admission = supplemental.get(observation.supplementalSources[index].path)?.toString('utf8');
-    const bytes = admission?.match(/^const CATALOG_BYTES = ([0-9]+);/mu)?.[1];
-    const sha256 = admission?.match(/^const CATALOG_SHA256 = '([0-9a-f]{64})';/mu)?.[1];
-    if (bytes !== String(pin.bytes) || sha256 !== pin.sha256) throw new Error('Catalog admission changed');
+    const admission = supplemental.get(observation.supplementalSources[index].path)?.toString('utf8') ?? '';
+    const declarations = [
+      [/^const CATALOG = '([^'\r\n]+)';\r?$/gmu, entry.path],
+      [/^const CATALOG_BYTES = ([0-9]+);(?:[ \t]*\/\/[^\r\n]*)?\r?$/gmu, String(pin.bytes)],
+      [/^const CATALOG_SHA256 = '([0-9a-f]{64})';\r?$/gmu, pin.sha256],
+    ];
+    if (!declarations.every(([pattern, expected]) => {
+      const matches = [...admission.matchAll(pattern)];
+      return matches.length === 1 && matches[0][1] === expected;
+    })) throw new Error('Catalog admission changed');
     Object.assign(entry, pin, { sourceRows, packageRows, bareEdges: catalog.edges.length });
   }
   for (const source of observation.supplementalSources) {
