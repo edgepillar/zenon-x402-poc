@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { canonicalJson } from '../src/canonical.js';
+import { captureOriginalServiceRequestCustody } from '../src/service-credit-original-request-custody-contract.js';
+import { captureApiCreditRecordedResultInspection } from '../src/api-credit-recorded-result-inspection.js';
 import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
 
 const storeUrl = new URL('../src/service-credit-sqlite-store.js', import.meta.url).href;
@@ -251,7 +253,8 @@ function durableStore(t, inode, testHooks = {}) {
   function runInput(id) {
     const request = {
       modelVersion: SERVICE_CREDIT_MODEL_VERSION, grantId, requestId: `request.${id}`,
-      method: 'POST', routeId: 'lookup', canonicalBodyDigest: digest('b'),
+      method: 'POST', routeId: 'service-credit.execute.v1',
+      canonicalBodyDigest: 'sha256:' + createHash('sha256').update('').digest('hex'),
       selectedContentType: 'application/json', maxCostUnits: 1,
     };
     return { request, selectedDurationMs: 1_000 };
@@ -260,8 +263,36 @@ function durableStore(t, inode, testHooks = {}) {
   return { store, trace, calls, prepare, runInput, config, advance(ms) { time += ms; } };
 }
 
+// Use the actual committed request and execution from the in-memory store.
+// Payer history and backend admission are declared, with no local response.
+function inspectStoredResponse(store, request) {
+  const { grantId, requestId } = request;
+  const funding = Object.freeze({
+    paymentHash: '1'.repeat(64), network: 'zenon:mock', fundingResourceUrl: 'https://provider.example/fund',
+  });
+  const original = captureOriginalServiceRequestCustody({
+    originalRequestJson: JSON.stringify(request), originalBodyBase64: '',
+    serviceResourceUrl: 'https://provider.example/service-credit/v1/execute',
+  }, funding);
+  const stored = store.getOriginalRequestExecutionSnapshot(request);
+  return captureApiCreditRecordedResultInspection(Object.freeze({
+    status: 'CLIENT_RECONCILIATION_REQUIRED',
+    authority: 'NONE', mayStartPayment: false, maySignPayment: false, mayDispatchService: false,
+    deliveryConfirmed: false, serviceDelivery: 'NOT_ESTABLISHED',
+    local: Object.freeze({ original, funding, responseObservation: null, responseStatus: 'NOT_OBSERVED' }),
+    backend: Object.freeze({
+      status: 'CACHED_SUCCESS', revision: stored.revision, originalRequest: stored.request,
+      execution: stored.execution, cachedResult: stored.request.cachedResult,
+      executionAuthorized: false, paymentAuthorized: false, signingAuthorized: false, deliveryStatus: 'NOT_ESTABLISHED',
+    }),
+  }), Object.freeze({
+    requestKey: Object.freeze({ grantId, requestId }), fundingResourceUrl: funding.fundingResourceUrl,
+    expectedCheckpointPins: Object.freeze({ binding: Object.freeze({ paymentHash: funding.paymentHash }) }),
+  }));
+}
+
 test('100 durable calls validate each read and each changed ledger once, including exact replay', t => {
-  const { store, calls, prepare, trace, config } = durableStore(t, 251n);
+  const { store, calls, prepare, runInput, trace, config } = durableStore(t, 251n);
   const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
   function countRestores() {
     const count = restores.callCount();
@@ -314,6 +345,19 @@ test('100 durable calls validate each read and each changed ledger once, includi
   store.close();
   const reopened = Store.openExisting(config);
   t.after(() => reopened.close());
+  const readStart = trace.length;
+  for (let id = 100; id > 0; id--) {
+    const inspected = inspectStoredResponse(reopened, runInput(id).request);
+    assert.equal(inspected.requestId, `request.${id}`);
+    assert.equal(inspected.cachedResult.resultCode, `completed.${id}`);
+    assert.equal(inspected.source, 'BACKEND_CACHE');
+    assert.equal(inspected.responseJson, null);
+    assert.equal(inspected.localReconciliationRequired, true);
+    assert.equal(inspected.mayDispatchService, false);
+  }
+  assert.equal(trace.slice(readStart).filter(event => event === 'BEGIN').length, 100);
+  assert.equal(trace.slice(readStart).includes('BEGIN IMMEDIATE'), false);
+  assert.equal(trace.slice(readStart).includes('update'), false);
   assert.deepEqual(reopened.getDurableLedgerSnapshot(), snapshot);
   assert.deepEqual(calls, { now: 300, price: 100 });
 });
