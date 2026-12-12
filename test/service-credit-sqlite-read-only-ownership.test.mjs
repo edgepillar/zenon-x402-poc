@@ -212,7 +212,7 @@ test('the maximum offer count rolls back excess admission and preserves replay',
   }
 });
 
-function durableStore(t, inode, testHooks = {}) {
+function durableStore(t, inode, testHooks = {}, { capacity = 100, twoHolders = false } = {}) {
   const start = 2_000_000_000_000;
   const digest = value => 'sha256:' + value.repeat(64);
   const scope = {
@@ -222,7 +222,7 @@ function durableStore(t, inode, testHooks = {}) {
   };
   const model = new InMemoryServiceCreditModel({ deriveCost, now: () => start });
   model.registerOffer({ ...scope, modelVersion: SERVICE_CREDIT_MODEL_VERSION, costPolicyId: 'fixed' });
-  const { grantId } = model.activateGrantFromTrustedRecord({
+  const activation = {
     ...scope, activationVersion: 1, authorityProfileId: 'authority.mock.reference',
     authorityProfileVersion: 1, verifierVersion: 1, authorityRecordDigest: digest('d'),
     sourceSettlementId: 'settlement', transactionId: 'mocktx:' + '1'.repeat(64),
@@ -234,7 +234,12 @@ function durableStore(t, inode, testHooks = {}) {
     paymentIntentDigest: digest('1'), grantFundingCommitment: digest('3'),
     evidenceState: 'MOMENTUM_INCLUDED',
     confirmationPolicy: { policyId: 'mock.momentum-included', policyVersion: 1, minimumConfirmations: 1 },
-  });
+  };
+  const { grantId } = model.activateGrantFromTrustedRecord(activation);
+  const otherGrant = twoHolders ? model.activateGrantFromTrustedRecord({
+    ...activation, holderId: 'other.holder', payer: 'other.holder', capabilityCommitment: digest('b'),
+    sourceSettlementId: 'other.settlement', transactionId: 'mocktx:' + '2'.repeat(64),
+  }) : null;
   const trace = useDatabase({ readOnly: false, state: model.exportState(), compoundWrites: true });
   const calls = { now: 0, price: 0 };
   let time = start;
@@ -247,7 +252,7 @@ function durableStore(t, inode, testHooks = {}) {
   const store = Store.openExisting(config);
   t.after(() => store.close());
   store.initializeDurableExecution({
-    expectedRevision: 0, ledgerId: 'ledger.local', capacity: 100,
+    expectedRevision: 0, ledgerId: 'ledger.local', capacity,
     policy: { policyId: 'execution.fixed', policyVersion: 1, maxDurationMs: 5_000 },
   });
   function runInput(id) {
@@ -260,7 +265,7 @@ function durableStore(t, inode, testHooks = {}) {
     return { request, selectedDurationMs: 1_000 };
   }
   const prepare = (expectedRevision, id) => store.prepareDurableExecution({ expectedRevision, ...runInput(id) });
-  return { store, trace, calls, prepare, runInput, config, advance(ms) { time += ms; } };
+  return { store, trace, calls, prepare, runInput, config, otherGrant, advance(ms) { time += ms; } };
 }
 
 // Use the actual committed request and execution from the in-memory store.
@@ -523,8 +528,9 @@ test('a revision change while arming the deadline retires the owner before dispa
   assert.equal(trace.filter(event => event === 'update').length, 4);
 });
 
-test('overlapping owners defer fresh work, replay the winner and charge only an explicit second original', async t => {
-  const { store, config, runInput, trace, calls } = durableStore(t, 267n);
+async function overlap(t, twoHolders) {
+  const { store, config, runInput, trace, calls, otherGrant } =
+    durableStore(t, twoHolders ? 271n : 267n, {}, { twoHolders });
   const other = Store.openExisting(config);
   t.after(() => other.close());
   const runtime = { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} };
@@ -539,11 +545,15 @@ test('overlapping owners defer fresh work, replay the winner and charge only an 
     execute() { starts.push('second'); return { resultCode: 'second' }; },
   });
   const original = runInput(1);
-  const next = runInput(2);
+  const next = twoHolders
+    ? { ...original, request: { ...original.request, grantId: otherGrant.grantId } }
+    : runInput(2);
   const running = first.run(original);
   try {
     const before = other.getDurableLedgerSnapshot();
-    assert.equal(before.ledger.state.grants[0].heldUnits, 1);
+    for (const grant of before.ledger.state.grants) {
+      assert.equal(grant.heldUnits, grant.grantId === original.request.grantId ? 1 : 0);
+    }
     assert.equal(before.execution.executionState.executions[0].fencePhase, 'MAY_HAVE_STARTED');
     const offset = trace.length;
     for (const input of [original, next]) {
@@ -565,18 +575,84 @@ test('overlapping owners defer fresh work, replay the winner and charge only an 
   assert.deepEqual(await second.run(original), { status: 'CACHED_SUCCESS', cachedResult: winner.cachedResult });
   assert.deepEqual(other.getDurableLedgerSnapshot(), committed);
   assert.deepEqual(starts, ['first']);
-  assert.equal((await second.run(next)).status, 'SUCCEEDED');
+  const completed = await second.run(next);
+  assert.equal(completed.status, 'SUCCEEDED');
+  assert.equal(completed.cachedResult.resultCode, 'second');
+  assert.deepEqual(await second.run(next), { status: 'CACHED_SUCCESS', cachedResult: completed.cachedResult });
+  assert.deepEqual(await second.run(original), { status: 'CACHED_SUCCESS', cachedResult: winner.cachedResult });
   await assert.rejects(first.run(next), { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' });
   await first.close();
   await second.close();
   const { ledger } = other.getDurableLedgerSnapshot();
-  const [grant] = ledger.state.grants;
   assert.deepEqual(starts, ['first', 'second']);
-  assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [123, 0, 2]);
+  assert.equal(ledger.state.grants.length, twoHolders ? 2 : 1);
+  for (const grant of ledger.state.grants) {
+    assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits],
+      twoHolders ? [124, 0, 1] : [123, 0, 2]);
+  }
   assert.equal(ledger.revision, 7);
   assert.equal(calls.price, 2);
   assert.equal(trace.filter(event => event === 'update').length, 7);
-});
+}
+
+test('overlapping owners defer fresh work, replay the winner and charge only an explicit second original',
+  t => overlap(t, false));
+test('overlapping holders with the same request ID replay only their own result and debit',
+  t => overlap(t, true));
+
+for (const [state, inode, capacity] of [['sealed', 269n, 100], ['full', 270n, 1]]) {
+  test(`a ${state} generation classifies both holders without requesting a writer`, async t => {
+    const { store, config, runInput, trace, calls, otherGrant } =
+      durableStore(t, inode, {}, { capacity, twoHolders: true });
+    const runtime = { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} };
+    const original = runInput(1);
+    let starts = 0;
+    const execute = () => {
+      starts++;
+      if (state === 'sealed') throw new Error('declared outcome loss');
+      return { resultCode: 'first.holder' };
+    };
+    const first = createOwner({ store, deadlineRuntime: runtime, execute });
+    const outcome = await first.run(original);
+    assert.equal(outcome.status, state === 'sealed' ? 'OUTCOME_UNKNOWN' : 'SUCCEEDED');
+    await first.close();
+    const before = store.getDurableLedgerSnapshot();
+    const effects = { ...calls };
+    assert.equal(before.execution.executionState.generation.state, state === 'sealed' ? 'SEALED' : 'OPEN');
+    const charged = before.ledger.state.grants.find(row => row.grantId === original.request.grantId);
+    assert.deepEqual([charged.availableUnits, charged.heldUnits, charged.consumedUnits],
+      state === 'sealed' ? [124, 1, 0] : [124, 0, 1]);
+    store.close();
+    const reopened = Store.openExisting(config);
+    t.after(() => reopened.close());
+    const reader = createOwner({ store: reopened, deadlineRuntime: runtime, execute });
+    t.after(() => reader.close());
+    const offset = trace.length;
+    const other = { ...original, request: { ...original.request, grantId: otherGrant.grantId } };
+    const expectedRevision = before.execution.revision;
+    assert.deepEqual(reopened.readDurableExecutionPreparation({ ...other, expectedRevision: expectedRevision - 1 }),
+      { disposition: 'STALE', revision: expectedRevision, request: null, execution: null });
+    assert.throws(() => reopened.readDurableExecutionPreparation({ ...other, expectedRevision }), {
+      code: state === 'sealed' ? 'SERVICE_CREDIT_STORE_EXECUTION_GENERATION_SEALED' : 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED',
+    });
+    for (const input of [runInput(2), other]) {
+      assert.deepEqual(await reader.run(input), { status: 'RECOVERY_REQUIRED', cachedResult: null });
+    }
+    await assert.rejects(reader.run({ ...other, selectedDurationMs: 5_001 }),
+      { code: 'SERVICE_CREDIT_DURABLE_OWNER_INVALID_INPUT' });
+    await assert.rejects(reader.run({ ...original, selectedDurationMs: 999 }),
+      { code: 'SERVICE_CREDIT_DURABLE_OWNER_CONFLICT' });
+    assert.deepEqual(await reader.run(original), {
+      status: state === 'sealed' ? 'OUTCOME_UNKNOWN' : 'CACHED_SUCCESS', cachedResult: outcome.cachedResult,
+    });
+    assert.deepEqual(reopened.getDurableLedgerSnapshot(), before);
+    const second = before.ledger.state.grants.find(row => row.grantId === otherGrant.grantId);
+    assert.deepEqual([second.availableUnits, second.heldUnits, second.consumedUnits], [125, 0, 0]);
+    assert.equal(starts, 1);
+    assert.deepEqual(calls, effects);
+    assert.deepEqual(trace.slice(offset).filter(sql => sql === 'BEGIN IMMEDIATE' || sql === 'update'), []);
+  });
+}
 
 test('pre-start cancellation failure keeps the debit held across replay by a new owner', async t => {
   const { store, config, runInput, calls, trace } = durableStore(t, 268n);
