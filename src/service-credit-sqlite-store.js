@@ -916,6 +916,19 @@ export function findDurableExecutionByRequest(executionState, grantId, requestId
   return findRequestRecord(executionState.executions, { grantId, requestId }, execution => execution.request);
 }
 
+function freshPreparationBlocker(state) {
+  if (state.generation.state === 'SEALED') return 'SERVICE_CREDIT_STORE_EXECUTION_GENERATION_SEALED';
+  if (state.executions.length >= state.capacity) return 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED';
+  return hasNonterminalExecution(state) ? 'UNRESOLVED_EXECUTION' : null;
+}
+
+/** Select a deferred read from the validated snapshot. Only the transaction
+ * can classify the request, after checking the revision and original terms. */
+export function canReadDurableExecutionPreparation(state, request) {
+  return findDurableExecutionByRequest(state, request.grantId, request.requestId) !== null
+    || freshPreparationBlocker(state) !== null;
+}
+
 function findDurableExecution(executionState, executionId) {
   for (let index = 0; index < executionState.executions.length; index += 1) {
     if (executionState.executions[index].executionId === executionId) {
@@ -1555,23 +1568,16 @@ export class ServiceCreditSqliteStore {
             }),
           };
         }
-        const pending = hasNonterminalExecution(executionState);
-        if (inspectOnly && !pending) return null;
+        const blocker = freshPreparationBlocker(executionState);
+        if (inspectOnly && blocker === null) return null;
         if (input.selectedDurationMs > executionState.policy.maxDurationMs) {
           failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
         }
         if (existingRequest !== null) {
           failStore('SERVICE_CREDIT_STORE_EXECUTION_INVALID_TRANSITION');
         }
-        if (executionState.generation.state === 'SEALED') {
-          failStore('SERVICE_CREDIT_STORE_EXECUTION_GENERATION_SEALED');
-        }
-        if (executionState.executions.length >= executionState.capacity) {
-          failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
-        }
-        if (pending) {
-          throw fixedModelFailure('UNRESOLVED_EXECUTION');
-        }
+        if (blocker === 'UNRESOLVED_EXECUTION') throw fixedModelFailure(blocker);
+        if (blocker !== null) failStore(blocker);
         wallClockStartMs = this.#captureTrustedNow();
         if (!NUMBER_IS_SAFE_INTEGER(wallClockStartMs + input.selectedDurationMs)) {
           failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');

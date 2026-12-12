@@ -2215,8 +2215,8 @@ test('a SQLite writer lock refuses first preparation without retiring its conten
   assert.equal(ledger.store.getDurableExecutionSnapshot().revision, before.revision + 3);
 });
 
-test('a SQLite reserved writer leaves the exact committed replay readable after reopen', async t => {
-  const ledger = initializedLedger(t, { configuration: { busyTimeoutMs: 20 } });
+async function observeCommittedReplayUnderWriterLock(t, capacity) {
+  const ledger = initializedLedger(t, { capacity, configuration: { busyTimeoutMs: 20 } });
   const input = { request: request(ledger.activeGrant.grantId), selectedDurationMs: 1_000 };
   const owner = createDurableServiceCreditExecutionOwner({
     store: ledger.store,
@@ -2278,7 +2278,7 @@ test('a SQLite reserved writer leaves the exact committed replay readable after 
       ...input,
       request: { ...input.request, requestId: 'request.owner.unrecorded' },
     }), { status: 'RECOVERY_REQUIRED', cachedResult: null });
-    assert.equal(attempted.at(-1), 'prepareDurableExecution');
+    assert.equal(attempted.at(-1), capacity === 1 ? 'readDurableExecutionPreparation' : 'prepareDurableExecution');
     assert.equal(attempted.length, 4);
     assert.deepEqual(reopened.getDurableExecutionSnapshot(), before);
   } finally {
@@ -2289,7 +2289,12 @@ test('a SQLite reserved writer leaves the exact committed replay readable after 
   const grantView = reopened.getGrant(ledger.activeGrant.grantId);
   assert.equal(grantView.consumedUnits, 2);
   assert.equal(grantView.heldUnits, 0);
-});
+}
+
+test('a SQLite reserved writer leaves the exact committed replay readable after reopen',
+  t => observeCommittedReplayUnderWriterLock(t, 8));
+test('a full SQLite execution history refuses fresh work under a reserved writer without a write attempt',
+  t => observeCommittedReplayUnderWriterLock(t, 1));
 
 test('a SQLite reserved writer preserves V2 in-flight recovery and conflict results', async t => {
   let startedPreparations = 0;
@@ -2322,13 +2327,13 @@ test('a SQLite reserved writer preserves V2 in-flight recovery and conflict resu
     selectedDurationMs: input.selectedDurationMs,
   };
 
-  async function observeUnderWriterLock(fencePhase) {
+  async function observeUnderWriterLock(fencePhase, originalStatus = 'RECOVERY_REQUIRED') {
     const before = ledger.store.getDurableExecutionSnapshot();
     assert.equal(before.executionState.executions[0].fencePhase, fencePhase);
     const writer = new DatabaseSync(ledger.config.databasePath);
     try {
       writer.exec('BEGIN IMMEDIATE');
-      assert.deepEqual(await contender.run(input), { status: 'RECOVERY_REQUIRED', cachedResult: null });
+      assert.deepEqual(await contender.run(input), { status: originalStatus, cachedResult: null });
       await expectRejectedCode(contender.run({ ...input, selectedDurationMs: 1_001 }),
         'SERVICE_CREDIT_DURABLE_OWNER_CONFLICT');
       assert.deepEqual(await contender.run(other), { status: 'RECOVERY_REQUIRED', cachedResult: null });
@@ -2347,7 +2352,12 @@ test('a SQLite reserved writer preserves V2 in-flight recovery and conflict resu
   });
   assert.equal(fenced.disposition, 'APPLIED');
   await observeUnderWriterLock('MAY_HAVE_STARTED');
-  assert.deepEqual(attempted, ['prepareDurableExecution', ...Array(6).fill('readDurableExecutionPreparation')]);
+  const unknown = ledger.store.markDurableExecutionUnknown({
+    expectedRevision: fenced.revision, executionId: fenced.execution.executionId, reason: 'LOST_CONTROL',
+  });
+  assert.equal(unknown.winner, 'OUTCOME_UNKNOWN');
+  await observeUnderWriterLock('MAY_HAVE_STARTED', 'OUTCOME_UNKNOWN');
+  assert.deepEqual(attempted, ['prepareDurableExecution', ...Array(9).fill('readDurableExecutionPreparation')]);
 });
 
 test('real-process SQLite contention admits exactly one fresh callback fence winner', async t => {

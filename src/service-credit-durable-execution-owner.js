@@ -2,11 +2,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { types as utilTypes } from 'node:util';
 import {
   createServiceCreditExecutionPreparationOwner,
-  hasNonterminalExecution,
 } from './service-credit-execution-revision-owner.js';
 
 import {
-  findDurableExecutionByRequest,
+  canReadDurableExecutionPreparation,
   ServiceCreditSqliteStore,
   ServiceCreditSqliteStoreError,
 } from './service-credit-sqlite-store.js';
@@ -1239,11 +1238,7 @@ export function createDurableServiceCreditExecutionOwner(options) {
         ]);
       }
 
-      // A replay or a request blocked by pending work needs no writer
-      // reservation. The selected transaction checks the same revision again.
-      const readOnlyPreparation = findDurableExecutionByRequest(
-        snapshot.executionState, input.request.grantId, input.request.requestId,
-      ) !== null || hasNonterminalExecution(snapshot.executionState);
+      const readOnlyPreparation = canReadDurableExecutionPreparation(snapshot.executionState, input.request);
       const preparationOperation = readOnlyPreparation ? 'readDurableExecutionPreparation' : 'prepareDurableExecution';
       const preparedValue = invokeStore(preparationOperation, [{
         expectedRevision: snapshot.revision,

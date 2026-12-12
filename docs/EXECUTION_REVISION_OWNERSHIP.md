@@ -16,10 +16,14 @@ uses a deferred transaction to check the same revision, request terms and
 selected duration against the linked prepared or terminal record. The read
 cannot reserve credit or enter the callback. When the snapshot contains
 nonterminal work for a different request, the same read transaction classifies
-the contender without taking a writer reservation. If neither record exists
-at the expected revision, the read reports an invariant failure. A new request
-with no pending execution uses the atomic preparation path. Explicit restart
-recovery resolves a pending execution if its runtime has stopped. The explicit
+the contender without taking a writer reservation. A sealed generation or
+one at its execution limit also refuses new work in a deferred read.
+The store checks for an existing original first. This preserves its cached
+result, unknown outcome or conflict even when every slot is occupied.
+If no matching execution or blocking condition exists at the expected
+revision, the inspection reports an invariant failure. A new request with
+an available slot and no pending work uses the atomic preparation path.
+Explicit restart recovery resolves a pending execution if its runtime has stopped. The explicit
 `claimDurableExecutionOwnership` operation remains available for legacy
 callers and is separate from the durable runtime's request path.
 
@@ -46,9 +50,10 @@ checks that no transaction started and the original file is still selected.
 One deferred read can classify an existing original at the expected revision.
 An exact terminal original retains its recorded outcome. An exact in-flight
 original returns `RECOVERY_REQUIRED`, and a changed request or duration
-retains its conflict error. An otherwise eligible request blocked by
-another nonterminal execution also requires recovery. If the read finds
-neither a matching record nor pending work, the busy refusal stays in force.
+retains its conflict error. A fresh request blocked by pending work,
+a sealed generation or a full execution history retains its specific
+store refusal. If the read finds no matching record or blocker, the busy
+refusal stays in force.
 A later explicit request from an unclaimed contender starts from a new
 snapshot. The read can fail if the writer blocks readers. Failures inside a
 write transaction follow the existing uncertainty rules.
@@ -99,6 +104,12 @@ Native cross-process and full OWNER_FENCING acceptance remain OPEN.
 The DATA entry uses the actual revision controller and pure SQL claim selector
 with declared synchronous memory CAS ports. Credit-model composition uses the
 real in-memory ledger. Neither supplies actual SQLite or native-owner evidence.
+The in-memory store tests also overlap two holders using the same request ID
+on separate grants. The second holder must explicitly retry after the first
+finishes. Each grant then has one debit and replays its own result. The
+sealed and full cases check that fresh work attempts no writer reservation
+and leaves both balances intact. The separate reserved-writer cases in
+`test/service-credit-durable-execution-owner.test.js` require real SQLite.
 Those bindings require separate native qualification. The approved hosted
 108-control profile and its 22 inputs remain unchanged; new local cases are
 outside that hosted selection. No installation, SDK, socket, signature, nonce,
