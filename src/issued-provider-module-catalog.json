@@ -2751,8 +2751,8 @@
     },
     {
       "path": "src/service-credit-execution-contract.js",
-      "bytes": 32909,
-      "sha256": "df6308bca837fb24764b23d6ffcf2ca48394ff799b83756da8824813d54527e6",
+      "bytes": 32695,
+      "sha256": "7471c8d826687d5877816db9693acebe8bfdb1fc3cac8106f91baf6ec674edc0",
       "format": "module"
     },
     {
