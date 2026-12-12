@@ -11,13 +11,12 @@ function check(id,run){checks.push({id,run});}
 function deep(v){if(v!==null&&typeof v==='object'){for(const x of Object.values(v))deep(x);F(v);}return v;}
 function deferred(){let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
 async function fixture(options={}){
- const f=await provider(options.provider??{}),s={loads:0,outcomeReads:0,lookups:0,admissions:0,resultAdmissions:0,closeCalls:0,identity:null};let owner;
+ const f=await provider(options.provider??{}),s={fundingReads:0,lookups:0,admissions:0,resultAdmissions:0,closeCalls:0,identity:null,trace:[]};let owner;
  const port=F({providerSnapshot:F(()=>options.view?options.view(f,owner,s):f.root.snapshot()),providerClose:F(()=>{s.closeCalls++;return options.close?options.close(f,owner,s):f.root.close();}),
-  loadBound:F(()=>{s.loads++;return options.load?options.load(f,owner,s):f.f.s.rows;}),
-  readOfficialOutcome:F(()=>{s.outcomeReads++;return options.outcome?options.outcome(f,owner,s):f.f.s.raw;}),
-  readOriginalFundingGrant:F(identity=>{s.lookups++;s.identity=identity;return options.lookup?options.lookup(f,owner,s,identity):f.ledger.m.readOriginalFundingGrant(identity);}),
-  admitCommittedServiceGrant:F(id=>{s.admissions++;return options.admit?options.admit(f,owner,s,id):f.root.admitCommittedServiceGrant(id);}),
-  admitCommittedServiceGrantResults:F(id=>{s.resultAdmissions++;return options.admitResults?options.admitResults(f,owner,s,id):f.root.admitCommittedServiceGrant(id,'RECORDED_RESULT_ONLY');}),
+  readBoundOfficialSnapshot:F(()=>{s.fundingReads++;s.trace.push('funding');return options.fundingSnapshot?options.fundingSnapshot(f,owner,s):F({rows:f.f.s.rows,outcome:f.f.s.raw});}),
+  readOriginalFundingGrant:F(identity=>{s.lookups++;s.trace.push('grant');s.identity=identity;return options.lookup?options.lookup(f,owner,s,identity):f.ledger.m.readOriginalFundingGrant(identity);}),
+  admitCommittedServiceGrant:F(id=>{s.admissions++;s.trace.push('admit');return options.admit?options.admit(f,owner,s,id):f.root.admitCommittedServiceGrant(id);}),
+  admitCommittedServiceGrantResults:F(id=>{s.resultAdmissions++;s.trace.push('admit-results');return options.admitResults?options.admitResults(f,owner,s,id):f.root.admitCommittedServiceGrant(id,'RECORDED_RESULT_ONLY');}),
  });
  const c=f.config.funding.intake,configuration={expectation:f.f.x.expected,selection:c.selection,resourceUrl:c.resourceUrl,maximumPendingReconciliations:f.config.funding.official.maxPendingReconciliations,port};
  if(options.configure)options.configure(configuration);owner=create(configuration);return {...f,owner,t:s,configuration};
@@ -25,18 +24,41 @@ async function fixture(options={}){
 async function known(options={}){const f=await fixture(options);f.ledger.activate();return f;}
 async function held(f){assert.throws(()=>f.owner.admitOriginalCommittedServiceGrant());assert.equal(f.owner.snapshot().held,true);await assert.rejects(f.owner.close());}
 
-check('original-grant-admission-capture-is-inert-and-refuses-extra-or-aliased-ports',async()=>{const f=await fixture();assert.equal(f.t.loads+f.t.lookups+f.t.admissions,0);assert.throws(()=>create({...f.configuration,extra:true}));assert.throws(()=>create({...f.configuration,port:{...f.configuration.port,readOriginalFundingGrant:f.configuration.port.providerClose}}));await f.owner.close();});
+check('original-grant-admission-capture-is-inert-and-refuses-extra-or-aliased-ports',async()=>{const f=await fixture();assert.equal(f.t.fundingReads+f.t.lookups+f.t.admissions,0);assert.throws(()=>create({...f.configuration,extra:true}));assert.throws(()=>create({...f.configuration,port:{...f.configuration.port,readOriginalFundingGrant:f.configuration.port.providerClose}}));await f.owner.close();});
+check('original-grant-inspection-and-admission-join-funding-at-each-boundary', async () => {
+  const f = await known();
+  assert.equal(f.owner.inspectOriginalCommittedServiceGrant().status, 'RECORDED');
+  assert.deepEqual(f.t.trace, ['funding', 'grant', 'funding']);
+  f.t.trace.length = 0;
+  assert.equal(f.owner.admitOriginalCommittedServiceGrantResults().serviceMode, 'RECORDED_RESULT_ONLY');
+  assert.deepEqual(f.t.trace, ['funding', 'grant', 'funding', 'admit-results', 'funding']);
+  await f.owner.close();
+});
+check('original-grant-admission-refuses-an-unjoined-or-opaque-funding-read', async () => {
+  let getterCalls = 0;
+  const f = await known({ fundingSnapshot(base) {
+    return F({ rows: base.f.s.rows, get outcome() { getterCalls++; throw Error('unexpected reader'); } });
+  } });
+  const split = { ...f.configuration.port, loadBound: F(() => f.f.s.rows), readOfficialOutcome: F(() => f.f.s.raw) };
+  delete split.readBoundOfficialSnapshot;
+  assert.throws(() => create({ ...f.configuration, port: split }));
+  await held(f);
+  assert.equal(getterCalls, 0);
+  assert.equal(f.t.lookups + f.t.admissions, 0);
+  assert.equal(f.t.fundingReads, 1);
+  assert.equal(f.t.closeCalls, 1);
+});
 check('original-grant-admission-takes-no-caller-grant-or-payment-argument',async()=>{const f=await known();assert.throws(()=>f.owner.admitOriginalCommittedServiceGrant('grant_'+'a'.repeat(64)));assert.equal(f.t.lookups,0);assert.equal(f.t.admissions,0);await f.owner.close();});
 check('original-grant-admission-derives-all-original-identity-pins-from-retained-header',async()=>{const f=await known(),r=f.owner.admitOriginalCommittedServiceGrant();assert.equal(r.status,'ADMITTED');assert.equal(f.t.identity.transactionId,'zenontx:'+f.root.snapshot().binding.transactionHash);assert.equal(r.history.authority,'NONE');assert.equal(r.history.mayActivateGrant,false);assert.equal(f.t.admissions,1);assert.equal(f.s.sessions,1);await f.owner.close();});
 check('original-grant-admission-not-recorded-keeps-funding-and-ledger-unchanged',async()=>{const f=await fixture(),before=canonicalJson(f.ledger.m.exportState()),r=f.owner.admitOriginalCommittedServiceGrant();assert.equal(r.status,'NOT_READY');assert.equal(r.history.status,'NOT_RECORDED');assert.equal(f.t.admissions,0);assert.equal(f.s.sessions,0);assert.equal(canonicalJson(f.ledger.m.exportState()),before);assert.equal(f.f.s.SDK,0);await f.owner.close();});
 check('original-grant-admission-known-absence-is-bounded-and-never-activates',async()=>{const f=await fixture();for(let i=0;i<16;i++)assert.equal(f.owner.admitOriginalCommittedServiceGrant().status,'NOT_READY');assert.throws(()=>f.owner.admitOriginalCommittedServiceGrant());assert.equal(f.t.lookups,16);assert.equal(f.t.admissions,0);assert.equal(f.owner.snapshot().held,false);assert.equal(f.owner.snapshot().grantActivations,0);await f.owner.close();});
-check('original-grant-admission-pending-exhausted-and-inflight-never-enter-lookup',async()=>{for(const phase of ['PENDING','EXHAUSTED','FIRST_IN_FLIGHT','OBSERVATION_IN_FLIGHT']){const f=await fixture({provider:{phase}});assert.equal(f.owner.admitOriginalCommittedServiceGrant().status,'NOT_READY');assert.equal(f.t.loads+f.t.lookups+f.t.admissions,0);await f.owner.close();}});
+check('original-grant-admission-pending-exhausted-and-inflight-never-enter-lookup',async()=>{for(const phase of ['PENDING','EXHAUSTED','FIRST_IN_FLIGHT','OBSERVATION_IN_FLIGHT']){const f=await fixture({provider:{phase}});assert.equal(f.owner.admitOriginalCommittedServiceGrant().status,'NOT_READY');assert.equal(f.t.fundingReads+f.t.lookups+f.t.admissions,0);await f.owner.close();}});
 check('original-grant-admission-bound-only-selection-cannot-enter-grant-history', async () => {
   const f = await fixture({ provider: { phase: 'NOT_RECORDED' } });
   assert.equal(f.owner.inspectOriginalCommittedServiceGrant().status, 'NOT_READY');
   assert.equal(f.owner.admitOriginalCommittedServiceGrant().status, 'NOT_READY');
   assert.equal(f.owner.admitOriginalCommittedServiceGrantResults().status, 'NOT_READY');
-  assert.equal(f.t.loads + f.t.outcomeReads + f.t.lookups + f.t.admissions + f.t.resultAdmissions, 0);
+  assert.equal(f.t.fundingReads + f.t.lookups + f.t.admissions + f.t.resultAdmissions, 0);
   await f.owner.close();
 });
 check('original-grant-admission-independent-outcome-pin-precedes-lookup',async()=>{const f=await known({configure(c){c.expectation={...c.expectation,outcomeRecordDigest:'sha256:'+'0'.repeat(64)};}});await held(f);assert.equal(f.t.lookups,0);});

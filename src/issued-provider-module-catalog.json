@@ -2505,8 +2505,8 @@
     },
     {
       "path": "src/issued-original-grant-admission-owner.js",
-      "bytes": 14945,
-      "sha256": "fd5cd8ecd1e18a6c5802823cbafc7eeb55726545193fff25f1afc9b79d1f8b2f",
+      "bytes": 14871,
+      "sha256": "8a27849b6ff1332f3eb4a727b359285c7c4816374e7136ea3c30d5a17cbb4d9a",
       "format": "module"
     },
     {
@@ -2931,8 +2931,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-native-recovery-application.js",
-      "bytes": 8087,
-      "sha256": "01e7a8d1b81e0a48252c75056e269fbbe8e9d7ac78f9b1f4c4bce6325cf40f7a",
+      "bytes": 7495,
+      "sha256": "2c9231315361c2955fbbb516c10176a52bd9b8e8fdff9dabc1d751bcf3cfd347",
       "format": "module"
     },
     {

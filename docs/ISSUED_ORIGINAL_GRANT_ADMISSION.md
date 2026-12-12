@@ -18,23 +18,24 @@ contract. Query/history alone still grants no service or activation authority.
    open recorded provider with retained BOUND, official SETTLED and no service
    session. PENDING, EXHAUSTED and in-flight official history remain NOT_READY;
    they never trigger lookup, settlement or grant activation.
-2. Check the independently selected full BOUND-row and outcome digests before
-   parsing or lookup. Validate the same issued frame, selection, route, original
-   header/publication and persisted observation policy. Full BOUND rows surround
-   the outcome read.
+2. Read the BOUND row and official outcome in one intake snapshot with the
+   same fixed reader used at provider restore. Check the independent digests
+   and validate the issued frame, selection, route, original header/publication
+   and persisted observation policy before grant lookup.
 3. Derive the existing 14-field original-funding identity from those exact
    retained bytes. Match transaction, chain, asset, amount, payee, holder and
    original intent/data. Retain resource, requirement and funding commitments.
    No supplied grant ID, similar payment or new checkpoint replaces this source.
 4. Invoke only the fixed actual `readOriginalFundingGrant` prototype method.
-   Validate its NONE-authority historical result and recheck the complete
-   original rows/outcome/provider. NOT_RECORDED or stored inactive history is
-   NOT_READY. At most 16 explicit local attempts are admitted per owner.
-5. For a recorded ACTIVE grant, claim the one admission entry before calling
-   the existing `admitCommittedServiceGrant`. That controller rechecks original
+   Validate its NONE-authority historical result, re-read the joined funding
+   snapshot and recheck provider readiness. A missing grant remains NOT_READY.
+   At most 16 explicit local attempts are admitted per owner.
+5. For a recorded grant, claim the one admission entry before calling the
+   existing committed-grant route. Inactive grants can serve only recorded
+   results. That controller rechecks original
    outcome and reads the actual full grant record before opening the scoped
    session. Check its exact return, provider admission state and original
-   history again before returning local ADMITTED metadata.
+   history with a fresh joined snapshot before returning local ADMITTED metadata.
 
 The historical lookup never refreshes expiry, prices or units. Live validity is
 still the existing actual grant/session admission's responsibility. Zero
