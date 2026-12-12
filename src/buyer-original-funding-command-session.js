@@ -1,8 +1,10 @@
 import { types as utilTypes } from 'node:util';
 import { createServiceCreditBoundedCloseCompletion } from './service-credit-bounded-close-completion.js';
+import { isApiCreditHandoffPaymentHashRefusal } from './api-credit-funding-grant-recovery-application.js';
 import {
   captureBuyerOriginalFundingCommandLimits, captureBuyerApiCreditCommandLimits, decodeBuyerOriginalFundingCommand, decodeBuyerApiCreditCommand,
   encodeBuyerOriginalFundingCommandResult, encodeBuyerApiCreditCommandResult,
+  encodeBuyerApiCreditHandoffPaymentHashRefusal,
   decodeBuyerOriginalRecoveryCommand, encodeBuyerOriginalRecoveryCommandResult,
   decodeBuyerOriginalBackendRecoveryCommand, encodeBuyerOriginalBackendRecoveryCommandResult,
 } from './buyer-original-funding-command.js';
@@ -167,16 +169,22 @@ function createSession(configuration, recovery, apiCredit = false) {
         if (ids.has(command.id)) fail('duplicate_id');
         ids.add(command.id); commands++;
         if (command.operation === 'close') { activeKind = null; break; }
-        let result;
+        let result, paymentHashRefused = false;
         if (command.operation === 'inspect') {
           activeKind = 'INSPECT';
           result = F({ session: inspect(), client: clientView(), channel: channelView(),
             serviceDelivery: 'NOT_ESTABLISHED', authority: 'NONE' });
         } else {
           activeKind = 'EXECUTE'; admittedOperations++;
-          result = await native(APPLY(operations[command.operation], client, [command.input]));
+          try {
+            result = await native(APPLY(operations[command.operation], client, [command.input]));
+          } catch (reason) {
+            if (!apiCredit || command.operation !== 'handoff' || !isApiCreditHandoffPaymentHashRefusal(reason, command.input)) throw reason;
+            paymentHashRefused = true;
+          }
         }
-        const resultLine = ENCODE(command, result, limits.maxLineBytes);
+        const resultLine = paymentHashRefused ? encodeBuyerApiCreditHandoffPaymentHashRefusal(command, limits.maxLineBytes)
+          : ENCODE(command, result, limits.maxLineBytes);
         const returnedFundingUnknown = command.operation === 'submitFunding'
           && (/UNKNOWN/.test(data(result, 'phase')) || /UNKNOWN/.test(data(result, 'fundingIntakeStatus')));
         const returnedRecoveryUnknown = (command.operation === 'readRecoveryState' || command.operation === 'reconcileOriginal')
@@ -191,6 +199,7 @@ function createSession(configuration, recovery, apiCredit = false) {
         if (closing !== null || held) { outputUnknown = true; hold(); break; }
         retained = F({ ...retained, writeCallbackCompleted: true });
         activeKind = null;
+        if (paymentHashRefused) { hold(); break; }
         if (returnedFundingUnknown) { fundingUnknown = true; hold(); }
         if (returnedRecoveryUnknown) { recoveryUnknown = true; hold(); }
       }

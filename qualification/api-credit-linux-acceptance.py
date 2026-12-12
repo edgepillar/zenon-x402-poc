@@ -29,6 +29,8 @@ FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
          "providerActivation": "provider-activation.json", "providerTls": "provider-tls.bin",
          "negativeProfile": "negative-profile.json", "offerRefusalProfile": "offer-refusal-profile.json",
          "observerPreparation": "observer-preparation.json"}
+MANIFEST_CAP = 262144
+PRIVATE_FIXTURE_SIZES = {"credential": (32, 32), "providerTls": (10, 131080)}
 ENTRY = "src/api-credit-cli.js"
 PROVIDER_ENTRY = "src/issued-provider-cli.js"
 SERVICE_LOSS_PROVIDER_ENTRY = "qualification/api-credit-linux-service-loss-provider.mjs"
@@ -50,10 +52,11 @@ NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
 OBSERVER_PREPARATION = "qualification/api-credit-linux-observer-preparation.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
-CATALOG_ADMISSION = {
-    "src/api-credit-module-catalog.json": "src/api-credit-native-package-admission.js",
-    "src/issued-provider-module-catalog.json": "src/issued-provider-native-package-admission.js",
+CATALOG_PROFILES = {
+    "src/api-credit-module-catalog.json": (ENTRY, "src/api-credit-native-package-admission.js"),
+    "src/issued-provider-module-catalog.json": (PROVIDER_ENTRY, "src/issued-provider-native-package-admission.js"),
 }
+ADMISSION_PATHS = {admission for _, admission in CATALOG_PROFILES.values()}
 FIRST_SERVICE_REPLY = 4
 FUNDING_SUBMIT_INDEX = 2
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
@@ -70,6 +73,16 @@ SERVICE_COMMIT_LOSS_PHASE = "service-commit-loss"
 SERVICE_COMMIT_LOSS_MARKER = b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n"
 SERVICE_COMMIT_LOSS_BUYER_STATUS = "SERVICE_COMMIT_LOSS_BUYER_STOP_OBSERVED"
 SERVICE_COMMIT_LOSS_MODE = "--execute-service-commit-loss"
+HANDOFF_REFUSAL_PHASE = "handoff-payment-hash-refusal"
+HANDOFF_REFUSAL_MODE = "--execute-" + HANDOFF_REFUSAL_PHASE
+HANDOFF_REFUSAL_BUYER_STATUS = "HANDOFF_PAYMENT_HASH_REFUSAL_OBSERVED"
+HANDOFF_REFUSAL_LEDGER_STAGE = "handoff-refusal-ledger"
+EXECUTION_MODES = {
+    "--execute-candidate": (9, None),
+    SERVICE_COMMIT_LOSS_MODE: (10, "SERVICE_COMMIT_LOSS"),
+    FUNDING_ACK_LOSS_MODE: (11, "FUNDING_ACK_LOSS"),
+    HANDOFF_REFUSAL_MODE: (12, "HANDOFF_PAYMENT_HASH_REFUSAL"),
+}
 
 
 def canonical_line(value):
@@ -186,38 +199,90 @@ def save(path, value):
         write_json(out, value)
 
 
-def verify_sources(repo, rows, *, service_loss=False, funding_loss=False):
+def source_cap(name):
+    return MANIFEST_CAP if name in CATALOG_PROFILES else 2097152
+
+
+def is_sha256(value):
+    return type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
+def require_pin(row, minimum, maximum):
+    require(type(row) is dict and set(row) == {"bytes", "sha256"}
+            and type(row["bytes"]) is int and minimum <= row["bytes"] <= maximum
+            and is_sha256(row["sha256"]))
+
+
+def source_pin_details(row):
+    require(type(row) is dict and set(row) == {"path", "bytes", "sha256"})
+    name = row["path"]
+    require(type(name) is str and "\\" not in name and "\0" not in name
+            and all(part not in ("", ".", "..") for part in name.split("/")))
+    details = {"bytes": row["bytes"], "sha256": row["sha256"]}
+    require_pin(details, 0, source_cap(name))
+    return name, details
+
+
+def unique_json_members(pairs):
+    selected = {}
+    for key, value in pairs:
+        require(key not in selected)
+        selected[key] = value
+    return selected
+
+
+def catalog_selection(raw, entry):
+    catalog = json.loads(raw, object_pairs_hook=unique_json_members)
+    require(type(catalog) is dict and type(catalog.get("version")) is int and catalog["version"] == 1
+            and type(catalog.get("rows")) is list and 1 <= len(catalog["rows"]) <= 1024)
+    selected, folded_paths = {}, set()
+    for row in catalog["rows"]:
+        require(type(row) is dict)
+        name, details = source_pin_details({key: row.get(key) for key in ("path", "bytes", "sha256")})
+        folded = name.lower()
+        require(folded not in folded_paths)
+        selected[name] = details
+        folded_paths.add(folded)
+    require(entry in selected and "package.json" in selected)
+    return selected
+
+
+def required_source_paths(service_loss, funding_loss):
+    paths = {
+        ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
+        LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
+        OBSERVER_PREPARATION, OBSERVATION_PRODUCER,
+        "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
+        *CATALOG_PROFILES, *ADMISSION_PATHS,
+    }
+    if service_loss or funding_loss:
+        paths.update({SERVICE_LOSS_PROVIDER_ENTRY, SERVICE_LOSS_DOWNSTREAM, LOSS_RESPONSE_ADAPTER})
+    if funding_loss:
+        paths.update({FUNDING_LOSS_PROVIDER_ENTRY, FUNDING_LOSS_DOWNSTREAM})
+    return paths
+
+
+def verify_sources(repo, rows, *, service_loss=False, funding_loss=False, check_packages=True):
     require(type(rows) is list and 3 <= len(rows) <= 1024)
     catalogs = {}
     admissions = {}
     pins = {}
     for row in rows:
-        require(type(row) is dict and set(row) == {"path", "bytes", "sha256"})
-        name = row["path"]
-        require(type(name) is str and name not in pins and "\\" not in name)
-        parts = name.split("/")
-        require(all(part not in ("", ".", "..") for part in parts) and not Path(name).is_absolute())
-        cap = 262144 if name in CATALOG_ADMISSION else 2097152
-        require(type(row["bytes"]) is int and 0 <= row["bytes"] <= cap
-                and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
-        pins[name] = {"bytes": row["bytes"], "sha256": row["sha256"]}
-        data = checked(repo / name, cap)
-        require(pin(data) == pins[name])
-        if name in CATALOG_ADMISSION:
-            catalogs[name] = json.loads(data)
-        elif name in CATALOG_ADMISSION.values():
+        name, details = source_pin_details(row)
+        require(name not in pins)
+        pins[name] = details
+        if not check_packages and name.startswith("node_modules/"):
+            continue
+        data = checked(repo / name, source_cap(name))
+        require(pin(data) == details)
+        if name in CATALOG_PROFILES:
+            catalogs[name] = data
+        elif name in ADMISSION_PATHS:
             admissions[name] = data
-    require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
-             PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
-             OBSERVER_PREPARATION, OBSERVATION_PRODUCER,
-             "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
-             *CATALOG_ADMISSION, *CATALOG_ADMISSION.values()}.issubset(pins))
-    if service_loss or funding_loss:
-        require({SERVICE_LOSS_PROVIDER_ENTRY, SERVICE_LOSS_DOWNSTREAM, LOSS_RESPONSE_ADAPTER}.issubset(pins))
-    if funding_loss:
-        require({FUNDING_LOSS_PROVIDER_ENTRY, FUNDING_LOSS_DOWNSTREAM}.issubset(pins))
-    for path, catalog in catalogs.items():
-        admission = admissions[CATALOG_ADMISSION[path]]
+    require(required_source_paths(service_loss, funding_loss).issubset(pins))
+    for path, raw in catalogs.items():
+        entry, admission_path = CATALOG_PROFILES[path]
+        admission = admissions[admission_path]
         expected = pins[path]
         # The CLI checks these fixed values before registering loader hooks.
         # Compare the selected bytes here without importing the CLI or packages.
@@ -227,19 +292,90 @@ def verify_sources(repo, rows, *, service_loss=False, funding_loss=False):
                 == [str(expected["bytes"]).encode("ascii")])
         require(re.findall(rb"^const CATALOG_SHA256 = '([0-9a-f]{64})';\r?$", admission, re.MULTILINE)
                 == [expected["sha256"].encode("ascii")])
-        require(catalog["version"] == 1 and type(catalog["rows"]) is list and len(catalog["rows"]) <= 1024)
-        selected = set()
-        for row in catalog["rows"]:
-            require(row["path"] in pins and pins[row["path"]] == {k: row[k] for k in ("bytes", "sha256")})
-            selected.add(row["path"])
+        selected = catalog_selection(raw, entry)
+        require(all(pins.get(name) == details for name, details in selected.items()))
         # Each runtime resolves package scopes against its own catalog.
-        scopes = {str(parent / "package.json") for name in selected for parent in PurePosixPath(name).parents}
-        for scope in sorted(scopes - selected):
+        scopes = {str(parent / "package.json") for name in selected
+                  if check_packages or not name.startswith("node_modules/") for parent in PurePosixPath(name).parents}
+        for scope in sorted(scopes - selected.keys()):
             try:
                 (repo / scope).lstat()
             except FileNotFoundError:
                 continue
             require(False)
+
+
+def source_pin_plan(repo, execution_mode):
+    require(type(execution_mode) is str and execution_mode in EXECUTION_MODES)
+    service_loss = execution_mode == SERVICE_COMMIT_LOSS_MODE
+    funding_loss = execution_mode == FUNDING_ACK_LOSS_MODE
+    pins = {}
+    for path, (entry, _) in CATALOG_PROFILES.items():
+        raw = checked(repo / path, source_cap(path))
+        pins[path] = pin(raw)
+        for name, details in catalog_selection(raw, entry).items():
+            require(name == "package.json" or name.startswith(("src/", "node_modules/")))
+            require(pins.setdefault(name, details) == details)
+    for name in sorted(required_source_paths(service_loss, funding_loss) - pins.keys()):
+        pins[name] = pin(checked(repo / name, source_cap(name)))
+    require(len({name.lower() for name in pins}) == len(pins))
+    rows = [dict(path=name, **pins[name]) for name in sorted(pins)]
+    verify_sources(repo, rows, service_loss=service_loss, funding_loss=funding_loss, check_packages=False)
+    return rows
+
+
+def validate_manifest(manifest, execution_mode):
+    version, scenario = EXECUTION_MODES[execution_mode]
+    fields = {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
+    if scenario is not None:
+        fields.add("scenario")
+    require(type(manifest) is dict and set(manifest) == fields and type(manifest["version"]) is int
+            and manifest["version"] == version and manifest.get("scenario") == scenario)
+    require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
+    require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
+    node = manifest["node"]
+    require(type(node) is dict and set(node) == {"path", "bytes", "sha256"}
+            and type(node["path"]) is str and "\0" not in node["path"] and Path(node["path"]).is_absolute())
+    require_pin({"bytes": node["bytes"], "sha256": node["sha256"]}, 1, 268435456)
+    fixtures = manifest["fixturePins"]
+    require(type(fixtures) is dict and set(fixtures) == set(FILES))
+    for name, cap in CAPS.items():
+        require_pin(fixtures[name], 1, cap)
+    for name, (minimum, maximum) in PRIVATE_FIXTURE_SIZES.items():
+        require_pin(fixtures[name], minimum, maximum)
+
+
+def prepare_candidate_manifest(repo, selection):
+    require(type(selection) is dict and set(selection) == {
+        "version", "executionMode", "node", "fixturePins", "sourcePinsSha256", "bootstrapMs", "totalMs",
+    } and type(selection["version"]) is int and selection["version"] == 1)
+    mode = selection["executionMode"]
+    require(type(mode) is str and mode in EXECUTION_MODES and is_sha256(selection["sourcePinsSha256"]))
+    version, scenario = EXECUTION_MODES[mode]
+    manifest = dict(version=version, repository=str(repo), sourcePins=[],
+                    **{key: selection[key] for key in ("node", "fixturePins", "bootstrapMs", "totalMs")})
+    if scenario is not None:
+        manifest["scenario"] = scenario
+    validate_manifest(manifest, mode)
+    rows = source_pin_plan(repo, mode)
+    require(pin(canonical_line(rows))["sha256"] == selection["sourcePinsSha256"])
+    manifest["sourcePins"] = rows
+    raw = canonical_line(manifest)
+    require(len(raw) <= MANIFEST_CAP)
+    return raw
+
+
+def read_candidate_manifest(scratch, manifest_path, execution_mode, expected_digest):
+    require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid()
+            and scratch.stat().st_mode & 0o077 == 0)
+    require(manifest_path.parent == scratch)
+    raw = checked(manifest_path, MANIFEST_CAP, True)
+    if expected_digest is not None:
+        require(pin(raw)["sha256"] == expected_digest)
+    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members)
+    validate_manifest(manifest, execution_mode)
+    return manifest
+
 
 def fixture_paths(scratch, data):
     # A future approved synthetic fixture may only select databases inside
@@ -277,7 +413,8 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
     entries = {"preflight": [PREFLIGHT], **{name: [LEDGER_PROBE] for name in CLEAN_LEDGER_STAGES},
                "service-negatives": [NEGATIVE_PROBE], "observer-preparation": [OBSERVER_PREPARATION],
                **{name: [LEDGER_PROBE, "--service-commit-loss"] for name in SERVICE_LOSS_LEDGER_STAGES},
-               FUNDING_ACK_LOSS_LEDGER_STAGE: [LEDGER_PROBE, "--funding-ack-loss"]}
+               FUNDING_ACK_LOSS_LEDGER_STAGE: [LEDGER_PROBE, "--funding-ack-loss"],
+               HANDOFF_REFUSAL_LEDGER_STAGE: [LEDGER_PROBE, "--handoff-refusal"]}
     require(stage in entries)
     require((peer is not None) == (stage in ("service-negatives", "observer-preparation")))
     require(time.monotonic() < deadline)
@@ -378,7 +515,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
 
 
 def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expected_node, source_pins, expectation):
-    require(stage in (*CLEAN_LEDGER_STAGES, *SERVICE_LOSS_LEDGER_STAGES, FUNDING_ACK_LOSS_LEDGER_STAGE))
+    require(stage in (*CLEAN_LEDGER_STAGES, *SERVICE_LOSS_LEDGER_STAGES, FUNDING_ACK_LOSS_LEDGER_STAGE, HANDOFF_REFUSAL_LEDGER_STAGE))
     verify_sources(repo, source_pins); require(binary_pin(node) == expected_node)
     bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
     raw = checked(outdir / (stage + ".stdout.private.json"), 4096, True)
@@ -386,6 +523,8 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
         return validate_service_loss_ledger_observation(raw, expectation)
     if stage == FUNDING_ACK_LOSS_LEDGER_STAGE:
         return validate_funding_ack_loss_observation(raw, expectation)
+    if stage == HANDOFF_REFUSAL_LEDGER_STAGE:
+        return validate_handoff_refusal_observation(raw, expectation)
     return validate_ledger_observation(raw, expectation)
 
 
@@ -464,6 +603,26 @@ def validate_ledger_observation(raw, expectation):
             and spending["daySource"] == "RECORDED_HISTORY_ONLY" and spending["mayPrepareFunding"] is False
             and spending["mayDispatchService"] is False)
     validate_signer_history(signer)
+    return observed
+
+
+def validate_handoff_refusal_observation(raw, expectation):
+    observed = json.loads(raw)
+    fixed = dict(version=1, status="HANDOFF_REFUSAL_STOPPED_PROVIDER_MATCHED",
+                 providerSelectionDigest=expectation["providerSelectionDigest"], snapshotAtomicAcrossStores=False,
+                 authority="NONE", G1Acceptance="NOT_ESTABLISHED")
+    require(type(observed) is dict and canonical_line(observed) == raw
+            and set(observed) == set(fixed) | {"ledger", "providerIntake"}
+            and canonical_line({name: observed[name] for name in fixed}) == canonical_line(fixed))
+    validate_provider_intake(observed["providerIntake"], expectation, acknowledgement_lost=True)
+    ledger = observed["ledger"]
+    original = dict(version=1, status="HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED", revision=2,
+                    selectionDigest=expectation["ledgerSelectionDigest"], offers=1, grants=0, requests=0, executions=0,
+                    atomicSnapshot=True, storeCloseReturned=True, authority="NONE", physicalRelease="NOT_ESTABLISHED")
+    require(type(ledger) is dict and set(ledger) == set(original) | {"ledgerDigest", "executionDigest"}
+            and canonical_line({key: ledger[key] for key in original}) == canonical_line(original)
+            and all(type(ledger[key]) is str and re.fullmatch(r"[a-f0-9]{64}", ledger[key])
+                    for key in ("ledgerDigest", "executionDigest")))
     return observed
 
 
@@ -816,9 +975,12 @@ class ProviderProcess:
         require(self.report["repliesMatched"] == 2 and self.report["commandsWritten"] == 1)
         self.report["activationMatched"] = True
 
-    def close(self):
+    def close(self, *, activated=None):
         self.require_running()
-        activated = not self.funding_loss
+        if activated is None:
+            activated = not self.funding_loss
+        require(type(activated) is bool and (not self.funding_loss or not activated)
+                and self.report["activationEntered"] is activated)
         require(self.report.get("activationMatched", False) is activated and self.waiting is None and not self.writers)
         self.report["closeEntered"] = True
         self.waiting = self.plan["closeReply"]
@@ -929,9 +1091,31 @@ def loss_transcript(commands, expected, selected, operations, *, terminal_reply=
     return prefix, replies
 
 
+def handoff_refusal_pins(commands, expected):
+    operations = ["prepare", "commit", "submitFunding", "handoff"]
+    require(len(commands) == len(expected) == len(operations)
+            and [json.loads(frame)["operation"] for frame in commands] == operations)
+    return dict(commands=pin(b"".join(commands)), replies=pin(b"".join(expected)), marker=pin(SERVICE_COMMIT_LOSS_MARKER))
+
+
+def handoff_refusal_plan(commands, expected, selected):
+    require(len(commands) >= 4 and len(expected) >= 3)
+    handoff = json.loads(commands[3])
+    binding = handoff["input"]["originalPayment"]["expectedPins"]["binding"]
+    payment_hash = binding["paymentHash"]
+    require(type(payment_hash) is str and re.fullmatch(r"[a-f0-9]{64}", payment_hash))
+    binding["paymentHash"] = ("1" if payment_hash[0] == "0" else "0") + payment_hash[1:]
+    refused = canonical_line(dict(version=1, id=handoff["id"], operation="handoff", outcome="INPUT_REFUSED",
+        result=dict(reason="PAYMENT_HASH_MISMATCH", authority="NONE", serviceDelivery="NOT_ESTABLISHED")))
+    frames = [*commands[:3], canonical_line(handoff)]
+    replies = [*expected[:3], refused]
+    require(canonical_line(handoff_refusal_pins(frames, replies)) == canonical_line(selected))
+    return frames, replies
+
+
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
              peer=None, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=None, *,
-             service_commit_loss_pins=None, funding_ack_loss_pins=None):
+             service_commit_loss_pins=None, funding_ack_loss_pins=None, handoff_refusal_transcript_pins=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
     socket-backed extra stdio. Only this call's child ends are inherited.
     Every next command waits for the complete, predeclared preceding reply.
@@ -941,14 +1125,21 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     offer_refusal = name == "offer-refusal"
     service_loss = name == SERVICE_COMMIT_LOSS_PHASE
     funding_loss = name == FUNDING_ACK_LOSS_PHASE
+    handoff_refusal = name == HANDOFF_REFUSAL_PHASE
+    before_activation = funding_loss or handoff_refusal
     require(not journal or credential is None and not commands and peer is None)
     require(not offer_refusal or credential == b"" and not commands and not expected and peer is None)
-    require(service_loss == (service_commit_loss_pins is not None) and funding_loss == (funding_ack_loss_pins is not None))
+    require(service_loss == (service_commit_loss_pins is not None) and funding_loss == (funding_ack_loss_pins is not None)
+            and handoff_refusal == (handoff_refusal_transcript_pins is not None))
     if service_loss or funding_loss:
         require(credential is not None and peer is not None and receipts is None)
         plan_loss = funding_ack_loss_plan if funding_loss else service_commit_loss_plan
         selected = funding_ack_loss_pins if funding_loss else service_commit_loss_pins
         require(plan_loss(commands, expected, selected) == (commands, expected))
+        peer.require_running()
+    elif handoff_refusal:
+        require(credential is not None and peer is not None and receipts is None
+                and canonical_line(handoff_refusal_pins(commands, expected)) == canonical_line(handoff_refusal_transcript_pins))
         peer.require_running()
     elif credential is not None and not offer_refusal:
         require(0 < len(expected) == len(commands) - 1)
@@ -958,11 +1149,11 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         require(name == "run" and credential is not None and not receipts
                 and len(expected) > FIRST_SERVICE_REPLY + 1
                 and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
-    require((peer is not None and not funding_loss) == (prepare_observer is not None))
+    require((peer is not None and not before_activation) == (prepare_observer is not None))
     require((peer is not None) == (funding_window is not None) == (funding_budget_ms is not None))
     if peer is not None:
-        require((name == "run" or service_loss or funding_loss) and credential is not None
-                and (funding_loss or len(expected) > FUNDING_SUBMIT_INDEX + 1 and callable(prepare_observer))
+        require((name == "run" or service_loss or before_activation) and credential is not None
+                and (before_activation or len(expected) > FUNDING_SUBMIT_INDEX + 1 and callable(prepare_observer))
                 and json.loads(commands[FUNDING_SUBMIT_INDEX])["operation"] == "submitFunding"
                 and type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
     writers = []
@@ -1107,7 +1298,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                 receipts.append(code)
                             report["repliesMatched"] += 1
                             if command_writer is not None and at + 1 < len(commands):
-                                if peer is not None and at == FUNDING_SUBMIT_INDEX:
+                                if peer is not None and at == FUNDING_SUBMIT_INDEX and not before_activation:
                                     # BOUND provisions the original observer. Only
                                     # its prepared, closed record can precede ACTIVATE.
                                     require(child.poll() is None and time.monotonic() < deadline)
@@ -1126,20 +1317,23 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         report.update(childExit=child_exit, childObservedLive=False)
         require(time.monotonic() < deadline)
         marker = (b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if offer_refusal else
-                  SERVICE_COMMIT_LOSS_MARKER if service_loss or funding_loss else
+                  SERVICE_COMMIT_LOSS_MARKER if service_loss or before_activation else
                   b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n")
-        require(report["childExit"] == (1 if offer_refusal else 4 if service_loss or funding_loss else 0)
+        require(report["childExit"] == (1 if offer_refusal else 4 if service_loss or before_activation else 0)
                 and bytes(errors) in (marker, sqlite_warning(child.pid) + marker))
         if peer is not None:
             peer.require_running()
-            require(report.get("providerActivationMatchedBeforeHandoff", False) is not funding_loss)
+            require(report.get("providerActivationMatchedBeforeHandoff", False) is not before_activation)
         report["status"] = ("PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" if offer_refusal else
                             SERVICE_COMMIT_LOSS_BUYER_STATUS if service_loss else
-                            FUNDING_ACK_LOSS_BUYER_STATUS if funding_loss else "PROCESS_PROTOCOL_PASS")
+                            FUNDING_ACK_LOSS_BUYER_STATUS if funding_loss else
+                            HANDOFF_REFUSAL_BUYER_STATUS if handoff_refusal else "PROCESS_PROTOCOL_PASS")
         if service_loss:
             report["serviceCommitLossTranscriptPins"] = service_commit_loss_pins
         if funding_loss:
             report["fundingAckLossTranscriptPins"] = funding_ack_loss_pins
+        if handoff_refusal:
+            report["handoffRefusalPins"] = handoff_refusal_transcript_pins
         if offer_refusal: report.update(credentialBytesProvided=0, commandFramesProvided=0, credentialEOFNotUsedAsRefusalEvidence=True)
         return report
     finally:
@@ -1173,30 +1367,44 @@ def prepare_provider_observer(node, repo, outdir, data, deadline, environment, p
 
 
 def main():
-    require(sys.platform == "linux" and len(sys.argv) == 3
-            and sys.argv[1] in ("--execute-candidate", SERVICE_COMMIT_LOSS_MODE, FUNDING_ACK_LOSS_MODE))
+    if len(sys.argv) == 4 and sys.argv[1:3] == ["--prepare-candidate-manifest", "--selection-sha256"]:
+        require(is_sha256(sys.argv[3]))
+        raw = sys.stdin.buffer.read(MANIFEST_CAP + 1)
+        require(0 < len(raw) <= MANIFEST_CAP and pin(raw)["sha256"] == sys.argv[3])
+        selection = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members)
+        manifest = prepare_candidate_manifest(Path(__file__).resolve().parents[1], selection)
+        require(sys.stdout.buffer.write(manifest) == len(manifest))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--source-pin-plan":
+        mode = sys.argv[2]
+        rows = source_pin_plan(Path(__file__).resolve().parents[1], mode)
+        version, scenario = EXECUTION_MODES[mode]
+        packages = sum(row["path"].startswith("node_modules/") for row in rows)
+        report = dict(version=1, status="SOURCE_PIN_PLAN_MATCHED", executionMode=mode,
+                      manifestVersion=version, scenario=scenario, sourcePins=rows,
+                      sourcePinsSha256=pin(canonical_line(rows))["sha256"],
+                      sourceFilesChecked=len(rows) - packages, packagePinsDeclared=packages,
+                      packageFilesChecked=0, applicationProgramsExecuted=0)
+        print(canonical_line(report).decode("utf-8"), end="")
+        return
+    require(sys.platform == "linux" and len(sys.argv) in (3, 5) and sys.argv[1] in EXECUTION_MODES)
+    expected_manifest_digest = None
+    if len(sys.argv) == 5:
+        require(sys.argv[3] == "--manifest-sha256" and is_sha256(sys.argv[4]))
+        expected_manifest_digest = sys.argv[4]
+    _, scenario = EXECUTION_MODES[sys.argv[1]]
     service_loss = sys.argv[1] == SERVICE_COMMIT_LOSS_MODE
     funding_loss = sys.argv[1] == FUNDING_ACK_LOSS_MODE
-    loss = service_loss or funding_loss
+    handoff_refusal = sys.argv[1] == HANDOFF_REFUSAL_MODE
+    before_activation = funding_loss or handoff_refusal
+    short_run = scenario is not None
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
-    require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid() and scratch.stat().st_mode & 0o077 == 0)
-    manifest_path = Path(sys.argv[2]); require(manifest_path.parent == scratch)
-    manifest = json.loads(checked(manifest_path, 262144, True))
-    manifest_fields = {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
-    if loss:
-        manifest_fields.add("scenario")
-    require(type(manifest) is dict and set(manifest) == manifest_fields and type(manifest["version"]) is int
-            and manifest["version"] == (11 if funding_loss else 10 if service_loss else 9)
-            and (not loss or manifest["scenario"] == ("FUNDING_ACK_LOSS" if funding_loss else "SERVICE_COMMIT_LOSS")))
-    require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
-    require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
-    require(set(manifest["node"]) == {"path", "bytes", "sha256"})
+    manifest = read_candidate_manifest(scratch, Path(sys.argv[2]), sys.argv[1], expected_manifest_digest)
     node = Path(manifest["node"]["path"]); repo = Path(manifest["repository"])
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
     verify_sources(repo, manifest["sourcePins"], service_loss=service_loss, funding_loss=funding_loss)
-    require(set(manifest["fixturePins"]) == set(FILES))
     data = {}
     for name in CAPS:
         value = checked(scratch / FILES[name], CAPS[name], True)
@@ -1220,11 +1428,14 @@ def main():
     original_pins = original["expectedPins"]
     service_pins = preflight["serviceCommitLossTranscriptPins"] if service_loss else None
     funding_pins = preflight["fundingAckLossTranscriptPins"] if funding_loss else None
+    refusal_pins = preflight["handoffRefusalPins"] if handoff_refusal else None
     run_commands, run_replies = commands, expected
     if funding_loss:
         run_commands, run_replies = funding_ack_loss_plan(commands, expected, funding_pins)
     elif service_loss:
         run_commands, run_replies = service_commit_loss_plan(commands, expected, service_pins)
+    elif handoff_refusal:
+        run_commands, run_replies = handoff_refusal_plan(commands, expected, refusal_pins)
     provider_profile = json.loads(data["providerProfile"])
     max_provider_state = provider_profile["serviceStore"]["maxStateBytes"]
     if funding_loss:
@@ -1251,7 +1462,7 @@ def main():
     funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
     require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"]
             and type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
-    if not loss:
+    if not short_run:
         # The clean acceptance profile includes the real changed-offer
         # refusal before provider startup or credential acquisition.
         rejected_profile = offer_refusal_plan(data)
@@ -1303,18 +1514,21 @@ def main():
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
-        phase = FUNDING_ACK_LOSS_PHASE if funding_loss else SERVICE_COMMIT_LOSS_PHASE if service_loss else "run"
+        phase = (FUNDING_ACK_LOSS_PHASE if funding_loss else SERVICE_COMMIT_LOSS_PHASE if service_loss
+                 else HANDOFF_REFUSAL_PHASE if handoff_refusal else "run")
         run = exchange(node, repo, outdir, phase, data["runProfile"], credential,
                        run_commands, run_replies, manifest["bootstrapMs"], deadline, environment, peer=provider,
-                       receipts=None if loss else receipts, prepare_observer=None if funding_loss else prepare_observer,
+                       receipts=None if short_run else receipts, prepare_observer=None if before_activation else prepare_observer,
                        funding_window=funding_window, funding_budget_ms=funding_budget_ms,
-                       service_commit_loss_pins=service_pins, funding_ack_loss_pins=funding_pins)
+                       service_commit_loss_pins=service_pins, funding_ack_loss_pins=funding_pins,
+                       handoff_refusal_transcript_pins=refusal_pins)
         expected_buyer_status = (FUNDING_ACK_LOSS_BUYER_STATUS if funding_loss else
-                                 SERVICE_COMMIT_LOSS_BUYER_STATUS if service_loss else "PROCESS_PROTOCOL_PASS")
+                                 SERVICE_COMMIT_LOSS_BUYER_STATUS if service_loss else
+                                 HANDOFF_REFUSAL_BUYER_STATUS if handoff_refusal else "PROCESS_PROTOCOL_PASS")
         require(run["status"] == expected_buyer_status and run["childObservedLive"] is False
-                and (funding_loss or run["providerObserverPreparedBeforeActivation"] is True)
+                and (before_activation or run["providerObserverPreparedBeforeActivation"] is True)
                 and run["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_INDEX]))
-        if not loss:
+        if not short_run:
             require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
             # The clean profile includes three independent authorization refusals.
             verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
@@ -1329,7 +1543,10 @@ def main():
                     and negative["authority"] == "NONE" and negative["mayDispatchFunding"] is False
                     and negative["additionalGrant"] is False and negative["mayRetry"] is False
                     and negative["physicalRelease"] == "NOT_ESTABLISHED")
-        provider.close()
+        if handoff_refusal:
+            provider.close(activated=False)
+        else:
+            provider.close()
     finally:
         credential[:] = b"\0" * len(credential)
         tls[:] = b"\0" * len(tls)
@@ -1366,6 +1583,26 @@ def main():
 
     def sample_files():
         return recovery_file_identities(recovery_files)
+
+    if handoff_refusal:
+        require(run["handoffRefusalPins"] == refusal_pins and run["repliesMatched"] == run["commandsWritten"] == 4
+                and run["childExit"] == 4 and run["outputEOF"] is True and run["stdoutBytes"] == 0
+                and run["signalsSent"] == run["retries"] == 0
+                and provider.report["childExit"] == 0 and provider.report["outputEOF"] is True
+                and provider.report["startupMatched"] is True and provider.report["closeMatched"] is True
+                and provider.report["activationEntered"] is False and provider.report["commandsWritten"] == 1
+                and provider.report["repliesMatched"] == 2 and provider.report["signalsSent"] == 0)
+        provider_files = (recovery_files[1], recovery_files[3])
+        selected_files = recovery_file_identities(provider_files)
+        observed = read_ledger(HANDOFF_REFUSAL_LEDGER_STAGE)
+        require(recovery_file_identities(provider_files) == selected_files and time.monotonic() < deadline)
+        save(outdir / "result.private.json", dict(version=1, status="HANDOFF_REFUSAL_OBSERVATIONS_MATCHED",
+             sourcePins=pin(canonical_line(manifest["sourcePins"])), preflight=preflight, buyer=run, provider=provider.report,
+             observation=observed, buyerProcesses=1, providerProcesses=1, ledgerProbeProcesses=1, fundingSubmitCommands=1,
+             handoffCommands=1, serviceCommands=0, activationCommands=0, signalsSent=0, automaticRetries=0,
+             physicalRelease="NOT_ESTABLISHED", G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED"))
+        print("API_CREDIT_LINUX_HANDOFF_REFUSAL_OBSERVATIONS_MATCHED")
+        return
 
     if funding_loss:
         validate_funding_ack_loss_stop(run, provider.report, provider.cutpoint, funding_pins, cutpoint_pin,

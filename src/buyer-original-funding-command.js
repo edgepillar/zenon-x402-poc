@@ -101,6 +101,13 @@ export function encodeBuyerApiCreditCommandResult(command, result, maximumBytes 
     outcome: 'CALLBACK_RETURNED', result: output }, maximumBytes) + '\n';
 }
 
+export function encodeBuyerApiCreditHandoffPaymentHashRefusal(command, maximumBytes = DEFAULTS.maxLineBytes) {
+  const selected = captureCommand(command, maximumBytes, OPERATIONS, true);
+  if (selected.operation !== 'handoff') fail('result_rejected');
+  return wire({ version: 1, id: selected.id, operation: 'handoff', outcome: 'INPUT_REFUSED',
+    result: { reason: 'PAYMENT_HASH_MISMATCH', authority: 'NONE', serviceDelivery: 'NOT_ESTABLISHED' } }, maximumBytes) + '\n';
+}
+
 export function encodeBuyerOriginalRecoveryCommandResult(command, result, maximumBytes = DEFAULTS.maxLineBytes) {
   const selected = captureCommand(command, maximumBytes, RECOVERY_OPERATIONS);
   return wire({ version: 1, id: selected.id, operation: selected.operation,

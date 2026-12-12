@@ -305,14 +305,71 @@ journal state and initialization marker identities across the probe. Real
 Linux funding acknowledgement-loss acceptance and full G2 acceptance remain
 `NOT_ESTABLISHED`.
 
+### Payment hash refusal before grant activation
+
+The V12 source candidate selects `--execute-handoff-payment-hash-refusal`
+with manifest scenario `HANDOFF_PAYMENT_HASH_REFUSAL`. It uses the original
+prepare, commit and funding submit through the exact `BOUND` reply. The
+fourth command changes only the first hex digit of the payment hash in the
+handoff's expected binding. The fixture pins that command and the exact
+correlated `INPUT_REFUSED` reply with reason `PAYMENT_HASH_MISMATCH`.
+The buyer must close its output and exit 4 with the unknown-close marker.
+The runner sends no activation, service command or replay.
+
+After the provider accepts close and exits, the stopped read-only probe
+checks the two original provider files. It requires the exact startup
+ledger at revision two, with one offer and zero grants, requests or
+executions, and one original BOUND intake record with zero follow-up
+observations. The two stores are observed separately. The current checks
+exercise preflight and simulated process transcripts. Native execution and
+G1/G2 acceptance of this candidate remain `NOT_ESTABLISHED`.
+
+Before a native acceptance attempt, qualify the SQLite runtime with the
+standalone [four-store reopen check](../qualification/sqlite-open-state-native-smoke.mjs)
+in a separately approved task. It opens each of four new synthetic databases,
+closes the writer and repeats a read-only open and close twice. The check
+requires the same file identity and no extra directory entries after each
+close. A success marker from this check establishes only the reopen observation
+for the selected checkout and runtime.
+
 ## Future managed invocation
 
-After separate native approval and source/dependency/runtime/resource review,
-an owned task may invoke the following source candidate:
+Prepare the source list from the exact checkout and scenario before assembling
+the private manifest. For the payment-hash refusal candidate, run:
 
 ```sh
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \
-  --execute-candidate "$SPV_TASK_SCRATCH/manifest.private.json"
+  --source-pin-plan --execute-handoff-payment-hash-refusal
+```
+
+Independently retain the plan's `sourcePinsSha256` digest. The plan checks local source bytes against both
+catalogs, adds the selected scenario's runner and probe sources, and checks the
+admission modules' catalog declarations. Package pins come from those catalogs.
+The source plan runs no application and reads no installed package bytes,
+runtime binary or private fixtures.
+
+The reviewed manifest selection contains `version: 1`, `executionMode`,
+`sourcePinsSha256`, `node`, `fixturePins`, `bootstrapMs` and `totalMs`.
+Supply the independently reviewed runtime and fixture pins in the selection.
+The scenario is bound by the selection digest. Assembly checks that digest,
+recomputes the source list and writes the ready manifest to standard output.
+Keep the manifest in the managed task's private capture and retain its digest
+after review.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --prepare-candidate-manifest --selection-sha256 "$REVIEWED_SELECTION_SHA256" \
+  < "$SPV_TASK_SCRATCH/manifest-selection.private.json"
+```
+
+After separate native approval and source/dependency/runtime/resource review,
+an owned task may invoke the selected scenario. The digest flag checks the
+reviewed manifest bytes before runtime, package or fixture admission:
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --execute-handoff-payment-hash-refusal "$SPV_TASK_SCRATCH/manifest.private.json" \
+  --manifest-sha256 "$REVIEWED_MANIFEST_SHA256"
 ```
 
 No approved native invocation has occurred. The outer approved task-storage
@@ -320,8 +377,10 @@ launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
 global reservations, ten-GiB floor and foreground process-group supervision.
 This harness neither creates/adopts a storage root nor supplies an OS sandbox.
 
-The private manifest has exactly `version: 9`, `node`, `repository`,
-`sourcePins`, `fixturePins`, `bootstrapMs` and `totalMs`. `node` has an absolute
+The private clean-run manifest has exactly `version: 9`, `node`, `repository`,
+`sourcePins`, `fixturePins`, `bootstrapMs` and `totalMs`. The three short-run
+modes use their respective manifest versions 10, 11 and 12 and add a fixed
+`scenario` field. `node` has an absolute
 path plus exact `bytes` and `sha256`; `repository` is the reviewed absolute
 ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
 `sha256` rows, including this runner, both CLIs, their catalogs and admission

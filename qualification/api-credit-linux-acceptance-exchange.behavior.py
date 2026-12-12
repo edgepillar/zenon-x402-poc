@@ -132,7 +132,8 @@ class Transcript:
         self.observer_preparations += 1
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
-                 prepare_observer=None, service_commit_loss_pins=None, funding_ack_loss_pins=None):
+                 prepare_observer=None, service_commit_loss_pins=None, funding_ack_loss_pins=None,
+                 handoff_refusal_transcript_pins=None):
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -143,7 +144,7 @@ class Transcript:
         peer = None
         if activate:
             peer = SimpleNamespace(activate=self.activate, require_running=lambda: None, watch=lambda _: None)
-            if prepare_observer is None and funding_ack_loss_pins is None:
+            if prepare_observer is None and funding_ack_loss_pins is None and handoff_refusal_transcript_pins is None:
                 prepare_observer = self.prepare_observer
         with patch.dict(harness.__globals__, {
             "os": os_port, "selectors": SimpleNamespace(DefaultSelector=lambda: selector,
@@ -155,7 +156,8 @@ class Transcript:
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
                            FUNDING_WINDOW if activate else None, 125 if activate else None,
-                           service_commit_loss_pins=service_commit_loss_pins, funding_ack_loss_pins=funding_ack_loss_pins)
+                           service_commit_loss_pins=service_commit_loss_pins, funding_ack_loss_pins=funding_ack_loss_pins,
+                           handoff_refusal_transcript_pins=handoff_refusal_transcript_pins)
 
 
 def closed_streams(marker=CLOSED):
@@ -541,6 +543,77 @@ class ExchangeTests(unittest.TestCase):
                 ports.exchange(self.harness, frames, replies, **{**config, "funding_ack_loss_pins": selected})
             self.assertEqual(ports.files_created, 0)
 
+    def test_handoff_refusal_stops_at_the_correlated_reply_before_activation(self):
+        scope = self.harness.__globals__
+        encode, pin = scope["canonical_line"], scope["pin"]
+        original = "0" * 64
+        interface = dict(version=1, id="selected-handoff", operation="handoff")
+        handoff = dict(**interface, input=dict(originalPayment=dict(
+            serializedCheckpoint="original", expectedPins=dict(binding=dict(paymentHash=original)))))
+        commands = [encode(dict(operation=op)) for op in ("prepare", "commit", "submitFunding")]
+        reply = dict(**interface, outcome="INPUT_REFUSED",
+                     result=dict(reason="PAYMENT_HASH_MISMATCH", authority="NONE", serviceDelivery="NOT_ESTABLISHED"))
+        prefix = [b"prepared\n", b"committed\n", b"BOUND\n"]
+        expected = prefix + [encode(reply)]
+        changed = json.loads(encode(handoff))
+        changed["input"]["originalPayment"]["expectedPins"]["binding"]["paymentHash"] = "1" + original[1:]
+        selected = commands + [encode(changed)]
+        marker = scope["SERVICE_COMMIT_LOSS_MARKER"]
+        pins = dict(commands=pin(b"".join(selected)), replies=pin(b"".join(expected)), marker=pin(marker))
+        self.assertEqual(scope["handoff_refusal_plan"](commands + [encode(handoff), CLOSE_COMMAND],
+                         prefix + [b"handoff success\n"], pins), (selected, expected))
+        self.assertEqual(handoff["input"]["originalPayment"]["expectedPins"]["binding"]["paymentHash"], original)
+        config = dict(phase=scope["HANDOFF_REFUSAL_PHASE"], activate=True, handoff_refusal_transcript_pins=pins)
+        for variant in ("exact", "missing", "wrong id", "extra reply", "wrong exit", "wrong marker"):
+            with self.subTest(variant=variant):
+                steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
+                for command, response in zip(commands, prefix, strict=True):
+                    steps.extend((("command", command), ("output", response)))
+                steps.append(("command", selected[-1]))
+                if variant != "missing":
+                    actual = encode({**reply, "id": "foreign"}) if variant == "wrong id" else expected[-1]
+                    steps.extend((("output", actual[:-1]), ("output", actual[-1:])))
+                if variant == "extra reply":
+                    steps.append(("output", expected[-1]))
+                ports = Transcript(steps + closed_streams(CLOSED if variant == "wrong marker" else marker),
+                                   exit_code=0 if variant == "wrong exit" else 4)
+                if variant == "exact":
+                    report = ports.exchange(self.harness, selected, expected, **config)
+                    self.assertEqual(report["status"], scope["HANDOFF_REFUSAL_BUYER_STATUS"])
+                    self.assertEqual(report["handoffRefusalPins"], pins)
+                    self.assertEqual((report["commandsWritten"], report["repliesMatched"], report["childExit"]), (4, 4, 4))
+                else:
+                    with self.assertRaises(ValueError):
+                        ports.exchange(self.harness, selected, expected, **config)
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertEqual((ports.observer_preparations, ports.activations), (0, 0))
+        for frames, exact in ((selected + [CLOSE_COMMAND], pins), (selected, {**pins, "commands": pin(b"foreign")})):
+            ports = Transcript([])
+            with self.assertRaises(ValueError):
+                ports.exchange(self.harness, frames, expected, **{**config, "handoff_refusal_transcript_pins": exact})
+            self.assertEqual(ports.files_created, 0)
+
+    def test_handoff_refusal_observation_preserves_bound_original_without_grant_or_service(self):
+        scope = self.harness.__globals__
+        expected, _, _ = service_loss_fixture(scope)
+        validate, line = scope["validate_handoff_refusal_observation"], scope["canonical_line"]
+        ledger = dict(version=1, status="HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED", revision=2, offers=1,
+                      grants=0, requests=0, executions=0, atomicSnapshot=True, storeCloseReturned=True,
+                      selectionDigest=expected["ledgerSelectionDigest"], ledgerDigest="1" * 64, executionDigest="2" * 64,
+                      authority="NONE", physicalRelease="NOT_ESTABLISHED")
+        intake = {**provider_intake_fixture(expected), "officialObservations": 0}
+        observed = dict(version=1, status="HANDOFF_REFUSAL_STOPPED_PROVIDER_MATCHED",
+                        providerSelectionDigest=expected["providerSelectionDigest"], ledger=ledger, providerIntake=intake,
+                        snapshotAtomicAcrossStores=False, authority="NONE", G1Acceptance="NOT_ESTABLISHED")
+        self.assertEqual(validate(line(observed), expected), observed)
+        for name, changes in (("ledger", {"grants": 1}), ("ledger", {"requests": 1}), ("ledger", {"executions": 1}),
+                              ("ledger", {"revision": 3}), ("ledger", {"storeCloseReturned": False}),
+                              ("ledger", {"selectionDigest": "f" * 64}),
+                              ("providerIntake", {"transactionHash": "f" * 64}),
+                              ("providerIntake", {"officialObservations": 1})):
+            with self.subTest(name=name, changes=changes), self.assertRaises(ValueError):
+                validate(line({**observed, name: {**observed[name], **changes}}), expected)
+
     def test_service_loss_recovery_requires_correlated_stop_close_and_commit_evidence(self):
         scope = self.harness.__globals__
         _, observed, _ = service_loss_fixture(scope)
@@ -794,8 +867,11 @@ class ExchangeTests(unittest.TestCase):
         mode = scope["FUNDING_ACK_LOSS_MODE" if funding_loss else "SERVICE_COMMIT_LOSS_MODE"]
         provider_process = Mock(return_value=provider)
         sample_files = Mock(side_effect=lambda selected: selected)
+        argv = ["harness", mode, str(scratch / "candidate.json")]
+        if funding_loss:
+            argv.extend(["--manifest-sha256", pin(files[scratch / "candidate.json"])["sha256"]])
         with (patch.dict(main.__globals__, {
-            "sys": SimpleNamespace(platform="linux", argv=["harness", mode, str(scratch / "candidate.json")]),
+            "sys": SimpleNamespace(platform="linux", argv=argv),
             "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=os.getuid),
             "time": SimpleNamespace(monotonic=lambda: 0, time_ns=lambda: 1001000 * 1000000),
             "checked": lambda path, *_: files[path],
@@ -1205,7 +1281,7 @@ class ExchangeTests(unittest.TestCase):
         plan = dict(closeCommand=b"control\n", closeReply=b"closed\n")
         provider = provider_type("node", Path("/repo"), Path("/out"), plan, 100, 5, {})
         provider.control_fd = 4
-        provider.report["activationMatched"] = True
+        provider.report.update(activationEntered=True, activationMatched=True)
         ports = Transcript([])
 
         def wait_at_deadline(*, timeout):
@@ -1264,7 +1340,7 @@ class ExchangeTests(unittest.TestCase):
             with self.subTest(complete=raw == encoded, size=len(raw)):
                 provider = scope["ProviderProcess"]("node", Path("/repo"), Path("/out"), plan, 100, 5, {})
                 provider.control_fd = 4
-                provider.report["activationMatched"] = True
+                provider.report.update(activationEntered=True, activationMatched=True)
                 provider.loss_output = bytearray()
                 provider.readers["stdout"] = dict(fd=20, stream=io.BytesIO(), cap=4096, size=0)
                 provider.readers["stderr"] = dict(fd=21)
@@ -1449,6 +1525,90 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(report["commandsWritten"], 0)
         self.assertEqual(report["repliesMatched"], 0)
 
+    def test_manifest_preparation_binds_reviewed_sources_and_the_selected_scenario(self):
+        scope = runpy.run_path(str(HARNESS))
+        main, line, pin = (scope[key] for key in ("main", "canonical_line", "pin"))
+        repo = HARNESS.resolve().parents[1]
+        rows = [dict(path=scope["ACCEPTANCE_ENTRY"], **pin(b"reviewed runner"))]
+        fixtures = {name: pin(b"fixture") for name in scope["CAPS"]}
+        fixtures.update(credential=pin(b"x" * 32), providerTls=pin(b"declared TLS"))
+        selection = dict(version=1, executionMode=scope["HANDOFF_REFUSAL_MODE"],
+                         node=dict(path="/declared/node", **pin(b"runtime")), fixturePins=fixtures,
+                         sourcePinsSha256=pin(line(rows))["sha256"], bootstrapMs=100, totalMs=5000)
+        plan = Mock(return_value=rows)
+        unopened = Mock(side_effect=AssertionError("manifest preparation opened a runtime input"))
+        output = io.BytesIO()
+        selected_sys = SimpleNamespace(platform="darwin", stdout=SimpleNamespace(buffer=output))
+
+        def prepare(raw, digest):
+            selected_sys.argv = ["runner", "--prepare-candidate-manifest", "--selection-sha256", digest]
+            selected_sys.stdin = SimpleNamespace(buffer=io.BytesIO(raw))
+            output.seek(0); output.truncate()
+            main()
+
+        with patch.dict(main.__globals__, {
+            "sys": selected_sys, "source_pin_plan": plan, "binary_pin": unopened,
+            "read_candidate_manifest": unopened, "bounded_stage": unopened, "save": unopened,
+        }):
+            raw = line(selection)
+            prepare(raw, pin(raw)["sha256"])
+            manifest = json.loads(output.getvalue())
+            self.assertEqual(manifest["version"], 12)
+            self.assertEqual(manifest["scenario"], "HANDOFF_PAYMENT_HASH_REFUSAL")
+            self.assertEqual(manifest["repository"], str(repo))
+            self.assertEqual(manifest["sourcePins"], rows)
+            self.assertEqual(manifest["fixturePins"], fixtures)
+            plan.assert_called_once_with(repo, scope["HANDOFF_REFUSAL_MODE"])
+
+            for mode, (version, scenario) in scope["EXECUTION_MODES"].items():
+                candidate = line({**selection, "executionMode": mode})
+                prepare(candidate, pin(candidate)["sha256"])
+                manifest = json.loads(output.getvalue())
+                self.assertEqual(manifest["version"], version)
+                self.assertEqual("scenario" in manifest, scenario is not None)
+                self.assertEqual(manifest.get("scenario"), scenario)
+
+            plan.reset_mock()
+            duplicate = b'{"version":1,' + raw[1:]
+            wrong_fixture = {**fixtures, "credential": pin(b"short")}
+            for invalid, digest in (
+                (raw, "0" * 64), (duplicate, pin(duplicate)["sha256"]),
+                (line({**selection, "fixturePins": wrong_fixture}), None),
+                (line({**selection, "executionMode": []}), None),
+            ):
+                with self.assertRaises(ValueError):
+                    prepare(invalid, digest or pin(invalid)["sha256"])
+                self.assertEqual(output.getvalue(), b"")
+            plan.assert_not_called()
+
+            plan.return_value = [dict(path=scope["ACCEPTANCE_ENTRY"], **pin(b"changed runner"))]
+            with self.assertRaises(ValueError):
+                prepare(raw, pin(raw)["sha256"])
+            self.assertEqual(output.getvalue(), b"")
+            unopened.assert_not_called()
+
+    def test_execution_refuses_a_changed_manifest_before_runtime_or_fixture_admission(self):
+        scope = runpy.run_path(str(HARNESS))
+        main = scope["main"]
+        scratch = Path("/declared/task")
+        manifest_path = scratch / "manifest.private.json"
+        digest = scope["pin"](b"reviewed manifest")["sha256"]
+        argv = ["runner", scope["HANDOFF_REFUSAL_MODE"], str(manifest_path), "--manifest-sha256", digest]
+        checked = Mock(return_value=b"changed manifest")
+        unopened = Mock(side_effect=AssertionError("unreviewed manifest reached runtime admission"))
+        uid = os.getuid()
+        with (patch.dict(main.__globals__, {
+            "sys": SimpleNamespace(platform="linux", argv=argv),
+            "os": SimpleNamespace(getuid=lambda: uid, environ={"SPV_TASK_SCRATCH": str(scratch)}),
+            "checked": checked, "binary_pin": unopened, "verify_sources": unopened, "bounded_stage": unopened,
+        }), patch.object(Path, "is_dir", return_value=True), patch.object(Path, "stat",
+                     return_value=SimpleNamespace(st_uid=uid, st_mode=0o700)), patch.object(Path, "mkdir") as mkdir):
+            with self.assertRaises(ValueError):
+                main()
+        checked.assert_called_once_with(manifest_path, scope["MANIFEST_CAP"], True)
+        mkdir.assert_not_called()
+        unopened.assert_not_called()
+
 
     def test_reviewed_sources_include_the_runner_and_dependencies_outside_both_catalogs(self):
         scope = runpy.run_path(str(HARNESS))
@@ -1468,12 +1628,14 @@ class ExchangeTests(unittest.TestCase):
         sources[package_entry] = b"module.exports = {};"
         sources["node_modules/example/package.json"] = b'{"type":"commonjs"}'
         read_counts = {}
+        stat_paths = []
 
         def select_catalog(catalog, selected):
-            rows = [{"path": name, **scope["pin"](sources[name])} for name in selected]
+            entry, admission = scope["CATALOG_PROFILES"][catalog]
+            rows = [{"path": name, **scope["pin"](sources[name])} for name in [entry, *selected]]
             sources[catalog] = json.dumps({"version": 1, "rows": rows}).encode()
             catalog_pin = scope["pin"](sources[catalog])
-            sources[scope["CATALOG_ADMISSION"][catalog]] = (
+            sources[admission] = (
                 f"const CATALOG = '{catalog}';\n"
                 f"const CATALOG_BYTES = {catalog_pin['bytes']}; // reviewed bytes\n"
                 f"const CATALOG_SHA256 = '{catalog_pin['sha256']}';\n"
@@ -1482,8 +1644,8 @@ class ExchangeTests(unittest.TestCase):
         def source_pins():
             return [{"path": name, **scope["pin"](contents)} for name, contents in sources.items()]
 
-        base_rows = [scope["ENTRY"], "package.json", package_entry, "node_modules/example/package.json"]
-        for catalog in scope["CATALOG_ADMISSION"]:
+        base_rows = ["package.json", package_entry, "node_modules/example/package.json"]
+        for catalog in scope["CATALOG_PROFILES"]:
             select_catalog(catalog, [*base_rows, package_scope])
 
         def read_source(path, cap):
@@ -1494,7 +1656,9 @@ class ExchangeTests(unittest.TestCase):
             return sources[name]
 
         def stat_package_scope(path):
-            if str(path.relative_to("/repo")) not in sources:
+            relative = str(path.relative_to("/repo"))
+            stat_paths.append(relative)
+            if relative not in sources:
                 raise FileNotFoundError
             return SimpleNamespace(st_mode=stat.S_IFREG)
 
@@ -1526,7 +1690,7 @@ class ExchangeTests(unittest.TestCase):
                 scope["verify_sources"](Path("/repo"), source_pins())
             select_catalog(provider_catalog, [*base_rows, package_scope])
 
-            for catalog, admission in scope["CATALOG_ADMISSION"].items():
+            for catalog, (_, admission) in scope["CATALOG_PROFILES"].items():
                 original = sources[admission]
                 catalog_pin = scope["pin"](sources[catalog])
                 mismatches = {
@@ -1540,6 +1704,44 @@ class ExchangeTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             scope["verify_sources"](Path("/repo"), source_pins())
                 sources[admission] = original
+
+            # The handoff refusal uses the ordinary provider; only the
+            # acknowledgement-loss mode uses both loss launchers.
+            source_plan = scope["source_pin_plan"]
+            modes = (
+                ("--execute-candidate", False, False),
+                (scope["HANDOFF_REFUSAL_MODE"], False, False),
+                (scope["SERVICE_COMMIT_LOSS_MODE"], True, False),
+                (scope["FUNDING_ACK_LOSS_MODE"], True, True),
+            )
+            for execution_mode, service_loss, funding_loss in modes:
+                with self.subTest(execution_mode=execution_mode):
+                    read_counts.clear()
+                    stat_paths.clear()
+                    rows = source_plan(Path("/repo"), execution_mode)
+                    reviewed = {row["path"]: row for row in rows}
+                    self.assertEqual(list(reviewed), sorted(reviewed))
+                    self.assertEqual(scope["SERVICE_LOSS_PROVIDER_ENTRY"] in reviewed, service_loss)
+                    self.assertEqual(scope["FUNDING_LOSS_PROVIDER_ENTRY"] in reviewed, funding_loss)
+                    self.assertEqual(reviewed[package_entry]["sha256"], scope["pin"](sources[package_entry])["sha256"])
+                    self.assertFalse(any(name.startswith("node_modules/") for name in (*read_counts, *stat_paths)))
+                    self.assertTrue(set(reviewed).issuperset(read_counts))
+
+            mode = scope["HANDOFF_REFUSAL_MODE"]
+            original_source = sources[scope["ENTRY"]]
+            sources[scope["ENTRY"]] += b"changed"
+            with self.assertRaises(ValueError):
+                source_plan(Path("/repo"), mode)
+            sources[scope["ENTRY"]] = original_source
+            original_package = sources[package_entry]
+            sources[package_entry] += b"changed"
+            select_catalog(provider_catalog, [*base_rows, package_scope])
+            sources[package_entry] = original_package
+            with self.assertRaises(ValueError):
+                source_plan(Path("/repo"), mode)
+            select_catalog(provider_catalog, [*base_rows, package_scope])
+            with self.assertRaises(ValueError):
+                source_plan(Path("/repo"), "--unrecognized")
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ExchangeTests)

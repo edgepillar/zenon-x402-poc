@@ -90,6 +90,16 @@ check('fixture-pins-bind-every-exact-private-input-without-echoing-it', async ()
     replies: pin([...replies.slice(0, 2), canonicalJson(fundingReply)].join('\n') + '\n'),
     marker: pin('API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n'),
   });
+  const handoff = JSON.parse(commands[3]);
+  const binding = handoff.input.originalPayment.expectedPins.binding;
+  binding.paymentHash = (binding.paymentHash.startsWith('0') ? '1' : '0') + binding.paymentHash.slice(1);
+  const refused = { version: 1, id: handoff.id, operation: 'handoff', outcome: 'INPUT_REFUSED',
+    result: { reason: 'PAYMENT_HASH_MISMATCH', authority: 'NONE', serviceDelivery: 'NOT_ESTABLISHED' } };
+  assert.deepEqual(result.handoffRefusalPins, {
+    commands: pin([...commands.slice(0, 3), canonicalJson(handoff)].join('\n') + '\n'),
+    replies: pin([...replies.slice(0, 3), canonicalJson(refused)].join('\n') + '\n'),
+    marker: pin('API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n'),
+  });
   for (const forbidden of ['ServiceCredit ', 'serializedCheckpoint', '/synthetic/', 'DECLARED_INVALID_SIGNATURE_BYTES']) assert.equal(text.includes(forbidden), false);
   assert.equal(result.candidatePinsAutomaticallyAdopted, false); assert.equal(result.G1Acceptance, 'NOT_ESTABLISHED'); assert.equal(result.G2Acceptance, 'NOT_ESTABLISHED');
 });
