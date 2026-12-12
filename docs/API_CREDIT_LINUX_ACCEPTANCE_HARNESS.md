@@ -241,7 +241,11 @@ BOUND record with a retained SETTLED outcome for the independently selected
 transaction, resource, and offer/holder selection. It compares the canonical
 issued requirements and the exact payment header bytes with the buyer
 checkpoint. A sidecar, changed file generation, or failed close withholds the
-observation. The probe emits only the matched identity and history digests.
+observation. The stopped reader accepts a void close only after the SQLite
+connection reports closed. If close is uncertain, the reader retains the
+connection and refuses another reader or writer opening the same path or
+file identity in that process. The probe emits only the matched identity
+and history digests.
 
 The same probe process then opens the existing payer spending file using the
 actual four-table grant-recovery owner used by the product. It derives the

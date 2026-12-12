@@ -27,6 +27,7 @@ const databasePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   export const databasePort = {};
   export class DatabaseSync {
     constructor(path, options) { return databasePort.open(path, options); }
+    get isOpen() { return this.observeOpen(); }
   }
 `);
 const hooks = registerHooks({
@@ -132,6 +133,7 @@ function withStoppedDatabase(options, run) {
   databasePort.open = (path, openOptions) => {
     trace.push(['open', path, openOptions.readOnly]);
     options.open?.();
+    let opened = true;
     return {
       exec(sql) { trace.push(sql); },
       prepare(sql) {
@@ -140,13 +142,20 @@ function withStoppedDatabase(options, run) {
         assert.ok(Object.hasOwn(settings, setting), sql);
         return { get: () => ({ [setting === 'busy_timeout' ? 'timeout' : setting]: settings[setting] }) };
       },
-      close() { trace.push('close'); options.close?.(); },
+      close() {
+        trace.push('close');
+        const receipt = options.close?.();
+        if (!options.remainsOpen) opened = false;
+        return receipt;
+      },
+      observeOpen() { trace.push('isOpen'); return options.observeOpen ? options.observeOpen() : opened; },
     };
   };
   try {
     run(trace);
   } finally {
     delete databasePort.open;
+    file.inode = 2n;
     file.mtime = 1n;
     file.sidecars = [];
   }
@@ -170,7 +179,7 @@ test('a stopped inspection opens read-only and closes after refusing a foreign p
     assert.deepEqual(trace[0], ['open', stoppedConfiguration.databasePath, true]);
     assert.deepEqual(trace.slice(trace.indexOf('PRAGMA query_only')), [
       'PRAGMA query_only', 'BEGIN', 'PRAGMA page_size', 'PRAGMA page_count',
-      'PRAGMA user_version', 'PRAGMA application_id', 'close',
+      'PRAGMA user_version', 'PRAGMA application_id', 'close', 'isOpen',
     ]);
     assert.ok(trace.includes('PRAGMA query_only = ON'));
     assert.ok(!trace.some(sql => typeof sql === 'string' && /^(BEGIN IMMEDIATE|PRAGMA (journal_mode|synchronous|fullfsync|max_page_count) = )/u.test(sql)));
@@ -182,25 +191,72 @@ test('a stopped inspection refuses missing read-only protection and an oversized
     assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
       { code: 'ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED' });
     assert.ok(!trace.includes('BEGIN'));
-    assert.equal(trace.at(-1), 'close');
+    assert.deepEqual(trace.slice(-2), ['close', 'isOpen']);
   });
   withStoppedDatabase({ pageCount: 1025 }, trace => {
     assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
       { code: 'ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED' });
-    assert.deepEqual(trace.slice(-2), ['PRAGMA page_count', 'close']);
+    assert.deepEqual(trace.slice(-3), ['PRAGMA page_count', 'close', 'isOpen']);
   });
 });
 
-test('a stopped inspection closes on file generation drift and reports uncertain close', () => {
+test('a stopped inspection closes on file generation drift before releasing its ownership', () => {
   withStoppedDatabase({ open() { file.mtime = 2n; } }, trace => {
     assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
       { code: 'ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE' });
-    assert.equal(trace.length, 2);
-    assert.equal(trace.at(-1), 'close');
+    assert.equal(trace.length, 3);
+    assert.deepEqual(trace.slice(-2), ['close', 'isOpen']);
   });
-  withStoppedDatabase({ close() { throw Error('declared close failure'); } }, trace => {
+});
+
+test('an in-progress stopped inspection refuses another opener until its close is observed', () => {
+  withStoppedDatabase({
+    open() {
+      for (const open of [intake.readExistingZenonFundingIntakeOfficialSnapshot,
+        intake.openZenonFundingIntakeOfficialCustodySqliteStore]) {
+        assert.throws(() => open(stoppedConfiguration), { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' });
+      }
+    },
+  }, trace => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED' });
+    }
+    assert.equal(trace.filter(event => Array.isArray(event)).length, 2);
+    assert.equal(trace.filter(event => event === 'isOpen').length, 2);
+  });
+});
+
+test('uncertain stopped intake close quarantines the path and original file identity', () => {
+  const cases = [
+    ['throws', { close() { throw Error('declared close failure'); } }],
+    ['opaque', { close() { return { get then() { assert.fail('opaque close was inspected'); } }; } }],
+    ['open', { remainsOpen: true }],
+    ['inspection', { observeOpen() { throw Error('declared state failure'); } }],
+  ];
+  for (const [index, [name, options]] of cases.entries()) {
+    const selected = { ...stoppedConfiguration, databasePath: '/declared/held-' + name + '.sqlite' };
+    withStoppedDatabase(options, trace => {
+      file.inode = BigInt(index + 10);
+      assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(selected),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED' }, name);
+      const renamed = { ...selected, databasePath: '/declared/renamed.sqlite' };
+      assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(renamed),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' });
+      assert.throws(() => intake.openZenonFundingIntakeOfficialCustodySqliteStore(renamed),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' });
+      file.inode = 20n;
+      assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(selected),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' });
+      assert.throws(() => intake.createZenonFundingIntakeOfficialCustodySqliteStore(selected),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' });
+      assert.equal(trace.filter(event => Array.isArray(event)).length, 1);
+      assert.equal(trace.filter(event => event === 'close').length, 1);
+    });
+  }
+  withStoppedDatabase({}, trace => {
     assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
-      { code: 'ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED' });
+      { code: 'ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED' });
     assert.equal(trace.filter(event => event === 'close').length, 1);
   });
 });
