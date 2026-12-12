@@ -148,6 +148,43 @@ check('provider-recovery-reads-the-pinned-bound-receipt-before-first-official-cu
   assert.equal(f.s.sessions + f.s.grantReads + f.s.queryReads + f.f.s.SDK + f.f.s.writes, 0);
   await f.root.close();
 });
+check('provider-recovery-uses-one-joined-read-and-holds-if-the-official-outcome-appears', async () => {
+  let snapshots = 0;
+  const f = await app({ phase: 'NOT_RECORDED', configure(c, s) {
+    c.port = F({ readBoundOfficialSnapshot: F(() => {
+      snapshots++;
+      return F({ rows: s.rows, outcome: s.raw });
+    }) });
+  } });
+  const before = snapshots;
+  const result = f.root.inspectOriginalFundingReceipt();
+  assert.equal(result.transactionHash, f.f.x.row.binding.transactionHash);
+  assert.equal(result.boundRowDigest, f.f.x.expected.boundRowDigest);
+  assert.equal(result.officialPhase, 'NOT_RECORDED');
+  assert.equal(result.authority, 'NONE');
+  assert.equal(snapshots, before + 1);
+  assert.equal(f.f.s.loads + f.f.s.reads + f.f.s.writes, 0);
+
+  f.f.s.raw = data('FIRST_IN_FLIGHT').raw;
+  assert.throws(() => f.root.inspectOriginalFundingReceipt());
+  assert.equal(f.root.snapshot().phase, 'HELD');
+  assert.throws(() => f.root.inspectOriginalFundingReceipt());
+  assert.equal(snapshots, before + 2);
+  await assert.rejects(f.root.close());
+});
+check('provider-recovery-joined-snapshot-binds-settled-outcome-and-bound-row-to-independent-pins', async () => {
+  const f = fixture({ configure(c, s) {
+    c.port = F({ readBoundOfficialSnapshot: F(() => F({ rows: s.rows, outcome: s.raw })) });
+  } });
+  await assert.rejects(f.owner.processHttpRequest(request(f.x.d, 'FOREIGN')));
+  assert.equal(f.owner.snapshot().reads, 1);
+  assert.equal(canonicalJson(await f.owner.processHttpRequest(request(f.x.d))), canonicalJson(f.x.d.result()));
+  assert.equal(f.owner.snapshot().reads, 2);
+  f.s.rows = [{ ...f.x.row, binding: { ...f.x.row.binding, observerRecordKey: 'sha256:' + 'f'.repeat(64) } }];
+  assert.throws(() => f.owner.inspectOriginalFundingReceipt());
+  assert.equal(f.owner.snapshot().held, true);
+  await assert.rejects(f.owner.close());
+});
 check('provider-recovery-bound-only-selection-refuses-an-existing-outcome-or-an-unretained-payment', () => {
   assert.throws(() => fixture({ configure(c) { c.expectation = { ...c.expectation, outcomeRecordDigest: null }; } }));
   assert.throws(() => fixture({ phase: 'NOT_RECORDED', configure(c, s) {

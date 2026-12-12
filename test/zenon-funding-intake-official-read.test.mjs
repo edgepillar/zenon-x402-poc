@@ -54,6 +54,11 @@ function fixture(readRow) {
     },
     prepare(sql) {
       trace.push('select');
+      if (sql.includes('LIMIT 2')) {
+        assert.match(sql, /SELECT challenge\.\*, outcome\.record_json AS official_record_json/u);
+        assert.match(sql, /LEFT JOIN intake_official_outcomes AS outcome ON outcome\.selection_key = challenge\.selection_key\s+WHERE challenge\.status = 'BOUND'\s+LIMIT 2/u);
+        return { all() { return readRow(); } };
+      }
       assert.match(sql, /SELECT challenge\.\*, outcome\.selection_key AS official_selection_key, outcome\.record_json AS official_record_json/u);
       assert.match(sql, /FROM intake_challenges AS challenge\s+LEFT JOIN intake_official_outcomes AS outcome ON outcome\.selection_key = challenge\.selection_key\s+WHERE challenge\.selection_key = \?/u);
       return { get(selectedKey) { assert.equal(selectedKey, key); return readRow(); } };
@@ -61,7 +66,7 @@ function fixture(readRow) {
   };
   const hooks = { beforeCommit() { trace.push('beforeCommit'); }, afterCommit() { trace.push('afterCommit'); } };
   const store = new intake.ZenonFundingIntakeSqliteStore(configuration, database, { dev: 1n, ino: file.inode }, hooks, true);
-  return { custody: store.officialOutcomeCustody(selection), trace };
+  return { store, custody: store.officialOutcomeCustody(selection), trace };
 }
 
 test('official history reads one joined snapshot without entering the writer transaction', () => {
@@ -94,4 +99,16 @@ test('replacement of the selected file during the read withholds the snapshot', 
   }
   assert.throws(custody.read, { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' });
   assert.deepEqual(trace, ['select']);
+});
+
+test('recorded recovery checks the single-original BOUND snapshot in one read', () => {
+  for (const [rows, code] of [
+    [[], 'ZENON_FUNDING_INTAKE_STORE_MISSING'],
+    [[{}, {}], 'ZENON_FUNDING_INTAKE_STORE_CONFLICT'],
+    [[{ official_record_json: null }], 'ZENON_FUNDING_INTAKE_STORE_CORRUPT'],
+  ]) {
+    const { store, trace } = fixture(() => rows);
+    assert.throws(() => store.readBoundOfficialSnapshot(), { code });
+    assert.deepEqual(trace, ['select']);
+  }
 });

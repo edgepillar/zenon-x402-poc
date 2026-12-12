@@ -19,10 +19,13 @@ Do not obtain independent trust by copying a digest from the same untrusted row.
 
 The caller supplies the already opened, explicit official-custody intake store
 and service store. The native binding captures the actual prototype readers and
-passes only history reads to the restored backend. It captures no custody CAS,
-issuer, SDK, continuation or borrowed-store close capability. The complete BOUND
-row is checked before and after each outcome read. Both digests are fixed for
-the root's lifetime. Changed, missing, opaque or asynchronous replies retain
+passes a single joined SELECT to the restored backend. This read captures the
+complete BOUND row and its official outcome or absence from the same intake
+snapshot. The fixed recovery profile requires exactly one BOUND row. The
+backend holds both independent digests fixed for its lifetime and receives no
+custody CAS, issuer, SDK, continuation or borrowed-store close capability.
+Declared ports that use separate reads retain the BOUND checks before and after
+the outcome read. Changed, missing, opaque or asynchronous replies retain
 HELD state, without a replacement opening or late repair. The controller checks
 the same history before service and grant-history requests and around
 committed-grant admission.

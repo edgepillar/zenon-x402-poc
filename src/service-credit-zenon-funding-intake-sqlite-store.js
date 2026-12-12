@@ -695,6 +695,33 @@ export class ZenonFundingIntakeSqliteStore {
     }
   }
 
+  /** Read one BOUND challenge with its official outcome in the same snapshot.
+   * This entry is for the fixed single-original recovery profile. */
+  readBoundOfficialSnapshot() {
+    if (arguments.length !== 0) fail('ZENON_FUNDING_INTAKE_STORE_INVALID_INPUT');
+    this.#assertUsable();
+    if (!this.#officialCustody) fail('ZENON_FUNDING_INTAKE_STORE_OFFICIAL_PROFILE_REQUIRED');
+    try {
+      const rows = this.#database.prepare(`
+        SELECT challenge.*, outcome.record_json AS official_record_json
+        FROM intake_challenges AS challenge
+        LEFT JOIN intake_official_outcomes AS outcome ON outcome.selection_key = challenge.selection_key
+        WHERE challenge.status = 'BOUND'
+        LIMIT 2
+      `).all();
+      if (rows.length === 0) fail('ZENON_FUNDING_INTAKE_STORE_MISSING');
+      if (rows.length !== 1) fail('ZENON_FUNDING_INTAKE_STORE_CONFLICT');
+      const source = rows[0];
+      const row = parseRow(source, this.#configuration.ledgerDomain);
+      const outcome = source.official_record_json;
+      if (outcome !== null) validateOfficialRecord(outcome, row);
+      this.#assertUsable();
+      return Object.freeze({ rows: Object.freeze([row]), outcome });
+    } catch (error) {
+      throw new ZenonFundingIntakeSqliteStoreError(knownCode(error) ?? 'ZENON_FUNDING_INTAKE_STORE_REJECTED');
+    }
+  }
+
   /** New explicit three-table profile only. The returned capabilities borrow
    * this same connection and never authenticate, enter SDK or close it. */
   officialOutcomeCustody(selection) {

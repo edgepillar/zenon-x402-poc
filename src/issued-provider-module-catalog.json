@@ -2859,8 +2859,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-intake-sqlite-store.js",
-      "bytes": 41088,
-      "sha256": "d8322f8b93725a3ed41c7fe93fb1b2e597c80e178efb70a522a2a595b1dfec0c",
+      "bytes": 42424,
+      "sha256": "084906cba21bcafd333c084d2ac12fa9947563ce875c0a73d7d594a79e75180e",
       "format": "module"
     },
     {
@@ -2931,8 +2931,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-native-recovery-application.js",
-      "bytes": 7911,
-      "sha256": "00df2203efdb88871c71622029c518a33f395a8dddd39c44b8a7bddefb745fc4",
+      "bytes": 8087,
+      "sha256": "01e7a8d1b81e0a48252c75056e269fbbe8e9d7ac78f9b1f4c4bce6325cf40f7a",
       "format": "module"
     },
     {
@@ -2943,8 +2943,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-recovery.js",
-      "bytes": 11414,
-      "sha256": "adba7028f42131ddd31d5ccf09bfa5935bed218d9fe48e2299e645c9a6f064a3",
+      "bytes": 11663,
+      "sha256": "49de7f15662a8b2fbe91706cc1e8da7acd32b05b033ccf1f195ec508ffa47f99",
       "format": "module"
     },
     {

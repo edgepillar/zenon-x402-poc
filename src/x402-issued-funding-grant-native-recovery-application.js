@@ -16,6 +16,7 @@ import { createServiceCreditBoundedNodeHttpsServerFactory } from './service-cred
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply;
 const INTAKE=ZenonFundingIntakeSqliteStore.prototype,SERVICE=ServiceCreditSqliteStore.prototype;
 const LOAD=D(INTAKE,'loadBound').value,GET=D(SERVICE,'getGrant').value;
+const BOUND_SNAPSHOT=D(INTAKE,'readBoundOfficialSnapshot').value;
 const ORIGINAL=D(SERVICE,'readOriginalFundingGrant').value;
 const CUSTODY=D(INTAKE,'officialOutcomeCustody').value;
 const CLOCK=hrtime.bigint,SCHEDULE=setTimeout,CANCEL=clearTimeout;
@@ -58,7 +59,10 @@ export async function restoreIssuedFundingGrantNativeApplication(options){
       // continuation, observer opener or borrowed-store closer is retained.
       return restoreIssuedFundingGrantRecordedBackend(F({expectation:c.recovery,serviceSelection:i.selection,
         resourceUrl:i.resourceUrl,maximumPendingReconciliations:c.funding.official.maxPendingReconciliations,
-        port:F({loadBound:historyRows(store),readOfficialOutcome:read})}));
+        port:F({readBoundOfficialSnapshot:F(()=>{
+          brand(store,INTAKE,'readBoundOfficialSnapshot',BOUND_SNAPSHOT);
+          return A(BOUND_SNAPSHOT,store,[]);
+        })})}));
     }),
     createIngress:F((c,route)=>createServiceCreditBoundedHttpsIngressOwnerForIssuedFundingGrant({...c,httpsServerFactory:nativeServerFactory},route)),
     createServiceSession:F(c=>createDurableServiceCreditHttpSession(c)),
