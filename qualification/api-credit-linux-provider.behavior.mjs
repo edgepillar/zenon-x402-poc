@@ -27,6 +27,16 @@ check('linux-provider-selection-binds-the-same-ten-independent-text-inputs',asyn
   assert.equal(s.afterBuyerReply,2);assert.equal(s.providerBeforeCredential,true);assert.equal(s.providerClosedBeforeLedgerProbe,true);
   assert.ok(Buffer.byteLength(JSON.stringify(s)+'\n')<=8192);
 });
+check('linux-provider-requires-the-execution-receipt-template-for-its-live-product', async () => {
+  const input = await fixture();
+  const placeholder = 'sha256:' + '0'.repeat(64), declaredCode = 'sha256:' + '1'.repeat(64);
+  assert.equal(capture(input).summary.receiptCodesDeferred, true);
+  const fixed = { ...input, runReplies: input.runReplies.replaceAll(placeholder, declaredCode),
+    recoveryReply: input.recoveryReply.replaceAll(placeholder, declaredCode) };
+  assert.throws(() => capture(fixed), { stage: 'PROVIDER_RECEIPT_TEMPLATE' });
+  const mixed = input.runReplies.replace(placeholder, declaredCode).replace(placeholder, declaredCode);
+  assert.throws(() => capture({ ...input, runReplies: mixed }), /API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/u);
+});
 check('linux-provider-keeps-the-existing-signer-and-budget-observation-bindings',async()=>{
   const token=capture(await fixture());assert.equal(signer(token).summary.version,4);
   assert.equal(token.summary.signerSelectionDigest,signer(token).summary.selectionDigest);

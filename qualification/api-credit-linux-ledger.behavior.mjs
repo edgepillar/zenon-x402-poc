@@ -9,7 +9,10 @@ import { canonicalJson } from '../src/canonical.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract, prepareServiceCreditExecution,
   fenceServiceCreditExecution, completeServiceCreditExecution } from '../src/service-credit-execution-contract.js';
+import { bindIssuedProviderOperatorBootstrap, decodeIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
+import { EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
 import { createApiCreditLinuxAcceptanceDataFixture } from './api-credit-linux-acceptance.behavior.mjs';
+import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { captureApiCreditLedgerAcceptanceSelection as select, apiCreditLedgerProbeOptions as options,
   verifyApiCreditAcceptanceLedger as verify, readApiCreditAcceptanceLedger as read,
   readApiCreditAcceptancePayerHistory as readPayer } from './api-credit-linux-ledger-contract.mjs';
@@ -84,6 +87,61 @@ function payerHistory(r) {
   return { fundingCheckpointSha256: createHash('sha256').update(serialized).digest('hex'), historyDigest: 'sha256:' + '1'.repeat(64),
     ownerEpoch: 2, requests: requests.reverse() };
 }
+
+check('deferred receipts must match the real product and both durable request histories', async () => {
+  const r = await fixture();
+  const { input } = await createApiCreditLinuxProviderDataFixture();
+  const bootstrap = decodeIssuedProviderOperatorBootstrap(input.providerProfile);
+  const { service: { execute } } = bindIssuedProviderOperatorBootstrap(bootstrap, null, null, F(() => 0), null);
+  const signal = new AbortController().signal;
+  const provider = JSON.parse(r.before);
+  const execution = JSON.parse(r.execution);
+  const executions = new Map(execution.executionState.executions.map(row => [row.request.requestId, row]));
+  const codes = new Map();
+  const replies = r.input.runReplies.trimEnd().split('\n').map(JSON.parse);
+  const originalRequestIds = replies.slice(4, 104).map(row => row.result.requestId);
+  for (const row of provider.state.requests) {
+    const completed = executions.get(row.requestId);
+    const { resultCode } = execute({ executionId: completed.executionId, signal });
+    codes.set(row.requestId, resultCode);
+    row.cachedResult.resultCode = resultCode;
+    completed.resultCommitment = 'sha256:' + createHash('sha256')
+      .update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(row.cachedResult)).digest('hex');
+  }
+  const responseJson = JSON.stringify({ ok: true, resultCode: EXECUTION_RECEIPT_TEMPLATE });
+  for (const reply of replies.slice(4)) {
+    Object.assign(reply.result, { resultCode: EXECUTION_RECEIPT_TEMPLATE, responseJson });
+  }
+  const recovery = JSON.parse(r.input.recoveryReply);
+  recovery.cachedResult.resultCode = EXECUTION_RECEIPT_TEMPLATE;
+  recovery.responseJson = responseJson;
+  r.input.runReplies = replies.map(row => canonicalJson(row) + '\n').join('');
+  r.input.recoveryReply = canonicalJson(recovery) + '\n';
+  r.before = r.after = canonicalJson(envelope(provider.state));
+  r.execution = canonicalJson(execution);
+  r.token = select(r.input);
+  assert.equal(read(r.token, ports(r).value).receiptCodesDigest,
+    hash(originalRequestIds.map(id => codes.get(id))).slice('sha256:'.length));
+
+  const payer = payerHistory(r);
+  for (const row of payer.requests) row.resultCode = codes.get(row.requestId);
+  assert.equal(readPayer(r.token, F(() => payer)).status, 'PAYER_REQUEST_HISTORY_MATCHED');
+  const other = select(r.input);
+  read(other, ports(r).value);
+  payer.requests[0].resultCode = payer.requests[1].resultCode;
+  assert.throws(() => readPayer(other, F(() => payer)), { stage: 'PAYER_HISTORY' });
+
+  // A different receipt still refuses if its matching commitment and full
+  // provider checksum were recomputed consistently.
+  const row = provider.state.requests[0];
+  row.cachedResult.resultCode = codes.get(provider.state.requests[1].requestId);
+  executions.get(row.requestId).resultCommitment = 'sha256:' + createHash('sha256')
+    .update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(row.cachedResult)).digest('hex');
+  const wrong = canonicalJson(envelope(provider.state));
+  assert.throws(() => verify(select(r.input), wrong, canonicalJson(execution), wrong),
+    { stage: 'REQUEST_EXECUTION_BINDING' });
+});
+
 check('payer-history-matches-all-100-selected-originals-after-provider-close', async () => {
   const r = await fixture(), portsWithTrace = ports(r), expected = payerHistory(r);
   const selected = JSON.parse(r.input.recoveryProfile).payerOptions;

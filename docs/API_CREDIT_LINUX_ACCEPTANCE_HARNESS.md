@@ -27,10 +27,15 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
 2. Exactly 106 command frames: prepare, commit with the ready original-grant
    query, submit funding, original handoff, 100 different service request IDs,
    an exact replay of the first request, and close.
-3. Exactly 105 expected reply frames. Close consumes a command without an ACK.
+3. Exactly 105 expected reply frames. The first four match in full. Each
+   service reply has two copies of one receipt template, in the result code
+   and in its JSON body. A receipt repeated for a distinct original stops the
+   exchange before the next command. The buyer sends the terminal close
+   after reply 105 and waits for the clean close marker, EOF and zero exit.
 4. A canonical keyless recorded-result inspection profile for the same original
    checkpoint, independently retained pins, payer file, grant, request and proof.
-5. The exact expected historical response, including its no-authority fields.
+5. The expected historical response, including its no-authority fields.
+   Both copies of its receipt template must match the verified first receipt.
 6. The explicit backend-ledger profile, matching the recovery database/limits
    and stating one expected unit per request. No unit-price default is inferred.
 7. An independently selected canonical signer-inspection V3 profile, requiring
@@ -103,7 +108,10 @@ checks the provider ledger's selection digest against preflight in both
 probes. One original grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
-No claimed request count is substituted for those persisted records.
+The provider ledger re-derives each receipt from the durable execution ID
+after validating its link to the original request. The ordered digest must
+match the 100 distinct receipts from the buyer transcript. The exact replay
+and the fresh keyless result both reuse the first verified receipt.
 
 After service ledger closure, the same probe opens the selected stopped
 provider intake read-only. Any SQLite sidecar or file generation change

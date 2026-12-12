@@ -40,6 +40,8 @@ NEGATIVE_CONTRACT = "qualification/api-credit-linux-negative-contract.mjs"
 NEGATIVE_REPLY = "qualification/api-credit-linux-negative-reply.mjs"
 NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
+FIRST_SERVICE_REPLY = 4
+EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
 PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation")
 NEGATIVE_INPUT = PROVIDER_INPUT + ("negativeProfile",)
@@ -330,7 +332,8 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and ledger["selectionDigest"] == expectation["ledgerSelectionDigest"]
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
             and ledger["requests"] == ledger["successfulExecutions"] == 100
-            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True)
+            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True
+            and type(ledger["receiptCodesDigest"]) is str and re.fullmatch(r"[a-f0-9]{64}", ledger["receiptCodesDigest"]))
     payer = observed["payerHistory"]
     require(type(payer) is dict and set(payer) == {"status", "requests", "fundingCheckpointSha256",
             "historyDigest", "ownerEpoch", "storeCloseReturned", "authority"})
@@ -527,7 +530,14 @@ def sqlite_warning(pid):
     ).encode("ascii")
 
 
-def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment, peer=None):
+def receipt_reply(template, code):
+    require(template.count(EXECUTION_RECEIPT_TEMPLATE) == 2
+            and re.fullmatch(rb"sha256:[a-f0-9]{64}", code) is not None
+            and code != EXECUTION_RECEIPT_TEMPLATE)
+    return template.replace(EXECUTION_RECEIPT_TEMPLATE, code)
+
+
+def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment, peer=None, receipts=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
     socket-backed extra stdio. Only this call's child ends are inherited.
     Every next command waits for the complete, predeclared preceding reply.
@@ -538,7 +548,13 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     require(not journal or credential is None and not commands and peer is None)
     require(not offer_refusal or credential == b"" and not commands and not expected and peer is None)
     if credential is not None and not offer_refusal:
-        require(0 < len(commands) == len(expected))
+        require(0 < len(expected) == len(commands) - 1)
+        close_command = json.loads(commands[-1])
+        require(type(close_command) is dict and close_command.get("operation") == "close")
+    if receipts is not None:
+        require(name == "run" and credential is not None and not receipts
+                and len(expected) > FIRST_SERVICE_REPLY + 1
+                and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
     writers = []
     child_ends = []
     all_fds = set()
@@ -643,10 +659,20 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                         while b"\n" in reply_buffer:
                             end = reply_buffer.index(10) + 1; line = bytes(reply_buffer[:end]); del reply_buffer[:end]
                             at = report["repliesMatched"]
-                            require(at < len(expected) and line == expected[at])
+                            require(at < len(expected))
                             if credential is not None:
                                 # A reply for a command not fully written is not a barrier.
                                 require(at < report["commandsWritten"] and at == command_index)
+                            template = expected[at]
+                            if receipts is None or at < FIRST_SERVICE_REPLY:
+                                require(line == template)
+                            elif at == len(expected) - 1:
+                                require(line == receipt_reply(template, receipts[0]))
+                            else:
+                                start = template.index(EXECUTION_RECEIPT_TEMPLATE)
+                                code = line[start:start + len(EXECUTION_RECEIPT_TEMPLATE)]
+                                require(line == receipt_reply(template, code) and code not in receipts)
+                                receipts.append(code)
                             report["repliesMatched"] += 1
                             if command_writer is not None and at + 1 < len(commands):
                                 if peer is not None and at == 2:
@@ -719,9 +745,17 @@ def main():
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
             and preflight["inputPins"] == {k: pin(v) for k, v in data.items()})
+    commands = data["commands"].splitlines(keepends=True)
+    expected = data["runReplies"].splitlines(keepends=True)
+    require(preflight["commandFrames"] == len(commands)
+            and preflight["runReplyFrames"] == len(expected)
+            and preflight["receiptCodesDeferred"] is True
+            and len(expected) == len(commands) - 1
+            and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])
+            and data["recoveryReply"].count(EXECUTION_RECEIPT_TEMPLATE) == 2)
     for key in ("ledgerSelectionDigest", "budgetSelectionDigest", "signerSelectionDigest", "providerSelectionDigest"):
         require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
-    original = json.loads(data["commands"].splitlines()[3])["input"]["originalPayment"]
+    original = json.loads(commands[3])["input"]["originalPayment"]
     original_pins = original["expectedPins"]
     ledger_expectation = dict(ledgerSelectionDigest=preflight["ledgerSelectionDigest"],
                               signerSelectionDigest=preflight["signerSelectionDigest"],
@@ -751,6 +785,7 @@ def main():
     require(journal["status"] == "PROCESS_PROTOCOL_PASS" and journal["childObservedLive"] is False)
     tls = bytearray(checked(scratch / FILES["providerTls"], 131080, True))
     credential = bytearray()
+    receipts = []
     provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment)
     try:
         require(pin(tls) == manifest["fixturePins"]["providerTls"])
@@ -765,9 +800,9 @@ def main():
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
         run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
-                       data["commands"].splitlines(keepends=True), data["runReplies"].splitlines(keepends=True),
-                       manifest["bootstrapMs"], deadline, environment, peer=provider)
+                       commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider, receipts=receipts)
         require(run["status"] == "PROCESS_PROTOCOL_PASS" and run["childObservedLive"] is False)
+        require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
         # No further buyer command, credential or economic operation. Three
         # preselected service proof mutations run while this provider is live.
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
@@ -791,18 +826,21 @@ def main():
     ledger_payload = json.dumps({k: data[k].decode("utf-8") for k in PROVIDER_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
     before = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
+    receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
+    require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
     recovery = exchange(node, repo, outdir, "recovery", data["recoveryProfile"], None, [],
-                        [data["recoveryReply"]], manifest["bootstrapMs"], deadline, environment)
+                        [receipt_reply(data["recoveryReply"], receipts[0])], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
     after = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after)
-    save(outdir / "result.private.json", {"version": 9, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
+    save(outdir / "result.private.json", {"version": 10, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakePayerSpendingAndSignerObservation": after,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,
+         "executionReceiptCodesDigest": receipt_digest,
          "changedOfferAcceptance": "NOT_ESTABLISHED", "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
          "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED"})
     print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
