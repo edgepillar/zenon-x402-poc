@@ -105,6 +105,12 @@ def identity(s):
     return (s.st_dev, s.st_ino, s.st_uid, s.st_mode, s.st_size, s.st_mtime_ns)
 
 
+def private_recovery_identity(status, uid):
+    require(stat.S_ISREG(status.st_mode) and stat.S_IMODE(status.st_mode) == 0o600
+            and status.st_uid == uid and status.st_nlink == 1)
+    return (*identity(status), status.st_ctime_ns)
+
+
 def recovery_file_identities(paths):
     identities = []
     uid = os.getuid()
@@ -112,11 +118,24 @@ def recovery_file_identities(paths):
         require(path.is_absolute())
         for ancestor in reversed(path.parents):
             require(stat.S_ISDIR(ancestor.lstat().st_mode))
-        status = path.lstat()
-        require(stat.S_ISREG(status.st_mode) and stat.S_IMODE(status.st_mode) == 0o600
-                and status.st_uid == uid and status.st_nlink == 1)
-        identities.append((*identity(status), status.st_ctime_ns))
-    require(len({observed[:2] for observed in identities}) == len(paths))
+        database = private_recovery_identity(path.lstat(), uid)
+        try:
+            journal_status = path.with_name(path.name + "-journal").lstat()
+        except FileNotFoundError:
+            journal = None
+        else:
+            journal = private_recovery_identity(journal_status, uid)
+            require(journal[0] == database[0])
+        # All selected stores use the DELETE journal profile.
+        for suffix in ("-wal", "-shm"):
+            try:
+                path.with_name(path.name + suffix).lstat()
+            except FileNotFoundError:
+                continue
+            require(False)
+        identities.append((database, journal))
+    existing = [value for pair in identities for value in pair if value is not None]
+    require(len({value[:2] for value in existing}) == len(existing))
     return tuple(identities)
 
 
@@ -1198,10 +1217,10 @@ def main():
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after)
     require(recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
-    save(outdir / "result.private.json", {"version": 14, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+    save(outdir / "result.private.json", {"version": 15, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerPayerSpendingAndSignerObservation": after,
-         "recoveryFileIdentitiesMatched": True,
+         "recoveryFileIdentitiesMatched": True, "recoveryRollbackJournalMetadataMatched": True,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
          "observerPreparationProcesses": 1, "providerObserverPreparedBeforeActivation": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,

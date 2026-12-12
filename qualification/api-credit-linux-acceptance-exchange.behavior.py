@@ -269,6 +269,54 @@ class RecoveryFileIdentityTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 self.sample(self.paths)
 
+    def test_journal_appearance_removal_and_changes_are_visible_in_read_only_samples(self):
+        payer, _, spending = self.paths
+        def add_journal(database, inode):
+            info = SimpleNamespace(**vars(self.files[database]))
+            info.st_ino = inode
+            path = database.with_name(database.name + "-journal")
+            self.files[path] = info
+            return path, info
+
+        with patch.object(Path, "lstat", autospec=True, side_effect=self.lstat), patch.object(os, "open") as opened:
+            absent = self.sample(self.paths)
+            payer_path, payer_journal = add_journal(payer, 30)
+            _, spending_journal = add_journal(spending, 31)
+            present = self.sample(self.paths)
+            self.assertNotEqual(present, absent)
+            self.assertEqual(present, self.sample(self.paths))
+            for journal in (payer_journal, spending_journal):
+                for field in ("st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"):
+                    with self.subTest(journal=journal.st_ino, field=field), patch.object(journal, field, 32):
+                        self.assertNotEqual(self.sample(self.paths), present)
+            del self.files[payer_path]
+            self.assertNotEqual(self.sample(self.paths), present)
+        opened.assert_not_called()
+
+    def test_refuses_unselected_journal_modes_and_unsafe_rollback_journals(self):
+        payer, provider, spending = self.paths
+        rollback = spending.with_name(spending.name + "-journal")
+        journal = SimpleNamespace(**vars(self.files[spending]))
+        journal.st_ino = 31
+        self.files[rollback] = journal
+        with patch.object(Path, "lstat", autospec=True, side_effect=self.lstat):
+            for field, wrong in (
+                ("st_mode", stat.S_IFLNK | 0o777),
+                ("st_uid", os.getuid() + 1),
+                ("st_nlink", 2),
+                ("st_dev", 2),
+                ("st_ino", self.files[payer].st_ino),
+            ):
+                with self.subTest(field=field), patch.object(journal, field, wrong), self.assertRaises(ValueError):
+                    self.sample(self.paths)
+            for database in self.paths:
+                for suffix in ("-wal", "-shm"):
+                    sidecar = database.with_name(database.name + suffix)
+                    self.files[sidecar] = self.files[provider]
+                    with self.subTest(database=database, suffix=suffix), self.assertRaises(ValueError):
+                        self.sample(self.paths)
+                    del self.files[sidecar]
+
 
 class ExchangeTests(unittest.TestCase):
     def test_funding_spv_observes_one_selected_original_with_a_bounded_stage(self):

@@ -239,10 +239,13 @@ observations across the recovery process.
 The parent samples the payer, service ledger and spending file metadata before
 the first probe, immediately before and after the keyless process, and after
 the last probe. Each sample requires three distinct, private, owner-matched
-regular files without symlink ancestors or additional links. The device, inode,
-owner, mode, size, modification time and status change time must match the
-first sample. A version 13 result records that these samples matched. The
-samples leave the files unopened and give no guarantee between sampling points.
+regular database files without symlink ancestors or additional links. It also
+records the presence and identity of any rollback journal for those files.
+The selected stores use DELETE mode, so WAL or shared-memory sidecars withhold
+the result. The device, inode, owner, mode, size, modification time and status
+change time of each selected file must match the first sample. Version 15
+records equality for the databases and journal metadata. The samples leave
+the files unopened and give no guarantee between sampling points.
 Normal process exit is observed; no interruption or hardware durability claim
 is made. Each ledger probe also opens the stopped V6 payer in a read-only
 transaction. The 100 exact payer request strings and recorded result codes must
@@ -489,7 +492,7 @@ deleted, repackaged or reclassified, and no output or fixture is public by defau
 Before the first child starts, `inputs.private.json` records the manifest
 byte pin, the sorted source-pin digest and the runtime binary pin. Compare the
 manifest pin with both read-only receipts to confirm they concern the same
-selection. This record survives a later refusal. The version-14
+selection. This record survives a later refusal. The version-15
 `result.private.json` carries the same selection when the exchange finishes.
 
 Before launching a bounded probe, the runner reserves both output files and
