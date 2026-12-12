@@ -16,6 +16,7 @@ HARNESS = Path(__file__).with_name("api-credit-linux-acceptance.py")
 PROFILE = b"synthetic profile"
 CREDENTIAL = b"synthetic input"
 CLOSED = b"API_CREDIT_OPERATOR_CLOSED\n"
+CLOSE_COMMAND = b'{"id":"close","input":{},"operation":"close","version":1}\n'
 
 
 def capture_file(files, name, *, incomplete=None):
@@ -119,7 +120,7 @@ class Transcript:
         assert self.steps.popleft() == ("activate", b"")
         self.activations += 1
 
-    def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False):
+    def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None):
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -137,22 +138,24 @@ class Transcript:
             "fresh_file": self.open_file, "save": self.save,
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
-                           commands, expected, 100, 5, {}, peer)
+                           commands, expected, 100, 5, {}, peer, receipts)
 
 
 def closed_streams(marker=CLOSED):
     return [("output", b""), ("stdout", b""), ("stderr", marker), ("stderr", b"")]
 
 
-def dialogue(count, activate=False, *, marker=CLOSED):
-    commands = [f"command {index:03d}\n".encode() for index in range(count)]
-    expected = [f"reply {index:03d}\n".encode() for index in range(count)]
+def dialogue(reply_count, activate=False, *, marker=CLOSED):
+    commands = [f"command {index:03d}\n".encode() for index in range(reply_count)]
+    expected = [f"reply {index:03d}\n".encode() for index in range(reply_count)]
     steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
     for index, (command, reply) in enumerate(zip(commands, expected, strict=True)):
         steps.extend((("command", command[:3]), ("command", command[3:]),
                       ("output", reply[:-1]), ("output", reply[-1:])))
         if activate and index == 2:
             steps.append(("activate", b""))
+    commands.append(CLOSE_COMMAND)
+    steps.extend((("command", CLOSE_COMMAND[:3]), ("command", CLOSE_COMMAND[3:])))
     return Transcript(steps + closed_streams(marker)), commands, expected
 
 
@@ -313,22 +316,22 @@ class ExchangeTests(unittest.TestCase):
     def setUpClass(cls):
         cls.harness = staticmethod(runpy.run_path(str(HARNESS))["exchange"])
 
-    def check_completion(self, count, activate=False):
-        ports, commands, expected = dialogue(count, activate)
+    def check_completion(self, reply_count, activate=False):
+        ports, commands, expected = dialogue(reply_count, activate)
         report = ports.exchange(self.harness, commands, expected, activate=activate)
         self.assertEqual(ports.report, report)
         self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
-        self.assertEqual(report["commandsWritten"], count)
-        self.assertEqual(report["repliesMatched"], count)
+        self.assertEqual(report["commandsWritten"], reply_count + 1)
+        self.assertEqual(report["repliesMatched"], reply_count)
         self.assertTrue(report["outputEOF"])
         self.assertFalse(report["childObservedLive"])
         self.assertEqual(ports.activations, int(activate))
         self.assertEqual(report.get("providerActivationMatchedBeforeHandoff", False), activate)
 
-    def test_full_transcript_finishes_after_final_reply(self):
-        self.check_completion(106, activate=True)
+    def test_full_transcript_writes_the_unanswered_close_after_105_replies(self):
+        self.check_completion(105, activate=True)
 
-    def test_single_command_can_finish(self):
+    def test_one_reply_followed_by_close_can_finish(self):
         self.check_completion(1)
 
     def test_buyer_close_requires_exact_terminal_diagnostics(self):
@@ -357,7 +360,14 @@ class ExchangeTests(unittest.TestCase):
                     self.assertEqual(ports.report["childExit"], 0)
 
     def test_command_count_mismatch_refused_before_acquisition(self):
-        for commands, expected in (([], []), ([b"command\n"], [])):
+        for commands, expected in (
+            ([], []),
+            ([CLOSE_COMMAND], []),
+            ([b"command\n"], [b"reply\n"]),
+            ([b"command\n", CLOSE_COMMAND], [b"reply\n", b"extra reply\n"]),
+            ([b"command\n", CLOSE_COMMAND, CLOSE_COMMAND], [b"reply\n"]),
+            ([b"command\n", b'{"operation":"submitService"}\n'], [b"reply\n"]),
+        ):
             with self.subTest(commands=len(commands), expected=len(expected)):
                 ports = Transcript([])
                 with self.assertRaisesRegex(ValueError, "^API_CREDIT_LINUX_ACCEPTANCE_REFUSED$"):
@@ -370,7 +380,7 @@ class ExchangeTests(unittest.TestCase):
         ports = Transcript([("profile", PROFILE), ("credential", CREDENTIAL),
                             ("command", b"cmd"), ("output", reply)])
         with self.assertRaisesRegex(ValueError, "^API_CREDIT_LINUX_ACCEPTANCE_REFUSED$"):
-            ports.exchange(self.harness, [b"cmd more\n"], [reply])
+            ports.exchange(self.harness, [b"cmd more\n", CLOSE_COMMAND], [reply])
         self.assertEqual(ports.report["commandsWritten"], 0)
         self.assertEqual(ports.report["repliesMatched"], 0)
         self.assertEqual(ports.report["status"], "UNKNOWN")
@@ -379,10 +389,65 @@ class ExchangeTests(unittest.TestCase):
         ports = Transcript([("profile", PROFILE), ("credential", CREDENTIAL),
                             ("command", b"command\n"), *closed_streams()])
         with self.assertRaisesRegex(ValueError, "^API_CREDIT_LINUX_ACCEPTANCE_REFUSED$"):
-            ports.exchange(self.harness, [b"command\n"], [b"reply\n"])
+            ports.exchange(self.harness, [b"command\n", CLOSE_COMMAND], [b"reply\n"])
         self.assertEqual(ports.report["commandsWritten"], 1)
         self.assertEqual(ports.report["repliesMatched"], 0)
         self.assertEqual(ports.report["status"], "UNKNOWN")
+
+    def test_a_reply_to_the_unanswered_close_is_refused(self):
+        ports, commands, expected = dialogue(1)
+        ports.steps.insert(len(ports.steps) - len(closed_streams()), ("output", b"extra reply\n"))
+        with self.assertRaisesRegex(ValueError, "^API_CREDIT_LINUX_ACCEPTANCE_REFUSED$"):
+            ports.exchange(self.harness, commands, expected)
+        self.assertEqual(ports.report["commandsWritten"], 2)
+        self.assertEqual(ports.report["repliesMatched"], 1)
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+
+    def test_receipt_template_preserves_all_other_bytes_and_exact_replay(self):
+        from hashlib import sha256
+
+        placeholder = self.harness.__globals__["EXECUTION_RECEIPT_TEMPLATE"]
+        codes = [b"sha256:" + sha256(bytes([i])).hexdigest().encode() for i in range(100)]
+        frames = 105
+        commands = [f"command {i:03d}\n".encode() for i in range(frames)] + [CLOSE_COMMAND]
+        expected = [f"reply {i:03d}\n".encode() for i in range(4)]
+        for index in [*range(100), 0]:
+            expected.append(b'{"body":"' + placeholder + b'","code":"' + placeholder
+                            + b'","request":' + str(index).encode() + b'}\n')
+        replies = expected[:4] + [line.replace(placeholder, code)
+                                   for line, code in zip(expected[4:], [*codes, codes[0]], strict=True)]
+
+        def exchange_with(replies):
+            steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
+            for index, (command, reply) in enumerate(zip(commands[:-1], replies, strict=True)):
+                steps.extend((("command", command), ("output", reply)))
+                if index == 2:
+                    steps.append(("activate", b""))
+            steps.append(("command", CLOSE_COMMAND))
+            ports = Transcript(steps + closed_streams())
+            received = []
+            return ports, received
+
+        ports, received = exchange_with(replies)
+        report = ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+        self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
+        self.assertEqual(report["commandsWritten"], 106)
+        self.assertEqual(report["repliesMatched"], 105)
+        self.assertEqual(received, codes)
+        for index, changed in (
+            (4, expected[4]),
+            (4, replies[4].replace(codes[0], codes[1], 1)),
+            (4, replies[4].replace(b'"request":0', b'"request":1')),
+            (104, replies[-1].replace(codes[0], codes[1])),
+        ):
+            with self.subTest(index=index, changed=changed):
+                wrong = list(replies)
+                wrong[index] = changed
+                ports, received = exchange_with(wrong)
+                with self.assertRaises(ValueError):
+                    ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+                self.assertEqual(ports.report["repliesMatched"], index)
+                self.assertEqual(ports.report["status"], "UNKNOWN")
 
     def test_keyless_recorded_result_needs_no_command(self):
         reply = b"recorded\n"
