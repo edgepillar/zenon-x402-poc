@@ -439,6 +439,9 @@ class ExchangeTests(unittest.TestCase):
             payload = stage.call_args.args[3]
             self.assertEqual(json.loads(payload)["input"], {**original, "selection": fixture["selection"]})
             self.assertEqual(json.loads(payload)["maximumOpenMs"], 20000)
+            commitment = {"height": fixture["selection"]["commitmentMomentumHeight"],
+                          "hash": f'{fixture["selection"]["commitmentMomentumHeight"]:064x}'}
+            self.assertEqual(json.loads(payload)["commitmentMomentumHash"], commitment["hash"])
             self.assertEqual(stage.call_args.args[5:], ({"LANG": "C", "SPV_TASK_SCRATCH": str(scratch)}, "funding-spv-local"))
             read.assert_called_once_with(outdir / "funding-spv-local.stdout.private.json", 1024, True)
             expected = receipt_for_input()
@@ -447,6 +450,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(observation["selectionPin"], pin_data(selected))
             self.assertEqual(tip, fixture["selection"]["verificationTip"])
             self.assertEqual(observation["verificationTipPin"], pin_data(observe.__globals__["canonical_line"](tip)))
+            self.assertEqual(observation["commitmentMomentumPin"], pin_data(scope["canonical_line"](commitment)))
             self.assertNotIn("maximumOpenMs", prepared["request"])
 
             stage.reset_mock()
@@ -1596,7 +1600,8 @@ class ExchangeTests(unittest.TestCase):
             stage.assert_called_once()
             payload = stage.call_args.args[3]
             self.assertEqual(json.loads(payload), {"input": {**original, "selection": fixture["selection"]},
-                                                   "configuration": fixture["configuration"], "maximumOpenMs": 120000})
+                                                   "configuration": fixture["configuration"], "maximumOpenMs": 120000,
+                                                   "commitmentMomentumHash": f'{fixture["selection"]["commitmentMomentumHeight"]:064x}'})
             self.assertEqual(stage.call_args.args[:3], (node, repo, outdir))
             self.assertEqual(stage.call_args.args[-1], "funding-spv-bundle-check")
             receipt = json.loads(report.call_args.args[0])

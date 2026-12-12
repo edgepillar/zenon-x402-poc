@@ -112,6 +112,13 @@ local owner also checks that the private staging directory keeps its device,
 inode, ownership and mode. The observer may create and remove files there
 during a successful invocation.
 
+The bounded Linux acceptance path supplies an expected commitment Momentum
+hash from the pinned provider attestation to both commands. The local owner
+matches that hash at the target height in the same pinned state used by the
+SPV verifier and checks the retained tip. This reads the state as bounded JSON
+within the existing 64 MiB input limit and adds no file or child process. The
+existing verifier and consumer still interpret the proof. [Pinned state format](https://github.com/edgepillar/zenon-spv/blob/8cc35ce89cf0c88b5eb4983051755f570a568614/internal/verify/state_file.go)
+
 The owner passes only the local bundle and fixed commitment command. It
 caps each outer output stream at 1,024 bytes, captures the actual status
 and stream completion, and rejects output returned after its execution
@@ -132,6 +139,10 @@ launch, pipe completion, and storage release remain unqualified.
 Use `node qualification/funding-spv-local-observer-cli.mjs` with one of
 these arguments. Send a single private UTF-8 document on stdin, encoded as
 `JSON.stringify(value) + '\n'`, up to 256 KiB.
+
+With `maximumOpenMs`, both bundle commands accept the additional
+`commitmentMomentumHash` field as a nonzero lowercase 64-digit hexadecimal
+string. Their receipt digests cover the field when supplied.
 
 - `--prepare-expectations` reads the builder's `input` and returns the exact
   expectations bytes for the task owner to register privately.

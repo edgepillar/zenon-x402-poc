@@ -41,13 +41,20 @@ export async function runFundingSpvLocalCommand(args, stdin, observe = observeFu
       || !Object.hasOwn(selected, 'input') || !Object.hasOwn(selected, 'configuration')) refuse();
 
   const bounded = Object.hasOwn(selected, 'maximumOpenMs');
-  if (Object.keys(selected).length !== (bounded ? 3 : 2)) refuse();
+  const boundCommitment = Object.hasOwn(selected, 'commitmentMomentumHash');
+  if (Object.keys(selected).length !== 2 + Number(bounded) + Number(boundCommitment)
+      || (boundCommitment && !bounded)) refuse();
+  const commitment = selected.commitmentMomentumHash;
+  if (boundCommitment && (typeof commitment !== 'string' || !/^[0-9a-f]{64}$/u.test(commitment)
+      || commitment.length !== 64 || commitment === '0'.repeat(64))) refuse();
   const budget = selected.maximumOpenMs;
   if (bounded && (!Number.isSafeInteger(budget) || budget < 1 || budget > 120000)) refuse();
   const deadline = bounded ? started + budget : Infinity;
   if (command === '--check-bundle') {
     if (!bounded || performance.now() >= deadline) refuse();
-    const receipt = await checkBundle(selected.input, selected.configuration, deadline);
+    const receipt = boundCommitment
+      ? await checkBundle(selected.input, selected.configuration, deadline, commitment)
+      : await checkBundle(selected.input, selected.configuration, deadline);
     const expected = { status: 'PINNED_LOCAL_BUNDLE_INPUTS_MATCH', checkedFiles: 9,
       nativeExecutions: 0, authority: 'NONE' };
     const inputSha256 = createHash('sha256').update(raw).digest('hex');
@@ -56,7 +63,8 @@ export async function runFundingSpvLocalCommand(args, stdin, observe = observeFu
   }
   const expectations = buildFundingSpvCommitmentExpectations(selected.input);
   if (performance.now() >= deadline) refuse();
-  const result = bounded ? await observe(selected.input, selected.configuration, deadline)
+  const result = boundCommitment ? await observe(selected.input, selected.configuration, deadline, commitment)
+    : bounded ? await observe(selected.input, selected.configuration, deadline)
     : await observe(selected.input, selected.configuration);
   const status = 'CONTENT_INCLUSION_OBSERVED', authority = 'NONE';
   if (!isDeepStrictEqual(result, { status, authority, contextFingerprint: expectations.context_fingerprint,

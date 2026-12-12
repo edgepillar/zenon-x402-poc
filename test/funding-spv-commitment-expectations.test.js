@@ -395,6 +395,36 @@ test('checks a bounded SPV bundle selection without invoking the observation por
     async () => ({ ...receipt, rawPath: '/private' })), /FUNDING_SPV_LOCAL_OBSERVATION_UNKNOWN/);
 });
 
+test('the bounded SPV commands pass the expected commitment Momentum and bind it to the receipt', async () => {
+  const input = fixture(), configuration = localConfiguration(), commitmentMomentumHash = 'c'.repeat(64);
+  const selection = { input, configuration, maximumOpenMs: 60000, commitmentMomentumHash };
+  const bytes = Buffer.from(JSON.stringify(selection) + '\n');
+  const check = (actual, config, deadline, commitment) => {
+    assert.deepEqual(actual, input);
+    assert.deepEqual(config, configuration);
+    assert.ok(deadline > performance.now());
+    assert.equal(commitment, commitmentMomentumHash);
+  };
+  const observe = (...args) => {
+    check(...args);
+    return observeFundingSpvCommitment(input, matchedCapture);
+  };
+  const bundle = (...args) => {
+    check(...args);
+    return { status: 'PINNED_LOCAL_BUNDLE_INPUTS_MATCH', checkedFiles: 9, nativeExecutions: 0, authority: 'NONE' };
+  };
+  for (const command of ['--observe', '--check-bundle']) {
+    const output = JSON.parse(await runFundingSpvLocalCommand([command], [bytes], observe, bundle));
+    assert.equal(output.inputSha256, createHash('sha256').update(bytes).digest('hex'));
+    for (const value of [null, 'f'.repeat(63), '0'.repeat(64), 'f'.repeat(64) + '\n']) {
+      const invalid = Buffer.from(JSON.stringify({ ...selection, commitmentMomentumHash: value }) + '\n');
+      const refuse = () => assert.fail('invalid commitment reached a file or process port');
+      await assert.rejects(runFundingSpvLocalCommand([command], [invalid], refuse, refuse),
+        /FUNDING_SPV_LOCAL_OBSERVATION_UNKNOWN/u);
+    }
+  }
+});
+
 test('builds the fixed local command using the staged funding expectations and independent context', () => {
   const input = localConfiguration();
   const result = buildFundingSpvLocalInvocation(input, SCRATCH, CONTEXT);
@@ -574,7 +604,8 @@ test('the local observer requires exact retained bytes and stable files through 
       'late-verifier-change', 'late-consumer-replacement', 'late-scratch-replacement',
       'early-deadline', 'bounded-launch', 'late-deadline',
       'check-stable', 'check-verifier-digest', 'check-consumer-digest', 'check-stale-expectations',
-      'check-expired-budget']) {
+      'check-expired-budget', 'bound-commitment', 'wrong-commitment', 'wrong-retained-tip',
+      'missing-commitment-height', 'aliased-retained-hash', 'check-bound-commitment', 'check-wrong-commitment']) {
       const configuration = localConfiguration();
       const input = fixture(({ selection }) => {
         if (mode === 'shallow-tip') selection.verificationTip.height--;
@@ -598,6 +629,20 @@ test('the local observer requires exact retained bytes and stable files through 
       for (const key of ['protocolProfile', 'schedule', 'state', 'bundle']) {
         configuration[key] = add(configuration[key].path, JSON.stringify({ declared: key }));
       }
+      const bindCommitment = ['bound-commitment', 'wrong-commitment', 'wrong-retained-tip', 'missing-commitment-height',
+        'aliased-retained-hash', 'check-bound-commitment', 'check-wrong-commitment'].includes(mode);
+      const commitment = 'c'.repeat(64);
+      if (bindCommitment) {
+        const { commitmentMomentumHeight: height, verificationTip: tip } = input.selection;
+        const headers = Array.from({ length: tip.height - height + 1 }, (_, offset) => ({
+          height: height + offset, hash: offset === 0 ? commitment : 'a'.repeat(64),
+        }));
+        headers.at(-1).hash = mode === 'wrong-retained-tip' ? 'b'.repeat(64) : tip.hash;
+        if (['wrong-commitment', 'check-wrong-commitment'].includes(mode)) headers[0].hash = 'd'.repeat(64);
+        if (mode === 'missing-commitment-height') headers.shift();
+        if (mode === 'aliased-retained-hash') headers[0].Hash = 'd'.repeat(64);
+        configuration.state = add(configuration.state.path, JSON.stringify({ retained_window: headers }));
+      }
       const executable = add(configuration.observer.path, 'synthetic executable', 0o700n);
       configuration.observer.sha256 = executable.sha256;
       for (const role of ['verifier', 'consumer']) {
@@ -611,16 +656,17 @@ test('the local observer requires exact retained bytes and stable files through 
       if (mode === 'check-consumer-digest') configuration.consumer.sha256 = '0'.repeat(64);
       if (mode === 'check-stale-expectations') add(SCRATCH + '/funding-spv-expectations.json', '{}\n');
       if (mode.startsWith('check-')) {
-        const checked = checkBundle(input, configuration, 100);
-        if (mode === 'check-stable') assert.deepEqual(await checked, {
+        const checked = bindCommitment ? checkBundle(input, configuration, 100, commitment) : checkBundle(input, configuration, 100);
+        if (['check-stable', 'check-bound-commitment'].includes(mode)) assert.deepEqual(await checked, {
           status: 'PINNED_LOCAL_BUNDLE_INPUTS_MATCH', checkedFiles: 9, nativeExecutions: 0, authority: 'NONE',
         });
         else await assert.rejects(checked, LOCAL_REJECTED);
         assert.equal(launches, 0);
         continue;
       }
-      const accepted = ['stable', 'oldest-retained-target', 'scratch-content-change', 'bounded-launch'].includes(mode);
-      const observation = mode.endsWith('-deadline') || mode === 'bounded-launch'
+      const accepted = ['stable', 'oldest-retained-target', 'scratch-content-change', 'bounded-launch', 'bound-commitment'].includes(mode);
+      const observation = bindCommitment ? observe(input, configuration, 100, commitment)
+        : mode.endsWith('-deadline') || mode === 'bounded-launch'
         ? observe(input, configuration, 100) : observe(input, configuration);
       if (accepted) assert.equal((await observation).status, 'CONTENT_INCLUSION_OBSERVED');
       else await assert.rejects(observation, OBSERVATION_REJECTED);

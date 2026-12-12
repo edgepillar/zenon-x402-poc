@@ -543,7 +543,10 @@ stay the same. The producer and store still validate the complete DTOs,
 revisions and attestation before activation.
 
 The fixed observer verifies the bundle, genesis, context and selected tip
-before provider startup or credential loading. The SPV command counts input
+before provider startup or credential loading. The runner passes the exact
+commitment Momentum hash from the pinned provider attestation. The bundle
+check and observation both match that hash at the selected height in the
+same digest-pinned retained state the verifier uses. The SPV command counts input
 reads and file checks against the remaining allowance passed by the parent.
 It refuses to launch the observer once its local allowance is exhausted. The
 command checks the returned context, tip and commitment target against the
@@ -554,9 +557,10 @@ After funding returns BOUND, the provider observer replays the retained
 observations. It must preserve the attested first threshold and reach the
 SPV verification tip's exact hash and height before committing the envelope.
 A mismatch withholds the attestation commit and prevents the ACTIVATE command.
-The private report records the selected tip's digest and the comparison. The SPV
-consumer checks the commitment by height and the tip by hash and height. The
-commitment Momentum hash itself still comes from the provider observation.
+The private report records the commitment and tip digests and the provider-tip
+comparison. The SPV consumer checks the commitment by height and the tip by
+hash and height. The local owner's retained-state check joins the attested
+commitment hash to that height without adding a verifier process.
 The authority stays `NONE`. Active-rule acceptance, signature authentication,
 canonicality and finality still need separate evidence. Manifest version 9
 selects the flow without the SPV stage.

@@ -1191,10 +1191,13 @@ def funding_spv_payload(data, selected_fixture):
             and type(tip["hash"]) is str and re.fullmatch(r"[0-9a-f]{64}", tip["hash"]) is not None
             and tip["hash"] != "0" * 64)
     height = selection["commitmentMomentumHeight"]
+    commitment_hash = inclusion["momentumHash"]
     confirmations = inclusion["observedConfirmations"]
     require(type(height) is int and height > 0 and type(tip["height"]) is int
             and height <= tip["height"] <= 9007199254740991
             and type(inclusion["momentumHeight"]) is int and height == inclusion["momentumHeight"]
+            and type(commitment_hash) is str and re.fullmatch(r"[0-9a-f]{64}", commitment_hash) is not None
+            and commitment_hash != "0" * 64
             and type(confirmations) is int and 1 <= confirmations <= tip["height"] - height + 1)
     limits = decode(data["providerProfile"])["funding"]["observerCatchUp"]
     observer_steps = require_selected_observer_pages(preparation, tip, limits, decode)
@@ -1202,7 +1205,7 @@ def funding_spv_payload(data, selected_fixture):
     require(type(timeout) is int and 1 <= timeout <= 60000)
     payload = dict(input=dict(serializedCheckpoint=original["serializedCheckpoint"],
                               expectedPins=original["expectedPins"], selection=selection),
-                   configuration=configuration)
+                   configuration=configuration, commitmentMomentumHash=commitment_hash)
     return {"request": payload, "process_ms": 2 * timeout + 3000, "tip": tip, "observer_steps": observer_steps}
 
 
@@ -1225,8 +1228,10 @@ def observe_selected_funding_spv(node, repo, outdir, scratch, prepared, deadline
     expected = json.dumps(receipt, separators=(",", ":")).encode() + b"\n"
     require(captured == expected)
     tip = prepared["tip"]
+    target = {"height": prepared["request"]["input"]["selection"]["commitmentMomentumHeight"],
+              "hash": prepared["request"]["commitmentMomentumHash"]}
     return {"result": receipt, "selectionPin": prepared["selection_pin"], "inputPin": input_pin,
-            "verificationTipPin": pin(canonical_line(tip))}, tip
+            "verificationTipPin": pin(canonical_line(tip)), "commitmentMomentumPin": pin(canonical_line(target))}, tip
 
 
 def check_selected_funding_spv_bundle(node, repo, outdir, scratch, prepared, deadline, environment):
