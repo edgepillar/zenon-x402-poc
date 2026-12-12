@@ -494,9 +494,17 @@ semantics and must return the same timing fields. Before starting the
 public-offer refusal probe, the parent checks that the attestation and
 purchase remain usable for the selected funding allowance and that the parent
 budget still covers the funding, pause and any selected retained funding
-observation. It checks
-funding admission again before starting RPC and before reading the buyer
-credential. The loader, libraries and Node version still
+observation. After the optional observation, the remaining time must still
+cover funding and the service admission pause. The launcher rechecks that
+budget, the purchase and attestation windows, and spending capacity at
+each of these points.
+
+- Before preparing RPC inputs and again after verifying the source and runtime pins, before spawning RPC.
+- After RPC is ready and pins are verified, before creating the provider journal.
+- After journal setup, before reading provider TLS material, and again after verifying pins, before starting the provider.
+- After the provider reports readiness, before reading the buyer credential, and again after verifying pins, before starting the buyer.
+
+A timing refusal stops startup at `FUNDING_WINDOW`. The loader, libraries and Node version still
 require runtime evidence. The file check reads metadata only for the buyer
 credential and both TLS bundles and emits its report to standard output.
 The output path `linux-cli-acceptance` must be absent at the start of both
@@ -504,15 +512,16 @@ modes. The file check verifies its absence again before reporting success.
 Execution reserves it with exclusive directory creation before starting a
 process. An existing path or a failure to inspect it stops the run.
 
-The file check reports `spendingRequiredFreeBytes` as a decimal string and
-`spendingCapacityFitsAtCheck` as a boolean. A candidate can match the file
+The file check reports `spendingRequiredFreeBytes`, `spendingAvailableFreeBytes`
+and `spendingShortfallBytes` as decimal strings. The shortfall is zero when
+`spendingCapacityFitsAtCheck` is true. A candidate can match the file
 pins and still lack space. The spending volume must have at least 10 GiB
 plus `reservedBytes`, twice `maxDatabaseBytes` and 65,536 bytes available
 to the current user. When fragment and block sizes differ, the launcher
 uses the smaller estimate. This observation reserves no space.
 
 Execution stops at `SPENDING_CAPACITY` on insufficient space before output
-creation, before RPC startup or before reading the buyer credential. Node
+creation or at any of the startup checks above. Node
 preflight must return the same requirement from the selected spending
 profile. When the output directory shares the selected device, the launcher
 also compares the first new receipt file's device with the directory's
