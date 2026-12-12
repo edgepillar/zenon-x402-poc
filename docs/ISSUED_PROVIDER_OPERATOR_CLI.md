@@ -163,12 +163,15 @@ Previously this entry omitted initialization, although the real HTTP session
 requires it when admitting the grant. An initialization error or lost result is
 HELD; there is no retry, rollback, file replacement or implicit adoption.
 
-RECORDED/JOURNAL/WITNESSED read the existing execution contract and compare
-ledger, policy, capacity and original generation identity. They never receive an
-initializer port, reset units/executions or reopen a sealed generation. This
-check provides no grant, dispatch or recovery authority. Actual store ownership,
-HTTP session admission and original recovery rules remain in their existing
-owners. The SQLite methods and their transaction contracts are unchanged.
+RECORDED, JOURNAL and WITNESSED use one `getDurableLedgerSnapshot()` read
+after the store's separate open validation. The provider compares the entire
+selected offer and checks the execution ledger, policy, capacity, generation
+and receipt history at that same revision. The snapshot describes the read
+transaction only. It does not exclude later writes by another process.
+
+These modes receive no initializer port. They preserve units, executions and
+sealed generations. Grant admission, dispatch and recovery remain separate.
+The SQLite methods and their transaction contracts are unchanged.
 
 The new setup owner and configuration seams are tested with declared memory
 ports. Actual SQL initialization/readback, Linux startup, the native 100-call
@@ -270,11 +273,14 @@ The provider never invokes the executor to validate history. Pending requests,
 requests that expired before invocation and unknown outcomes retain their
 original classifications.
 
-A valid history that disagrees with the selected receipt product follows the
-offer refusal path before intake opens. A failed read, malformed execution
-contract or uncertain close remains HELD. Memory-backed tests cover a full
-100-request history and a mismatched receipt with a matching cache commitment.
-Native startup and release still require separate evidence.
+If the offer is missing, differs from the original, or the recorded receipts
+disagree with this product, the provider closes the service store before
+opening intake. Only a confirmed close and release allow `INPUT_REFUSED`
+(exit 1). A failed read, inconsistent revisions, a malformed execution contract
+or an uncertain close leave the owner `HELD` (exit 4). Neither path emits
+`LISTENING` or accepts commands. Memory-backed tests cover both close outcomes
+with a 100-request history and a mismatched receipt whose cache commitment
+matches the stored bytes. Native startup and release still need separate evidence.
 
 This is a deterministic receipt API source candidate, with no external business
 effect or provider signature. It is not evidence that a production API product
