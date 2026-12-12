@@ -219,11 +219,16 @@ outside a transaction still fetch the referenced rows individually.
 Each scan computes the challenge and payment digests from the funding
 headers and checks both against the stored columns. It uses these values
 to rebuild each intent and grant quarantine. A response must match the
-rebuilt intent and its original request. Each scan recomputes both header
-digests. In the 100-response memory fixture, the reader hashes
-each funding header once instead of 201 times and still checks all 100
-response checksums. This counts hash operations only. The scan still
-reads the full history, and native elapsed time remains unmeasured.
+rebuilt intent and its original request. Each scan reads the stored policy
+again and checks it against configuration. Rebuilding an intent uses the
+canonical bytes of its validated, immutable original and the digest of that
+scan's policy. A caller-supplied copy still undergoes full validation.
+
+In the 100-response memory fixture, the reader computes each funding
+header digest once, the policy digest once (previously 100 times) and
+100 original checksums (previously 200). It still checks all 100 intents
+and all 100 responses. These counts cover the named hash operations only.
+The scan still reads the full history. Native elapsed time remains unmeasured.
 
 V6 performs each public data read in a fresh transaction on both writable
 and read-only handles. Each lookup takes its original, intent, response or

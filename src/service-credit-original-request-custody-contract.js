@@ -26,13 +26,13 @@ const weakGet = NativeWeakMap.prototype.get;
 const weakSet = NativeWeakMap.prototype.set;
 const originalTexts = new NativeWeakMap();
 const intentTexts = new NativeWeakMap();
+const policyDigests = new NativeWeakMap();
 
 // Only records constructed below enter these maps, after their complete
-// validation, text bounds and freeze. Every own value is an immutable primitive.
+// validation and freeze. Every own value is an immutable primitive.
 // Weak keys add no ownership of a caller's record lifetime. Unknown inputs,
 // including frozen lookalikes, always take the existing complete validation path.
-// This retains at most one already-bounded canonical string per live record;
-// it is not a cache of caller input, payment authority or persistent storage.
+// Each live record retains at most one bounded canonical string or digest.
 
 const PROFILE = 'service-credit.execute.v1.empty-body';
 const EMPTY_DIGEST = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
@@ -86,11 +86,14 @@ export function snapshotOriginalServiceRequestCustodyPolicy(input, fundingResour
   const service = canonicalUrl(p.serviceResourceUrl, true);
   const funding = canonicalUrl(fundingResourceUrl, false);
   if (service.origin !== funding.origin) reject();
-  return freeze({
+  const policy = freeze({
     policyVersion: 1,
     maxRequests: p.maxRequests,
     serviceResourceUrl: service.href,
   });
+  // Null marks a validated policy that has not yet been used for an intent.
+  apply(weakSet, policyDigests, [policy, null]);
+  return policy;
 }
 
 export function snapshotOriginalServiceRequestCustodyKey(input) {
@@ -337,19 +340,35 @@ function validateIntent(input) {
   if (r.checksum !== intentDigest(INTENT_DOMAIN, core)) rejectIntent();
   return freezeIntent(core, r.checksum);
 }
+function dispatchPolicyDigest(policy, original) {
+  const cached = apply(weakGet, policyDigests, [policy]);
+  // A validated original already binds this exact service URL to its funding
+  // origin. A different URL still needs a full policy and origin check.
+  if (cached === undefined || policy.serviceResourceUrl !== original.serviceResourceUrl) {
+    policy = snapshotOriginalServiceRequestCustodyPolicy(policy, original.fundingResourceUrl);
+    if (policy.serviceResourceUrl !== original.serviceResourceUrl) rejectIntent();
+  } else if (cached !== null) {
+    return cached;
+  }
+  const digest = intentDigest('zenon-x402:dispatch-intent-policy-v1', policy);
+  apply(weakSet, policyDigests, [policy, digest]);
+  return digest;
+}
 export function captureOriginalServiceDispatchIntent(original, binding) {
   if (arguments.length !== 2) rejectIntent();
-  const o = validateRecord(original), b = record(binding, INTENT_BINDING_FIELDS);
+  const text = apply(weakGet, originalTexts, [original]);
+  const o = text === undefined ? validateRecord(original) : original;
+  const b = record(binding, INTENT_BINDING_FIELDS);
   positive(b.fundingRevision); requireIntentDigest(b.challengeDigest); requireIntentDigest(b.paymentDigest);
-  const policy = snapshotOriginalServiceRequestCustodyPolicy(b.custodyPolicy, o.fundingResourceUrl);
-  if (policy.serviceResourceUrl !== o.serviceResourceUrl) rejectIntent();
+  const custodyPolicyDigest = dispatchPolicyDigest(b.custodyPolicy, o);
+  const envelope = text ?? apply(weakGet, originalTexts, [o]);
   const core = {
     intentVersion: 1, profile: PROFILE, state: 'INTENT_RECORDED',
     grantId: o.grantId, requestId: o.requestId, originalChecksum: o.checksum,
-    originalEnvelopeDigest: 'sha256:' + CREATE_HASH('sha256').update(stringify(o), 'utf8').digest('hex'),
+    originalEnvelopeDigest: 'sha256:' + CREATE_HASH('sha256').update(envelope, 'utf8').digest('hex'),
     fundingResourceUrl: o.fundingResourceUrl, paymentHash: o.paymentHash, network: o.network,
     fundingRevision: b.fundingRevision, challengeDigest: b.challengeDigest, paymentDigest: b.paymentDigest,
-    custodyPolicyDigest: intentDigest('zenon-x402:dispatch-intent-policy-v1', policy),
+    custodyPolicyDigest,
   };
   return freezeIntent(core, intentDigest(INTENT_DOMAIN, core));
 }

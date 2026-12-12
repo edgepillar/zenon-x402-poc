@@ -11,6 +11,7 @@ import {
 } from '../src/api-credit-recorded-service-result.js';
 import {
   captureOriginalServiceDispatchIntent, captureOriginalServiceRequestCustody,
+  parseOriginalServiceRequestCustody, snapshotOriginalServiceRequestCustodyPolicy,
   serializeOriginalServiceDispatchIntent, serializeOriginalServiceRequestCustody,
 } from '../src/service-credit-original-request-custody-contract.js';
 import { fundingPostPreparationInputFixture } from '../qualification/dynamic-plasma-funding-post-input.fixture.mjs';
@@ -62,17 +63,20 @@ const fixturePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   }
 `);
 const { files, databasePort } = await import(fixturePortUrl);
-// Count only fixed digest domains on the selected store import. The actual
+// Count only fixed digest domains in this store and its custody module. The actual
 // hash consumes every byte. No header or payload text enters the counters.
 const countingHashUrl = 'data:text/javascript,' + encodeURIComponent(`
   import { createHash as hash } from 'node:crypto';
-  export const counts = { challenge: 0, payment: 0, response: 0 };
+  export const counts = { challenge: 0, payment: 0, policy: 0, original: 0, intent: 0, response: 0 };
   export function createHash(...args) {
     const h = hash(...args);
     const update = h.update;
     h.update = function (domain, ...rest) {
       if (domain === 'zenon-x402:payer-recovery-challenge-v1') counts.challenge++;
       if (domain === 'zenon-x402:payer-recovery-payment-v1') counts.payment++;
+      if (domain === 'zenon-x402:dispatch-intent-policy-v1') counts.policy++;
+      if (domain === 'zenon-x402:original-service-request-custody-v1') counts.original++;
+      if (domain === 'zenon-x402:original-dispatch-intent-v1') counts.intent++;
       if (domain === 'zenon-x402:original-response-observation-v1') counts.response++;
       return update.call(this, domain, ...rest);
     };
@@ -98,9 +102,16 @@ async function fixture(selection = config, { countDigests = false } = {}) {
   storeUrl.searchParams.set('fixture', ++fixtureNumber);
   const clientUrl = new URL('../src/service-credit-custodied-sqlite-http-client.js', import.meta.url);
   clientUrl.search = storeUrl.search;
+  const custodyPath = './service-credit-original-request-custody-contract.js';
+  const custodyUrl = new URL(custodyPath, storeUrl);
+  custodyUrl.search = storeUrl.search;
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (countDigests && context.parentURL === storeUrl.href && specifier === 'node:crypto') {
+      if (countDigests && context.parentURL === storeUrl.href && specifier === custodyPath) {
+        return { url: custodyUrl.href, shortCircuit: true };
+      }
+      if (countDigests && specifier === 'node:crypto'
+          && (context.parentURL === storeUrl.href || context.parentURL === custodyUrl.href)) {
         return { url: countingHashUrl, shortCircuit: true };
       }
       if (context.parentURL === clientUrl.href && new URL(specifier, clientUrl).href === storeLocation.href) {
@@ -382,16 +393,18 @@ test('V6 history verifies 100 linked responses in one snapshot without per-row l
 
 const corrupt = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT' };
 
-test('V6 hashes each funding header once per scan and still verifies every linked response', async () => {
+test('V6 hashes each funding header and policy once per scan and each linked record once', async () => {
   const selection = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
   const { readHistory, readOnly, writer } = await fixture(selection, { countDigests: true });
   const { counts } = await import(countingHashUrl);
-  const { rows, expected } = populateHistory(selection, 100, 2);
   function verifyScan(read) {
-    Object.assign(counts, { challenge: 0, payment: 0, response: 0 });
+    for (const key of Object.keys(counts)) counts[key] = 0;
     read();
-    assert.deepEqual(counts, { challenge: 1, payment: 1, response: 100 });
+    assert.deepEqual(counts, { challenge: 1, payment: 1, policy: 1, original: 100, intent: 100, response: 100 });
   }
+  const oneGrant = populateHistory(selection, 100);
+  verifyScan(() => assert.deepEqual(readHistory(selection), oneGrant.expected));
+  const { rows, expected } = populateHistory(selection, 100, 2);
   verifyScan(() => assert.deepEqual(readHistory(selection), expected));
   const owner = writer(selection);
   try {
@@ -404,6 +417,77 @@ test('V6 hashes each funding header once per scan and still verifies every linke
     verifyScan(() => assert.equal(reader.getOriginalSubmissionSnapshotV6(serviceKey).atCapacity, true));
     rows.payer_recovery_state[0].payment_digest = 'sha256:' + 'a'.repeat(64);
     assert.throws(() => reader.load(), corrupt);
+  } finally { reader.close(); }
+});
+
+test('V6 dispatch intent retains canonical bytes for parsed and reordered original records', async () => {
+  await fixture();
+  const { rows } = populateHistory(config, 1);
+  const text = rows.original_service_requests[0].envelope;
+  const original = parseOriginalServiceRequestCustody(text);
+  const reordered = Object.freeze(Object.fromEntries(Object.entries(original).reverse()));
+  const custodyPolicy = snapshotOriginalServiceRequestCustodyPolicy(policy, resourceUrl);
+  const { revision, challenge_digest, payment_digest } = rows.payer_recovery_state[0];
+  const binding = { fundingRevision: revision, challengeDigest: challenge_digest, paymentDigest: payment_digest,
+    custodyPolicy };
+  const core = {
+    intentVersion: 1, profile: original.profile, state: 'INTENT_RECORDED',
+    grantId: original.grantId, requestId: original.requestId, originalChecksum: original.checksum,
+    originalEnvelopeDigest: 'sha256:' + sha(text), fundingResourceUrl: resourceUrl,
+    paymentHash: original.paymentHash, network: original.network, fundingRevision: revision,
+    challengeDigest: challenge_digest, paymentDigest: payment_digest,
+    custodyPolicyDigest: digest('dispatch-intent-policy', policy),
+  };
+  const expected = canonicalJson({ ...core, checksum: digest('original-dispatch-intent', core) });
+  for (const input of [original, reordered, original]) {
+    const intent = captureOriginalServiceDispatchIntent(input, binding);
+    assert.equal(serializeOriginalServiceDispatchIntent(intent), expected);
+  }
+  const supplied = { ...policy };
+  binding.custodyPolicy = supplied;
+  assert.equal(serializeOriginalServiceDispatchIntent(captureOriginalServiceDispatchIntent(original, binding)), expected);
+  supplied.maxRequests++;
+  const changed = captureOriginalServiceDispatchIntent(original, binding);
+  assert.equal(changed.custodyPolicyDigest, digest('dispatch-intent-policy', supplied));
+  assert.notEqual(changed.custodyPolicyDigest, core.custodyPolicyDigest);
+});
+
+test('V6 rejects foreign origins and unverified copies after computing the policy digest', async () => {
+  await fixture();
+  const { rows } = populateHistory(config, 1);
+  const original = parseOriginalServiceRequestCustody(rows.original_service_requests[0].envelope);
+  const { fundingRevision, challengeDigest, paymentDigest } = JSON.parse(rows.original_dispatch_intents[0].envelope);
+  const custodyPolicy = snapshotOriginalServiceRequestCustodyPolicy(policy, resourceUrl);
+  const binding = { fundingRevision, challengeDigest, paymentDigest, custodyPolicy };
+  captureOriginalServiceDispatchIntent(original, binding);
+  const foreign = captureOriginalServiceRequestCustody({
+    originalRequestJson: original.originalRequestJson, originalBodyBase64: '',
+    serviceResourceUrl: 'https://other.invalid/service-credit/v1/execute',
+  }, { fundingResourceUrl: 'https://other.invalid/funding', paymentHash: original.paymentHash, network: original.network });
+  const rejected = { code: 'service_credit_original_request_custody_rejected' };
+  let touches = 0;
+  const trap = () => { touches++; throw new Error('unexpected input access'); };
+  for (const input of [foreign, Object.freeze({ ...original, requestId: 'other' }),
+    Object.freeze({ ...original, checksum: paymentDigest }), new Proxy(original, { get: trap })]) {
+    assert.throws(() => captureOriginalServiceDispatchIntent(input, binding), rejected);
+  }
+  for (const input of [Object.freeze({ ...policy, maxRequests: 0 }), new Proxy(custodyPolicy, { get: trap }),
+    Object.freeze({ ...policy, get serviceResourceUrl() { return trap(); } })]) {
+    assert.throws(() => captureOriginalServiceDispatchIntent(original, { ...binding, custodyPolicy: input }), rejected);
+  }
+  assert.equal(touches, 0);
+});
+
+test('V6 checks the stored policy again after a complete history scan on the same handle', async () => {
+  const { readOnly, trace } = await fixture();
+  populateHistory(config, 4);
+  const reader = readOnly(config);
+  try {
+    assert.equal(reader.getOriginalRecoverySnapshotV6(serviceKey).responseObservation.resultCode, 'result.0');
+    files.get(config.databasePath).policy.max_requests++;
+    trace.length = 0;
+    assert.throws(() => reader.getOriginalRecoverySnapshotV6(serviceKey), corrupt);
+    assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
   } finally { reader.close(); }
 });
 
