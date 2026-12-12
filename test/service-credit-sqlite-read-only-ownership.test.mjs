@@ -111,7 +111,7 @@ function useDatabase({ failAt = [], onClose, readOnly = true } = {}) {
       get isTransaction() { return transaction; },
       exec(sql) {
         trace.push(sql);
-        if (sql === 'BEGIN') transaction = true;
+        if (sql === 'BEGIN' || sql === 'BEGIN IMMEDIATE') transaction = true;
         if (failAt.includes(sql)) throw new Error('declared statement failure');
         if (sql === 'COMMIT' || sql === 'ROLLBACK') transaction = false;
       },
@@ -251,4 +251,69 @@ test('a rollback journal retires the reader and an uncertain close retains owner
   assert.throws(() => store.close(), closeFailed);
   assertBlocked(config);
   assert.equal(trace.filter(event => event === 'close').length, 1);
+});
+
+test('a failed writable validation releases the ledger after rollback and confirmed close', () => {
+  const config = configuration('writer-validation', 100n);
+  const trace = useDatabase({ readOnly: false, failAt: ['PRAGMA integrity_check'] });
+  assert.throws(() => Store.openExisting(config), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.deepEqual(trace.slice(-2), ['ROLLBACK', 'close']);
+  const reopened = useDatabase({ readOnly: false });
+  const writer = Store.openExisting(config);
+  writer.close();
+  writer.close();
+  assert.equal(reopened.filter(event => event === 'close').length, 1);
+});
+
+test('uncertain writable setup or close retains the ledger path and the original file', () => {
+  for (const [index, stage] of ['connection', 'validation', 'close'].entries()) {
+    const inode = BigInt(101 + index);
+    const config = configuration(`writer-held-${stage}`, inode);
+    const alias = configuration(`writer-renamed-${stage}`, inode);
+    const failAt = stage === 'connection' ? ['PRAGMA journal_mode']
+      : stage === 'validation' ? ['PRAGMA integrity_check'] : [];
+    const trace = useDatabase({ readOnly: false, failAt, onClose() {} });
+    if (stage === 'close') {
+      const writer = Store.openExisting(config);
+      assert.throws(() => writer.close(), closeFailed);
+      assert.throws(() => writer.close(), closeFailed);
+    } else {
+      assert.throws(() => Store.openExisting(config), closeFailed);
+    }
+    assert.throws(() => Store.openExisting(alias), quarantined);
+    assert.throws(() => Store.migrateExisting(alias), quarantined);
+    assert.throws(() => Store.openExistingReadOnly(alias), quarantined);
+    files.set(config.databasePath, inode + 100n);
+    assertBlocked(config);
+    assert.equal(trace.filter(Array.isArray).length, 1);
+    assert.equal(trace.filter(event => event === 'close').length, 1);
+  }
+});
+
+test('a migration with failed rollback holds the SQLite transaction without a second attempt', () => {
+  const config = configuration('writer-migration-rollback', 110n);
+  const trace = useDatabase({ readOnly: false, failAt: ['ROLLBACK'] });
+  assert.throws(() => Store.migrateExisting(config), { code: 'SERVICE_CREDIT_STORE_ROLLBACK_FAILED' });
+  assertBlocked(config);
+  assert.equal(trace.filter(event => event === 'BEGIN IMMEDIATE').length, 1);
+  assert.equal(trace.filter(event => event === 'ROLLBACK').length, 1);
+  assert.equal(trace.includes('close'), false);
+});
+
+test('a writable post-commit error preserves its outcome and permits only a verified reopen', () => {
+  for (const confirmed of [true, false]) {
+    const base = configuration(`writer-commit-${confirmed}`, confirmed ? 111n : 112n);
+    const config = { ...base, testHooks: { afterCommit() { throw new Error('declared acknowledgment failure'); } } };
+    const trace = useDatabase({ readOnly: false, onClose: confirmed ? undefined : () => {} });
+    assert.throws(() => Store.openExisting(config), { code: 'SERVICE_CREDIT_STORE_COMMIT_FAILED' });
+    assert.deepEqual(trace.slice(-2), ['COMMIT', 'close']);
+    if (confirmed) {
+      useDatabase({ readOnly: false });
+      Store.openExisting(base).close();
+    } else {
+      assertBlocked(base);
+    }
+    assert.equal(trace.filter(Array.isArray).length, 1);
+    assert.equal(trace.filter(event => event === 'close').length, 1);
+  }
 });
