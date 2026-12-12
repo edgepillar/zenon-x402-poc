@@ -1,4 +1,4 @@
-import { issuedProviderDatabasePaths } from './issued-provider-database-paths.js';
+import { issuedProviderDatabasePaths, issuedProviderDirectoryFits } from './issued-provider-database-paths.js';
 import { captureIssuedProviderExecutionSetup } from './issued-provider-execution-setup.js';
 import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
@@ -44,13 +44,14 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  const s=fields(c.serviceStore,['databasePath','allowedRoot','busyTimeoutMs','maxStateBytes','maxOffers','maxGrants','maxRequests']);child(s.databasePath,s.allowedRoot);
  integer(s.busyTimeoutMs,1,60000);integer(s.maxStateBytes,512,16777216);integer(s.maxRequests,100,10000);if(s.maxOffers!==1||s.maxGrants!==1)fail();
  const i=fields(c.intakeStore,['databasePath','allowedRoot','ledgerDomain','maxChallenges']);child(i.databasePath,i.allowedRoot);text(i.ledgerDomain,128);integer(i.maxChallenges,1,16);
- if(issuedProviderDatabasePaths(s,i)===null)fail();
  const model=new InMemoryServiceCreditModel({deriveCost:F(()=>1),now:F(()=>0)}),offer=Reflect.apply(REGISTER,model,[c.offer]);
  if(offer.costPolicyId!=='execution-receipt-unit-v1')fail();
  const fundingFields=['authorityRecord','terms','observerRoot','observerCatchUp','selection','resourceUrl','maxPendingReconciliations','maxIntakeAttempts','closeBudgetMs'];
  const f=fields(c.funding,c.providerBootstrapVersion===1?fundingFields:[...fundingFields,'pendingObservationMode']);
  if(c.providerBootstrapVersion>=2&&(!['JOURNAL_ONLY','ORIGINAL_RPC'].includes(f.pendingObservationMode)||f.pendingObservationMode==='ORIGINAL_RPC'&&c.applicationMode!=='FRESH'))fail();
  text(f.authorityRecord,65536);path(f.observerRoot);const selection=captureIssuedFundingPostServiceSelection(f.selection);
+ const paths=issuedProviderDatabasePaths(s,i,f.observerRoot);
+ if(paths===null)fail();
  const deriveFundingTerms=createFixedZenonFundingPolicy({offer,selection,terms:f.terms});if(f.terms.totalUnits<100)fail();
  const chain=captureIssuedProviderChainSelection(c.chain,f.terms.requirement);integer(f.maxPendingReconciliations,0,16);integer(f.maxIntakeAttempts,1,16);integer(f.closeBudgetMs,1,1000);
  const catchup=captureZenonFundingObserverCatchUp(f.observerCatchUp);if(catchup===null)fail();
@@ -67,6 +68,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  const j=fields(c.journal,['directory','allowedRoot','maxRecords','maxFileBytes']);child(j.directory,j.allowedRoot);integer(j.maxRecords,1,10000);integer(j.maxFileBytes,1024,16777216);
  const recovery=c.applicationMode==='FRESH'?null:captureIssuedFundingGrantRecoveryExpectation(c.recovery);if(c.applicationMode==='FRESH'&&c.recovery!==null)fail();
  let witness=null;if(c.applicationMode==='WITNESSED'){witness=fields(c.witness,['directory','expectedDevice','mode']);path(witness.directory);if(!['CREATE_NEW','READ_EXISTING'].includes(witness.mode)||typeof witness.expectedDevice!=='string'||!/^(0|[1-9][0-9]{0,19})$/.test(witness.expectedDevice))fail();witness=F(witness);}else if(c.witness!==null)fail();
+ if(!issuedProviderDirectoryFits(paths,j.directory)||witness!==null&&!issuedProviderDirectoryFits(paths,witness.directory))fail();
  const control=fields(c.control,['maxCommands','maxLineBytes','maxInputBytes','maxOutputBytes','closeWaitMs','operationBudgetMs']);integer(control.operationBudgetMs,1,60000);
  const channelLimits=captureBuyerOriginalFundingCommandLimits(F({maxCommands:control.maxCommands,maxLineBytes:control.maxLineBytes,maxInputBytes:control.maxInputBytes,maxOutputBytes:control.maxOutputBytes,closeWaitMs:control.closeWaitMs}));
  const state={configuration:F({...c,...(c.providerBootstrapVersion===3?{executionSetup}:{}),serviceStore:F(s),intakeStore:F(i),offer,funding:F({...f,selection,observerCatchUp:catchup}),service:F(service),transport:F({...transport,generation:F(generation),limits,bind:F(bind)}),journal:F(j),recovery,witness,control:F(control)}),deriveFundingTerms,chain,channelLimits,consumed:false};

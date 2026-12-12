@@ -34,7 +34,15 @@ export function captureIssuedProviderChainSelection(options,requirement){
  if(!Number.isSafeInteger(c.rpcTimeoutMs)||Object.is(c.rpcTimeoutMs,-0)||c.rpcTimeoutMs<1||c.rpcTimeoutMs>60000)fail();
  const fixed=snapshotActiveUpfrontRequirement(requirement),chain=F(policy.chainProfile());
  if(canonicalJson(chain)!==canonicalJson(fixed.extra.zenonChain))fail();
+ // The historical testnet facilitator reads its operator-selected endpoint
+ // from its configuration record. The bound rpcUrl option selects a different
+ // trust lane. Supply the fixed qualification endpoint through the historical
+ // lane without inheriting process environment or changing the chain policy.
+ const historicalLoopback=profileName===OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME
+  &&url.protocol==='ws:'&&url.hostname==='127.0.0.1'&&Number(url.port)>=1024;
  return F({operatorTrustedChainPolicy:policy,chainProfile:chain,rpcUrl:c.rpcUrl,rpcTimeoutMs:c.rpcTimeoutMs,
-  environment:F({ZENON_LIVE_ACK:selection.liveAcknowledgement,ZENON_NETWORK_ID:'3'}),
+  boundRpcUrl:historicalLoopback?undefined:c.rpcUrl,
+  environment:F({ZENON_LIVE_ACK:selection.liveAcknowledgement,ZENON_NETWORK_ID:'3',
+   ...(historicalLoopback?{ZENON_RPC_URL:c.rpcUrl}:{})}),
   trustMode:policy.trustMode,remoteChainAuthenticated:false,currentNetworkAcceptance:'NOT_ESTABLISHED'});
 }

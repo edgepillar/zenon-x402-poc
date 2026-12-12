@@ -218,6 +218,77 @@ test('stored result commitments preserve the original receipt encoding', () => {
   }
 });
 
+test('persisted execution IDs match recursively sorted JSON for every request field', () => {
+  // Build the expected bytes independently of the contract's field order.
+  function ordered(value) {
+    if (typeof value !== 'object' || value === null) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, ordered(value[key])]));
+  }
+  function identity(domain, value) {
+    return 'sha256:' + createHash('sha256').update(domain + '\0')
+      .update(JSON.stringify(ordered(value))).digest('hex');
+  }
+  const ledgerId = 'ledger.A:1';
+  const policy = { policyVersion: 7, maxDurationMs: 500, policyId: 'policy-A:1' };
+  const state = create({ policy, ledgerId, capacity: 100 });
+  const generationId = identity('zenon-x402-service-credit-execution-generation-v1', {
+    ledgerId, policy, contractVersion: 1, sequence: 1, capacity: state.capacity,
+  });
+  assert.equal(state.generation.generationId, generationId);
+  const wallClockStartMs = Number.MAX_SAFE_INTEGER - 500;
+  const selectedDurationMs = 500;
+  const changes = {
+    modelVersion: 3, grantId: 'other.grant', requestId: 'R'.repeat(128), requestDigest: SHA_C,
+    method: 'GET', routeId: 'service-credit.execute.v2', canonicalBodyDigest: SHA_C,
+    selectedContentType: 'application/problem+json', maxCostUnits: Number.MAX_SAFE_INTEGER, costUnits: 1,
+  };
+  const ids = new Set();
+  for (const [name, value] of Object.entries(changes)) {
+    const item = request('r', { [name]: value });
+    const shuffled = Object.fromEntries(Object.entries(item).reverse());
+    const prepared = prepare(state, shuffled, { policy, selectedDurationMs, wallClockStartMs });
+    const expected = identity('zenon-x402-service-credit-execution-contract-v1', {
+      ledgerId, contractVersion: 1, generationId, policy, request: item, selectedDurationMs,
+      wallClockStartMs, wallClockDeadlineMs: Number.MAX_SAFE_INTEGER,
+    });
+    assert.equal(prepared.execution.executionId, expected);
+    ids.add(expected);
+    const persisted = JSON.parse(JSON.stringify(prepared.state));
+    persisted.executions[0].request = shuffled;
+    assert.deepEqual(hydrateServiceCreditExecutionContract(persisted), prepared.state);
+    persisted.executions[0].request = request('r');
+    errorCode(() => hydrateServiceCreditExecutionContract(persisted), 'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_STATE');
+  }
+  assert.equal(ids.size, Object.keys(changes).length);
+});
+
+test('history validation rejects misplaced or repeated keys and equal-size field substitutions', () => {
+  const a = prepare(create(), request('same', { grantId: 'g' }));
+  const b = prepare(a.state, request('same', { grantId: 'g.1' }));
+  const c = prepare(b.state, request('same.1', { grantId: 'g' }));
+  const original = JSON.stringify(c.state);
+  const rows = JSON.parse(original).executions;
+  // Same request key, distinct valid execution ID. An execution ID set
+  // alone cannot reject this row.
+  const duplicate = prepare(create(), request('same', { grantId: 'g' }), { wallClockStartMs: 11_000 });
+  assert.notEqual(duplicate.execution.executionId, rows[0].executionId);
+  assert.deepEqual(rows.map(row => row.request.grantId), ['g', 'g', 'g.1']);
+  assert.equal(JSON.stringify(hydrateServiceCreditExecutionContract(JSON.parse(original))), original);
+  for (const mutate of [
+    entries => { entries.reverse(); },
+    entries => { entries[1] = duplicate.execution; },
+    entries => { entries[1] = entries[0]; },
+    entries => { entries[2] = entries[0]; },
+    entries => { delete entries[2].policy.policyId; entries[2].policy.other = POLICY.policyId; },
+    entries => { delete entries[2].request.method; entries[2].request[Symbol('method')] = 'POST'; },
+    entries => { Object.defineProperty(entries[2], 'request', { enumerable: false }); },
+  ]) {
+    const restored = JSON.parse(original);
+    mutate(restored.executions);
+    errorCode(() => hydrateServiceCreditExecutionContract(restored), 'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_STATE');
+  }
+});
+
 test('generation and execution identities are deterministic and domain separated', () => {
   const state = create();
   const first = prepare(state);
@@ -308,6 +379,117 @@ test('hydrate validates identities and returns a detached canonical frozen state
       'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_STATE',
     );
   }
+});
+
+test('only unchanged frozen executions survive insertion, replacement and recovery by reference', () => {
+  const b = fenced(create(), request('b')).fence;
+  const original = JSON.stringify(b);
+  const a = prepare(b.state, request('a'));
+  const c = prepare(a.state, request('c'));
+  assert.notEqual(a.state.executions, b.state.executions);
+  assert.equal(a.state.executions[1], b.state.executions[0]);
+  assert.equal(c.state.executions[0], a.state.executions[0]);
+  assert.equal(c.state.executions[1], b.state.executions[0]);
+
+  const done = completeServiceCreditExecution({
+    state: c.state, executionId: b.execution.executionId, resultCommitment: SHA_C, wallClockNowMs: 10_002,
+  });
+  assert.equal(done.state.executions[0], c.state.executions[0]);
+  assert.notEqual(done.state.executions[1], c.state.executions[1]);
+  assert.equal(done.state.executions[2], c.state.executions[2]);
+  const recovered = recoverServiceCreditExecutions({ state: done.state, wallClockNowMs: 10_003 });
+  assert.equal(recovered.noInvocationCount, 2);
+  assert.notEqual(recovered.state.executions[0], done.state.executions[0]);
+  assert.equal(recovered.state.executions[1], done.state.executions[1]);
+  assert.notEqual(recovered.state.executions[2], done.state.executions[2]);
+  assert.equal(JSON.stringify(b), original);
+  assertDeepFrozen(recovered);
+});
+
+test('replays reuse only normalized state and keep separate execution receipts', () => {
+  const { state, execution } = fenced(create()).fence;
+  const executionId = execution.executionId;
+  const repeatFence = fenceServiceCreditExecution({ state, executionId, wallClockNowMs: 10_002 });
+  assert.equal(repeatFence.fenceTransitionCandidate.state, state);
+  assertDeepFrozen(repeatFence);
+  const unknown = markServiceCreditExecutionUnknown({ state, executionId, reason: 'DISCONNECTED' });
+  const sealed = unknown.state;
+  for (const replay of [
+    prepare(sealed),
+    fenceServiceCreditExecution({ state: sealed, executionId, wallClockNowMs: 10_003 }).fenceTransitionCandidate,
+    markServiceCreditExecutionUnknown({ state: sealed, executionId, reason: 'DISCONNECTED' }),
+    completeServiceCreditExecution({ state: sealed, executionId, wallClockNowMs: null, resultCommitment: SHA_C }),
+  ]) {
+    assert.equal(replay.state, sealed);
+    assert.deepEqual(replay.execution, sealed.executions[0]);
+    assert.notEqual(replay.execution, sealed.executions[0]);
+    assert.notEqual(replay.execution.request, sealed.executions[0].request);
+    assertDeepFrozen(replay);
+  }
+  const idle = recoverServiceCreditExecutions({ state: sealed, wallClockNowMs: 10_004 });
+  assert.equal(idle.state, sealed);
+  assertDeepFrozen(idle);
+});
+
+test('external frozen lookalikes are revalidated and hydration never borrows records', () => {
+  const { state } = fenced(create()).fence;
+  const external = Object.freeze(structuredClone(state));
+  for (const [source, detached] of [
+    [state, hydrateServiceCreditExecutionContract(state)],
+    [external, prepare(external).state],
+  ]) {
+    assert.deepEqual(detached, state);
+    assert.notEqual(detached, source);
+    assert.notEqual(detached.policy, source.policy);
+    assert.notEqual(detached.executions[0], source.executions[0]);
+    assert.notEqual(detached.executions[0].request, source.executions[0].request);
+    assert.notEqual(detached.executions[0].policy, source.executions[0].policy);
+    assertDeepFrozen(detached);
+  }
+  external.executions[0].request.costUnits += 1;
+  Object.freeze(external.executions[0]);
+  errorCode(() => prepare(external), 'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_STATE');
+});
+
+test('100 requests and their replays preserve the original serialized transition history', () => {
+  // This digest covers the complete output of each step before record reuse.
+  const history = createHash('sha256');
+  const seen = new WeakSet();
+  let state = create({ capacity: 100 });
+  function capture(result, expectedNew) {
+    history.update(JSON.stringify(result));
+    state = result.state;
+    let added = 0;
+    for (const record of state.executions) {
+      if (seen.has(record)) continue;
+      seen.add(record);
+      added += 1;
+    }
+    assert.equal(added, expectedNew);
+  }
+  // Exercise insertion throughout the sorted history, including its beginning.
+  const item = index => request(`request.contract.${String((index * 37) % 100).padStart(3, '0')}`);
+  for (let i = 0; i < 100; i += 1) {
+    const prepared = prepare(state, item(i));
+    capture(prepared, 1);
+    const executionId = prepared.execution.executionId;
+    const candidate = fenceServiceCreditExecution({ state, executionId, wallClockNowMs: 10_001 });
+    capture(candidate.fenceTransitionCandidate, 1);
+    capture(completeServiceCreditExecution({
+      state, executionId, resultCommitment: SHA_C, wallClockNowMs: 10_002,
+    }), 1);
+  }
+  for (let i = 0; i < 100; i += 1) {
+    const replay = prepare(state, item(i));
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.execution.terminalClassification, 'SUCCEEDED');
+    capture(replay, 0);
+  }
+  const idle = recoverServiceCreditExecutions({ state, wallClockNowMs: 11_000 });
+  assert.equal(idle.transitioned, false);
+  history.update(JSON.stringify(idle));
+  history.update(JSON.stringify(hydrateServiceCreditExecutionContract(state)));
+  assert.equal(history.digest('hex'), 'f060f586aed5430b7d2981496bac453cf3c4d74b9d30728e1e61dca6e84c24c2');
 });
 
 test('prepare binds the complete request, policy, duration, deadline, and never authorizes invocation', () => {
@@ -515,7 +697,7 @@ test('success wins immutably and later uncertainty cannot downgrade or seal it',
   });
   assert.equal(later.transitioned, false);
   assert.equal(later.winner, 'SUCCEEDED');
-  assert.deepEqual(later.state, success.state);
+  assert.equal(later.state, success.state);
 
   const replay = completeServiceCreditExecution({
     state: success.state,
@@ -525,6 +707,7 @@ test('success wins immutably and later uncertainty cannot downgrade or seal it',
   });
   assert.equal(replay.transitioned, false);
   assert.equal(replay.winner, 'SUCCEEDED');
+  assert.equal(replay.state, success.state);
   errorCode(
     () => completeServiceCreditExecution({
       state: success.state,
@@ -730,6 +913,33 @@ test('multiple fenced records recover deterministically under one global seal', 
   const expectedTrigger = recovered.state.executions[0].executionId;
   assert.equal(recovered.state.generation.seal.executionId, expectedTrigger);
   assert.equal(recovered.state.generation.seal.reason, 'RESTART_LOST_CONTROL');
+});
+
+test('hydration requires a seal matching the same unknown execution and reason', () => {
+  const first = fenced(create(), request('b')).fence;
+  const both = fenced(first.state, request('a')).fence;
+  const sealed = markServiceCreditExecutionUnknown({
+    state: both.state, executionId: first.execution.executionId, reason: 'DISCONNECTED',
+  });
+  const recovered = recoverServiceCreditExecutions({ state: sealed.state, wallClockNowMs: 10_003 });
+  const state = recovered.state;
+  assert.equal(state.executions[1], sealed.state.executions[1]);
+  assert.equal(state.generation.seal.executionId, state.executions[1].executionId);
+  assert.deepEqual(hydrateServiceCreditExecutionContract(state), state);
+  for (const mutate of [
+    value => { value.generation.seal.executionId = value.executions[0].executionId; },
+    value => { value.generation.seal.reason = value.executions[0].uncertaintyReason; },
+    value => { value.generation.seal.executionId = SHA_C; },
+    value => { value.generation = both.state.generation; },
+    value => { value.executions = both.state.executions; },
+  ]) {
+    const invalid = structuredClone(state);
+    mutate(invalid);
+    errorCode(
+      () => hydrateServiceCreditExecutionContract(invalid),
+      'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_STATE',
+    );
+  }
 });
 
 test('capacity saturation fails closed without mutation or compaction', () => {

@@ -71,10 +71,18 @@ async function refused(change) {
   input.signerProfile = canonicalJson(profile); assert.throws(() => select(input), /API_CREDIT_LINUX_SIGNER_ACCEPTANCE/); assert.equal(r.calls.open, 0);
 }
 check('linux-signer-one-current-owner-binds-the-same-budget-and-original-packet', async () => {
-  const r = await fixture(), before = r.raw, v = r.run(); assert.equal(v.signer.status, 'SIGNED_HISTORY_OBSERVATION_MATCHED');
+  const r = await fixture(), before = r.raw;
+  const { expectedGrantQueryRecordSha256, expectedSignerHistoryDigest } = r.token.summary;
+  assert.equal(expectedGrantQueryRecordSha256, createHash('sha256').update(r.grantRecord).digest('hex'));
+  assert.equal(expectedSignerHistoryDigest, createHash('sha256').update(canonicalJson({
+    ...r.profile.expectedOriginal, ...r.packet, grantQueryRecordSha256: expectedGrantQueryRecordSha256,
+  })).digest('hex'));
+  assert.equal(r.calls.open, 0);
+  const v = r.run(); assert.equal(v.signer.status, 'SIGNED_HISTORY_OBSERVATION_MATCHED');
   assert.equal(v.spending.totalExposure, r.row.amount); assert.equal(v.spending.spent, 1); assert.equal(v.spending.unresolved, 0);
   assert.equal(v.spending.selectionDigest, r.token.summary.selectionDigest); assert.equal(v.spending.budgetSelectionDigest, r.b.token.summary.selectionDigest);
-  assert.equal(v.signer.grantQueryRecordSha256, createHash('sha256').update(r.grantRecord).digest('hex'));
+  assert.equal(v.signer.grantQueryRecordSha256, expectedGrantQueryRecordSha256);
+  assert.equal(v.signer.historyDigest, expectedSignerHistoryDigest);
   assert.equal(v.signer.sharedExistingFileOwner, true); assert.equal(v.signer.storeCloseReturned, true); assert.equal(r.closed, true); assert.equal(r.raw, before);
   assert.deepEqual(r.calls, { open: 1, legacy: 0, load: 2, current: 4, signer: 1, grantQuery: 1, revoke: 1, close: 1, day: 2 });
 });
@@ -209,6 +217,39 @@ check('linux-signer-normal-history-does-not-become-a-signer-loss-or-release-proo
   for (const k of ['mayStartPayment', 'maySignPayment', 'mayDispatchFunding', 'mayDispatchService', 'automaticRetry']) assert.equal(v.signer[k], false);
   assert.equal(v.signer.signatureValidation, 'NOT_PERFORMED'); assert.equal(v.signer.physicalRelease, 'NOT_ESTABLISHED');
   assert.equal(v.signer.signerResponseLoss, 'NOT_ESTABLISHED'); assert.equal(v.spending.G1Acceptance, 'NOT_ESTABLISHED'); assert.equal(v.spending.G2Acceptance, 'NOT_ESTABLISHED');
+});
+
+check('linux-signer-both-ledger-probes-read-spent-history-under-a-declared-writer-reservation', async () => {
+  const history = await fixture();
+  const { files, spendingInspectionFixture } = await import('./original-funding-spending-inspection.fixture.mjs');
+  const { readLedgerSpendingHistory } = await import('./api-credit-linux-ledger-probe.mjs');
+  const expected = history.run();
+  const { storageProfile, filePolicy } = history.profile.spendingFile;
+  const { port, statements } = spendingInspectionFixture(true, {
+    creation: history.b.profile.spendingFile, existing: storageProfile, raw: history.raw,
+    paymentId: history.row.paymentId, signedRecord: history.signedRecord, grantRecord: history.grantRecord,
+  });
+  const opens = [];
+  files.set(storageProfile.databasePath, { opens, port, device: BigInt(filePolicy.expectedDevice) });
+  try {
+    port.writerReserved = true;
+    for (let pass = 1; pass <= 2; pass++) {
+      const selection = select(history.input);
+      const observed = await readLedgerSpendingHistory(selection, history.ports.requireOpening);
+      assert.deepEqual(observed, expected);
+      assert.equal(opens.length, pass);
+      assert.equal(opens.at(-1).readOnly, true);
+      assert.equal(port.closes, pass);
+      assert.equal(port.queryOnly, 1);
+      // Opening, four owner guards, two spending reads, signer and grant.
+      assert.ok(statements.shift().startsWith('PRAGMA temp_store='));
+      assert.equal(statements.shift(), 'PRAGMA query_only=ON');
+      assert.deepEqual(statements.splice(0), Array.from({ length: 9 }, () => ['BEGIN', 'COMMIT']).flat());
+      port.queryOnly = 0;
+    }
+  } finally {
+    files.delete(storageProfile.databasePath);
+  }
 });
 
 export const apiCreditLinuxSignerDataCases = F(checks);

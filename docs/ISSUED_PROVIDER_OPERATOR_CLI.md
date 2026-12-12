@@ -188,9 +188,16 @@ All top-level fields are required:
   databasePath/allowedRoot, ledgerDomain and maxChallenges. Database paths are
   canonical absolute direct children. Admission reserves the service database
   and its SQLite companions, plus the intake database and every sibling starting
-  with its filename followed by a hyphen. The process-local owner checks these
-  same names against other active providers before either store opens. Actual
-  native owners repeat path, private ownership and format admission.
+  with its filename followed by a hyphen. The observer root, journal directory
+  and selected witness directory must stay clear of those names. For example,
+  an intake database named `funding` cannot share its parent with the observer.
+  Its reserved `funding-` prefix would include the observer created during
+  funding. The check covers the derived `funding-observer-<64 lowercase hex>.sqlite`
+  names and their hyphen-prefixed companions before a transaction is selected.
+  The process-local owner also checks each provider's two owned stores against
+  the other provider's stores and observer names before opening either store.
+  This comparison does not grant exclusive ownership of an observer directory.
+  Native owners repeat path, private ownership and format admission.
 - `offer` is the existing complete model-v1 fixed offer. `funding` contains the
   public authorityRecord, complete five-field fixed terms, observerRoot,
   observerCatchUp, exact offer/holder/capability selection, resourceUrl,

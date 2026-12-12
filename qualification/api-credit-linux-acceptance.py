@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 import re
 import selectors
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -25,6 +26,7 @@ CAPS = {"runProfile": 262144, "commands": 2097152, "runReplies": 2097152,
         "negativeProfile": 8192, "offerRefusalProfile": 8192, "observerPreparation": 262144,
         "rpcFixture": 4194304}
 PRIVATE_FIXTURE_SIZES = {"credential": (32, 32), "providerTls": (1, 131080), "rpcTls": (1, 131080)}
+RPC_DESCRIPTOR_CAPS = {"rpcFixture": CAPS["rpcFixture"], "rpcTls": PRIVATE_FIXTURE_SIZES["rpcTls"][1]}
 FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
          "runReplies": "run-replies.jsonl", "recoveryProfile": "recovery-profile.json",
          "recoveryReply": "recovery-reply.jsonl", "ledgerProfile": "ledger-profile.json", "signerProfile": "signer-profile.json", "credential": "credential.bin",
@@ -51,17 +53,54 @@ RPC_FIXTURE_CONTRACT = "qualification/api-credit-linux-rpc-fixture.mjs"
 RPC_FIXTURE_SERVER = "qualification/api-credit-linux-rpc-server.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
 OBSERVATION_PRODUCER_CORE = "src/service-credit-zenon-funding-observation-producer-core.js"
+SPV_ENTRY = "qualification/funding-spv-local-observer-cli.mjs"
+SPV_STAGE = "retained-funding-spv"
+SPV_MODE = "--execute-retained-funding-candidate"
+SPV_FIXTURE = "fundingSpv"
+SPV_FIXTURE_FILE = "funding-spv.json"
+SPV_INPUT_CAP = 262144
+PROVIDER_STDOUT_CAP = 4096
 CATALOG_PROFILES = {
     "src/api-credit-module-catalog.json": (ENTRY, "src/api-credit-native-package-admission.js"),
     "src/issued-provider-module-catalog.json": (PROVIDER_ENTRY, "src/issued-provider-native-package-admission.js"),
 }
+ADMISSION_PATHS = {admission for _, admission in CATALOG_PROFILES.values()}
+REQUIRED_SOURCES = {
+    ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
+    LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
+    OBSERVER_PREPARATION, RPC_FIXTURE_CONTRACT, RPC_FIXTURE_SERVER, OBSERVATION_PRODUCER, OBSERVATION_PRODUCER_CORE,
+    SPV_ENTRY, "src/zenon/funding-spv-local-observer.js", "src/zenon/funding-spv-commitment-expectations.js",
+    "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
+    *CATALOG_PROFILES, *ADMISSION_PATHS,
+}
+MANIFEST_VERSION = 11
+MANIFEST_CAP = 262144
+PREFLIGHT_INPUT_CAP = 16 * 1024 * 1024
+LEDGER_PROBE_INPUT_CAP = 9 * 1024 * 1024
+PROBE_INPUT_CAPS = {
+    "observer-preparation": 2 * 1024 * 1024,
+    "service-negatives": 9 * 1024 * 1024,
+    "ledger-before": LEDGER_PROBE_INPUT_CAP,
+    "ledger-after": LEDGER_PROBE_INPUT_CAP,
+}
 FIRST_SERVICE_REPLY = 4
+DISTINCT_SERVICE_REQUESTS = 100
+BUYER_REPLY_FRAMES = FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS + 1  # exact replay
+# The service accepts at most 64 starts per one-second window. The second
+# batch includes 50 originals, one replay and the three later refusal probes.
+BUYER_SERVICE_BATCH_SIZE = 50
+BUYER_SERVICE_PAUSE_MS = 1050
+BUYER_SERVICE_PAUSE_SECONDS = BUYER_SERVICE_PAUSE_MS / 1000
 FUNDING_SUBMIT_INDEX = 2
 SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
+ELF_RUNTIME_TARGETS = {
+    "x86_64": 62,
+    "aarch64": 183,
+}
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
 PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation")
-NEGATIVE_INPUT = PROVIDER_INPUT + ("negativeProfile",)
+OBSERVER_INPUT = ("providerProfile", "providerActivation", "observerPreparation")
 
 
 def canonical_line(value):
@@ -87,6 +126,22 @@ def provider_plan(data):
     }
 
 
+def provider_sdk_stdout_lines(provider_profile, transaction_hash):
+    # SDK 1.0.5 uses its default chain ID until the first successful readiness
+    # read. These private console lines are independent of the control FIFO.
+    selected = json.loads(provider_profile)
+    rpc_url = selected["chain"]["rpcUrl"]
+    chain_id = selected["funding"]["terms"]["requirement"]["extra"]["zenonChain"]["chainIdentifier"]
+    require(re.fullmatch(r"ws://127\.0\.0\.1:[0-9]{1,5}/", rpc_url)
+            and re.fullmatch(r"[1-9][0-9]{0,19}", chain_id)
+            and re.fullmatch(r"[0-9a-f]{64}", transaction_hash))
+    initialized = {f"Initializing websocket connection to:{rpc_url} on chainIdentifier {value}" for value in ("1", chain_id)}
+    lines = initialized | {"Websocket connection successfully established", "Closing websocket connection...",
+                           "Websocket client is now closed", "Websocket client is already closed",
+                           f"Published account-block: hash={transaction_hash}"}
+    return frozenset((line + "\n").encode("ascii") for line in lines)
+
+
 def offer_refusal_plan(data):
     # Same preselected purchase, with exactly one explicit offer-version drift.
     # The JS preflight binds these bytes and requires the actual decoder refusal.
@@ -102,6 +157,12 @@ def require(condition):
         raise ValueError("API_CREDIT_LINUX_ACCEPTANCE_REFUSED")
 
 
+def remaining_bootstrap_ms(bootstrap_ms, deadline):
+    remaining = int((deadline - time.monotonic()) * 1000)
+    require(remaining >= 1)
+    return min(bootstrap_ms, remaining)
+
+
 def identity(s):
     return (s.st_dev, s.st_ino, s.st_uid, s.st_mode, s.st_size, s.st_mtime_ns)
 
@@ -113,7 +174,16 @@ def optional_lstat(path):
         return None
 
 
+def check_reserved_siblings(database, *, allow_journal):
+    # Payer, intake and observer stores inspect the entire hyphen prefix.
+    prefix = database.name + "-"
+    for entry in database.parent.iterdir():
+        if entry.name.startswith(prefix):
+            require(allow_journal and entry.name == prefix + "journal")
+
+
 def recovery_file_identities(paths):
+    payer, _, _, intake, observer = paths
     uid = os.getuid()
 
     def private_identity(info):
@@ -127,6 +197,8 @@ def recovery_file_identities(paths):
         for ancestor in reversed(path.parents):
             require(stat.S_ISDIR(ancestor.lstat().st_mode))
         database = private_identity(path.lstat())
+        if path in (payer, intake, observer):
+            check_reserved_siblings(path, allow_journal=True)
         journal_info = optional_lstat(path.with_name(path.name + "-journal"))
         journal = None if journal_info is None else private_identity(journal_info)
         require(journal is None or journal[0] == database[0])
@@ -150,10 +222,18 @@ def checked_stat(path, cap, private):
     return s
 
 
+def check_rpc_descriptor_file(path, cap, expected):
+    info = checked_stat(path, cap, True)
+    require(info.st_size == expected["bytes"] and info.st_mode & 0o7000 == 0)
+    return info
+
+
 def checked(path, cap, private=False):
     s = checked_stat(path, cap, private)
     path = Path(path)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    # Check the opened descriptor before reading without waiting for a
+    # replacement endpoint to become ready.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         require(identity(os.fstat(stream.fileno())) == identity(s))
         data = stream.read(cap + 1)
@@ -166,16 +246,37 @@ def pin(data):
     return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
+def check_runtime_elf_header(header, size):
+    # The RPC server and ledger probe require x64 or arm64 Node on Linux.
+    # Both use little-endian ELF64, including for position-independent binaries.
+    require(len(header) >= 16 and header[:7] == b"\x7fELF\x02\x01\x01" and header[7] in (0, 3))
+    layout = struct.Struct("<HHIQQQIHHHHHH")
+    header_size = 16 + layout.size
+    require(len(header) >= header_size)
+    file_type, machine, version, entry, program_offset, _, _, declared_header_size, entry_size, entry_count, *_ = (
+        layout.unpack_from(header, 16))
+    require(file_type in (2, 3) and machine in ELF_RUNTIME_TARGETS.values() and version == 1 and entry > 0
+            and declared_header_size == header_size and entry_size == 56
+            and entry_count > 0 and header_size <= program_offset
+            and program_offset + entry_size * entry_count <= size)
+    if sys.platform == "linux":
+        require(machine == ELF_RUNTIME_TARGETS.get(os.uname().machine))
+
+
 def binary_pin(path):
     # Do not materialize the complete runtime binary or create another copy.
     for parent in (path, *path.parents):
         require(not stat.S_ISLNK(parent.lstat().st_mode))
     s = path.lstat()
-    require(path.is_absolute() and stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid()
+    require(path.is_absolute() and stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and s.st_mode & stat.S_IXUSR
             and s.st_nlink == 1 and s.st_size <= 268435456)
-    digest = hashlib.sha256(); size = 0
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+    digest = hashlib.sha256()
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         require(identity(os.fstat(stream.fileno())) == identity(s))
+        header = stream.read(64)
+        check_runtime_elf_header(header, s.st_size)
+        digest.update(header)
+        size = len(header)
         while True:
             chunk = stream.read(65536)
             if not chunk:
@@ -201,34 +302,62 @@ def save(path, value):
         write_json(out, value)
 
 
-def verify_sources(repo, rows):
+def require_pin(row, minimum, maximum):
+    require(type(row) is dict and set(row) == {"bytes", "sha256"}
+            and type(row["bytes"]) is int and minimum <= row["bytes"] <= maximum
+            and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
+
+
+def source_cap(name):
+    return MANIFEST_CAP if name in CATALOG_PROFILES else 2097152
+
+
+def source_pin_details(row):
+    require(type(row) is dict and set(row) == {"path", "bytes", "sha256"})
+    name = row["path"]
+    require(type(name) is str and "\\" not in name and "\0" not in name
+            and all(part not in ("", ".", "..") for part in name.split("/")))
+    selected = {key: row[key] for key in ("bytes", "sha256")}
+    require_pin(selected, 0, source_cap(name))
+    return name, selected
+
+
+def catalog_selection(raw, entry):
+    catalog = json.loads(raw, object_pairs_hook=unique_json_members)
+    require(type(catalog) is dict and type(catalog.get("version")) is int and catalog["version"] == 1
+            and type(catalog.get("rows")) is list and 1 <= len(catalog["rows"]) <= 1024)
+    selected = {}
+    folded_paths = set()
+    for row in catalog["rows"]:
+        require(type(row) is dict)
+        name, details = source_pin_details({key: row.get(key) for key in ("path", "bytes", "sha256")})
+        folded = name.lower()
+        require(folded not in folded_paths and details["bytes"] <= 1048576)
+        selected[name] = details
+        folded_paths.add(folded)
+    require(entry in selected and "package.json" in selected)
+    return selected
+
+
+def verify_sources(repo, rows, *, check_packages=True):
     require(type(rows) is list and 3 <= len(rows) <= 1024)
     catalogs = {}
     admissions = {}
     pins = {}
-    admission_paths = {admission for _, admission in CATALOG_PROFILES.values()}
     for row in rows:
-        require(type(row) is dict and set(row) == {"path", "bytes", "sha256"})
-        name = row["path"]
-        require(type(name) is str and name not in pins and "\\" not in name)
-        parts = name.split("/")
-        require(all(part not in ("", ".", "..") for part in parts) and not Path(name).is_absolute())
-        cap = 262144 if name in CATALOG_PROFILES else 2097152
-        require(type(row["bytes"]) is int and 0 <= row["bytes"] <= cap
-                and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
-        pins[name] = {"bytes": row["bytes"], "sha256": row["sha256"]}
-        data = checked(repo / name, cap)
-        require(pin(data) == pins[name])
+        name, details = source_pin_details(row)
+        require(name not in pins)
+        pins[name] = details
+        if not check_packages and name.startswith("node_modules/"):
+            continue
+        data = checked(repo / name, source_cap(name))
+        require(pin(data) == details)
         if name in CATALOG_PROFILES:
-            catalogs[name] = json.loads(data)
-        elif name in admission_paths:
+            catalogs[name] = data
+        elif name in ADMISSION_PATHS:
             admissions[name] = data
-    require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
-             PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
-             OBSERVER_PREPARATION, RPC_FIXTURE_CONTRACT, RPC_FIXTURE_SERVER, OBSERVATION_PRODUCER, OBSERVATION_PRODUCER_CORE,
-             "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
-             *CATALOG_PROFILES, *admission_paths}.issubset(pins))
-    for path, catalog in catalogs.items():
+    require(REQUIRED_SOURCES.issubset(pins))
+    for path, raw in catalogs.items():
         entry, admission_path = CATALOG_PROFILES[path]
         admission = admissions[admission_path]
         expected = pins[path]
@@ -240,86 +369,167 @@ def verify_sources(repo, rows):
                 == [str(expected["bytes"]).encode("ascii")])
         require(re.findall(rb"^const CATALOG_SHA256 = '([0-9a-f]{64})';\r?$", admission, re.MULTILINE)
                 == [expected["sha256"].encode("ascii")])
-        require(type(catalog) is dict and type(catalog.get("version")) is int and catalog["version"] == 1
-                and type(catalog.get("rows")) is list and 1 <= len(catalog["rows"]) <= 1024)
-        selected = set()
-        folded_paths = set()
-        for row in catalog["rows"]:
-            require(type(row) is dict and type(row.get("path")) is str
-                    and type(row.get("bytes")) is int and 0 <= row["bytes"] <= 1048576)
-            name = row["path"]
-            folded = name.lower()
-            require(name in pins and folded not in folded_paths
-                    and pins[name] == {key: row.get(key) for key in ("bytes", "sha256")})
-            selected.add(name)
-            folded_paths.add(folded)
-        require(entry in selected and "package.json" in selected)
-        # Each runtime resolves package scopes against its own catalog.
-        scopes = {str(parent / "package.json") for name in selected for parent in PurePosixPath(name).parents}
-        for scope in sorted(scopes - selected):
-            try:
-                (repo / scope).lstat()
-            except FileNotFoundError:
-                continue
-            require(False)
+        selected = catalog_selection(raw, entry)
+        require(all(pins.get(name) == details for name, details in selected.items()))
+        # Each runtime resolves package scopes against its own catalog. The
+        # source plan defers installed package and package-scope observations.
+        scopes = {str(parent / "package.json") for name in selected
+                  if check_packages or not name.startswith("node_modules/") for parent in PurePosixPath(name).parents}
+        for scope in sorted(scopes - selected.keys()):
+            require(optional_lstat(repo / scope) is None)
+
+
+def source_pin_plan(repo):
+    """Derive the candidate source list from the two fixed catalogs."""
+    pins = {}
+    for path, (entry, _) in CATALOG_PROFILES.items():
+        raw = checked(repo / path, source_cap(path))
+        pins[path] = pin(raw)
+        for name, details in catalog_selection(raw, entry).items():
+            require(name == "package.json" or name.startswith(("src/", "node_modules/")))
+            require(pins.setdefault(name, details) == details)
+    for name in sorted(REQUIRED_SOURCES - pins.keys()):
+        pins[name] = pin(checked(repo / name, source_cap(name)))
+    require(len({name.lower() for name in pins}) == len(pins))
+    rows = [dict(path=name, **pins[name]) for name in sorted(pins)]
+    verify_sources(repo, rows, check_packages=False)
+    return rows
+
 
 def fixture_paths(scratch, data):
     # A future approved synthetic fixture may only select databases inside
     # this task's own scratch, never an existing operator/user data directory.
-    run = json.loads(data["runProfile"]); recovery = json.loads(data["recoveryProfile"])
-    paths = [run["configuration"]["storeOptions"][k] for k in ("databasePath", "allowedRoot")]
-    paths += [run["spendingFile"]["storageProfile"]["databasePath"], run["spendingFile"]["allowedRoot"]]
-    paths += [recovery["payerOptions"][k] for k in ("databasePath", "allowedRoot")]
-    paths += [recovery["backendOptions"]["databasePath"]]
-    signer = json.loads(data["signerProfile"])["spendingFile"]
-    paths += [signer["storageProfile"]["databasePath"], signer["allowedRoot"]]
-    provider = json.loads(data["providerProfile"])
-    for store in (provider["serviceStore"], provider["intakeStore"]):
-        paths += [store["databasePath"], store["allowedRoot"]]
-    paths += [provider["funding"]["observerRoot"], provider["journal"]["directory"], provider["journal"]["allowedRoot"]]
-    for text in paths:
+    run = json.loads(data["runProfile"], object_pairs_hook=unique_json_members)
+    recovery = json.loads(data["recoveryProfile"], object_pairs_hook=unique_json_members)
+    payer = run["configuration"]["storeOptions"]
+    spending = run["spendingFile"]
+    signer = json.loads(data["signerProfile"], object_pairs_hook=unique_json_members)["spendingFile"]
+    provider = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members)
+    journal = json.loads(data["providerJournalProfile"], object_pairs_hook=unique_json_members)
+    service = provider["serviceStore"]
+    intake = provider["intakeStore"]
+    journal_directory = provider["journal"]["directory"]
+    selected = (
+        (payer["databasePath"], payer["allowedRoot"]),
+        (spending["storageProfile"]["databasePath"], spending["allowedRoot"]),
+        (service["databasePath"], service["allowedRoot"]),
+        (intake["databasePath"], intake["allowedRoot"]),
+        (journal_directory, provider["journal"]["allowedRoot"]),
+    )
+    for text, root in selected:
         path = Path(text)
         require(path.is_absolute() and path != scratch and scratch in path.parents
-                and ".." not in path.parts and str(path) == text)
-        for ancestor in (path, *path.parents):
-            info = optional_lstat(ancestor)
-            require(info is None or not stat.S_ISLNK(info.st_mode))
-    payer = run["configuration"]["storeOptions"]["databasePath"]
-    spending = run["spendingFile"]["storageProfile"]["databasePath"]
-    service = provider["serviceStore"]["databasePath"]
-    require(recovery["payerOptions"]["databasePath"] == payer and signer["storageProfile"]["databasePath"] == spending
-            and recovery["backendOptions"]["databasePath"] == service)
-    databases = tuple(Path(path) for path in (payer, spending, service, provider["intakeStore"]["databasePath"]))
+                and ".." not in path.parts and str(path) == text and str(path.parent) == root and path.parent != scratch)
+    # The reader reopens the buyer's store. Equal free-space totals alone
+    # can hide different reservations and database limits.
+    policy = spending["filePolicy"]
+    require(type(policy) is dict and set(policy) == {"expectedDevice", "reservedBytes", "maxDatabaseBytes"}
+            and canonical_line(signer["filePolicy"]) == canonical_line(policy))
+    require(recovery["payerOptions"]["databasePath"] == payer["databasePath"]
+            and recovery["payerOptions"]["allowedRoot"] == payer["allowedRoot"]
+            and signer["storageProfile"]["databasePath"] == spending["storageProfile"]["databasePath"]
+            and signer["allowedRoot"] == spending["allowedRoot"]
+            and recovery["backendOptions"]["databasePath"] == service["databasePath"]
+            and journal["journal"] == provider["journal"])
+    observer_text = provider["funding"]["observerRoot"]
+    observer_root = Path(observer_text)
+    require(observer_root.is_absolute() and scratch in observer_root.parents
+            and ".." not in observer_root.parts and str(observer_root) == observer_text)
+    activation = json.loads(data["providerActivation"], object_pairs_hook=unique_json_members)
+    observer_name = activation["argument"]["observerFileName"]
+    require(type(observer_name) is str and re.fullmatch(r"funding-observer-[a-f0-9]{64}\.sqlite", observer_name))
+    observer_database = observer_root / observer_name
+    roots = [Path(root) for _, root in selected]
+    spending_root = Path(spending["allowedRoot"])
+    journal_root = Path(provider["journal"]["allowedRoot"])
+    # The spending owner refuses any foreign entry, including a later store or journal.
+    require(roots.count(spending_root) == 1 and observer_root != spending_root)
+    directories = {}
+    for root in sorted(set(roots) | {observer_root}):
+        info = optional_lstat(root)
+        require(info is not None and stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                and info.st_mode & 0o7777 == 0o700)
+        for ancestor in root.parents:
+            require(stat.S_ISDIR(ancestor.lstat().st_mode))
+        directories[root] = info
+    require(str(directories[spending_root].st_dev) == spending["filePolicy"]["expectedDevice"]
+            == journal["expectedDevice"] == str(directories[journal_root].st_dev))
+    require(all(next(root.iterdir(), None) is None for root in (spending_root, observer_root)))
+    # Intake creates the selected observer during funding, after the other
+    # owners have started. Include it in both admission and stopped recovery.
+    databases = tuple(Path(path) for path, _ in selected[:-1]) + (observer_database,)
+    planned = (*databases, Path(journal_directory))
+    for database in (Path(payer["databasePath"]), Path(intake["databasePath"]), observer_database):
+        check_reserved_siblings(database, allow_journal=False)
+        require(not any(str(path).startswith(str(database) + "-") for path in planned))
     storage_names = [path.with_name(path.name + suffix) for path in databases for suffix in ("", *SQLITE_SIDECARS)]
+    storage_names.append(Path(journal_directory))
     require(len(set(storage_names)) == len(storage_names)
             and all(optional_lstat(path) is None for path in storage_names))
-    require(optional_lstat(Path(provider["journal"]["directory"])) is None)
-    observer_root = Path(provider["funding"]["observerRoot"])
-    observer_info = observer_root.lstat()
-    require(stat.S_ISDIR(observer_info.st_mode) and observer_info.st_uid == os.getuid()
-            and observer_info.st_mode & 0o077 == 0 and next(observer_root.iterdir(), None) is None)
     return databases
+
+
+def spending_required_bytes(policy):
+    # The file-only check cannot launch Node. Compare this projection with
+    # the product's captured file profile in the subsequent preflight.
+    limit, reserved = policy["maxDatabaseBytes"], policy["reservedBytes"]
+    require(type(limit) is int and 65536 <= limit <= 4194304 and limit % 4096 == 0)
+    require(type(reserved) is str and re.fullmatch(r"0|[1-9][0-9]{0,18}", reserved) is not None)
+    required = 10 * 1024**3 + int(reserved) + 2 * limit + 65536
+    require(required <= 2**63 - 1)
+    return required
+
+
+def spending_available_bytes(spending):
+    # fixture_paths has already confined this directory to the selected task.
+    root = Path(spending["allowedRoot"])
+    info = root.lstat()
+    require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
+            and info.st_uid == os.getuid() and str(info.st_dev) == spending["filePolicy"]["expectedDevice"])
+    space = os.statvfs(root)
+    # statvfs counts fragments. The Node owner uses statfs block size.
+    # When they differ, require both measurements to cover the selection.
+    require(space.f_frsize > 0 and space.f_bsize > 0 and space.f_bavail >= 0)
+    require(space.f_bavail * space.f_bsize <= 2**63 - 1)
+    return space.f_bavail * min(space.f_frsize, space.f_bsize)
+
+
+def spending_device_observation(path, cap, expected_device):
+    directory = path.parent.lstat()
+    require(stat.S_ISDIR(directory.st_mode))
+    if str(directory.st_dev) != expected_device:
+        return "OTHER_DIRECTORY_DEVICE"
+    if checked_stat(path, cap, True).st_dev != directory.st_dev:
+        return "FILE_DEVICE_DIFFERS"
+    return "MATCH"
+
+
+def encode_probe_selection(selection):
+    return json.dumps(selection, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def probe_payload_parts(stage, selection_bytes, maximum_open_ms):
+    require(type(maximum_open_ms) is int and 1 <= maximum_open_ms <= 120000)
+    prefix = b'{"version":1,"maximumOpenMs":%d,"selection":' % maximum_open_ms
+    parts = (prefix, selection_bytes, b"}")
+    require(sum(map(len, parts)) <= PROBE_INPUT_CAPS[stage])
+    return parts
 
 
 def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None):
     # Popen.communicate/run timeout helpers are deliberately avoided: run's
     # timeout can kill the child, and communicate accumulates complete output.
-    entries = {"preflight": PREFLIGHT, "ledger-before": LEDGER_PROBE, "ledger-after": LEDGER_PROBE,
-               "service-negatives": NEGATIVE_PROBE, "observer-preparation": OBSERVER_PREPARATION}
-    require(stage in entries)
+    commands = {"preflight": (PREFLIGHT,), "ledger-before": (LEDGER_PROBE,), "ledger-after": (LEDGER_PROBE,),
+                "service-negatives": (NEGATIVE_PROBE,), "observer-preparation": (OBSERVER_PREPARATION,),
+                SPV_STAGE: (SPV_ENTRY, "--observe")}
+    require(stage in commands)
     require((peer is not None) == (stage in ("service-negatives", "observer-preparation")))
-    require(time.monotonic() < deadline)
-    if stage != "preflight":
-        remaining = int((deadline - time.monotonic()) * 1000)
-        require(1 <= remaining <= 120000)
-        payload = json.dumps({"version": 1, "maximumOpenMs": remaining, "selection": json.loads(payload)},
-                             ensure_ascii=True, separators=(",", ":")).encode()
-    entry = entries[stage]
-    require(time.monotonic() < deadline)
+    require(type(payload) is bytes and time.monotonic() < deadline)
     report = dict(status="UNKNOWN", pid=None, signalsSent=0, childExit=None, childObservedLive=None,
                   launchEntered=False, launchReturned=False, inputPipeClosedEarly=False, outputEOF=False)
     child = None
     offset = 0
+    diagnostics = bytearray()
     sizes = {"stdout": 0, "stderr": 0}
     # Reserve all evidence files before acquiring a process.
     report_file = fresh_file(outdir / (stage + ".process.private.json"))
@@ -331,9 +541,12 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             owned.callback(selector.close)
             if peer is not None:
                 peer.require_running()
+            if stage in PROBE_INPUT_CAPS:
+                remaining = int((deadline - time.monotonic()) * 1000)
+                payload = b"".join(probe_payload_parts(stage, payload, remaining))
             require(time.monotonic() < deadline)
             report["launchEntered"] = True
-            child = subprocess.Popen([str(node), entry], cwd=repo, env=environment,
+            child = subprocess.Popen([str(node), *commands[stage]], cwd=repo, env=environment,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      close_fds=True, shell=False)
             report.update(pid=child.pid, launchReturned=True)
@@ -384,14 +597,20 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                     accepted = chunk[:max(0, cap - sizes[label])]
                     sizes[label] += len(chunk)
                     require(target.write(accepted) == len(accepted) and sizes[label] <= cap)
+                    if label == "stderr":
+                        diagnostics.extend(accepted)
             report["outputEOF"] = True
             remaining = deadline - time.monotonic()
             require(remaining > 0)
             child_exit = child.wait(timeout=remaining)
             report.update(childExit=child_exit, childObservedLive=False)
             require(offset == len(payload) and not report["inputPipeClosedEarly"] and child_exit == 0)
-            require(stage != "preflight" or sizes["stderr"] == 0)
+            if stage in ("ledger-before", "ledger-after", "observer-preparation"):
+                require(matches_sqlite_diagnostics(child.pid, diagnostics, b""))
+            else:
+                require(not diagnostics)
             if peer is not None: peer.require_running()
+        require(time.monotonic() < deadline)
         report["status"] = "BOUNDED_STAGE_PROCESS_PASS"
     finally:
         with report_file:
@@ -404,12 +623,22 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                 write_json(report_file, report)
 
 
+def require_history_record(record, version_field, fields):
+    require(type(record) is dict and set(record) == {version_field, *fields}
+            and type(record[version_field]) is int and record[version_field] == 1)
+
+
 def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expected_node, source_pins, expectation):
     verify_sources(repo, source_pins); require(binary_pin(node) == expected_node)
     bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
-    observed = json.loads(checked(outdir / (stage + ".stdout.private.json"), 4096, True))
+    observed = json.loads(checked(outdir / (stage + ".stdout.private.json"), 4096, True),
+                          object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     selection_digest = expectation["signerSelectionDigest"]
-    require(observed["version"] == 6 and observed["status"] == "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
+    require(type(observed) is dict and set(observed) == {
+        "version", "status", "selectionDigest", "providerSelectionDigest", "snapshotAtomicAcrossStores",
+        "authority", "G1Acceptance", "G2Acceptance", "providerIntake", "ledger", "payerHistory", "spending", "signer"})
+    require(type(observed["version"]) is int and observed["version"] == 6
+            and observed["status"] == "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
             and observed["selectionDigest"] == selection_digest
             and observed["providerSelectionDigest"] == expectation["providerSelectionDigest"]
             and observed["snapshotAtomicAcrossStores"] is False and observed["authority"] == "NONE")
@@ -427,12 +656,34 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and type(intake["boundRowDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", intake["boundRowDigest"])
             and type(intake["officialRecordSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", intake["officialRecordSha256"]))
     ledger = observed["ledger"]; spending = observed["spending"]
+    require_history_record(ledger, "ledgerAcceptanceVersion", {
+        "status", "selectionDigest", "revision", "ledgerDigest", "executionDigest", "receiptCodesDigest",
+        "grants", "requests", "successfulExecutions", "totalUnits", "consumedUnits", "heldUnits", "availableUnits",
+        "authority", "mayDispatchService", "serviceDelivery", "atomicSnapshot", "storeCloseReturned",
+        "physicalRelease", "G1Acceptance", "G2Acceptance"})
+    require_history_record(spending, "spendingAcceptanceVersion", {
+        "status", "selectionDigest", "budgetSelectionDigest", "spendingDigest", "revision", "records",
+        "spent", "unresolved", "totalExposure", "dailyExposure", "observationDay", "daySource", "authority",
+        "mayPrepareFunding", "mayDispatchService", "atomicSnapshot", "physicalRelease", "storeCloseReturned",
+        "G1Acceptance", "G2Acceptance"})
+    require(all(row["G1Acceptance"] == row["G2Acceptance"] == "NOT_ESTABLISHED"
+                for row in (observed, ledger, spending)))
+    # Each original costs one unit. Replay and the fresh read must preserve
+    # the independently selected purchase, including any unused balance.
+    require(all(type(ledger.get(key)) is int for key in (
+        "revision", "grants", "requests", "successfulExecutions", "totalUnits", "consumedUnits", "heldUnits", "availableUnits")))
+    require(0 <= ledger["revision"] <= 9007199254740991
+            and ledger["totalUnits"] == expectation["totalUnits"] and ledger["heldUnits"] == 0
+            and ledger["consumedUnits"] == DISTINCT_SERVICE_REQUESTS
+            and ledger["availableUnits"] == expectation["totalUnits"] - DISTINCT_SERVICE_REQUESTS)
+    require(all(type(ledger.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", ledger[key])
+                for key in ("ledgerDigest", "executionDigest", "receiptCodesDigest")))
     require(ledger["status"] == "LEDGER_OBSERVATION_MATCHED" and ledger["storeCloseReturned"] is True
+            and ledger["mayDispatchService"] is False and ledger["serviceDelivery"] == "NOT_ESTABLISHED"
             and ledger["selectionDigest"] == expectation["ledgerSelectionDigest"]
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
-            and ledger["requests"] == ledger["successfulExecutions"] == 100
-            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True
-            and type(ledger["receiptCodesDigest"]) is str and re.fullmatch(r"[a-f0-9]{64}", ledger["receiptCodesDigest"]))
+            and ledger["requests"] == ledger["successfulExecutions"] == DISTINCT_SERVICE_REQUESTS
+            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True)
     payer = observed["payerHistory"]
     require(type(payer) is dict and set(payer) == {"status", "requests", "fundingCheckpointSha256",
             "historyDigest", "ownerEpoch", "storeCloseReturned", "authority"})
@@ -442,6 +693,11 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and 1 <= payer["ownerEpoch"] <= 9007199254740991
             and payer["fundingCheckpointSha256"] == expectation["fundingCheckpointSha256"]
             and type(payer["historyDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", payer["historyDigest"]))
+    require(all(type(spending[key]) is int for key in ("records", "spent", "unresolved", "revision", "observationDay"))
+            and 2 <= spending["revision"] < 9007199254740991 and 0 <= spending["observationDay"] <= 2147483647
+            and type(spending["spendingDigest"]) is str and re.fullmatch(r"[a-f0-9]{64}", spending["spendingDigest"])
+            and spending.get("totalExposure") == expectation["amount"]
+            and spending.get("dailyExposure") in ("0", expectation["amount"]))
     require(spending["status"] == "SPENDING_OBSERVATION_MATCHED" and spending["selectionDigest"] == selection_digest
             and spending["budgetSelectionDigest"] == expectation["budgetSelectionDigest"]
             and spending["storeCloseReturned"] is True and spending["authority"] == "NONE"
@@ -450,8 +706,13 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and spending["daySource"] == "RECORDED_HISTORY_ONLY" and spending["mayPrepareFunding"] is False
             and spending["mayDispatchService"] is False)
     signer = observed["signer"]
-    require(type(signer.get("grantQueryRecordSha256")) is str
-            and re.fullmatch(r"[a-f0-9]{64}", signer["grantQueryRecordSha256"]) is not None)
+    require_history_record(signer, "signerAcceptanceVersion", {
+        "status", "historyDigest", "grantQueryRecordSha256", "existingFileProfile", "sharedExistingFileOwner",
+        "storeCloseReturned", "agePolicyCheckedByOwner", "authority", "mayStartPayment", "maySignPayment",
+        "mayDispatchFunding", "mayDispatchService", "automaticRetry", "signatureValidation",
+        "physicalRelease", "signerResponseLoss"})
+    require(signer["grantQueryRecordSha256"] == expectation["expectedGrantQueryRecordSha256"]
+            and signer["historyDigest"] == expectation["expectedSignerHistoryDigest"])
     require(signer["status"] == "SIGNED_HISTORY_OBSERVATION_MATCHED" and signer["sharedExistingFileOwner"] is True
             and signer["storeCloseReturned"] is True and signer["existingFileProfile"] == "GRANT_RECOVERY_V1"
             and signer["agePolicyCheckedByOwner"] is True and signer["authority"] == "NONE"
@@ -485,29 +746,30 @@ class RpcFixtureProcess:
                            launchEntered=False, launchReturned=False, readyMatched=False, fundingCheckpointMatched=False,
                            controlClosed=False, stdoutBytes=0, stderrBytes=0)
 
-    def start(self, node, repo, scratch, environment, source_pins, runtime_pin, fixtures):
+    def start(self, node, repo, scratch, environment, source_pins, runtime_pin, fixtures, *, before_launch):
         self.report_file = self.owned.enter_context(fresh_file(self.outdir / "rpc-fixture.process.private.json"))
         logs = {name: self.owned.enter_context(fresh_file(self.outdir / f"rpc-fixture.{name}.private.bin"))
                 for name in self.log_caps}
         with ExitStack() as inputs:
             descriptors = {}
-            for name, cap in (("rpcFixture", CAPS["rpcFixture"]), ("rpcTls", PRIVATE_FIXTURE_SIZES["rpcTls"][1])):
+            for name, cap in RPC_DESCRIPTOR_CAPS.items():
                 path = scratch / FILES[name]
-                info = checked_stat(path, cap, True)
-                require(info.st_size == fixtures[name]["bytes"] and info.st_mode & 0o7077 == 0)
+                info = check_rpc_descriptor_file(path, cap, fixtures[name])
                 fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 inputs.callback(os.close, fd)
-                require(3 <= fd <= 1023 and identity(os.fstat(fd)) == identity(info))
+                require(3 <= fd <= 1023)
+                actual = os.fstat(fd)
+                require(actual.st_nlink == 1 and identity(actual) == identity(info))
                 descriptors[name] = fd
             verify_sources(repo, source_pins)
             require(binary_pin(node) == runtime_pin and time.monotonic() < self.deadline)
+            before_launch()
             self.report["launchEntered"] = True
             fixture_fd, tls_fd = descriptors["rpcFixture"], descriptors["rpcTls"]
-            env = dict(environment, WS_NO_BUFFER_UTIL="1", WS_NO_UTF_8_VALIDATE="1")
             self.child = subprocess.Popen([str(node), RPC_FIXTURE_SERVER,
                 "--fixture-fd", str(fixture_fd), "--fixture-sha256", fixtures["rpcFixture"]["sha256"],
                 "--tls-fd", str(tls_fd), "--tls-sha256", fixtures["rpcTls"]["sha256"]],
-                cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                cwd=repo, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 pass_fds=(fixture_fd, tls_fd), close_fds=True, shell=False)
             self.report.update(launchReturned=True, pid=self.child.pid)
             for stream in (self.child.stdin, self.child.stdout, self.child.stderr):
@@ -531,6 +793,7 @@ class RpcFixtureProcess:
                 remaining = deadline - time.monotonic()
                 require(remaining > 0)
                 for key, _ in selector.select(min(remaining, 0.05)):
+                    require(time.monotonic() < deadline)
                     label, log = self.streams[key.fd]
                     try:
                         chunk = os.read(key.fd, 4096)
@@ -579,7 +842,8 @@ class RpcFixtureProcess:
         require(self.report["fundingCheckpointMatched"] and time.monotonic() < self.deadline
                 and self.child.poll() is None)
         self.close_control()
-        require(self.wait_after_close(self.terminal, self.deadline) == 0)
+        require(self.wait_after_close(self.terminal, self.deadline) == 0
+                and time.monotonic() < self.deadline)
         self.report["status"] = self.result["status"]
         return self.result
 
@@ -588,7 +852,8 @@ class RpcFixtureProcess:
             if self.child is not None and self.report["status"] == "UNKNOWN":
                 try:
                     self.close_control()
-                    self.wait_after_close(None, min(self.deadline, time.monotonic() + 1))
+                    if self.report["childObservedLive"] is not False:
+                        self.wait_after_close(None, min(self.deadline, time.monotonic() + 1))
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     pass
         finally:
@@ -602,6 +867,54 @@ class RpcFixtureProcess:
                 self.owned.close()
 
 
+def observe_early_input_close(selector, child, deadline, report, writer, owned_fds, readers):
+    """Keep bounded failure evidence without interpreting any more replies."""
+    until = min(deadline, time.monotonic() + 1)
+    report.update(status="UNKNOWN", inputPipeClosedEarly=True, failedInput=writer["label"],
+                  failedInputBytesWritten=writer["offset"], outputEOF=False)
+    # Only anonymous pipe ends belong to owned_fds. Drop peer registrations
+    # from this selector without touching the peer's descriptors.
+    for fd in list(selector.get_map()):
+        if fd not in readers:
+            selector.unregister(fd)
+    for fd in owned_fds.difference(readers):
+        owned_fds.remove(fd)
+        os.close(fd)
+    for label, _, _, size in readers.values():
+        report[label + "Bytes"] = size
+    while selector.get_map():
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            return
+        for key, _ in selector.select(remaining):
+            if time.monotonic() >= until:
+                return
+            fd = key.fd
+            label, log, cap, _ = readers[fd]
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                selector.unregister(fd)
+                if fd in owned_fds:
+                    owned_fds.remove(fd)
+                    os.close(fd)
+                continue
+            field = label + "Bytes"
+            accepted = chunk[:max(0, cap - report[field])]
+            report[field] += len(chunk)
+            require(log.write(accepted) == len(accepted) and report[field] <= cap)
+    report["outputEOF"] = True
+    remaining = until - time.monotonic()
+    if remaining > 0:
+        try:
+            code = child.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            return
+        report.update(childExit=code, childObservedLive=False)
+
+
 class ProviderProcess:
     """One fixed provider child, selected frames and bounded parent endpoints.
 
@@ -609,17 +922,24 @@ class ProviderProcess:
     opener or stop attempt. dispose() closes only known parent endpoints; the
     actual child exit/live observation is retained for the outer task owner.
     """
-    def __init__(self, node, repo, outdir, plan, bootstrap_ms, deadline, environment):
+    def __init__(self, node, repo, outdir, plan, bootstrap_ms, deadline, environment, *, sdk_stdout_lines=()):
         self.node, self.repo, self.outdir, self.plan = node, repo, outdir, plan
         self.bootstrap_ms, self.deadline, self.environment = bootstrap_ms, deadline, environment
         self.child = None; self.fds = set(); self.readers = {}; self.writers = {}; self.logs = []
+        self.report_file = None
+        self.report_reservation_entered = False
+        self.sdk_stdout_lines = sdk_stdout_lines
+        self.stdout_fragment = bytearray()
         self.waiting = None; self.buffer = bytearray(); self.errors = bytearray(); self.control_fd = None
         self.report = dict(status="UNKNOWN", pid=None, repliesMatched=0, commandsWritten=0,
                            signalsSent=0, activationEntered=False, closeEntered=False, childExit=None,
-                           launchEntered=False, launchReturned=False, childObservedLive=None)
+                           launchEntered=False, launchReturned=False, childObservedLive=None, stdoutBytes=0)
 
     def start(self, profile, tls):
-        require(self.child is None and self.waiting is None and time.monotonic() < self.deadline)
+        require(self.child is None and self.waiting is None and not self.report_reservation_entered
+                and time.monotonic() < self.deadline)
+        self.report_reservation_entered = True
+        self.report_file = fresh_file(self.outdir / "provider.process.private.json")
         child_ends = []
         def incoming(data, label):
             read_fd, write_fd = os.pipe(); self.fds.update((read_fd, write_fd)); child_ends.append(read_fd)
@@ -629,13 +949,15 @@ class ProviderProcess:
         control_read, self.control_fd = os.pipe(); self.fds.update((control_read, self.control_fd)); child_ends.append(control_read)
         output_read, output_write = os.pipe(); self.fds.update((output_read, output_write)); child_ends.append(output_write)
         require(all(3 <= fd <= 1023 and stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in child_ends))
-        for label, cap in (("output", sum(len(self.plan[k]) for k in ("startupReply", "activationReply", "closeReply"))), ("stdout", 0), ("stderr", 65536)):
+        for label, cap in (("output", sum(len(self.plan[k]) for k in ("startupReply", "activationReply", "closeReply"))),
+                           ("stdout", PROVIDER_STDOUT_CAP), ("stderr", 65536)):
             stream = fresh_file(self.outdir / ("provider." + label + ".private.bin")); self.logs.append(stream)
             self.readers[label] = dict(stream=stream, cap=cap, size=0, fd=None)
         self.waiting = self.plan["startupReply"]
+        bootstrap_ms = remaining_bootstrap_ms(self.bootstrap_ms, self.deadline)
         self.report["launchEntered"] = True
         self.child = subprocess.Popen([str(self.node), PROVIDER_ENTRY, "--profile-fd", str(profile_fd), "--tls-fd", str(tls_fd),
-            "--input-fd", str(control_read), "--output-fd", str(output_write), "--bootstrap-ms", str(self.bootstrap_ms)],
+            "--input-fd", str(control_read), "--output-fd", str(output_write), "--bootstrap-ms", str(bootstrap_ms)],
             cwd=self.repo, env=self.environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             close_fds=True, pass_fds=tuple(child_ends), shell=False)
         self.report["pid"] = self.child.pid; self.report["launchReturned"] = True
@@ -650,7 +972,8 @@ class ProviderProcess:
         self.report["startupMatched"] = True
 
     def require_running(self):
-        require(self.child is not None and self.child.poll() is None and not self.report["closeEntered"]
+        require(time.monotonic() < self.deadline and self.child is not None
+                and self.child.poll() is None and not self.report["closeEntered"]
                 and all(r["fd"] is not None for r in self.readers.values()))
 
     def read_fds(self):
@@ -666,7 +989,7 @@ class ProviderProcess:
             selector.register(fd, selectors.EVENT_READ, self)
 
     def pump_read(self, fd):
-        reader = next(r for r in self.readers.values() if r["fd"] == fd)
+        label, reader = next((label, reader) for label, reader in self.readers.items() if reader["fd"] == fd)
         try:
             chunk = os.read(fd, 4096)
         except BlockingIOError:
@@ -676,14 +999,25 @@ class ProviderProcess:
             if fd in self.fds:
                 os.close(fd); self.fds.remove(fd)
             require(self.report["closeEntered"])
+            if label == "stdout":
+                require(not self.stdout_fragment)
             return
         accepted = chunk[:max(0, reader["cap"] - reader["size"])]
         reader["size"] += len(chunk)
+        if label == "stdout":
+            self.report["stdoutBytes"] = reader["size"]
         require(reader["stream"].write(accepted) == len(accepted) and reader["size"] <= reader["cap"])
-        if reader is self.readers["stderr"]:
+        if label == "stdout":
+            self.stdout_fragment.extend(chunk)
+            while b"\n" in self.stdout_fragment:
+                end = self.stdout_fragment.index(10) + 1
+                require(bytes(self.stdout_fragment[:end]) in self.sdk_stdout_lines)
+                del self.stdout_fragment[:end]
+            require(not self.stdout_fragment or any(line.startswith(self.stdout_fragment) for line in self.sdk_stdout_lines))
+        elif label == "stderr":
             self.errors.extend(chunk)
             require(b"HELD" not in self.errors and b"REFUSED" not in self.errors)
-        if reader is self.readers["output"]:
+        else:
             require(self.waiting is not None)
             self.buffer.extend(chunk)
             require(self.waiting.startswith(self.buffer))
@@ -706,14 +1040,26 @@ class ProviderProcess:
                     selector.register(fd, selectors.EVENT_WRITE)
                 require(selector.get_map())
                 for key, event in selector.select(min(0.05, max(0, self.deadline - time.monotonic()))):
+                    require(time.monotonic() < self.deadline)
                     if event & selectors.EVENT_READ:
                         self.pump_read(key.fd)
                     else:
                         writer = self.writers[key.fd]
+                        if not closing and writer["label"] == "command":
+                            # Readiness can arrive after the observer has closed.
+                            # Recheck each fragment of the single ACTIVATE frame.
+                            require_service_window(writer["window"], self.deadline, writer["pauseMs"],
+                                                   self.report, "ACTIVATE", writer["offset"])
                         try:
                             count = os.write(key.fd, memoryview(writer["data"])[writer["offset"]:])
                         except BlockingIOError:
                             continue
+                        except BrokenPipeError:
+                            readers = {r["fd"]: (label, r["stream"], r["cap"], r["size"])
+                                       for label, r in self.readers.items() if r["fd"] is not None}
+                            observe_early_input_close(selector, self.child, self.deadline, self.report,
+                                                      writer, self.fds, readers)
+                            raise
                         require(count > 0); writer["offset"] += count
                         if writer["offset"] == len(writer["data"]):
                             del self.writers[key.fd]
@@ -721,16 +1067,17 @@ class ProviderProcess:
                                 self.report["commandsWritten"] += 1
                             if writer["label"] != "command" or closing:
                                 os.close(key.fd); self.fds.remove(key.fd)
-            require(not self.buffer)
+            require(not self.buffer and time.monotonic() < self.deadline)
         finally:
             selector.close()
 
-    def activate(self):
+    def activate(self, window, pause_ms):
         self.require_running()
         require(self.report["repliesMatched"] == 1 and not self.report["activationEntered"] and self.waiting is None and not self.writers)
         self.report["activationEntered"] = True
         self.waiting = self.plan["activationReply"]
-        self.writers[self.control_fd] = dict(data=self.plan["activationCommand"], offset=0, label="command")
+        self.writers[self.control_fd] = dict(data=self.plan["activationCommand"], offset=0, label="command",
+                                             window=window, pauseMs=pause_ms)
         self.observe(False); self.require_running()
         require(self.report["repliesMatched"] == 2 and self.report["commandsWritten"] == 1)
         self.report["activationMatched"] = True
@@ -742,26 +1089,41 @@ class ProviderProcess:
         self.waiting = self.plan["closeReply"]
         self.writers[self.control_fd] = dict(data=self.plan["closeCommand"], offset=0, label="command")
         self.observe(True)
-        require(time.monotonic() < self.deadline)
-        require(self.child.wait(timeout=self.deadline - time.monotonic()) == 0
-                and bytes(self.errors) == b"ISSUED_PROVIDER_CLOSED\n"
+        remaining = self.deadline - time.monotonic()
+        require(remaining > 0)
+        code = self.child.wait(timeout=remaining)
+        self.report.update(childExit=code, childObservedLive=False, outputEOF=True)
+        require(time.monotonic() < self.deadline and code == 0
+                and matches_sqlite_diagnostics(self.child.pid, self.errors, b"ISSUED_PROVIDER_CLOSED\n")
                 and self.report["repliesMatched"] == 3 and self.report["commandsWritten"] == 2)
-        self.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", outputEOF=True, closeMatched=True)
+        self.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", closeMatched=True)
 
     def dispose(self):
-        if self.child is not None:
-            self.report["childExit"] = self.child.poll(); self.report["childObservedLive"] = self.report["childExit"] is None
-        for fd in self.fds:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        self.fds.clear()
-        for stream in self.logs:
-            stream.close()
-        if self.child is not None:
-            self.child.stdout.close(); self.child.stderr.close()
-        save(self.outdir / "provider.process.private.json", self.report)
+        try:
+            with ExitStack() as owned:
+                if self.child is not None:
+                    owned.callback(self.child.stdout.close)
+                    owned.callback(self.child.stderr.close)
+                for stream in self.logs:
+                    owned.callback(stream.close)
+                self.logs.clear()
+                for fd in self.fds:
+                    owned.callback(os.close, fd)
+                self.fds.clear()
+                if self.child is not None:
+                    code = self.child.poll()
+                    self.report.update(childExit=code, childObservedLive=code is None)
+        except Exception:
+            self.report.update(status="UNKNOWN", cleanupOutcomeUnknown=True)
+            raise
+        finally:
+            if self.report_file is not None:
+                report_file, self.report_file = self.report_file, None
+                with report_file:
+                    write_json(report_file, self.report)
+            elif not self.report_reservation_entered:
+                self.report_reservation_entered = True
+                save(self.outdir / "provider.process.private.json", self.report)
 
 
 def sqlite_warning(pid):
@@ -771,11 +1133,62 @@ def sqlite_warning(pid):
     ).encode("ascii")
 
 
+def matches_sqlite_diagnostics(pid, observed, expected):
+    return observed == expected or observed == sqlite_warning(pid) + expected
+
+
 def receipt_reply(template, code):
     require(template.count(EXECUTION_RECEIPT_TEMPLATE) == 2
             and re.fullmatch(rb"sha256:[a-f0-9]{64}", code) is not None
             and code != EXECUTION_RECEIPT_TEMPLATE)
     return template.replace(EXECUTION_RECEIPT_TEMPLATE, code)
+
+
+def require_buyer_receipt_templates(replies):
+    require(len(replies) == BUYER_REPLY_FRAMES
+            and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in replies[FIRST_SERVICE_REPLY:]))
+
+
+def require_unanswered_buyer_close(commands, replies):
+    require(0 < len(replies) == len(commands) - 1)
+    command = json.loads(commands[-1])
+    require(type(command) is dict and command.get("operation") == "close")
+
+
+def reject_json_constant(_value):
+    raise ValueError("Non-JSON numeric constant")
+
+
+def capture_jsonl_object_frames(raw, count, line_bytes):
+    require(raw.endswith(b"\n") and raw.count(b"\n") == count and b"\r" not in raw)
+    frames = raw.splitlines(keepends=True)
+    for frame in frames:
+        require(len(frame) - 1 <= line_bytes)
+        value = json.loads(frame.decode("utf-8"), object_pairs_hook=unique_json_members,
+                           parse_constant=reject_json_constant)
+        require(type(value) is dict)
+    return frames
+
+
+def capture_buyer_transcript(data, limits):
+    # Match the fixed API-credit buyer's transport defaults and byte units.
+    # Canonical profile and command admission still belong to Node preflight.
+    require(type(limits) is dict)
+    command_count = limits.get("maxCommands", 128)
+    line_bytes = limits.get("maxLineBytes", 262144)
+    input_bytes = limits.get("maxInputBytes", 1048576)
+    output_bytes = limits.get("maxOutputBytes", 1048576)
+    require(type(command_count) is int and BUYER_REPLY_FRAMES + 1 <= command_count <= 128
+            and type(line_bytes) is int and 256 <= line_bytes <= 262144
+            and type(input_bytes) is int and max(line_bytes, len(data["commands"])) <= input_bytes <= CAPS["commands"]
+            and type(output_bytes) is int and max(line_bytes, len(data["runReplies"])) <= output_bytes <= CAPS["runReplies"])
+    commands = capture_jsonl_object_frames(data["commands"], BUYER_REPLY_FRAMES + 1, line_bytes)
+    replies = capture_jsonl_object_frames(data["runReplies"], BUYER_REPLY_FRAMES, line_bytes)
+    recovery, = capture_jsonl_object_frames(data["recoveryReply"], 1, CAPS["recoveryReply"] - 1)
+    require_unanswered_buyer_close(commands, replies)
+    require_buyer_receipt_templates(replies)
+    require(recovery.count(EXECUTION_RECEIPT_TEMPLATE) == 2)
+    return commands, replies
 
 
 def capture_funding_window(window):
@@ -787,14 +1200,54 @@ def capture_funding_window(window):
     return window
 
 
-def funding_window_covers_budget(window, now_ms, budget_ms):
+def read_fixture_purchase_terms(run_profile):
+    terms = json.loads(run_profile["purchaseExpectationJson"], object_pairs_hook=unique_json_members,
+                       parse_constant=reject_json_constant)["terms"]
+    units, amount = terms["totalUnits"], terms["requirement"]["amount"]
+    require(type(units) is int and DISTINCT_SERVICE_REQUESTS <= units <= 9007199254740991)
+    require(type(amount) is str and re.fullmatch(r"[1-9][0-9]{0,76}", amount) is not None)
+    return terms
+
+
+def read_fixture_funding_window(terms, provider_profile, observer_preparation):
+    authority = json.loads(provider_profile["funding"]["authorityRecord"], object_pairs_hook=unique_json_members)
+    observer = json.loads(observer_preparation, object_pairs_hook=unique_json_members)
+    envelope = observer["attestation"]["envelope"]
+    return capture_funding_window({
+        "purchaseExpiresAtMs": terms["expiresAt"],
+        "issuedAtSeconds": envelope["issuedAt"],
+        "validUntilSeconds": envelope["validUntil"],
+        "maximumFutureSkewSeconds": authority["maximumFutureSkewSeconds"],
+        "maximumInitialAgeSeconds": authority["maximumInitialAgeSeconds"],
+    })
+
+
+def funding_window_covers_budget(window, now_ms, budget_ms, service_pause_ms=0):
     now_seconds = now_ms // 1000
     through_ms = now_ms + budget_ms
     through_seconds = through_ms // 1000
-    return (0 <= now_ms and through_ms < window["purchaseExpiresAtMs"]
+    return (0 <= now_ms and through_ms + service_pause_ms < window["purchaseExpiresAtMs"]
             and through_seconds < window["validUntilSeconds"]
             and window["issuedAtSeconds"] - now_seconds <= window["maximumFutureSkewSeconds"]
             and through_seconds - window["issuedAtSeconds"] <= window["maximumInitialAgeSeconds"])
+
+
+def require_funding_admission(window, funding_budget_ms, deadline, reserved_ms):
+    require(funding_window_covers_budget(window, time.time_ns() // 1000000,
+                                         funding_budget_ms, BUYER_SERVICE_PAUSE_MS)
+            and deadline - time.monotonic() > reserved_ms / 1000)
+
+
+def require_service_window(window, deadline, pause_ms, report, stage, offset):
+    # The initial attestation has already been committed. Only the purchase
+    # and overall deadline must still cover the unspent admission pause.
+    now_ms = time.time_ns() // 1000000
+    purchase_ok = 0 <= now_ms and now_ms + pause_ms < window["purchaseExpiresAtMs"]
+    budget_ok = time.monotonic() + pause_ms / 1000 < deadline
+    if not purchase_ok or not budget_ok:
+        report["serviceWindowRefusal"] = dict(stage=stage, frameBytesWritten=offset, requiredPauseMs=pause_ms,
+                                               purchaseTimeRefused=not purchase_ok, deadlineRefused=not budget_ok)
+    require(purchase_ok and budget_ok)
 
 
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
@@ -809,13 +1262,12 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     require(not journal or credential is None and not commands and peer is None)
     require(not offer_refusal or credential == b"" and not commands and not expected and peer is None)
     if credential is not None and not offer_refusal:
-        require(0 < len(expected) == len(commands) - 1)
-        close_command = json.loads(commands[-1])
-        require(type(close_command) is dict and close_command.get("operation") == "close")
+        require_unanswered_buyer_close(commands, expected)
+    pause_before = None
     if receipts is not None:
-        require(name == "run" and credential is not None and not receipts
-                and len(expected) > FIRST_SERVICE_REPLY + 1
-                and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
+        require(name == "run" and credential is not None and peer is not None and not receipts)
+        require_buyer_receipt_templates(expected)
+        pause_before = FIRST_SERVICE_REPLY + BUYER_SERVICE_BATCH_SIZE
     require((peer is not None) == (prepare_observer is not None))
     require((peer is not None) == (funding_window is not None) == (funding_budget_ms is not None))
     if peer is not None:
@@ -829,26 +1281,30 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     report = {"phase": name, "status": "UNKNOWN", "childExit": None, "childObservedLive": None,
               "commandsWritten": 0, "repliesMatched": 0, "signalsSent": 0, "retries": 0,
               "launchEntered": False, "launchReturned": False}
+    if pause_before is not None:
+        report.update(serviceAdmissionPauseEntered=False, serviceAdmissionPauseMatched=False)
     if peer is not None:
         report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
-    output = fresh_file(outdir / (name + ".output.private.bin"))
-    stdout = fresh_file(outdir / (name + ".stdout.private.bin"))
-    stderr = fresh_file(outdir / (name + ".stderr.private.bin"))
-    selector = selectors.DefaultSelector()
+    report_file = fresh_file(outdir / (name + ".process.private.json"))
+    owned = ExitStack()
     try:
-        def incoming(data):
+        output = owned.enter_context(fresh_file(outdir / (name + ".output.private.bin")))
+        stdout = owned.enter_context(fresh_file(outdir / (name + ".stdout.private.bin")))
+        stderr = owned.enter_context(fresh_file(outdir / (name + ".stderr.private.bin")))
+        selector = selectors.DefaultSelector()
+        owned.callback(selector.close)
+
+        def incoming(data, label):
             read_fd, write_fd = os.pipe()
             all_fds.update((read_fd, write_fd)); child_ends.append(read_fd)
-            writers.append({"fd": write_fd, "data": data, "offset": 0, "commands": False})
+            writers.append({"fd": write_fd, "data": data, "offset": 0, "label": label})
             return read_fd
 
-        profile_fd = incoming(profile)
+        profile_fd = incoming(profile, "profile")
         if credential is not None:
-            key_fd = incoming(credential)
-            command_read, command_write = os.pipe(); all_fds.update((command_read, command_write))
-            child_ends.append(command_read)
-            writers.append({"fd": command_write, "data": b"" if offer_refusal else commands[0], "offset": 0, "commands": not offer_refusal})
+            key_fd = incoming(credential, "credential")
+            command_read = incoming(b"" if offer_refusal else commands[0], "command")
         output_read, output_write = os.pipe(); all_fds.update((output_read, output_write)); child_ends.append(output_write)
         require(all(3 <= fd <= 1023 and stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in child_ends))
         args = [str(node), PROVIDER_ENTRY if journal else ENTRY]
@@ -857,20 +1313,21 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         else:
             args += ["--profile-fd", str(profile_fd), "--key-fd", str(key_fd),
                      "--input-fd", str(command_read), "--output-fd", str(output_write)]
-        args += ["--bootstrap-ms", str(bootstrap_ms)]
-        require(time.monotonic() < deadline)
+        args += ["--bootstrap-ms", str(remaining_bootstrap_ms(bootstrap_ms, deadline))]
         report["launchEntered"] = True
         child = subprocess.Popen(args, cwd=repo, env=environment, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
                                  pass_fds=tuple(child_ends), shell=False)
         report["pid"] = child.pid; report["launchReturned"] = True
+        owned.callback(child.stdout.close)
+        owned.callback(child.stderr.close)
         for fd in child_ends:
             os.close(fd); all_fds.remove(fd)
         for writer in writers:
             if not writer["data"]:
                 # Only the pre-key refusal child gets empty EOFs. No credential
                 # file is read, and a later credential EOF cannot pass its marker.
-                require(offer_refusal and not writer["commands"])
+                require(offer_refusal and writer["label"] in ("credential", "command"))
                 os.close(writer["fd"]); all_fds.remove(writer["fd"])
             else:
                 os.set_blocking(writer["fd"], False); selector.register(writer["fd"], selectors.EVENT_WRITE, writer)
@@ -880,12 +1337,25 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         errors = bytearray(); reply_buffer = bytearray(); command_index = 0
         for fd in streams:
             os.set_blocking(fd, False); selector.register(fd, selectors.EVENT_READ, None)
-        command_writer = next((w for w in writers if w["commands"]), None)
+        command_writer = next((w for w in writers if w["label"] == "command" and w["data"]), None)
+        resume_service_at = None
         while any(key.data is not peer or peer is None for key in selector.get_map().values()):
-            require(time.monotonic() < deadline)
+            now = time.monotonic()
+            require(now < deadline)
             if peer is not None:
                 peer.require_running(); peer.watch(selector)
-            for key, events in selector.select(min(0.05, max(0, deadline - time.monotonic()))):
+            timeout = min(0.05, deadline - now)
+            if resume_service_at is not None:
+                require(output_read in selector.get_map() and child.poll() is None
+                        and time.time_ns() // 1000000 < funding_window["purchaseExpiresAtMs"])
+                if now >= resume_service_at:
+                    selector.register(command_writer["fd"], selectors.EVENT_WRITE, command_writer)
+                    resume_service_at = None
+                    report["serviceAdmissionPauseMatched"] = True
+                else:
+                    timeout = min(timeout, resume_service_at - now)
+            for key, events in selector.select(timeout):
+                require(time.monotonic() < deadline)
                 fd = key.fd
                 if peer is not None and key.data is peer:
                     peer.pump_read(fd)
@@ -894,22 +1364,34 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                     continue
                 if events & selectors.EVENT_WRITE:
                     writer = key.data
-                    funding_submit = peer is not None and writer["commands"] and command_index == FUNDING_SUBMIT_INDEX
+                    funding_submit = peer is not None and writer is command_writer and command_index == FUNDING_SUBMIT_INDEX
                     if funding_submit:
+                        now_ms = time.time_ns() // 1000000
+                        extra_ms = BUYER_SERVICE_PAUSE_MS if pause_before is not None else 0
                         report["fundingWindowRefused"] = not funding_window_covers_budget(
-                            funding_window, time.time_ns() // 1000000, funding_budget_ms)
-                        report["fundingBudgetRefused"] = deadline - time.monotonic() <= funding_budget_ms / 1000
+                            funding_window, now_ms, funding_budget_ms, extra_ms)
+                        report["fundingBudgetRefused"] = deadline - time.monotonic() <= (funding_budget_ms + extra_ms) / 1000
                         require(not report["fundingWindowRefused"] and not report["fundingBudgetRefused"])
+                    if peer is not None and writer is command_writer and FUNDING_SUBMIT_INDEX < command_index < len(expected):
+                        require(output_read in selector.get_map() and child.poll() is None)
+                        remaining_pause = BUYER_SERVICE_PAUSE_MS if pause_before is not None and command_index < pause_before else 0
+                        stage = "HANDOFF" if command_index == FUNDING_SUBMIT_INDEX + 1 else "SERVICE"
+                        require_service_window(funding_window, deadline, remaining_pause, report, stage, writer["offset"])
                     try:
                         count = os.write(fd, memoryview(writer["data"])[writer["offset"]:])
                     except BlockingIOError:
                         continue
+                    except BrokenPipeError:
+                        readers = {stream_fd: (label, log, cap, sizes[label])
+                                   for stream_fd, (label, log, cap) in streams.items()}
+                        observe_early_input_close(selector, child, deadline, report, writer, all_fds, readers)
+                        raise
                     require(count > 0); writer["offset"] += count
                     if funding_submit:
                         report["fundingSubmitBytesWritten"] = writer["offset"]
                     if writer["offset"] == len(writer["data"]):
                         selector.unregister(fd)
-                        if writer["commands"]:
+                        if writer is command_writer:
                             report["commandsWritten"] += 1
                             if command_index == len(commands) - 1:
                                 os.close(fd); all_fds.remove(fd)
@@ -960,50 +1442,57 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                     prepare_observer()
                                     require(child.poll() is None and time.monotonic() < deadline)
                                     report["providerObserverPreparedBeforeActivation"] = True
-                                    peer.activate()
+                                    reserved_pause = BUYER_SERVICE_PAUSE_MS if pause_before is not None else 0
+                                    require_service_window(funding_window, deadline, reserved_pause, report, "ACTIVATE", 0)
+                                    peer.activate(funding_window, reserved_pause)
                                     report["providerActivationMatchedBeforeHandoff"] = True
                                 command_index = at + 1; command_writer["data"] = commands[command_index]; command_writer["offset"] = 0
-                                selector.register(command_writer["fd"], selectors.EVENT_WRITE, command_writer)
+                                if command_index == pause_before:
+                                    resume_service_at = time.monotonic() + BUYER_SERVICE_PAUSE_SECONDS
+                                    report["serviceAdmissionPauseEntered"] = True
+                                    require(resume_service_at < deadline and time.time_ns() // 1000000 + BUYER_SERVICE_PAUSE_MS
+                                            < funding_window["purchaseExpiresAtMs"])
+                                else:
+                                    selector.register(command_writer["fd"], selectors.EVENT_WRITE, command_writer)
         require(not reply_buffer and report["repliesMatched"] == len(expected))
+        require(pause_before is None or report["serviceAdmissionPauseMatched"])
         require(credential is None or report["commandsWritten"] == len(commands))
         remaining = deadline - time.monotonic(); require(remaining > 0)
         report["childExit"] = child.wait(timeout=remaining)
         marker = (b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if offer_refusal else
                   b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n")
-        require(report["childExit"] == (1 if offer_refusal else 0)
-                and bytes(errors) in (marker, sqlite_warning(child.pid) + marker))
+        require(time.monotonic() < deadline and report["childExit"] == (1 if offer_refusal else 0)
+                and matches_sqlite_diagnostics(child.pid, errors, marker))
         if peer is not None:
             peer.require_running(); require(report.get("providerActivationMatchedBeforeHandoff") is True)
         report.update(status="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" if offer_refusal else "PROCESS_PROTOCOL_PASS", outputEOF=True, stdoutBytes=sizes["stdout"], stderrBytes=sizes["stderr"])
         if offer_refusal: report.update(credentialBytesProvided=0, commandFramesProvided=0, credentialEOFNotUsedAsRefusalEvidence=True)
         return report
     finally:
-        if child is not None:
-            report["childExit"] = child.poll(); report["childObservedLive"] = report["childExit"] is None
-        selector.close()
-        for fd in all_fds:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        for stream in (output, stdout, stderr):
-            stream.close()
-        if child is not None:
-            child.stdout.close(); child.stderr.close()
         # Never kill, reopen or start recovery after an uncertain first process.
         # A live child keeps the enclosing manager process group/owned task HELD.
-        save(outdir / (name + ".process.private.json"), report)
+        with report_file:
+            try:
+                with owned:
+                    for fd in all_fds:
+                        owned.callback(os.close, fd)
+                    if child is not None:
+                        code = child.poll()
+                        report.update(childExit=code, childObservedLive=code is None)
+            except Exception:
+                report.update(status="UNKNOWN", cleanupOutcomeUnknown=True)
+                raise
+            finally:
+                write_json(report_file, report)
 
 
-def prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider):
-    payload = canonical_line({key: data[key].decode("utf-8")
-                              for key in ("providerProfile", "providerActivation", "observerPreparation")})
-    bounded_stage(node, repo, outdir, payload, deadline, environment, "observer-preparation", peer=provider)
+def prepare_provider_observer(node, repo, outdir, selection, deadline, environment, provider):
+    bounded_stage(node, repo, outdir, selection, deadline, environment, "observer-preparation", peer=provider)
     expected = b'{"authority":"NONE","status":"RETAINED_OBSERVER_READY","version":1}\n'
     require(checked(outdir / "observer-preparation.stdout.private.json", 4096, True) == expected)
 
 
-def unique_manifest_members(pairs):
+def unique_json_members(pairs):
     value = {}
     for name, member in pairs:
         require(name not in value)
@@ -1011,103 +1500,301 @@ def unique_manifest_members(pairs):
     return value
 
 
+def read_retained_funding_spv_fixture(selected):
+    fixture = json.loads(selected, object_pairs_hook=unique_json_members)
+    require(type(fixture) is dict and set(fixture) == {"selection", "configuration", "commitmentMomentumHash"})
+    selection, configuration = fixture["selection"], fixture["configuration"]
+    commitment_hash = fixture["commitmentMomentumHash"]
+    require(type(selection) is dict and type(configuration) is dict
+            and type(commitment_hash) is str and re.fullmatch(r"[a-f0-9]{64}", commitment_hash) is not None
+            and commitment_hash != "0" * 64)
+    child_timeout_ms = configuration["childTimeoutMs"]
+    require(type(child_timeout_ms) is int and 1 <= child_timeout_ms <= 60000)
+    return fixture, 2 * child_timeout_ms + 3000
+
+
+def retained_funding_spv_selection(original, observer_preparation, selected):
+    fixture, observer_budget_ms = read_retained_funding_spv_fixture(selected)
+    selection = fixture["selection"]
+    commitment_hash = fixture["commitmentMomentumHash"]
+    attestation = json.loads(observer_preparation, object_pairs_hook=unique_json_members)["attestation"]
+    evidence = attestation["request"]["unsignedFundingEvidence"]["inclusionEvidence"]
+    height = selection["commitmentMomentumHeight"]
+    # Preflight already matches the committed and handed-off buyer originals
+    # and independently reconstructs this provider observer candidate.
+    require(type(height) is int and height > 0 and height == evidence["momentumHeight"]
+            and commitment_hash == evidence["momentumHash"]
+            and original["expectedPins"]["binding"]["paymentHash"] == evidence["transactionHash"])
+    return {"input": {"serializedCheckpoint": original["serializedCheckpoint"],
+                      "expectedPins": original["expectedPins"], "selection": selection},
+            "configuration": fixture["configuration"], "commitmentMomentumHash": commitment_hash}, observer_budget_ms
+
+
+def observe_retained_funding(node, repo, outdir, original, data, deadline, environment):
+    request, observer_budget_ms = retained_funding_spv_selection(
+        original, data["observerPreparation"], data[SPV_FIXTURE])
+    maximum_open_ms = int((deadline - time.monotonic()) * 1000)
+    require(observer_budget_ms < maximum_open_ms <= 120000)
+    payload = canonical_line({**request, "maximumOpenMs": maximum_open_ms})
+    require(len(payload) <= SPV_INPUT_CAP)
+    selection = {"inputPin": pin(payload), "selectionPin": pin(data[SPV_FIXTURE]),
+                 "observerPreparationPin": pin(data["observerPreparation"]), "maximumOpenMs": maximum_open_ms}
+    save(outdir / (SPV_STAGE + ".input.private.json"), selection)
+    bounded_stage(node, repo, outdir, payload, deadline, environment, SPV_STAGE)
+    expected = {"version": 2, "status": "CONTENT_INCLUSION_OBSERVED", "authority": "NONE",
+                "inputSha256": selection["inputPin"]["sha256"]}
+    receipt = checked(outdir / (SPV_STAGE + ".stdout.private.json"), 1024, True)
+    expected_line = (json.dumps(expected, separators=(",", ":")) + "\n").encode()
+    require(receipt == expected_line and time.monotonic() < deadline)
+    return {"result": expected, **selection}
+
+
+def validate_manifest(manifest):
+    require(type(manifest) is dict
+            and set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
+            and type(manifest["version"]) is int and manifest["version"] == MANIFEST_VERSION)
+    require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
+    require(type(manifest["totalMs"]) is int and BUYER_SERVICE_PAUSE_MS < manifest["totalMs"] <= 120000)
+    node = manifest["node"]
+    require(type(node) is dict and set(node) == {"path", "bytes", "sha256"}
+            and type(node["path"]) is str and "\0" not in node["path"])
+    node_path = Path(node["path"])
+    require(node_path.is_absolute() and str(node_path) == node["path"] and ".." not in node_path.parts)
+    require_pin({key: node[key] for key in ("bytes", "sha256")}, 1, 268435456)
+
+
 def read_manifest(scratch, manifest_path, expected_digest):
     require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid() and scratch.stat().st_mode & 0o077 == 0)
     require(manifest_path.parent == scratch)
-    raw = checked(manifest_path, 262144, True)
+    raw = checked(manifest_path, MANIFEST_CAP, True)
     manifest_pin = pin(raw)
     require(manifest_pin["sha256"] == expected_digest)
-    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_manifest_members)
-    require(type(manifest) is dict
-            and set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
-            and type(manifest["version"]) is int and manifest["version"] == 11)
-    require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
-    require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
-    node = manifest["node"]
-    require(type(node) is dict and set(node) == {"path", "bytes", "sha256"}
-            and type(node["path"]) is str and type(node["bytes"]) is int and 0 < node["bytes"] <= 268435456
-            and type(node["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", node["sha256"]) is not None)
+    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members)
+    validate_manifest(manifest)
     return manifest, manifest_pin
 
 
-def read_fixture_inputs(scratch, pins):
-    require(type(pins) is dict and set(pins) == set(FILES))
+def require_fixture_pins(fixtures):
+    require(type(fixtures) is dict and set(fixtures) - {SPV_FIXTURE} == set(FILES))
+    if SPV_FIXTURE in fixtures:
+        require_pin(fixtures[SPV_FIXTURE], 1, SPV_INPUT_CAP)
+    for name, cap in CAPS.items():
+        require_pin(fixtures[name], 1, cap)
     for name, (minimum, maximum) in PRIVATE_FIXTURE_SIZES.items():
-        row = pins[name]
-        require(type(row) is dict and set(row) == {"bytes", "sha256"}
-                and type(row["bytes"]) is int and minimum <= row["bytes"] <= maximum
-                and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
-        require(checked_stat(scratch / FILES[name], maximum, True).st_size == row["bytes"])
+        require_pin(fixtures[name], minimum, maximum)
+
+
+def prepare_candidate_manifest(repo, selection):
+    require(type(selection) is dict and set(selection) == {
+        "version", "node", "bootstrapMs", "totalMs", "fixturePins", "sourcePinsSha256",
+    } and type(selection["version"]) is int and selection["version"] == 1)
+    require_fixture_pins(selection["fixturePins"])
+    manifest = dict(version=MANIFEST_VERSION, repository=str(repo), sourcePins=[],
+                    **{key: selection[key] for key in ("node", "bootstrapMs", "totalMs", "fixturePins")})
+    validate_manifest(manifest)
+    require(type(selection["sourcePinsSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", selection["sourcePinsSha256"]) is not None)
+    rows = source_pin_plan(repo)
+    require(pin(canonical_line(rows))["sha256"] == selection["sourcePinsSha256"])
+    manifest["sourcePins"] = rows
+    raw = canonical_line(manifest)
+    require(len(raw) <= MANIFEST_CAP)
+    return raw
+
+
+def read_fixture_inputs(scratch, pins):
+    require_fixture_pins(pins)
+    for name, cap in RPC_DESCRIPTOR_CAPS.items():
+        check_rpc_descriptor_file(scratch / FILES[name], cap, pins[name])
+    for name, (_, maximum) in PRIVATE_FIXTURE_SIZES.items():
+        if name not in RPC_DESCRIPTOR_CAPS:
+            require(checked_stat(scratch / FILES[name], maximum, True).st_size == pins[name]["bytes"])
     data = {}
     for name, cap in CAPS.items():
         value = checked(scratch / FILES[name], cap, True)
         require(pin(value) == pins[name])
         data[name] = value
+    if SPV_FIXTURE in pins:
+        selected = checked(scratch / SPV_FIXTURE_FILE, SPV_INPUT_CAP, True)
+        require(pin(selected) == pins[SPV_FIXTURE])
+        data[SPV_FIXTURE] = selected
     return data, fixture_paths(scratch, data)
 
 
-def main():
+def encode_preflight_payload(inputs):
+    text = {name: raw.decode("utf-8") for name, raw in inputs.items()}
+    payload = json.dumps(text, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    require(len(payload) <= PREFLIGHT_INPUT_CAP)
+    return payload
+
+
+def acceptance_child_environment(node, scratch):
+    # The optional ws accelerators are outside the reviewed catalogs. The
+    # buyer and provider must use the same package profile as the RPC fixture.
+    return {
+        "PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
+        "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch),
+        "WS_NO_BUFFER_UTIL": "1", "WS_NO_UTF_8_VALIDATE": "1",
+    }
+
+
+def main(mark_stage=lambda _stage: None):
     args = sys.argv[1:]
-    require(len(args) == 4 and args[0] in ("--check-candidate", "--execute-candidate")
+    if args == ["--source-pin-plan"]:
+        mark_stage("SOURCE_PLAN")
+        rows = source_pin_plan(Path(__file__).resolve().parents[1])
+        packages = sum(row["path"].startswith("node_modules/") for row in rows)
+        print(canonical_line(dict(version=1, status="SOURCE_PIN_PLAN_MATCHED", sourcePins=rows,
+                                  sourcePinsSha256=pin(canonical_line(rows))["sha256"],
+                                  sourceFilesChecked=len(rows) - packages, packagePinsDeclared=packages,
+                                  packageFilesChecked=0, applicationProgramsExecuted=0)).decode("utf-8"), end="")
+        return
+    if len(args) == 3 and args[:2] == ["--prepare-candidate-manifest", "--selection-sha256"]:
+        mark_stage("MANIFEST_PREPARATION")
+        require(re.fullmatch(r"[a-f0-9]{64}", args[2]) is not None)
+        raw = sys.stdin.buffer.read(MANIFEST_CAP + 1)
+        require(0 < len(raw) <= MANIFEST_CAP and pin(raw)["sha256"] == args[2])
+        selection = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members)
+        manifest = prepare_candidate_manifest(Path(__file__).resolve().parents[1], selection)
+        require(sys.stdout.buffer.write(manifest) == len(manifest))
+        return
+    require(len(args) == 4 and args[0] in ("--check-candidate", "--execute-candidate", SPV_MODE)
             and args[2] == "--manifest-sha256" and re.fullmatch(r"[a-f0-9]{64}", args[3]) is not None)
     check_only = args[0] == "--check-candidate"
     require(check_only or sys.platform == "linux")
+    mark_stage("MANIFEST")
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
     manifest, manifest_pin = read_manifest(scratch, Path(args[1]), args[3])
+    retained_funding = SPV_FIXTURE in manifest["fixturePins"]
+    execution_mode = SPV_MODE if retained_funding else "--execute-candidate"
+    require(check_only or args[0] == execution_mode)
     node = Path(manifest["node"]["path"]); repo = Path(manifest["repository"])
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
+
+    mark_stage("OUTPUT_RESERVATION")
+    outdir = scratch / "linux-cli-acceptance"
+    require(optional_lstat(outdir) is None)
+
+    mark_stage("RUNTIME_PIN")
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
+    mark_stage("SOURCE_PINS")
     verify_sources(repo, manifest["sourcePins"])
+    mark_stage("FIXTURE_FILES")
     data, recovery_files = read_fixture_inputs(scratch, manifest["fixturePins"])
+    mark_stage("FIXTURE_INPUTS")
+    run_profile = json.loads(data["runProfile"], object_pairs_hook=unique_json_members)
+    provider_profile = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members)
+    funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
+    require(type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
+    funding_and_pause_ms = funding_budget_ms + BUYER_SERVICE_PAUSE_MS
+    reserved_ms = funding_and_pause_ms
+    retained_funding_reserved_ms = None
+    if retained_funding:
+        _, observer_budget_ms = read_retained_funding_spv_fixture(data[SPV_FIXTURE])
+        reserved_ms += observer_budget_ms
+        retained_funding_reserved_ms = reserved_ms
+    require(manifest["totalMs"] > reserved_ms)
+    terms = read_fixture_purchase_terms(run_profile)
+    funding_window = read_fixture_funding_window(terms, provider_profile, data["observerPreparation"])
+    # Any later start can only reduce the remaining purchase and attestation time.
+    earliest_start_ms = max(0, funding_window["issuedAtSeconds"] - funding_window["maximumFutureSkewSeconds"]) * 1000
+    require(funding_window_covers_budget(funding_window, earliest_start_ms, funding_budget_ms, BUYER_SERVICE_PAUSE_MS))
+    preflight_inputs = {name: data[name] for name in CAPS}
+    payload = encode_preflight_payload(preflight_inputs)
+    commands, expected = capture_buyer_transcript(data, run_profile["limits"])
+    observer_selection = encode_probe_selection({key: data[key].decode("utf-8") for key in OBSERVER_INPUT})
+    provider_inputs = {key: data[key].decode("utf-8") for key in PROVIDER_INPUT}
+    ledger_selection = encode_probe_selection(provider_inputs)
+    negative_selection = encode_probe_selection({**provider_inputs, "negativeProfile": data["negativeProfile"].decode("utf-8")})
+    del provider_inputs
+    # The actual remaining time cannot lengthen the encoded deadline field.
+    probe_payload_bytes = {
+        stage: sum(map(len, probe_payload_parts(stage, selection, manifest["totalMs"])))
+        for stage, selection in (("observer-preparation", observer_selection),
+                                 ("service-negatives", negative_selection), ("ledger-before", ledger_selection))
+    }
     source_rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
+    mark_stage("SPENDING_CAPACITY")
+    spending = run_profile["spendingFile"]
+    required_bytes = spending_required_bytes(spending["filePolicy"])
+    available_bytes = spending_available_bytes(spending)
+    expected_device = spending["filePolicy"]["expectedDevice"]
     if check_only:
+        # An existing input may itself be mounted. Report the observation
+        # separately from capacity and never infer how a new file will behave.
+        mark_stage("STORAGE_DEVICE")
+        fixture_device = spending_device_observation(scratch / FILES["runProfile"], CAPS["runProfile"], expected_device)
+        mark_stage("OUTPUT_RESERVATION")
+        require(optional_lstat(outdir) is None)
         print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
+                              "executionMode": execution_mode,
+                              "spendingRequiredFreeBytes": str(required_bytes),
+                              "spendingAvailableFreeBytes": str(available_bytes),
+                              "spendingShortfallBytes": str(max(0, required_bytes - available_bytes)),
+                              "spendingCapacityFitsAtCheck": available_bytes >= required_bytes,
+                              "spendingFixtureDeviceObservation": fixture_device,
+                              "retainedFundingReservedMs": retained_funding_reserved_ms,
+                              "fundingWindowFitsAtCheck": funding_window_covers_budget(
+                                  funding_window, time.time_ns() // 1000000, funding_budget_ms, BUYER_SERVICE_PAUSE_MS),
                               "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
+                              "preflightPayloadBytes": len(payload),
+                              "maximumProbePayloadBytes": probe_payload_bytes,
+                              "runtimeElfHeaderChecked": True,
                               "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
                               "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
         return
-    outdir = scratch / "linux-cli-acceptance"; outdir.mkdir(mode=0o700)
-    save(outdir / "inputs.private.json", input_selection)
-    environment = {"PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
-                   "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch)}
+    require(available_bytes >= required_bytes)
+    mark_stage("FUNDING_WINDOW")
     deadline = time.monotonic() + manifest["totalMs"] / 1000
+    require_funding_admission(funding_window, funding_budget_ms, deadline, reserved_ms)
+    mark_stage("OUTPUT_RESERVATION")
+    outdir.mkdir(mode=0o700)
+    input_receipt = outdir / "inputs.private.json"
+    save(input_receipt, input_selection)
+    # Reuse the first new regular file as a device observation. A receipt
+    # on another volume says nothing about the selected store's mount.
+    mark_stage("STORAGE_DEVICE")
+    require(spending_device_observation(input_receipt, 65536, expected_device) in ("MATCH", "OTHER_DIRECTORY_DEVICE"))
+    environment = acceptance_child_environment(node, scratch)
     # Pure preflight precedes both TLS material and buyer credential. Its
     # text inputs are independent; no observed response selects a pin.
-    payload = json.dumps({k: v.decode("utf-8") for k, v in data.items()}, ensure_ascii=False, separators=(",", ":")).encode()
-    require(len(payload) <= 16 * 1024 * 1024)
+    mark_stage("FUNDING_WINDOW")
+    require_funding_admission(funding_window, funding_budget_ms, deadline, reserved_ms)
+    mark_stage("PREFLIGHT")
     bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight")
     del payload
-    preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
+    preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True),
+                           object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
-            and preflight["inputPins"] == {k: pin(v) for k, v in data.items() if k not in ("observerPreparation", "rpcFixture")}
+            and preflight["spendingRequiredFreeBytes"] == str(required_bytes)
+            and preflight["inputPins"] == {k: pin(v) for k, v in preflight_inputs.items() if k not in ("observerPreparation", "rpcFixture")}
             and preflight["observerPreparationPin"] == pin(data["observerPreparation"])
             and preflight["observerRecordIdentityMatched"] is True
             and preflight["observerCandidateMatched"] is True
             and preflight["rpcSelection"]["status"] == "RPC_SELECTION_MATCHED"
             and preflight["rpcSelection"]["rpcFixturePin"] == manifest["fixturePins"]["rpcFixture"])
-    commands = data["commands"].splitlines(keepends=True)
-    expected = data["runReplies"].splitlines(keepends=True)
-    max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]
+    max_provider_state = provider_profile["serviceStore"]["maxStateBytes"]
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)
             and preflight["afterBuyerReply"] == FUNDING_SUBMIT_INDEX
             and preflight["receiptCodesDeferred"] is True
             and preflight["originalGrantQueryProofVerified"] is True
             and type(preflight["serviceProofsVerified"]) is int
-            and preflight["serviceProofsVerified"] == preflight["distinctRequests"] == 100
+            and type(preflight["distinctRequests"]) is int
+            and preflight["serviceProofsVerified"] == preflight["distinctRequests"] == DISTINCT_SERVICE_REQUESTS
             and type(preflight["minimumProviderStateBytes"]) is int
-            and 0 < preflight["minimumProviderStateBytes"] <= max_provider_state
-            and len(expected) == len(commands) - 1
-            and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])
-            and data["recoveryReply"].count(EXECUTION_RECEIPT_TEMPLATE) == 2)
-    for key in ("ledgerSelectionDigest", "budgetSelectionDigest", "signerSelectionDigest", "providerSelectionDigest"):
+            and 0 < preflight["minimumProviderStateBytes"] <= max_provider_state)
+    for key in ("ledgerSelectionDigest", "budgetSelectionDigest", "signerSelectionDigest", "providerSelectionDigest",
+                "expectedGrantQueryRecordSha256", "expectedSignerHistoryDigest"):
         require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
     original = json.loads(commands[3])["input"]["originalPayment"]
     original_pins = original["expectedPins"]
-    ledger_expectation = dict(ledgerSelectionDigest=preflight["ledgerSelectionDigest"],
+    ledger_expectation = dict(totalUnits=terms["totalUnits"], amount=terms["requirement"]["amount"],
+                              expectedGrantQueryRecordSha256=preflight["expectedGrantQueryRecordSha256"],
+                              expectedSignerHistoryDigest=preflight["expectedSignerHistoryDigest"],
+                              ledgerSelectionDigest=preflight["ledgerSelectionDigest"],
                               signerSelectionDigest=preflight["signerSelectionDigest"],
                               providerSelectionDigest=preflight["providerSelectionDigest"],
                               budgetSelectionDigest=preflight["budgetSelectionDigest"],
@@ -1118,63 +1805,92 @@ def main():
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
-    run_profile = json.loads(data["runProfile"])
-    purchase = json.loads(run_profile["purchaseExpectationJson"])
-    funding_window = capture_funding_window(preflight["fundingWindow"])
-    funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
-    require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"]
-            and type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
+    require(capture_funding_window(preflight["fundingWindow"]) == funding_window)
     # The real fixed CLI must reject the changed public offer before the
     # provider starts and before this parent reads TLS or credential material.
+    mark_stage("OFFER_REFUSAL_INPUTS")
     rejected_profile = offer_refusal_plan(data)
     require(pin(rejected_profile) == preflight["offerRefusalProfilePin"]
             and pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n") == preflight["offerRefusalMarkerPin"])
     verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+    mark_stage("FUNDING_WINDOW")
+    require_funding_admission(funding_window, funding_budget_ms, deadline, reserved_ms)
+    mark_stage("OFFER_REFUSAL")
     offer_refusal = exchange(node, repo, outdir, "offer-refusal", rejected_profile, b"", [], [],
                              manifest["bootstrapMs"], deadline, environment)
     require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
             and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
-    require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms)
-            and deadline - time.monotonic() > funding_budget_ms / 1000)
+    spv_observation = {}
+    if retained_funding:
+        mark_stage("RETAINED_FUNDING")
+        verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+        spv_deadline = deadline - funding_and_pause_ms / 1000
+        spv_observation["fundingSpvObservation"] = observe_retained_funding(
+            node, repo, outdir, original, data, spv_deadline, environment)
+
+    def admit_startup(stage):
+        # Pin verification and peer startup can consume the remaining allowance.
+        # Any retained observation is over. Only funding and the pause remain reserved.
+        mark_stage("SPENDING_CAPACITY")
+        require(spending_available_bytes(spending) >= required_bytes)
+        mark_stage("FUNDING_WINDOW")
+        require_funding_admission(funding_window, funding_budget_ms, deadline, funding_and_pause_ms)
+        mark_stage(stage)
+
+    admit_startup("RPC_FIXTURE")
     tls = bytearray()
     credential = bytearray()
     receipts = []
-    provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment)
+    stdout_lines = provider_sdk_stdout_lines(data["providerProfile"], ledger_expectation["transactionHash"])
+    provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment,
+                               sdk_stdout_lines=stdout_lines)
     expected_calls = {route: len(rows) for route, rows in json.loads(data["rpcFixture"])["transcript"].items()}
     require(expected_calls == preflight["rpcSelection"]["expectedRpcCalls"])
     rpc = RpcFixtureProcess(outdir, deadline, manifest["fixturePins"]["rpcFixture"], expected_calls)
 
     def prepare_observer():
+        mark_stage("OBSERVER_PREPARATION")
         rpc.observe_funding()
         verify_sources(repo, manifest["sourcePins"])
         require(binary_pin(node) == expected_node)
-        prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider)
+        prepare_provider_observer(node, repo, outdir, observer_selection, deadline, environment, provider)
         rpc.require_running()
+        mark_stage("BUYER_EXCHANGE")
 
     try:
-        rpc.start(node, repo, scratch, environment, manifest["sourcePins"], expected_node, manifest["fixturePins"])
+        rpc.start(node, repo, scratch, environment, manifest["sourcePins"], expected_node, manifest["fixturePins"],
+                  before_launch=lambda: admit_startup("RPC_FIXTURE"))
         # Explicitly initialize only the selected new private journal. The known
         # close/exit barrier precedes the provider's opener for that same journal.
+        mark_stage("JOURNAL_SETUP")
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+        rpc.require_running()
+        admit_startup("JOURNAL_SETUP")
         journal = exchange(node, repo, outdir, "provider-journal", data["providerJournalProfile"], None, [],
                            [plan["journalReply"]], manifest["bootstrapMs"], deadline, environment)
         require(journal["status"] == "PROCESS_PROTOCOL_PASS" and journal["childObservedLive"] is False)
+        mark_stage("PROVIDER_START")
         rpc.require_running()
+        admit_startup("PROVIDER_START")
         tls.extend(checked(scratch / FILES["providerTls"], 131080, True))
         require(pin(tls) == manifest["fixturePins"]["providerTls"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+        rpc.require_running()
+        admit_startup("PROVIDER_START")
         provider.start(data["providerProfile"], tls)
         tls[:] = b"\0" * len(tls)
         # An exact LISTENING reply from the selected provider must precede
         # the first buyer credential read and buyer process acquisition.
+        mark_stage("BUYER_EXCHANGE")
         provider.require_running()
-        require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms)
-                and deadline - time.monotonic() > funding_budget_ms / 1000)
+        rpc.require_running()
+        admit_startup("BUYER_EXCHANGE")
         credential.extend(checked(scratch / FILES["credential"], 32, True))
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
         rpc.require_running()
+        admit_startup("BUYER_EXCHANGE")
         run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
                        commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
                        receipts=receipts, prepare_observer=prepare_observer,
@@ -1185,10 +1901,10 @@ def main():
         require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
         # No further buyer command, credential or economic operation. Three
         # preselected service proof mutations run while this provider is live.
+        mark_stage("SERVICE_REFUSALS")
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
-        negative_payload = json.dumps({k: data[k].decode("utf-8") for k in NEGATIVE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
-        bounded_stage(node, repo, outdir, negative_payload, deadline, environment, "service-negatives", peer=provider)
+        bounded_stage(node, repo, outdir, negative_selection, deadline, environment, "service-negatives", peer=provider)
         negative = json.loads(checked(outdir / "service-negatives.stdout.private.json", 4096, True))
         require(negative["version"] == 6 and negative["status"] == "SERVICE_NEGATIVE_REPLIES_MATCHED"
                 and negative["selectionDigest"] == preflight["negativeSelectionDigest"] and negative["negativeRequests"] == 3
@@ -1197,6 +1913,7 @@ def main():
                 and negative["authority"] == "NONE" and negative["mayDispatchFunding"] is False
                 and negative["additionalGrant"] is False and negative["mayRetry"] is False
                 and negative["physicalRelease"] == "NOT_ESTABLISHED")
+        mark_stage("PROVIDER_RPC_CLOSE")
         provider.close()
         rpc_observation = rpc.finish()
     finally:
@@ -1206,13 +1923,14 @@ def main():
             provider.dispose()
         finally:
             rpc.dispose()
+    mark_stage("LEDGER_BEFORE")
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
     selected_files = recovery_file_identities(recovery_files)
-    ledger_payload = json.dumps({k: data[k].decode("utf-8") for k in PROVIDER_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
-    before = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-before",
+    before = ledger_stage(node, repo, outdir, ledger_selection, deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
     receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
     require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
+    mark_stage("RECOVERY")
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
     require(recovery_file_identities(recovery_files) == selected_files)
@@ -1220,11 +1938,15 @@ def main():
                         [receipt_reply(data["recoveryReply"], receipts[0])], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
     require(recovery_file_identities(recovery_files) == selected_files)
-    after = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-after",
+    mark_stage("LEDGER_AFTER")
+    after = ledger_stage(node, repo, outdir, ledger_selection, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after and recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
-    save(outdir / "result.private.json", {"version": 15, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+    mark_stage("RESULT")
+    save(outdir / "result.private.json", {"version": 19 if retained_funding else 18,
+         "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
+         "recoveryDatabaseCount": len(recovery_files),
          "recoveryFileIdentitiesMatched": True, "recoveryRollbackJournalMetadataMatched": True,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakePayerSpendingAndSignerObservation": after,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
@@ -1232,15 +1954,28 @@ def main():
          "rpcFixtureObservation": rpc_observation,
          "observerPreparationProcesses": 1, "providerObserverPreparedBeforeActivation": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,
-         "executionReceiptCodesDigest": receipt_digest,
+         "executionReceiptCodesDigest": receipt_digest, "serviceAdmissionPauseMatched": run["serviceAdmissionPauseMatched"],
          "changedOfferAcceptance": "NOT_ESTABLISHED", "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
-         "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED"})
+         "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
+         **spv_observation})
     print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
 
 
-if __name__ == "__main__":
+def cli():
+    stage = "ARGUMENTS"
+
+    def mark_stage(selected):
+        nonlocal stage
+        stage = selected
+
     try:
-        main()
+        main(mark_stage)
     except Exception:
         # Raw data, private paths, credentials, proofs and exception text stay private.
-        print("API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN", file=sys.stderr); sys.exit(1)
+        print(f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={stage}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(cli())

@@ -33,9 +33,19 @@ response/result codes are refused. The captured JSON byte limit plus its one LF
 applies before parsing; UTF-8 roundtrip, depth and node bounds are enforced.
 No caller-provided serializer or opaque thenable is invoked.
 
-A reply for the first command does not match a replay command with a new
-correlation ID, even though both retain the same original request/proof/URL.
-Correlation and grammar do not authenticate a provider or prove delivery. The
+A reply to an explicit replay must report `replayed: true` and
+`newDispatchRequested: false`. A fresh capture can also find a previously
+recorded result. Repeated reads for one command must agree on those flags.
+
+The first valid reply fixes the exact response JSON (at most 512 bytes) for
+the original capture and all replays derived from it. This also works when a
+replay is prepared before the first reply arrives or its reply is read first.
+Rejected lines leave that comparison unchanged. The reader keeps this value
+in memory for the lifetime of the related captures. Independent captures and
+other processes have no shared history.
+
+A matching reply alone cannot establish provider identity, a single debit
+or delivery. The
 returned result retains `authority: 'NONE'` and
 `serviceDelivery: 'NOT_ESTABLISHED'`. UNKNOWN, malformed or absent observations
 cannot become a recorded service result. The original application/owner still
@@ -52,7 +62,9 @@ case also uses the actual recorded-result product wrapper and reference ledger
 with declared memory funding, grant, file, SQL, proof and native-child ports.
 All 100 replies and the exact replay are decoded; counters remain one declared
 funding/grant and 100 submissions/debits/executions. Original payment bytes,
-model state and the exact response survive the replay.
+model state and the exact response survive the replay. The command channel
+tests also change the replay ID, dispatch flags or receipt in the observed
+reply. Each refusal retains the original reply with no additional debit.
 
 The default native buyer/provider graphs, package catalogs and hosted
 108-control/22-input selection are unchanged. This adds the response-reading

@@ -2,11 +2,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { types as utilTypes } from 'node:util';
 import {
   createServiceCreditExecutionPreparationOwner,
-  hasNonterminalExecution,
 } from './service-credit-execution-revision-owner.js';
 
 import {
-  findDurableExecutionByRequest,
+  canReadDurableExecutionPreparation,
   ServiceCreditSqliteStore,
   ServiceCreditSqliteStoreError,
 } from './service-credit-sqlite-store.js';
@@ -707,7 +706,6 @@ export function createDurableServiceCreditExecutionOwner(options) {
     const outcome = nativePromiseCapability();
     let callbackPromise;
     try {
-      revisionOwner.assertCurrent();
       callbackPromise = REFLECT_APPLY(ASYNC_CONTEXT_RUN, CALLBACK_CONTEXT, [
         identity,
         () => {
@@ -1061,6 +1059,37 @@ export function createDurableServiceCreditExecutionOwner(options) {
       attemptUnknown('LOST_CONTROL', true, true);
     }
 
+    function canStartCallback() {
+      try {
+        revisionOwner.assertCurrent();
+      } catch {
+        // A retired owner cannot write a terminal result for a newer revision.
+        terminalClaimed = true;
+        stopTimer();
+        quarantine();
+        return false;
+      }
+      if (terminalClaimed) return false;
+
+      // Scheduling and the final store read can outlast the deadline while
+      // the event loop is unable to deliver the timer wake.
+      let startNs;
+      try {
+        startNs = readMonotonicNow();
+      } catch {
+        startNs = null;
+      }
+      if (terminalClaimed) return false;
+      if (startNs !== null && startNs < targetNs) return true;
+
+      // MAY_HAVE_STARTED is already committed. Keep the reservation even
+      // though this runtime has not entered the application.
+      terminalClaimed = true;
+      if (!stopTimer() || startNs === null) attemptUnknown('LOST_CONTROL', false, true);
+      else attemptUnknown('DEADLINE_EXPIRED', false);
+      return false;
+    }
+
     function completeCallback(cachedResult) {
       let completedValue;
       try {
@@ -1164,7 +1193,7 @@ export function createDurableServiceCreditExecutionOwner(options) {
       attemptUnknown('LOST_CONTROL', false, true);
       return runCapability.promise;
     }
-    if (terminalClaimed) return runCapability.promise;
+    if (terminalClaimed || !canStartCallback()) return runCapability.promise;
 
     callbackStarted = true;
     const callbackPromise = invokeApplication(identity);
@@ -1209,11 +1238,7 @@ export function createDurableServiceCreditExecutionOwner(options) {
         ]);
       }
 
-      // A replay or a request blocked by pending work needs no writer
-      // reservation. The selected transaction checks the same revision again.
-      const readOnlyPreparation = findDurableExecutionByRequest(
-        snapshot.executionState, input.request.grantId, input.request.requestId,
-      ) !== null || hasNonterminalExecution(snapshot.executionState);
+      const readOnlyPreparation = canReadDurableExecutionPreparation(snapshot.executionState, input.request);
       const preparationOperation = readOnlyPreparation ? 'readDurableExecutionPreparation' : 'prepareDurableExecution';
       const preparedValue = invokeStore(preparationOperation, [{
         expectedRevision: snapshot.revision,

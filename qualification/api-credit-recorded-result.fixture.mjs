@@ -6,6 +6,7 @@ import { apiCreditCommandDataFixtures as commands } from './api-credit-command.b
 import { apiCreditApplicationDataFixtures as applications } from './api-credit-application.behavior.mjs';
 import { createSdk105ApiCreditApplicationLifecycle } from '../src/zenon/sdk105-api-credit-application-lifecycle.js';
 import { captureSdk105ApiCreditProductSelection, consumeSdk105ApiCreditProductSelection,
+ captureSdk105NonDpApiCreditProductSelection, consumeSdk105NonDpApiCreditProductSelection,
  bindSdk105ApiCreditProductLifecycleWithRecordedResults } from '../src/zenon/sdk105-api-credit-product-profile.js';
 import { captureOriginalServiceRequestCustody, captureOriginalServiceDispatchIntent, serializeOriginalServiceRequestCustody,
  serializeOriginalServiceDispatchIntent } from '../src/service-credit-original-request-custody-contract.js';
@@ -17,14 +18,14 @@ const EMPTY='sha256:'+createHash('sha256').update('').digest('hex');
 const digest=c=>'sha256:'+c.repeat(64);
 const responseDigest=(domain,text)=>'sha256:'+createHash('sha256').update(domain).update('\0').update(text,'utf8').digest('hex');
 export function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};}
-export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=128,wrapDeclaredApplication=null,wrapDeclaredReadState=null}={}){
+export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=128,wrapDeclaredApplication=null,wrapDeclaredReadState=null,nonDp=false}={}){
  let h,s;
- h=commands.fixture({createLifecycle(c){
-  s={current:true,closed:false,held:false,currentCalls:0,reads:0,submissions:0,reserves:0,begins:0,completes:0,records:new Map(),onRead,onSubmit};
-  const owner=F({backend:c.spending.backend,assertCurrent:F(()=>{s.currentCalls++;if(!s.current||s.closed){s.held=true;throw Error('declared owner unavailable');}}),
-   inspect:F(()=>F({spendingFileOwnerVersion:1,lifecycle:s.held?'HELD':s.closed?'CLOSED':'OPEN',held:s.held,busy:false,
-    backendClosed:s.closed,databaseOpen:!s.closed,physicalCloseEntered:s.closed,physicalCloseReturned:s.closed})),
-   revoke:F(()=>{s.closed=true;}),close:F(()=>{s.closed=true;})});
+ h=commands.fixture({nonDp,createLifecycle(c){
+  s={current:true,revoked:false,closed:false,held:false,currentCalls:0,reads:0,submissions:0,reserves:0,begins:0,completes:0,records:new Map(),onRead,onSubmit};
+  const owner=F({backend:c.spending.backend,assertCurrent:F(()=>{s.currentCalls++;if(!s.current||s.revoked){s.held=true;throw Error('declared owner unavailable');}}),
+   inspect:F(()=>F({spendingFileOwnerVersion:1,lifecycle:s.held?'HELD':s.closed?'CLOSED':s.revoked?'REVOKED':'OPEN',held:s.held,busy:false,
+    backendClosed:s.revoked,databaseOpen:!s.closed,physicalCloseEntered:s.closed,physicalCloseReturned:s.closed})),
+   revoke:F(()=>{s.revoked=true;}),close:F(()=>{assert.equal(s.revoked,true);s.closed=true;})});
   s.owner=owner;
   const client=F({...c.client,submitOriginal:F(async function submitOriginal(input){
    s.submissions++;const request=JSON.parse(input.originalRequestJson),key={grantId:input.grantId,requestId:input.requestId};
@@ -32,10 +33,15 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
    s.reserves++;const reserved=h.model.reserveRequest(request);assert.equal(reserved.replayed,false);
    s.begins++;assert.equal(h.model.beginExecution(key).executionAuthorized,true);h.counts.executions++;
    if(s.onSubmit)await s.onSubmit(input);
-   const responseJson=JSON.stringify({ok:true,resultCode:'api.'+input.requestId});
    h.model.completeExecution({...key,cachedResult:{statusCode:200,contentType:'application/json',resultCode:'api.'+input.requestId}});s.completes++;
+   s.records.set(input.requestId,s.recordForPayment(input,h.f.candidate.accountBlock.hash));
+   return undefined;
+  })});
+  // Build a complete declared history without entering the ledger a second time.
+  s.recordForPayment=(input,paymentHash)=>{
+   const responseJson=JSON.stringify({ok:true,resultCode:'api.'+input.requestId});
    const original=captureOriginalServiceRequestCustody({originalRequestJson:input.originalRequestJson,originalBodyBase64:'',serviceResourceUrl:input.serviceResourceUrl},
-    {fundingResourceUrl:c.fundingResourceUrl,paymentHash:h.f.candidate.accountBlock.hash,network:h.policy.network});
+    {fundingResourceUrl:c.fundingResourceUrl,paymentHash,network:h.policy.network});
    const funding=F({revision:3,status:'BOUND',ambiguityLatched:false,fundingResourceUrl:c.fundingResourceUrl,paymentHash:original.paymentHash,network:original.network});
    const dispatchIntent=captureOriginalServiceDispatchIntent(original,{fundingRevision:3,challengeDigest:digest('a'),paymentDigest:digest('b'),
     custodyPolicy:{policyVersion:1,maxRequests:requestBudget,serviceResourceUrl:input.serviceResourceUrl}});
@@ -47,12 +53,11 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
     dispatchIntentDigest:responseDigest('zenon-x402:response-observation-intent-v1',serializeOriginalServiceDispatchIntent(dispatchIntent)),
     responseJson,resultCode:'api.'+input.requestId,authority:'NONE',mayStartPayment:false,maySignPayment:false,mayDispatchService:false,deliveryConfirmed:false,serviceDelivery:'NOT_ESTABLISHED'};
    const responseObservation=F({...responseCore,checksum:responseDigest('zenon-x402:original-response-observation-v1',canonicalJson(responseCore))});
-   s.records.set(input.requestId,F({original,funding,dispatchIntent,responseObservation,
+   return F({original,funding,dispatchIntent,responseObservation,
     uncertainty:F({custody:false,submission:false,undrained:false,declaredFundingAmbiguitySeen:false}),
     evidence:'LOCAL_STORE_DECLARED_RECOVERY_STATE',qualification:'UNQUALIFIED',authority:'NONE',serviceOutcome:'NOT_ESTABLISHED',
-    dispatchStatus:'POSSIBLY_ATTEMPTED',responseStatus:'LOCAL_DECLARED_SUCCESS_RESPONSE_OBSERVED'}));
-   return undefined;
-  })});
+    dispatchStatus:'POSSIBLY_ATTEMPTED',responseStatus:'LOCAL_DECLARED_SUCCESS_RESPONSE_OBSERVED'});
+  };
   return createSdk105ApiCreditApplicationLifecycle({client,walletOwner:c.walletOwner,fileOwner:owner,fundingResourceUrl:c.fundingResourceUrl,
    spending:{policy:c.spending.policy,paymentId:c.spending.paymentId,readDay:c.spending.readDay}});
  }});
@@ -62,7 +67,17 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
  profileFixture.input.purchaseExpectationJson=h.f.purchaseExpectationJson;
  profileFixture.input.configuration.storeOptions.custodyPolicy.maxRequests=requestBudget;
  profileFixture.input.configuration.serviceOptions.transportOptions.maxRequestStarts=requestBudget;
- const selected=captureSdk105ApiCreditProductSelection(profileFixture.input),profile=consumeSdk105ApiCreditProductSelection(selected).profile;
+ if(nonDp){
+  const input=profileFixture.input,funding=input.configuration.fundingOptions;
+  const endpoint=path=>F({route:F({hostname:'localhost',ipv4Address:'127.0.0.1',path}),timeoutMs:200,closeGraceMs:100});
+  input.productProfileVersion=3;
+  input.localReadOptions=F({port:4444,ca:funding.fundingTransportOptions.ca});
+  funding.readSessionOptions=F({endpoints:F([endpoint('/rpc/first'),endpoint('/rpc/second')]),accountEndpoint:endpoint('/rpc/account')});
+  funding.expectedPublicKey=funding.materialOptions.publicKey;
+  delete funding.materialOptions;delete funding.materialWaitMs;
+ }
+ const selected=(nonDp?captureSdk105NonDpApiCreditProductSelection:captureSdk105ApiCreditProductSelection)(profileFixture.input);
+ const profile=(nonDp?consumeSdk105NonDpApiCreditProductSelection:consumeSdk105ApiCreditProductSelection)(selected).profile;
  s.readState=F(key=>{s.owner.assertCurrent();s.reads++;if(key.grantId!==h.grant?.grantId)throw Error('declared foreign grant');
   let value=s.records.get(key.requestId)??null;if(s.onRead)value=s.onRead(value,key,s);s.owner.assertCurrent();return value;});
  if(wrapDeclaredReadState)s.readState=wrapDeclaredReadState(s,s.readState);

@@ -46,10 +46,11 @@ function ledgerRequest(input) {
 function service(grantId, id = 'request.1', body = '') { return { grantId, requestId: id,
   originalRequestJson: '{"method":"POST","url":"https://service.example.test/api"}', originalBodyBase64: body,
   serviceResourceUrl: 'https://service.example.test/api', authorizationHeader: 'Bearer declared-test-proof' }; }
-function fixture({ pending = false, onWrite = null, createLifecycle = join } = {}) {
+function fixture({ pending = false, onWrite = null, createLifecycle = join, nonDp = false } = {}) {
   const purchase = purchaseExpectationFixture();
   const f = { ...retainedOriginalInputFixture({ resourceUrl: purchase.resourceUrl, paymentRequired: purchase.paymentRequired }),
     purchaseExpectationJson: purchase.purchaseExpectationJson };
+  if (nonDp) f.input.plannerContext.readInput.policy = { policyVersion: 1, maxFusedPlasma: 30000, maxMomentumAdvances: 2 };
   const packet = assemble(f.input, f.candidate, f.resourceUrl), counts = {
     prepares: 0, funding: 0, grants: 0, handoffs: 0, executions: 0, replays: 0, stops: 0, walletStops: 0,
   };

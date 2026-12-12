@@ -8,8 +8,9 @@ command can select a module, constructor, database factory or key loader.
 
 This is a **source candidate**, not a supported product launch command or a
 native acceptance result. The current user instruction disables native
-execution. The complete selected graph is pinned in
-`qualification/profiles/api-credit-application-source-v1.json`; native package
+execution. The current source observation is recorded in
+[`api-credit-current.source-observation.json`](../qualification/acceptance/api-credit-current.source-observation.json).
+The original application source profile describes its own revision. Native package
 execution, actual SQLite/TLS, Linux qualification and the complete one-grant,
 100-request product acceptance remain open.
 
@@ -60,20 +61,28 @@ the native client returns, key cleanup remains the original caller's duty.
 Partial owners and stop receipts are retained privately; no second opener or
 automatic retry resets an unknown acquisition.
 
-Before every application operation, including service dispatch after SPENT,
-the actual spending store rechecks the selected owner epoch/revision inside
-its existing BEGIN IMMEDIATE transaction. File identity and connection views
-are also current checks. An observed stale epoch or nonvoid ownership-check result refuses entry to
-preparation, funding or service dispatch. The transaction is not held across
-external work: a competing process can change ownership after this check.
-These are cooperative preflight checks, not an atomic cross-process dispatch
-lease. The complete OWNER-FENCING cutpoint/concurrency acceptance stays open.
+The application admits one operation at a time, starting before the first
+file-owner callback. An operation invoked from an inspection or another
+operation cannot overtake the caller. Before each operation, including service
+dispatch after SPENT, the spending store rechecks the selected owner epoch and
+revision in its existing BEGIN IMMEDIATE transaction. This check must return
+undefined synchronously. Both surrounding file views must show OPEN, idle,
+unheld, an available backend, an open connection and no physical close.
+
+Before returning a successful result, the application checks the local file
+view again. An inconsistent view withholds the result and latches HELD.
+This leaves existing reservations and recorded spending intact. A child may
+already have committed. The final view cannot detect a remote epoch change
+on its own or undo a dispatch. No transaction spans external work. Atomic
+cross-process fencing and the complete concurrency matrix remain open.
 
 At close, the existing client first revokes admission and records any active
 UNKNOWN reservation. The spending backend is then logically revoked. Physical
 database close is attempted only after the original client/wallet stop returns
-undefined and its fresh view is closed and inactive. A failed/nonvoid stop,
-still-open database, changed identity or uncertain current view latches HELD.
+undefined and its fresh view is closed and inactive. The file must be idle
+and REVOKED with its connection still open. The final CLOSED view must show
+both physical close entry and return, with the connection closed. A close
+overlapping an operation, a failed stop or an uncertain view latches HELD.
 The original close promise is cached and no unknown close is retried.
 
 The file owner uses a dedicated private directory, no symlink ancestors, exact
@@ -92,8 +101,9 @@ release. See the [pinned Node 24.19.0 SQLite API](https://nodejs.org/download/re
 
 ## Qualification boundary
 
-The component entry reuses the 17 command controls and adds file-profile,
-selection-consumption, trust-copy and application-close controls. It includes
+The [application controls](../qualification/api-credit-application.behavior.mjs)
+reuse the command controls and cover file profiles, selection consumption,
+trust copies, nested calls, late results and application close. They include
 the existing one-grant/100-request/exact-replay in-memory credit model under the
 new application owner, with a declared memory CAS/file capability. Native file,
 SQLite, SDK, TLS and signer modules are never imported by those DATA controls.

@@ -54,6 +54,7 @@ export function captureApiCreditBudgetAcceptanceSelection(input) {
     const ledgerSelectionDigest = ledger.summary.selectionDigest;
     const selectionDigest = hash(canonicalJson({ ledgerSelectionDigest, original, options }));
     const summary = F({ ...ledger.summary, version: 3, selectionDigest, ledgerSelectionDigest, spendingProbeProcesses: 0,
+      spendingRequiredFreeBytes: file.requiredFreeBytes,
       spendingReadsPerProbe: 2, spendingCurrentGuardsPerProbe: 3, persistedSpendingAcceptance: 'NOT_EXECUTED' });
     const token = F({ budgetAcceptanceVersion: 1, summary });
     STATES.set(token, { ledger, original, options, readEntered: false }); return token;

@@ -8,6 +8,8 @@ from pathlib import Path
 import runpy
 from selectors import EVENT_READ, EVENT_WRITE
 import stat
+import struct
+from subprocess import TimeoutExpired
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -21,6 +23,39 @@ CLOSE_COMMAND = b'{"id":"close","input":{},"operation":"close","version":1}\n'
 SUBMIT_COMMAND = b'{"id":"submit","input":{},"operation":"submitFunding","version":1}\n'
 FUNDING_WINDOW = dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUntilSeconds=1006,
                       maximumFutureSkewSeconds=2, maximumInitialAgeSeconds=3)
+
+
+def buyer_transcript_data(template):
+    receipt = b'{"response":"' + template + b'","code":"' + template + b'"}\n'
+    return {
+        "commands": '{"note":"quoted \\"text\\" and café"}\n'.encode("utf-8") * 105 + CLOSE_COMMAND,
+        "runReplies": b"{}\n" * 4 + receipt * 101,
+        "recoveryReply": receipt,
+    }
+
+
+def timing_fixture_data(encode, budget_ms, window=FUNDING_WINDOW):
+    authority = {name: window[name] for name in ("maximumInitialAgeSeconds", "maximumFutureSkewSeconds")}
+    envelope = {"issuedAt": window["issuedAtSeconds"], "validUntil": window["validUntilSeconds"]}
+    purchase = {"terms": {"expiresAt": window["purchaseExpiresAtMs"], "totalUnits": 125,
+                          "requirement": {"amount": "12345678901234567890"}}}
+    return {
+        "runProfile": encode({"configuration": {"fundingOptions": {"deadlineMs": budget_ms}}, "limits": {},
+                              "spendingFile": {"allowedRoot": "/owned/spending", "filePolicy": {
+                                  "expectedDevice": "7", "reservedBytes": "8192", "maxDatabaseBytes": 65536}},
+                              "purchaseExpectationJson": encode(purchase).decode().removesuffix("\n")}),
+        "providerProfile": encode({"funding": {"authorityRecord": encode(authority).decode().removesuffix("\n")},
+                                   "serviceStore": {"maxStateBytes": 1000}}),
+        "observerPreparation": encode({"attestation": {"envelope": envelope}}),
+    }
+
+
+def run_transcript_suite(suite, stream=None):
+    selected = suite.countTestCases()
+    result = unittest.TextTestRunner(stream=stream, verbosity=2).run(suite)
+    passed = (selected > 0 and result.testsRun == selected and result.wasSuccessful()
+              and not result.skipped and not result.expectedFailures)
+    return {"scope": "SIMULATED_TRANSCRIPT", "cases": result.testsRun, "passed": passed, "nativeExecutions": 0}
 
 
 def capture_file(files, name, *, incomplete=None):
@@ -47,11 +82,14 @@ class Transcript:
         self.open_fds = set()
         self.registered = {}
         self.files_created = 0
+        self.files = {}
         self.report = None
         self.activations = 0
         self.observer_preparations = 0
         self.now = 0
         self.wall_ms = 1001000
+        self.expected_bootstrap_ms = 100
+        self.expire_at_ready = None
 
     def pipe(self):
         reader = 3 + 2 * len(self.pipe_writers)
@@ -64,13 +102,14 @@ class Transcript:
         assert options["close_fds"] and not options["shell"]
         descriptors = dict(zip(args[2::2], args[3::2], strict=True))
         bootstrap = descriptors.pop("--bootstrap-ms")
-        assert bootstrap == "100"
+        assert bootstrap == str(self.expected_bootstrap_ms)
         assert set(map(int, descriptors.values())) == set(options["pass_fds"])
         flags = {
             "--profile-fd": "profile",
             "--initialize-journal-fd": "profile",
             "--recorded-result-fd": "profile",
             "--key-fd": "credential",
+            "--tls-fd": "tls",
             "--input-fd": "command",
         }
         output_writer = int(descriptors.pop("--output-fd"))
@@ -88,24 +127,32 @@ class Transcript:
         self.child_exit = self.exit_code
         return self.exit_code
 
-    def open_file(self, _path):
+    def open_file(self, path):
         self.files_created += 1
-        return io.BytesIO()
+        return capture_file(self.files, path.name)
 
-    def save(self, _path, report):
-        self.report = dict(report)
-
-    def register(self, fd, events, data):
+    def register(self, fd, events, data=None):
         assert (fd, events) in self.channels.values()
         assert fd in self.open_fds or fd in (100, 101)
         assert fd not in self.registered
         self.registered[fd] = SimpleNamespace(fd=fd, events=events, data=data)
 
-    def select(self, _timeout):
-        name, _payload = self.steps[0]
+    def select(self, timeout):
+        name, payload = self.steps[0]
+        if name == "service-pause":
+            fd, _ = self.channels["command"]
+            assert fd not in self.registered and timeout > 0
+            elapsed = min(timeout, payload - self.now)
+            self.now += elapsed
+            self.wall_ms += round(elapsed * 1000)
+            if self.now >= payload:
+                self.steps.popleft()
+            return []
         fd, events = self.channels[name]
         key = self.registered[fd]
         assert key.events == events
+        if name == self.expire_at_ready:
+            self.now = 5
         return [(key, events)]
 
     def transfer(self, fd, event):
@@ -115,6 +162,8 @@ class Transcript:
 
     def write(self, fd, data):
         payload = self.transfer(fd, EVENT_WRITE)
+        if payload is None:
+            raise BrokenPipeError()
         assert bytes(data[:len(payload)]) == payload
         return len(payload)
 
@@ -123,7 +172,8 @@ class Transcript:
         assert len(payload) <= limit
         return payload
 
-    def activate(self):
+    def activate(self, window, pause_ms):
+        assert window == FUNDING_WINDOW and pause_ms in (0, 1050)
         assert self.steps.popleft() == ("activate", b"")
         self.activations += 1
 
@@ -131,27 +181,36 @@ class Transcript:
         assert self.steps.popleft() == ("prepare-observer", b"")
         self.observer_preparations += 1
 
-    def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
-                 prepare_observer=None):
+    def patched_ports(self, harness):
+        write_json = harness.__globals__["write_json"]
+
+        def capture_report(stream, report):
+            write_json(stream, report)
+            self.report = dict(report)
+
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
         selector = SimpleNamespace(register=self.register, unregister=self.registered.pop,
                                    get_map=lambda: self.registered, select=self.select,
                                    close=self.registered.clear)
-        process = SimpleNamespace(Popen=self.spawn, DEVNULL=object(), PIPE=object())
+        process = SimpleNamespace(Popen=self.spawn, DEVNULL=object(), PIPE=object(), TimeoutExpired=TimeoutExpired)
+        return patch.dict(harness.__globals__, {
+            "os": os_port, "selectors": SimpleNamespace(DefaultSelector=lambda: selector,
+                                                        EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
+            "subprocess": process,
+            "time": SimpleNamespace(monotonic=lambda: self.now, time_ns=lambda: self.wall_ms * 1000000),
+            "fresh_file": self.open_file, "write_json": capture_report,
+        })
+
+    def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
+                 prepare_observer=None):
         peer = None
         if activate:
             peer = SimpleNamespace(activate=self.activate, require_running=lambda: None, watch=lambda _: None)
             if prepare_observer is None:
                 prepare_observer = self.prepare_observer
-        with patch.dict(harness.__globals__, {
-            "os": os_port, "selectors": SimpleNamespace(DefaultSelector=lambda: selector,
-                                                        EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
-            "subprocess": process,
-            "time": SimpleNamespace(monotonic=lambda: self.now, time_ns=lambda: self.wall_ms * 1000000),
-            "fresh_file": self.open_file, "save": self.save,
-        }):
+        with self.patched_ports(harness):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
                            FUNDING_WINDOW if activate else None, 125 if activate else None)
@@ -178,23 +237,56 @@ def dialogue(reply_count, activate=False, *, marker=CLOSED):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_transcript_receipt_requires_all_selected_cases_to_pass(self):
+        class DeclaredCase(unittest.TestCase):
+            def test_pass(self):
+                pass
+
+            @unittest.skip("declared skip")
+            def test_skip(self):
+                pass
+
+            @unittest.expectedFailure
+            def test_expected_failure(self):
+                self.fail("declared expected failure")
+
+        for names, passed in (
+            (("test_pass",), True),
+            (("test_pass", "test_skip"), False),
+            (("test_pass", "test_expected_failure"), False),
+            ((), False),
+        ):
+            with self.subTest(names=names):
+                suite = unittest.TestSuite(DeclaredCase(name) for name in names)
+                self.assertEqual(run_transcript_suite(suite, io.StringIO()), {
+                    "scope": "SIMULATED_TRANSCRIPT", "cases": len(names), "passed": passed, "nativeExecutions": 0,
+                })
+
     def test_selected_recovery_paths_bind_the_fresh_files_and_reserve_their_sidecar_names(self):
         select = runpy.run_path(str(HARNESS))["fixture_paths"]
         scratch = Path("/owned")
         store_root = scratch / "stores"
-        payer, spending, service, intake = (str(store_root / name) for name in
-                                             ("payer.sqlite", "spending.sqlite", "service.sqlite", "intake.sqlite"))
+        spending_root = scratch / "spending"
+        spending = str(spending_root / "spending.sqlite")
+        payer, service, intake = (str(store_root / name) for name in
+                                  ("payer.sqlite", "service.sqlite", "intake.sqlite"))
         observer = store_root / "observers"
-        private_directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=select.__globals__["os"].getuid())
+        observer_name = "funding-observer-" + "a" * 64 + ".sqlite"
+        activation = {"argument": {"observerFileName": observer_name}}
+        private_directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700,
+                                            st_uid=select.__globals__["os"].getuid(), st_dev=7)
         provider = {"serviceStore": {"databasePath": service, "allowedRoot": str(store_root)},
                     "intakeStore": {"databasePath": intake, "allowedRoot": str(store_root)},
                     "funding": {"observerRoot": str(observer)},
                     "journal": {"directory": str(store_root / "journal"), "allowedRoot": str(store_root)}}
         run = {"configuration": {"storeOptions": {"databasePath": payer, "allowedRoot": str(store_root)}},
-               "spendingFile": {"storageProfile": {"databasePath": spending}, "allowedRoot": str(store_root)}}
+               "spendingFile": {"storageProfile": {"databasePath": spending}, "allowedRoot": str(spending_root),
+                                "filePolicy": {"expectedDevice": "7", "reservedBytes": "0", "maxDatabaseBytes": 65536}}}
+        signer = {**run["spendingFile"], "filePolicy": dict(reversed(run["spendingFile"]["filePolicy"].items()))}
         recovery = {"payerOptions": {"databasePath": payer, "allowedRoot": str(store_root)},
                     "backendOptions": {"databasePath": service}}
-        existing = {path: private_directory for path in (Path("/"), scratch, store_root, observer)}
+        existing = {path: private_directory for path in (Path("/"), scratch, store_root, spending_root, observer)}
+        children = {}
 
         def lstat(path):
             if path not in existing:
@@ -204,12 +296,77 @@ class ExchangeTests(unittest.TestCase):
         def fixture():
             return {name: json.dumps(profile).encode() for name, profile in (
                 ("runProfile", run), ("providerProfile", provider), ("recoveryProfile", recovery),
-                ("signerProfile", {"spendingFile": run["spendingFile"]}),
+                ("providerActivation", activation),
+                ("signerProfile", {"spendingFile": signer}),
+                ("providerJournalProfile", {"journal": provider["journal"], "expectedDevice": "7"}),
             )}
 
         with patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
-                patch.object(Path, "iterdir", return_value=iter(())):
-            self.assertEqual(select(scratch, fixture()), tuple(map(Path, (payer, spending, service, intake))))
+                patch.object(Path, "iterdir", autospec=True, side_effect=lambda path: iter(children.get(path, ()))):
+            expected = tuple(map(Path, (payer, spending, service, intake, observer / observer_name)))
+            self.assertEqual(select(scratch, fixture()), expected)
+            for name in ("runProfile", "signerProfile", "providerJournalProfile"):
+                ambiguous = fixture()
+                ambiguous[name] = ambiguous[name].replace(b'"expectedDevice":', b'"expectedDevice":"8","expectedDevice":')
+                with self.subTest(duplicate=name), self.assertRaises(ValueError):
+                    select(scratch, ambiguous)
+            for key, other in (("expectedDevice", "8"), ("reservedBytes", "1"), ("maxDatabaseBytes", 69632),
+                               ("maxDatabaseBytes", 65536.0), ("extra", True)):
+                with self.subTest(policy=key, value=other), patch.dict(signer["filePolicy"], {key: other}), \
+                        self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            with patch.dict(signer["filePolicy"], {"reservedBytes": "8192"}), \
+                    patch.dict(run["spendingFile"]["filePolicy"], {"maxDatabaseBytes": 69632}), \
+                    self.assertRaises(ValueError):
+                # Both policies project the same total but select different limits.
+                select(scratch, fixture())
+            for name in ("other.sqlite", "../" + observer_name, observer_name + "-journal", observer_name.upper()):
+                with self.subTest(name=name), patch.dict(activation["argument"], observerFileName=name), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            for owner in (payer, intake):
+                children[store_root] = (Path(owner + "-history"),)
+                with self.subTest(owner=owner), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+                children[store_root] = (Path(owner + ".nearby"),)
+                self.assertEqual(select(scratch, fixture()), expected)
+                del children[store_root]
+                with patch.dict(provider["journal"], directory=owner + "-data"), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            with patch.dict(provider["intakeStore"], databasePath=payer + "-pending"), self.assertRaises(ValueError):
+                select(scratch, fixture())
+            with patch.dict(provider["intakeStore"], allowedRoot=str(observer)):
+                for name in (observer_name, observer_name + "-other", "funding", "funding-observer"):
+                    with self.subTest(name=name), patch.dict(provider["intakeStore"], databasePath=str(observer / name)), \
+                            self.assertRaises(ValueError):
+                        select(scratch, fixture())
+                with patch.dict(provider["intakeStore"], databasePath=str(observer / "intake.sqlite")):
+                    self.assertEqual(select(scratch, fixture())[-1], observer / observer_name)
+            del existing[spending_root]
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            for attributes in ({"st_mode": stat.S_IFDIR | 0o750}, {"st_uid": private_directory.st_uid + 1}, {"st_dev": 8}):
+                existing[spending_root] = SimpleNamespace(**{**vars(private_directory), **attributes})
+                with self.subTest(attributes=attributes), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            existing[spending_root] = private_directory
+            children[spending_root] = (spending_root / "other-file",)
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            del children[spending_root]
+            original_journal = provider["journal"]
+            provider["journal"] = {"directory": str(spending_root / "journal"), "allowedRoot": str(spending_root)}
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            provider["journal"] = original_journal
+            for candidate in (service, service + "-journal"):
+                provider["journal"] = {**original_journal, "directory": candidate}
+                with self.subTest(candidate=candidate), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            provider["journal"] = original_journal
+            recovery["payerOptions"]["allowedRoot"] = str(spending_root)
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            recovery["payerOptions"]["allowedRoot"] = str(store_root)
             recovery["backendOptions"]["databasePath"] = str(scratch / "other.sqlite")
             with self.assertRaises(ValueError):
                 select(scratch, fixture())
@@ -228,7 +385,7 @@ class ExchangeTests(unittest.TestCase):
         observe = runpy.run_path(str(HARNESS))["recovery_file_identities"]
         os_port = observe.__globals__["os"]
         scratch = Path("/owned")
-        paths = tuple(scratch / name for name in ("payer", "spending", "service", "intake"))
+        paths = tuple(scratch / name for name in ("payer", "spending", "service", "intake", "observer"))
         directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)
         files = {path: SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=os_port.getuid(), st_nlink=1,
                                        st_dev=1, st_ino=index, st_mtime_ns=100, st_ctime_ns=200, st_size=4096)
@@ -242,9 +399,17 @@ class ExchangeTests(unittest.TestCase):
                 raise FileNotFoundError(path)
             return files[path]
 
-        with patch.object(Path, "lstat", autospec=True, side_effect=lstat), patch.object(os_port, "open") as opened:
+        with patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
+                patch.object(Path, "iterdir", autospec=True, side_effect=lambda path: iter(files)), \
+                patch.object(os_port, "open") as opened:
             baseline = observe(paths)
             self.assertEqual(observe(paths), baseline)
+            with self.assertRaises(ValueError):
+                observe(paths[:-1])
+            for database in (paths[0], paths[3], paths[4]):
+                reserved = database.with_name(database.name + "-backup")
+                with self.subTest(database=database), patch.dict(files, {reserved: directory}), self.assertRaises(ValueError):
+                    observe(paths)
             for path in paths:
                 with self.subTest(path=path), patch.object(files[path], "st_ino", 99):
                     self.assertNotEqual(observe(paths), baseline)
@@ -270,6 +435,129 @@ class ExchangeTests(unittest.TestCase):
                 observe(paths)
             opened.assert_not_called()
 
+    def test_selected_file_checks_the_opened_descriptor_before_reading(self):
+        checked = runpy.run_path(str(HARNESS))["checked"]
+        path = Path("/selected/input.json")
+        metadata = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_size=2, st_uid=12, st_nlink=1,
+                                   st_ino=3, st_dev=4, st_mtime_ns=5)
+        observed = SimpleNamespace(**vars(metadata))
+        opened = Mock(return_value=99)
+        stream = Mock()
+        stream.__enter__ = Mock(return_value=stream)
+        stream.__exit__ = Mock(return_value=False)
+        stream.fileno.return_value = 99
+        stream.read.return_value = b"{}"
+        os_port = SimpleNamespace(open=opened, fstat=lambda _fd: observed, fdopen=lambda _fd, _mode: stream,
+                                  O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)
+        with patch.dict(checked.__globals__, {"os": os_port, "checked_stat": Mock(return_value=metadata)}), \
+                patch.object(Path, "lstat", return_value=metadata):
+            self.assertEqual(checked(path, 16, True), b"{}")
+            opened.assert_called_once_with(path, os_port.O_NOFOLLOW | os_port.O_NONBLOCK)
+            stream.read.reset_mock()
+            observed.st_ino += 1
+            with self.assertRaises(ValueError):
+                checked(path, 16, True)
+            stream.read.assert_not_called()
+
+    def test_runtime_file_pin_requires_the_selected_linux_executable_format(self):
+        scope = runpy.run_path(str(HARNESS))
+        binary_pin = scope["binary_pin"]
+        source = Path("/selected/node")
+        # Only a header and zero-filled table. No executable instructions or process.
+        def file_bytes(machine):
+            header = b"\x7fELF\x02\x01\x01\x00" + bytes(8)
+            fields = struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 4096, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+            return header + fields + bytes(56)
+
+        data = file_bytes(62)
+        current = data
+        metadata = SimpleNamespace(st_mode=stat.S_IFREG | 0o700, st_size=len(data),
+                                   st_uid=12, st_nlink=1, st_ino=3, st_dev=4, st_mtime_ns=5)
+        host = SimpleNamespace(machine="x86_64")
+        platform = SimpleNamespace(platform="darwin")
+        open_file = Mock(return_value=99)
+
+        class RuntimeFile(io.BytesIO):
+            def fileno(self):
+                return 99
+
+        with patch.dict(binary_pin.__globals__, {"sys": platform,
+                "os": SimpleNamespace(getuid=lambda: 12, uname=lambda: host, open=open_file,
+                                      fstat=lambda fd: metadata, fdopen=lambda *args: RuntimeFile(current),
+                                      O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)}), patch.object(Path, "lstat", return_value=metadata):
+            self.assertEqual(binary_pin(source), scope["pin"](data))
+            open_file.assert_called_once_with(source, 3)
+            current = file_bytes(183)
+            self.assertEqual(binary_pin(source), scope["pin"](current))
+            platform.platform = "linux"
+            host.machine = "aarch64"
+            self.assertEqual(binary_pin(source), scope["pin"](current))
+            current = data
+            with self.assertRaises(ValueError):
+                binary_pin(source)
+            host.machine = "x86_64"
+            self.assertEqual(binary_pin(source), scope["pin"](data))
+            host.machine = "unknown"
+            with self.assertRaises(ValueError):
+                binary_pin(source)
+            current = file_bytes(21)
+            host.machine = "ppc64le"
+            for system in ("linux", "darwin"):
+                platform.platform = system
+                with self.subTest(platform=system), self.assertRaises(ValueError):
+                    binary_pin(source)
+            platform.platform = "linux"
+            host.machine = "x86_64"
+            for wrong in (b"\xcf\xfa\xed\xfe" + data[4:], data[:64], data[:7] + b"\x09" + data[8:]):
+                current = wrong
+                metadata.st_size = len(wrong)
+                with self.subTest(size=len(wrong), format=wrong[:8]), self.assertRaises(ValueError):
+                    binary_pin(source)
+            current, metadata.st_size = data, len(data)
+            metadata.st_mode = stat.S_IFREG | 0o600
+            open_file.reset_mock()
+            with self.assertRaises(ValueError):
+                binary_pin(source)
+            open_file.assert_not_called()
+
+    def test_cli_refusal_reports_the_last_stage_without_exception_details(self):
+        scope = runpy.run_path(str(HARNESS))
+        cli = scope["cli"]
+        scratch = Path("/owned")
+        runtime = {"bytes": 64, "sha256": "a" * 64}
+        manifest = {"node": {"path": "/selected/node", **runtime},
+                    "repository": str(HARNESS.resolve().parents[1]), "sourcePins": [], "fixturePins": {}}
+        args = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
+                "--manifest-sha256", "b" * 64]
+        for operation, expected in (
+            (None, "ARGUMENTS"),
+            ("source_pin_plan", "SOURCE_PLAN"),
+            ("read_manifest", "MANIFEST"),
+            ("binary_pin", "RUNTIME_PIN"),
+            ("verify_sources", "SOURCE_PINS"),
+            ("read_fixture_inputs", "FIXTURE_FILES"),
+        ):
+            with self.subTest(stage=expected):
+                selected_args = ["runner", "--source-pin-plan"] if operation == "source_pin_plan" else args
+                if operation is None:
+                    selected_args = ["runner", "--unknown"]
+                stderr = io.StringIO()
+                ports = {
+                    "sys": SimpleNamespace(argv=selected_args, platform="linux", stderr=stderr),
+                    "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+                    "read_manifest": Mock(return_value=(manifest, {})),
+                    "optional_lstat": Mock(return_value=None),
+                    "binary_pin": Mock(return_value=runtime),
+                    "verify_sources": Mock(),
+                    "bounded_stage": Mock(),
+                }
+                if operation is not None:
+                    ports[operation] = Mock(side_effect=RuntimeError("/private/value"))
+                with patch.dict(cli.__globals__, ports):
+                    self.assertEqual(cli(), 1)
+                self.assertEqual(stderr.getvalue(), f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={expected}\n")
+                ports["bounded_stage"].assert_not_called()
+
     def test_manifest_digest_precedes_source_fixture_and_process_admission(self):
         main = runpy.run_path(str(HARNESS))["main"]
         read = Mock(return_value=b'{"version":11}\n')
@@ -292,6 +580,55 @@ class ExchangeTests(unittest.TestCase):
             for operation in (check_runtime, check_sources, check_fixtures, launch):
                 operation.assert_not_called()
 
+    def test_existing_output_refuses_checks_and_execution_before_runtime_reads(self):
+        scope = runpy.run_path(str(HARNESS))
+        cli = scope["cli"]
+        scratch = Path("/owned")
+        outdir = scratch / "linux-cli-acceptance"
+        runtime = {"bytes": 64, "sha256": "a" * 64}
+        manifest = {"node": {"path": "/selected/node", **runtime}, "sourcePins": [],
+                    "repository": str(HARNESS.resolve().parents[1]), "fixturePins": {}}
+        args = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
+                "--manifest-sha256", "a" * 64]
+        stderr = io.StringIO()
+        ports = {
+            "sys": SimpleNamespace(argv=args, platform="linux", stderr=stderr),
+            "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+            "read_manifest": Mock(return_value=(manifest, {})),
+            "binary_pin": Mock(return_value=runtime), "verify_sources": Mock(),
+            "read_fixture_inputs": Mock(), "save": Mock(), "bounded_stage": Mock(),
+        }
+        with patch.dict(cli.__globals__, ports), patch.object(Path, "mkdir") as mkdir, \
+                patch.object(Path, "lstat", autospec=True) as lstat:
+            for mode in ("--check-candidate", "--execute-candidate", scope["SPV_MODE"]):
+                args[1] = mode
+                manifest["fixturePins"] = {scope["SPV_FIXTURE"]: {}} if mode == scope["SPV_MODE"] else {}
+                for kind in (stat.S_IFDIR, stat.S_IFREG, stat.S_IFLNK, stat.S_IFIFO, None):
+                    with self.subTest(mode=mode, file_kind=kind):
+                        stderr.seek(0); stderr.truncate()
+                        lstat.reset_mock()
+                        lstat.side_effect = PermissionError("private path") if kind is None else None
+                        lstat.return_value = SimpleNamespace(st_mode=kind)
+                        self.assertEqual(cli(), 1)
+                        self.assertEqual(stderr.getvalue(), "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage=OUTPUT_RESERVATION\n")
+                        lstat.assert_called_once_with(outdir)
+            for name in ("binary_pin", "verify_sources", "read_fixture_inputs", "save", "bounded_stage"):
+                ports[name].assert_not_called()
+            mkdir.assert_not_called()
+
+    def test_spending_capacity_accounts_for_the_selected_reservation_and_database_limit(self):
+        scope = runpy.run_path(str(HARNESS))
+        project = scope["spending_required_bytes"]
+        policy = {"reservedBytes": "0", "maxDatabaseBytes": 65536}
+        self.assertEqual(project(policy), 10737614848)
+        self.assertEqual(project({"reservedBytes": "8000000", "maxDatabaseBytes": 4194304}), 10753872384)
+        for value in (True, 65535, 65537, 4198400):
+            with self.subTest(limit=value), self.assertRaises(ValueError):
+                project({**policy, "maxDatabaseBytes": value})
+        for value in (0, "01", "-1", "1\n", "9223372036854775807"):
+            with self.subTest(reserved=value), self.assertRaises(ValueError):
+                project({**policy, "reservedBytes": value})
+
     def test_check_candidate_reuses_execute_inputs_without_opening_secrets_or_writing(self):
         scope = runpy.run_path(str(HARNESS))
         main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
@@ -300,6 +637,12 @@ class ExchangeTests(unittest.TestCase):
         node = Path("/selected/node")
         files = scope["FILES"]
         text_inputs = {name: name.encode() for name in scope["CAPS"]}
+        text_inputs.update(timing_fixture_data(encode, 250))
+        text_inputs.update(buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]))
+        long_command = b'{"note":"' + "é".encode() * 130 + b'"}\n'
+        text_inputs["commands"] = long_command + text_inputs["commands"].partition(b"\n")[2]
+        preflight_bytes = json.dumps({name: raw.decode("utf-8") for name, raw in text_inputs.items()},
+                                     ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         contents = {files[name]: value for name, value in text_inputs.items()}
         private_sizes = {"credential.bin": 32, "provider-tls.bin": 55, "rpc-tls.bin": 64}
         pins = {name: pin(value) for name, value in text_inputs.items()}
@@ -313,30 +656,118 @@ class ExchangeTests(unittest.TestCase):
         argv = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
                 "--manifest-sha256", pin(raw)["sha256"]]
         read = Mock(side_effect=lambda path, *_: contents[path.name])
-        stat_file = Mock(side_effect=lambda path, *_: SimpleNamespace(st_size=private_sizes[path.name]))
+        output_path = Mock(return_value=None)
+        rpc_names = {files["rpcFixture"], files["rpcTls"]}
+        mode_overrides = {}
+        volume = SimpleNamespace(f_bavail=10737623040 // 4096, f_frsize=4096, f_bsize=4096)
+        directory = SimpleNamespace(st_dev=7, st_uid=12, st_mode=stat.S_IFDIR | 0o700)
+        receipt = SimpleNamespace(st_dev=7)
+        profile_info = SimpleNamespace(st_dev=7)
+
+        def fixture_stat(path, *_):
+            if path.name == "inputs.private.json":
+                return receipt
+            if path.name == files["runProfile"]:
+                return profile_info
+            size = private_sizes[path.name] if path.name in private_sizes else len(contents[path.name])
+            return SimpleNamespace(st_size=size, st_mode=stat.S_IFREG | mode_overrides.get(path.name, 0o600))
+
+        stat_file = Mock(side_effect=fixture_stat)
         check_paths, check_sources, launch, save = (Mock() for _ in range(4))
         stdout = io.StringIO()
+        selected_sys = SimpleNamespace(argv=argv, platform="darwin")
+        clock = SimpleNamespace(wall_ms=1001000, monotonic=10)
         with patch.dict(main.__globals__, {
-                "sys": SimpleNamespace(argv=argv, platform="darwin"),
-                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12),
+                "sys": selected_sys,
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12,
+                                      statvfs=Mock(return_value=volume)),
+                "time": SimpleNamespace(monotonic=lambda: clock.monotonic, time_ns=lambda: clock.wall_ms * 1000000),
+                "optional_lstat": output_path,
                 "checked": read, "checked_stat": stat_file, "binary_pin": Mock(return_value=runtime),
                 "verify_sources": check_sources, "fixture_paths": check_paths, "bounded_stage": launch, "save": save,
         }), patch.object(Path, "is_dir", return_value=True), \
                 patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=12, st_mode=0o700)), \
+                patch.object(Path, "lstat", return_value=directory), \
                 patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", stdout):
             main()
             report = json.loads(stdout.getvalue())
             self.assertEqual(report["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
+            self.assertEqual(report["executionMode"], "--execute-candidate")
+            self.assertEqual(report["spendingRequiredFreeBytes"], "10737623040")
+            self.assertEqual(report["spendingAvailableFreeBytes"], "10737623040")
+            self.assertEqual(report["spendingShortfallBytes"], "0")
+            self.assertIs(report["spendingCapacityFitsAtCheck"], True)
+            self.assertEqual(report["spendingFixtureDeviceObservation"], "MATCH")
+            self.assertIsNone(report["retainedFundingReservedMs"])
+            self.assertIs(report["fundingWindowFitsAtCheck"], True)
             self.assertEqual(report["manifestPin"], pin(raw))
             self.assertEqual(report["sourcePinsSha256"], pin(encode(rows[::-1]))["sha256"])
             self.assertEqual(report["checkedTextFixtures"], len(text_inputs))
+            self.assertEqual(report["preflightPayloadBytes"], len(preflight_bytes))
+            probe_sizes = report["maximumProbePayloadBytes"]
+            provider_keys = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply",
+                             "ledgerProfile", "signerProfile", "providerProfile", "providerJournalProfile",
+                             "providerActivation")
+            selections = {"ledger-before": provider_keys,
+                          "service-negatives": (*provider_keys, "negativeProfile"),
+                          "observer-preparation": ("providerProfile", "providerActivation", "observerPreparation")}
+            self.assertEqual(probe_sizes, {
+                name: len(json.dumps({"version": 1, "maximumOpenMs": 5000,
+                                      "selection": {key: text_inputs[key].decode("utf-8") for key in keys}},
+                                     ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+                for name, keys in selections.items()
+            })
             self.assertEqual(report["applicationProgramsExecuted"], 0)
+            self.assertTrue(report["runtimeElfHeaderChecked"])
             self.assertTrue(report["privateFixtureMetadataChecked"])
             self.assertFalse(report["privateFixtureContentsChecked"])
-            self.assertEqual({call.args[0].name for call in stat_file.call_args_list}, set(private_sizes))
+            self.assertEqual({call.args[0].name for call in stat_file.call_args_list},
+                             set(private_sizes) | rpc_names | {files["runProfile"]})
             self.assertEqual({call.args[0].name for call in read.call_args_list}, set(contents))
             check_sources.assert_called_once_with(repo, rows)
             check_paths.assert_called_once_with(scratch, text_inputs)
+
+            for root_device, file_device, observation in ((7, 8, "FILE_DEVICE_DIFFERS"), (8, 7, "OTHER_DIRECTORY_DEVICE")):
+                scratch_info = SimpleNamespace(**{**vars(directory), "st_dev": root_device})
+                with self.subTest(observation=observation), patch.object(profile_info, "st_dev", file_device), \
+                        patch.object(Path, "lstat", lambda path: scratch_info if path == scratch else directory):
+                    stdout.seek(0); stdout.truncate()
+                    main()
+                    observed = json.loads(stdout.getvalue())
+                    self.assertEqual(observed["spendingFixtureDeviceObservation"], observation)
+                    self.assertIs(observed["spendingCapacityFitsAtCheck"], True)
+                    self.assertEqual(observed["applicationProgramsExecuted"], 0)
+                    self.assertEqual(observed["productAcceptance"], "NOT_ESTABLISHED")
+                    for operation in (mkdir, save, launch):
+                        operation.assert_not_called()
+
+            exact_limits = {
+                "maxCommands": 106, "maxLineBytes": len(long_command) - 1,
+                "maxInputBytes": len(text_inputs["commands"]), "maxOutputBytes": len(text_inputs["runReplies"]),
+            }
+            valid_selection = ("--check-candidate", "exact", exact_limits)
+            refused_selections = [(mode, key, {**exact_limits, key: limit - 1})
+                                  for mode in ("--check-candidate", "--execute-candidate")
+                                  for key, limit in exact_limits.items()]
+            selected_sys.platform = "linux"
+            for mode, case, limits in (valid_selection, *refused_selections):
+                with self.subTest(mode=mode, limit=case):
+                    profile = json.loads(text_inputs["runProfile"])
+                    profile["limits"] = limits
+                    changed = encode(profile)
+                    new_manifest = json.loads(raw)
+                    new_manifest["fixturePins"]["runProfile"] = pin(changed)
+                    contents[files["runProfile"]] = changed
+                    contents["manifest.private.json"] = encode(new_manifest)
+                    argv[1], argv[-1] = mode, pin(contents["manifest.private.json"])["sha256"]
+                    if case == "exact":
+                        main()
+                    else:
+                        with self.assertRaises(ValueError):
+                            main()
+            contents[files["runProfile"]] = text_inputs["runProfile"]
+            contents["manifest.private.json"] = raw
+            argv[1], argv[-1] = "--check-candidate", pin(raw)["sha256"]
 
             for name in ("commands", "rpcFixture"):
                 with self.subTest(changed_fixture=name):
@@ -348,6 +779,45 @@ class ExchangeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 main()
             private_sizes["credential.bin"] += 1
+            selected_sys.platform = "linux"
+            for mode in ("--check-candidate", "--execute-candidate"):
+                argv[1] = mode
+                for name in sorted(rpc_names):
+                    with self.subTest(mode=mode, file=name):
+                        mode_overrides[name] = 0o2600
+                        read.reset_mock()
+                        with self.assertRaises(ValueError):
+                            main()
+                        read.assert_called_once_with(scratch / "manifest.private.json", scope["MANIFEST_CAP"], True)
+                        del mode_overrides[name]
+                with self.subTest(mode=mode, refusal="wire cap"), \
+                        patch.dict(main.__globals__, {"PREFLIGHT_INPUT_CAP": len(preflight_bytes) - 1}), \
+                        self.assertRaises(ValueError):
+                    main()
+                for stage, size in probe_sizes.items():
+                    with self.subTest(mode=mode, stage=stage), \
+                            patch.dict(scope["PROBE_INPUT_CAPS"], {stage: size - 1}), self.assertRaises(ValueError):
+                        main()
+                invalid_text = b"\xff"
+                invalid_manifest = json.loads(raw)
+                invalid_manifest["fixturePins"]["commands"] = pin(invalid_text)
+                contents[files["commands"]] = invalid_text
+                contents["manifest.private.json"] = encode(invalid_manifest)
+                argv[-1] = pin(contents["manifest.private.json"])["sha256"]
+                with self.subTest(mode=mode, refusal="UTF-8"), self.assertRaises(UnicodeDecodeError):
+                    main()
+                contents[files["commands"]] = text_inputs["commands"]
+                contents["manifest.private.json"] = raw
+                argv[-1] = pin(raw)["sha256"]
+            short_manifest = json.loads(raw)
+            short_manifest["totalMs"] = 250 + scope["BUYER_SERVICE_PAUSE_MS"]
+            contents["manifest.private.json"] = encode(short_manifest)
+            argv[-1] = pin(contents["manifest.private.json"])["sha256"]
+            for mode in ("--check-candidate", "--execute-candidate"):
+                argv[1] = mode
+                with self.subTest(mode=mode, refusal="funding and pacing reservation"), self.assertRaises(ValueError):
+                    main()
+            argv[1] = "--check-candidate"
             duplicate = b'{"version":11,' + raw[1:]
             contents["manifest.private.json"] = duplicate
             argv[-1] = pin(duplicate)["sha256"]
@@ -355,6 +825,372 @@ class ExchangeTests(unittest.TestCase):
                 main()
             for operation in (mkdir, save, launch):
                 operation.assert_not_called()
+
+            contents["manifest.private.json"] = raw
+            argv[-1] = pin(raw)["sha256"]
+            for now_ms in (997999, 1004100, 1010000):
+                with self.subTest(now_ms=now_ms):
+                    clock.wall_ms = now_ms
+                    stdout.seek(0); stdout.truncate()
+                    stages = []
+                    main(stages.append)
+                    self.assertIs(json.loads(stdout.getvalue())["fundingWindowFitsAtCheck"], False)
+                    argv[1] = "--execute-candidate"
+                    with self.assertRaises(ValueError):
+                        main(stages.append)
+                    self.assertEqual(stages[-1], "FUNDING_WINDOW")
+                    argv[1] = "--check-candidate"
+            for operation in (mkdir, save, launch):
+                operation.assert_not_called()
+            clock.wall_ms = 1001000
+            with patch.object(volume, "f_bavail", volume.f_bavail + 1):
+                stdout.seek(0); stdout.truncate()
+                main()
+                surplus = json.loads(stdout.getvalue())
+                self.assertIs(surplus["spendingCapacityFitsAtCheck"], True)
+                self.assertEqual(surplus["spendingAvailableFreeBytes"], str(10737623040 + 4096))
+                self.assertEqual(surplus["spendingShortfallBytes"], "0")
+            with patch.object(volume, "f_bavail", volume.f_bavail - 1):
+                stdout.seek(0); stdout.truncate()
+                main()
+                short = json.loads(stdout.getvalue())
+                self.assertIs(short["spendingCapacityFitsAtCheck"], False)
+                self.assertEqual(short["spendingAvailableFreeBytes"], str(10737623040 - 4096))
+                self.assertEqual(short["spendingShortfallBytes"], "4096")
+                argv[1] = "--execute-candidate"
+                stages = []
+                with self.assertRaises(ValueError):
+                    main(stages.append)
+                self.assertEqual(stages[-1], "SPENDING_CAPACITY")
+                argv[1] = "--check-candidate"
+            for field in ("f_frsize", "f_bsize"):
+                with patch.object(volume, field, 2048):
+                    stdout.seek(0); stdout.truncate()
+                    main()
+                    half = json.loads(stdout.getvalue())
+                    self.assertIs(half["spendingCapacityFitsAtCheck"], False)
+                    self.assertEqual(half["spendingAvailableFreeBytes"], str(10737623040 // 2))
+                    self.assertEqual(half["spendingShortfallBytes"], str(10737623040 // 2))
+            for obj, name, value in ((directory, "st_dev", 8), (volume, "f_bavail", -1),
+                                     (volume, "f_frsize", 0), (volume, "f_bsize", 0),
+                                     (volume, "f_bavail", 2**51)):
+                with patch.object(obj, name, value), self.assertRaises(ValueError):
+                    main()
+            for operation in (mkdir, save, launch):
+                operation.assert_not_called()
+            stdout.seek(0); stdout.truncate()
+            output_path.side_effect = [None, SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)]
+            with self.assertRaises(ValueError):
+                main()
+            self.assertEqual(stdout.getvalue(), "")
+            mkdir.assert_not_called()
+
+            argv[1] = "--execute-candidate"
+            output_path.side_effect = None
+            mkdir.side_effect = FileExistsError
+            with self.assertRaises(FileExistsError):
+                main()
+            mkdir.assert_called_once_with(mode=0o700)
+            save.assert_not_called()
+            launch.assert_not_called()
+
+            mkdir.side_effect = None
+            with patch.object(receipt, "st_dev", 8):
+                stages = []
+                with self.assertRaises(ValueError):
+                    main(stages.append)
+                self.assertEqual(stages[-1], "STORAGE_DEVICE")
+                save.assert_called_once()
+                launch.assert_not_called()
+            save.reset_mock()
+
+            def delay_input_receipt(*_args):
+                clock.monotonic += 4
+
+            save.side_effect = delay_input_receipt
+            stages = []
+            with self.assertRaises(ValueError):
+                main(stages.append)
+            self.assertEqual(stages[-2:], ["STORAGE_DEVICE", "FUNDING_WINDOW"])
+            save.assert_called_once()
+            launch.assert_not_called()
+
+    def test_retained_funding_budget_must_fit_before_writing_or_launching(self):
+        scope = runpy.run_path(str(HARNESS))
+        main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
+        mode, fixture = (scope[name] for name in ("SPV_MODE", "SPV_FIXTURE"))
+        runtime = pin(b"runtime")
+        data = {
+            **{name: b"fixture" for name in scope["CAPS"]},
+            **buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]),
+            **timing_fixture_data(encode, 250),
+            fixture: encode({"selection": {"commitmentMomentumHeight": 42},
+                             "configuration": {"childTimeoutMs": 200},
+                             "commitmentMomentumHash": "b" * 64}),
+        }
+        # Two observer children, 3000 ms of observer overhead, 250 ms
+        # for funding and the existing 1050 ms admission pause.
+        reserved_ms = 2 * 200 + 3000 + 250 + 1050
+        manifest = {"version": 11, "node": {"path": "/selected/node", **runtime},
+                    "repository": str(HARNESS.resolve().parents[1]), "sourcePins": [],
+                    "fixturePins": {fixture: pin(data[fixture])}, "totalMs": reserved_ms}
+        argv = ["runner", "--check-candidate", "/owned/manifest.private.json", "--manifest-sha256", "0" * 64]
+        launch, save = Mock(), Mock()
+        with patch.dict(main.__globals__, {
+                "sys": SimpleNamespace(argv=argv, platform="linux"),
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": "/owned"}),
+                "read_manifest": Mock(return_value=(manifest, pin(b"manifest"))),
+                "optional_lstat": Mock(return_value=None),
+                "binary_pin": Mock(return_value=runtime), "verify_sources": Mock(),
+                "read_fixture_inputs": Mock(return_value=(data, ())),
+                "spending_available_bytes": Mock(return_value=10737623040),
+                "spending_device_observation": Mock(return_value="MATCH"),
+                "bounded_stage": launch, "save": save,
+        }), patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", io.StringIO()) as stdout:
+            for flag in ("--check-candidate", mode, "--execute-candidate"):
+                argv[1] = flag
+                with self.subTest(flag=flag), self.assertRaises(ValueError):
+                    main()
+            self.assertEqual(stdout.getvalue(), "")
+            manifest["totalMs"] += 1
+            argv[1] = "--check-candidate"
+            main()
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report["executionMode"], mode)
+            self.assertEqual(report["retainedFundingReservedMs"], reserved_ms)
+            self.assertEqual(report["applicationProgramsExecuted"], 0)
+            for operation in (mkdir, save, launch):
+                operation.assert_not_called()
+
+    def test_admission_rejects_impossible_fixture_windows_before_creating_evidence(self):
+        scope = runpy.run_path(str(HARNESS))
+        main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
+        runtime = pin(b"runtime")
+        manifest = {"version": 11, "node": {"path": "/selected/node", **runtime},
+                    "repository": str(HARNESS.resolve().parents[1]), "sourcePins": [],
+                    "fixturePins": {}, "totalMs": 15000}
+        argv = ["runner", "--check-candidate", "/owned/manifest.private.json", "--manifest-sha256", "0" * 64]
+        base = {**{name: b"{}" for name in scope["CAPS"]},
+                **buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"])}
+        fixtures = Mock()
+        launch, save = Mock(), Mock()
+        stdout = io.StringIO()
+        windows = (
+            ("purchase expiry", {**FUNDING_WINDOW, "purchaseExpiresAtMs": 1000050}, 1000),
+            ("attestation expiry", {**FUNDING_WINDOW, "maximumInitialAgeSeconds": 20}, 8000),
+            ("maximum initial age", FUNDING_WINDOW, 6000),
+        )
+        with patch.dict(main.__globals__, {
+                "sys": SimpleNamespace(argv=argv, platform="linux"),
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": "/owned"}),
+                "read_manifest": Mock(return_value=(manifest, pin(b"manifest"))),
+                "optional_lstat": Mock(return_value=None),
+                "binary_pin": Mock(return_value=runtime), "verify_sources": Mock(),
+                "read_fixture_inputs": fixtures, "bounded_stage": launch, "save": save,
+                "spending_available_bytes": Mock(return_value=10737623040),
+                "spending_device_observation": Mock(return_value="MATCH"),
+                "checked": Mock(side_effect=AssertionError("unexpected child evidence read")),
+        }), patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", stdout):
+            for name, window, limit_ms in windows:
+                fixtures.return_value = ({**base, **timing_fixture_data(encode, limit_ms, window)}, ())
+                for mode in ("--check-candidate", "--execute-candidate"):
+                    argv[1] = mode
+                    with self.subTest(window=name, mode=mode), self.assertRaises(ValueError):
+                        main()
+                fixtures.return_value = ({**base, **timing_fixture_data(encode, limit_ms - 1, window)}, ())
+                argv[1] = "--check-candidate"
+                with self.subTest(window=name, fits=True):
+                    stdout.seek(0); stdout.truncate()
+                    main()
+                    self.assertEqual(json.loads(stdout.getvalue())["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
+            for operation in (mkdir, save, launch):
+                operation.assert_not_called()
+
+    def test_preflight_wire_limit_counts_encoded_bytes(self):
+        encode_payload = runpy.run_path(str(HARNESS))["encode_preflight_payload"]
+        inputs = {"commands": 'é\n"'.encode("utf-8")}
+        expected = '{"commands":"é\\n\\""}'.encode("utf-8")
+        with patch.dict(encode_payload.__globals__, {"PREFLIGHT_INPUT_CAP": len(expected)}):
+            self.assertEqual(encode_payload(inputs), expected)
+        with patch.dict(encode_payload.__globals__, {"PREFLIGHT_INPUT_CAP": len(expected) - 1}), \
+                self.assertRaises(ValueError):
+            encode_payload(inputs)
+
+    def test_probe_wire_limit_counts_utf8_bytes_including_the_deadline_envelope(self):
+        scope = runpy.run_path(str(HARNESS))
+        frame = scope["probe_payload_parts"]
+        selection = {"commands": '"café" 🙂\n'}
+        selection_bytes = scope["encode_probe_selection"](selection)
+        expected = r'{"version":1,"maximumOpenMs":120000,"selection":{"commands":"\"café\" 🙂\n"}}'.encode("utf-8")
+        for stage in scope["PROBE_INPUT_CAPS"]:
+            with self.subTest(stage=stage):
+                with patch.dict(scope["PROBE_INPUT_CAPS"], {stage: len(expected)}):
+                    parts = frame(stage, selection_bytes, 120000)
+                    self.assertIs(parts[1], selection_bytes)
+                    self.assertEqual(sum(map(len, parts)), len(expected))
+                    self.assertEqual(b"".join(parts), expected)
+                    self.assertEqual(json.loads(b"".join(frame(stage, selection_bytes, 300)))["selection"], selection)
+                with patch.dict(scope["PROBE_INPUT_CAPS"], {stage: len(expected) - 1}), self.assertRaises(ValueError):
+                    frame(stage, selection_bytes, 120000)
+        for invalid_budget in (True, 1.5, 0, 120001):
+            with self.subTest(invalid_budget=invalid_budget), self.assertRaises(ValueError):
+                frame("ledger-before", selection_bytes, invalid_budget)
+
+    def test_buyer_transcript_requires_the_unanswered_close_and_deferred_receipts(self):
+        scope = runpy.run_path(str(HARNESS))
+        capture = scope["capture_buyer_transcript"]
+        template = scope["EXECUTION_RECEIPT_TEMPLATE"]
+        data = buyer_transcript_data(template)
+        commands, replies = capture(data, {})
+        self.assertEqual((len(commands), len(replies)), (106, 105))
+        self.assertEqual(commands[-1], CLOSE_COMMAND)
+        self.assertEqual(b"".join(commands), data["commands"])
+        self.assertEqual(b"".join(replies), data["runReplies"])
+        for name, raw in (
+            ("commands", b"".join(commands[:-1])),
+            ("commands", b"".join(commands[:-1]) + SUBMIT_COMMAND),
+            ("runReplies", data["runReplies"].replace(template, b"sha256:" + b"b" * 64, 1)),
+            ("runReplies", data["runReplies"][:-1]),
+            ("recoveryReply", data["recoveryReply"] * 2),
+        ):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                capture({**data, name: raw}, {})
+
+    def test_buyer_transcript_rejects_malformed_object_frames(self):
+        scope = runpy.run_path(str(HARNESS))
+        capture = scope["capture_buyer_transcript"]
+        data = buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"])
+        variants = (
+            ("commands", b'no object\n' + data["commands"].partition(b"\n")[2]),
+            ("commands", data["commands"].replace(b"\n", b"\r\n", 1)),
+            ("commands", data["commands"].replace(b"\n", b"\r", 1)),
+            ("runReplies", b'[]\n' + data["runReplies"][3:]),
+            ("runReplies", b'\n' + data["runReplies"][3:]),
+            ("runReplies", b'{"v":"\xff"}\n' + data["runReplies"][3:]),
+            ("runReplies", b'{"v":{"x":1,"x":2}}\n' + data["runReplies"][3:]),
+            ("runReplies", b'{"v":NaN}\n' + data["runReplies"][3:]),
+            ("recoveryReply", data["recoveryReply"].replace(b'{', b'[', 1)),
+        )
+        for name, raw in variants:
+            with self.subTest(name=name, invalid_frame=raw.partition(b"\n")[0][:30]), self.assertRaises(ValueError):
+                capture({**data, name: raw}, {})
+
+    def test_acceptance_children_share_the_fixed_websocket_package_profile(self):
+        environment = runpy.run_path(str(HARNESS))["acceptance_child_environment"]
+        with patch.dict("os.environ", {"NODE_OPTIONS": "--enable-source-maps", "WS_NO_BUFFER_UTIL": ""}):
+            actual = environment(Path("/reviewed/node/bin/node"), Path("/owned"))
+        self.assertEqual(actual, {
+            "PATH": "/reviewed/node/bin", "LANG": "C", "TZ": "UTC", "TMPDIR": "/owned",
+            "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": "/owned",
+            "WS_NO_BUFFER_UTIL": "1", "WS_NO_UTF_8_VALIDATE": "1",
+        })
+
+    def test_manifest_preparation_binds_the_reviewed_plan_and_supplied_pins(self):
+        scope = runpy.run_path(str(HARNESS))
+        prepare, pin, encode = (scope[name] for name in ("prepare_candidate_manifest", "pin", "canonical_line"))
+        repo = Path("/reviewed")
+        text_pins = {name: pin(name.encode()) for name in scope["CAPS"]}
+        private_pins = {name: pin(bytes(minimum)) for name, (minimum, _) in scope["PRIVATE_FIXTURE_SIZES"].items()}
+        rows = [{"path": "package.json", **pin(b"source")}]
+        selection = dict(version=1, sourcePinsSha256=pin(encode(rows))["sha256"],
+                         node={"path": "/selected/node", **pin(b"node")}, fixturePins={**text_pins, **private_pins},
+                         bootstrapMs=1000, totalMs=60000)
+        source_plan = Mock(return_value=rows)
+        runtime, file_read, launch = (Mock() for _ in range(3))
+        with patch.dict(prepare.__globals__, {"source_pin_plan": source_plan, "binary_pin": runtime, "checked": file_read,
+                                             "bounded_stage": launch}):
+            raw = prepare(repo, selection)
+            self.assertEqual(raw, prepare(repo, selection))
+            manifest = json.loads(raw)
+            self.assertEqual(manifest, {"version": scope["MANIFEST_VERSION"], "repository": str(repo), "sourcePins": rows,
+                **{key: selection[key] for key in ("node", "fixturePins", "bootstrapMs", "totalMs")}})
+            scope["validate_manifest"](manifest)
+            source_plan.assert_called_with(repo)
+            for changed in (
+                {**selection, "sourcePinsSha256": "0" * 64},
+                {**selection, "fixturePins": text_pins},
+                {**selection, "fixturePins": {**selection["fixturePins"], "credential": pin(b"wrong")}},
+                {**selection, "node": {"path": "relative", **pin(b"node")}},
+                {**selection, "bootstrapMs": True},
+                {**selection, "totalMs": scope["BUYER_SERVICE_PAUSE_MS"]},
+            ):
+                with self.subTest(keys=changed.keys()), self.assertRaises(ValueError):
+                    prepare(repo, changed)
+            source_plan.return_value = [{"path": "package.json", **pin(b"changed source")}]
+            with self.assertRaises(ValueError):
+                prepare(repo, selection)
+            for operation in (runtime, file_read, launch):
+                operation.assert_not_called()
+
+    def test_rpc_launcher_refuses_an_opened_descriptor_with_multiple_links(self):
+        scope = runpy.run_path(str(HARNESS))
+        rpc_type = scope["RpcFixtureProcess"]
+        pin = {"bytes": 64, "sha256": "a" * 64}
+        scratch = Path("/owned")
+        fixture = rpc_type(scratch, 10, pin, {"/": 1})
+        files = {}
+        info = SimpleNamespace(st_dev=1, st_ino=2, st_uid=3, st_mode=stat.S_IFREG | 0o600,
+                               st_size=64, st_mtime_ns=4, st_nlink=1)
+        checked_stat = Mock(return_value=info)
+        opened, closed, launch = Mock(return_value=5), Mock(), Mock()
+        port = SimpleNamespace(open=opened, close=closed,
+                               fstat=lambda _fd: SimpleNamespace(**{**vars(info), "st_nlink": 2}),
+                               O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)
+        with patch.dict(rpc_type.start.__globals__, {
+                "checked_stat": checked_stat, "os": port, "subprocess": SimpleNamespace(Popen=launch),
+                "fresh_file": lambda path: capture_file(files, path.name),
+        }):
+            try:
+                with self.assertRaises(ValueError):
+                    fixture.start("node", Path("/repo"), scratch, {}, [], {}, {"rpcFixture": pin, "rpcTls": pin},
+                                  before_launch=lambda: self.fail("unexpected launch admission"))
+            finally:
+                fixture.dispose()
+        checked_stat.assert_called_once_with(scratch / "rpc-fixture.json", scope["CAPS"]["rpcFixture"], True)
+        opened.assert_called_once_with(scratch / "rpc-fixture.json", port.O_NOFOLLOW | port.O_NONBLOCK)
+        closed.assert_called_once_with(5)
+        launch.assert_not_called()
+        report = json.loads(files["rpc-fixture.process.private.json"])
+        self.assertEqual(report["status"], "UNKNOWN")
+        self.assertFalse(report["launchEntered"])
+
+    def test_rpc_launcher_rechecks_admission_after_pins_and_releases_inputs_on_refusal(self):
+        scope = runpy.run_path(str(HARNESS))
+        pin = {"bytes": 64, "sha256": "a" * 64}
+        scratch = Path("/owned")
+        fixture = scope["RpcFixtureProcess"](scratch, 10, pin, {"/": 1})
+        files, events = {}, []
+        info = SimpleNamespace(st_dev=1, st_ino=2, st_uid=3, st_mode=stat.S_IFREG | 0o600,
+                               st_size=64, st_mtime_ns=4, st_nlink=1)
+        port = SimpleNamespace(open=Mock(side_effect=[5, 6]), close=events.append, fstat=lambda _: info,
+                               O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)
+        launch = Mock(side_effect=AssertionError("unexpected RPC launch"))
+
+        def runtime_pin(_node):
+            events.append("runtime")
+            return pin
+
+        def refuse():
+            events.append("admission")
+            raise ValueError("declared refusal")
+
+        with patch.dict(fixture.start.__globals__, {
+                "checked_stat": Mock(return_value=info), "os": port, "subprocess": SimpleNamespace(Popen=launch),
+                "fresh_file": lambda path: capture_file(files, path.name),
+                "verify_sources": lambda *_: events.append("sources"),
+                "binary_pin": runtime_pin, "time": SimpleNamespace(monotonic=lambda: 1),
+        }):
+            try:
+                with self.assertRaisesRegex(ValueError, "declared refusal"):
+                    fixture.start("node", Path("/repo"), scratch, {}, [], pin, {"rpcFixture": pin, "rpcTls": pin},
+                                  before_launch=refuse)
+            finally:
+                fixture.dispose()
+        self.assertEqual(events, ["sources", "runtime", "admission", 6, 5])
+        launch.assert_not_called()
+        report = json.loads(files["rpc-fixture.process.private.json"])
+        self.assertEqual(report["status"], "UNKNOWN")
+        self.assertFalse(report["launchEntered"])
 
     def simulate_rpc(self, chunks, exit_code=0):
         rpc_type = runpy.run_path(str(HARNESS))["RpcFixtureProcess"]
@@ -441,9 +1277,59 @@ class ExchangeTests(unittest.TestCase):
                     self.assertEqual(rpc.report["status"], "UNKNOWN")
                     rpc.child.stdin.close.assert_called_once_with()
 
+    def test_owned_rpc_does_not_accept_a_zero_exit_observed_after_the_deadline(self):
+        def chunks(rpc):
+            return [(100, rpc.ready), (100, rpc.checkpoint[len(rpc.ready):]),
+                    (100, rpc.terminal[len(rpc.checkpoint):]), (100, b""), (101, b"")]
+
+        rpc, _, patched = self.simulate_rpc(chunks)
+        now = 0
+
+        def late_wait(*, timeout):
+            nonlocal now
+            self.assertEqual(timeout, rpc.deadline)
+            now = rpc.deadline
+            rpc.child.poll.return_value = 0
+            return 0
+
+        rpc.child.wait.side_effect = late_wait
+        with patched:
+            rpc.finish.__globals__["time"].monotonic = lambda: now
+            rpc.observe(rpc.ready, rpc.deadline, closing=False)
+            rpc.report["readyMatched"] = True
+            rpc.observe_funding()
+            with self.assertRaises(ValueError):
+                rpc.finish()
+            rpc.dispose()
+            self.assertEqual(rpc.report["status"], "UNKNOWN")
+            self.assertEqual(rpc.report["childExit"], 0)
+            self.assertFalse(rpc.report["childObservedLive"])
+            rpc.child.wait.assert_called_once()
+            rpc.child.stdin.close.assert_called_once_with()
+
+    def test_purchase_terms_keep_integer_units_and_exact_decimal_amounts(self):
+        capture = runpy.run_path(str(HARNESS))["read_fixture_purchase_terms"]
+
+        def selected(units, amount):
+            terms = {"totalUnits": units, "requirement": {"amount": amount}}
+            return capture({"purchaseExpectationJson": json.dumps({"terms": terms})})
+
+        for units, amount in ((100, "1"), (125, "12345678901234567890"), (9007199254740991, "9" * 77)):
+            with self.subTest(units=units, amount=amount):
+                terms = selected(units, amount)
+                self.assertEqual(terms["totalUnits"], units)
+                self.assertEqual(terms["requirement"]["amount"], amount)
+        for units in (True, 99, 100.0, "100", 9007199254740992):
+            with self.subTest(units=units), self.assertRaises(ValueError):
+                selected(units, "1")
+        for amount in (True, 1, "0", "05", "1.0", "1e2", "1\n", "9" * 78):
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                selected(100, amount)
+
     def test_ledger_stage_binds_ledger_intake_and_payer_to_the_selected_original(self):
         stage = runpy.run_path(str(HARNESS))["ledger_stage"]
         preflight = {
+            "totalUnits": 125, "amount": "12345678901234567890",
             "signerSelectionDigest": "1" * 64,
             "budgetSelectionDigest": "2" * 64,
             "ledgerSelectionDigest": "3" * 64,
@@ -452,12 +1338,15 @@ class ExchangeTests(unittest.TestCase):
             "purchaseRequirementsSha256": "6" * 64,
             "paymentPayloadSha256": "7" * 64,
             "fundingCheckpointSha256": "a" * 64,
+            "expectedGrantQueryRecordSha256": "e" * 64,
+            "expectedSignerHistoryDigest": "1" * 64,
         }
         receipt = {
             "version": 6, "status": "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
             "selectionDigest": preflight["signerSelectionDigest"],
             "providerSelectionDigest": preflight["providerSelectionDigest"],
             "snapshotAtomicAcrossStores": False, "authority": "NONE",
+            "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
             "providerIntake": {
                 "status": "PROVIDER_ORIGINAL_INTAKE_MATCHED", "originals": 1,
                 "transactionHash": preflight["transactionHash"], "boundRowDigest": "sha256:" + "8" * 64,
@@ -467,8 +1356,13 @@ class ExchangeTests(unittest.TestCase):
                 "atomicSnapshot": True, "storeCloseReturned": True, "authority": "NONE",
             },
             "ledger": {"status": "LEDGER_OBSERVATION_MATCHED",
+                       "ledgerAcceptanceVersion": 1, "mayDispatchService": False,
+                       "serviceDelivery": "NOT_ESTABLISHED",
+                       "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
                        "selectionDigest": preflight["ledgerSelectionDigest"], "storeCloseReturned": True,
                        "authority": "NONE", "grants": 1, "requests": 100, "successfulExecutions": 100,
+                       "totalUnits": 125, "consumedUnits": 100, "availableUnits": 25, "heldUnits": 0,
+                       "revision": 401, "ledgerDigest": "d" * 64, "executionDigest": "e" * 64,
                        "physicalRelease": "NOT_ESTABLISHED", "atomicSnapshot": True,
                        "receiptCodesDigest": "c" * 64},
             "payerHistory": {
@@ -478,27 +1372,87 @@ class ExchangeTests(unittest.TestCase):
                 "storeCloseReturned": True, "authority": "NONE",
             },
             "spending": {"status": "SPENDING_OBSERVATION_MATCHED", "storeCloseReturned": True,
+                         "spendingAcceptanceVersion": 1, "spendingDigest": "2" * 64,
+                         "revision": 2, "observationDay": 12,
+                         "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
                          "selectionDigest": preflight["signerSelectionDigest"],
                          "budgetSelectionDigest": preflight["budgetSelectionDigest"], "authority": "NONE",
                          "records": 1, "spent": 1, "unresolved": 0, "physicalRelease": "NOT_ESTABLISHED",
+                         "totalExposure": preflight["amount"], "dailyExposure": "0",
                          "atomicSnapshot": False, "daySource": "RECORDED_HISTORY_ONLY",
                          "mayPrepareFunding": False, "mayDispatchService": False},
             "signer": {"status": "SIGNED_HISTORY_OBSERVATION_MATCHED", "sharedExistingFileOwner": True,
-                       "grantQueryRecordSha256": "e" * 64,
+                       "signerAcceptanceVersion": 1, "historyDigest": preflight["expectedSignerHistoryDigest"],
+                       "grantQueryRecordSha256": preflight["expectedGrantQueryRecordSha256"],
                        "storeCloseReturned": True, "existingFileProfile": "GRANT_RECOVERY_V1",
                        "agePolicyCheckedByOwner": True, "authority": "NONE", "mayStartPayment": False,
                        "automaticRetry": False, "maySignPayment": False, "mayDispatchFunding": False,
                        "mayDispatchService": False, "physicalRelease": "NOT_ESTABLISHED",
                        "signatureValidation": "NOT_PERFORMED", "signerResponseLoss": "NOT_ESTABLISHED"},
         }
+        def read_report(_path, cap, private):
+            raw = stage.__globals__["canonical_line"](receipt)
+            self.assertTrue(private)
+            self.assertLessEqual(len(raw), cap)
+            return raw
+
         ports = {"verify_sources": Mock(), "binary_pin": Mock(return_value={}),
-                 "bounded_stage": Mock(), "checked": lambda *_: json.dumps(receipt).encode()}
+                 "bounded_stage": Mock(), "checked": read_report}
         with patch.dict(stage.__globals__, ports):
-            inputs = (Path("/node"), Path("/repo"), Path("/out"), b"", 5, {}, "ledger-before", {}, [], preflight)
-            self.assertEqual(stage(*inputs), receipt)
+            def probe(name):
+                return stage(Path("/node"), Path("/repo"), Path("/out"), b"", 5, {}, name, {}, [], preflight)
+
+            for daily in ("0", preflight["amount"]):
+                receipt["spending"]["dailyExposure"] = daily
+                self.assertEqual(probe("ledger-before"), receipt)
+                self.assertEqual(probe("ledger-after"), receipt)
+            for record, field in (("signer", "historyDigest"), ("spending", "spendingDigest"),
+                                  ("spending", "revision"), ("spending", "observationDay")):
+                value = receipt[record].pop(field)
+                for name in ("ledger-before", "ledger-after"):
+                    with self.subTest(name=name, missing=field), self.assertRaises(ValueError):
+                        probe(name)
+                receipt[record][field] = value
+            for record in (receipt, receipt["ledger"], receipt["signer"], receipt["spending"]):
+                record["unselected"] = "extra"
+                with self.assertRaises(ValueError):
+                    probe("ledger-after")
+                del record["unselected"]
+            # A second debit for the replay must fail even if the balance still adds up.
+            receipt["ledger"].update(consumedUnits=101, availableUnits=24)
+            with self.assertRaises(ValueError):
+                probe("ledger-after")
+            receipt["ledger"].update(consumedUnits=100, availableUnits=25)
+            # An internally consistent balance for a different purchase also fails.
+            receipt["ledger"].update(totalUnits=126, availableUnits=26)
+            with self.assertRaises(ValueError):
+                probe("ledger-before")
+            receipt["ledger"].update(totalUnits=125, availableUnits=25)
             for record, field, replacement in (
                 ("ledger", "selectionDigest", "f" * 64),
+                ("ledger", "ledgerAcceptanceVersion", True),
+                ("ledger", "mayDispatchService", True),
+                ("ledger", "serviceDelivery", "CONFIRMED"),
                 ("ledger", "receiptCodesDigest", "invalid"),
+                ("ledger", "ledgerDigest", "invalid"),
+                ("ledger", "executionDigest", "invalid"),
+                ("ledger", "revision", False),
+                ("ledger", "grants", True),
+                ("ledger", "successfulExecutions", 100.0),
+                ("ledger", "heldUnits", False),
+                ("ledger", "heldUnits", 1),
+                ("ledger", "availableUnits", 0),
+                ("spending", "records", True),
+                ("spending", "spent", True),
+                ("spending", "unresolved", False),
+                ("spending", "totalExposure", "12345678901234567891"),
+                ("spending", "dailyExposure", "1"),
+                ("spending", "spendingDigest", "invalid"),
+                ("spending", "revision", 1),
+                ("spending", "revision", 9007199254740991),
+                ("spending", "observationDay", False),
+                ("spending", "observationDay", 2147483648),
+                ("spending", "G1Acceptance", "PASS"),
                 ("providerIntake", "transactionHash", "f" * 64),
                 ("providerIntake", "purchaseRequirementsSha256", "f" * 64),
                 ("providerIntake", "paymentPayloadSha256", "f" * 64),
@@ -508,16 +1462,64 @@ class ExchangeTests(unittest.TestCase):
                 ("payerHistory", "ownerEpoch", True),
                 ("payerHistory", "storeCloseReturned", False),
                 ("signer", "grantQueryRecordSha256", "invalid"),
+                ("signer", "grantQueryRecordSha256", "f" * 64),
+                ("signer", "historyDigest", "f" * 64),
             ):
                 with self.subTest(record=record, field=field):
                     expected = receipt[record][field]
                     receipt[record][field] = replacement
                     with self.assertRaises(ValueError):
-                        stage(*inputs)
+                        probe("ledger-before")
                     receipt[record][field] = expected
+            with patch.dict(stage.__globals__, {"checked": lambda *_: json.dumps(receipt).replace(
+                    '"consumedUnits": 100', '"consumedUnits": 101, "consumedUnits": 100').encode()}):
+                with self.assertRaises(ValueError):
+                    probe("ledger-after")
             del receipt["signer"]["grantQueryRecordSha256"]
             with self.assertRaises(ValueError):
-                stage(*inputs)
+                probe("ledger-before")
+
+    def test_retained_funding_observation_requires_the_original_and_exact_receipt(self):
+        scope = runpy.run_path(str(HARNESS))
+        observe, encode, pin = (scope[name] for name in ("observe_retained_funding", "canonical_line", "pin"))
+        original = {"serializedCheckpoint": '{"version":1}', "expectedPins": {"binding": {"paymentHash": "a" * 64}}}
+        evidence = dict(transactionHash="a" * 64, momentumHash="b" * 64, momentumHeight=42)
+        preparation = dict(attestation=dict(request=dict(unsignedFundingEvidence=dict(inclusionEvidence=evidence))))
+        selection = dict(selection={"commitmentMomentumHeight": 42}, configuration={"childTimeoutMs": 1000},
+                         commitmentMomentumHash="b" * 64)
+        data = {"observerPreparation": encode(preparation), scope["SPV_FIXTURE"]: encode(selection)}
+        node, repo, outdir = map(Path, ("/selected/node", "/repo", "/owned"))
+        stage = Mock()
+        save = Mock()
+
+        def receipt(path, limit, private):
+            self.assertEqual((path.name, limit, private), ("retained-funding-spv.stdout.private.json", 1024, True))
+            payload = stage.call_args.args[3]
+            self.assertEqual(json.loads(payload)["input"], {**original, "selection": selection["selection"]})
+            return (json.dumps(dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE",
+                                    inputSha256=pin(payload)["sha256"]), separators=(",", ":")) + "\n").encode()
+
+        with patch.dict(observe.__globals__, {"bounded_stage": stage, "checked": receipt, "save": save,
+                                             "time": SimpleNamespace(monotonic=lambda: 20)}):
+            observed = observe(node, repo, outdir, original, data, 30, {})
+            self.assertEqual(observed["maximumOpenMs"], 10000)
+            self.assertEqual(observed["inputPin"], pin(stage.call_args.args[3]))
+            self.assertEqual(observed["selectionPin"], pin(data[scope["SPV_FIXTURE"]]))
+            self.assertEqual(stage.call_args.args[4:], (30, {}, scope["SPV_STAGE"]))
+            save.assert_called_once_with(outdir / "retained-funding-spv.input.private.json",
+                                         {name: value for name, value in observed.items() if name != "result"})
+            for field, changed in (("transactionHash", "c" * 64), ("momentumHash", "d" * 64), ("momentumHeight", 43)):
+                stage.reset_mock()
+                evidence[field], previous = changed, evidence[field]
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    observe(node, repo, outdir, original, {**data, "observerPreparation": encode(preparation)}, 30, {})
+                stage.assert_not_called()
+                evidence[field] = previous
+            with self.assertRaises(ValueError):
+                observe(node, repo, outdir, original, data, 25, {})
+            stage.assert_not_called()
+            with patch.dict(observe.__globals__, {"checked": Mock(return_value=b'{}\n')}), self.assertRaises(ValueError):
+                observe(node, repo, outdir, original, data, 30, {})
 
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
@@ -561,6 +1563,226 @@ class ExchangeTests(unittest.TestCase):
                 self.assertFalse(report["outputEOF"])
                 self.assertTrue(report["childObservedLive"])
 
+    def test_successful_probes_require_stage_specific_terminal_diagnostics(self):
+        scope = runpy.run_path(str(HARNESS))
+        stage = scope["bounded_stage"]
+        warning = scope["sqlite_warning"](41)
+        for name, diagnostics, accepted in (
+            ("ledger-before", b"", True),
+            ("ledger-after", warning, True),
+            ("observer-preparation", warning, True),
+            ("service-negatives", b"", True),
+            ("ledger-before", b"API_CREDIT_LINUX_LEDGER_UNKNOWN\n", False),
+            ("ledger-after", scope["sqlite_warning"](42), False),
+            ("observer-preparation", warning * 2, False),
+            ("service-negatives", warning, False),
+            ("preflight", b"unexpected diagnostic\n", False),
+        ):
+            with self.subTest(name=name, accepted=accepted):
+                files, registered = {}, {}
+                result = b'{"status":"declared"}\n'
+                reads = {5: iter((result, b"")), 6: iter((diagnostics, b""))}
+                pipes = tuple(SimpleNamespace(fileno=lambda fd=fd: fd, close=Mock()) for fd in (4, 5, 6))
+
+                def fd_for(member):
+                    return member if type(member) is int else member.fileno()
+
+                def register(member, mode):
+                    fd = fd_for(member)
+                    registered[fd] = (SimpleNamespace(fd=fd, fileobj=member, data=None), mode)
+
+                selector = SimpleNamespace(register=register, unregister=lambda member: registered.pop(fd_for(member)),
+                                           get_map=lambda: registered, select=lambda _: [next(iter(registered.values()))],
+                                           close=registered.clear)
+                child = SimpleNamespace(pid=41, stdin=pipes[0], stdout=pipes[1], stderr=pipes[2],
+                                        wait=Mock(return_value=0), poll=Mock(return_value=0))
+                peer = None
+                if name in ("observer-preparation", "service-negatives"):
+                    peer = SimpleNamespace(require_running=Mock(), watch=Mock(), read_fds=lambda: set())
+                with patch.dict(stage.__globals__, {
+                    "subprocess": SimpleNamespace(Popen=Mock(return_value=child), PIPE=None),
+                    "selectors": SimpleNamespace(DefaultSelector=lambda: selector, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
+                    "os": SimpleNamespace(set_blocking=lambda *_: None, read=lambda fd, _: next(reads[fd]),
+                                          write=lambda _, remaining: len(remaining)),
+                    "time": SimpleNamespace(monotonic=lambda: 0),
+                    "fresh_file": lambda path: capture_file(files, path.name),
+                }), contextlib.nullcontext() if accepted else self.assertRaises(ValueError):
+                    stage("node", Path("/repo"), Path("/out"), b"{}", 5, {}, name, peer)
+                report = json.loads(files[name + ".process.private.json"])
+                self.assertEqual(report["status"], "BOUNDED_STAGE_PROCESS_PASS" if accepted else "UNKNOWN")
+                self.assertEqual(report["childExit"], 0)
+                self.assertTrue(report["outputEOF"])
+                self.assertEqual(files[name + ".stderr.private.bin"], diagnostics)
+                self.assertEqual(files[name + ".stdout.private.json"], result)
+                child.wait.assert_called_once()
+
+    def test_probe_budget_counts_evidence_setup_and_peer_check_before_launch(self):
+        scope = runpy.run_path(str(HARNESS))
+        stage = scope["bounded_stage"]
+        selection = b'{"declared":"selection"}'
+        for deadline, expected_ms in ((4, 2250), (1.7505, None)):
+            with self.subTest(deadline=deadline):
+                clock = SimpleNamespace(now=0)
+                files = {}
+                launch = Mock(side_effect=OSError("declared launch failure"))
+                frame = Mock(wraps=scope["probe_payload_parts"])
+                selector = SimpleNamespace(close=Mock())
+
+                def fresh(path):
+                    clock.now += 0.5
+                    return capture_file(files, path.name)
+
+                def check_peer():
+                    clock.now += 0.25
+
+                peer = SimpleNamespace(require_running=check_peer)
+                with patch.dict(stage.__globals__, {
+                    "fresh_file": fresh, "probe_payload_parts": frame,
+                    "encode_probe_selection": Mock(side_effect=AssertionError("unexpected probe serialization")),
+                    "time": SimpleNamespace(monotonic=lambda: clock.now),
+                    "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
+                    "selectors": SimpleNamespace(DefaultSelector=lambda: selector),
+                }), self.assertRaises(ValueError if expected_ms is None else OSError):
+                    stage("node", Path("/repo"), Path("/out"), selection,
+                          deadline, {}, "service-negatives", peer)
+                if expected_ms is None:
+                    launch.assert_not_called()
+                else:
+                    launch.assert_called_once()
+                    self.assertIs(frame.call_args.args[1], selection)
+                    self.assertEqual(frame.call_args.args[-1], expected_ms)
+                report = json.loads(files["service-negatives.process.private.json"])
+                self.assertEqual(report["launchEntered"], expected_ms is not None)
+                self.assertFalse(report["launchReturned"])
+                selector.close.assert_called_once()
+
+    def test_provider_close_accepts_only_its_marker_and_one_matching_sqlite_warning(self):
+        scope = runpy.run_path(str(HARNESS))
+        marker = b"ISSUED_PROVIDER_CLOSED\n"
+        warning = scope["sqlite_warning"](41)
+        for diagnostics, accepted in (
+            (marker, True), (warning + marker, True), (scope["sqlite_warning"](42) + marker, False),
+            (warning * 2 + marker, False), (marker + warning, False), (b"ISSUED_PROVIDER_HELD\n", False),
+        ):
+            with self.subTest(accepted=accepted, diagnostics=diagnostics):
+                provider = scope["ProviderProcess"]("node", Path("."), Path("."), {
+                    "closeCommand": b"declared close\n", "closeReply": b"declared closed\n",
+                }, 100, 5, {})
+                provider.child = SimpleNamespace(pid=41, poll=lambda: None, wait=Mock(return_value=0))
+                provider.report.update(activationMatched=True, repliesMatched=2, commandsWritten=1)
+                provider.control_fd = 6
+
+                def observed(closing):
+                    self.assertTrue(closing)
+                    self.assertEqual(provider.waiting, provider.plan["closeReply"])
+                    self.assertEqual(provider.writers.pop(6)["data"], provider.plan["closeCommand"])
+                    provider.waiting = None
+                    provider.errors.extend(diagnostics)
+                    provider.report.update(repliesMatched=3, commandsWritten=2)
+
+                with patch.object(provider, "observe", side_effect=observed), \
+                        patch.dict(provider.close.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0)}), \
+                        contextlib.nullcontext() if accepted else self.assertRaises(ValueError):
+                    provider.close()
+                self.assertEqual(provider.report["status"], "PROVIDER_PROCESS_PROTOCOL_PASS" if accepted else "UNKNOWN")
+                self.assertEqual(provider.report["childExit"], 0)
+                self.assertTrue(provider.report["outputEOF"])
+                self.assertEqual(bytes(provider.errors), diagnostics)
+
+    def test_provider_bootstrap_is_capped_at_the_launch_boundary(self):
+        provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
+        for now, expected in ((4.96875, "31"), (4.9995, None)):
+            with self.subTest(now=now):
+                plan = dict(startupReply=b"start\n", activationReply=b"active\n", closeReply=b"closed\n")
+                provider = provider_type("node", Path("."), Path("."), plan, 100, 5, {})
+                ports = Transcript([])
+                files = {}
+                launch = Mock(side_effect=OSError("declared launch failure"))
+                with patch.dict(provider.start.__globals__, {
+                    "fresh_file": lambda path: capture_file(files, path.name), "time": SimpleNamespace(monotonic=lambda: now),
+                    "os": SimpleNamespace(pipe=ports.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
+                                          close=ports.open_fds.remove),
+                    "subprocess": SimpleNamespace(Popen=launch, DEVNULL=None, PIPE=None),
+                }), self.assertRaises(ValueError if expected is None else OSError):
+                    try:
+                        provider.start(PROFILE, b"declared TLS")
+                    finally:
+                        provider.dispose()
+                self.assertFalse(ports.open_fds)
+                if expected is None:
+                    launch.assert_not_called()
+                else:
+                    self.assertEqual(launch.call_args.args[0][-2:], ["--bootstrap-ms", expected])
+                report = json.loads(files["provider.process.private.json"])
+                self.assertEqual(report["status"], "UNKNOWN")
+                self.assertIs(report["launchEntered"], expected is not None)
+
+    def test_provider_report_collision_precedes_pipe_and_process_acquisition(self):
+        provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
+        provider = provider_type("node", Path("."), Path("."), {}, 100, 5, {})
+        pipe, launch, save = Mock(), Mock(), Mock()
+        with patch.dict(provider.start.__globals__, {
+            "fresh_file": Mock(side_effect=FileExistsError), "save": save,
+            "time": SimpleNamespace(monotonic=lambda: 0), "os": SimpleNamespace(pipe=pipe),
+            "subprocess": SimpleNamespace(Popen=launch),
+        }), self.assertRaises(FileExistsError):
+            try:
+                provider.start(PROFILE, b"declared TLS")
+            finally:
+                provider.dispose()
+        for operation in (pipe, launch, save):
+            operation.assert_not_called()
+        self.assertFalse(provider.report["launchEntered"])
+
+    def test_provider_retains_observed_exit_when_closing_a_log_fails(self):
+        provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
+        provider = provider_type("node", Path("."), Path("."), {}, 100, 5, {})
+        files = {}
+        provider.report_reservation_entered = True
+        provider.report_file = capture_file(files, "provider.process.private.json")
+        provider.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", launchEntered=True, launchReturned=True)
+        log = SimpleNamespace(close=Mock(side_effect=OSError("declared log close failure")))
+        other_log = SimpleNamespace(close=Mock())
+        provider.logs = [other_log, log]
+        provider.fds.add(5)
+        child_stdout, child_stderr = SimpleNamespace(close=Mock()), SimpleNamespace(close=Mock())
+        provider.child = SimpleNamespace(poll=lambda: 0, stdout=child_stdout, stderr=child_stderr)
+        fd_close = Mock()
+        with patch.dict(provider.dispose.__globals__, {"os": SimpleNamespace(close=fd_close)}), \
+                self.assertRaises(OSError):
+            provider.dispose()
+        fd_close.assert_called_once_with(5)
+        for stream in (log, other_log, child_stdout, child_stderr):
+            stream.close.assert_called_once_with()
+        report = json.loads(files["provider.process.private.json"])
+        self.assertEqual(report["status"], "UNKNOWN")
+        self.assertTrue(report["cleanupOutcomeUnknown"])
+        self.assertEqual(report["childExit"], 0)
+        self.assertFalse(report["childObservedLive"])
+
+    def test_late_provider_readiness_cannot_write_the_activation_command(self):
+        provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
+        provider = provider_type("node", Path("."), Path("."), {}, 100, 5, {})
+        activation = b"declared activation"
+        ports = Transcript([("command", activation)])
+        ports.channels = {"command": (5, EVENT_WRITE)}
+        ports.open_fds.add(5)
+        ports.expire_at_ready = "command"
+        provider.writers[5] = dict(data=activation, offset=0, label="command", window=FUNDING_WINDOW, pauseMs=1050)
+        selector = SimpleNamespace(get_map=lambda: ports.registered, unregister=ports.registered.pop,
+                                   register=lambda fd, events: ports.register(fd, events, None),
+                                   select=ports.select, close=ports.registered.clear)
+        write = Mock(side_effect=ports.write)
+        with patch.dict(provider.observe.__globals__, {
+            "time": SimpleNamespace(monotonic=lambda: ports.now), "os": SimpleNamespace(write=write),
+            "selectors": SimpleNamespace(DefaultSelector=lambda: selector, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
+        }), self.assertRaises(ValueError):
+            provider.observe(False)
+        write.assert_not_called()
+        self.assertEqual(provider.report["commandsWritten"], 0)
+        self.assertEqual(provider.writers[5]["offset"], 0)
+        self.assertEqual(provider.report["status"], "UNKNOWN")
+
     def test_provider_accepts_a_reply_only_after_a_complete_log_write(self):
         provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
         reply = b"declared startup\n"
@@ -577,6 +1799,38 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(provider.waiting, reply)
                 self.assertEqual(provider.report["repliesMatched"], 0)
                 self.assertEqual(provider.report["status"], "UNKNOWN")
+
+    def test_provider_sdk_console_is_bounded_and_cannot_substitute_for_a_control_reply(self):
+        scope = runpy.run_path(str(HARNESS))
+        profile = {"chain": {"rpcUrl": "ws://127.0.0.1:35997/"},
+                   "funding": {"terms": {"requirement": {"extra": {"zenonChain": {"chainIdentifier": "3"}}}}}}
+        selected = scope["provider_sdk_stdout_lines"](json.dumps(profile), "a" * 64)
+        initialize = b"Initializing websocket connection to:ws://127.0.0.1:35997/ on chainIdentifier 1\n"
+        established = b"Websocket connection successfully established\n"
+        for chunks, accepted in (
+            ([initialize[:13], initialize[13:] + established, b""], True),
+            ([initialize.replace(b":35997/", b":35998/")], False),
+            ([b"Published account-block: hash=" + b"b" * 64 + b"\n"], False),
+            ([b"ISSUED_PROVIDER_CLOSED\n"], False),
+            ([initialize[:-1], b""], False),
+            ([established * 100], False),
+        ):
+            with self.subTest(accepted=accepted, size=sum(map(len, chunks))):
+                provider = scope["ProviderProcess"]("node", Path("."), Path("."), {}, 100, 5, {},
+                                                     sdk_stdout_lines=selected)
+                provider.report["closeEntered"] = True
+                provider.waiting = b"declared control reply\n"
+                log = io.BytesIO()
+                cap = scope["PROVIDER_STDOUT_CAP"]
+                provider.readers["stdout"] = {"fd": 4, "stream": log, "cap": cap, "size": 0}
+                with patch.dict(provider.pump_read.__globals__, {"os": SimpleNamespace(read=Mock(side_effect=chunks))}), \
+                        contextlib.nullcontext() if accepted else self.assertRaises(ValueError):
+                    for _ in chunks:
+                        provider.pump_read(4)
+                self.assertEqual(log.getvalue(), b"".join(chunks)[:cap])
+                self.assertEqual(provider.report["repliesMatched"], 0)
+                self.assertEqual(provider.report["stdoutBytes"], sum(map(len, chunks)))
+                self.assertEqual(provider.waiting, b"declared control reply\n")
 
     def test_buyer_refuses_a_reply_that_was_only_partly_logged(self):
         for incomplete in ("short", "blocked"):
@@ -624,6 +1878,56 @@ class ExchangeTests(unittest.TestCase):
                     self.assertFalse(report["launchEntered"])
                     self.assertFalse(report["launchReturned"])
                     self.assertIsNone(report["childExit"])
+
+    def test_exchange_reserves_process_report_before_acquiring_pipes(self):
+        for collision in ("process.private.json", "output.private.bin", "stdout.private.bin", "stderr.private.bin"):
+            with self.subTest(collision=collision):
+                ports, commands, expected = dialogue(1)
+                files = {}
+
+                def fresh(path):
+                    if path.name == "run." + collision:
+                        raise FileExistsError()
+                    return capture_file(files, path.name)
+
+                with patch.object(ports, "open_file", side_effect=fresh), patch.object(ports, "pipe") as pipe, \
+                        patch.object(ports, "spawn") as spawn, self.assertRaises(FileExistsError):
+                    ports.exchange(self.harness, commands, expected)
+                pipe.assert_not_called()
+                spawn.assert_not_called()
+                if collision == "process.private.json":
+                    self.assertEqual(files, {})
+                else:
+                    report = json.loads(files["run.process.private.json"])
+                    self.assertEqual(report["status"], "UNKNOWN")
+                    self.assertFalse(report["launchEntered"])
+                    self.assertFalse(report["launchReturned"])
+                    self.assertIsNone(report["childObservedLive"])
+
+    def test_exchange_retains_observed_exit_when_a_log_close_fails(self):
+        ports, commands, expected = dialogue(1)
+        files = {}
+
+        def fresh(path):
+            stream = capture_file(files, path.name)
+            if path.name == "run.stderr.private.bin":
+                close = stream.close
+
+                def fail_close():
+                    close()
+                    raise OSError("declared close failure")
+
+                stream.close = fail_close
+            return stream
+
+        with patch.object(ports, "open_file", side_effect=fresh), self.assertRaises(OSError):
+            ports.exchange(self.harness, commands, expected)
+        self.assertEqual(files["run.output.private.bin"], expected[0])
+        report = json.loads(files["run.process.private.json"])
+        self.assertEqual(report["status"], "UNKNOWN")
+        self.assertTrue(report["cleanupOutcomeUnknown"])
+        self.assertEqual(report["childExit"], 0)
+        self.assertFalse(report["childObservedLive"])
 
     def test_bounded_stage_keeps_diagnostics_after_partial_input_and_early_close(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
@@ -693,8 +1997,205 @@ class ExchangeTests(unittest.TestCase):
             self.assertFalse(report["fundingWindowRefused"])
             self.assertFalse(report["fundingBudgetRefused"])
 
+    def test_buyer_launch_budget_is_clamped_and_late_pipe_event_cannot_send(self):
+        ports, commands, expected = dialogue(1)
+        ports.now = 4.96875
+        ports.expected_bootstrap_ms = 31
+        self.assertEqual(ports.exchange(self.harness, commands, expected)["status"], "PROCESS_PROTOCOL_PASS")
+
+        ports, commands, expected = dialogue(1)
+        ports.now = 4.9995
+        with self.assertRaises(ValueError):
+            ports.exchange(self.harness, commands, expected)
+        self.assertFalse(ports.report["launchEntered"])
+        self.assertFalse(ports.open_fds)
+
+        ports, commands, expected = dialogue(1)
+        ports.expire_at_ready = "command"
+        with self.assertRaises(ValueError):
+            ports.exchange(self.harness, commands, expected)
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+        self.assertEqual(ports.report["commandsWritten"], 0)
+        self.assertEqual(ports.steps[0], ("command", commands[0][:3]))
+
     def test_full_transcript_writes_the_unanswered_close_after_105_replies(self):
         self.check_completion(105, activate=True)
+
+    def test_startup_stops_at_the_first_observed_capacity_or_time_shortfall(self):
+        scope = runpy.run_path(str(HARNESS))
+        main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
+        clock = SimpleNamespace(now=10)
+        wall_ms = 1001000
+        runtime = pin(b"runtime")
+        rejected = b"declared offer profile"
+        digest = "a" * 64
+        plan = {"activationReply": encode({"result": {"grantId": "selected.grant"}}), "journalReply": b"{}"}
+        checkpoint = {
+            "serializedCheckpoint": "declared checkpoint",
+            "expectedPins": {"binding": {"paymentHash": digest},
+                             "digests": {"paymentRequirements": digest, "paymentPayload": digest}},
+        }
+        commands = [b"{}\n"] * 106
+        commands[3] = encode({"input": {"originalPayment": checkpoint}})
+        scratch = Path("/owned")
+        argv = ["runner", "--execute-candidate", str(scratch / "manifest.private.json"),
+                "--manifest-sha256", digest]
+        events = ["offer-refusal", "rpc-pins", "rpc", "provider-journal", "providerTls", "listening", "credential"]
+        cases = [(1002150, 0, "FUNDING_WINDOW", None), (1010000, 4, "FUNDING_WINDOW", None),
+                 (1010000, 0, "BUYER_EXCHANGE", "run"), (1010000, 0, "PREFLIGHT", "window"),
+                 (1010000, 0, "PREFLIGHT", "capacity"),
+                 (1010000, 0, "PREFLIGHT", "missing-query-digest"),
+                 (1010000, 0, "PREFLIGHT", "invalid-history-digest"),
+                 (1010000, 0, "PREFLIGHT", "duplicate-history-digest")]
+        for event in events:
+            cases.extend([(1010000, 0, "SPENDING_CAPACITY", event),
+                          (1010000, 0, "FUNDING_WINDOW", event),
+                          (1010000, 4, "FUNDING_WINDOW", event)])
+        for expires_at, pin_seconds, expected_stage, drift in cases:
+            with self.subTest(expires_at=expires_at, pin_seconds=pin_seconds, drift=drift, stage=expected_stage):
+                clock.now = 10
+                fixture_window = {**FUNDING_WINDOW, "purchaseExpiresAtMs": expires_at}
+                data = {key: b"{}" for key in scope["CAPS"]}
+                data.update(timing_fixture_data(encode, 100, fixture_window))
+                data["rpcFixture"] = encode({"transcript": {"selected": [{}]}})
+                fixture_pin = pin(data["rpcFixture"])
+                manifest = {"version": 11, "node": {"path": "/selected/node", **runtime},
+                            "repository": str(HARNESS.resolve().parents[1]), "sourcePins": [],
+                            "fixturePins": {"rpcFixture": fixture_pin, "providerTls": pin(b"synthetic"),
+                                            "credential": pin(b"x" * 32)},
+                            "bootstrapMs": 100, "totalMs": 5000}
+                receipt = {
+                    "status": "PREFLIGHT_PASS", "version": 7,
+                    "spendingRequiredFreeBytes": "10737623039" if drift == "capacity" else "10737623040",
+                    "inputPins": {key: pin(value) for key, value in data.items()
+                                  if key not in ("observerPreparation", "rpcFixture")},
+                    "observerPreparationPin": pin(data["observerPreparation"]),
+                    "observerRecordIdentityMatched": True, "observerCandidateMatched": True,
+                    "rpcSelection": {"status": "RPC_SELECTION_MATCHED", "rpcFixturePin": fixture_pin,
+                                     "expectedRpcCalls": {"selected": 1}},
+                    "commandFrames": 106, "runReplyFrames": 105, "afterBuyerReply": 2,
+                    "receiptCodesDeferred": True, "originalGrantQueryProofVerified": True,
+                    "serviceProofsVerified": 100, "distinctRequests": 100, "minimumProviderStateBytes": 1,
+                    "ledgerSelectionDigest": digest, "budgetSelectionDigest": digest,
+                    "signerSelectionDigest": digest, "providerSelectionDigest": digest,
+                    "expectedGrantQueryRecordSha256": digest, "expectedSignerHistoryDigest": digest,
+                    "providerReplyPins": {name: pin(reply) for name, reply in plan.items()},
+                    "predictedGrantId": "selected.grant", "fundingWindow": {
+                        **fixture_window, "maximumInitialAgeSeconds": fixture_window["maximumInitialAgeSeconds"] + int(drift == "window")},
+                    "offerRefusalProfilePin": pin(rejected),
+                    "offerRefusalMarkerPin": pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"),
+                }
+                stages = []
+                # Check an expiry that occurs during preflight rather than
+                # presenting a fixture that was already unusable at launch.
+                current_wall_ms = wall_ms - 1
+
+                def finish_preflight(*_args):
+                    nonlocal current_wall_ms
+                    current_wall_ms = wall_ms
+
+                preflight = Mock(side_effect=finish_preflight)
+                trace = []
+                buyer_credentials = []
+                volume = SimpleNamespace(f_bavail=10737623040 // 4096, f_frsize=4096, f_bsize=4096)
+
+                def advance(event):
+                    nonlocal current_wall_ms
+                    if drift != event:
+                        return
+                    if expected_stage == "SPENDING_CAPACITY":
+                        volume.f_bavail -= 1
+                    elif pin_seconds:
+                        clock.now += pin_seconds
+                    else:
+                        current_wall_ms += 3100  # attestation exceeds the maximum initial age
+
+                def exchange(_node, _repo, _outdir, name, _profile, credential, *_args, **_kwargs):
+                    trace.append(name)
+                    if name == "run":
+                        buyer_credentials.append(credential)
+                        raise RuntimeError("declared buyer boundary")
+                    advance(name)
+                    if name == "offer-refusal":
+                        return {"status": "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS", "childObservedLive": False,
+                                "credentialBytesProvided": 0, "commandFramesProvided": 0}
+                    self.assertEqual(name, "provider-journal")
+                    return {"status": "PROCESS_PROTOCOL_PASS", "childObservedLive": False}
+
+                def read(path, *_args):
+                    if path.name == "preflight.stdout.private.json":
+                        if drift == "missing-query-digest":
+                            del receipt["expectedGrantQueryRecordSha256"]
+                        elif drift == "invalid-history-digest":
+                            receipt["expectedSignerHistoryDigest"] = "invalid"
+                        elif drift == "duplicate-history-digest":
+                            return b'{"expectedSignerHistoryDigest":"invalid",' + encode(receipt)[1:]
+                        return encode(receipt)
+                    if path.name == scope["FILES"]["providerTls"]:
+                        trace.append("providerTls")
+                        return b"synthetic"
+                    self.assertEqual(path.name, scope["FILES"]["credential"])
+                    trace.append("credential")
+                    return b"x" * 32
+
+                def start_rpc(*_args, before_launch):
+                    trace.append("rpc-pins")
+                    advance("rpc-pins")
+                    before_launch()
+                    trace.append("rpc")
+
+                def start_provider(*_args):
+                    trace.append("listening")
+                    advance("listening")
+
+                provider, rpc = Mock(), Mock()
+                rpc.start.side_effect = start_rpc
+                provider.start.side_effect = start_provider
+
+                def verify_sources(*_args):
+                    # Pin verification itself can use up the remaining allowance.
+                    if trace and trace[-1] in ("rpc", "providerTls", "credential"):
+                        advance(trace[-1])
+                    elif preflight.called and drift is None:
+                        clock.now += pin_seconds
+
+                with patch.dict(main.__globals__, {
+                        "sys": SimpleNamespace(argv=argv, platform="linux"),
+                        "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12,
+                                              statvfs=lambda _: volume),
+                        "time": SimpleNamespace(monotonic=lambda: clock.now, time_ns=lambda: current_wall_ms * 1000000),
+                        "read_manifest": Mock(return_value=(manifest, {})), "binary_pin": Mock(return_value=runtime),
+                        "optional_lstat": Mock(return_value=None),
+                        "verify_sources": verify_sources, "read_fixture_inputs": Mock(return_value=(data, ())),
+                        "checked_stat": Mock(return_value=SimpleNamespace(st_dev=7)),
+                        "capture_buyer_transcript": Mock(return_value=(commands, [b"{}\n"] * 105)),
+                        "bounded_stage": preflight, "checked": read, "save": Mock(),
+                        "provider_sdk_stdout_lines": Mock(return_value=[]),
+                        "ProviderProcess": Mock(return_value=provider), "RpcFixtureProcess": Mock(return_value=rpc),
+                        "provider_plan": Mock(return_value=plan), "offer_refusal_plan": Mock(return_value=rejected),
+                        "exchange": exchange,
+                }), patch.object(Path, "mkdir"), patch.object(Path, "lstat", return_value=SimpleNamespace(
+                        st_dev=7, st_uid=12, st_mode=stat.S_IFDIR | 0o700)):
+                    if drift == "run":
+                        with self.assertRaisesRegex(RuntimeError, "declared buyer boundary"):
+                            main(stages.append)
+                    else:
+                        with self.assertRaises(ValueError):
+                            main(stages.append)
+                    self.assertEqual(stages[-1], expected_stage)
+                    if drift == "run":
+                        self.assertEqual(trace, [*events, "run"])
+                        self.assertEqual(buyer_credentials, [bytearray(32)])
+                    elif drift in events:
+                        self.assertEqual(trace, events[:events.index(drift) + 1])
+                    else:
+                        self.assertEqual(trace, [])
+                    if "listening" in trace:
+                        self.assertEqual(provider.start.call_args.args[1], bytearray(len(b"synthetic")))
+                    if "rpc-pins" in trace:
+                        for peer in (provider, rpc):
+                            peer.dispose.assert_called_once()
+                    preflight.assert_called_once()
 
     def test_funding_window_checks_purchase_expiry_and_attestation_boundaries(self):
         capture = self.harness.__globals__["capture_funding_window"]
@@ -709,6 +2210,9 @@ class ExchangeTests(unittest.TestCase):
         short_purchase = {**window, "purchaseExpiresAtMs": 1000225}
         self.assertTrue(covers_budget(short_purchase, 1000099, 125))
         self.assertFalse(covers_budget(short_purchase, 1000100, 125))
+        with_pause = {**window, "purchaseExpiresAtMs": 1001275}
+        self.assertTrue(covers_budget(with_pause, 1000099, 125, 1050))
+        self.assertFalse(covers_budget(with_pause, 1000100, 125, 1050))
         with self.assertRaises(ValueError):
             capture({**window, "issuedAtSeconds": True})
 
@@ -755,26 +2259,46 @@ class ExchangeTests(unittest.TestCase):
         self.assertNotIn("providerObserverPreparedBeforeActivation", ports.report)
         self.assertEqual(ports.steps[0], ("activate", b""))
 
-    def test_observer_preparation_requires_exact_receipt_and_only_selected_inputs(self):
+    def test_expired_purchase_stops_each_handoff_write_after_activation(self):
+        for written in (0, 3):
+            with self.subTest(written=written):
+                ports, commands, expected = dialogue(4, activate=True)
+                select = ports.select
+                fragment = commands[3][written:] if written else commands[3][:3]
+
+                def expire_on_ready(timeout):
+                    ready = select(timeout)
+                    if ports.activations and ports.steps[0] == ("command", fragment):
+                        ports.wall_ms = FUNDING_WINDOW["purchaseExpiresAtMs"]
+                    return ready
+
+                with patch.object(ports, "select", side_effect=expire_on_ready), self.assertRaises(ValueError):
+                    ports.exchange(self.harness, commands, expected, activate=True)
+                self.assertEqual(ports.steps[0], ("command", fragment))
+                self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertEqual(ports.report["commandsWritten"], 3)
+                self.assertEqual(ports.report["repliesMatched"], 3)
+                self.assertTrue(ports.report["providerActivationMatchedBeforeHandoff"])
+                self.assertEqual(ports.report["serviceWindowRefusal"]["frameBytesWritten"], written)
+                self.assertFalse(ports.open_fds)
+
+    def test_observer_preparation_requires_exact_receipt_for_the_selected_input(self):
         prepare = runpy.run_path(str(HARNESS))["prepare_provider_observer"]
-        data = {"providerProfile": b"profile", "providerActivation": b"activation",
-                "observerPreparation": b"evidence", "credential": b"excluded"}
+        selection = b'{"providerProfile":"profile","providerActivation":"activation","observerPreparation":"evidence"}'
         marker = b'{"authority":"NONE","status":"RETAINED_OBSERVER_READY","version":1}\n'
         stage = Mock()
         read = Mock(return_value=marker)
         provider = object()
         outdir = Path("/declared/output")
         with patch.dict(prepare.__globals__, {"bounded_stage": stage, "checked": read}):
-            prepare("node", Path("/repo"), outdir, data, 5, {}, provider)
-            self.assertEqual(json.loads(stage.call_args.args[3]), {
-                "providerProfile": "profile", "providerActivation": "activation", "observerPreparation": "evidence",
-            })
+            prepare("node", Path("/repo"), outdir, selection, 5, {}, provider)
+            self.assertIs(stage.call_args.args[3], selection)
             self.assertEqual(stage.call_args.args[6], "observer-preparation")
             self.assertEqual(stage.call_args.kwargs, {"peer": provider})
             read.assert_called_once_with(outdir / "observer-preparation.stdout.private.json", 4096, True)
             read.return_value = marker.replace(b"READY", b"PREPARED")
             with self.assertRaises(ValueError):
-                prepare("node", Path("/repo"), outdir, data, 5, {}, provider)
+                prepare("node", Path("/repo"), outdir, selection, 5, {}, provider)
 
     def test_one_reply_followed_by_close_can_finish(self):
         self.check_completion(1)
@@ -830,6 +2354,172 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(ports.report["repliesMatched"], 0)
         self.assertEqual(ports.report["status"], "UNKNOWN")
 
+    def test_broken_bootstrap_keeps_diagnostics_even_when_exit_matches(self):
+        for phase, credential, channel, code, marker in (
+            ("run", CREDENTIAL, "profile", 4, b"API_CREDIT_OPERATOR_BOOTSTRAP_REFUSED\n"),
+            ("run", CREDENTIAL, "credential", 0, CLOSED),
+            ("offer-refusal", b"", "profile", 1, b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"),
+            ("provider-journal", None, "profile", 0, b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n"),
+            ("recovery", None, "profile", 0, CLOSED),
+        ):
+            with self.subTest(phase=phase, channel=channel):
+                ports = Transcript([("stderr", marker[:3]), (channel, b"syn"), (channel, None),
+                                    *closed_streams(marker[3:])], exit_code=code)
+                commands = [b"pending\n", CLOSE_COMMAND] if phase == "run" else []
+                replies = [] if phase == "offer-refusal" else [b"reply\n"]
+                with self.assertRaises(BrokenPipeError):
+                    ports.exchange(self.harness, commands, replies, phase=phase, credential=credential)
+                report = json.loads(ports.files[phase + ".process.private.json"])
+                self.assertEqual(report["status"], "UNKNOWN")
+                self.assertTrue(report["inputPipeClosedEarly"] and report["outputEOF"])
+                self.assertEqual((report["failedInput"], report["failedInputBytesWritten"]), (channel, 3))
+                self.assertEqual(report["commandsWritten"], 0)
+                self.assertEqual(report["childExit"], code)
+                self.assertFalse(report["childObservedLive"])
+                self.assertEqual(report["stderrBytes"], len(marker))
+                self.assertEqual(ports.files[phase + ".stderr.private.bin"], marker)
+                self.assertFalse(ports.open_fds)
+
+    def test_partial_funding_command_never_advances_from_diagnostic_output(self):
+        _, commands, replies = dialogue(4, activate=True)
+        ports = Transcript([("profile", PROFILE), ("credential", CREDENTIAL),
+                            ("command", commands[0]), ("output", replies[0]),
+                            ("command", commands[1]), ("output", replies[1]),
+                            ("command", commands[2][:4]), ("command", None),
+                            ("output", replies[2]), *closed_streams()])
+        with self.assertRaises(BrokenPipeError):
+            ports.exchange(self.harness, commands, replies, activate=True)
+        self.assertEqual(ports.report["failedInput"], "command")
+        self.assertEqual(ports.report["fundingSubmitBytesWritten"], 4)
+        self.assertEqual(ports.report["repliesMatched"], 2)
+        self.assertEqual(ports.report["commandsWritten"], 2)
+        self.assertEqual(ports.files["run.output.private.bin"], b"".join(replies[:3]))
+        self.assertEqual((ports.observer_preparations, ports.activations), (0, 0))
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+
+    def test_provider_reserves_the_pause_at_each_activation_write(self):
+        provider_type = self.harness.__globals__["ProviderProcess"]
+        plan = dict(startupReply=b"started\n", activationCommand=b"activate\n",
+                    activationReply=b"activated\n", closeReply=b"closed\n")
+        command = plan["activationCommand"]
+        for written in (0, 3):
+            for clock, cutoff in (("wall_ms", FUNDING_WINDOW["purchaseExpiresAtMs"] - 1050), ("now", 3.95)):
+                with self.subTest(written=written, clock=clock):
+                    provider = provider_type("node", Path("."), Path("."), plan, 100, 5, {})
+                    ports = Transcript([("profile", PROFILE), ("tls", b"test"), ("output", plan["startupReply"]),
+                                        ("command", command[:3]), ("command", command[3:]),
+                                        ("output", plan["activationReply"])])
+                    selected = ("command", command[:3] if written == 0 else command[3:])
+                    select = ports.select
+
+                    def consume_required_pause(timeout):
+                        ready = select(timeout)
+                        if ports.steps[0] == selected:
+                            setattr(ports, clock, cutoff)
+                        return ready
+
+                    with patch.object(ports, "select", side_effect=consume_required_pause), ports.patched_ports(provider.start):
+                        try:
+                            provider.start(PROFILE, b"test")
+                            with self.assertRaises(ValueError):
+                                provider.activate(FUNDING_WINDOW, 1050)
+                        finally:
+                            provider.dispose()
+                    report = json.loads(ports.files["provider.process.private.json"])
+                    self.assertEqual((report["commandsWritten"], report["repliesMatched"]), (0, 1))
+                    self.assertEqual(report["status"], "UNKNOWN")
+                    self.assertEqual(report["serviceWindowRefusal"], dict(
+                        stage="ACTIVATE", frameBytesWritten=written, requiredPauseMs=1050,
+                        purchaseTimeRefused=clock == "wall_ms", deadlineRefused=clock == "now"))
+                    self.assertTrue(report["childObservedLive"])
+                    self.assertEqual(ports.steps[0], selected)
+                    self.assertFalse(ports.open_fds)
+
+    def test_provider_early_input_close_retains_exit_without_advancing(self):
+        provider_type = self.harness.__globals__["ProviderProcess"]
+        plan = dict(startupReply=b"started\n", activationCommand=b"activate\n",
+                    activationReply=b"activated\n", closeReply=b"closed\n")
+        marker = b"ISSUED_PROVIDER_HELD\n"
+        for channel in ("tls", "command"):
+            with self.subTest(channel=channel):
+                provider = provider_type("node", Path("."), Path("."), plan, 100, 5, {})
+                startup = [("profile", PROFILE)]
+                if channel == "command":
+                    startup.extend([("tls", b"test"), ("output", plan["startupReply"])])
+                ports = Transcript([*startup, (channel, None), ("output", plan["activationReply"]),
+                                    *closed_streams(marker)], exit_code=4)
+                with ports.patched_ports(provider.start), self.assertRaises(BrokenPipeError):
+                    try:
+                        provider.start(PROFILE, b"test")
+                        provider.activate(FUNDING_WINDOW, 1050)
+                    finally:
+                        provider.dispose()
+                report = json.loads(ports.files["provider.process.private.json"])
+                self.assertEqual(report["status"], "UNKNOWN")
+                self.assertEqual(report["failedInput"], channel)
+                self.assertEqual(report["repliesMatched"], int(channel == "command"))
+                self.assertEqual(report["commandsWritten"], 0)
+                self.assertTrue(report["outputEOF"])
+                self.assertEqual(report["childExit"], 4)
+                self.assertFalse(report["childObservedLive"])
+                self.assertEqual(ports.files["provider.stderr.private.bin"], marker)
+                self.assertFalse(ports.open_fds)
+
+    def test_broken_input_drain_shares_the_existing_output_limit(self):
+        ports = Transcript([("stderr", b"a"), ("profile", None)] + [("stderr", b"b" * 4096)] * 16)
+        with self.assertRaises(ValueError):
+            ports.exchange(self.harness, [], [b"reply\n"], phase="recovery", credential=None)
+        self.assertEqual(ports.files["recovery.stderr.private.bin"], b"a" + b"b" * 65535)
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+        self.assertFalse(ports.report["outputEOF"])
+        self.assertIsNone(ports.report["childExit"])
+        self.assertFalse(ports.open_fds)
+
+    def test_broken_input_cannot_extend_deadline_or_infer_exit_from_eof(self):
+        for now, budget in ((0, 1), (4.75, 0.25)):
+            with self.subTest(now=now):
+                ports = Transcript([("profile", None), *closed_streams()])
+                ports.now = now
+                with patch.object(ports, "wait", side_effect=TimeoutExpired("child", budget)) as wait, \
+                        self.assertRaises(BrokenPipeError):
+                    ports.exchange(self.harness, [], [b"reply\n"], phase="recovery", credential=None)
+                wait.assert_called_once_with(timeout=budget)
+                self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertTrue(ports.report["outputEOF"])
+                self.assertIsNone(ports.report["childExit"])
+                self.assertTrue(ports.report["childObservedLive"])
+                self.assertFalse(ports.open_fds)
+
+    def test_broken_input_stops_at_the_observation_deadline_and_leaves_the_peer_alone(self):
+        ports = Transcript([("profile", None), ("stderr", b"late diagnostic")])
+        _, commands, expected = dialogue(4, activate=True)
+        peer = Mock()
+        peer_fd = 900
+
+        def watch(selector):
+            ports.registered[peer_fd] = SimpleNamespace(fd=peer_fd, events=EVENT_READ, data=peer)
+
+        def select(timeout):
+            if ports.steps[0][0] == "stderr":
+                self.assertNotIn(peer_fd, ports.registered)
+                self.assertEqual(timeout, 1)
+                ports.now += timeout
+            return original_select(timeout)
+
+        peer.watch.side_effect = watch
+        original_select = ports.select
+        with patch.object(ports, "select", side_effect=select), ports.patched_ports(self.harness), \
+                self.assertRaises(BrokenPipeError):
+            self.harness("node", Path("."), Path("."), "run", PROFILE, CREDENTIAL,
+                         commands, expected, 100, 5, {}, peer, None, ports.prepare_observer, FUNDING_WINDOW, 125)
+        self.assertEqual(ports.files["run.stderr.private.bin"], b"")
+        self.assertFalse(ports.report["outputEOF"])
+        self.assertTrue(ports.report["childObservedLive"])
+        self.assertFalse(ports.open_fds)
+        peer.pump_read.assert_not_called()
+        peer.activate.assert_not_called()
+        peer.close.assert_not_called()
+
     def test_missing_final_reply_remains_unknown(self):
         ports = Transcript([("profile", PROFILE), ("credential", CREDENTIAL),
                             ("command", b"command\n"), *closed_streams()])
@@ -863,9 +2553,14 @@ class ExchangeTests(unittest.TestCase):
         replies = expected[:4] + [line.replace(placeholder, code)
                                    for line, code in zip(expected[4:], [*codes, codes[0]], strict=True)]
 
-        def exchange_with(replies):
+        pause_before = 54
+        pause_seconds = self.harness.__globals__["BUYER_SERVICE_PAUSE_SECONDS"]
+
+        def exchange_with(replies, during_pause=None):
             steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
             for index, (command, reply) in enumerate(zip(commands[:-1], replies, strict=True)):
+                if index == pause_before:
+                    steps.extend(during_pause if during_pause is not None else [("service-pause", pause_seconds)])
                 steps.extend((("command", command), ("output", reply)))
                 if index == 2:
                     steps.extend((("prepare-observer", b""), ("activate", b"")))
@@ -880,6 +2575,47 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(report["commandsWritten"], 106)
         self.assertEqual(report["repliesMatched"], 105)
         self.assertEqual(received, codes)
+        self.assertTrue(report["serviceAdmissionPauseEntered"])
+        self.assertTrue(report["serviceAdmissionPauseMatched"])
+        self.assertEqual(ports.now, 1.05)
+
+        # The second batch and replay must not reserve the pause a second time.
+        ports, received = exchange_with(replies)
+        activate = ports.activate
+
+        def late_activation(window, pause_ms):
+            activate(window, pause_ms)
+            ports.wall_ms = window["purchaseExpiresAtMs"] - pause_ms - 1
+
+        with patch.object(ports, "activate", side_effect=late_activation):
+            report = ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+        self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
+        self.assertEqual(ports.wall_ms, FUNDING_WINDOW["purchaseExpiresAtMs"] - 1)
+        self.assertEqual(received, codes)
+
+        for index in (3, 4, pause_before - 1):
+            for clock, cutoff in (("now", 3.95), ("wall_ms", FUNDING_WINDOW["purchaseExpiresAtMs"] - 1050)):
+                with self.subTest(before_pause=index, clock=clock):
+                    ports, received = exchange_with(replies)
+                    select = ports.select
+
+                    def consume_required_pause(timeout):
+                        ready = select(timeout)
+                        if ports.steps[0] == ("command", commands[index]):
+                            setattr(ports, clock, cutoff)
+                        return ready
+
+                    with patch.object(ports, "select", side_effect=consume_required_pause), self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+                    self.assertEqual(ports.report["commandsWritten"], index)
+                    self.assertEqual(ports.report["repliesMatched"], index)
+                    self.assertEqual(ports.steps[0], ("command", commands[index]))
+                    self.assertEqual(ports.report["serviceWindowRefusal"], dict(
+                        stage="HANDOFF" if index == 3 else "SERVICE", frameBytesWritten=0, requiredPauseMs=1050,
+                        purchaseTimeRefused=clock == "wall_ms", deadlineRefused=clock == "now"))
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                    self.assertFalse(ports.open_fds)
+
         for index, changed in (
             (4, expected[4]),
             (4, replies[4].replace(codes[0], codes[1], 1)),
@@ -896,6 +2632,29 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(ports.report["repliesMatched"], index)
                 self.assertEqual(ports.report["commandsWritten"], index + 1)
                 self.assertEqual(ports.report["status"], "UNKNOWN")
+
+        for reason in ("deadline", "expired grant", "buyer output EOF"):
+            with self.subTest(pause_refusal=reason):
+                during_pause = [("output", b"")] if reason == "buyer output EOF" else None
+                ports, received = exchange_with(replies, during_pause)
+                select = ports.select
+
+                def select_at_boundary(timeout):
+                    ready = select(timeout)
+                    if reason == "deadline" and ports.steps[0] == ("output", replies[pause_before - 1]):
+                        ports.now = 4.5
+                    if reason == "expired grant" and ports.steps[0] == ("service-pause", pause_seconds):
+                        ports.wall_ms = FUNDING_WINDOW["purchaseExpiresAtMs"]
+                    return ready
+
+                with patch.object(ports, "select", side_effect=select_at_boundary), self.assertRaises(ValueError):
+                    ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+                self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertTrue(ports.report["serviceAdmissionPauseEntered"])
+                self.assertFalse(ports.report["serviceAdmissionPauseMatched"])
+                self.assertEqual(ports.report["commandsWritten"], pause_before)
+                self.assertEqual(ports.report["repliesMatched"], pause_before)
+                self.assertEqual(received, codes[:50])
 
     def test_keyless_recorded_result_needs_no_command(self):
         reply = b"recorded\n"
@@ -921,7 +2680,9 @@ class ExchangeTests(unittest.TestCase):
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
             "OBSERVER_PREPARATION", "RPC_FIXTURE_CONTRACT", "RPC_FIXTURE_SERVER", "OBSERVATION_PRODUCER", "OBSERVATION_PRODUCER_CORE",
         )]
-        supplements = ["package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
+        supplements = ["package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
+                       scope["SPV_ENTRY"], "src/zenon/funding-spv-local-observer.js",
+                       "src/zenon/funding-spv-commitment-expectations.js"]
         names.extend(supplements)
         sources = {name: name.encode() for name in names}
         sources["package.json"] = b'{"type":"module"}'
@@ -967,6 +2728,22 @@ class ExchangeTests(unittest.TestCase):
             pins = source_pins()
             scope["verify_sources"](Path("/repo"), pins)
             self.assertEqual(read_counts, dict.fromkeys(sources, 1))
+            read_counts.clear()
+            plan = scope["source_pin_plan"](Path("/repo"))
+            self.assertEqual(plan, sorted(pins, key=lambda pin: pin["path"]))
+            self.assertFalse(any(name.startswith("node_modules/") for name in read_counts))
+            self.assertIn(scope["RPC_FIXTURE_SERVER"], read_counts)
+
+            # A package declaration on one side cannot override the other.
+            provider_catalog = "src/issued-provider-module-catalog.json"
+            saved_package = sources[package_entry]
+            sources[package_entry] = b"other package bytes"
+            select_catalog(provider_catalog, [scope["PROVIDER_ENTRY"], *base_rows, package_scope])
+            with self.assertRaises(ValueError):
+                scope["source_pin_plan"](Path("/repo"))
+            sources[package_entry] = saved_package
+            select_catalog(provider_catalog, [scope["PROVIDER_ENTRY"], *base_rows, package_scope])
+
             for missing in (scope["ACCEPTANCE_ENTRY"], scope["OBSERVER_PREPARATION"], scope["OBSERVATION_PRODUCER"],
                             scope["OBSERVATION_PRODUCER_CORE"], scope["RPC_FIXTURE_CONTRACT"], scope["RPC_FIXTURE_SERVER"],
                             *supplements, package_entry):
@@ -1012,7 +2789,6 @@ class ExchangeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ExchangeTests)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    print(json.dumps({"scope": "SIMULATED_TRANSCRIPT", "cases": result.testsRun,
-                      "passed": result.wasSuccessful(), "nativeExecutions": 0}))
-    raise SystemExit(0 if result.wasSuccessful() else 1)
+    receipt = run_transcript_suite(suite)
+    print(json.dumps(receipt))
+    raise SystemExit(0 if receipt["passed"] else 1)

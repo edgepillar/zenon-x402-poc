@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import {
   GRANT_LIFECYCLE,
   InMemoryServiceCreditModel,
+  computeServiceCreditRequestDigest,
   REQUEST_STATE,
   SERVICE_CREDIT_ACTIVATION_VERSION,
   SERVICE_CREDIT_MODEL_VERSION,
@@ -354,6 +355,130 @@ test('hydrated schema-v2 blockers remain byte-compatible until every blocker is 
       .replayed,
     false,
   );
+});
+
+test('recovery counts unresolved rows across grants even when request IDs coincide', () => {
+  const { model, activeGrant } = setup({ cost: 1 });
+  const other = model.activateGrantFromTrustedRecord(grant({
+    sourceSettlementId: 'settlement.public.other',
+    transactionId: 'transaction.public.other',
+    capabilityCommitment: digest('c'),
+  }));
+  const first = { grantId: activeGrant.grantId, requestId: 'shared' };
+  const second = { grantId: other.grantId, requestId: 'shared' };
+  const waiting = { grantId: other.grantId, requestId: 'waiting' };
+  const spare = { grantId: activeGrant.grantId, requestId: 'spare' };
+  for (const ref of [first, second, waiting, spare]) {
+    model.reserveRequest(request(ref.grantId, { requestId: ref.requestId }));
+  }
+  // Earlier snapshots can have multiple authorized rows. A reservation and
+  // an execution hold the same units, so the grant balances stay unchanged.
+  const legacy = structuredClone(model.exportState());
+  for (const row of legacy.requests) {
+    if (row.requestId === 'shared') row.state = REQUEST_STATE.EXECUTING;
+  }
+  const options = { now: () => NOW, deriveCost: () => 1 };
+  const recovered = InMemoryServiceCreditModel.fromState(options, legacy);
+  const reconciled = { ...first, outcome: REQUEST_STATE.SUCCEEDED, cachedResult: result() };
+  recovered.markOutcomeUnknown(first);
+  assert.equal(recovered.markOutcomeUnknown(first).transitioned, false);
+  assert.equal(recovered.reconcileRequest(reconciled).transitioned, true);
+  assert.equal(recovered.reconcileRequest(reconciled).transitioned, false);
+  recovered.releaseBeforeExecution(spare);
+  const fresh = request(first.grantId, { requestId: 'fresh' });
+  expectCode(() => recovered.reserveRequest(fresh), 'UNRESOLVED_EXECUTION');
+  expectCode(() => recovered.beginExecution(waiting), 'UNRESOLVED_EXECUTION');
+  const held = recovered.exportState();
+  for (const instance of [recovered, InMemoryServiceCreditModel.fromState(options, held)]) {
+    expectCode(() => instance.beginExecution(waiting), 'UNRESOLVED_EXECUTION');
+    instance.completeExecution({ ...second, cachedResult: result() });
+    assert.equal(instance.reserveRequest(fresh).replayed, false);
+    assert.equal(instance.beginExecution(waiting).executionAuthorized, true);
+    assert.equal(instance.getGrant(first.grantId).consumedUnits, 1);
+    assert.equal(instance.getGrant(second.grantId).consumedUnits, 1);
+  }
+});
+
+test('100 completed calls preserve schema-v2 bytes and detached results on exact replay', () => {
+  const { model, activeGrant: { grantId } } = setup({ totalUnits: 100, cost: 1 });
+  const history = createHash('sha256');
+  for (let i = 99; i >= 0; i -= 1) {
+    const requestId = 'request.' + String(i).padStart(5, '0');
+    const ref = { grantId, requestId };
+    model.reserveRequest(request(grantId, { requestId }));
+    model.beginExecution(ref);
+    const cachedResult = result();
+    model.completeExecution({ ...ref, cachedResult });
+    cachedResult.resultCode = 'later.edit';
+    history.update(JSON.stringify(model.exportState()));
+  }
+  const state = model.exportState();
+  const encoded = JSON.stringify(state);
+  const unexpected = () => assert.fail('exact replay consulted a policy callback');
+  const restored = InMemoryServiceCreditModel.fromState(
+    { now: unexpected, deriveCost: unexpected }, JSON.parse(encoded),
+  );
+  const replay = restored.reserveRequest(request(grantId, { requestId: 'request.00000' }));
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.executionAuthorized, false);
+  assert.equal(state.grants[0].consumedUnits, 100);
+  assert.deepEqual(replay.request.cachedResult, result());
+  const after = restored.exportState();
+  assert.equal(JSON.stringify(after), encoded);
+  assert.notEqual(after.requests[0].cachedResult, replay.request.cachedResult);
+  for (const item of [after.requests, after.requests[0], after.requests[0].cachedResult,
+    replay, replay.request, replay.request.cachedResult]) assert.ok(Object.isFrozen(item));
+  // Baseline includes all 100 sorted snapshots, the last state and the replay.
+  assert.equal(history.update(encoded).update(JSON.stringify(replay)).digest('hex'),
+    '0268b29bf22f1104eb275549eb9cba5d59332c157031020d846d0486b3990a75');
+});
+
+test('offer capacity preserves registered versions and a reloadable state', () => {
+  const options = { deriveCost: () => assert.fail('unexpected pricing'), now: () => assert.fail('unexpected clock') };
+  const model = new InMemoryServiceCreditModel(options);
+  for (let offerVersion = 1; offerVersion <= 10_000; offerVersion++) {
+    model.registerOffer(offer({ offerVersion }));
+  }
+  const state = model.exportState();
+  assert.equal(state.offers.length, 10_000);
+  const restored = InMemoryServiceCreditModel.fromState(options, state);
+  for (const ledger of [model, restored]) {
+    assert.deepEqual(ledger.registerOffer(offer({ offerVersion: 10_000 })), state.offers.at(-1));
+    expectCode(() => ledger.registerOffer(offer({ costPolicyId: 'changed' })), 'OFFER_VERSION_CONFLICT');
+    expectCode(() => ledger.registerOffer(offer({ offerVersion: 10_001 })), 'OFFER_CAPACITY_EXCEEDED');
+    assert.deepEqual(ledger.exportState(), state);
+  }
+});
+
+test('grant capacity preserves replay and conflicts across users and restore', () => {
+  let clocks = 0;
+  const options = { deriveCost: () => 1, now: () => { clocks++; return NOW; } };
+  const model = new InMemoryServiceCreditModel(options);
+  model.registerOffer(offer());
+  const activation = index => grant({
+    holderId: `holder.${index}`,
+    sourceSettlementId: `settlement.${index}`,
+    transactionId: `transaction.${index}`,
+    capabilityCommitment: 'sha256:' + index.toString(16).padStart(64, '0'),
+  });
+  for (let index = 1; index < 10_000; index++) model.activateGrantFromTrustedRecord(activation(index));
+  const last = activation(10_000), overflow = activation(10_001);
+  const { grantId } = model.activateGrantFromTrustedRecord(last);
+  model.reserveRequest(request(grantId));
+  const retained = model.revokeGrant({ grantId });
+  assert.equal(retained.heldUnits, 1);
+  const state = model.exportState();
+  assert.equal(state.grants.length, 10_000);
+  const priorClocks = clocks;
+  const restored = InMemoryServiceCreditModel.fromState(options, state);
+  for (const ledger of [model, restored]) {
+    assert.deepEqual(ledger.activateGrantFromTrustedRecord(last), retained);
+    expectCode(() => ledger.activateGrantFromTrustedRecord({ ...overflow, transactionId: last.transactionId }),
+      'GRANT_IDENTITY_CONFLICT');
+    expectCode(() => ledger.activateGrantFromTrustedRecord(overflow), 'GRANT_CAPACITY_EXCEEDED');
+    assert.equal(clocks, priorClocks);
+    assert.deepEqual(ledger.exportState(), state);
+  }
 });
 
 test('request capacity preserves replay precedence and admits no off-by-one reservation', () => {
@@ -2144,7 +2269,38 @@ test('fromState recomputes every durable activation binding and rejects duplicat
   );
 });
 
-test('fromState independently rejects duplicate settlement, transaction, and capability identities', async t => {
+test('independently valid grants cannot share settlement, transaction or capability across holders and offers', () => {
+  const options = { now: () => NOW, deriveCost: () => 1 };
+  function single(input) {
+    const model = new InMemoryServiceCreditModel(options);
+    model.registerOffer(offer());
+    model.registerOffer(offer({ offerId: 'offer.other' }));
+    model.activateGrantFromTrustedRecord(input);
+    const state = model.exportState();
+    assert.deepEqual(InMemoryServiceCreditModel.fromState(options, state).exportState(), state);
+    return state;
+  }
+  const first = grant(), baseline = single(first);
+  const other = grant({
+    holderId: 'holder.other', offerId: 'offer.other', sourceSettlementId: 'settlement.other',
+    transactionId: 'transaction.other', capabilityCommitment: digest('c'),
+  });
+  function combine(input) {
+    const grants = [...baseline.grants, ...single(input).grants];
+    grants.sort((a, b) => a.grantId < b.grantId ? -1 : a.grantId > b.grantId ? 1 : 0);
+    return InMemoryServiceCreditModel.fromState(options, { ...baseline, grants });
+  }
+  assert.equal(combine(other).exportState().grants.length, 2);
+  const restored = InMemoryServiceCreditModel.fromState(options, baseline);
+  for (const field of ['sourceSettlementId', 'transactionId', 'capabilityCommitment']) {
+    const conflict = { ...other, [field]: first[field] };
+    expectCode(() => combine(conflict), 'INVALID_STATE');
+    expectCode(() => restored.activateGrantFromTrustedRecord(conflict), 'GRANT_IDENTITY_CONFLICT');
+  }
+  assert.deepEqual(restored.exportState(), baseline);
+});
+
+test('fromState rejects grant identity fields inconsistent with the original activation', async t => {
   const model = new InMemoryServiceCreditModel({ deriveCost: () => 1, now: () => NOW });
   model.registerOffer(offer());
   model.activateGrantFromTrustedRecord(grant());
@@ -2214,6 +2370,42 @@ test('maxCostUnits is persisted and enforced before any reservation mutation', (
   assert.equal(reserved.request.maxCostUnits, 3);
   assert.equal(reserved.request.costUnits, 3);
   assert.equal(pricingCalls, 2);
+});
+
+test('recorded charges reconstruct the reservation digest without consulting the current price', () => {
+  const { model, activeGrant, currentCost } = setup({ cost: 3 });
+  const original = request(activeGrant.grantId, { maxCostUnits: 4 });
+  const { request: row } = model.reserveRequest(original);
+  const { offerId, offerVersion, costUnits } = row;
+  const charge = { offerId, offerVersion, costUnits };
+  const before = model.exportState();
+  currentCost.value = 10;
+  const expected = deterministicRequestDigest(row);
+  assert.equal(row.requestDigest, expected);
+  assert.equal(computeServiceCreditRequestDigest(original, charge), expected);
+  assert.equal(computeServiceCreditRequestDigest({ ...original, requestId: 'another' }, charge), expected);
+  for (const edit of [{ offerId: 'other' }, { offerVersion: 2 }, { costUnits: 4 }]) {
+    assert.notEqual(computeServiceCreditRequestDigest(original, { ...charge, ...edit }), expected);
+  }
+  expectCode(() => computeServiceCreditRequestDigest(original, { ...charge, costUnits: 5 }), 'COST_NOT_AUTHORIZED');
+  assert.deepEqual(model.exportState(), before);
+});
+
+test('recorded charges require exact terms and positive safe units', () => {
+  const original = request('grant.a');
+  const charge = { offerId: 'offer.a', offerVersion: 1, costUnits: 2 };
+  for (const edit of [
+    { costUnits: 0 }, { costUnits: -1 }, { costUnits: 1.5 }, { costUnits: Number.MAX_SAFE_INTEGER + 1 },
+    { offerId: '' }, { offerVersion: 0 }, { extra: true },
+  ]) {
+    expectCode(() => computeServiceCreditRequestDigest(original, { ...charge, ...edit }), 'INVALID_INPUT');
+  }
+  let reads = 0;
+  const accessor = { ...charge, get costUnits() { reads++; return 2; } };
+  const wrapped = new Proxy(original, { ownKeys() { reads++; return Reflect.ownKeys(original); } });
+  expectCode(() => computeServiceCreditRequestDigest(original, accessor), 'INVALID_INPUT');
+  expectCode(() => computeServiceCreditRequestDigest(wrapped, charge), 'INVALID_INPUT');
+  assert.equal(reads, 0);
 });
 
 test('a changed maxCostUnits conflicts before repricing or mutation', () => {

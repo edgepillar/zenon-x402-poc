@@ -1,4 +1,4 @@
-// Unexecuted native-only acceptance stage. No application listener or signer.
+// The native entry remains unqualified. DATA tests use memory ports for the spending read.
 import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { TextDecoder } from 'node:util';
@@ -9,7 +9,21 @@ import { apiCreditSignerAcceptanceLedgerOptions,
 import { captureApiCreditProviderLedgerProbeEnvelope, readApiCreditProviderAcceptanceIntake } from './api-credit-linux-provider-contract.mjs';
 import { captureApiCreditOperatorUtcDay } from '../src/api-credit-operator-clock.js';
 
-try {
+export async function readLedgerSpendingHistory(selection, requireOpening) {
+  requireOpening();
+  const { openOriginalFundingSpendingInspectionFileOwner } = await import('../src/original-funding-spending-file-owner.js');
+  requireOpening();
+  return readApiCreditAcceptanceSignerSpending(selection, Object.freeze({
+    openers: Object.freeze({
+      signerContext: Object.freeze(() => { throw new TypeError('UNSELECTED_SCHEMA'); }),
+      grantRecovery: Object.freeze(configuration =>
+        openOriginalFundingSpendingInspectionFileOwner(configuration, 'GRANT_RECOVERY_V1')),
+    }),
+    requireOpening, readDay: Object.freeze(() => captureApiCreditOperatorUtcDay(Date.now())),
+  }));
+}
+
+async function run() {
   const started = process.hrtime.bigint();
   if (process.versions.node !== '24.19.0' || process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)) throw new TypeError('RUNTIME');
   const chunks = []; let total = 0;
@@ -29,6 +43,7 @@ try {
   requireOpening();
   const store = ServiceCreditSqliteStore.openExistingReadOnly({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
   const ledger = readApiCreditSignerAcceptanceProviderLedger(selection, Object.freeze({
+    expectedExecution: envelope.expectedExecution,
     snapshot: () => {
       requireOpening();
       const { ledger, execution } = store.getDurableLedgerSnapshot();
@@ -54,21 +69,19 @@ try {
     return snapshot;
   }));
   // The ledger, intake and payer readers must close before acquiring the spending
-  // owner. Use the actual four-table grant-recovery profile used by the product;
-  // do not downgrade to the three-table signer-only profile.
-  const { openOriginalFundingSpendingGrantRecoveryFileOwner } = await import('../src/original-funding-spending-file-owner.js');
-  requireOpening();
-  const retained = readApiCreditAcceptanceSignerSpending(selection, Object.freeze({
-    openers: Object.freeze({ signerContext: Object.freeze(() => { throw new TypeError('UNSELECTED_SCHEMA'); }),
-      grantRecovery: Object.freeze(configuration => openOriginalFundingSpendingGrantRecoveryFileOwner(configuration)) }),
-    requireOpening, readDay: Object.freeze(() => captureApiCreditOperatorUtcDay(Date.now())),
-  }));
+  // owner for the same four-table grant-recovery profile.
+  const retained = await readLedgerSpendingHistory(selection, requireOpening);
   requireOpening();
   const observed = Object.freeze({ version: 6, status: 'LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
     selectionDigest: selection.summary.selectionDigest, providerSelectionDigest: envelope.provider.summary.selectionDigest,
     ledger: { ...ledger, atomicSnapshot: true }, providerIntake, payerHistory, spending: retained.spending, signer: retained.signer,
     snapshotAtomicAcrossStores: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   process.stdout.write(canonicalJson(observed) + '\n');
-} catch {
-  process.stderr.write('API_CREDIT_LINUX_LEDGER_UNKNOWN\n'); process.exitCode = 4;
+}
+
+if (import.meta.main) {
+  try { await run(); }
+  catch {
+    process.stderr.write('API_CREDIT_LINUX_LEDGER_UNKNOWN\n'); process.exitCode = 4;
+  }
 }

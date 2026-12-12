@@ -69,7 +69,29 @@ The fixed source product additionally requires the purchase holder to equal the 
 
 At commit, the already-created ready version-one grant-query profile must match the captured purchase offer/version, holder, capability and funding commitment, the same independently pinned original checkpoint, the selected CA and the existing service deadline for request plus close. Refusal occurs before retaining the query, committing the checkpoint or sending funding. No grant ID is guessed at that stage. Proof bytes remain externally supplied DATA; the product creates no proof or signature.
 
-After BOUND funding, explicit handoff validates its original bytes/pins/header and selected grant before claiming one lookup. The fixed native binding reuses the existing original-grant query owner with the ready profile and the same borrowed spending-file guard. This query opens no second local payer or spending store. It runs outside synchronous custody transactions. The query must return its existing closed-owner observation before the wrapper rereads the same custody record and delegates to the original child handoff. The child must return the same selected grant. The external command grammar and 106-command scenario are unchanged; the lookup is one internal GET in explicit handoff.
+A BOUND funding receipt must carry the transaction hash retained at commit.
+Explicit handoff checks the original bytes, pins, header and selected grant
+before claiming one lookup. The fixed binding uses the ready profile and the
+same spending-file guard. The lookup is one internal GET outside custody
+transactions and opens no second payer or spending store. After observing
+query close, the wrapper rereads the same custody record and delegates to
+the child. Only a successful handoff returning the selected grant lets the
+wrapper accept service requests for that grant.
+
+An early service call or a different grant ID is refused before the child
+reads request history. This local refusal leaves the direct application
+usable. The CLI still stops on a failed service command. Once the child has
+entered, the returned recorded result must match the grant and the request
+ID captured at entry, including on replay. A missing or inconsistent result
+leaves the owner HELD because the service may already have consumed units.
+This check never issues a replacement request or modifies a debit.
+
+The [handoff controls](../qualification/purchased-grant-handoff.behavior.mjs)
+run the 106-command sequence through both the existing DP selection and
+the non-DP V3 selection with declared in-memory dependencies. Each expects
+105 replies, 100 distinct executions and the first result on exact replay.
+The overlap case exercises two calls on one application. It does not
+establish concurrent worker behavior, native transport or durable restart.
 
 The historical result must identify the exact retained original/query and the explicit grant, offer, holder, capability, purchased total units and absolute expiry. NOT_RECORDED, EXPIRED, REVOKED, conflicts or UNKNOWN withhold handoff. ACTIVE is only a historical necessary condition: current service grant/capability/expiry/budget checks remain required. Equality or funding ACK supplies no new grant, payment, signing, dispatch or delivery authority. Late verified funding retains its original obligation even when service handoff cannot proceed; no compensation, refund or second payout is inferred.
 

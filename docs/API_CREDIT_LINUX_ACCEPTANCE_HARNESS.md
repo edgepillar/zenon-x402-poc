@@ -7,7 +7,7 @@ The harness has not been executed. Native execution remains disabled by the
 current user decision. Do not interpret its DATA preflight results as Linux,
 SDK/core, SQLite, HTTPS, signer, restart or release qualification.
 
-The explicit version-nine manifest retains the fixed provider journal, start,
+The explicit version-11 manifest retains the fixed provider journal, start,
 ACTIVATE and close sequence, the three selected service authorization
 negatives and one pre-credential public-offer refusal attempt to the G1 one-funding/100-request
 scenario, persisted provider-ledger, payer spending-budget and retained signer observations,
@@ -48,7 +48,9 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
    purchase offer/selection/terms, execution-receipt product and provider ledger
    database/root/limits used by both historical probes. Provider HTTPS is bound
    to the exact selected `127.0.0.1` origin; its independently selected RPC URL
-   is restricted to `ws://127.0.0.1/` with an optional explicit port.
+   is the fixture's numeric loopback WebSocket URL with its explicit port.
+   The historical testnet facilitator receives that URL through its explicit
+   provider configuration. It applies the selected historical chain policy.
 9. An explicit new-journal profile for that same provider journal and selected
    device. Initialization is a separate fixed CLI mode; no existing directory
    is adopted, reset or removed.
@@ -144,6 +146,38 @@ checks the provider ledger's selection digest against preflight in both
 probes. One original grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
+The parent checks both probe replies against the purchase terms. It requires
+one spent funding record for the exact decimal amount, one grant, 100 units
+consumed, zero held units and the purchased balance minus 100 still available.
+For example, a 125-unit purchase must retain 25 units after replay and after
+the fresh read. A second debit fails even if the counters still add up.
+
+The clean transcript uses two batches of 50 metered requests. After the
+50th metered reply is matched, the runner leaves the next buyer command
+unwritten for at least 1,050 ms. This crosses the provider's 1,000 ms
+admission window, which permits 64 starts. The second batch and its exact
+replay leave room for the three later refusal probes. The selector keeps
+observing the processes during the pause. The grant expiry and run deadline
+remain in effect throughout, and an early buyer EOF leaves the run unknown.
+
+The parent checks the purchase expiry and the monotonic deadline after
+observer preparation and before each write of ACTIVATE, handoff and service
+commands. This includes each remaining fragment after a partial write.
+Through the first batch, both clocks must leave more than 1,050 ms for
+the mandatory pause. After that pause, the second batch and replay only
+require both windows to remain open. The check reserves no time for I/O.
+If this check refuses a write, the process outcome stays UNKNOWN and the
+parent sends no more commands. The private `serviceWindowRefusal` entry
+records the stage, bytes already sent in this frame, required pause and
+which clock limits failed.
+
+Before opening the ledger, each probe derives the expected execution
+generation from the selected provider's ledger ID, policy and capacity.
+The stored generation must match, and all 100 executions must use the
+provider's selected duration. The policy maximum alone cannot determine
+that duration. A mismatch withholds the observation and stops the probe
+before it opens the payer history.
+
 The provider ledger re-derives each receipt from the durable execution ID
 after validating its link to the original request. The ordered digest must
 match the 100 distinct receipts from the buyer transcript. The exact replay
@@ -154,7 +188,17 @@ provider intake read-only. Any SQLite sidecar or file generation change
 refuses the observation. One transaction reads the original BOUND row and its
 retained official outcome. Both are compared against the independently
 selected buyer checkpoint, including the purchase requirements, payment
-payload and transaction identity. The reader checks closure before returning.
+payload and transaction identity. The stored row and official outcome must
+name the observer file and record key selected by ACTIVATE. The probe also
+matches the provider authority record, service selection, issued challenge
+and pending reconciliation limit. Clean G1 sends no RESUME command, so
+only first-attempt settlement with zero observations qualifies. Its upfront
+result and encoded PAYMENT-RESPONSE must agree with the original payer,
+transaction and network. An expired funding receipt preserves a SETTLED
+record inside it but cannot qualify a new grant. These comparisons check
+history consistency and confer no activation or chain authority.
+
+The reader checks closure before returning.
 If rollback or close is uncertain, the process holds the handle and refuses
 another acquisition by path or file identity. The parent compares the two
 complete observations across fresh-process recovery.
@@ -166,14 +210,50 @@ the 100 selected request IDs, their original bytes and their exact result
 codes. It publishes only the count, epoch and digests, after verified reader
 closure. Changed, foreign or incomplete originals withhold the observation.
 
-The probe subsequently opens the existing payer spending file using the
-actual four-table grant-recovery owner used by the product. It derives the
-OPEN_EXISTING profile from the independently declared CREATE_NEW selection:
-the same account, policy, store/owner identity, epoch one, device, private root
-and file limits are retained. It never adopts metadata from a database,
+During a transaction, each payer custody scan links validated originals,
+dispatch intents and responses by grant ID and request ID. The link table
+holds at most the policy's request limit and lasts for one validation.
+Every scan rebuilds the bindings and compares the stored envelopes. Reads
+outside a transaction still fetch the referenced rows individually.
+
+V6 performs each public data read in a fresh transaction on both writable
+and read-only handles. Each lookup takes its original, intent, response or
+grant quarantine from the validated scan. The reader checks every grant and
+the payment checkpoint before returning a result, including a missing key.
+An inspector also rejects a change to the owner epoch. Reading the checkpoint
+itself still requires the caller's independent pins.
+
+The pending list uses the ordered pairs left after matching the responses.
+It includes only the selected grant's intents that lack a recorded response.
+An original without an intent stays out of that list. No lookup result
+survives as a cache for the next call.
+
+Opening a writer still checks the history before and after the epoch update.
+The second check uses a new snapshot and requires exactly one epoch advance.
+Each request, intent or response write uses its own pre-write validation
+and reads the inserted row back before commit. A later operation always
+rechecks the stored state, including the current request count.
+
+The memory tests count scans and keyed lookups for 100 requests, including
+two grants with repeated request IDs. They also cover read transaction
+failures and inconsistent epoch readback. SQLite latency, lock contention
+and durable recovery still require a native run.
+
+Before and after recovery, the probe opens the existing payer spending file
+with the four-table `GRANT_RECOVERY_V1` inspection owner. Each connection
+uses `readOnly`, enables `PRAGMA query_only=ON` and uses deferred `BEGIN`.
+There is no fallback to a writer or `BEGIN IMMEDIATE`. A memory test checks
+both opens, identical retained history, nine read transactions per connection
+and both closes under a simulated writer reservation. Real SQLite locking
+and the Linux run remain unverified.
+
+The probe derives the OPEN_EXISTING profile from the independently declared
+CREATE_NEW selection. It retains the same account, policy, store/owner
+identity, epoch one, device, private root and file limits. It never adopts
+metadata from a database,
 transfers ownership, creates a missing file or falls back to a signer-only
-schema. The actual opener also validates its retained signer/grant-query rows;
-the probe has no signing, record-retention or grant-query-write operation.
+schema. The opener also validates its retained signer and grant-query rows.
+The probe has no signing, record-retention or grant-query-write operation.
 
 Four current-owner guards bracket two complete spending loads and one retained
 signer read through the actual same-owned signer/age protocol. That read also
@@ -191,11 +271,19 @@ Its transaction hash, complete serialized checkpoint and all independent pins
 must equal the independently selected handoff checkpoint and commit pins. No byte or expectation is learned from actual child output or the database. An intent-only, missing,
 foreign or different signed original cannot qualify the clean scenario.
 
-The grant query must match the original payment ID, original digest, checkpoint
-and full query profile selected by the buyer commit. After the same owner reports
-close, the observation emits a SHA-256 digest of that row. The parent compares
-the digest across recovery. A missing or changed query withholds success, and
-an unknown query read follows the existing owner uncertainty rules.
+Before any store opens, preflight derives two SHA-256 digests from the buyer
+commit and handoff. The first covers the complete canonical V1 grant-query
+row, including the selected profile bytes. The second binds that row to the
+payment ID, original digest, funding URL, transaction hash, checkpoint and
+independent pins. Both observations must reproduce both preflight digests.
+An incomplete first observation stops the runner before recorded-result
+recovery. An unknown query read follows the existing owner uncertainty rules.
+
+The spending journal includes the actual recorded day and revision, which
+preflight cannot predict. Each probe must report a valid day, revision and
+SHA-256 digest of the stored bytes. The parent compares the complete reports
+across recovery and refuses missing or additional fields, duplicate JSON
+members and claims of delivery or acceptance.
 
 The actual V3 selector and signer/age owner perform the existing read, UTC-day,
 current-owner, revoke and close protocol. A read-only facade records only its
@@ -225,7 +313,10 @@ Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete
 provider-and-spending observation after recovery. After both application
 owners report close, the parent records the device, inode and stable metadata
-of the four original SQLite files and any rollback journals. The same files
+of five original SQLite files and any rollback journals. The files are the
+payer, spending, service, intake and selected funding observer databases.
+The private result reports `recoveryDatabaseCount: 5` in version 18 for the
+ordinary run and version 19 for retained funding. The same files
 and journal metadata must match before and after the keyless recovery and
 after the second observation. WAL or SHM sidecars cause refusal in this
 DELETE-journal scenario. The parent opens no additional SQLite handle for
@@ -271,6 +362,17 @@ and their reviewed replies. `serviceOriginals` contains canonical JSON
 text with exactly 100 ordered request and proof pairs. Each pair contains
 `originalRequestJson` and `authorizationHeader` only.
 
+Both transcript preparation and acceptance preflight apply the buyer's
+non-DP preparation and purchased grant query checks. The prepare input must
+use the selected payer and exact payment challenge header. Its request and
+context IDs, request body and context bytes must match the independently
+pinned checkpoint. The commit query must match the selected purchase and
+carry the exact ASCII bytes of `publicCaPem` encoded as base64. The sum of
+`requestDeadlineMs` and `closeGraceMs` may equal the buyer's
+`configuration.serviceOptions.deadlineMs` but cannot exceed it. A mismatch
+rejects the transcript without rewriting any input. These comparisons do
+not establish certificate trust or grant issuance.
+
 Use the output's exact `commands` and `runReplies` strings for the
 manifest's buyer files. The returned `fixturePins` entries contain their
 byte lengths and SHA-256 digests. The tool reads the service URL from the
@@ -282,13 +384,142 @@ preflight can require the two expectations to agree. The full native
 preflight still checks the proof signatures, provider, RPC, observer,
 spending and ledger selections together.
 
+## Assemble the clean candidate manifest
+
+Use the runner from the exact checkout selected for the clean Linux run. The
+source plan combines both application catalogs with the runner and its fixed
+probes. It validates the checked-out source bytes and the catalog admissions.
+Package rows come from the catalogs. The later candidate file check compares
+those rows with the installed package bytes.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py --source-pin-plan
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --prepare-candidate-manifest --selection-sha256 "$REVIEWED_SELECTION_SHA256" \
+  < "$SPV_TASK_SCRATCH/manifest-selection.private.json"
+```
+
+Keep both outputs in the managed task's private capture. The input selection
+contains `version: 1`, the reviewed `sourcePinsSha256`, `bootstrapMs`,
+`totalMs`, and the independently reviewed `node` and `fixturePins` objects.
+The buyer preparation output supplies the pins for its two transcript files.
+The manifest assembly verifies the input digest and reproduces the reviewed
+source plan before emitting the version-11 manifest. It leaves the runtime and
+fixture files unopened. Review the emitted manifest digest for the separate
+candidate file check and later execution.
+
+## Recovery contract checks
+
+Run the six contract suites and the simulated exchange with
+`bash scripts/test-native-integration.sh recovery-contracts`. The launcher
+runs each Node suite in a separate process with SQLite disabled. The Python
+suite uses declared process and descriptor ports. Its receipt passes only
+when all selected cases run and pass, with zero skips or expected failures.
+The launcher checks that Python is at least 3.10 before starting any suite.
+Use the Node version specified by the selected workflow when reproducing hosted evidence.
+
+The optional `run-recovery-contracts` label selects the exact head of a
+same-repository PR to `main`. The job checks the source tree before and after
+the run and installs no project dependencies. These checks cover the mock
+and simulated contracts. Native SQLite, provider HTTPS, SPV observer and
+Linux product acceptance require separate execution evidence.
+
 ## Future managed invocation
+
+Before the full Linux run, qualify the four SQLite ownership paths with
+[`sqlite-open-state-native-smoke.mjs`](../qualification/sqlite-open-state-native-smoke.mjs)
+in a separately approved managed task with a fresh private scratch. It uses
+four new synthetic databases and performs two consecutive read-only
+inspections per store. After each close it checks the database's identity,
+size and modification metadata and verifies that its directory still
+contains only the selected database. The intake starts empty and must return its exact
+missing-record code after both close attempts. This standalone source
+candidate remains unexecuted.
 
 The runner can check the selected manifest, runtime binary, source tree and
 text fixtures before native execution. Supply the manifest digest retained
-from the independent review. The check reads only file metadata for the buyer
-credential and both TLS bundles. It launches no application and writes no
-evidence files.
+from the independent review. Before reading source and fixture files, the
+runner checks the Node file's owner-execute bit, ELF header and full reviewed
+digest in one pass. It accepts little-endian ELF64 for x86-64 or ARM64, the
+architectures supported by the RPC server and ledger probe, and requires a
+binary that matches the host when running on Linux. It also encodes the exact
+preflight request, rejects invalid UTF-8 or a request above the 16 MiB wire
+cap, and reports its encoded length as `preflightPayloadBytes`. The runner
+also encodes the observer preparation, service refusal and ledger inputs once
+and calculates their sizes with the maximum deadline field. It checks the
+child input limits of
+2 MiB, 9 MiB and 9 MiB, respectively. The `maximumProbePayloadBytes` field
+records these upper bounds for the selected inputs. Both ledger observations
+use the same serialized selection and input limit. At launch the runner
+inserts the remaining opening budget after reserving the probe files and
+checking any provider peer.
+The runner requires 106 buyer command frames,
+105 reply frames and one recovery frame. Each frame is an LF-terminated UTF-8
+JSON object with unique member names. The buyer command count, line sizes and
+total command and reply bytes must fit the selected buyer limits. Line sizes
+exclude the framing LF and totals include it. Recovery uses its separate
+4 KiB cap. The runner also checks the deferred receipt placeholders for
+service and recovery. The total deadline must leave time
+beyond the funding allowance and service admission pause. The file check also
+rejects a declared purchase or attestation window that cannot fit the
+requested timing even at the earliest permitted start. This check uses the
+fixture times. The `fundingWindowFitsAtCheck` field separately reports
+whether the current wall clock permits the selected funding budget and
+admission pause. It can be false when all file pins match. Execution checks
+the current window before reserving output and again before launching Node
+preflight. Output preparation counts against the total deadline.
+Node preflight validates canonical encoding and fixture
+semantics and must return the same timing fields. Before starting the
+public-offer refusal probe, the parent checks that the attestation and
+purchase remain usable for the selected funding allowance and that the parent
+budget still covers the funding, pause and any selected retained funding
+observation. After the optional observation, the remaining time must still
+cover funding and the service admission pause. The launcher rechecks that
+budget, the purchase and attestation windows, and spending capacity at
+each of these points.
+
+- Before preparing RPC inputs and again after verifying the source and runtime pins, before spawning RPC.
+- After RPC is ready and pins are verified, before creating the provider journal.
+- After journal setup, before reading provider TLS material, and again after verifying pins, before starting the provider.
+- After the provider reports readiness, before reading the buyer credential, and again after verifying pins, before starting the buyer.
+
+A timing refusal stops startup at `FUNDING_WINDOW`. The loader, libraries and Node version still
+require runtime evidence. The file check reads metadata only for the buyer
+credential and both TLS bundles and emits its report to standard output.
+The output path `linux-cli-acceptance` must be absent at the start of both
+modes. The file check verifies its absence again before reporting success.
+Execution reserves it with exclusive directory creation before starting a
+process. An existing path or a failure to inspect it stops the run.
+
+The file check reports `spendingRequiredFreeBytes`, `spendingAvailableFreeBytes`
+and `spendingShortfallBytes` as decimal strings. The shortfall is zero when
+`spendingCapacityFitsAtCheck` is true. A candidate can match the file
+pins and still lack space. The spending volume must have at least 10 GiB
+plus `reservedBytes`, twice `maxDatabaseBytes` and 65,536 bytes available
+to the current user. When fragment and block sizes differ, the launcher
+uses the smaller estimate. This observation reserves no space.
+
+Check `spendingFixtureDeviceObservation` independently of free space. It
+compares the existing `run-profile.json` with its scratch directory and the
+selected spending device without creating a probe file.
+
+| Observation | Interpretation |
+| --- | --- |
+| `MATCH` | The fixture and its directory both report the selected device. A newly created file can still differ. |
+| `FILE_DEVICE_DIFFERS` | The directory reports the selected device but the file does not. Check for a separate file mount or an overlay that reports different devices before scheduling execution. |
+| `OTHER_DIRECTORY_DEVICE` | Scratch is on a different device. Its files cannot establish how the spending volume behaves. |
+
+The file check can succeed in all three cases. A fixture observation alone
+cannot qualify the storage layout.
+
+Execution stops at `SPENDING_CAPACITY` on insufficient space before output
+creation or at any of the startup checks above. Node
+preflight must return the same requirement from the selected spending
+profile. When the output directory shares the selected device, the launcher
+also compares the first new receipt file's device with the directory's
+device before starting Node. A mismatch stops execution at `STORAGE_DEVICE`.
+An output directory on another device supplies no such evidence. The store
+owner still checks the actual database and available space at use time.
 
 ```sh
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \
@@ -305,10 +536,51 @@ python3 -I -S -B qualification/api-credit-linux-acceptance.py \
   --manifest-sha256 "$REVIEWED_MANIFEST_SHA256"
 ```
 
+The runner supplies `WS_NO_BUFFER_UTIL=1` and `WS_NO_UTF_8_VALIDATE=1` to
+each Node child, including the buyer, provider and RPC fixture. The reviewed
+catalogs exclude these optional WebSocket accelerators. This keeps their
+resolution outside the selected run while retaining the ordinary package
+checks. See the [pinned ws environment options](https://github.com/websockets/ws/blob/8.21.3/doc/ws.md#environment-variables).
+
 No approved native invocation has occurred. The outer approved task-storage
 launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
 global reservations, ten-GiB floor and foreground process-group supervision.
 This harness neither creates/adopts a storage root nor supplies an OS sandbox.
+
+### Clean acceptance with retained funding SPV
+
+Select this variant when the reviewed SPV bundle and the synthetic RPC
+transcript describe the same original transaction and commitment Momentum.
+Add the independently reviewed `fundingSpv` pin to `fixturePins` for the
+private `funding-spv.json` file. That document contains exactly `selection`,
+`configuration` and `commitmentMomentumHash`. Use the managed local bundle
+contract and pre-registered expectations file described in
+[Funding SPV commitment expectations](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md#managed-local-bundle).
+The version-11 manifest check checks the selection file's pin. File checks
+for the selected SPV bundle and executables belong to the SPV bundle command.
+
+For an approved native run, select `--execute-retained-funding-candidate` in
+place of `--execute-candidate`. The ordinary execution mode refuses a
+manifest containing `fundingSpv`, and the retained funding mode requires it.
+The file check reports the manifest's native flag in `executionMode` and
+checks that `totalMs` exceeds the reservation for the observer, funding and
+the service admission pause. Its `retainedFundingReservedMs` field records
+that reservation. The running observer still has to fit in the time left
+after the earlier stages.
+After preflight matches the two buyer originals and the reconstructed
+attestation, the runner checks the proof selection against that attestation's
+transaction hash and commitment Momentum height and hash. It runs the fixed
+local observer before it opens TLS or the buyer credential, starts the
+provider and RPC children, or submits funding. A refused observation stops
+the run at that point. The observer's deadline reserves the selected funding
+and service pacing allowance for the rest of the clean profile.
+
+The runner saves the SPV input and fixture digests before launch so they
+remain available if a later step fails. The version-19 result also includes
+those digests and the exact inclusion receipt with `authority: "NONE"`. This observation
+provides no grant authority. The runner still requires the original
+provider activation and the stopped-store recovery checks. Native execution
+of this combined profile and production acceptance remain unqualified.
 
 The private manifest has exactly `version: 11`, `node`, `repository`,
 `sourcePins`, `fixturePins`, `bootstrapMs` and `totalMs`. `node` has an absolute
@@ -379,6 +651,9 @@ and from the provider's service port. The reviewed fixture pin is
 checked before the public-offer refusal process or either application launch.
 The runner starts one fixed fixture child with the verified transcript and a
 separate, independently pinned RPC TLS frame on private, regular descriptors.
+The file check and the launcher both reject special permission bits on these
+two inputs. The launcher checks the identity and single link of each opened
+descriptor before passing it to the child.
 The child rechecks both byte pins before binding the numeric loopback listeners.
 The parent's exact readiness frame must match before journal initialization or
 provider launch. After the buyer observes BOUND, the parent requires the full
@@ -391,12 +666,23 @@ Its observations qualify only the selected synthetic exchange.
 
 Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed
-root must remain beneath this task's own scratch. The four FRESH database paths and their SQLite sidecar names must
-be distinct and absent. Recovery must select the original payer and service
-files, and signer inspection must select the original spending file. The journal directory
-must be absent and the selected private observer root
-empty. Bootstrap is 1-60000 ms; one total deadline of 1-120000 ms spans
-preflight, journal initialization, provider lifetime, observer preparation, both buyer application
+root must remain beneath this task's own scratch. The five database paths and
+their SQLite sidecar names must be distinct and absent. The ACTIVATE input
+selects the observer filename before any database exists. The payer, intake
+and observer each reserve all sibling names beginning with the database
+filename and a hyphen. This includes planned directories. After shutdown
+only a validated rollback journal may occupy that space. Recovery must select
+the original payer and service files, and signer inspection must select the
+original spending file. During file admission the buyer and signer profiles
+must agree on the device, reservation and database limit individually, even
+if the two policies would require the same total space. All database
+parents and the journal parent must already be owned
+directories with mode 0700. The spending parent is reserved for that store.
+The spending and observer roots must be empty. The journal directory must be
+absent and distinct from every database and SQLite sidecar path. The device
+recorded in the spending and journal profiles
+must match both prepared parents. Bootstrap is 1-60000 ms. One total deadline greater than 1,050 ms
+and at most 120,000 ms spans preflight, journal initialization, provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider
 command/execution/start/close allowances do not renew this parent deadline.
@@ -407,7 +693,14 @@ The fixed ledger probe
 captures an observed local monotonic deadline before reading that envelope and
 checks it before acquisition and subsequent admission. Neither allowance is a
 preemptive timeout, a common-clock proof or an OS/process lifetime guarantee. No child
-entry starts after an observed total-deadline expiry. The original product byte limits
+entry starts after an observed total-deadline expiry. Buyer and provider
+bootstrap use no more than the whole milliseconds remaining immediately
+before launch. Pipe readiness and terminal success are checked against the
+same deadline. A late event leaves the phase unknown even when the child exit
+code is zero. The service refusal probe charges its input reads and selection
+checks to its child budget. It checks the remaining time before opening a
+client, before sending each request and before reporting a successful sequence.
+The original product byte limits
 remain unchanged. The operator must choose an adequate outer task quota for
 all retained fixtures, source aliases, outputs and receipts before admission.
 
@@ -421,20 +714,42 @@ is used. Application children have no Node flags or loader environment. Binary
 and full selected source/package pins are rechecked before each application
 entry. Binary hashing streams 64-KiB chunks without copying the runtime.
 
-Each exact reply has its existing aggregate cap; unexpected stdout is refused
-and application stderr is capped at 64 KiB. Preflight stdout/stderr are capped
-at 8192/128 bytes. The observer prep and each ledger or service-negative probe have a 4096-byte output and 64-KiB stderr
+Each exact reply has its existing aggregate cap. The provider's SDK console
+lines have a separate 4-KiB cap and match its selected loopback endpoint, chain
+IDs and original payment hash where present. Only the control FIFO can
+advance the command exchange. Application stderr is capped at 64 KiB.
+The provider's clean exit requires its exact close marker, with an optional
+single SQLite warning tied to its PID.
+Successful observer and ledger probes may emit only that PID's SQLite warning.
+Preflight and service-negative probes require empty stderr on success.
+Preflight stdout/stderr are capped at 8192/128 bytes. The observer prep and each ledger or service-negative probe have a 4096-byte output and 64-KiB stderr
 cap. No full ledger snapshot or second database copy is written by the probe;
 only bounded observations/digests are retained; raw signer/checkpoint bytes never enter probe stdout. Raw bounded observations and per-process outcomes are kept
 under a newly created private `linux-cli-acceptance` directory. The first
 offending bounded prefix remains evidence. No historical output is overwritten,
 deleted, repackaged or reclassified, and no output or fixture is public by default.
 
-Before launching a bounded probe, the runner reserves both output files and
-its private process report. A file collision stops before launch. If the child
-closes its input early, the runner keeps reading within the existing limits and
-records the observed exit and output EOF. Incomplete input leaves the stage
-UNKNOWN even if the child exits with code zero.
+Before launching an exchange, the provider or a bounded probe, the runner
+reserves the private process report and output files. A file collision stops
+before launch. Exchanges and the provider retain the observed child state in
+their reserved reports when closing an owned log or pipe fails.
+
+If a buyer, provider, journal, recovery or offer-refusal input write reports
+a broken pipe, the runner stops all writes to that child. Its private report
+records the input channel and the number of bytes written from the interrupted
+frame. The runner uses at most one second of the remaining deadline to collect
+bounded output and observe exit. Earlier bytes count against the same limits.
+It does not interpret further replies or operate the peer during this step.
+An output EOF and a child exit are separate observations. Incomplete input
+leaves the stage UNKNOWN even when the child returns the expected exit code
+and marker. Single-input probes retain their existing bounded read through
+the stage deadline.
+
+On refusal or failure the parent exits nonzero. Its standard error carries
+the fixed `API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN` marker followed by a
+`stage=...` line naming the last selected phase. These two lines contain no
+exception text, private paths or fixture bytes. The per-process reports
+record which work was observed in that phase.
 
 No helper automatically kills or retries a process. A timeout does not establish
 termination: the report retains the actual PID/exit/live observation. A still-live

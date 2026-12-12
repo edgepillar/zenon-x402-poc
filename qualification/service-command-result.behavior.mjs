@@ -63,6 +63,37 @@ check('command-result-original-reply-cannot-be-rebound-to-the-replay-command',()
  assert.deepEqual(decode(again,line),result);assert.throws(()=>decode(r.command,line));
  assert.equal(again.command.input,r.command.command.input);
 });
+check('command-result-explicit-replay-cannot-report-a-new-dispatch-even-before-the-first-reply', () => {
+ const r = fixture(), again = replay(r.command, 'repeat');
+ const line = encode(again.command, r.result, 262144);
+ assert.throws(() => decode(again, line), /API_CREDIT_SERVICE_COMMAND/);
+ assert.deepEqual(decode(r.command, r.line), r.result);
+});
+check('command-result-shared-original-requires-identical-response-across-prepared-and-nested-replays', () => {
+ const r = fixture(), again = replay(r.command, 'repeat'), nested = replay(again, 'repeat.2');
+ const matching = F({ ...r.result, replayed: true, newDispatchRequested: false });
+ const other = F({ ...matching, resultCode: 'different', responseJson: '{"ok":true,"resultCode":"different"}' });
+ assert.deepEqual(decode(r.command, r.line), r.result);
+ for (const c of [again, nested, replay(r.command, 'repeat.3')]) {
+  assert.throws(() => decode(c, encode(c.command, other, 262144)), /API_CREDIT_SERVICE_COMMAND/);
+  assert.deepEqual(decode(c, encode(c.command, matching, 262144)), matching);
+ }
+});
+check('command-result-first-valid-reply-can-be-a-replay-and-is-scoped-to-its-capture', () => {
+ const r = fixture(), again = replay(r.command, 'repeat');
+ const seen = F({ ...r.result, replayed: true, newDispatchRequested: false });
+ const other = F({ ...r.result, resultCode: 'other', responseJson: '{"ok":true,"resultCode":"other"}' });
+ const unrelated = F({ ...other, replayed: true, newDispatchRequested: false });
+ assert.throws(() => decode(again, encode(r.command.command, unrelated, 262144)));
+ assert.throws(() => decode(again, encode(again.command, other, 262144)));
+ assert.deepEqual(decode(again, encode(again.command, seen, 262144)), seen);
+ assert.throws(() => decode(r.command, encode(r.command.command, other, 262144)));
+ assert.deepEqual(decode(r.command, r.line), r.result);
+ assert.throws(() => decode(r.command, encode(r.command.command, seen, 262144)));
+ const independent = fixture().command;
+ assert.deepEqual(decode(independent, encode(independent.command, unrelated, 262144)), unrelated);
+ assert.throws(() => decode(independent, encode(independent.command, other, 262144)));
+});
 check('command-result-capture-input-edits-do-not-change-reply-selection',()=>{
  const r=fixture(),copy={id:'stable',serviceResourceUrl:r.provider.serviceUrl,...r.wire,maxLineBytes:262144},c=capture(copy);
  const line=encode(c.command,r.result,262144);copy.id='other';copy.maxLineBytes=256;copy.authorizationHeader='changed';

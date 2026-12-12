@@ -7,12 +7,13 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
-import { createServiceCreditExecutionContract, prepareServiceCreditExecution,
+import { createServiceCreditExecutionContract, hydrateServiceCreditExecutionContract, prepareServiceCreditExecution,
   fenceServiceCreditExecution, completeServiceCreditExecution } from '../src/service-credit-execution-contract.js';
 import { bindIssuedProviderOperatorBootstrap, decodeIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
 import { EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
 import { createApiCreditLinuxAcceptanceDataFixture } from './api-credit-linux-acceptance.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
+import { captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe } from './api-credit-linux-provider-contract.mjs';
 import { captureApiCreditLedgerAcceptanceSelection as select, apiCreditLedgerProbeOptions as options,
   verifyApiCreditAcceptanceLedger as verify, readApiCreditAcceptanceLedger as read,
   readApiCreditAcceptancePayerHistory as readPayer } from './api-credit-linux-ledger-contract.mjs';
@@ -35,8 +36,10 @@ async function fixture() {
       resourceBinding: offer.resourceBinding, totalUnits: purchase.terms.totalUnits, expiresAt: purchase.terms.expiresAt,
       scheme: 'exact', paymentFlow: 'upfront', payer: funding.holderId, evidenceState: 'MOMENTUM_INCLUDED', confirmationPolicy: a.confirmationPolicy });
     commands[3].input.selectedGrantId = grant.grantId;
-    const policy = { policyId: 'acceptance.synthetic', policyVersion: 1, maxDurationMs: 1000 };
-    let execution = createServiceCreditExecutionContract({ ledgerId: 'acceptance.synthetic', policy, capacity: 100 });
+    const { input: selection, provider } = await createApiCreditLinuxProviderDataFixture();
+    const { expectedExecution } = ledgerProbe({ version: 1, maximumOpenMs: 8000, selection });
+    const { policy } = provider.executionSetup;
+    let execution = createServiceCreditExecutionContract(provider.executionSetup);
     for (let i = 4; i < 105; i++) {
       const c = commands[i], request = { ...JSON.parse(c.input.originalRequestJson), grantId: grant.grantId };
       const proof = JSON.parse(Buffer.from(c.input.authorizationHeader.slice('ServiceCredit '.length), 'base64url'));
@@ -46,7 +49,8 @@ async function fixture() {
       if (i === 104) continue;
       const r = model.reserveRequest(request).request;
       const projected = {}; for (const k of ['modelVersion', 'grantId', 'requestId', 'requestDigest', 'method', 'routeId', 'canonicalBodyDigest', 'selectedContentType', 'maxCostUnits', 'costUnits']) projected[k] = r[k];
-      const prepared = prepareServiceCreditExecution({ state: execution, request: projected, policy, selectedDurationMs: 1000, wallClockStartMs: i * 10 });
+      const prepared = prepareServiceCreditExecution({ state: execution, request: projected, policy,
+        selectedDurationMs: provider.service.selectedDurationMs, wallClockStartMs: i * 10 });
       const fenced = fenceServiceCreditExecution({ state: prepared.state, executionId: prepared.execution.executionId, wallClockNowMs: i * 10 + 1 }).fenceTransitionCandidate;
       model.beginExecution({ grantId: r.grantId, requestId: r.requestId });
       const cachedResult = { statusCode: 200, contentType: 'application/json', resultCode: replies[i].result.resultCode };
@@ -61,16 +65,17 @@ async function fixture() {
     input.recoveryProfile = canonicalJson(recovery); input.recoveryReply = canonicalJson(recovered) + '\n';
     input.ledgerProfile = canonicalJson({ ledgerAcceptanceVersion: 1, backendOptions: recovery.backendOptions,
       allowedRoot: recovery.payerOptions.allowedRoot, expectedCostUnits: 1 });
-    saved = F({ input: F(input), before: canonicalJson(envelope(model.exportState())), execution: canonicalJson({ revision: 401, executionState: execution }) });
+    saved = F({ input: F(input), expectedExecution, before: canonicalJson(envelope(model.exportState())), execution: canonicalJson({ revision: 401, executionState: execution }) });
   }
   const input = { ...saved.input };
-  return { input, token: select(input), before: saved.before, execution: saved.execution, after: saved.before };
+  return { input, token: select(input), expectedExecution: saved.expectedExecution, before: saved.before, execution: saved.execution, after: saved.before };
 }
 function mutated(text, change) { const v = JSON.parse(text); change(v); if (v.state) v.checksum = hash({ schemaVersion: v.schemaVersion, revision: v.revision, state: v.state }); return canonicalJson(v); }
-async function refused(change) { const r = await fixture(); change(r); assert.throws(() => verify(r.token, r.before, r.execution, r.after), /API_CREDIT_LINUX_LEDGER_ACCEPTANCE/); }
+async function refused(change) { const r = await fixture(); change(r); assert.throws(() => verify(r.token, r.before, r.execution, r.after, r.expectedExecution), /API_CREDIT_LINUX_LEDGER_ACCEPTANCE/); }
 function ports(r, overrides = {}) {
   const trace = [];
   return { trace, value: {
+    expectedExecution: r.expectedExecution,
     snapshot() { trace.push('snapshot'); return { ledger: r.before, execution: r.execution }; },
     close() { trace.push('close'); },
     ...overrides,
@@ -138,7 +143,7 @@ check('deferred receipts must match the real product and both durable request hi
   executions.get(row.requestId).resultCommitment = 'sha256:' + createHash('sha256')
     .update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(row.cachedResult)).digest('hex');
   const wrong = canonicalJson(envelope(provider.state));
-  assert.throws(() => verify(select(r.input), wrong, canonicalJson(execution), wrong),
+  assert.throws(() => verify(select(r.input), wrong, canonicalJson(execution), wrong, r.expectedExecution),
     { stage: 'REQUEST_EXECUTION_BINDING' });
 });
 
@@ -193,9 +198,53 @@ check('payer-history-refuses-uncertain-close-without-another-read', async () => 
   assert.equal(reads, 1);
 });
 check('one-original-grant-100-real-model-debits-and-execution-contract-results-match', async () => {
-  const r = await fixture(), observed = verify(r.token, r.before, r.execution, r.after);
+  const r = await fixture(), observed = verify(r.token, r.before, r.execution, r.after, r.expectedExecution);
   assert.deepEqual([observed.grants, observed.requests, observed.successfulExecutions, observed.consumedUnits, observed.heldUnits, observed.availableUnits], [1, 100, 100, 100, 0, 0]);
   assert.equal(observed.totalUnits, 100); assert.equal(observed.revision, 401); assert.equal(observed.atomicSnapshot, false);
+});
+check('a different provider ledger, policy or duration cannot explain the same 100 successes', async () => {
+  const { input } = await createApiCreditLinuxProviderDataFixture();
+  for (const change of [
+    p => { p.executionSetup.ledgerId = 'another.ledger'; },
+    p => { p.executionSetup.policy.policyVersion++; },
+    p => { p.service.selectedDurationMs = p.executionSetup.policy.maxDurationMs; },
+  ]) {
+    const r = await fixture(), profile = JSON.parse(input.providerProfile);
+    change(profile);
+    const selection = { ...input, providerProfile: canonicalJson(profile) };
+    const { expectedExecution } = ledgerProbe({ version: 1, maximumOpenMs: 8000, selection });
+    const p = ports(r, { expectedExecution });
+    assert.throws(() => read(r.token, p.value), { stage: 'EXECUTION_SELECTION' });
+    assert.deepEqual(p.trace, ['snapshot', 'close']);
+    assert.throws(() => readPayer(r.token, F(() => payerHistory(r))), { stage: 'PAYER_HISTORY' });
+    assert.throws(() => read(r.token, p.value));
+    assert.equal(p.trace.length, 2);
+  }
+});
+check('all executions must use the selected duration even with valid IDs and commitments', async () => {
+  const r = await fixture(), durable = JSON.parse(r.execution);
+  const last = durable.executionState.executions.pop();
+  const state = hydrateServiceCreditExecutionContract(durable.executionState);
+  const prepared = prepareServiceCreditExecution({ state, request: last.request, policy: last.policy,
+    selectedDurationMs: last.selectedDurationMs + 1, wallClockStartMs: last.wallClockStartMs });
+  const fenced = fenceServiceCreditExecution({ state: prepared.state, executionId: prepared.execution.executionId,
+    wallClockNowMs: last.wallClockStartMs + 1 }).fenceTransitionCandidate;
+  durable.executionState = completeServiceCreditExecution({ state: fenced.state, executionId: fenced.execution.executionId,
+    resultCommitment: last.resultCommitment, wallClockNowMs: last.wallClockStartMs + 2 }).state;
+  assert.equal(hydrateServiceCreditExecutionContract(durable.executionState).executions.length, 100);
+  assert.throws(() => verify(r.token, r.before, canonicalJson(durable), r.after, r.expectedExecution),
+    { stage: 'EXECUTION_SELECTION' });
+});
+check('missing or malformed execution selection cannot start the snapshot read', async () => {
+  const r = await fixture();
+  for (const expectedExecution of [undefined, { ...r.expectedExecution, selectedDurationMs: 0 },
+    { ...r.expectedExecution, generationId: 'invalid' }]) {
+    const p = ports(r, { expectedExecution });
+    assert.throws(() => read(r.token, p.value));
+    assert.deepEqual(p.trace, []);
+  }
+  assert.throws(() => verify(r.token, r.before, r.execution, r.after));
+  assert.equal(read(r.token, ports(r).value).successfulExecutions, 100);
 });
 check('selection-retains-the-existing-106-command-and-independent-original-preflight', async () => {
   const r = await fixture(); const wire = JSON.parse(r.input.commands.split('\n')[4]).input.originalRequestJson;
@@ -214,7 +263,7 @@ check('missing-cost-or-a-raised-unit-price-cannot-select-a-different-scenario', 
   const r = await fixture(); for (const value of [undefined, 0, 2, '1']) { const p = JSON.parse(r.input.ledgerProfile); p.expectedCostUnits = value; if (value === undefined) delete p.expectedCostUnits; assert.throws(() => select({ ...r.input, ledgerProfile: canonicalJson(p) })); }
 });
 check('snapshot-payload-and-output-digests-do-not-echo-originals-or-proof-data', async () => {
-  const r = await fixture(), text = JSON.stringify(verify(r.token, r.before, r.execution, r.after));
+  const r = await fixture(), text = JSON.stringify(verify(r.token, r.before, r.execution, r.after, r.expectedExecution));
   for (const marker of ['grant_', 'zenontx:', '/synthetic/', 'ServiceCredit ', 'paymentRequired']) assert.equal(text.includes(marker), false);
   assert.equal(r.token.summary.persistedLedgerAcceptance, 'NOT_EXECUTED');
 });
@@ -258,7 +307,7 @@ check('copied-tokens-and-proxy-callbacks-cannot-acquire-a-store-read', async () 
   let entered = 0; assert.throws(() => read(r.token, new Proxy({}, { ownKeys() { entered++; return []; } }))); assert.equal(entered, 0); assert.deepEqual(p.trace, []);
 });
 check('successful-history-retains-none-authority-and-open-native-gates', async () => {
-  const r = await fixture(), observed = verify(r.token, r.before, r.execution, r.after);
+  const r = await fixture(), observed = verify(r.token, r.before, r.execution, r.after, r.expectedExecution);
   assert.equal(observed.authority, 'NONE'); assert.equal(observed.mayDispatchService, false); assert.equal(observed.serviceDelivery, 'NOT_ESTABLISHED');
   assert.equal(observed.G1Acceptance, 'NOT_ESTABLISHED'); assert.equal(observed.G2Acceptance, 'NOT_ESTABLISHED');
 });
