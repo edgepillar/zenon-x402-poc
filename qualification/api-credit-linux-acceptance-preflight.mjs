@@ -46,8 +46,11 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   const { originalFunding, originalGrantQuery, service } = captureLinuxFixtureProofInputs(
     commands, purchase.selection.capabilityCommitment,
   );
-  const predictedGrantId = await predictFixtureGrantIdentity(
+  const { serviceStore, executionSetup, service: serviceConfiguration } = JSON.parse(providerProfile);
+  const workload = { serviceStore, executionSetup, service: serviceConfiguration, requests: service.map(({ request }) => request) };
+  const { grantId: predictedGrantId, minimumProviderStateBytes } = await predictFixtureGrantIdentity(
     selected, purchase, buyer.configuration.storeOptions.resourceUrl, nowMs, originalFunding,
+    workload,
   );
   if (predictedGrantId !== commands[3].input.selectedGrantId) throw new TypeError('SELECTED_GRANT_MISMATCH');
   verifyServiceCreditCapability(originalGrantQuery);
@@ -56,7 +59,7 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     bytes: Buffer.byteLength(observerPreparation),
     sha256: createHash('sha256').update(observerPreparation).digest('hex'),
   };
-  return { ...summary, observerPreparationPin, predictedGrantId,
+  return { ...summary, observerPreparationPin, predictedGrantId, minimumProviderStateBytes,
     originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
     fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt } };
 }
