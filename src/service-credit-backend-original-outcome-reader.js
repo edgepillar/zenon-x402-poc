@@ -94,7 +94,7 @@ function project(snapshot) {
  * Missing, PREPARED and uncertain outcomes grant no new execution permission.
  * Admission binds an immutable startup capability commitment; it does not assert
  * current grant lifecycle, funding, payer/provider policy, READY or live context.
- * Reads still use the store's existing BEGIN IMMEDIATE transaction machinery.
+ * The exact outcome read uses a deferred transaction on the borrowed store.
  * Same-UID code, native SQLite and the filesystem remain trusted premises.
  * readExactOriginal(envelope, expectedRequest) additionally binds the admitted
  * proof to all eight expected request fields BEFORE any backend outcome query,

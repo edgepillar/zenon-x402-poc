@@ -2,30 +2,66 @@
 
 The [retained qualification](../qualification/execution-revision-owner.actual-local-result.json) records 36 DATA cases over declared synchronous memory CAS ports and 1,813 earlier source-bound controls. The actual SQL claim, native execution-owner binding, competing processes, Linux and physical release are NOT_ESTABLISHED. G0-G5 acceptance remains OPEN.
 
-The existing durable runtime reads a fresh revision before each request. A CAS
-protects one transition; that fact alone does not establish runtime ownership.
-This candidate keeps the runtime's own revision instead of treating every fresh
-snapshot as renewed ownership. Native behavior remains unqualified.
+The durable runtime starts by observing the ledger revision in a read
+transaction. A separate connection holding a reserved writer lock can leave
+its committed revision visible while the snapshot is read.
+Its first successful preparation reserves the request and advances the
+revision in one transaction. An owner that loses this first comparison returns
+STALE. It neither reserves a unit nor enters the callback on that attempt.
+The winner then uses the committed revision for the fence and result writes.
+The callback still requires a committed fence and a current revision.
 
-Construction is inert. The first idle, initialized execution snapshot performs
-one strict `claimDurableExecutionOwnership` CAS and exact readback. While a
-PREPARED or MAY_HAVE_STARTED execution remains nonterminal, the transaction
-returns BUSY at the current revision. The competing runtime receives
-RECOVERY_REQUIRED and can make a later explicit request. The active runtime
-keeps its revision and can finish. Explicit restart recovery resolves a pending
-execution if its runtime has stopped. The existing
-compound row advances by one revision while retaining the exact ledger and
-execution state. No credit, request, generation, policy, schema or table changes.
-The pure claim selector used by the SQL transaction supplies the same objects;
-an uninitialized execution contract is not initialized by this operation.
+When the authenticated snapshot contains the requested execution, the owner
+uses a deferred transaction to check the same revision, request terms and
+selected duration against the linked prepared or terminal record. The read
+cannot reserve credit or enter the callback. When the snapshot contains
+nonterminal work for a different request, the same read transaction classifies
+the contender without taking a writer reservation. If neither record exists
+at the expected revision, the read reports an invariant failure. A new request
+with no pending execution uses the atomic preparation path. Explicit restart
+recovery resolves a pending execution if its runtime has stopped. The explicit
+`claimDurableExecutionOwnership` operation remains available for legacy
+callers and is separate from the durable runtime's request path.
 
-After the claim, only exact APPLIED acknowledgements advance the runtime's
-owned revision. UNCHANGED preserves it. STALE, a foreign snapshot, malformed
-receipt, lost acknowledgement or unknown write error retires the controller
-into HELD. It cannot adopt the observed winner, reclaim or automatically retry.
+After successful preparation, only exact APPLIED acknowledgements advance the
+runtime's owned revision. UNCHANGED preserves it. A stale write or foreign
+snapshot then retires the controller into HELD. A malformed receipt, lost
+acknowledgement or unknown write error also keeps the controller held. It
+cannot adopt the observed winner, reclaim or automatically retry.
 The existing store's CAS still compares the expected revision inside its
 transaction. A known unchanged business refusal keeps its original error only
-after confirming that the owned revision remains current.
+after confirming that the owned revision remains current. For a refused first
+preparation, the contender has no owned revision. An unchanged or newer
+observation clears its previous snapshot and retains the refusal. A later
+explicit request starts with a fresh observation. A regressed or disabled
+ledger still puts the contender in HELD.
+
+If SQLite returns BUSY at preparation's `BEGIN IMMEDIATE`, the store
+checks that no transaction started and the original file is still selected.
+One deferred read can classify an existing original at the expected revision.
+An exact terminal original retains its recorded outcome. An exact in-flight
+original returns `RECOVERY_REQUIRED`, and a changed request or duration
+retains its conflict error. An otherwise eligible request blocked by
+another nonterminal execution also requires recovery. If the read finds
+neither a matching record nor pending work, the busy refusal stays in force.
+A later explicit request from an unclaimed contender starts from a new
+snapshot. The read can fail if the writer blocks readers. Failures inside a
+write transaction follow the existing uncertainty rules.
+
+The recorded-only reader selects the original request and linked execution
+in one deferred read transaction. Opening an existing V2 store and loading
+its committed grant index during HTTP admission also use deferred transactions.
+The native HTTP integration case checks that a fresh session can return the
+exact committed response while a peer holds a writer reservation, with one
+debit and no second callback.
+Actual mutations still reserve their writer inside their own transaction.
+An exact conflict or a missing request keeps its existing result, and the
+recorded-only read never enters preparation.
+
+The `sqlite-store` integration command runs the complete
+`test/service-credit-sqlite-store.test.js` file by itself. It requires at least
+150 passing tests and a complete report with no failures, skips, cancellations
+or TODOs. Results from other integration files cannot satisfy this count.
 
 Normal writes reuse that atomic CAS and do not add full snapshot reads before
 and after every write. Read-only request lookup is checked on both sides. The
@@ -54,3 +90,39 @@ Those bindings require separate native qualification. The approved hosted
 outside that hosted selection. No installation, SDK, socket, signature, nonce,
 actual PREPARE, payment, native reopening or process interruption is authorized
 by this source candidate.
+
+The launcher caps contention TAP stdout at 64 KiB before parsing and
+caps the combined diagnostic capture at 64 KiB. Either overflow fails
+the round. The launcher consumes excess bytes without retaining them.
+
+The process-contention regression makes two owners observe the same revision
+before either starts preparation. It covers the same original and two
+distinct originals. Each case requires one callback, one durable debit and no
+held units. Each worker returns a distinct synthetic result. A new owner must
+return the winner's exact cached result after reopening, with no further
+callback or write. The native integration draft requires 50 complete rounds
+on Node 24.19.0 and reports how many passed if an earlier round fails.
+The declared-memory suite checks 100 alternating winner schedules. Those
+checks do not execute SQLite or establish native contention behavior.
+
+The native workflow also defines a separate `run-native-v2-smoke` opt-in
+for a reviewed same-repository pull request. It selects one complete round
+of that same test on Ubuntu 24.04 and Node 24.19.0, with temporary SQLite
+fixtures under the runner's temporary directory. The job uses Node's
+built-in SQLite module and skips package installation. Its result covers
+the two contention cases in that round. The job verifies the clean source
+tree before contention and checks it again after a success or failure.
+A cancelled run can lack the final source check. The existing `run-native-v2`
+lane still selects the 50-round run and the other native integration suites.
+
+The native execution-owner suite selects four interruption points in an owned
+test process. A bounded marker identifies a preparation COMMIT, an invocation
+fence COMMIT, callback entry, or a completion COMMIT. The parent observes the
+selected process stop before reopening. Recovery releases a reservation whose
+durable phase is `PREPARED`. From `MAY_HAVE_STARTED` it retains the reservation
+as `OUTCOME_UNKNOWN`, including a stop after the fence COMMIT with zero callback
+calls. A recovery request repeated with its prior revision returns `STALE`.
+At the new revision, the terminal state is unchanged. After completion,
+recovery and exact replay preserve the cached result and the single debit.
+These scenarios are prepared for native qualification. Hardware power-loss and
+Linux product acceptance remain open.
