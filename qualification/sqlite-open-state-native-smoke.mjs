@@ -2,22 +2,11 @@ import assert from 'node:assert/strict';
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import process from 'node:process';
-import {
-  openOriginalFundingSpendingGrantRecoveryFileOwner,
-  openOriginalFundingSpendingInspectionFileOwner,
-} from '../src/original-funding-spending-file-owner.js';
-import {
-  createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
-  openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
-} from '../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js';
-import { ServiceCreditSqliteStore } from '../src/service-credit-sqlite-store.js';
-import {
-  createZenonFundingIntakeOfficialCustodySqliteStore,
-  readExistingZenonFundingIntakeOfficialSnapshot,
-} from '../src/service-credit-zenon-funding-intake-sqlite-store.js';
+
+let stage = 'PREFLIGHT';
 
 // Run only in a separately approved managed task with a fresh private scratch.
-function run() {
+async function run() {
   assert.equal(process.platform, 'linux');
   assert.equal(process.versions.node, '24.19.0');
   assert.equal(process.argv.length, 2);
@@ -34,6 +23,12 @@ function run() {
     return { allowedRoot, databasePath: join(allowedRoot, 'state.sqlite') };
   }
 
+  stage = 'SPENDING_IMPORT';
+  const {
+    openOriginalFundingSpendingGrantRecoveryFileOwner,
+    openOriginalFundingSpendingInspectionFileOwner,
+  } = await import('../src/original-funding-spending-file-owner.js');
+  stage = 'SPENDING_CREATE';
   const spending = storage('spending');
   const policy = { version: 1, policyId: 'synthetic.policy', accountId: 'synthetic.account',
     network: 'synthetic.network', asset: 'synthetic.asset', recipients: ['synthetic.provider'],
@@ -48,6 +43,7 @@ function run() {
   });
   writer.revoke();
   writer.close();
+  stage = 'SPENDING_REOPEN';
   for (let attempt = 0; attempt < 2; attempt++) {
     const reader = openOriginalFundingSpendingInspectionFileOwner({
       allowedRoot: spending.allowedRoot, filePolicy, storageProfile: { ...spendingSetup, mode: 'OPEN_EXISTING', ownerToken },
@@ -59,10 +55,17 @@ function run() {
     assert.equal(reader.inspect().databaseOpen, false);
   }
 
+  stage = 'PAYER_IMPORT';
+  const {
+    createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
+    openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
+  } = await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
+  stage = 'PAYER_CREATE';
   const payer = { ...storage('payer'), resourceUrl: 'https://payer.synthetic.invalid/funding',
     custodyPolicy: { policyVersion: 1, maxRequests: 4,
       serviceResourceUrl: 'https://payer.synthetic.invalid/service-credit/v1/execute' } };
   createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(payer).close();
+  stage = 'PAYER_REOPEN';
   for (let attempt = 0; attempt < 2; attempt++) {
     const reader = openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly(payer);
     assert.equal(reader.inspectFundingOriginalLifecycle().databaseOpen, true);
@@ -72,18 +75,29 @@ function run() {
     assert.equal(lifecycle.quarantined, false);
   }
 
+  stage = 'LEDGER_IMPORT';
+  const { ServiceCreditSqliteStore } = await import('../src/service-credit-sqlite-store.js');
+  stage = 'LEDGER_CREATE';
   const ledger = { ...storage('ledger'), deriveCost: () => 1, maxOffers: 1, maxGrants: 1, maxRequests: 4 };
   const ledgerWriter = ServiceCreditSqliteStore.create(ledger);
   const initialLedger = ledgerWriter.load();
   ledgerWriter.close();
+  stage = 'LEDGER_REOPEN';
   for (let attempt = 0; attempt < 2; attempt++) {
     const reader = ServiceCreditSqliteStore.openExistingReadOnly(ledger);
     assert.deepEqual(reader.load(), initialLedger);
     reader.close();
   }
 
+  stage = 'INTAKE_IMPORT';
+  const {
+    createZenonFundingIntakeOfficialCustodySqliteStore,
+    readExistingZenonFundingIntakeOfficialSnapshot,
+  } = await import('../src/service-credit-zenon-funding-intake-sqlite-store.js');
+  stage = 'INTAKE_CREATE';
   const intake = { ...storage('intake'), ledgerDomain: 'synthetic.intake', maxChallenges: 1 };
   createZenonFundingIntakeOfficialCustodySqliteStore(intake).close();
+  stage = 'INTAKE_REOPEN';
   // An empty intake yields MISSING after each read and successful close.
   // A failed rollback or close would instead leave the owner held.
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -93,9 +107,9 @@ function run() {
 }
 
 try {
-  run();
+  await run();
   process.stdout.write('SQLITE_INSTANCE_OPEN_STATE_SMOKE_PASS\n');
 } catch {
-  process.stderr.write('SQLITE_INSTANCE_OPEN_STATE_SMOKE_UNKNOWN\n');
+  process.stderr.write(`SQLITE_INSTANCE_OPEN_STATE_SMOKE_UNKNOWN stage=${stage}\n`);
   process.exitCode = 1;
 }
