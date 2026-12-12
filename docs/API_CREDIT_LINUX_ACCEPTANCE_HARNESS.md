@@ -357,11 +357,12 @@ also encodes the observer preparation, service refusal and ledger envelopes
 with their maximum deadline field and checks the child input limits of
 2 MiB, 9 MiB and 9 MiB, respectively. The `maximumProbePayloadBytes` field
 records these upper bounds for the selected inputs. Both ledger observations
-use the same input and limit. The runner also checks the 106 buyer command
-frames, 105 reply frames and deferred receipt
+use the same input and limit. The runner requires 106 buyer command frames,
+105 reply frames and one recovery frame. Each frame is an LF-terminated UTF-8
+JSON object with unique member names. It also checks the deferred receipt
 placeholders for service and recovery. The total deadline must leave time
 beyond the funding allowance and service admission pause. The Node preflight
-checks the fixture semantics. Before starting the public-offer refusal probe,
+checks canonical encoding and fixture semantics. Before starting the public-offer refusal probe,
 the parent checks that the attestation and purchase remain usable for the
 selected funding allowance and that the parent budget still covers the
 funding, pause and any selected retained funding observation. It checks

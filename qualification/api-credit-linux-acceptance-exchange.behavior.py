@@ -27,8 +27,8 @@ FUNDING_WINDOW = dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUn
 def buyer_transcript_data(template):
     receipt = b'{"response":"' + template + b'","code":"' + template + b'"}\n'
     return {
-        "commands": 'quoted "text" and café\n'.encode("utf-8") * 105 + CLOSE_COMMAND,
-        "runReplies": b"funding\n" * 4 + receipt * 101,
+        "commands": '{"note":"quoted \\"text\\" and café"}\n'.encode("utf-8") * 105 + CLOSE_COMMAND,
+        "runReplies": b"{}\n" * 4 + receipt * 101,
         "recoveryReply": receipt,
     }
 
@@ -709,6 +709,8 @@ class ExchangeTests(unittest.TestCase):
         commands, replies = capture(data)
         self.assertEqual((len(commands), len(replies)), (106, 105))
         self.assertEqual(commands[-1], CLOSE_COMMAND)
+        self.assertEqual(b"".join(commands), data["commands"])
+        self.assertEqual(b"".join(replies), data["runReplies"])
         for name, raw in (
             ("commands", b"".join(commands[:-1])),
             ("commands", b"".join(commands[:-1]) + SUBMIT_COMMAND),
@@ -717,6 +719,25 @@ class ExchangeTests(unittest.TestCase):
             ("recoveryReply", data["recoveryReply"] * 2),
         ):
             with self.subTest(name=name), self.assertRaises(ValueError):
+                capture({**data, name: raw})
+
+    def test_buyer_transcript_rejects_malformed_object_frames(self):
+        scope = runpy.run_path(str(HARNESS))
+        capture = scope["capture_buyer_transcript"]
+        data = buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"])
+        variants = (
+            ("commands", b'no object\n' + data["commands"].partition(b"\n")[2]),
+            ("commands", data["commands"].replace(b"\n", b"\r\n", 1)),
+            ("commands", data["commands"].replace(b"\n", b"\r", 1)),
+            ("runReplies", b'[]\n' + data["runReplies"][3:]),
+            ("runReplies", b'\n' + data["runReplies"][3:]),
+            ("runReplies", b'{"v":"\xff"}\n' + data["runReplies"][3:]),
+            ("runReplies", b'{"v":{"x":1,"x":2}}\n' + data["runReplies"][3:]),
+            ("runReplies", b'{"v":NaN}\n' + data["runReplies"][3:]),
+            ("recoveryReply", data["recoveryReply"].replace(b'{', b'[', 1)),
+        )
+        for name, raw in variants:
+            with self.subTest(name=name, invalid_frame=raw.partition(b"\n")[0][:30]), self.assertRaises(ValueError):
                 capture({**data, name: raw})
 
     def test_acceptance_children_share_the_fixed_websocket_package_profile(self):

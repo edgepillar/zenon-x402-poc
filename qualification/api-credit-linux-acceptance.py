@@ -311,7 +311,7 @@ def source_pin_details(row):
 
 
 def catalog_selection(raw, entry):
-    catalog = json.loads(raw, object_pairs_hook=unique_manifest_members)
+    catalog = json.loads(raw, object_pairs_hook=unique_json_members)
     require(type(catalog) is dict and type(catalog.get("version")) is int and catalog["version"] == 1
             and type(catalog.get("rows")) is list and 1 <= len(catalog["rows"]) <= 1024)
     selected = {}
@@ -987,15 +987,27 @@ def require_unanswered_buyer_close(commands, replies):
     require(type(command) is dict and command.get("operation") == "close")
 
 
+def reject_json_constant(_value):
+    raise ValueError("Non-JSON numeric constant")
+
+
+def capture_jsonl_object_frames(raw, count):
+    require(raw.endswith(b"\n") and raw.count(b"\n") == count and b"\r" not in raw)
+    frames = raw.splitlines(keepends=True)
+    for frame in frames:
+        value = json.loads(frame.decode("utf-8"), object_pairs_hook=unique_json_members,
+                           parse_constant=reject_json_constant)
+        require(type(value) is dict)
+    return frames
+
+
 def capture_buyer_transcript(data):
-    for name in ("commands", "runReplies", "recoveryReply"):
-        require(data[name].endswith(b"\n"))
-    commands = data["commands"].splitlines(keepends=True)
-    replies = data["runReplies"].splitlines(keepends=True)
-    recovery = data["recoveryReply"]
+    commands = capture_jsonl_object_frames(data["commands"], BUYER_REPLY_FRAMES + 1)
+    replies = capture_jsonl_object_frames(data["runReplies"], BUYER_REPLY_FRAMES)
+    recovery, = capture_jsonl_object_frames(data["recoveryReply"], 1)
     require_unanswered_buyer_close(commands, replies)
     require_buyer_receipt_templates(replies)
-    require(len(recovery.splitlines()) == 1 and recovery.count(EXECUTION_RECEIPT_TEMPLATE) == 2)
+    require(recovery.count(EXECUTION_RECEIPT_TEMPLATE) == 2)
     return commands, replies
 
 
@@ -1257,7 +1269,7 @@ def prepare_provider_observer(node, repo, outdir, selection, deadline, environme
     require(checked(outdir / "observer-preparation.stdout.private.json", 4096, True) == expected)
 
 
-def unique_manifest_members(pairs):
+def unique_json_members(pairs):
     value = {}
     for name, member in pairs:
         require(name not in value)
@@ -1266,7 +1278,7 @@ def unique_manifest_members(pairs):
 
 
 def read_retained_funding_spv_fixture(selected):
-    fixture = json.loads(selected, object_pairs_hook=unique_manifest_members)
+    fixture = json.loads(selected, object_pairs_hook=unique_json_members)
     require(type(fixture) is dict and set(fixture) == {"selection", "configuration", "commitmentMomentumHash"})
     selection, configuration = fixture["selection"], fixture["configuration"]
     commitment_hash = fixture["commitmentMomentumHash"]
@@ -1282,7 +1294,7 @@ def retained_funding_spv_selection(original, observer_preparation, selected):
     fixture, observer_budget_ms = read_retained_funding_spv_fixture(selected)
     selection = fixture["selection"]
     commitment_hash = fixture["commitmentMomentumHash"]
-    attestation = json.loads(observer_preparation, object_pairs_hook=unique_manifest_members)["attestation"]
+    attestation = json.loads(observer_preparation, object_pairs_hook=unique_json_members)["attestation"]
     evidence = attestation["request"]["unsignedFundingEvidence"]["inclusionEvidence"]
     height = selection["commitmentMomentumHeight"]
     # Preflight already matches the committed and handed-off buyer originals
@@ -1334,7 +1346,7 @@ def read_manifest(scratch, manifest_path, expected_digest):
     raw = checked(manifest_path, MANIFEST_CAP, True)
     manifest_pin = pin(raw)
     require(manifest_pin["sha256"] == expected_digest)
-    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_manifest_members)
+    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members)
     validate_manifest(manifest)
     return manifest, manifest_pin
 
@@ -1418,7 +1430,7 @@ def main(mark_stage=lambda _stage: None):
         require(re.fullmatch(r"[a-f0-9]{64}", args[2]) is not None)
         raw = sys.stdin.buffer.read(MANIFEST_CAP + 1)
         require(0 < len(raw) <= MANIFEST_CAP and pin(raw)["sha256"] == args[2])
-        selection = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_manifest_members)
+        selection = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members)
         manifest = prepare_candidate_manifest(Path(__file__).resolve().parents[1], selection)
         require(sys.stdout.buffer.write(manifest) == len(manifest))
         return
