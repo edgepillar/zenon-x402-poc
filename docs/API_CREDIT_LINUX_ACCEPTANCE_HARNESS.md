@@ -530,9 +530,15 @@ emits a cutpoint pin and the BOUND row digest only after one matched read and a
 void stop receipt. That same digest appears in the later stopped-provider
 observation. The parent validates the independently selected cutpoint pin
 before opening the read-only probe and refuses a different BOUND row digest.
-The gate tests declare the read and stop capabilities. Linux
-qualification still requires the native adapter to supply them and the parent
-to observe the buyer and provider process outcomes.
+The parent checks the three preflight-pinned commands and the two exact prepare
+and commit replies. The current purchased-grant wrapper rejects the held
+submission, so the buyer must reach EOF after those replies and exit 4 with the
+exact CLOSE_UNKNOWN marker. The cutpoint and read-only V6 record establish the
+original's outcome. The provider must reach EOF and exit 0 after its one CLOSE
+command, with no activation. The parent requires both stopped process reports
+before the read-only probe. These checks cover simulated transcripts. Linux
+qualification still requires the native response-loss adapter and observed
+process outcomes.
 
 No approved native invocation has occurred. The outer approved task-storage
 launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,

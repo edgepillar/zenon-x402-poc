@@ -151,6 +151,17 @@ check('the terminal handoff refusal pins bind one changed command and its exact 
     command: pin(encodeBuyerApiCreditCommand(handoff)), reply: pin(canonicalJson(reply) + '\n'),
   });
 });
+check('funding ACK loss pins three original commands and only the prepare and commit replies', async () => {
+  const f = await fixture();
+  const commands = f.commands.split('\n').slice(0, 3);
+  const replies = f.runReplies.split('\n').slice(0, 2);
+  const pin = text => ({ bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
+  assert.deepEqual(capture(f).fundingAckLossTranscriptPins, {
+    commands: pin(commands.join('\n') + '\n'), submitCommand: pin(commands[2] + '\n'),
+    replies: pin(replies.join('\n') + '\n'),
+    marker: pin('API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n'),
+  });
+});
 check('ready-query-profile-must-pass-the-existing-original-byte-contract', async () => {
   await refused(f => { f.commands = editRows(f.commands, 1, c => { c.input.originalGrantQueryProfile = '{}'; }); });
 });

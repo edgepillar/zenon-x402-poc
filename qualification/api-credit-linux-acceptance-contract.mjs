@@ -81,6 +81,17 @@ function textPin(text) {
   return F({ bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
 }
 
+function fundingAckLossPins(commandRows, replyRows) {
+  // The current purchased-grant wrapper rejects the held submission. Only
+  // prepare and commit can reach the output channel for this scenario.
+  return F({
+    commands: textPin(commandRows.slice(0, 3).join('\n') + '\n'),
+    submitCommand: textPin(commandRows[2] + '\n'),
+    replies: textPin(replyRows.slice(0, 2).join('\n') + '\n'),
+    marker: textPin('API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n'),
+  });
+}
+
 /** All expectations are supplied BEFORE launch. In particular, a prepare
  * response cannot become independent pins, a grant, a proof or a retry plan.
  * The returned digests are private fixture bindings, not authenticity proof. */
@@ -139,6 +150,7 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
         || handoff.originalPayment.resourceUrl !== payerStore.resourceUrl
         || handoff.paymentRequiredHeader !== profile.paymentRequiredHeader) fail();
     const handoffRefusalPins = handoffPaymentRefusalPins(commands[3], prepared, payerStore.resourceUrl, limits.maxLineBytes);
+    const fundingAckLossTranscriptPins = fundingAckLossPins(commandRows, replyRows);
     const service = [], requestIds = new Set();
     for (let i = 4; i <= 104; i++) {
       const c = commands[i], captured = captureApiCreditServiceCommand({ id: c.id,
@@ -178,7 +190,7 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
     return F({ version: 1, status: 'PREFLIGHT_PASS', inputPins: F(inputs), commandFrames: 106, runReplyFrames: 105,
       distinctRequests: 100, exactReplays: 1, freshReadProcesses: 1, credentialProcesses: 1,
       receiptCodesDeferred: receiptTemplates === service.length, handoffPaymentPinCheck: 'EXACT_ACCEPTED_CHANGED_REFUSED_DATA',
-      handoffRefusalPins,
+      handoffRefusalPins, fundingAckLossTranscriptPins,
       candidatePinsAutomaticallyAdopted: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   } catch { fail(); }
   finally {

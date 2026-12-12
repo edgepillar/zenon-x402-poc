@@ -132,7 +132,8 @@ class Transcript:
         self.activations += 1
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL,
-                 activate=False, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=125):
+                 activate=False, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=125,
+                 funding_ack_loss_pins=None):
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -151,7 +152,8 @@ class Transcript:
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer, funding_window,
-                           funding_budget_ms if funding_window is not None else None)
+                           funding_budget_ms if funding_window is not None else None,
+                           funding_ack_loss_pins=funding_ack_loss_pins)
 
 
 def closed_streams(marker=CLOSED):
@@ -635,10 +637,20 @@ class ExchangeTests(unittest.TestCase):
                     recoveryProfile=line({"payerOptions": {"databasePath": str(payer)},
                                           "backendOptions": {"databasePath": str(database)}}),
                     signerProfile=line({"spendingFile": {"storageProfile": {"databasePath": str(spending)}}}))
+        transcript_pins = scope["funding_ack_loss_transcript_pins"](
+            [b"prepare\n", b"commit\n", SUBMIT_COMMAND], [b"prepared\n", b"committed\n"])
+        buyer = dict(phase=scope["FUNDING_ACK_LOSS_PHASE"], status=scope["FUNDING_ACK_LOSS_BUYER_STATUS"],
+                     childExit=4, childObservedLive=False, commandsWritten=3, repliesMatched=2, signalsSent=0,
+                     retries=0, launchEntered=True, launchReturned=True, outputEOF=True, stdoutBytes=0,
+                     fundingWindowRefused=False, fundingBudgetRefused=False, fundingSubmitBytesWritten=len(SUBMIT_COMMAND),
+                     fundingAckLossTranscriptPins=transcript_pins, pid=41)
+        provider = dict(status="PROVIDER_PROCESS_PROTOCOL_PASS", startupMatched=True, activationEntered=False,
+                        closeEntered=True, closeMatched=True, commandsWritten=1, repliesMatched=2, signalsSent=0,
+                        launchEntered=True, launchReturned=True, outputEOF=True, childExit=0, childObservedLive=False, pid=42)
         expectation = dict(transactionHash="1" * 64, fundingCheckpointSha256="2" * 64,
                            purchaseRequirementsSha256="3" * 64, paymentPayloadSha256="4" * 64,
                            selectionDigest="5" * 64, budgetSelectionDigest="6" * 64,
-                           cutpointPin=scope["pin"](b"selected funding cutpoint"))
+                           cutpointPin=scope["pin"](b"selected funding cutpoint"), transcriptPins=transcript_pins)
         runtime = scope["pin"](b"declared runtime")
         selection = [scope["pin"](b"declared source")]
         receipt = dict(
@@ -730,12 +742,13 @@ class ExchangeTests(unittest.TestCase):
                              "time": SimpleNamespace(monotonic=lambda: 0)}
                     arguments = (Path("/node"), Path("/repo"), outdir, data, 5, {}, runtime, selection,
                                  expectation, stage_name)
+                    receipts = dict(cutpoint_receipt=stop_receipt, buyer_report=buyer, provider_report=provider) if lost else {}
                     with patch.dict(scope, ports):
                         if case in ("match", "first pending"):
-                            self.assertEqual(check(*arguments, cutpoint_receipt=stop_receipt if lost else None), selected)
+                            self.assertEqual(check(*arguments, **receipts), selected)
                         else:
                             with self.assertRaises(ValueError):
-                                check(*arguments, cutpoint_receipt=stop_receipt if lost else None)
+                                check(*arguments, **receipts)
                     verify.assert_called_once_with(Path("/repo"), selection)
                     run.assert_called_once_with(Path("/node"), Path("/repo"), outdir,
                                                 line({name: content.decode() for name, content in data.items()}), 5, {}, stage_name)
@@ -750,7 +763,30 @@ class ExchangeTests(unittest.TestCase):
                 run, verify = Mock(), Mock()
                 with patch.dict(scope, {"bounded_stage": run, "verify_sources": verify}), self.assertRaises(ValueError):
                     check(Path("/node"), Path("/repo"), outdir, data, 5, {}, runtime, selection, expectation,
-                          scope["FUNDING_ACK_LOSS_LEDGER_STAGE"], cutpoint_receipt=invalid)
+                          scope["FUNDING_ACK_LOSS_LEDGER_STAGE"], cutpoint_receipt=invalid,
+                          buyer_report=buyer, provider_report=provider)
+                run.assert_not_called()
+                verify.assert_not_called()
+
+        for changed_buyer, changed_provider in (
+                (None, provider), (buyer, None),
+                ({**buyer, "outputEOF": False}, provider),
+                ({**buyer, "childObservedLive": True}, provider),
+                ({**buyer, "commandsWritten": 4}, provider),
+                ({**buyer, "repliesMatched": 3}, provider),
+                ({**buyer, "fundingSubmitBytesWritten": len(SUBMIT_COMMAND) - 1}, provider),
+                ({**buyer, "fundingAckLossTranscriptPins": {**transcript_pins, "marker": scope["pin"](CLOSED)}}, provider),
+                (buyer, {**provider, "pid": buyer["pid"]}),
+                (buyer, {**provider, "childExit": 4}),
+                (buyer, {**provider, "closeMatched": False}),
+                (buyer, {**provider, "activationMatched": True}),
+        ):
+            with self.subTest(buyer=changed_buyer, provider=changed_provider):
+                run, verify = Mock(), Mock()
+                with patch.dict(scope, {"bounded_stage": run, "verify_sources": verify}), self.assertRaises(ValueError):
+                    check(Path("/node"), Path("/repo"), outdir, data, 5, {}, runtime, selection, expectation,
+                          scope["FUNDING_ACK_LOSS_LEDGER_STAGE"], cutpoint_receipt=stop_receipt,
+                          buyer_report=changed_buyer, provider_report=changed_provider)
                 run.assert_not_called()
                 verify.assert_not_called()
 
@@ -1356,6 +1392,58 @@ class ExchangeTests(unittest.TestCase):
                         ports.exchange(self.harness, commands, expected, **config)
                     self.assertEqual(ports.report["status"], "UNKNOWN")
                 self.assertEqual(ports.activations, 0)
+
+    def test_funding_ack_loss_requires_silent_submit_and_known_buyer_stop(self):
+        scope = self.harness.__globals__
+        line = scope["canonical_line"]
+        payment_hash = "a" * 64
+        submit = line(dict(version=1, id="submit", operation="submitFunding",
+                           input=dict(expectedPins=dict(binding=dict(paymentHash=payment_hash)))))
+        prefix = [line({"operation": "prepare"}), line({"operation": "commit"}), submit]
+        positive = [b"prepared\n", b"committed\n", b"bound\n"]
+        unknown = line(dict(version=1, id="submit", operation="submitFunding", outcome="CALLBACK_RETURNED",
+                            result=dict(phase="SUBMISSION_OUTCOME_UNKNOWN", fundingIntakeStatus="OUTCOME_UNKNOWN",
+                                        transactionHash=payment_hash, chainPublication="NOT_ESTABLISHED",
+                                        inclusion="NOT_ESTABLISHED", grant="NOT_ESTABLISHED",
+                                        serviceDelivery="NOT_ESTABLISHED", authority="NONE")))
+        pins = scope["funding_ack_loss_transcript_pins"](prefix, positive[:2])
+        commands, expected = scope["funding_ack_loss_plan"]([*prefix, CLOSE_COMMAND], positive, pins)
+        self.assertEqual((commands, expected), (prefix, positive[:2]))
+        window = dict(purchaseExpiresAtMs=6000, issuedAtSeconds=0, validUntilSeconds=6,
+                      maximumFutureSkewSeconds=0, maximumInitialAgeSeconds=6)
+        config = dict(phase=scope["FUNDING_ACK_LOSS_PHASE"], activate=True, funding_window=window,
+                      funding_ack_loss_pins=pins)
+        for variant in ("complete", "missing commit reply", "unknown reply", "bound reply",
+                        "unexpected stdout", "wrong exit", "wrong marker"):
+            with self.subTest(variant=variant):
+                steps = [("profile", PROFILE), ("credential", CREDENTIAL), ("command", commands[0]),
+                         ("output", expected[0]), ("command", commands[1])]
+                if variant != "missing commit reply":
+                    steps.extend((("output", expected[1]), ("command", submit[:3]), ("command", submit[3:])))
+                if variant in ("unknown reply", "bound reply"):
+                    steps.append(("output", unknown if variant == "unknown reply" else positive[2]))
+                if variant == "unexpected stdout":
+                    steps.append(("stdout", b"unexpected\n"))
+                marker = CLOSED if variant == "wrong marker" else scope["CLOSE_UNKNOWN_MARKER"]
+                ports = Transcript(steps + closed_streams(marker), exit_code=0 if variant == "wrong exit" else 4)
+                if variant == "complete":
+                    report = ports.exchange(self.harness, commands, expected, **config)
+                    self.assertEqual(report["status"], scope["FUNDING_ACK_LOSS_BUYER_STATUS"])
+                    self.assertEqual(report["fundingAckLossTranscriptPins"], pins)
+                    self.assertEqual(report["fundingSubmitBytesWritten"], len(submit))
+                    self.assertEqual((report["commandsWritten"], report["repliesMatched"], report["childExit"]), (3, 2, 4))
+                    self.assertTrue(report["outputEOF"])
+                else:
+                    with self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, expected, **config)
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertEqual(ports.activations, 0)
+        wrong_marker_pins = {**pins, "marker": scope["pin"](CLOSED)}
+        for changed, selected_pins in (([*commands, CLOSE_COMMAND], pins), (commands, wrong_marker_pins)):
+            ports = Transcript([])
+            with self.assertRaises(ValueError):
+                ports.exchange(self.harness, changed, expected, **{**config, "funding_ack_loss_pins": selected_pins})
+            self.assertEqual(ports.files_created, 0)
 
     def test_provider_requires_the_selected_activation_history_before_close(self):
         scope = self.harness.__globals__

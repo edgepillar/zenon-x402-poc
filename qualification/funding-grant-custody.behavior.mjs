@@ -90,7 +90,20 @@ check('grant-custody-stale-owner-after-read-prevents-child-send',async()=>{let s
 check('grant-custody-nonvoid-owner-check-cannot-be-a-current-epoch-receipt',async()=>{const f=fixture({current(){return true;}});await f.prepare();await assert.rejects(f.commit());assert.equal(f.s.retains+f.s.commits+f.s.submits,0);await assert.rejects(f.root.close());});
 check('grant-custody-commit-rejection-does-not-rewrite-custody-or-retry',async()=>{const f=fixture({commit(){return Promise.reject(Error('declared commit ambiguity'));}});await f.prepare();await assert.rejects(f.commit());const raw=f.s.raw;await assert.rejects(f.commit());await assert.rejects(f.submit());assert.equal(f.s.raw,raw);assert.equal(f.s.retains,1);assert.equal(f.s.commits,1);assert.equal(f.s.submits,0);await assert.rejects(f.root.close());});
 check('grant-custody-funding-response-loss-keeps-proof-and-one-original-send',async()=>{const f=await committed({submit(){return Promise.reject(Error('declared funding ACK loss'));}});await assert.rejects(f.submit());assert.equal(project(f.s.raw,f.d.expected).profileJson,f.d.text);await assert.rejects(f.submit());assert.equal(f.s.submits,1);assert.equal(f.root.inspect().held,true);await assert.rejects(f.root.close());});
-check('grant-custody-returned-unknown-funding-cannot-open-another-operation',async()=>{const f=await committed({submit(){return Promise.resolve(F({phase:'OUTCOME_UNKNOWN',fundingIntakeStatus:'UNKNOWN'}));}});await assert.rejects(f.submit());await assert.rejects(f.root.handoffToService({}));assert.equal(f.s.handoffs,0);assert.equal(f.s.retains,1);await assert.rejects(f.root.close());});
+check('grant-custody-returned-unknown-funding-cannot-open-another-operation',async()=>{
+  const f=await committed({submit(){return Promise.resolve(F({
+    phase:'SUBMISSION_OUTCOME_UNKNOWN',fundingIntakeStatus:'OUTCOME_UNKNOWN',
+  }));}});
+  await assert.rejects(f.submit());
+  assert.equal(f.root.inspect().held,true);
+  assert.equal(project(f.s.raw,f.d.expected).profileJson,f.d.text);
+  await assert.rejects(f.submit());
+  await assert.rejects(f.root.handoffToService({}));
+  assert.equal(f.s.submits,1);
+  assert.equal(f.s.handoffs,0);
+  assert.equal(f.s.retains,1);
+  await assert.rejects(f.root.close());
+});
 check('grant-custody-healthy-service-and-handoff-preserve-existing-child-results',async()=>{const f=await committed();await f.submit();assert.equal((await f.root.handoffToService({declared:true})).phase,'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED');assert.equal(await f.root.submitOriginal({declared:true}),undefined);assert.equal(f.s.handoffs,1);assert.equal(f.s.services,1);await f.root.close();});
 check('grant-custody-inspection-does-not-export-proof-or-private-profile-text',async()=>{const f=await committed(),view=f.root.inspect();assert.equal(view.grantQueryRecovery.phase,'CAPTURED');const text=canonicalJson(view);assert.equal(text.includes('declared-proof-data'),false);assert.equal(text.includes('profileJson'),false);await f.root.close();});
 check('grant-custody-close-is-cached-and-only-delegates-the-original-owner',async()=>{const f=await committed(),a=f.root.close(),b=f.root.close();assert.equal(a,b);await a;assert.equal(f.s.closes,1);await assert.rejects(f.submit());assert.equal(f.s.submits,0);});
