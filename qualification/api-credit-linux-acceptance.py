@@ -74,6 +74,7 @@ REQUIRED_SOURCES = {
 }
 MANIFEST_VERSION = 11
 MANIFEST_CAP = 262144
+PREFLIGHT_INPUT_CAP = 16 * 1024 * 1024
 FIRST_SERVICE_REPLY = 4
 # The service accepts at most 64 starts per one-second window. The second
 # batch includes 50 originals, one replay and the three later refusal probes.
@@ -1315,6 +1316,13 @@ def read_fixture_inputs(scratch, pins):
     return data, fixture_paths(scratch, data)
 
 
+def encode_preflight_payload(inputs):
+    text = {name: raw.decode("utf-8") for name, raw in inputs.items()}
+    payload = json.dumps(text, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    require(len(payload) <= PREFLIGHT_INPUT_CAP)
+    return payload
+
+
 def main():
     args = sys.argv[1:]
     if args == ["--source-pin-plan"]:
@@ -1347,12 +1355,15 @@ def main():
     require(binary_pin(node) == expected_node)
     verify_sources(repo, manifest["sourcePins"])
     data, recovery_files = read_fixture_inputs(scratch, manifest["fixturePins"])
+    preflight_inputs = {name: data[name] for name in CAPS}
+    payload = encode_preflight_payload(preflight_inputs)
     source_rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
     if check_only:
         print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
                               "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
+                              "preflightPayloadBytes": len(payload),
                               "runtimeElfHeaderChecked": True,
                               "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
                               "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
@@ -1364,9 +1375,6 @@ def main():
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     # Pure preflight precedes both TLS material and buyer credential. Its
     # text inputs are independent; no observed response selects a pin.
-    preflight_inputs = {k: v for k, v in data.items() if k != SPV_FIXTURE}
-    payload = json.dumps({k: v.decode("utf-8") for k, v in preflight_inputs.items()}, ensure_ascii=False, separators=(",", ":")).encode()
-    require(len(payload) <= 16 * 1024 * 1024)
     bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight")
     del payload
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))

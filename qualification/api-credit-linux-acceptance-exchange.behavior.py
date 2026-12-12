@@ -356,6 +356,9 @@ class ExchangeTests(unittest.TestCase):
         node = Path("/selected/node")
         files = scope["FILES"]
         text_inputs = {name: name.encode() for name in scope["CAPS"]}
+        text_inputs["commands"] = 'quoted "text" and café\n'.encode("utf-8")
+        preflight_bytes = json.dumps({name: raw.decode("utf-8") for name, raw in text_inputs.items()},
+                                     ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         contents = {files[name]: value for name, value in text_inputs.items()}
         private_sizes = {"credential.bin": 32, "provider-tls.bin": 55, "rpc-tls.bin": 64}
         pins = {name: pin(value) for name, value in text_inputs.items()}
@@ -372,8 +375,9 @@ class ExchangeTests(unittest.TestCase):
         stat_file = Mock(side_effect=lambda path, *_: SimpleNamespace(st_size=private_sizes[path.name]))
         check_paths, check_sources, launch, save = (Mock() for _ in range(4))
         stdout = io.StringIO()
+        selected_sys = SimpleNamespace(argv=argv, platform="darwin")
         with patch.dict(main.__globals__, {
-                "sys": SimpleNamespace(argv=argv, platform="darwin"),
+                "sys": selected_sys,
                 "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12),
                 "checked": read, "checked_stat": stat_file, "binary_pin": Mock(return_value=runtime),
                 "verify_sources": check_sources, "fixture_paths": check_paths, "bounded_stage": launch, "save": save,
@@ -386,6 +390,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(report["manifestPin"], pin(raw))
             self.assertEqual(report["sourcePinsSha256"], pin(encode(rows[::-1]))["sha256"])
             self.assertEqual(report["checkedTextFixtures"], len(text_inputs))
+            self.assertEqual(report["preflightPayloadBytes"], len(preflight_bytes))
             self.assertEqual(report["applicationProgramsExecuted"], 0)
             self.assertTrue(report["runtimeElfHeaderChecked"])
             self.assertTrue(report["privateFixtureMetadataChecked"])
@@ -405,6 +410,25 @@ class ExchangeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 main()
             private_sizes["credential.bin"] += 1
+            selected_sys.platform = "linux"
+            for mode in ("--check-candidate", "--execute-candidate"):
+                argv[1] = mode
+                with self.subTest(mode=mode, refusal="wire cap"), \
+                        patch.dict(main.__globals__, {"PREFLIGHT_INPUT_CAP": len(preflight_bytes) - 1}), \
+                        self.assertRaises(ValueError):
+                    main()
+                invalid_text = b"\xff"
+                invalid_manifest = json.loads(raw)
+                invalid_manifest["fixturePins"]["commands"] = pin(invalid_text)
+                contents[files["commands"]] = invalid_text
+                contents["manifest.private.json"] = encode(invalid_manifest)
+                argv[-1] = pin(contents["manifest.private.json"])["sha256"]
+                with self.subTest(mode=mode, refusal="UTF-8"), self.assertRaises(UnicodeDecodeError):
+                    main()
+                contents[files["commands"]] = text_inputs["commands"]
+                contents["manifest.private.json"] = raw
+                argv[-1] = pin(raw)["sha256"]
+            argv[1] = "--check-candidate"
             duplicate = b'{"version":11,' + raw[1:]
             contents["manifest.private.json"] = duplicate
             argv[-1] = pin(duplicate)["sha256"]
@@ -412,6 +436,16 @@ class ExchangeTests(unittest.TestCase):
                 main()
             for operation in (mkdir, save, launch):
                 operation.assert_not_called()
+
+    def test_preflight_wire_limit_counts_encoded_bytes(self):
+        encode_payload = runpy.run_path(str(HARNESS))["encode_preflight_payload"]
+        inputs = {"commands": 'é\n"'.encode("utf-8")}
+        expected = '{"commands":"é\\n\\""}'.encode("utf-8")
+        with patch.dict(encode_payload.__globals__, {"PREFLIGHT_INPUT_CAP": len(expected)}):
+            self.assertEqual(encode_payload(inputs), expected)
+        with patch.dict(encode_payload.__globals__, {"PREFLIGHT_INPUT_CAP": len(expected) - 1}), \
+                self.assertRaises(ValueError):
+            encode_payload(inputs)
 
     def test_manifest_preparation_binds_the_reviewed_plan_and_supplied_pins(self):
         scope = runpy.run_path(str(HARNESS))
