@@ -45,10 +45,16 @@ node scripts/check-current-api-credit-baseline.mjs --check-candidate CANDIDATE_C
 ```
 
 The command checks the candidate catalogs, admission declarations and
-selected sources. It emits a JSON report with the candidate and template
-identities and the digest of the prospective source observation. Exit 0
-means the selected candidate inputs match. Exit 2 reports drift in the
-selected inputs. Exit 1 reports an incomplete or refused check.
+selected sources. It uses Node 24's module parser to read static relative
+imports and re-exports from catalogued application ESM files. Every such
+target must appear in the consuming role's own catalog. The parser reads
+Git blob bytes and performs no linking or evaluation. Dynamic imports,
+CommonJS resolution and installed packages still require their runtime checks.
+
+The JSON report binds the candidate, template and prospective observation
+digest. `roleStaticImports` reports the two catalog checks separately.
+Exit 0 reports a match. Exit 2 reports source drift or a missing role
+dependency. Exit 1 reports an incomplete or refused check.
 
 Keep the published observation through the intermediate stack.
 `publicationRefreshRequired` reports whether the selected pins changed.
@@ -66,7 +72,8 @@ node scripts/check-current-api-credit-baseline.mjs --emit-source-observation CAN
 ```
 
 The command emits the source-only observation JSON to stdout after checking
-the catalog admission pins and every selected source blob in that commit.
+the catalog admission pins, role imports and every selected source blob in
+that commit.
 It keeps the runtime selection and open acceptance gates from the existing
 observation. Commit the reviewed JSON with the updated manifest digest in
 `STATUS.md`, then run the same verifier without arguments to check the
