@@ -217,8 +217,17 @@ Every scan rebuilds the bindings and compares the stored envelopes. Reads
 outside a transaction still fetch the referenced rows individually.
 
 V6 performs each public data read in a fresh transaction on both writable
-and read-only handles. The key list comes from the ordered scan and is
-released only after all grants and the original checkpoint pass validation.
+and read-only handles. Each lookup takes its original, intent, response or
+grant quarantine from the validated scan. The reader checks every grant and
+the payment checkpoint before returning a result, including a missing key.
+An inspector also rejects a change to the owner epoch. Reading the checkpoint
+itself still requires the caller's independent pins.
+
+The pending list uses the ordered pairs left after matching the responses.
+It includes only the selected grant's intents that lack a recorded response.
+An original without an intent stays out of that list. No lookup result
+survives as a cache for the next call.
+
 Opening a writer still checks the history before and after the epoch update.
 The second check uses a new snapshot and requires exactly one epoch advance.
 Each request, intent or response write uses its own pre-write validation
@@ -406,7 +415,7 @@ Run the seven contract suites and the simulated exchange with
 runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
-state, 24 for payer ownership, 33 for ledger ownership, 18 for intake,
+state, 28 for payer ownership, 33 for ledger ownership, 18 for intake,
 5 for spending, 15 for V2 preparation and 71 for SPV commitments.
 The Python exchange uses declared process and descriptor ports. Its receipt
 requires at least 67 cases with zero skips, failures or expected failures.

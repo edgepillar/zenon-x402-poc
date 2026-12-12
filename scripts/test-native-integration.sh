@@ -191,7 +191,7 @@ if sys.version_info < (3, 10):
 '
   # Isolate module hooks and require each suite to meet its own minimum.
   run_recovery_suite 3 test/sqlite-database-open-state.test.mjs
-  run_recovery_suite 24 test/payer-v6-read-only-ownership.test.mjs
+  run_recovery_suite 28 test/payer-v6-read-only-ownership.test.mjs
   run_recovery_suite 33 test/service-credit-sqlite-read-only-ownership.test.mjs
   run_recovery_suite 18 test/zenon-funding-intake-official-read.test.mjs
   run_recovery_suite 5 test/original-funding-spending-inspection-transaction.test.mjs
