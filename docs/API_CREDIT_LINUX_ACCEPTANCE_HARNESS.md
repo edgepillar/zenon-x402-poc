@@ -199,6 +199,15 @@ the 100 selected request IDs, their original bytes and their exact result
 codes. It publishes only the count, epoch and digests, after verified reader
 closure. Changed, foreign or incomplete originals withhold the observation.
 
+During a transaction, each payer custody scan links validated originals,
+dispatch intents and responses by grant ID and request ID. The link table
+holds at most the policy's request limit and lasts for one validation.
+Every scan rebuilds the bindings and compares the stored envelopes. Reads
+outside a transaction still fetch the referenced rows individually. The
+memory tests count these lookups for 100 requests on one grant and across
+two grants with repeated request IDs. SQLite latency and lock contention
+still require a native run.
+
 The probe subsequently opens the existing payer spending file using the
 actual four-table grant-recovery owner used by the product. It derives the
 OPEN_EXISTING profile from the independently declared CREATE_NEW selection:
