@@ -177,7 +177,17 @@ provider intake read-only. Any SQLite sidecar or file generation change
 refuses the observation. One transaction reads the original BOUND row and its
 retained official outcome. Both are compared against the independently
 selected buyer checkpoint, including the purchase requirements, payment
-payload and transaction identity. The reader checks closure before returning.
+payload and transaction identity. The stored row and official outcome must
+name the observer file and record key selected by ACTIVATE. The probe also
+matches the provider authority record, service selection, issued challenge
+and pending reconciliation limit. Clean G1 sends no RESUME command, so
+only first-attempt settlement with zero observations qualifies. Its upfront
+result and encoded PAYMENT-RESPONSE must agree with the original payer,
+transaction and network. An expired funding receipt preserves a SETTLED
+record inside it but cannot qualify a new grant. These comparisons check
+history consistency and confer no activation or chain authority.
+
+The reader checks closure before returning.
 If rollback or close is uncertain, the process holds the handle and refuses
 another acquisition by path or file identity. The parent compares the two
 complete observations across fresh-process recovery.
