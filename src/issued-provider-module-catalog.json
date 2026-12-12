@@ -2894,6 +2894,12 @@
       "format": "module"
     },
     {
+      "path": "src/sqlite-database-open-state.js",
+      "bytes": 957,
+      "sha256": "64c758c5d7e80a98bffcf33c7eda6366d1e496e42ed45e9710cc4dd7426fd3d4",
+      "format": "module"
+    },
+    {
       "path": "src/x402-funding-post-checkpoint-route.js",
       "bytes": 1310,
       "sha256": "157e80e9f14b41c8cacc05423a7acd8616a6f759adac377f04f1fca21869831e",
