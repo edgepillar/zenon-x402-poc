@@ -336,6 +336,8 @@ before and after the run.
 The durable job includes the four-store SQLite smoke check in its private
 runner directory. It accepts the smoke process only after a zero exit and
 the exact success marker, and it lists the outcome in the job summary.
+The full SQLite store suite runs separately and must report at least 150
+passing tests with no skips. The durable receipt requires that suite to pass.
 The durable job checks the clean checkout before dependency installation and
 checks the source again after installation and after the tests. It permits
 the installed `node_modules` directory while rejecting changes to tracked files
@@ -350,8 +352,9 @@ followed by source verification. For a push to `main`, the durable receipt
 also requires all 50 contention rounds. Use the observed verdict check name
 when reviewing branch protection.
 
-The 50-round contention test runs after the SQLite smoke and durable suite
-pass on a push to `main`, or during the explicit extended integration run.
+The 50-round contention test runs after the SQLite smoke, full store suite
+and durable suite pass on a push to `main`, or during the explicit extended
+integration run.
 Official x402 interop and the extended demo and benchmark commands remain
 part of that explicit run. Branch protection and hosted runtime evidence
 are tracked separately.
