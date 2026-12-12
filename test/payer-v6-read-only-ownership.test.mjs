@@ -153,6 +153,12 @@ async function fixture(selection = config) {
         if (sql.startsWith('SELECT singleton,policy_version,max_requests,service_resource_url')) {
           return { all: () => [file.policy] };
         }
+        if (sql.startsWith('INSERT INTO original_custody_quarantines(')) return { run(grant_id, envelope) {
+          assert.equal(readOnly, false);
+          assert.equal(transaction, true);
+          file.rows.original_custody_quarantines.push({ grant_id, funding_singleton: 1, envelope });
+          return { changes: 1 };
+        } };
         const insert = /^INSERT INTO (original_service_requests|original_dispatch_intents|original_response_observations)\(/u.exec(sql);
         if (insert) return { run(grant_id, request_id, ...values) {
           assert.equal(readOnly, false);
@@ -171,9 +177,17 @@ async function fixture(selection = config) {
         const select = /^SELECT (?:\*|singleton,envelope) FROM (original_\w+|payer_recovery_state)\b/u.exec(sql);
         if (select) {
           const rows = file.rows?.[select[1]] ?? [];
-          if (sql === 'SELECT * FROM payer_recovery_state') return { get: () => rows[0], all: () => rows.slice() };
-          if (sql.endsWith(' WHERE singleton=1')) return { get: () => rows[0] };
-          if (sql.endsWith(' WHERE grant_id=?')) return { get: grant => rows.find(row => row.grant_id === grant) };
+          if (sql === 'SELECT * FROM payer_recovery_state') return {
+            get() { trace.push('funding lookup'); return rows[0]; }, all: () => rows.slice(),
+          };
+          if (sql.endsWith(' WHERE singleton=1')) return { get() {
+            trace.push('singleton lookup');
+            return rows[0];
+          } };
+          if (sql.endsWith(' WHERE grant_id=?')) return { get(grant) {
+            trace.push('grant lookup');
+            return rows.find(row => row.grant_id === grant);
+          } };
           if (sql.endsWith(' WHERE grant_id=? AND request_id=?')) return {
             get(grant, request) {
               trace.push(transaction ? 'snapshot lookup' : 'live lookup');
@@ -236,6 +250,7 @@ function populateHistory(selection, count, grants = 1) {
       challenge_digest: challengeDigest, payment_digest: paymentDigest, envelope }],
     original_payment_checkpoint: [{ singleton: 1, envelope: serializedCheckpoint }],
     original_service_requests: [], original_dispatch_intents: [], original_response_observations: [],
+    original_custody_quarantines: [],
   };
   const requests = [], responses = [];
   const perGrant = count / grants;
@@ -372,23 +387,114 @@ test('V6 live reads validate 100 responses once per call on both kinds of owner'
   for (const open of [writer, readOnly]) {
     const owner = open(selected);
     try {
-      for (const [lookupLimit, check] of [
-        [0, () => assert.equal(owner.load().status, 'BOUND')],
-        [0, () => assert.deepEqual(owner.listOriginalRequestKeys(),
-          expected.requests.map(({ grantId, requestId }) => ({ grantId, requestId })))],
-        [1, () => assert.equal(owner.getOriginalRequest(serviceKey).originalRequestJson,
-          expected.requests[0].originalRequestJson)],
-        [2, () => assert.equal(owner.getOriginalDispatchIntent(serviceKey).grantId, serviceKey.grantId)],
-        [4, () => assert.equal(owner.getOriginalResponseObservation(serviceKey).resultCode, 'result.0')],
-        [0, () => assert.equal(owner.getOriginalRequestCustodyQuarantine({ grantId: serviceKey.grantId }), null)],
+      const other = { ...serviceKey, grantId: 'grant.1' };
+      for (const check of [
+        () => assert.equal(owner.load().status, 'BOUND'),
+        () => assert.deepEqual(owner.listOriginalRequestKeys(),
+          expected.requests.map(({ grantId, requestId }) => ({ grantId, requestId }))),
+        () => assert.equal(owner.getOriginalRequest(serviceKey).originalRequestJson,
+          expected.requests[0].originalRequestJson),
+        () => assert.equal(owner.getOriginalDispatchIntent(other).grantId, other.grantId),
+        () => assert.equal(owner.getOriginalResponseObservation(other).resultCode, 'result.50'),
+        () => assert.equal(owner.getOriginalResponseObservation(serviceKey).resultCode, 'result.0'),
+        () => assert.equal(owner.getOriginalRequestCustodyQuarantine({ grantId: serviceKey.grantId }), null),
       ]) {
         trace.length = 0;
         check();
-        assert.equal(trace.filter(value => value === 'live lookup').length, 0);
         assert.deepEqual(boundaries(trace), ['BEGIN', 'COMMIT']);
         assert.deepEqual(custodyScans(trace), oneScan);
-        assert.ok(trace.filter(value => value === 'snapshot lookup').length <= lookupLimit);
+        assert.deepEqual(trace.filter(value => typeof value === 'string' && value.endsWith(' lookup')), []);
       }
+    } finally { owner.close(); }
+  }
+});
+
+test('V6 original reads refuse changed checkpoints, owner epochs and unrelated invalid responses', async () => {
+  for (const mutate of [
+    rows => { rows.original_payment_checkpoint[0].envelope += ' '; },
+    () => { files.get(config.databasePath).meta.owner_epoch++; },
+    rows => { rows.original_response_observations.at(-1).envelope += ' '; },
+  ]) {
+    const { readOnly, trace } = await fixture();
+    const { rows } = populateHistory(config, 4, 2);
+    const owner = readOnly(config);
+    try {
+      assert.equal(owner.getOriginalRequest(serviceKey).grantId, serviceKey.grantId);
+      mutate(rows);
+      trace.length = 0;
+      assert.throws(() => owner.getOriginalRequest(serviceKey), corrupt);
+      assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
+      assert.throws(() => owner.getOriginalResponseObservation(serviceKey),
+        { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_QUARANTINED' });
+    } finally { owner.close(); }
+  }
+});
+
+test('V6 keeps absent, retained, fenced and observed states distinct across reads', async () => {
+  const { writer } = await fixture();
+  const { rows } = populateHistory(config, 4, 2);
+  const original = rows.original_service_requests.shift();
+  const intent = rows.original_dispatch_intents.shift();
+  const response = rows.original_response_observations.shift();
+  const owner = writer(config);
+  try {
+    assert.equal(owner.getOriginalRequest(serviceKey), null);
+    assert.equal(owner.getOriginalDispatchIntent(serviceKey), null);
+    assert.equal(owner.getOriginalResponseObservation(serviceKey), null);
+    rows.original_service_requests.unshift(original);
+    assert.equal(owner.getOriginalRequest(serviceKey).grantId, serviceKey.grantId);
+    assert.equal(owner.getOriginalDispatchIntent(serviceKey), null);
+    rows.original_dispatch_intents.unshift(intent);
+    assert.equal(owner.getOriginalDispatchIntent(serviceKey).requestId, serviceKey.requestId);
+    assert.equal(owner.getOriginalResponseObservation(serviceKey), null);
+    rows.original_response_observations.unshift(response);
+    const observed = owner.getOriginalResponseObservation(serviceKey);
+    assert.equal(observed.resultCode, 'result.0');
+    assert.ok(Object.isFrozen(observed));
+  } finally { owner.close(); }
+});
+
+test('V6 reads a grant quarantine without requiring a matching request or reusing another grant', async () => {
+  const { writer, readOnly, trace } = await fixture();
+  const { rows } = populateHistory(config, 4, 2);
+  const grant = { grantId: 'grant.2' };
+  const owner = writer(config);
+  let latched;
+  try {
+    latched = owner.latchOriginalRequestCustodyQuarantine(grant);
+    assert.equal(latched.status, 'CUSTODY_OUTCOME_UNKNOWN');
+  } finally { owner.close(); }
+  const reader = readOnly(config);
+  try {
+    trace.length = 0;
+    assert.equal(reader.getOriginalRequestCustodyQuarantine({ grantId: 'grant.1' }), null);
+    assert.deepEqual(reader.getOriginalRequestCustodyQuarantine(grant), latched);
+    assert.equal(trace.includes('grant lookup'), false);
+    rows.original_custody_quarantines[0].envelope += ' ';
+    assert.throws(() => reader.getOriginalResponseObservation(serviceKey), corrupt);
+  } finally { reader.close(); }
+});
+
+test('V6 pending keys include only the selected grant and only fenced requests without a response', async () => {
+  const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
+  const { writer, readOnly, trace } = await fixture(selected);
+  const { rows } = populateHistory(selected, 100, 2);
+  rows.original_dispatch_intents.shift();
+  rows.original_response_observations.splice(50, 1);
+  rows.original_response_observations.splice(0, 3);
+  const grant = { grantId: 'grant.0' };
+  for (const open of [writer, readOnly]) {
+    const owner = open(selected);
+    try {
+      trace.length = 0;
+      const keys = owner.listUnobservedOriginalDispatchKeys(grant);
+      assert.deepEqual(keys, [{ ...grant, requestId: 'item.001' }, { ...grant, requestId: 'item.002' }]);
+      assert.ok(Object.isFrozen(keys) && keys.every(Object.isFrozen));
+      assert.deepEqual(custodyScans(trace), oneScan);
+      assert.deepEqual(boundaries(trace), ['BEGIN', 'COMMIT']);
+      assert.deepEqual(owner.listUnobservedOriginalDispatchKeys({ grantId: 'grant.1' }),
+        [{ grantId: 'grant.1', requestId: 'item.000' }]);
+      assert.deepEqual(owner.listUnobservedOriginalDispatchKeys({ grantId: 'grant.2' }), []);
     } finally { owner.close(); }
   }
 });
@@ -484,6 +590,8 @@ test('V6 writer keeps independent checkpoint pins mandatory and recovers from a 
       { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_MISMATCH' });
     assert.deepEqual(owner.getOriginalPaymentCheckpoint(expectedPins).binding, expectedPins.binding);
     assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK', 'BEGIN', 'COMMIT']);
+    assert.equal(trace.includes('singleton lookup'), false);
+    assert.equal(trace.includes('funding lookup'), false);
   } finally { owner.close(); }
 });
 
