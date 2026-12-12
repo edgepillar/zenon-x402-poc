@@ -755,6 +755,47 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         save(outdir / (name + ".process.private.json"), report)
 
 
+def require_selected_observer_pages(observations, bootstrap, evidence, tip, decode):
+    # The producer still owns DTO validation and state transitions. This
+    # projection rules out inconsistent fixture cursors before the SPV launch.
+    def cursor(momentum):
+        require(type(momentum) is dict and {"height", "hash"} <= momentum.keys())
+        height, digest = momentum["height"], momentum["hash"]
+        require(type(height) is int and 0 <= height <= 9007199254740991
+                and type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest) is not None)
+        return height, digest
+
+    require(type(observations) is list and 1 <= len(observations) <= 4)
+    current = cursor(bootstrap)
+    expected_tip = cursor(tip)
+    inclusion = evidence["inclusionEvidence"]
+    inclusion_height = inclusion["momentumHeight"]
+    minimum = evidence["confirmationPolicy"]["minimumConfirmations"]
+    observed = inclusion["observedConfirmations"]
+    require(current[0] < inclusion_height and type(minimum) is int and 1 <= minimum <= observed)
+    first_threshold = None
+    for observation in observations:
+        page = decode(observation["reply"])
+        require(cursor(page["checkpoint"]) == current)
+        entries = page["momentums"]["list"]
+        require(type(entries) is list)
+        for entry in entries:
+            height, digest = cursor(entry)
+            require(height == current[0] + 1 and height <= expected_tip[0]
+                    and entry["previousHash"] == current[1])
+            if height == inclusion_height:
+                members = entry["content"]
+                require(digest == inclusion["momentumHash"] and type(members) is list
+                        and any(type(member) is dict
+                                and member.get("hash") == inclusion["transactionHash"]
+                                and member.get("address") == evidence["payer"] for member in members))
+            current = height, digest
+        confirmations = current[0] - inclusion_height + 1
+        if first_threshold is None and confirmations >= minimum:
+            first_threshold = confirmations
+    require(first_threshold == observed and current == expected_tip)
+
+
 def funding_spv_payload(commands, selected_fixture, observer_preparation):
     def unique(pairs):
         result = dict(pairs)
@@ -779,7 +820,9 @@ def funding_spv_payload(commands, selected_fixture, observer_preparation):
     original = decode(commit["input"]["originalGrantQueryProfile"])["originalPayment"]
     require(encode(original["expectedPins"], sort_keys=True) == encode(commit["input"]["expectedPins"], sort_keys=True)
             and encode(original, sort_keys=True) == encode(handoff["input"]["originalPayment"], sort_keys=True))
-    evidence = decode(observer_preparation)["attestation"]["request"]["unsignedFundingEvidence"]
+    preparation = decode(observer_preparation)
+    request = preparation["attestation"]["request"]
+    evidence = request["unsignedFundingEvidence"]
     inclusion = evidence["inclusionEvidence"]
     payment_hash = original["expectedPins"]["binding"]["paymentHash"]
     require(inclusion["state"] == "MOMENTUM_INCLUDED" and inclusion["transactionHash"] == payment_hash
@@ -795,6 +838,7 @@ def funding_spv_payload(commands, selected_fixture, observer_preparation):
             and height <= tip["height"] <= 9007199254740991
             and type(inclusion["momentumHeight"]) is int and height == inclusion["momentumHeight"]
             and type(confirmations) is int and 1 <= confirmations <= tip["height"] - height + 1)
+    require_selected_observer_pages(preparation["observations"], request["bootstrapCheckpoint"], evidence, tip, decode)
     timeout = configuration["childTimeoutMs"]
     require(type(timeout) is int and 1 <= timeout <= 60000)
     payload = dict(input=dict(serializedCheckpoint=original["serializedCheckpoint"],

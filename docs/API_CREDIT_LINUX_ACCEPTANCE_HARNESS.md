@@ -349,6 +349,17 @@ For example, with a provider threshold of two confirmations and SPV window
 `low`, the first threshold is one header past inclusion. The SPV tip must be
 at least six headers past inclusion and still retain the inclusion header.
 
+Before launching the SPV observer, the harness projects the checkpoint
+sequence from the pinned provider reply pages. It requires consecutive heights
+and parent hashes from the attested bootstrap through the selected tip. The
+page at the attested inclusion height must contain the selected payer and
+account-block hash in the attested Momentum. The first page that meets the
+provider's minimum must end at the attested confirmation count. The last actual
+page entry determines the terminal checkpoint. A frontier advertised beyond
+the available entries cannot supply it. This check uses the declared fixture
+bytes. The provider's actual DTO, lineage, revision and attestation checks
+still run before activation.
+
 The fixed observer verifies the bundle, genesis, context and selected tip
 before provider startup or credential loading. The SPV command counts input
 reads and file checks against the remaining allowance passed by the parent.

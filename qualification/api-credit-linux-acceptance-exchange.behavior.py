@@ -162,16 +162,35 @@ def dialogue(reply_count, activate=False, *, marker=CLOSED):
     return Transcript(steps + closed_streams(marker)), commands, expected
 
 
-def funding_spv_fixture():
+def funding_spv_fixture(first_page_end=23):
     chain = {"version": 1, "chainIdentifier": "100", "genesisMomentumHash": "c" * 64}
-    original = {"serializedCheckpoint": "synthetic checkpoint", "expectedPins": {"binding": {"paymentHash": "a" * 64}}}
-    selection = {"chainProfile": chain, "commitmentMomentumHeight": 22,
-                 "verificationTip": {"hash": "b" * 64, "height": 28}}
-    evidence = {"chainProfile": chain, "transactionId": "zenontx:" + "a" * 64,
-                "inclusionEvidence": {"state": "MOMENTUM_INCLUDED", "transactionHash": "a" * 64,
-                                      "momentumHeight": 22, "observedConfirmations": 2}}
-    observer = {"attestation": {"request": {"unsignedFundingEvidence": evidence}}}
+    payment_hash, payer = "a" * 64, "synthetic.payer"
+    original = {"serializedCheckpoint": "synthetic checkpoint", "expectedPins": {"binding": {"paymentHash": payment_hash}}}
+    cursors = {height: {"height": height, "hash": f"{height:064x}"} for height in range(21, 29)}
+    selection = {"chainProfile": chain, "commitmentMomentumHeight": 22, "verificationTip": cursors[28]}
+    evidence = {"chainProfile": chain, "transactionId": "zenontx:" + payment_hash, "payer": payer,
+                "confirmationPolicy": {"minimumConfirmations": 2},
+                "inclusionEvidence": {"state": "MOMENTUM_INCLUDED", "transactionHash": payment_hash,
+                                      "momentumHeight": 22, "momentumHash": cursors[22]["hash"],
+                                      "observedConfirmations": first_page_end - 22 + 1}}
+    observations = []
+    for revision, start, end in ((0, 21, first_page_end), (3, first_page_end, 28)):
+        entries = [{**cursors[height], "previousHash": cursors[height - 1]["hash"],
+                    "content": [{"address": payer, "hash": payment_hash, "height": 10}] if height == 22 else []}
+                   for height in range(start + 1, end + 1)]
+        reply = {"checkpoint": cursors[start], "frontier": cursors[end], "momentums": {"count": len(entries), "list": entries}}
+        observations.append({"expectedRevision": revision, "reply": json.dumps(reply)})
+    observer = {"observations": observations,
+                "attestation": {"request": {"bootstrapCheckpoint": cursors[21], "unsignedFundingEvidence": evidence}}}
     return original, {"selection": selection, "configuration": {"childTimeoutMs": 100}}, observer
+
+
+def funding_spv_commands(original, retained=None):
+    commit = {"operation": "commit", "input": {"expectedPins": original["expectedPins"],
+              "originalGrantQueryProfile": json.dumps({"originalPayment": original})}}
+    handoff = {"operation": "handoff", "input": {"originalPayment": original if retained is None else retained}}
+    return b"".join(json.dumps(frame).encode() + b"\n" for frame in
+                    [{"operation": "prepare"}, commit, {"operation": "submitFunding"}, handoff])
 
 
 class RecoveryFileIdentityTests(unittest.TestCase):
@@ -236,12 +255,7 @@ class ExchangeTests(unittest.TestCase):
     def test_funding_spv_observes_one_selected_original_with_a_bounded_stage(self):
         observe = runpy.run_path(str(HARNESS))["observe_selected_funding_spv"]
         original, fixture, observer = funding_spv_fixture()
-        pins = original["expectedPins"]
-        commit = {"operation": "commit", "input": {"expectedPins": pins,
-                  "originalGrantQueryProfile": json.dumps({"originalPayment": original})}}
-        handoff = {"operation": "handoff", "input": {"originalPayment": original}}
-        commands = b"".join(json.dumps(frame).encode() + b"\n" for frame in
-                            [{"operation": "prepare"}, commit, {"operation": "submitFunding"}, handoff])
+        commands = funding_spv_commands(original)
         selected = json.dumps(fixture).encode()
         preparation = json.dumps(observer).encode()
         stage = Mock()
@@ -287,33 +301,69 @@ class ExchangeTests(unittest.TestCase):
     def test_funding_spv_refuses_mismatched_original_pins_and_duplicate_selection(self):
         payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]
         original, fixture, observer = funding_spv_fixture()
-        commit = {"operation": "commit", "input": {"expectedPins": original["expectedPins"],
-                  "originalGrantQueryProfile": json.dumps({"originalPayment": original})}}
+        commands = funding_spv_commands(original)
         selected = json.dumps(fixture).encode()
         preparation = json.dumps(observer).encode()
 
-        def commands(retained):
-            return b"{}\n" + json.dumps(commit).encode() + b"\n{}\n" + json.dumps(
-                {"operation": "handoff", "input": {"originalPayment": retained}}).encode() + b"\n"
-
-        self.assertEqual(payload(commands(original), selected, preparation)[0]["input"]["serializedCheckpoint"],
+        self.assertEqual(payload(commands, selected, preparation)[0]["input"]["serializedCheckpoint"],
                          original["serializedCheckpoint"])
         for changed in ({**original, "serializedCheckpoint": "changed"}, {**original, "expectedPins": {"binding": "foreign"}}):
             with self.assertRaises(ValueError):
-                payload(commands(changed), selected, preparation)
+                payload(funding_spv_commands(original, changed), selected, preparation)
         with self.assertRaises(ValueError):
-            payload(commands(original), b'{"selection":{},"configuration":{},"selection":{}}', preparation)
+            payload(commands, b'{"selection":{},"configuration":{},"selection":{}}', preparation)
 
         selection = fixture["selection"]
         for changed in ({**selection, "chainProfile": {**selection["chainProfile"], "chainIdentifier": "101"}},
                         {**selection, "commitmentMomentumHeight": 21},
                         {**selection, "verificationTip": {**selection["verificationTip"], "height": 22}}):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
-                payload(commands(original), json.dumps({**fixture, "selection": changed}).encode(), preparation)
+                payload(commands, json.dumps({**fixture, "selection": changed}).encode(), preparation)
         evidence = observer["attestation"]["request"]["unsignedFundingEvidence"]
         evidence["transactionId"] = "zenontx:" + "f" * 64
         with self.assertRaises(ValueError):
-            payload(commands(original), selected, json.dumps(observer).encode())
+            payload(commands, selected, json.dumps(observer).encode())
+
+    def test_funding_spv_refuses_unusable_observer_pages_before_launch(self):
+        observe = runpy.run_path(str(HARNESS))["observe_selected_funding_spv"]
+        original, fixture, observer = funding_spv_fixture()
+        commands = funding_spv_commands(original)
+        selected = json.dumps(fixture).encode()
+        for name, page_index, drift in (
+            ("wrong bootstrap", 0, lambda page: page["checkpoint"].update(hash="c" * 64)),
+            ("foreign payer", 0, lambda page: page["momentums"]["list"][0]["content"][0].update(address="foreign")),
+            ("foreign payment", 0, lambda page: page["momentums"]["list"][0]["content"][0].update(hash="c" * 64)),
+            ("missing inclusion", 0, lambda page: page["momentums"]["list"][0]["content"].clear()),
+            ("wrong inclusion Momentum", 0, lambda page: page["momentums"]["list"][0].update(hash="c" * 64)),
+            ("wrong page cursor", 1, lambda page: page["checkpoint"].update(height=22)),
+            ("wrong parent", 1, lambda page: page["momentums"]["list"][0].update(previousHash="c" * 64)),
+            ("skipped height", 1, lambda page: page["momentums"]["list"].pop(0)),
+            ("unreached frontier", 1, lambda page: page["momentums"]["list"].pop()),
+            ("wrong terminal hash", 1, lambda page: page["momentums"]["list"][-1].update(hash="c" * 64)),
+        ):
+            candidate = json.loads(json.dumps(observer))
+            row = candidate["observations"][page_index]
+            page = json.loads(row["reply"])
+            drift(page)
+            row["reply"] = json.dumps(page)
+            stage = Mock()
+            with self.subTest(name=name), patch.dict(observe.__globals__, {"bounded_stage": stage}):
+                with self.assertRaises(ValueError):
+                    observe("node", Path("/repo"), Path("/synthetic/out"), Path("/synthetic"),
+                            commands, selected, json.dumps(candidate).encode(), 20, {})
+                stage.assert_not_called()
+
+    def test_funding_spv_matches_the_attested_confirmations_to_the_first_qualifying_page(self):
+        payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]
+        original, fixture, observer = funding_spv_fixture(first_page_end=24)
+        commands = funding_spv_commands(original)
+        selected = json.dumps(fixture).encode()
+        self.assertEqual(payload(commands, selected, json.dumps(observer).encode())[2], fixture["selection"]["verificationTip"])
+        inclusion = observer["attestation"]["request"]["unsignedFundingEvidence"]["inclusionEvidence"]
+        for observed in (2, 4, 7):
+            with self.subTest(observed=observed), self.assertRaises(ValueError):
+                inclusion["observedConfirmations"] = observed
+                payload(commands, selected, json.dumps(observer).encode())
 
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
