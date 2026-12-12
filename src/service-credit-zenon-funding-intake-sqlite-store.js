@@ -1022,15 +1022,17 @@ export function readExistingZenonFundingIntakeOfficialSnapshot(options) {
   try {
     const database = openDatabase(config, identity, { creating: false, officialCustody: true, inspection });
     let observed;
+    let refusal;
     try {
       observed = readBoundOfficialRows(database, config.ledgerDomain);
       database.exec('COMMIT');
     } catch (error) {
-      throw new ZenonFundingIntakeSqliteStoreError(knownCode(error) ?? 'ZENON_FUNDING_INTAKE_STORE_REJECTED');
+      refusal = new ZenonFundingIntakeSqliteStoreError(knownCode(error) ?? 'ZENON_FUNDING_INTAKE_STORE_REJECTED');
     } finally {
       closeStoppedIntakeInspection(database, inspection);
     }
     inspectStoppedFile(config, identity);
+    if (refusal !== undefined) throw refusal;
     return observed;
   } finally {
     if (inspection.heldDatabase === null) STOPPED_INTAKE_INSPECTIONS.delete(inspection);
