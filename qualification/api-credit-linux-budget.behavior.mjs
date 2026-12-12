@@ -10,12 +10,13 @@ import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zen
 import { createApiCreditLinuxLedgerDataFixture } from './api-credit-linux-ledger.behavior.mjs';
 import { captureApiCreditBudgetAcceptanceSelection as select, apiCreditBudgetProbeOptions as options,
   verifyApiCreditAcceptanceSpending as verify, readApiCreditAcceptanceSpending as read,
+  verifyApiCreditFundingAckLossSpending as verifyLoss,
   readApiCreditAcceptanceProviderLedger as readLedger } from './api-credit-linux-budget-contract.mjs';
 
 const F = Object.freeze, checks = [], copy = v => JSON.parse(JSON.stringify(v));
 const hash = text => 'sha256:' + createHash('sha256').update(text).digest('hex');
 function check(id, run) { checks.push(F({ id, run })); }
-async function fixture() {
+async function fixture(observedStatus = 'SPENT') {
   const ledger = await createApiCreditLinuxLedgerDataFixture(), input = ledger.input, profile = JSON.parse(input.runProfile);
   const selected = captureZenonDynamicPlasmaFundingPostPreparationInput(JSON.parse(input.commands.split('\n')[0]).input, profile.configuration.storeOptions.resourceUrl);
   const accepted = selected.challenge.paymentRequired.accepts[0], storage = captureOriginalFundingSpendingSqliteProfile(profile.spendingFile.storageProfile);
@@ -25,7 +26,10 @@ async function fixture() {
   const journal = createOriginalFundingSpendingReservations(storage.policy, F({ load() { return raw; }, compareAndSwap(account, expected, proposed) {
     assert.equal(account, storage.policy.accountId); assert.equal(raw, expected); writes++; return raw = proposed;
   } }));
-  journal.reserveSingleOriginal(row, 10); const reserved = raw; journal.observe(row.paymentId, row.originalDigest, 'SPENT', 10); journal.close();
+  journal.reserveSingleOriginal(row, 10);
+  const reserved = raw;
+  journal.observe(row.paymentId, row.originalDigest, observedStatus, observedStatus === 'UNKNOWN' ? 11 : 10);
+  journal.close();
   assert.equal(writes, 2);
   return { input, token: select(input), ledger, profile, selected, row, storage, raw, reserved };
 }
@@ -46,6 +50,29 @@ check('one-spent-original-uses-the-actual-journal-and-original-codec', async () 
   const r = await fixture(), v = verify(r.token, r.raw, r.raw);
   assert.equal(v.totalExposure, r.row.amount); assert.equal(v.dailyExposure, r.row.amount); assert.equal(v.records, 1); assert.equal(v.spent, 1);
   assert.equal(v.unresolved, 0); assert.equal(v.revision, 2); assert.equal(v.observationDay, 10); assert.equal(v.daySource, 'RECORDED_HISTORY_ONLY');
+});
+check('funding-ack-loss-keeps-one-original-in-total-and-daily-exposure-on-a-later-day', async () => {
+  const r = await fixture('UNKNOWN');
+  const result = verifyLoss(r.token, r.raw, r.raw);
+  assert.equal(result.status, 'FUNDING_ACK_LOSS_SPENDING_MATCHED');
+  assert.deepEqual([result.records, result.spent, result.unresolved, result.revision], [1, 0, 1, 2]);
+  assert.equal(result.totalExposure, r.row.amount);
+  assert.equal(result.dailyExposure, r.row.amount);
+  assert.equal(result.observationDay, 11);
+  assert.equal(result.mayPrepareFunding, false);
+  assert.throws(() => verify(r.token, r.raw, r.raw));
+});
+check('funding-ack-loss-refuses-a-spent-replaced-or-changed-reservation', async () => {
+  const r = await fixture('UNKNOWN'), spent = await fixture();
+  for (const raw of [
+    spent.raw,
+    r.reserved,
+    mutate(r.raw, v => { v.revision++; }),
+    mutate(r.raw, v => { v.reservations[0].originalDigest = 'sha256:' + 'f'.repeat(64); }),
+    mutate(r.raw, v => { v.reservations[0].amount = String(BigInt(r.row.amount) + 1n); }),
+    mutate(r.raw, v => { v.reservations.push({ ...v.reservations[0], paymentId: 'second.original', originalDigest: 'sha256:' + 'f'.repeat(64) }); }),
+  ]) assert.throws(() => verifyLoss(r.token, raw, raw));
+  assert.throws(() => verifyLoss(r.token, r.raw, r.reserved));
 });
 check('spending-selection-reuses-six-inputs-and-the-two-existing-ledger-probes', async () => {
   const r = await fixture(), s = r.token.summary;

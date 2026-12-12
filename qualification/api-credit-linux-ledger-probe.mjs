@@ -4,12 +4,13 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { TextDecoder } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { apiCreditSignerAcceptanceLedgerOptions,
+import { apiCreditSignerAcceptanceLedgerOptions, readApiCreditFundingAckLossSignerSpending,
   readApiCreditSignerAcceptanceProviderLedger, readApiCreditSignerAcceptancePayerHistory,
   readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
 import { readApiCreditHandoffRefusalLedger, readApiCreditFundingAckLossLedger } from './api-credit-linux-ledger-contract.mjs';
 import { captureApiCreditProviderLedgerProbeEnvelope, readApiCreditHandoffRefusalPayerFunding,
-  readApiCreditProviderAcceptanceIntake, readApiCreditFundingAckLossPayerFunding } from './api-credit-linux-provider-contract.mjs';
+  readApiCreditProviderAcceptanceIntake, readApiCreditFundingAckLossPayerFunding,
+  apiCreditProviderAcceptanceSignerSelection } from './api-credit-linux-provider-contract.mjs';
 import { captureApiCreditOperatorUtcDay } from '../src/api-credit-operator-clock.js';
 
 async function run() {
@@ -60,9 +61,12 @@ async function run() {
     const readPayer = acknowledgementLost ? readApiCreditFundingAckLossPayerFunding : readApiCreditHandoffRefusalPayerFunding;
     const payerFunding = readPayer(envelope.provider,
       Object.freeze(options => readZenonFundingPayerFundingSnapshotV6(options)), requireOpening);
+    const observations = acknowledgementLost
+      ? await readSpending(apiCreditProviderAcceptanceSignerSelection(envelope.provider), requireOpening, true)
+      : {};
     requireOpening();
-    process.stdout.write(canonicalJson({ version: acknowledgementLost ? 3 : 2, ledger, providerIntake,
-      payerFunding, snapshotAtomicAcrossStores: false }) + '\n');
+    process.stdout.write(canonicalJson({ version: acknowledgementLost ? 4 : 2, ledger, providerIntake,
+      payerFunding, ...observations, snapshotAtomicAcrossStores: false }) + '\n');
     return;
   }
   const { readZenonFundingPayerOriginalServiceHistoryV6 } =
@@ -73,22 +77,27 @@ async function run() {
     requireOpening();
     return snapshot;
   }));
-  // The provider owner must close successfully before acquiring the spending
-  // owner. Use the actual four-table grant-recovery profile used by the product;
-  // do not downgrade to the three-table signer-only profile.
-  const { openOriginalFundingSpendingInspectionFileOwner } = await import('../src/original-funding-spending-file-owner.js');
-  requireOpening();
-  const retained = readApiCreditAcceptanceSignerSpending(selection, Object.freeze({
-    openers: Object.freeze({ signerContext: Object.freeze(() => { throw new TypeError('UNSELECTED_SCHEMA'); }),
-      grantRecovery: Object.freeze(configuration => openOriginalFundingSpendingInspectionFileOwner(configuration, 'GRANT_RECOVERY_V1')) }),
-    requireOpening, readDay: Object.freeze(() => captureApiCreditOperatorUtcDay(Date.now())),
-  }));
+  const retained = await readSpending(selection, requireOpening);
   requireOpening();
   const observed = Object.freeze({ version: 7, status: 'LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
     selectionDigest: selection.summary.selectionDigest, ledger: { ...ledger, atomicSnapshot: true },
     providerIntake, payerHistory, spending: retained.spending, signer: retained.signer, snapshotAtomicAcrossStores: false,
     authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   process.stdout.write(canonicalJson(observed) + '\n');
+}
+
+// Provider and payer observations have closed before acquiring the actual
+// four-table grant-recovery history owned by the product.
+async function readSpending(selection, requireOpening, acknowledgementLost = false) {
+  requireOpening();
+  const { openOriginalFundingSpendingInspectionFileOwner } = await import('../src/original-funding-spending-file-owner.js');
+  requireOpening();
+  const inspect = acknowledgementLost ? readApiCreditFundingAckLossSignerSpending : readApiCreditAcceptanceSignerSpending;
+  return inspect(selection, Object.freeze({
+    openers: Object.freeze({ signerContext: Object.freeze(() => { throw new TypeError('UNSELECTED_SCHEMA'); }),
+      grantRecovery: Object.freeze(configuration => openOriginalFundingSpendingInspectionFileOwner(configuration, 'GRANT_RECOVERY_V1')) }),
+    requireOpening, readDay: Object.freeze(() => captureApiCreditOperatorUtcDay(Date.now())),
+  }));
 }
 
 try {

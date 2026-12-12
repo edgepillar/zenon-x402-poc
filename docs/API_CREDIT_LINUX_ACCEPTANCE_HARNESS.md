@@ -510,15 +510,19 @@ Funding acknowledgement loss, physical release and the full G1/G2 verdicts
 stay open.
 
 The fixed ledger probe also supports a funding acknowledgement loss
-observation. Its version-three receipt requires the same pre-grant provider
+observation. Its version-four receipt requires the same pre-grant provider
 ledger and the same single BOUND intake, with a first PENDING or SETTLED
 official result. The payer must retain the independently selected checkpoint
 and both payment headers at revision 3, in OUTCOME_UNKNOWN with ambiguity
-latched and no service records. The parent validator rejects the ordinary
-handoff receipt for this selection and checks file and rollback-journal
-identities around the probe. The Linux controller still needs the separate
-response-loss cutpoint, its process receipts and spending-reservation
-verification before it can qualify RL-FUNDING-ACK.
+latched and no service records. The same read-only spending and signer owner
+then matches the original signing and grant-query history. The spending record
+must be the only reservation, at revision 2 with UNKNOWN status and zero spent
+records. The amount must count in full toward both total and daily exposure
+using the journal's recorded day. The parent validator rejects both the
+ordinary handoff receipt and the earlier payer-only receipt for this selection.
+It checks file and rollback-journal identities around the probe. The Linux
+controller still needs the separate response-loss cutpoint and its process
+receipts before it can qualify RL-FUNDING-ACK.
 
 No approved native invocation has occurred. The outer approved task-storage
 launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,

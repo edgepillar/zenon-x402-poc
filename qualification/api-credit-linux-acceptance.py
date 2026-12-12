@@ -606,9 +606,12 @@ def pre_grant_ledger_stage(node, repo, outdir, data, deadline, environment, expe
     bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
     raw = checked(outdir / (stage + ".stdout.private.json"), 4096, True)
     observed = json.loads(raw)
+    sections = {"version", "ledger", "providerIntake", "payerFunding", "snapshotAtomicAcrossStores"}
+    if acknowledgement_lost:
+        sections.update(("spending", "signer"))
     require(type(observed) is dict and canonical_line(observed) == raw
-            and set(observed) == {"version", "ledger", "providerIntake", "payerFunding", "snapshotAtomicAcrossStores"}
-            and type(observed["version"]) is int and observed["version"] == (3 if acknowledgement_lost else 2)
+            and set(observed) == sections
+            and type(observed["version"]) is int and observed["version"] == (4 if acknowledgement_lost else 2)
             and observed["snapshotAtomicAcrossStores"] is False)
     ledger_status = ("FUNDING_ACK_LOSS_PROVIDER_LEDGER_MATCHED" if acknowledgement_lost
                      else "HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED")
@@ -630,6 +633,16 @@ def pre_grant_ledger_stage(node, repo, outdir, data, deadline, environment, expe
                           paymentHash=expectation["transactionHash"], fundingCheckpointSha256=expectation["fundingCheckpointSha256"],
                           serviceRecordsAbsent=True, ambiguityLatched=acknowledgement_lost, storeCloseObserved=True, authority="NONE")
     require(canonical_line(expected_payer) == canonical_line(payer))
+    if acknowledgement_lost:
+        purchase = json.loads(json.loads(data["runProfile"])["purchaseExpectationJson"])
+        validate_funding_ack_loss_spending(observed["spending"], expectation, purchase["terms"]["requirement"]["amount"])
+        signer = observed["signer"]
+        require(type(signer) is dict and set(signer) == {"signerAcceptanceVersion", "status", "historyDigest",
+                "grantQueryRecordSha256", "existingFileProfile", "sharedExistingFileOwner", "storeCloseReturned",
+                "agePolicyCheckedByOwner", "authority", "mayStartPayment", "maySignPayment", "mayDispatchFunding",
+                "mayDispatchService", "automaticRetry", "signatureValidation", "physicalRelease", "signerResponseLoss"}
+                and type(signer["signerAcceptanceVersion"]) is int and signer["signerAcceptanceVersion"] == 1)
+        validate_signer_history_observation(signer)
     require(recovery_file_identities(paths) == before and time.monotonic() < deadline)
     return observed
 
@@ -650,6 +663,34 @@ def validate_intake_observation(intake, expectation, *, stopped_before_grant=Fal
             and type(intake["officialRecordSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", intake["officialRecordSha256"]))
 
 
+def validate_funding_ack_loss_spending(spending, expectation, amount):
+    require(type(spending) is dict and type(amount) is str and re.fullmatch(r"[1-9][0-9]{0,76}", amount) is not None)
+    digest = spending.get("spendingDigest")
+    day = spending.get("observationDay")
+    require(type(digest) is str and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+            and type(day) is int and 0 <= day <= 2147483647)
+    expected = dict(spendingAcceptanceVersion=1, status="FUNDING_ACK_LOSS_SPENDING_MATCHED",
+                    selectionDigest=expectation["selectionDigest"], budgetSelectionDigest=expectation["budgetSelectionDigest"],
+                    spendingDigest=digest, revision=2, records=1, spent=0, unresolved=1, totalExposure=amount,
+                    dailyExposure=amount, observationDay=day, daySource="RECORDED_HISTORY_ONLY", authority="NONE",
+                    mayPrepareFunding=False, mayDispatchService=False, atomicSnapshot=False,
+                    physicalRelease="NOT_ESTABLISHED", G1Acceptance="NOT_ESTABLISHED",
+                    G2Acceptance="NOT_ESTABLISHED", storeCloseReturned=True)
+    require(canonical_line(expected) == canonical_line(spending))
+
+
+def validate_signer_history_observation(signer):
+    for key in ("historyDigest", "grantQueryRecordSha256"):
+        require(type(signer.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", signer[key]) is not None)
+    require(signer["status"] == "SIGNED_HISTORY_OBSERVATION_MATCHED" and signer["sharedExistingFileOwner"] is True
+            and signer["storeCloseReturned"] is True and signer["existingFileProfile"] == "GRANT_RECOVERY_V1"
+            and signer["agePolicyCheckedByOwner"] is True and signer["authority"] == "NONE"
+            and signer["mayStartPayment"] is False and signer["automaticRetry"] is False
+            and signer["maySignPayment"] is False and signer["mayDispatchFunding"] is False
+            and signer["mayDispatchService"] is False and signer["physicalRelease"] == "NOT_ESTABLISHED"
+            and signer["signatureValidation"] == "NOT_PERFORMED" and signer["signerResponseLoss"] == "NOT_ESTABLISHED")
+
+
 def validate_ledger_observation(raw, expectation):
     observed = json.loads(raw)
     require(type(observed) is dict and canonical_line(observed) == raw)
@@ -662,7 +703,7 @@ def validate_ledger_observation(raw, expectation):
     ledger, payer, spending, signer = (observed[name] for name in ("ledger", "payerHistory", "spending", "signer"))
     validate_intake_observation(observed.get("providerIntake"), expectation)
     for section, fields in ((ledger, ("ledgerDigest", "executionDigest", "receiptCodesDigest")),
-                            (spending, ("spendingDigest",)), (signer, ("historyDigest", "grantQueryRecordSha256"))):
+                            (spending, ("spendingDigest",))):
         require(all(type(section.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", section[key]) for key in fields))
     require(ledger["status"] == "LEDGER_OBSERVATION_MATCHED" and ledger["storeCloseReturned"] is True
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
@@ -686,13 +727,7 @@ def validate_ledger_observation(raw, expectation):
             and spending["physicalRelease"] == "NOT_ESTABLISHED" and spending["atomicSnapshot"] is False
             and spending["daySource"] == "RECORDED_HISTORY_ONLY" and spending["mayPrepareFunding"] is False
             and spending["mayDispatchService"] is False)
-    require(signer["status"] == "SIGNED_HISTORY_OBSERVATION_MATCHED" and signer["sharedExistingFileOwner"] is True
-            and signer["storeCloseReturned"] is True and signer["existingFileProfile"] == "GRANT_RECOVERY_V1"
-            and signer["agePolicyCheckedByOwner"] is True and signer["authority"] == "NONE"
-            and signer["mayStartPayment"] is False and signer["automaticRetry"] is False
-            and signer["maySignPayment"] is False and signer["mayDispatchFunding"] is False
-            and signer["mayDispatchService"] is False and signer["physicalRelease"] == "NOT_ESTABLISHED"
-            and signer["signatureValidation"] == "NOT_PERFORMED" and signer["signerResponseLoss"] == "NOT_ESTABLISHED")
+    validate_signer_history_observation(signer)
     return observed
 
 

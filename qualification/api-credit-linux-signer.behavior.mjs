@@ -14,12 +14,14 @@ import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavi
 import { createApiCreditLinuxBudgetDataFixture } from './api-credit-linux-budget.behavior.mjs';
 import { apiCreditBudgetProbeOptions } from './api-credit-linux-budget-contract.mjs';
 import { captureApiCreditSignerAcceptanceSelection as select, captureApiCreditSignerProbeEnvelope as envelope,
+  readApiCreditFundingAckLossSignerSpending as readLoss,
   readApiCreditAcceptanceSignerSpending as read, apiCreditSignerAcceptanceLedgerOptions as ledgerOptions } from './api-credit-linux-signer-contract.mjs';
 
 const F = Object.freeze, checks = [], copy = value => JSON.parse(JSON.stringify(value));
 function check(id, run) { checks.push(F({ id, run })); }
 async function fixture(options = {}) {
-  const b = await createApiCreditLinuxBudgetDataFixture(), file = apiCreditBudgetProbeOptions(b.token).spending;
+  const b = await createApiCreditLinuxBudgetDataFixture(options.acknowledgementLost ? 'UNKNOWN' : 'SPENT');
+  const file = apiCreditBudgetProbeOptions(b.token).spending;
   const fundingResourceUrl = b.profile.configuration.storeOptions.resourceUrl;
   const commands = b.input.commands.trimEnd().split('\n').map(JSON.parse), retained = commands[3].input.originalPayment;
   const packet = { transactionHash: commands[1].input.expectedPins.binding.paymentHash, serializedCheckpoint: retained.serializedCheckpoint,
@@ -77,6 +79,33 @@ check('linux-signer-one-current-owner-binds-the-same-budget-and-original-packet'
   assert.equal(v.signer.grantQueryRecordSha256, createHash('sha256').update(r.grantRecord).digest('hex'));
   assert.equal(v.signer.sharedExistingFileOwner, true); assert.equal(v.signer.storeCloseReturned, true); assert.equal(r.closed, true); assert.equal(r.raw, before);
   assert.deepEqual(r.calls, { open: 1, legacy: 0, load: 2, current: 4, signer: 1, grantQuery: 1, revoke: 1, close: 1, day: 2 });
+});
+check('funding-ack-loss-retains-the-original-signer-checkpoint-and-unresolved-reservation-under-one-reader', async () => {
+  const r = await fixture({ acknowledgementLost: true });
+  const before = r.raw, observed = readLoss(r.token, r.ports);
+  assert.equal(observed.spending.status, 'FUNDING_ACK_LOSS_SPENDING_MATCHED');
+  assert.deepEqual([observed.spending.records, observed.spending.spent, observed.spending.unresolved], [1, 0, 1]);
+  assert.equal(observed.spending.totalExposure, r.row.amount);
+  assert.equal(observed.spending.dailyExposure, r.row.amount);
+  assert.equal(observed.signer.grantQueryRecordSha256, createHash('sha256').update(r.grantRecord).digest('hex'));
+  assert.equal(observed.signer.storeCloseReturned, true);
+  assert.equal(observed.signer.mayDispatchFunding, false);
+  assert.equal(r.raw, before);
+  assert.throws(() => readLoss(r.token, r.ports));
+  assert.throws(r.run);
+  assert.deepEqual(r.calls, { open: 1, legacy: 0, load: 2, current: 4, signer: 1, grantQuery: 1, revoke: 1, close: 1, day: 2 });
+});
+check('funding-ack-loss-withholds-results-for-missing-original-data-or-uncertain-close', async () => {
+  for (const scenario of [
+    { acknowledgementLost: false },
+    { acknowledgementLost: true, grantQuery: () => null },
+    { acknowledgementLost: true, close: () => { throw Error('declared close loss'); } },
+  ]) {
+    const r = await fixture(scenario);
+    assert.throws(() => readLoss(r.token, r.ports));
+    assert.throws(() => readLoss(r.token, r.ports));
+    assert.deepEqual([r.calls.open, r.calls.close], [1, 1]);
+  }
 });
 check('linux-signer-selection-adds-only-one-explicit-profile-with-no-extra-process-or-connection', async () => {
   const r = await fixture(), s = r.token.summary; assert.equal(s.version, 4); assert.equal(Object.keys(s.inputPins).length, 7);

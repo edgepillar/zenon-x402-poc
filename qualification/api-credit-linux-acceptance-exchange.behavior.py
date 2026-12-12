@@ -630,12 +630,14 @@ class ExchangeTests(unittest.TestCase):
         line = scope["canonical_line"]
         profile = line({"serviceStore": {"databasePath": str(database)}, "intakeStore": {"databasePath": str(intake)}})[:-1]
         data = {name: b"declared fixture" for name in scope["PROVIDER_INPUT"]}
-        data.update(providerProfile=profile,
+        purchase = line({"terms": {"requirement": {"amount": "17"}}}).decode().strip()
+        data.update(providerProfile=profile, runProfile=line({"purchaseExpectationJson": purchase}),
                     recoveryProfile=line({"payerOptions": {"databasePath": str(payer)},
                                           "backendOptions": {"databasePath": str(database)}}),
                     signerProfile=line({"spendingFile": {"storageProfile": {"databasePath": str(spending)}}}))
         expectation = dict(transactionHash="1" * 64, fundingCheckpointSha256="2" * 64,
-                           purchaseRequirementsSha256="3" * 64, paymentPayloadSha256="4" * 64)
+                           purchaseRequirementsSha256="3" * 64, paymentPayloadSha256="4" * 64,
+                           selectionDigest="5" * 64, budgetSelectionDigest="6" * 64)
         runtime = scope["pin"](b"declared runtime")
         selection = [scope["pin"](b"declared source")]
         receipt = dict(
@@ -652,6 +654,20 @@ class ExchangeTests(unittest.TestCase):
                               paymentHash="1" * 64, fundingCheckpointSha256="2" * 64, serviceRecordsAbsent=True,
                               ambiguityLatched=False, storeCloseObserved=True, authority="NONE"),
         )
+        retained_spending = dict(spendingAcceptanceVersion=1, status="FUNDING_ACK_LOSS_SPENDING_MATCHED",
+                                 selectionDigest="5" * 64, budgetSelectionDigest="6" * 64,
+                                 spendingDigest="7" * 64, revision=2, records=1, spent=0, unresolved=1,
+                                 totalExposure="17", dailyExposure="17", observationDay=11,
+                                 daySource="RECORDED_HISTORY_ONLY", authority="NONE", mayPrepareFunding=False,
+                                 mayDispatchService=False, atomicSnapshot=False, physicalRelease="NOT_ESTABLISHED",
+                                 G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED", storeCloseReturned=True)
+        retained_signer = dict(signerAcceptanceVersion=1, status="SIGNED_HISTORY_OBSERVATION_MATCHED",
+                               historyDigest="8" * 64, grantQueryRecordSha256="9" * 64,
+                               existingFileProfile="GRANT_RECOVERY_V1", sharedExistingFileOwner=True,
+                               storeCloseReturned=True, agePolicyCheckedByOwner=True, authority="NONE",
+                               mayStartPayment=False, maySignPayment=False, mayDispatchFunding=False,
+                               mayDispatchService=False, automaticRetry=False, signatureValidation="NOT_PERFORMED",
+                               physicalRelease="NOT_ESTABLISHED", signerResponseLoss="NOT_ESTABLISHED")
         identity = tuple(((1, index, 3), None) for index in range(4))
         mutations = {
             "match": (), "write drift": (), "legacy ledger only": (),
@@ -673,15 +689,28 @@ class ExchangeTests(unittest.TestCase):
                     "other scenario receipt": (),
                     "wrong payer outcome": ("payerFunding", "localStatus", "BOUND" if lost else "OUTCOME_UNKNOWN"),
                     "wrong ambiguity flag": ("payerFunding", "ambiguityLatched", not lost),
+                    **({
+                        "payer-only receipt": (),
+                        "no daily exposure": ("spending", "dailyExposure", "0"),
+                        "wrong total exposure": ("spending", "totalExposure", "18"),
+                        "new reservation": ("spending", "records", 2),
+                        "spent instead of unresolved": ("spending", "spent", 1),
+                        "foreign budget": ("spending", "budgetSelectionDigest", "e" * 64),
+                        "uncertain spending close": ("spending", "storeCloseReturned", False),
+                        "missing signer checkpoint": ("signer", "historyDigest", None),
+                        "unexpected signer authority": ("signer", "mayDispatchFunding", True),
+                    } if lost else {}),
             }.items():
                 with self.subTest(stage_name=stage_name, case=case):
                     selected = json.loads(line(receipt))
                     use_loss_receipt = not lost if case == "other scenario receipt" else lost
                     if use_loss_receipt:
-                        selected["version"] = 3
+                        selected["version"] = 4
                         selected["ledger"]["status"] = "FUNDING_ACK_LOSS_PROVIDER_LEDGER_MATCHED"
                         selected["payerFunding"].update(status="FUNDING_ACK_LOSS_PAYER_ORIGINAL_MATCHED",
                                                         localStatus="OUTCOME_UNKNOWN", ambiguityLatched=True)
+                        if case != "payer-only receipt":
+                            selected.update(spending=dict(retained_spending), signer=dict(retained_signer))
                     if mutation:
                         section, key, value = mutation
                         selected[section][key] = value

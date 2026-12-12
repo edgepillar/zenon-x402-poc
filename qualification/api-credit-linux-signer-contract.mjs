@@ -9,7 +9,8 @@ import { decodeApiCreditSignerInspectionProfile, consumeApiCreditSignerInspectio
 import { runApiCreditSignerInspectionWithUncertaintyAgeOwner,
   captureApiCreditSignerInspectionOutput } from '../src/original-funding-signer-inspection-owner.js';
 import { captureApiCreditBudgetAcceptanceSelection, apiCreditBudgetProbeOptions, apiCreditBudgetExpectedOriginal,
-  readApiCreditAcceptanceProviderLedger, readApiCreditBudgetAcceptancePayerHistory, verifyApiCreditAcceptanceSpending } from './api-credit-linux-budget-contract.mjs';
+  readApiCreditAcceptanceProviderLedger, readApiCreditBudgetAcceptancePayerHistory,
+  verifyApiCreditAcceptanceSpending, verifyApiCreditFundingAckLossSpending } from './api-credit-linux-budget-contract.mjs';
 
 const F = Object.freeze, STATES = new WeakMap();
 const INPUT = ['runProfile', 'commands', 'runReplies', 'recoveryProfile', 'recoveryReply', 'ledgerProfile', 'signerProfile'];
@@ -129,7 +130,17 @@ function tapSpendingHistory(owner, observed, requireOpening) {
  * Its two bounded journal reads feed the existing monetary verifier after
  * the same owner's known close. No additional file connection is opened. */
 export function readApiCreditAcceptanceSignerSpending(token, ports) {
-  if (arguments.length !== 2) fail(); const s = state(token); if (s.readEntered) fail();
+  if (arguments.length !== 2) fail();
+  return readSignerSpending(token, ports, false);
+}
+
+export function readApiCreditFundingAckLossSignerSpending(token, ports) {
+  if (arguments.length !== 2) fail();
+  return readSignerSpending(token, ports, true);
+}
+
+function readSignerSpending(token, ports, acknowledgementLost) {
+  const s = state(token); if (s.readEntered) fail();
   const p = record(ports, ['openers', 'requireOpening', 'readDay']);
   for (const fn of [p.requireOpening, p.readDay]) if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail();
   const open = record(p.openers, ['signerContext', 'grantRecovery']);
@@ -146,7 +157,7 @@ export function readApiCreditAcceptanceSignerSpending(token, ports) {
       expectedOriginal: c.expectedOriginal, uncertaintyAgeLimits: c.uncertaintyAgeLimits, ports: selected,
       requireOpening: p.requireOpening, readDay: p.readDay });
     stage = 'SIGNER_ORIGINAL'; captureApiCreditSignerInspectionOutput(result);
-    if (result.status !== 'SIGNED_DATA' || result.spendingOriginalStatus !== 'SPENT') fail();
+    if (result.status !== 'SIGNED_DATA' || result.spendingOriginalStatus !== (acknowledgementLost ? 'UNKNOWN' : 'SPENT')) fail();
     for (const k of ['paymentId', 'originalDigest', 'fundingResourceUrl']) if (result[k] !== s.expected.expectedOriginal[k]) fail();
     for (const k of ['transactionHash', 'serializedCheckpoint']) if (result[k] !== s.expected[k]) fail();
     same(result.expectedPins, s.expected.expectedPins);
@@ -160,7 +171,8 @@ export function readApiCreditAcceptanceSignerSpending(token, ports) {
     const grantQueryRecordSha256 = hash(observed.grantQuery);
     stage = 'SPENDING_ORIGINAL';
     const [before, after] = observed.spending;
-    const spending = verifyApiCreditAcceptanceSpending(s.budget, before, after);
+    const verifySpending = acknowledgementLost ? verifyApiCreditFundingAckLossSpending : verifyApiCreditAcceptanceSpending;
+    const spending = verifySpending(s.budget, before, after);
     const historyDigest = hash(canonicalJson({ ...s.expected.expectedOriginal, transactionHash: result.transactionHash,
       serializedCheckpoint: result.serializedCheckpoint, expectedPins: result.expectedPins, grantQueryRecordSha256 }));
     // Current UTC observations are checked by the owner, not part of the stable
