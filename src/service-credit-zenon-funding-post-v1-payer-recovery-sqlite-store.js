@@ -268,6 +268,12 @@ function custodyRecordFromRow(row, current, config) {
   }
 }
 
+// Both identifiers have passed CUSTODY_KEY or the custody record contract.
+// Neither can contain NUL. A request ID by itself can belong to several grants.
+function custodyLinkKey({ grantId, requestId }) {
+  return grantId + '\0' + requestId;
+}
+
 function validateCustodyRows(database, config, current, captureServiceHistory = false) {
   const policy = validateCustodyPolicy(database, config);
   const count = database.prepare(
@@ -281,12 +287,23 @@ function validateCustodyRows(database, config, current, captureServiceHistory = 
     'SELECT * FROM original_service_requests ORDER BY grant_id,request_id LIMIT ?',
   ).all(policy.maxRequests + 1);
   if (rows.length !== count) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
-  for (const row of rows) custodyRecordFromRow(row, current, config);
-  if (dispatchIntentEnabled(config)) validateDispatchIntentRows(database, config, current, policy);
+  // Only a transaction gives all three scans a common snapshot. Keep the
+  // bounded links local to this validation, including for a writable owner.
+  // Live reads outside a transaction still fetch each dependency afresh.
+  const links = dispatchIntentEnabled(config) && database.isTransaction === true ? new Map() : null;
+  for (const row of rows) {
+    const original = custodyRecordFromRow(row, current, config);
+    if (links !== null) {
+      const key = custodyLinkKey(original);
+      if (links.has(key)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
+      links.set(key, { original, intent: null });
+    }
+  }
+  if (dispatchIntentEnabled(config)) validateDispatchIntentRows(database, config, current, policy, links);
   const quarantineCount = custodyQuarantineEnabled(config)
     ? validateCustodyQuarantines(database, config, current, policy) : 0;
   const responses = responseObservationEnabled(config)
-    ? validateResponseObservations(database, config, current, policy, captureServiceHistory) : null;
+    ? validateResponseObservations(database, config, current, policy, captureServiceHistory, links) : null;
   return { count, quarantineCount, responses };
 }
 
@@ -335,7 +352,7 @@ function responseObservationRecord(key, current, config, original, intent, respo
   });
 }
 
-function responseObservationForRow(row, database, config, current, captureServiceHistory = false) {
+function responseObservationForRow(row, database, config, current, captureServiceHistory = false, links = null) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   try {
     if (current === null || current.status !== 'BOUND' || row === undefined
@@ -343,14 +360,23 @@ function responseObservationForRow(row, database, config, current, captureServic
     const key = CUSTODY_KEY({ grantId: row.grant_id, requestId: row.request_id });
     const parsed = JSON.parse(row.envelope);
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) fail(code);
-    const originalRow = database.prepare(
-      'SELECT * FROM original_service_requests WHERE grant_id=? AND request_id=?',
-    ).get(key.grantId, key.requestId);
-    const intentRow = database.prepare(
-      'SELECT * FROM original_dispatch_intents WHERE grant_id=? AND request_id=?',
-    ).get(key.grantId, key.requestId);
-    const original = custodyRecordFromRow(originalRow, current, config);
-    const intent = dispatchIntentForRow(intentRow, database, config, current);
+    let original, intent;
+    if (links !== null) {
+      const id = custodyLinkKey(key);
+      const link = links.get(id);
+      if (!link || link.intent === null) fail(code);
+      ({ original, intent } = link);
+      links.delete(id); // A second response for the same pair must fail.
+    } else {
+      const originalRow = database.prepare(
+        'SELECT * FROM original_service_requests WHERE grant_id=? AND request_id=?',
+      ).get(key.grantId, key.requestId);
+      const intentRow = database.prepare(
+        'SELECT * FROM original_dispatch_intents WHERE grant_id=? AND request_id=?',
+      ).get(key.grantId, key.requestId);
+      original = custodyRecordFromRow(originalRow, current, config);
+      intent = dispatchIntentForRow(intentRow, database, config, current);
+    }
     const expected = responseObservationRecord(key, current, config, original, intent, parsed.responseJson);
     if (canonicalJson(expected) !== row.envelope) fail(code);
     if (captureServiceHistory) {
@@ -361,7 +387,7 @@ function responseObservationForRow(row, database, config, current, captureServic
   } catch { fail(code); }
 }
 
-function validateResponseObservations(database, config, current, policy, captureServiceHistory) {
+function validateResponseObservations(database, config, current, policy, captureServiceHistory, links) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   const count = database.prepare('SELECT COUNT(*) AS count FROM original_response_observations').get()?.count;
   if (!Number.isSafeInteger(count) || count < 0 || count > policy.maxRequests
@@ -370,9 +396,12 @@ function validateResponseObservations(database, config, current, policy, capture
     'SELECT * FROM original_response_observations ORDER BY grant_id,request_id LIMIT ?',
   ).all(policy.maxRequests + 1);
   if (rows.length !== count) fail(code);
-  if (captureServiceHistory) return rows.map(row => responseObservationForRow(row, database, config, current, true));
-  for (const row of rows) responseObservationForRow(row, database, config, current);
-  return null;
+  const history = captureServiceHistory ? [] : null;
+  for (const row of rows) {
+    const observed = responseObservationForRow(row, database, config, current, captureServiceHistory, links);
+    if (captureServiceHistory) history.push(observed);
+  }
+  return history;
 }
 
 function custodyQuarantineGrant(input) {
@@ -429,27 +458,35 @@ function validateCustodyQuarantines(database, config, current, policy) {
 }
 
 
-function dispatchIntentForRow(row, database, config, current) {
+function dispatchIntentForRow(row, database, config, current, links = null) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   try {
     if (current === null || current.status !== 'BOUND' || row === undefined) fail(code);
     const stored = INTENT_PARSE(row.envelope);
-    const originalRow = database.prepare(
-      'SELECT * FROM original_service_requests WHERE grant_id=? AND request_id=?',
-    ).get(row.grant_id, row.request_id);
-    const original = custodyRecordFromRow(originalRow, current, config);
+    if (stored.grantId !== row.grant_id || stored.requestId !== row.request_id) fail(code);
+    let original, link;
+    if (links !== null) {
+      link = links.get(custodyLinkKey(stored));
+      if (!link || link.intent !== null) fail(code);
+      original = link.original;
+    } else {
+      const originalRow = database.prepare(
+        'SELECT * FROM original_service_requests WHERE grant_id=? AND request_id=?',
+      ).get(row.grant_id, row.request_id);
+      original = custodyRecordFromRow(originalRow, current, config);
+    }
     const expected = INTENT_CAPTURE(original, {
       fundingRevision: current.revision,
       challengeDigest: digest('zenon-x402:payer-recovery-challenge-v1', current.challengeHeader),
       paymentDigest: digest('zenon-x402:payer-recovery-payment-v1', current.paymentHeader),
       custodyPolicy: config.custodyPolicy,
     });
-    if (stored.grantId !== row.grant_id || stored.requestId !== row.request_id
-        || INTENT_SERIALIZE(expected) !== row.envelope) fail(code);
+    if (INTENT_SERIALIZE(expected) !== row.envelope) fail(code);
+    if (link) link.intent = expected;
     return expected;
   } catch { fail(code); }
 }
-function validateDispatchIntentRows(database, config, current, policy) {
+function validateDispatchIntentRows(database, config, current, policy, links) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   const count = database.prepare('SELECT COUNT(*) AS count FROM original_dispatch_intents').get()?.count;
   if (!Number.isSafeInteger(count) || count < 0 || count > policy.maxRequests
@@ -458,7 +495,7 @@ function validateDispatchIntentRows(database, config, current, policy) {
     'SELECT * FROM original_dispatch_intents ORDER BY grant_id,request_id LIMIT ?',
   ).all(policy.maxRequests + 1);
   if (rows.length !== count) fail(code);
-  for (const row of rows) dispatchIntentForRow(row, database, config, current);
+  for (const row of rows) dispatchIntentForRow(row, database, config, current, links);
   return count;
 }
 
