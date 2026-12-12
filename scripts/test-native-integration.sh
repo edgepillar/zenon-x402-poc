@@ -118,10 +118,13 @@ run_required_tests() {
 
 run_required_contention() {
   local race='real-process SQLite contention admits exactly one fresh callback fence winner'
+  # Node matches descendants when their parent name matches. Exclude any child
+  # outside the two selected cases before it runs.
+  local other_cases="^${race} (?!same original\$|distinct originals\$)"
   local rounds=$1 round report passed=0
   for ((round = 1; round <= rounds; round++)); do
     if ! report="$(run_required_tests --test-name-pattern="^${race}$" \
-      --test-name-pattern='^(same original|distinct originals)$' \
+      --test-skip-pattern="$other_cases" \
       test/service-credit-durable-execution-owner.test.js 2>&1)" \
       || [[ $(grep -Fxc "ok 1 - ${race}" <<< "$report") != 1 ]] \
       || [[ $(grep -Ec '^[[:space:]]+ok 1 - same original$' <<< "$report") != 1 ]] \
