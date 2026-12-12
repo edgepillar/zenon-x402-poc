@@ -833,11 +833,15 @@ def main():
             and preflight["runReplyFrames"] == len(expected)
             and preflight["afterBuyerReply"] == FUNDING_SUBMIT_INDEX
             and preflight["receiptCodesDeferred"] is True
+            and preflight["originalGrantQueryProofVerified"] is True
+            and type(preflight["serviceProofsVerified"]) is int
+            and preflight["serviceProofsVerified"] == preflight["distinctRequests"] == 100
             and len(expected) == len(commands) - 1
             and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])
             and data["recoveryReply"].count(EXECUTION_RECEIPT_TEMPLATE) == 2)
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
+    require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
     run_profile = json.loads(data["runProfile"])
     purchase = json.loads(run_profile["purchaseExpectationJson"])
     funding_window = capture_funding_window(preflight["fundingWindow"])
