@@ -475,7 +475,7 @@ def spending_required_bytes(policy):
     return required
 
 
-def spending_capacity_fits(spending, required):
+def spending_available_bytes(spending):
     # fixture_paths has already confined this directory to the selected task.
     root = Path(spending["allowedRoot"])
     info = root.lstat()
@@ -486,7 +486,7 @@ def spending_capacity_fits(spending, required):
     # When they differ, require both measurements to cover the selection.
     require(space.f_frsize > 0 and space.f_bsize > 0 and space.f_bavail >= 0)
     require(space.f_bavail * space.f_bsize <= 2**63 - 1)
-    return space.f_bavail * min(space.f_frsize, space.f_bsize) >= required
+    return space.f_bavail * min(space.f_frsize, space.f_bsize)
 
 
 def encode_probe_selection(selection):
@@ -702,7 +702,7 @@ class RpcFixtureProcess:
                            launchEntered=False, launchReturned=False, readyMatched=False, fundingCheckpointMatched=False,
                            controlClosed=False, stdoutBytes=0, stderrBytes=0)
 
-    def start(self, node, repo, scratch, environment, source_pins, runtime_pin, fixtures):
+    def start(self, node, repo, scratch, environment, source_pins, runtime_pin, fixtures, *, before_launch):
         self.report_file = self.owned.enter_context(fresh_file(self.outdir / "rpc-fixture.process.private.json"))
         logs = {name: self.owned.enter_context(fresh_file(self.outdir / f"rpc-fixture.{name}.private.bin"))
                 for name in self.log_caps}
@@ -719,6 +719,7 @@ class RpcFixtureProcess:
                 descriptors[name] = fd
             verify_sources(repo, source_pins)
             require(binary_pin(node) == runtime_pin and time.monotonic() < self.deadline)
+            before_launch()
             self.report["launchEntered"] = True
             fixture_fd, tls_fd = descriptors["rpcFixture"], descriptors["rpcTls"]
             self.child = subprocess.Popen([str(node), RPC_FIXTURE_SERVER,
@@ -1656,14 +1657,16 @@ def main(mark_stage=lambda _stage: None):
     mark_stage("SPENDING_CAPACITY")
     spending = run_profile["spendingFile"]
     required_bytes = spending_required_bytes(spending["filePolicy"])
-    capacity_fits = spending_capacity_fits(spending, required_bytes)
+    available_bytes = spending_available_bytes(spending)
     if check_only:
         mark_stage("OUTPUT_RESERVATION")
         require(optional_lstat(outdir) is None)
         print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
                               "executionMode": execution_mode,
                               "spendingRequiredFreeBytes": str(required_bytes),
-                              "spendingCapacityFitsAtCheck": capacity_fits,
+                              "spendingAvailableFreeBytes": str(available_bytes),
+                              "spendingShortfallBytes": str(max(0, required_bytes - available_bytes)),
+                              "spendingCapacityFitsAtCheck": available_bytes >= required_bytes,
                               "retainedFundingReservedMs": retained_funding_reserved_ms,
                               "fundingWindowFitsAtCheck": funding_window_covers_budget(
                                   funding_window, time.time_ns() // 1000000, funding_budget_ms, BUYER_SERVICE_PAUSE_MS),
@@ -1674,7 +1677,7 @@ def main(mark_stage=lambda _stage: None):
                               "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
                               "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
         return
-    require(capacity_fits)
+    require(available_bytes >= required_bytes)
     mark_stage("FUNDING_WINDOW")
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     require_funding_admission(funding_window, funding_budget_ms, deadline, reserved_ms)
@@ -1754,10 +1757,17 @@ def main(mark_stage=lambda _stage: None):
         spv_deadline = deadline - funding_and_pause_ms / 1000
         spv_observation["fundingSpvObservation"] = observe_retained_funding(
             node, repo, outdir, original, data, spv_deadline, environment)
-    mark_stage("SPENDING_CAPACITY")
-    require(spending_capacity_fits(spending, required_bytes))
-    mark_stage("FUNDING_WINDOW")
-    require_funding_admission(funding_window, funding_budget_ms, deadline, funding_and_pause_ms)
+
+    def admit_startup(stage):
+        # Pin verification and peer startup can consume the remaining allowance.
+        # Any retained observation is over. Only funding and the pause remain reserved.
+        mark_stage("SPENDING_CAPACITY")
+        require(spending_available_bytes(spending) >= required_bytes)
+        mark_stage("FUNDING_WINDOW")
+        require_funding_admission(funding_window, funding_budget_ms, deadline, funding_and_pause_ms)
+        mark_stage(stage)
+
+    admit_startup("RPC_FIXTURE")
     tls = bytearray()
     credential = bytearray()
     receipts = []
@@ -1778,35 +1788,39 @@ def main(mark_stage=lambda _stage: None):
         mark_stage("BUYER_EXCHANGE")
 
     try:
-        mark_stage("RPC_FIXTURE")
-        rpc.start(node, repo, scratch, environment, manifest["sourcePins"], expected_node, manifest["fixturePins"])
+        rpc.start(node, repo, scratch, environment, manifest["sourcePins"], expected_node, manifest["fixturePins"],
+                  before_launch=lambda: admit_startup("RPC_FIXTURE"))
         # Explicitly initialize only the selected new private journal. The known
         # close/exit barrier precedes the provider's opener for that same journal.
         mark_stage("JOURNAL_SETUP")
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+        rpc.require_running()
+        admit_startup("JOURNAL_SETUP")
         journal = exchange(node, repo, outdir, "provider-journal", data["providerJournalProfile"], None, [],
                            [plan["journalReply"]], manifest["bootstrapMs"], deadline, environment)
         require(journal["status"] == "PROCESS_PROTOCOL_PASS" and journal["childObservedLive"] is False)
         mark_stage("PROVIDER_START")
         rpc.require_running()
+        admit_startup("PROVIDER_START")
         tls.extend(checked(scratch / FILES["providerTls"], 131080, True))
         require(pin(tls) == manifest["fixturePins"]["providerTls"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+        rpc.require_running()
+        admit_startup("PROVIDER_START")
         provider.start(data["providerProfile"], tls)
         tls[:] = b"\0" * len(tls)
         # An exact LISTENING reply from the selected provider must precede
         # the first buyer credential read and buyer process acquisition.
-        mark_stage("SPENDING_CAPACITY")
-        require(spending_capacity_fits(spending, required_bytes))
         mark_stage("BUYER_EXCHANGE")
         provider.require_running()
-        require_funding_admission(funding_window, funding_budget_ms, deadline, funding_and_pause_ms)
+        rpc.require_running()
+        admit_startup("BUYER_EXCHANGE")
         credential.extend(checked(scratch / FILES["credential"], 32, True))
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
         rpc.require_running()
-        require_funding_admission(funding_window, funding_budget_ms, deadline, funding_and_pause_ms)
+        admit_startup("BUYER_EXCHANGE")
         run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
                        commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
                        receipts=receipts, prepare_observer=prepare_observer,
