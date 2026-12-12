@@ -56,6 +56,7 @@ ACCEPTANCE_SOURCE_PINS = frozenset({
 FUNDING_SPV_ENTRY = "qualification/funding-spv-local-observer-cli.mjs"
 FUNDING_SPV_SOURCE_PINS = frozenset({FUNDING_SPV_ENTRY, "src/zenon/funding-spv-local-observer.js",
                                     "src/zenon/funding-spv-commitment-expectations.js"})
+FUNDING_SPV_COMMANDS = {"funding-spv-local": "--observe", "funding-spv-bundle-check": "--check-bundle"}
 FUNDING_SPV_INPUT_CAP = 256 * 1024
 FUNDING_SUBMIT_COMMAND = 2
 FIRST_SERVICE_REPLY = 4
@@ -331,19 +332,25 @@ def fixture_paths(scratch, data):
 def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None):
     # Popen.communicate/run timeout helpers are deliberately avoided: run's
     # timeout can kill the child, and communicate accumulates complete output.
-    require(stage in ("preflight", "ledger-before", "ledger-after", "service-negatives", "funding-spv-local", "observer-preparation"))
+    spv_command = FUNDING_SPV_COMMANDS.get(stage)
+    require(spv_command is not None
+            or stage in ("preflight", "ledger-before", "ledger-after", "service-negatives", "observer-preparation"))
     require((peer is not None) == (stage in ("service-negatives", "observer-preparation")))
     require(time.monotonic() < deadline)
-    if stage not in ("preflight", "funding-spv-local"):
+    strict_stderr = stage == "preflight" or spv_command is not None
+    if not strict_stderr:
         remaining = int((deadline - time.monotonic()) * 1000)
         require(1 <= remaining <= 120000)
         payload = json.dumps({"version": 1, "maximumOpenMs": remaining, "selection": json.loads(payload)},
                              ensure_ascii=True, separators=(",", ":")).encode()
-    entry = {"preflight": PREFLIGHT, "service-negatives": NEGATIVE_PROBE,
-             "observer-preparation": OBSERVER_PREPARATION, "funding-spv-local": FUNDING_SPV_ENTRY}.get(stage, LEDGER_PROBE)
-    arguments = [str(node), entry]
-    if stage == "funding-spv-local":
-        arguments.append("--observe")
+    if spv_command is not None:
+        arguments = [str(node)]
+        if spv_command == "--check-bundle":
+            arguments.append("--no-experimental-sqlite")
+        arguments.extend((FUNDING_SPV_ENTRY, spv_command))
+    else:
+        entry = {"preflight": PREFLIGHT, "service-negatives": NEGATIVE_PROBE, "observer-preparation": OBSERVER_PREPARATION}.get(stage, LEDGER_PROBE)
+        arguments = [str(node), entry]
     require(time.monotonic() < deadline)
     report = dict(status="UNKNOWN", pid=None, signalsSent=0, childExit=None, childObservedLive=None,
                   launchEntered=False, launchReturned=False, inputPipeClosedEarly=False, outputEOF=False)
@@ -369,8 +376,8 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             pipes = (child.stdin, child.stdout, child.stderr)
             for stream in pipes:
                 owned.callback(stream.close)
-            stdout_cap = {"preflight": 8192, "funding-spv-local": 1024}.get(stage, 4096)
-            stderr_cap = 128 if stage in ("preflight", "funding-spv-local") else 65536
+            stdout_cap = 1024 if spv_command is not None else (8192 if stage == "preflight" else 4096)
+            stderr_cap = 128 if strict_stderr else 65536
             streams = {child.stdout.fileno(): (out, "stdout", stdout_cap), child.stderr.fileno(): (err, "stderr", stderr_cap)}
             for stream in pipes:
                 os.set_blocking(stream.fileno(), False)
@@ -422,7 +429,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             report.update(childExit=child_exit, childObservedLive=False)
             require(time.monotonic() < deadline and offset == len(payload)
                     and not report["inputPipeClosedEarly"] and child_exit == 0)
-            require(stage not in ("preflight", "funding-spv-local") or sizes["stderr"] == 0)
+            require(not strict_stderr or sizes["stderr"] == 0)
             if peer is not None: peer.require_running()
         report["status"] = "BOUNDED_STAGE_PROCESS_PASS"
     finally:
@@ -1047,21 +1054,36 @@ def funding_spv_payload(data, selected_fixture):
     return {"request": payload, "process_ms": 2 * timeout + 3000, "tip": tip, "observer_steps": observer_steps}
 
 
-def observe_selected_funding_spv(node, repo, outdir, scratch, prepared, deadline, environment):
+def run_funding_spv_stage(node, repo, outdir, scratch, prepared, deadline, environment, stage):
     remaining_ms = int((deadline - time.monotonic()) * 1000)
-    require(prepared["process_ms"] < remaining_ms <= 120000)
+    require(1 <= remaining_ms <= 120000)
+    if stage == "funding-spv-local":
+        require(prepared["process_ms"] < remaining_ms)
     request = {**prepared["request"], "maximumOpenMs": remaining_ms}
     payload = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode() + b"\n"
     require(len(payload) <= FUNDING_SPV_INPUT_CAP)
     bounded_stage(node, repo, outdir, payload, deadline,
-                  {**environment, "SPV_TASK_SCRATCH": str(scratch)}, "funding-spv-local")
-    input_pin = pin(payload)
+                  {**environment, "SPV_TASK_SCRATCH": str(scratch)}, stage)
+    return pin(payload), checked(outdir / (stage + ".stdout.private.json"), 1024, True)
+
+
+def observe_selected_funding_spv(node, repo, outdir, scratch, prepared, deadline, environment):
+    input_pin, captured = run_funding_spv_stage(node, repo, outdir, scratch, prepared, deadline, environment, "funding-spv-local")
     receipt = dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE", inputSha256=input_pin["sha256"])
     expected = json.dumps(receipt, separators=(",", ":")).encode() + b"\n"
-    require(checked(outdir / "funding-spv-local.stdout.private.json", 1024, True) == expected)
+    require(captured == expected)
     tip = prepared["tip"]
     return {"result": receipt, "selectionPin": prepared["selection_pin"], "inputPin": input_pin,
             "verificationTipPin": pin(canonical_line(tip))}, tip
+
+
+def check_selected_funding_spv_bundle(node, repo, outdir, scratch, prepared, deadline, environment):
+    input_pin, captured = run_funding_spv_stage(node, repo, outdir, scratch, prepared, deadline, environment, "funding-spv-bundle-check")
+    receipt = dict(version=1, status="PINNED_LOCAL_BUNDLE_INPUTS_MATCH", checkedFiles=9,
+                   nativeExecutions=0, authority="NONE", inputSha256=input_pin["sha256"])
+    require(captured == json.dumps(receipt, separators=(",", ":")).encode() + b"\n")
+    require(time.monotonic() < deadline)
+    return {**receipt, "selectionPin": prepared["selection_pin"], "inputPin": input_pin}
 
 
 def prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider, spv_tip=None):
@@ -1126,6 +1148,11 @@ def source_pins_digest(rows):
     return pin(canonical_line(sorted(rows, key=lambda row: row["path"])))["sha256"]
 
 
+def child_environment(node, scratch):
+    return {"PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
+            "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch)}
+
+
 def main():
     if sys.argv[1:2] == ["--emit-source-pins"]:
         require(len(sys.argv) == 4)
@@ -1133,11 +1160,15 @@ def main():
         rows = emit_source_pins(repo, sys.argv[2], sys.argv[3])
         print(canonical_line(rows).decode("utf-8"), end="")
         return
-    require(len(sys.argv) == 3 and sys.argv[1] in ("--check-installation", "--check-fixture-inputs", "--execute-candidate"))
+    require(len(sys.argv) == 3 and sys.argv[1] in (
+        "--check-installation", "--check-fixture-inputs", "--check-funding-spv-bundle", "--execute-candidate",
+    ))
     mode = sys.argv[1]
     require(mode != "--execute-candidate" or sys.platform == "linux")
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
     manifest, manifest_pin = read_manifest(scratch, Path(sys.argv[2]))
+    check_spv = mode == "--check-funding-spv-bundle"
+    require(not check_spv or manifest["version"] == 10)
     if mode == "--check-fixture-inputs":
         data, spv = read_fixture_inputs(scratch, manifest)
         selected = {name: manifest["fixturePins"][name] for name in data}
@@ -1176,11 +1207,20 @@ def main():
         }).decode("utf-8"), end="")
         return
     data, spv = read_fixture_inputs(scratch, manifest)
-    outdir = scratch / "linux-cli-acceptance"; outdir.mkdir(mode=0o700)
+    outdir = scratch / ("linux-cli-spv-bundle-check" if check_spv else "linux-cli-acceptance")
+    outdir.mkdir(mode=0o700)
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": source_digest, "runtimeBinaryPin": expected_node}
     save(outdir / "inputs.private.json", input_selection)
+    if check_spv:
+        verify_sources(repo, manifest["sourcePins"], FUNDING_SPV_SOURCE_PINS)
+        require(binary_pin(node) == expected_node)
+        bundle = check_selected_funding_spv_bundle(node, repo, outdir, scratch, spv, deadline, child_environment(node, scratch))
+        print(canonical_line({**bundle, "inputSelection": input_selection,
+                              "bundleCheckProcesses": 1, "applicationProgramsExecuted": 0,
+                              "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
+        return
     attempt = {"version": 1, "status": "UNKNOWN", "stage": "preflight", "inputSelection": input_selection}
     with fresh_file(outdir / "attempt.private.json") as report:
         try:
@@ -1192,8 +1232,7 @@ def main():
 
 
 def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attempt, deadline):
-    environment = {"PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
-                   "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch)}
+    environment = child_environment(node, scratch)
     input_selection = attempt["inputSelection"]
     expected_node = input_selection["runtimeBinaryPin"]
     # Pure preflight precedes both TLS material and buyer credential. No
@@ -1369,6 +1408,7 @@ if __name__ == "__main__":
         marker = {
             "--check-installation": "API_CREDIT_INSTALLATION_CHECK_REFUSED",
             "--check-fixture-inputs": "API_CREDIT_FIXTURE_INPUTS_CHECK_REFUSED",
+            "--check-funding-spv-bundle": "API_CREDIT_FUNDING_SPV_BUNDLE_CHECK_UNKNOWN",
             "--emit-source-pins": "API_CREDIT_SOURCE_PIN_SELECTION_REFUSED",
         }.get(sys.argv[1] if len(sys.argv) > 1 else "", "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN")
         print(marker, file=sys.stderr)

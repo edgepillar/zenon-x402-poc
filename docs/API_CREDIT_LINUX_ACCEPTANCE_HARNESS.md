@@ -362,10 +362,24 @@ read. The credential and TLS declarations receive a shape and size
 check while their files stay unopened. The command starts no child process,
 checks no signature and writes no output files. Full preflight and provider
 verification still run during an explicitly authorized Linux attempt.
-For version 10, use the separate [SPV bundle input check](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md#qualification-command)
-to check the staged retained files, registered expectations and three
-executable digests before committing a native attempt. Its receipt records
-input byte equality. SPV proof interpretation remains part of the observation.
+
+For version 10, run the [SPV bundle input check](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md#qualification-command)
+against the same manifest in the managed task:
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --check-funding-spv-bundle "$SPV_TASK_SCRATCH/manifest.private.json"
+```
+
+The parent uses the same fixture selection as the Linux candidate. After
+rechecking the runtime and source pins, it starts one Node process with
+SQLite disabled to check the staged SPV files, registered expectations and
+three executable digests. The SPV executables, buyer and provider remain
+unlaunched. The credential and TLS files stay unopened. A private
+`linux-cli-spv-bundle-check` subdirectory retains the bounded process evidence
+and exact input selection. A successful receipt binds the checked bytes to
+the manifest, runtime and SPV selection. SPV proof interpretation remains
+part of the separate observation.
 
 After separate native approval and source/dependency/runtime/resource review,
 an owned task may invoke the following source candidate:

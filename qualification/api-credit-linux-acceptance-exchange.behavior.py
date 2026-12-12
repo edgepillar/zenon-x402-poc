@@ -813,8 +813,14 @@ class ExchangeTests(unittest.TestCase):
 
     def test_bounded_stage_keeps_diagnostics_after_partial_input_and_early_close(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
-        for exit_code in (0, 4):
-            with self.subTest(exit_code=exit_code):
+        stages = (
+            ("preflight", 0, ["node", "qualification/api-credit-linux-acceptance-preflight.mjs"]),
+            ("preflight", 4, ["node", "qualification/api-credit-linux-acceptance-preflight.mjs"]),
+            ("funding-spv-bundle-check", 4, ["node", "--no-experimental-sqlite",
+                                             "qualification/funding-spv-local-observer-cli.mjs", "--check-bundle"]),
+        )
+        for stage_name, exit_code, arguments in stages:
+            with self.subTest(stage=stage_name, exit_code=exit_code):
                 files, registered = {}, {}
                 diagnostic = b"API_CREDIT_LINUX_PREFLIGHT_UNKNOWN\n"
                 reads = {5: iter([b""]), 6: iter([diagnostic, b""])}
@@ -836,17 +842,19 @@ class ExchangeTests(unittest.TestCase):
                 child = SimpleNamespace(pid=41, stdin=pipes[0], stdout=pipes[1], stderr=pipes[2],
                                         wait=Mock(return_value=exit_code), poll=Mock(), kill=Mock())
                 write = Mock(side_effect=[1, BrokenPipeError()])
+                launch = Mock(return_value=child)
                 with patch.dict(stage.__globals__, {
-                    "subprocess": SimpleNamespace(Popen=Mock(return_value=child), PIPE=None),
+                    "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
                     "selectors": SimpleNamespace(DefaultSelector=lambda: selector, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
                     "os": SimpleNamespace(set_blocking=lambda *_: None, read=lambda fd, _: next(reads[fd]), write=write),
                     "time": SimpleNamespace(monotonic=lambda: 0),
                     "fresh_file": lambda path: capture_file(files, path.name),
                 }), self.assertRaises(ValueError):
-                    stage("node", Path("/repo"), Path("/out"), b"{}", 5, {}, "preflight")
+                    stage("node", Path("/repo"), Path("/out"), b"{}", 5, {}, stage_name)
+                self.assertEqual(launch.call_args.args, (arguments,))
                 self.assertEqual(write.call_count, 2)
-                self.assertEqual(files["preflight.stderr.private.bin"], diagnostic)
-                report = json.loads(files["preflight.process.private.json"])
+                self.assertEqual(files[stage_name + ".stderr.private.bin"], diagnostic)
+                report = json.loads(files[stage_name + ".process.private.json"])
                 self.assertEqual(report["status"], "UNKNOWN")
                 self.assertEqual(report["childExit"], exit_code)
                 self.assertTrue(report["launchReturned"])
@@ -1251,6 +1259,74 @@ class ExchangeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     scope["main"]()
                 preflight.assert_not_called()
+
+    def test_manifest_bundle_check_uses_the_selected_original_and_requires_its_exact_receipt(self):
+        scope = runpy.run_path(str(HARNESS))["main"].__globals__
+        scratch = Path("/synthetic")
+        repo, node = Path("/repo"), Path("/runtime/node")
+        outdir = scratch / "linux-cli-spv-bundle-check"
+        manifest_path = scratch / "manifest.private.json"
+        files, manifest = pinned_fixture_inputs(scope, 10)
+        manifest_pin = scope["pin"](scope["canonical_line"](manifest))
+        runtime_pin = scope["pin"](b"runtime")
+        original, fixture, _observer = funding_spv_fixture()
+        evidence = Mock()
+        report = Mock()
+        stage = Mock()
+        verify = Mock()
+        bound = True
+
+        def read(path, cap, private):
+            if path.parent == scratch:
+                return files[path.name]
+            self.assertEqual((path, cap, private), (outdir / "funding-spv-bundle-check.stdout.private.json", 1024, True))
+            input_sha = scope["pin"](stage.call_args.args[3])["sha256"] if bound else "0" * 64
+            return (json.dumps(dict(version=1, status="PINNED_LOCAL_BUNDLE_INPUTS_MATCH", checkedFiles=9,
+                                    nativeExecutions=0, authority="NONE", inputSha256=input_sha),
+                               separators=(",", ":")) + "\n").encode()
+
+        ports = {
+            "sys": SimpleNamespace(platform="darwin", argv=["runner", "--check-funding-spv-bundle", str(manifest_path)]),
+            "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+            "time": SimpleNamespace(monotonic=lambda: 0), "read_manifest": Mock(return_value=(manifest, manifest_pin)),
+            "read_installation": Mock(return_value=(repo, node, runtime_pin)), "checked": read,
+            "fixture_paths": Mock(), "verify_sources": verify, "binary_pin": Mock(return_value=runtime_pin),
+            "bounded_stage": stage, "save": evidence, "print": report,
+            "execute_candidate": Mock(side_effect=AssertionError("bundle check entered the candidate")),
+        }
+        with patch.dict(scope, ports), patch.object(Path, "mkdir") as mkdir:
+            scope["main"]()
+            mkdir.assert_called_once_with(mode=0o700)
+            verify.assert_called_once_with(repo, manifest["sourcePins"], scope["FUNDING_SPV_SOURCE_PINS"])
+            stage.assert_called_once()
+            payload = stage.call_args.args[3]
+            self.assertEqual(json.loads(payload), {"input": {**original, "selection": fixture["selection"]},
+                                                   "configuration": fixture["configuration"], "maximumOpenMs": 120000})
+            self.assertEqual(stage.call_args.args[:3], (node, repo, outdir))
+            self.assertEqual(stage.call_args.args[-1], "funding-spv-bundle-check")
+            receipt = json.loads(report.call_args.args[0])
+            self.assertEqual(receipt["inputSelection"]["manifestPin"], manifest_pin)
+            evidence.assert_called_once_with(outdir / "inputs.private.json", receipt["inputSelection"])
+            self.assertEqual(receipt["inputPin"], scope["pin"](payload))
+            self.assertEqual(receipt["selectionPin"], manifest["fixturePins"]["fundingSpv"])
+            self.assertEqual(receipt["bundleCheckProcesses"], 1)
+            self.assertEqual(receipt["applicationProgramsExecuted"], 0)
+            self.assertEqual(receipt["nativeExecutions"], 0)
+            self.assertEqual(receipt["productAcceptance"], "NOT_ESTABLISHED")
+
+            bound = False
+            report.reset_mock()
+            with self.assertRaises(ValueError):
+                scope["main"]()
+            report.assert_not_called()
+
+            manifest["version"] = 9
+            stage.reset_mock()
+            mkdir.reset_mock()
+            with self.assertRaises(ValueError):
+                scope["main"]()
+            stage.assert_not_called()
+            mkdir.assert_not_called()
 
     def test_attempt_persists_its_exact_input_selection_before_preflight(self):
         scope = runpy.run_path(str(HARNESS))["main"].__globals__
