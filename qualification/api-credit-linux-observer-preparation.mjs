@@ -12,9 +12,12 @@ import {
 } from '../src/service-credit-execution-contract.js';
 import {
   captureVerifiedZenonIssuedFunding, captureZenonFundingResourceConfiguration, createZenonFundingEvidenceActivation,
+  deriveZenonFundingObserverTarget,
 } from '../src/service-credit-zenon-funding-evidence.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest } from '../src/service-credit-zenon-funding-provider-attestation.js';
-import { projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
+import {
+  createZenonFundingObserverState, deriveZenonFundingObserverStoreRecordKey, projectZenonFundingObserverStoreMaxStateBytes,
+} from '../src/service-credit-zenon-funding-observer-state.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
@@ -28,6 +31,36 @@ const PHYSICAL_ENVELOPE_ALLOWANCE = 4096;
 
 function requireThat(condition) {
   if (!condition) throw new TypeError(UNKNOWN);
+}
+
+export function predictFixtureObserverIdentity({ authorityRecord, purchase, resourceUrl, transactionHash, observerCatchUp }) {
+  const authority = parseZenonFundingProviderAttestationAuthorityRecord(authorityRecord);
+  const { offer, selection, terms, authorityProfile } = purchase;
+  requireThat(canonicalJson(authorityProfile) === canonicalJson(authority.authorityProfile));
+  const deriveFundingTerms = createFixedZenonFundingPolicy({ offer, selection, terms });
+  const { challenge } = captureZenonFundingResourceConfiguration({
+    offer, selection, resourceUrl, authorityProfile, deriveFundingTerms,
+  });
+  const target = deriveZenonFundingObserverTarget({
+    offer, challenge, authorityProfile, resourceUrl, transactionHash, payer: selection.holderId,
+  });
+  const { observerRecordId, targetBindingDigest } = createZenonFundingObserverState({
+    observerPolicy: authority.observerPolicy, authorityGeneration: authority.authorityGeneration,
+    chainProfile: authority.chainProfile, confirmationPolicy: authority.confirmationPolicy,
+    target, checkpoint: authority.bootstrapCheckpoint, catchUp: observerCatchUp,
+  });
+  return Object.freeze({
+    transactionId: target.transactionId, observerFileName: `funding-observer-${transactionHash}.sqlite`,
+    observerRecordId, targetBindingDigest,
+    recordKey: deriveZenonFundingObserverStoreRecordKey(observerRecordId, targetBindingDigest, authority.authorityRecordDigest),
+  });
+}
+
+export function requireFixtureObserverIdentity(request, expected) {
+  if (request.recordKey !== expected.recordKey || request.observerRecordId !== expected.observerRecordId
+      || request.targetBindingDigest !== expected.targetBindingDigest) {
+    throw new TypeError('FIXTURE_OBSERVER_IDENTITY_MISMATCH');
+  }
 }
 
 // Size the selected successful workload using the widest encodings of

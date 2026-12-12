@@ -13,7 +13,9 @@ import {
   verifyZenonFundingProviderAttestationEnvelope,
 } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { captureApiCreditOfferRefusalAcceptanceSelection } from './api-credit-linux-offer-refusal-contract.mjs';
-import { predictFixtureGrantIdentity, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
+import {
+  predictFixtureGrantIdentity, predictFixtureObserverIdentity, requireFixtureObserverIdentity, selectObserverPreparation,
+} from './api-credit-linux-observer-preparation.mjs';
 
 // The acceptance contract already checked the canonical command transcript.
 // Replay and recovery reuse the first service request and its proof verbatim.
@@ -44,15 +46,20 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   const buyer = JSON.parse(base.runProfile);
   const purchase = JSON.parse(buyer.purchaseExpectationJson);
   const { request, envelope } = selected.attestation;
+  const { funding, serviceStore, executionSetup, service: serviceConfiguration } = JSON.parse(providerProfile);
+  const resourceUrl = buyer.configuration.storeOptions.resourceUrl;
+  requireFixtureObserverIdentity(request, predictFixtureObserverIdentity({
+    authorityRecord: selected.database.authorityRecord, purchase, resourceUrl,
+    transactionHash: selected.transactionId.slice('zenontx:'.length), observerCatchUp: funding.observerCatchUp,
+  }));
   verifyZenonFundingProviderAttestationEnvelope({
     authorityRecord: selected.database.authorityRecord, request, envelope, nowEpochSeconds, replayMode: 'INITIAL',
   });
   const commands = base.commands.trimEnd().split('\n').map(JSON.parse);
   const { originalFunding, originalGrantQuery, service } = captureLinuxFixtureProofInputs(commands, purchase.selection.capabilityCommitment);
-  const { serviceStore, executionSetup, service: serviceConfiguration } = JSON.parse(providerProfile);
   const workload = { serviceStore, executionSetup, service: serviceConfiguration, requests: service.map(({ request }) => request) };
   const predicted = await predictFixtureGrantIdentity(
-    selected, purchase, buyer.configuration.storeOptions.resourceUrl, nowMs, { originalFunding, workload },
+    selected, purchase, resourceUrl, nowMs, { originalFunding, workload },
   );
   const handoff = commands[3];
   if (predicted.grantId !== handoff.input.selectedGrantId) throw new TypeError('SELECTED_GRANT_MISMATCH');
@@ -63,8 +70,30 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     sha256: createHash('sha256').update(observerPreparation).digest('hex'),
   };
   return { ...summary, observerPreparationPin, predictedGrantId: predicted.grantId,
-    originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
+    observerRecordIdentityMatched: true, originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
     minimumProviderStateBytes: predicted.minimumProviderStateBytes };
+}
+
+function validPurchaseExpectationText(text) {
+  return typeof text === 'string' && Buffer.byteLength(text) <= 16384;
+}
+
+function readPurchaseExpectation(text) {
+  const purchase = JSON.parse(text);
+  if (canonicalJson(purchase) !== text || purchase.purchaseExpectationVersion !== 1) throw new TypeError('FIXTURE_PURCHASE');
+  return purchase;
+}
+
+export function predictLinuxFixtureObserver(input) {
+  const keys = ['version', 'authorityRecord', 'purchaseExpectationJson', 'resourceUrl', 'transactionHash', 'observerCatchUp'];
+  if (input === null || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== keys.length
+      || !keys.every(key => Object.hasOwn(input, key)) || input.version !== 1
+      || !validPurchaseExpectationText(input.purchaseExpectationJson)) {
+    throw new TypeError('FIXTURE_OBSERVER_INPUT');
+  }
+  const { version, purchaseExpectationJson, ...observer } = input;
+  return { version, status: 'FIXTURE_OBSERVER_PREDICTED', authority: 'NONE',
+    ...predictFixtureObserverIdentity({ ...observer, purchase: readPurchaseExpectation(purchaseExpectationJson) }) };
 }
 
 export async function predictLinuxFixtureGrant(input, nowMs) {
@@ -73,15 +102,12 @@ export async function predictLinuxFixtureGrant(input, nowMs) {
   if (matchOriginal) keys.push('originalFunding');
   if (input === null || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== keys.length
       || !keys.every(key => Object.hasOwn(input, key)) || (input.version !== 1 && !matchOriginal)
-      || typeof input.purchaseExpectationJson !== 'string' || Buffer.byteLength(input.purchaseExpectationJson) > 16384) {
+      || !validPurchaseExpectationText(input.purchaseExpectationJson)) {
     throw new TypeError('FIXTURE_GRANT_INPUT');
   }
   const authority = parseZenonFundingProviderAttestationAuthorityRecord(input.authorityRecord);
   const request = parseZenonFundingProviderAttestationRequest({ authorityRecord: authority, request: input.request });
-  const purchase = JSON.parse(input.purchaseExpectationJson);
-  if (canonicalJson(purchase) !== input.purchaseExpectationJson || purchase.purchaseExpectationVersion !== 1) {
-    throw new TypeError('FIXTURE_PURCHASE');
-  }
+  const purchase = readPurchaseExpectation(input.purchaseExpectationJson);
   const originalFunding = matchOriginal ? captureServiceCreditOriginalFundingIdentity(input.originalFunding) : undefined;
   const predicted = await predictFixtureGrantIdentity({
     transactionId: request.unsignedFundingEvidence.transactionId,
@@ -104,6 +130,10 @@ async function readInput(maximumBytes) {
 
 async function run() {
   const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === '--predict-fixture-observer') {
+    process.stdout.write(JSON.stringify(predictLinuxFixtureObserver(await readInput(256 * 1024))) + '\n');
+    return;
+  }
   if (args.length === 1 && args[0] === '--predict-fixture-grant') {
     const prediction = await predictLinuxFixtureGrant(await readInput(256 * 1024), Date.now());
     process.stdout.write(JSON.stringify(prediction) + '\n');

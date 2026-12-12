@@ -12,8 +12,12 @@ import { parseZenonFundingProviderAttestationAuthorityRecord } from '../src/serv
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
-import { predictFixtureGrantIdentity, prepareSelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
-import { captureLinuxFixtureProofInputs, predictLinuxFixtureGrant } from './api-credit-linux-acceptance-preflight.mjs';
+import {
+  predictFixtureGrantIdentity, prepareSelectedObserver, requireFixtureObserverIdentity, selectObserverPreparation,
+} from './api-credit-linux-observer-preparation.mjs';
+import {
+  captureLinuxFixtureProofInputs, predictLinuxFixtureGrant, predictLinuxFixtureObserver,
+} from './api-credit-linux-acceptance-preflight.mjs';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer } from './api-credit-linux-provider-contract.mjs';
 
@@ -140,6 +144,46 @@ check('observer-preparation-projects-valid-service-capacities-into-the-observer-
     assert.equal(selected.database.busyTimeoutMs, profile.serviceStore.busyTimeoutMs);
     assert.equal(profile.serviceStore.maxStateBytes, serviceBytes);
   }
+});
+
+check('unsigned-fixture-observer-prediction-binds-the-selected-original-and-preserves-the-store-key-format', async () => {
+  const { scratch, hash, input, purchase, resourceUrl } = await createLinuxObserverPreparationDataFixture();
+  const profile = JSON.parse(input.providerProfile);
+  const { authorityRecord } = profile.funding;
+  const observerCatchUp = { maximumPageEntries: 5, maximumBackfillSpan: 8, maximumMembersPerMomentum: 4 };
+  const predictionInput = { version: 1, authorityRecord, purchaseExpectationJson: canonicalJson(purchase),
+    resourceUrl, transactionHash: hash, observerCatchUp };
+  const expected = predictLinuxFixtureObserver(predictionInput);
+  const { authorityRecordDigest } = parseZenonFundingProviderAttestationAuthorityRecord(authorityRecord);
+  const legacyKeyBytes = 'zenon-x402:funding-observer-sqlite-record-v3\0' + canonicalJson({
+    storeSchemaVersion: 3, observerRecordId: expected.observerRecordId,
+    targetBindingDigest: expected.targetBindingDigest, authorityRecordDigest,
+  });
+  assert.equal(expected.recordKey, 'sha256:' + sha256Hex(legacyKeyBytes));
+  assert.equal(expected.status, 'FIXTURE_OBSERVER_PREDICTED');
+  assert.equal(expected.authority, 'NONE');
+  assert.equal(expected.transactionId, 'zenontx:' + hash);
+  assert.equal(expected.observerFileName, `funding-observer-${hash}.sqlite`);
+
+  const preparation = JSON.parse(input.observerPreparation);
+  const { request, envelope } = preparation.attestation;
+  const selectedActivation = { argument: { observerFileName: expected.observerFileName, recordKey: expected.recordKey } };
+  Object.assign(request, { recordKey: expected.recordKey, observerRecordId: expected.observerRecordId,
+    targetBindingDigest: expected.targetBindingDigest });
+  refreshRequestDigests(request);
+  envelope.attestationId = request.attestationId;
+  const selected = selectObserverPreparation({ ...input, providerActivation: canonicalJson(selectedActivation),
+    observerPreparation: canonicalJson(preparation) + '\n' }, scratch, 1_000_005);
+  assert.equal(requireFixtureObserverIdentity(selected.attestation.request, expected), undefined);
+
+  const foreign = predictLinuxFixtureObserver({ ...predictionInput, transactionHash: 'e'.repeat(64) });
+  assert.notEqual(foreign.recordKey, expected.recordKey);
+  for (const field of ['recordKey', 'observerRecordId', 'targetBindingDigest']) {
+    assert.throws(() => requireFixtureObserverIdentity({ ...selected.attestation.request, [field]: foreign[field] }, expected),
+      /FIXTURE_OBSERVER_IDENTITY_MISMATCH/u);
+  }
+  assert.throws(() => predictLinuxFixtureObserver({ ...predictionInput, observerCatchUp: { ...observerCatchUp, maximumPageEntries: 65 } }));
+  assert.throws(() => predictLinuxFixtureObserver({ ...predictionInput, resourceUrl: resourceUrl + '/different' }));
 });
 
 check('fixture-grant-prediction-binds-the-complete-selected-attestation-to-the-purchase', async () => {

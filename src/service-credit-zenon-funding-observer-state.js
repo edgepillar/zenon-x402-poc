@@ -34,6 +34,7 @@ const HASH_UPDATE = HASH_PROTOTYPE.update;
 const HASH_DIGEST = HASH_PROTOTYPE.digest;
 
 export const ZENON_FUNDING_OBSERVER_STATE_SCHEMA_VERSION = 2;
+export const ZENON_FUNDING_OBSERVER_SQLITE_STORE_SCHEMA_VERSION = 3;
 export const ZENON_FUNDING_OBSERVATION_CANDIDATE_TYPE =
   'zenon-funding-observation-candidate';
 export const ZENON_FUNDING_OBSERVER_TRUST_CLASSIFICATION =
@@ -58,6 +59,7 @@ export const ZENON_FUNDING_OBSERVER_STATUS = OBJECT_FREEZE({
 });
 
 const OBSERVER_RECORD_DOMAIN = 'zenon-x402-funding-observer-record-v2';
+const OBSERVER_STORE_RECORD_KEY_DOMAIN = 'zenon-x402:funding-observer-sqlite-record-v3';
 const TARGET_BINDING_DOMAIN = 'zenon-x402-funding-observer-target-v1';
 const PLAN_DOMAIN = 'zenon-x402-funding-observer-backfill-plan-v1';
 const PAGE_DOMAIN = 'zenon-x402-funding-observer-page-v1';
@@ -711,6 +713,19 @@ function normalizeQuarantine(input, onFailure = failState) {
   const value = exactObject(input, ['reason'], onFailure);
   if (!REFLECT_APPLY(SET_HAS, QUARANTINE_REASONS, [value.reason])) onFailure();
   return deepFreeze({ reason: value.reason });
+}
+
+/** Hash the normalized observer identity used by the SQLite record format. */
+export function deriveZenonFundingObserverStoreRecordKey(observerRecordId, targetBindingDigest, authorityRecordDigest) {
+  assertCommitment(observerRecordId);
+  assertCommitment(targetBindingDigest);
+  assertCommitment(authorityRecordDigest);
+  return commitment(OBSERVER_STORE_RECORD_KEY_DOMAIN, {
+    storeSchemaVersion: ZENON_FUNDING_OBSERVER_SQLITE_STORE_SCHEMA_VERSION,
+    observerRecordId,
+    targetBindingDigest,
+    authorityRecordDigest,
+  });
 }
 
 function observerRecordId(observerPolicy, authorityGeneration, chainProfile, confirmationPolicy, transactionId) {

@@ -80,7 +80,23 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
     grant identities in memory. The grant ID must match the handoff and every
     selected service request. The fixture contains no private key.
 
-## Calculate the fixture grant ID
+## Calculate the fixture observer and grant IDs
+
+Before preparing the attestation request, calculate the observer identity from
+the selected purchase, authority, and independently pinned original transaction.
+
+```sh
+node --no-experimental-sqlite qualification/api-credit-linux-acceptance-preflight.mjs \
+  --predict-fixture-observer < fixture-observer-input.json
+```
+
+Use `version: 1`, the canonical JSON text fields `authorityRecord` and
+`purchaseExpectationJson`, the exact `resourceUrl`, the original
+`transactionHash` (64 lowercase hexadecimal characters), and the provider's
+`observerCatchUp` object. The command builds the same initial observer state as
+funding intake and returns its filename, record key, record ID, and target
+binding digest with `authority: NONE`. These are DATA identities. The command
+opens no database and reads or verifies no signature.
 
 Before preparing the service proofs, calculate the grant ID from the selected
 public purchase and unsigned attestation request on Node 24.
@@ -123,6 +139,9 @@ recovery carry the exact proof of the first service request. The parent requires
 the verified read and service proof totals before starting the provider. The
 DATA transcript controls exercise the codecs with placeholder proofs. The full
 preflight requires valid signatures supplied by the fixture and creates none.
+It recomputes the observer record key, record ID, and target binding digest
+from the selected purchase, authority, and original transaction. All three must
+match the attestation request before funding can begin.
 
 After pure preflight, the parent first runs the selected public-offer refusal
 attempt described below. Its specific marker, exit and EOF barrier must match

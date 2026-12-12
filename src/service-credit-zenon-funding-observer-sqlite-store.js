@@ -18,12 +18,14 @@ import {
   applyZenonFundingInclusionObservation,
   applyZenonFundingObserverPage,
   createZenonFundingObserverState,
+  deriveZenonFundingObserverStoreRecordKey,
   parseZenonFundingObserverState,
   planZenonFundingObserverBackfill,
   projectZenonFundingObservationCandidate,
   serializeZenonFundingObserverState,
   ZENON_FUNDING_OBSERVATION_CANDIDATE_TYPE,
   ZENON_FUNDING_OBSERVER_STATUS,
+  ZENON_FUNDING_OBSERVER_SQLITE_STORE_SCHEMA_VERSION,
   ZENON_FUNDING_OBSERVER_STATE_SCHEMA_VERSION,
   ZENON_FUNDING_OBSERVER_STORE_STATE_LIMITS,
   ZENON_FUNDING_OBSERVER_TRUST_CLASSIFICATION,
@@ -36,7 +38,7 @@ import {
   ZenonFundingProviderAttestationError,
 } from './service-credit-zenon-funding-provider-attestation.js';
 
-export const ZENON_FUNDING_OBSERVER_SQLITE_STORE_SCHEMA_VERSION = 3;
+export { ZENON_FUNDING_OBSERVER_SQLITE_STORE_SCHEMA_VERSION };
 export const ZENON_FUNDING_OBSERVER_ATTESTATION_OUTBOX_VERSION = 1;
 export const ZENON_FUNDING_OBSERVER_ATTESTATION_OUTBOX_STATUS = Object.freeze({
   NONE: 'NONE',
@@ -51,7 +53,6 @@ const TABLE_NAME = 'zenon_funding_observer_state';
 const INDEX_NAME = 'zenon_funding_observer_state_record_key';
 const TABLE_SQL = 'CREATE TABLE zenon_funding_observer_state(singleton INTEGER PRIMARY KEY CHECK(singleton = 1), record_key TEXT NOT NULL, envelope TEXT NOT NULL) STRICT';
 const INDEX_SQL = 'CREATE UNIQUE INDEX zenon_funding_observer_state_record_key ON zenon_funding_observer_state(record_key)';
-const RECORD_KEY_DOMAIN = 'zenon-x402:funding-observer-sqlite-record-v3';
 const ENVELOPE_DOMAIN = 'zenon-x402:funding-observer-sqlite-envelope-v3';
 const READY_ARTIFACT_DOMAIN = 'zenon-x402:funding-observer-ready-artifact-v1';
 const ATTESTATION_AUDIENCE_DOMAIN = 'zenon-x402:funding-provider-attestation-audience-v1';
@@ -557,12 +558,9 @@ function fundingEvidenceArtifact(recordKey, authority, outbox) {
 }
 
 function recordKeyFor(state, authority) {
-  return hashCommitment(RECORD_KEY_DOMAIN, {
-    storeSchemaVersion: ZENON_FUNDING_OBSERVER_SQLITE_STORE_SCHEMA_VERSION,
-    observerRecordId: state.observerRecordId,
-    targetBindingDigest: state.targetBindingDigest,
-    authorityRecordDigest: authority.authorityRecordDigest,
-  });
+  return deriveZenonFundingObserverStoreRecordKey(
+    state.observerRecordId, state.targetBindingDigest, authority.authorityRecordDigest,
+  );
 }
 
 export function deriveZenonFundingObserverSqliteRecordKey(initialState, authorityRecordText) {
