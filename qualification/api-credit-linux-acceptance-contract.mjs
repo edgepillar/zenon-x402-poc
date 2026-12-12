@@ -173,10 +173,14 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
         || handoff.paymentRequiredHeader !== profile.paymentRequiredHeader) fail();
     requirePurchaseInputs(bootstrap, profile, commands, prepared, handoff.originalPayment);
     const service = [], requestIds = new Set();
+    let firstCommand;
     for (let i = 4; i <= 104; i++) {
-      const c = commands[i], captured = captureApiCreditServiceCommand({ id: c.id,
-        serviceResourceUrl: c.input.serviceResourceUrl, originalRequestJson: c.input.originalRequestJson,
-        authorizationHeader: c.input.authorizationHeader, maxLineBytes: limits.maxLineBytes });
+      const c = commands[i];
+      const captured = i === 104 ? captureApiCreditServiceReplayCommand(firstCommand, c.id)
+        : captureApiCreditServiceCommand({ id: c.id,
+          serviceResourceUrl: c.input.serviceResourceUrl, originalRequestJson: c.input.originalRequestJson,
+          authorizationHeader: c.input.authorizationHeader, maxLineBytes: limits.maxLineBytes });
+      if (i === 4) firstCommand = captured;
       same(c, captured.command);
       if (c.input.grantId !== handoff.selectedGrantId || c.input.serviceResourceUrl !== bootstrap.product.serviceResourceUrl) fail();
       const result = decodeApiCreditServiceCommandResult(captured, replyRows[i] + '\n');
