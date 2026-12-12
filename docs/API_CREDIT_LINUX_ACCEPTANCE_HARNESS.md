@@ -308,9 +308,10 @@ python3 -I -S -B qualification/api-credit-linux-acceptance.py \
   --check-installation "$SPV_TASK_SCRATCH/manifest.private.json"
 ```
 
-The receipt includes the selected source-pin digest, file counts and runtime
-binary pin. This command reads only the manifest and pinned files. It starts
-no application process, creates no output files and needs no fixture payloads.
+The version-2 receipt includes the exact manifest byte pin, selected
+source-pin digest, file counts and runtime binary pin. This command reads
+only the manifest and pinned files. It starts no application process,
+creates no output files and needs no fixture payloads.
 Ordinary module resolution, installed-namespace acceptance and the Linux
 application run still need separate observations.
 
@@ -324,8 +325,9 @@ python3 -I -S -B qualification/api-credit-linux-acceptance.py \
 The check compares the pinned fixture bytes and checks the planned database,
 observer and journal paths under the owned scratch directory. Version 10
 also projects the SPV selection and provider observation pages against the
-same original and total time budget. The receipt's digest covers the inputs
-actually read. The credential and TLS declarations receive a shape and size
+same original and total time budget. The version-2 receipt binds the exact
+manifest bytes and includes a separate digest of the fixture inputs actually
+read. The credential and TLS declarations receive a shape and size
 check while their files stay unopened. The command starts no child process,
 checks no signature and writes no output files. Full preflight and provider
 verification still run during an explicitly authorized Linux attempt.
@@ -347,9 +349,9 @@ The private manifest has exactly `version: 9`, `node`, `repository`,
 `sourcePins`, `fixturePins`, `bootstrapMs` and `totalMs`. `node` has an absolute
 path plus exact `bytes` and `sha256`; `repository` is the reviewed absolute
 ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
-`sha256` rows, including this runner, both CLIs, their catalogs and admission
-modules, the shared module source guard, and the service command codec. Pin
-the fixed observer preparation entry and observation producer, the fixed
+`sha256` rows, including the dependency lockfile, this runner, both CLIs,
+their catalogs and admission modules, the shared module source guard, and the
+service command codec. Pin the fixed observer preparation entry and observation producer, the fixed
 preflight, provider, ledger, spending, and signer contracts and
 probes, the negative and offer-refusal modules, and every source and package
 row in both catalogs. The runner uses catalog rows from the bytes it just
@@ -483,6 +485,12 @@ only bounded observations/digests are retained; raw signer/checkpoint bytes neve
 under a newly created private `linux-cli-acceptance` directory. The first
 offending bounded prefix remains evidence. No historical output is overwritten,
 deleted, repackaged or reclassified, and no output or fixture is public by default.
+
+Before the first child starts, `inputs.private.json` records the manifest
+byte pin, the sorted source-pin digest and the runtime binary pin. Compare the
+manifest pin with both read-only receipts to confirm they concern the same
+selection. This record survives a later refusal. The version-14
+`result.private.json` carries the same selection when the exchange finishes.
 
 Before launching a bounded probe, the runner reserves both output files and
 its private process report. A file collision stops before launch. If the child

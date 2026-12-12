@@ -46,7 +46,8 @@ OBSERVER_PREPARATION = "qualification/api-credit-linux-observer-preparation.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
 CATALOG_PATHS = ("src/api-credit-module-catalog.json", "src/issued-provider-module-catalog.json")
 ACCEPTANCE_SOURCE_PINS = frozenset({
-    ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
+    ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, "package-lock.json", PREFLIGHT, CONTRACT,
+    LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
     LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
     OBSERVER_PREPARATION, OBSERVATION_PRODUCER, "src/api-credit-native-package-admission.js",
     "src/issued-provider-native-package-admission.js", "src/api-credit-module-source-guard.js",
@@ -262,9 +263,7 @@ def emit_source_pins(repo, manifest_version, revision):
                 and all(part not in ("", ".", "..") for part in name.split("/"))
                 and type(expected["bytes"]) is int and 0 <= expected["bytes"] <= 1048576
                 and type(expected["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", expected["sha256"]) is not None)
-    tracked = ACCEPTANCE_SOURCE_PINS.union(
-        {"package-lock.json"}, (name for name in selected if not name.startswith("node_modules/")),
-    )
+    tracked = ACCEPTANCE_SOURCE_PINS.union(name for name in selected if not name.startswith("node_modules/"))
     if manifest_version == "10":
         tracked = tracked.union(FUNDING_SPV_SOURCE_PINS)
     require(len(tracked.union(selected)) <= 1024)
@@ -967,13 +966,14 @@ def prepare_provider_observer(node, repo, outdir, data, deadline, environment, p
 def read_manifest(scratch, manifest_path):
     require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid() and scratch.stat().st_mode & 0o077 == 0)
     require(manifest_path.parent == scratch)
-    manifest = json.loads(checked(manifest_path, 262144, True))
+    raw = checked(manifest_path, 262144, True)
+    manifest = json.loads(raw)
     require(set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
             and type(manifest["version"]) is int and manifest["version"] in (9, 10))
     require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
     require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
     require(set(manifest["node"]) == {"path", "bytes", "sha256"})
-    return manifest
+    return manifest, pin(raw)
 
 
 def read_installation(manifest):
@@ -1010,6 +1010,10 @@ def read_fixture_inputs(scratch, manifest):
     return data, (request, process_ms, tip, selection_pin)
 
 
+def source_pins_digest(rows):
+    return pin(canonical_line(sorted(rows, key=lambda row: row["path"])))["sha256"]
+
+
 def main():
     if sys.argv[1:2] == ["--emit-source-pins"]:
         require(len(sys.argv) == 4)
@@ -1021,16 +1025,17 @@ def main():
     mode = sys.argv[1]
     require(mode != "--execute-candidate" or sys.platform == "linux")
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
-    manifest = read_manifest(scratch, Path(sys.argv[2]))
+    manifest, manifest_pin = read_manifest(scratch, Path(sys.argv[2]))
     if mode == "--check-fixture-inputs":
         data, spv = read_fixture_inputs(scratch, manifest)
         selected = {name: manifest["fixturePins"][name] for name in data}
         if spv is not None:
             selected["fundingSpv"] = spv[3]
         print(canonical_line({
-            "version": 1,
+            "version": 2,
             "status": "PINNED_FIXTURE_INPUTS_MATCH",
             "manifestVersion": manifest["version"],
+            "manifestPin": manifest_pin,
             "fixturePinsSha256": pin(canonical_line(selected))["sha256"],
             "checkedFixtureFiles": len(selected),
             "fundingSpvProjection": "MATCHED" if spv is not None else "NOT_SELECTED",
@@ -1042,12 +1047,14 @@ def main():
         }).decode("utf-8"), end="")
         return
     repo, node, expected_node = read_installation(manifest)
+    source_digest = source_pins_digest(manifest["sourcePins"])
     if mode == "--check-installation":
-        rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
+        rows = manifest["sourcePins"]
         print(canonical_line({
-            "version": 1,
+            "version": 2,
             "status": "PINNED_INSTALLATION_INPUTS_MATCH",
-            "sourcePinsSha256": pin(canonical_line(rows))["sha256"],
+            "manifestPin": manifest_pin,
+            "sourcePinsSha256": source_digest,
             "checkedFiles": len(rows),
             "checkedPackageFiles": sum(row["path"].startswith("node_modules/") for row in rows),
             "runtimeBinaryPin": expected_node,
@@ -1061,8 +1068,11 @@ def main():
     environment = {"PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
                    "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch)}
     deadline = time.monotonic() + manifest["totalMs"] / 1000
-    # Pure preflight precedes both TLS material and buyer credential. Its
-    # twelve text inputs are independent; no observed response selects a pin.
+    input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
+                       "sourcePinsSha256": source_digest, "runtimeBinaryPin": expected_node}
+    save(outdir / "inputs.private.json", input_selection)
+    # Pure preflight precedes both TLS material and buyer credential. No
+    # observed response selects any of its independently pinned inputs.
     payload = json.dumps({k: v.decode("utf-8") for k, v in data.items()}, ensure_ascii=True, separators=(",", ":")).encode()
     bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight")
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
@@ -1188,7 +1198,8 @@ def main():
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after)
     require(recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
-    save(outdir / "result.private.json", {"version": 13, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
+    save(outdir / "result.private.json", {"version": 14, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+         "inputSelection": input_selection, "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerPayerSpendingAndSignerObservation": after,
          "recoveryFileIdentitiesMatched": True,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,

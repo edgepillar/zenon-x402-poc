@@ -209,7 +209,7 @@ def pinned_fixture_inputs(scope, version):
     if version == 10:
         files["funding-spv.json"] = json.dumps(fixture).encode()
         pins["fundingSpv"] = scope["pin"](files["funding-spv.json"])
-    return files, {"version": version, "totalMs": 120000, "fixturePins": pins}
+    return files, {"version": version, "totalMs": 120000, "fixturePins": pins, "sourcePins": []}
 
 
 class RecoveryFileIdentityTests(unittest.TestCase):
@@ -933,7 +933,7 @@ class ExchangeTests(unittest.TestCase):
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT", "OBSERVER_PREPARATION", "OBSERVATION_PRODUCER",
         )]
         names.extend(f"src/{owner}-native-package-admission.js" for owner in ("api-credit", "issued-provider"))
-        supplements = ["src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
+        supplements = ["src/api-credit-module-source-guard.js", "src/api-credit-service-command.js", "package-lock.json"]
         names.extend(supplements)
         sources = {name: name.encode() for name in names}
         package_path = "node_modules/example/package.json"
@@ -965,7 +965,7 @@ class ExchangeTests(unittest.TestCase):
         scope = runpy.run_path(str(HARNESS))
         repo = Path("/declared-repo")
         revision = "a" * 40
-        required = scope["ACCEPTANCE_SOURCE_PINS"] | {"package-lock.json"}
+        required = scope["ACCEPTANCE_SOURCE_PINS"]
         spv = scope["FUNDING_SPV_SOURCE_PINS"]
         catalog_paths = scope["CATALOG_PATHS"]
         entry = scope["ENTRY"]
@@ -1009,7 +1009,8 @@ class ExchangeTests(unittest.TestCase):
                         bootstrapMs=1000, totalMs=120000, sourcePins=rows, fixturePins={})
         verify = Mock()
         report = Mock()
-        checked = Mock(return_value=scope["canonical_line"](manifest))
+        manifest_bytes = json.dumps(manifest, indent=2).encode()
+        checked = Mock(return_value=manifest_bytes)
         launch = Mock(side_effect=AssertionError("a read-only check cannot enter a process"))
         ports = {
             "sys": SimpleNamespace(platform="darwin", argv=["runner", "--check-installation", str(manifest_path)]),
@@ -1027,7 +1028,8 @@ class ExchangeTests(unittest.TestCase):
             verify.assert_called_once_with(repo, rows, scope["FUNDING_SPV_SOURCE_PINS"])
             launch.assert_not_called()
             self.assertEqual(json.loads(report.call_args.args[0]), {
-                "version": 1, "status": "PINNED_INSTALLATION_INPUTS_MATCH",
+                "version": 2, "status": "PINNED_INSTALLATION_INPUTS_MATCH",
+                "manifestPin": scope["pin"](manifest_bytes),
                 "sourcePinsSha256": scope["pin"](scope["canonical_line"](list(reversed(rows))))["sha256"],
                 "checkedFiles": 2, "checkedPackageFiles": 1, "runtimeBinaryPin": runtime_pin,
                 "installedNamespace": "NOT_ESTABLISHED", "applicationProgramsExecuted": 0, "authority": "NONE",
@@ -1047,6 +1049,7 @@ class ExchangeTests(unittest.TestCase):
         manifest_path = scratch / "manifest.private.json"
         for version in (9, 10):
             files, manifest = pinned_fixture_inputs(scope, version)
+            manifest_pin = scope["pin"](scope["canonical_line"](manifest))
             read = Mock(side_effect=lambda path, cap, private: files[path.name])
             report = Mock()
             path_check = Mock()
@@ -1055,7 +1058,7 @@ class ExchangeTests(unittest.TestCase):
             ports = {
                 "sys": SimpleNamespace(platform="darwin", argv=["runner", "--check-fixture-inputs", str(manifest_path)]),
                 "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
-                "read_manifest": Mock(return_value=manifest), "read_installation": runtime,
+                "read_manifest": Mock(return_value=(manifest, manifest_pin)), "read_installation": runtime,
                 "checked": read, "fixture_paths": path_check, "print": report,
                 "subprocess": SimpleNamespace(Popen=launch),
             }
@@ -1070,7 +1073,8 @@ class ExchangeTests(unittest.TestCase):
             launch.assert_not_called()
             declared = {name: value for name, value in manifest["fixturePins"].items() if name not in ("credential", "providerTls")}
             self.assertEqual(json.loads(report.call_args.args[0]), {
-                "version": 1, "manifestVersion": version, "status": "PINNED_FIXTURE_INPUTS_MATCH",
+                "version": 2, "manifestVersion": version, "status": "PINNED_FIXTURE_INPUTS_MATCH",
+                "manifestPin": manifest_pin,
                 "fixturePinsSha256": scope["pin"](scope["canonical_line"](declared))["sha256"],
                 "fundingSpvProjection": "MATCHED" if version == 10 else "NOT_SELECTED",
                 "checkedFixtureFiles": len(files), "credentialOpened": False, "tlsMaterialOpened": False,
@@ -1094,7 +1098,7 @@ class ExchangeTests(unittest.TestCase):
             ports = {
                 "sys": SimpleNamespace(platform="linux", argv=["runner", "--execute-candidate", str(scratch / "manifest")]),
                 "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
-                "read_manifest": Mock(return_value=manifest),
+                "read_manifest": Mock(return_value=(manifest, {})),
                 "read_installation": Mock(return_value=(Path("/repo"), Path("/node"), {})),
                 "checked": lambda path, cap, private: files[path.name], "fixture_paths": Mock(),
                 "bounded_stage": preflight,
@@ -1104,6 +1108,43 @@ class ExchangeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     scope["main"]()
                 preflight.assert_not_called()
+
+    def test_attempt_persists_its_exact_input_selection_before_preflight(self):
+        scope = runpy.run_path(str(HARNESS))["main"].__globals__
+        scratch = Path("/synthetic")
+        manifest_path = scratch / "manifest"
+        source_rows = [{"path": path, **scope["pin"](path.encode())} for path in ("z.js", "a.js")]
+        manifest = {"version": 10, "totalMs": 120000, "sourcePins": source_rows}
+        manifest_pin = scope["pin"](json.dumps(manifest, indent=2).encode())
+        runtime_pin = scope["pin"](b"declared runtime bytes")
+        expected = {"version": 1, "manifestVersion": 10, "manifestPin": manifest_pin,
+                    "sourcePinsSha256": scope["pin"](scope["canonical_line"](list(reversed(source_rows))))["sha256"],
+                    "runtimeBinaryPin": runtime_pin}
+        save = Mock()
+        evidence_path = scratch / "linux-cli-acceptance" / "inputs.private.json"
+
+        def preflight(*args):
+            self.assertEqual(args[-1], "preflight")
+            save.assert_called_once_with(evidence_path, expected)
+            raise RuntimeError("simulated preflight refusal")
+
+        ports = {
+            "sys": SimpleNamespace(platform="linux", argv=["runner", "--execute-candidate", str(manifest_path)]),
+            "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+            "read_manifest": Mock(return_value=(manifest, manifest_pin)),
+            "read_installation": Mock(return_value=(Path("/repo"), Path("/runtime/node"), runtime_pin)),
+            "read_fixture_inputs": Mock(return_value=({"commands": b"declared fixture"}, None)),
+            "save": save, "bounded_stage": Mock(side_effect=preflight),
+        }
+        with patch.dict(scope, ports), patch.object(Path, "mkdir"):
+            with self.assertRaisesRegex(RuntimeError, "simulated preflight refusal"):
+                scope["main"]()
+            ports["bounded_stage"].assert_called_once()
+            ports["bounded_stage"].reset_mock()
+            save.side_effect = FileExistsError
+            with self.assertRaises(FileExistsError):
+                scope["main"]()
+            ports["bounded_stage"].assert_not_called()
 
 if __name__ == "__main__":
     suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
