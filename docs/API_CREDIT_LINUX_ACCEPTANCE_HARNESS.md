@@ -154,6 +154,13 @@ replay leave room for the three later refusal probes. The selector keeps
 observing the processes during the pause. The grant expiry and run deadline
 remain in effect throughout, and an early buyer EOF leaves the run unknown.
 
+Before opening the ledger, each probe derives the expected execution
+generation from the selected provider's ledger ID, policy and capacity.
+The stored generation must match, and all 100 executions must use the
+provider's selected duration. The policy maximum alone cannot determine
+that duration. A mismatch withholds the observation and stops the probe
+before it opens the payer history.
+
 The provider ledger re-derives each receipt from the durable execution ID
 after validating its link to the original request. The ordered digest must
 match the 100 distinct receipts from the buyer transcript. The exact replay
