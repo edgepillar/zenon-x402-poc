@@ -2517,8 +2517,8 @@
     },
     {
       "path": "src/api-credit-original-grant-query-owner.js",
-      "bytes": 11779,
-      "sha256": "927db11a725febbd423a14e0d936387c876e50878134590a20208316da88a15b",
+      "bytes": 12066,
+      "sha256": "02fe35998685f9efac86dab58575b70772c3f263ceec4f381289087847673cc7",
       "format": "module"
     },
     {

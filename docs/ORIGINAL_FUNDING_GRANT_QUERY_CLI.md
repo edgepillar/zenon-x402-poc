@@ -7,9 +7,10 @@ node src/api-credit-cli.js --funding-grant-query-fd 3 --output-fd 6 --bootstrap-
 ```
 
 This explicit mode uses two distinct owned POSIX FIFO ends. The input is one
-canonical JSON envelope followed by EOF. It is admitted under the existing
-Node 24.19.0/plain-process profile before the fixed native query module is
-imported. It accepts no key descriptor, generated key, signer, SDK selector, service
+canonical JSON envelope followed by EOF. The operator admits a plain process
+running stable Node.js 24.x before importing the fixed native query module.
+The Linux acceptance selection still pins Node.js 24.19.0. The entry accepts
+no key descriptor, generated key, signer, SDK selector, service
 command or payment signature operation. The explicit version-two input selects
 only the existing custody file described below. Existing modes,
 including the separate local `--funding-inspect-fd` V6 history read, retain their
@@ -49,7 +50,10 @@ timeout neither creates a competing closer nor admits a late result. A clean
 result requires the transport's actual five-field CLOSED receipt and fresh
 closed, unheld, zero-count snapshots before and after timer cancellation. An
 old void/boolean close return is refused. Rejection, stale state, unknown
-constructor/close outcome or timer failure stays HELD. Up to 64 uncertain owner
+constructor/close outcome or timer failure stays HELD. The owner checks the
+deadline before the first closed snapshot. A late close receipt cannot enter
+another transport inspection. A refused close still retires the query owner's
+known timer once. Up to 64 uncertain owner
 frames are retained in the process; they are not retried or silently discarded.
 
 Only after query closure can the coordinator write at most 8192 bytes to the

@@ -87,8 +87,11 @@ check('grant-query-cli-preserves-the-existing-funding-history-mode', () => { con
 check('grant-query-cli-requires-the-existing-plain-runtime-profile', () => {
   const plain = { execArgv: [], nodeOptions: undefined, nodePath: undefined, preserveSymlinks: undefined };
   assert.equal(context(argv(), '24.19.0', 'node', 'linux', 'x64', plain).mode, 'ORIGINAL_GRANT_QUERY');
+  assert.equal(context(argv(), '24.18.0', 'node', 'linux', 'x64', plain).mode, 'ORIGINAL_GRANT_QUERY');
   assert.equal(context(argv(), '24.19.0', 'node', 'darwin', 'arm64', { ...plain, execArgv: ['--import=x'] }).mode, 'EXECUTION_CONTEXT_REFUSED');
-  assert.equal(context(argv(), '24.18.0', 'node', 'linux', 'x64', plain).mode, 'RUNTIME_REFUSED');
+  for (const version of ['24.19.0-rc.1', '22.19.0', '26.0.0']) {
+    assert.equal(context(argv(), version, 'node', 'linux', 'x64', plain).mode, 'RUNTIME_REFUSED');
+  }
 });
 check('grant-query-profile-is-one-use-and-exposes-no-proof-or-ca', () => {
   const p = decode(canonicalJson(envelope())); assert.equal(Object.hasOwn(p, 'proof'), false); assert.equal(Object.hasOwn(p, 'transport'), false);
@@ -126,8 +129,16 @@ check('grant-query-owner-waits-for-the-selected-close-promise', async () => {
   const f = fixture({ close(s, c) { return c.promise; } }); let returned = false; const pending = f.run().then(v => { returned = true; return v; });
   await flush(); assert.equal(returned, false); assert.equal(f.s.closes, 1); f.s.closed = true; f.close.resolve(closedReceipt()); powerless(await pending);
 });
-check('grant-query-owner-void-close-is-not-the-native-close-contract', async () => { const f = fixture({ close(s) { s.closed = true; } }); await assert.rejects(f.run()); assert.equal(f.s.closes, 1); });
-check('grant-query-owner-boolean-close-is-not-the-native-close-contract', async () => { const f = fixture({ close(s) { s.closed = true; return Promise.resolve(true); } }); await assert.rejects(f.run()); });
+check('grant-query-owner-void-close-is-not-the-native-close-contract', async () => {
+  const f = fixture({ close(s) { s.closed = true; } });
+  await assert.rejects(f.run());
+  assert.deepEqual([f.s.closes, f.s.cancelled, f.s.snapshots], [1, 1, 1]);
+});
+check('grant-query-owner-boolean-close-is-not-the-native-close-contract', async () => {
+  const f = fixture({ close(s) { s.closed = true; return Promise.resolve(true); } });
+  await assert.rejects(f.run());
+  assert.deepEqual([f.s.closes, f.s.cancelled, f.s.snapshots], [1, 1, 1]);
+});
 check('grant-query-owner-rejects-a-wrong-closed-receipt', async () => { const f = fixture({ close(s) { s.closed = true; return Promise.resolve(F({ ...closedReceipt(), trackedSockets: 1 })); } }); await assert.rejects(f.run()); });
 check('grant-query-owner-requires-fresh-closed-counts', async () => { const f = fixture({ close(s) { s.closed = true; s.work = 1; return Promise.resolve(closedReceipt()); } }); await assert.rejects(f.run()); });
 check('grant-query-owner-sticky-transport-unknown-cannot-publish', async () => { const f = fixture({ close(s) { s.closed = true; s.unknown = true; return Promise.resolve(closedReceipt()); } }); await assert.rejects(f.run()); });
@@ -149,12 +160,29 @@ check('grant-query-owner-expiry-does-not-compete-with-a-pending-read', async () 
   f.read.resolve(f.result); await flush(); assert.equal(f.s.closes, 1); assert.throws(f.run);
 });
 check('grant-query-owner-late-close-cannot-repair-an-expired-verdict', async () => {
-  const f = fixture({ close(s, d) { return d.promise; } }), pending = f.run(); await flush();
-  f.s.now = 200000000n; f.s.timers[0].callback(); await assert.rejects(pending); f.s.closed = true; f.close.resolve(closedReceipt()); await flush();
-  assert.equal(f.s.closes, 1); assert.throws(f.run);
+  for (const late of ['fulfilled', 'rejected']) {
+    const f = fixture({ close(s, d) { return d.promise; } }), pending = f.run();
+    await flush();
+    f.s.now = 200000000n;
+    f.s.timers[0].callback();
+    await assert.rejects(pending);
+    f.s.closed = true;
+    if (late === 'fulfilled') f.close.resolve(closedReceipt());
+    else f.close.reject(new Error('declared late close rejection'));
+    await flush();
+    assert.deepEqual([f.s.closes, f.s.cancelled, f.s.snapshots], [1, 0, 1]);
+    assert.throws(f.run);
+  }
 });
 check('grant-query-owner-unknown-constructor-is-not-closed-by-another-owner', async () => {
   const f = fixture({ open() { return Promise.resolve(F({ opaque: true })); } }); await assert.rejects(f.run()); assert.equal(f.s.reads, 0); assert.equal(f.s.closes, 0);
+});
+check('grant-query-owner-observes-a-rejected-constructor-without-acquiring-a-transport', async () => {
+  const acquisition = deferred(), f = fixture({ open: () => acquisition.promise });
+  await assert.rejects(f.run());
+  acquisition.reject(Error('declared late constructor rejection'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([f.s.opens, f.s.reads, f.s.closes, f.s.cancelled], [1, 0, 0, 1]);
 });
 check('grant-query-owner-proxy-constructor-does-not-run-traps', async () => {
   let traps = 0; const f = fixture({ open() { return new Proxy({}, { getPrototypeOf() { traps++; throw Error(); } }); } });
@@ -172,7 +200,11 @@ check('grant-query-owner-another-funding-response-cannot-match', async () => {
   await assert.rejects(f.run()); await flush(); assert.equal(f.s.closes, 1);
 });
 check('grant-query-owner-early-clock-regression-refuses-before-transport', async () => { let calls = 0; const f = fixture({ clock() { return calls++ ? -1n : 0n; } }); await assert.rejects(f.run()); assert.equal(f.s.opens, 0); });
-check('grant-query-owner-expiry-at-close-boundary-is-not-a-late-success', async () => { const f = fixture({ close(s) { s.closed = true; s.now = 200000000n; return Promise.resolve(closedReceipt()); } }); await assert.rejects(f.run()); });
+check('grant-query-owner-expiry-at-close-boundary-stops-before-close-inspection', async () => {
+  const f = fixture({ close(s) { s.closed = true; s.now = 200000000n; return Promise.resolve(closedReceipt()); } });
+  await assert.rejects(f.run());
+  assert.deepEqual([f.s.closes, f.s.cancelled, f.s.snapshots], [1, 1, 1]);
+});
 check('grant-query-owner-synchronous-timer-expiry-never-opens-transport', async () => { const f = fixture({ arm(s, t) { t.callback(); return t; } }); await assert.rejects(f.run()); assert.equal(f.s.opens, 0); });
 check('grant-query-owner-pending-timer-handle-prevents-opening-and-is-never-cancelled', async () => {
   const armed = deferred();

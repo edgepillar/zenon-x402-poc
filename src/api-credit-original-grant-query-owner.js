@@ -95,15 +95,22 @@ export function runApiCreditOriginalGrantQueryOwner(configuration) {
     }
     frame.timer = null;
   }
+  function retireHeldTimer() {
+    // This timer belongs to the query owner. Retiring it grants no authority
+    // over an unconfirmed transport or close.
+    try { cancelTimer(); } catch {}
+  }
+  function closeUnconfirmed() { hold(); retireHeldTimer(); }
   function requestClose() {
     if (frame.transport === null || frame.closeEntered || frame.readEntered && !frame.readSettled) return;
     frame.closeEntered = true;
     try {
       frame.closeReceipt = p.close(frame.transport);
       observe(frame.closeReceipt, value => {
+        if (frame.held) { retireHeldTimer(); return; }
         try {
+          guard();
           if (!closeReceipt(value) || !closedView(p.inspect(frame.transport))) fail();
-          if (frame.held) { try { cancelTimer(); } catch {} return; }
           guard(); cancelTimer(); guard();
           if (!closedView(p.inspect(frame.transport)) || !invariant()) fail(); guard();
           const result = captureApiCreditOriginalGrantQueryOutput(F({ apiCreditOriginalGrantQueryVersion: 1,
@@ -114,9 +121,9 @@ export function runApiCreditOriginalGrantQueryOwner(configuration) {
             mayStartPayment: false, maySignPayment: false, mayDispatchService: false, mayActivateGrant: false,
             nativeResourceRelease: 'NOT_ESTABLISHED', authority: 'NONE' }));
           guard(); frame.terminal = true; frame.candidate = null; out.resolve(result);
-        } catch { hold(); }
-      }, () => { hold(); try { cancelTimer(); } catch {} });
-    } catch { hold(); }
+        } catch { closeUnconfirmed(); }
+      }, closeUnconfirmed);
+    } catch { closeUnconfirmed(); }
   }
   function settled(value, rejected) {
     frame.readSettled = true;
@@ -143,14 +150,16 @@ export function runApiCreditOriginalGrantQueryOwner(configuration) {
     guard();
     frame.opaqueOpen = p.openTransport(c.profile); frame.transport = frame.opaqueOpen;
     if (frame.transport === null || typeof frame.transport !== 'object' || types.isProxy(frame.transport) || types.isPromise(frame.transport)) {
-      frame.transport = null; fail();
+      frame.transport = null;
+      observeOpaqueReceipt(frame.opaqueOpen);
+      fail();
     }
     guard(); const view = p.inspect(frame.transport);
     if (data(view, 'phase') !== 'OPEN' || data(view, 'unknown') !== false || data(view, 'requestStarts') !== 0
         || data(view, 'trackedRequests') !== 0 || data(view, 'trackedSockets') !== 0 || data(view, 'ownedTimers') !== 0) fail(); guard();
     frame.readEntered = true; frame.readReceipt = p.read(frame.transport, selected.query, profile.proof);
     observe(frame.readReceipt, value => settled(value, false), () => settled(null, true));
-  } catch { hold(); requestClose(); if (!frame.readEntered) { try { cancelTimer(); } catch {} } }
+  } catch { hold(); requestClose(); if (!frame.readEntered) retireHeldTimer(); }
   return out.promise;
 }
 export function captureApiCreditOriginalGrantQueryOutput(input) {
