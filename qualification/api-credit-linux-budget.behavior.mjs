@@ -107,6 +107,7 @@ check('provider-units-and-payer-money-are-checked-by-their-separate-real-contrac
     close() { closed++; },
   });
   const spending = read(r.token, owner(r).p); assert.equal(closed, 1); assert.equal(ledger.consumedUnits, 100); assert.equal(spending.totalExposure, r.row.amount);
+  assert.equal(ledger.selectionDigest, r.token.summary.ledgerSelectionDigest);
   assert.equal(ledger.atomicSnapshot, false); assert.equal(spending.atomicSnapshot, false);
 });
 check('owned-read-guards-both-loads-before-revoke-and-one-close', async () => {

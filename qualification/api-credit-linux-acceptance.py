@@ -329,6 +329,7 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and type(intake["officialRecordSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", intake["officialRecordSha256"]))
     ledger = observed["ledger"]; spending = observed["spending"]
     require(ledger["status"] == "LEDGER_OBSERVATION_MATCHED" and ledger["storeCloseReturned"] is True
+            and ledger["selectionDigest"] == expectation["ledgerSelectionDigest"]
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
             and ledger["requests"] == ledger["successfulExecutions"] == 100
             and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True
@@ -670,7 +671,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                             else:
                                 start = template.index(EXECUTION_RECEIPT_TEMPLATE)
                                 code = line[start:start + len(EXECUTION_RECEIPT_TEMPLATE)]
-                                require(line == receipt_reply(template, code))
+                                require(line == receipt_reply(template, code) and code not in receipts)
                                 receipts.append(code)
                             report["repliesMatched"] += 1
                             if command_writer is not None and at + 1 < len(commands):
@@ -752,6 +753,18 @@ def main():
             and len(expected) == len(commands) - 1
             and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])
             and data["recoveryReply"].count(EXECUTION_RECEIPT_TEMPLATE) == 2)
+    for key in ("ledgerSelectionDigest", "budgetSelectionDigest", "signerSelectionDigest", "providerSelectionDigest"):
+        require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
+    original = json.loads(commands[3])["input"]["originalPayment"]
+    original_pins = original["expectedPins"]
+    ledger_expectation = dict(ledgerSelectionDigest=preflight["ledgerSelectionDigest"],
+                              signerSelectionDigest=preflight["signerSelectionDigest"],
+                              providerSelectionDigest=preflight["providerSelectionDigest"],
+                              budgetSelectionDigest=preflight["budgetSelectionDigest"],
+                              fundingCheckpointSha256=pin(original["serializedCheckpoint"].encode("utf-8"))["sha256"],
+                              transactionHash=original_pins["binding"]["paymentHash"],
+                              purchaseRequirementsSha256=original_pins["digests"]["paymentRequirements"],
+                              paymentPayloadSha256=original_pins["digests"]["paymentPayload"])
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     # The real fixed CLI must reject the changed public offer before the
@@ -811,15 +824,6 @@ def main():
         provider.dispose()
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
     ledger_payload = json.dumps({k: data[k].decode("utf-8") for k in PROVIDER_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
-    original = json.loads(commands[3])["input"]["originalPayment"]
-    original_pins = original["expectedPins"]
-    ledger_expectation = dict(signerSelectionDigest=preflight["signerSelectionDigest"],
-                              providerSelectionDigest=preflight["providerSelectionDigest"],
-                              budgetSelectionDigest=preflight["budgetSelectionDigest"],
-                              fundingCheckpointSha256=pin(original["serializedCheckpoint"].encode("utf-8"))["sha256"],
-                              transactionHash=original_pins["binding"]["paymentHash"],
-                              purchaseRequirementsSha256=original_pins["digests"]["paymentRequirements"],
-                              paymentPayloadSha256=original_pins["digests"]["paymentPayload"])
     before = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
     receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
