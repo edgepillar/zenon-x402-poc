@@ -98,6 +98,93 @@ test('an exact replay that observes revision drift cannot acquire the new revisi
   assert.deepEqual(writes, [{ name: 'first', operation: 'prepareDurableExecution' }]);
 });
 
+test('a stale contender keeps the winning revision as a lower bound across explicit retries', () => {
+  for (const operation of ['prepareDurableExecution', 'readDurableExecutionPreparation']) {
+    let rewind = false;
+    const { first, second, writes } = competingOwners({
+      current: revision => rewind ? revision - 1 : revision,
+    });
+    second.call('getDurableExecutionSnapshot', []);
+    first.call('getDurableExecutionSnapshot', []);
+    first.call('prepareDurableExecution', [{ expectedRevision: 10 }]);
+    first.call('persistDurableExecutionFence', [{ expectedRevision: 11 }]);
+    const stale = second.call(operation, [{ expectedRevision: 10 }]);
+    assert.equal(stale.disposition, 'STALE');
+    assert.equal(stale.revision, 12);
+    assert.equal(second.snapshot().revision, null);
+
+    rewind = true;
+    assert.throws(() => second.call('getDurableExecutionSnapshot', []),
+      /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
+    rewind = false;
+    assert.throws(() => second.call('getDurableExecutionSnapshot', []),
+      /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
+    assert.equal(second.snapshot().held, true);
+    assert.equal(second.snapshot().claimed, false);
+    assert.equal(second.snapshot().calls, 1);
+    assert.equal(second.snapshot().writes, 0);
+    assert.equal(writes.length, 2);
+  }
+});
+
+test('a stale contender may explicitly retry at the observed revision or a later one', () => {
+  for (const completeBeforeComparison of [true, false]) {
+    const { first, second, writes } = competingOwners();
+    second.call('getDurableExecutionSnapshot', []);
+    first.call('getDurableExecutionSnapshot', []);
+    first.call('prepareDurableExecution', [{ expectedRevision: 10 }]);
+    first.call('persistDurableExecutionFence', [{ expectedRevision: 11 }]);
+    const finish = () => first.call('completeDurableExecution', [{ expectedRevision: 12 }]);
+    if (completeBeforeComparison) finish();
+    const stale = second.call('prepareDurableExecution', [{ expectedRevision: 10 }]);
+    assert.equal(stale.disposition, 'STALE');
+    assert.equal(stale.revision, completeBeforeComparison ? 13 : 12);
+    if (!completeBeforeComparison) finish();
+    assert.equal(second.snapshot().writes, 0);
+    assert.equal(second.call('getDurableExecutionSnapshot', []).revision, 13);
+    assert.equal(second.call('prepareDurableExecution', [{ expectedRevision: 13 }]).revision, 14);
+    assert.equal(second.snapshot().writes, 1);
+    assert.equal(second.snapshot().reads, 2);
+    assert.equal(writes.length, 4);
+  }
+});
+
+test('a reader cannot resume from a regressed or disabled snapshot after an unchanged replay', () => {
+  for (const next of [{ revision: 8, executionState: Object.freeze({}) }, { revision: 10, executionState: null }]) {
+    let snapshot = Object.freeze({ revision: 9, executionState: Object.freeze({}) });
+    const reader = createServiceCreditExecutionPreparationOwner(Object.freeze({
+      readSnapshot: Object.freeze(() => snapshot),
+      invoke: Object.freeze(() => Object.freeze({ disposition: 'UNCHANGED', revision: 9 })),
+      knownRefusal: Object.freeze(() => false),
+    }));
+    reader.call('getDurableExecutionSnapshot', []);
+    reader.call('readDurableExecutionPreparation', [{ expectedRevision: 9 }]);
+    snapshot = Object.freeze(next);
+    assert.throws(() => reader.call('getDurableExecutionSnapshot', []),
+      /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
+    assert.equal(reader.snapshot().held, true);
+    assert.equal(reader.snapshot().writes, 0);
+  }
+});
+
+test('an initially disabled ledger may enable execution but cannot revert to disabled', () => {
+  let snapshot = Object.freeze({ revision: 0, executionState: null });
+  const reader = createServiceCreditExecutionPreparationOwner(Object.freeze({
+    readSnapshot: Object.freeze(() => snapshot),
+    invoke: Object.freeze(() => assert.fail('no preparation selected')),
+    knownRefusal: Object.freeze(() => false),
+  }));
+  assert.equal(reader.call('getDurableExecutionSnapshot', []).executionState, null);
+  snapshot = Object.freeze({ revision: 1, executionState: Object.freeze({}) });
+  assert.equal(reader.call('getDurableExecutionSnapshot', []).revision, 1);
+  assert.equal(reader.snapshot().held, false);
+  snapshot = Object.freeze({ revision: 2, executionState: null });
+  assert.throws(() => reader.call('getDurableExecutionSnapshot', []),
+    /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
+  assert.equal(reader.snapshot().held, true);
+  assert.equal(reader.snapshot().calls, 0);
+});
+
 test('an applied receipt from the replay read puts the reader in HELD without ownership', () => {
   const { first } = competingOwners();
   first.call('getDurableExecutionSnapshot', []);
@@ -184,6 +271,28 @@ test('a known first refusal with a regressed ledger observation still holds the 
     /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u,
   );
   assert.equal(second.snapshot().claimed, false);
+  assert.equal(second.snapshot().held, true);
+  assert.equal(second.snapshot().writes, 0);
+});
+
+test('a retry cannot fall behind the newer revision confirmed after a known refusal', () => {
+  let rewind = false;
+  const { first, second } = competingOwners({
+    current: revision => rewind ? revision - 1 : revision,
+    afterUnresolved() {
+      first.call('persistDurableExecutionFence', [{ expectedRevision: 11 }]);
+      first.call('completeDurableExecution', [{ expectedRevision: 12 }]);
+    },
+  });
+  first.call('getDurableExecutionSnapshot', []);
+  first.call('prepareDurableExecution', [{ expectedRevision: 10 }]);
+  assert.equal(second.call('getDurableExecutionSnapshot', []).revision, 11);
+  assert.throws(() => second.call('prepareDurableExecution', [{ expectedRevision: 11 }]),
+    { message: 'UNRESOLVED_EXECUTION' });
+  assert.equal(second.snapshot().revision, null);
+  rewind = true;
+  assert.throws(() => second.call('getDurableExecutionSnapshot', []),
+    /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
   assert.equal(second.snapshot().held, true);
   assert.equal(second.snapshot().writes, 0);
 });
