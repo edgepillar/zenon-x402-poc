@@ -314,6 +314,22 @@ no application process, creates no output files and needs no fixture payloads.
 Ordinary module resolution, installed-namespace acceptance and the Linux
 application run still need separate observations.
 
+After staging the fixture files, run the shared input check on Linux or macOS.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --check-fixture-inputs "$SPV_TASK_SCRATCH/manifest.private.json"
+```
+
+The check compares the pinned fixture bytes and checks the planned database,
+observer and journal paths under the owned scratch directory. Version 10
+also projects the SPV selection and provider observation pages against the
+same original and total time budget. The receipt's digest covers the inputs
+actually read. The credential and TLS declarations receive a shape and size
+check while their files stay unopened. The command starts no child process,
+checks no signature and writes no output files. Full preflight and provider
+verification still run during an explicitly authorized Linux attempt.
+
 After separate native approval and source/dependency/runtime/resource review,
 an owned task may invoke the following source candidate:
 
@@ -382,10 +398,10 @@ length and SHA-256 of each retained file. Pin the qualification
 exact staged expectations for the same original, as described in the
 [local SPV contract](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md).
 
-The runner joins the independently pinned COMMIT original to the same
-HANDOFF after the normal public preflight. Before starting the SPV observer,
-the harness checks that the attestation and SPV selection use the same chain,
-original transaction and inclusion height. Select the SPV verification tip
+Before opening evidence files or starting the first child, the runner joins
+the independently pinned COMMIT original to the same HANDOFF and checks that
+the attestation and SPV selection use the same chain, original transaction
+and inclusion height. Select the SPV verification tip
 at or after the attestation's first confirmation threshold. The provider
 attestation records confirmations at that threshold. The SPV verifier counts
 headers strictly after inclusion, so its selected tip may need to be later.
@@ -393,8 +409,8 @@ For example, with a provider threshold of two confirmations and SPV window
 `low`, the first threshold is one header past inclusion. The SPV tip must be
 at least six headers past inclusion and still retain the inclusion header.
 
-Before launching the SPV observer, the harness projects the checkpoint
-sequence from the pinned provider reply pages. It applies the provider's
+The same early check projects the checkpoint sequence from the pinned provider
+reply pages. It applies the provider's
 page-entry and backfill limits to each page's advertised frontier. A profile
 allowing one entry per page cannot reach the low-window target in four
 observations from a pre-inclusion bootstrap. The projection also requires

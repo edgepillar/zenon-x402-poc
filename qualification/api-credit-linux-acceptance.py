@@ -936,11 +936,11 @@ def funding_spv_payload(data, selected_fixture):
     return payload, 2 * timeout + 3000, tip
 
 
-def observe_selected_funding_spv(node, repo, outdir, scratch, data, selected, deadline, environment):
-    request, process_ms, tip = funding_spv_payload(data, selected)
+def observe_selected_funding_spv(node, repo, outdir, scratch, prepared, deadline, environment):
+    request, process_ms, tip, selection_pin = prepared
     remaining_ms = int((deadline - time.monotonic()) * 1000)
     require(process_ms < remaining_ms <= 120000)
-    request["maximumOpenMs"] = remaining_ms
+    request = {**request, "maximumOpenMs": remaining_ms}
     payload = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode() + b"\n"
     require(len(payload) <= FUNDING_SPV_INPUT_CAP)
     bounded_stage(node, repo, outdir, payload, deadline,
@@ -949,7 +949,7 @@ def observe_selected_funding_spv(node, repo, outdir, scratch, data, selected, de
     receipt = dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE", inputSha256=input_pin["sha256"])
     expected = json.dumps(receipt, separators=(",", ":")).encode() + b"\n"
     require(checked(outdir / "funding-spv-local.stdout.private.json", 1024, True) == expected)
-    return {"result": receipt, "selectionPin": pin(selected), "inputPin": input_pin,
+    return {"result": receipt, "selectionPin": selection_pin, "inputPin": input_pin,
             "verificationTipPin": pin(canonical_line(tip))}, tip
 
 
@@ -964,7 +964,7 @@ def prepare_provider_observer(node, repo, outdir, data, deadline, environment, p
     require(checked(outdir / "observer-preparation.stdout.private.json", 4096, True) == canonical_line(expected))
 
 
-def read_installation(scratch, manifest_path):
+def read_manifest(scratch, manifest_path):
     require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid() and scratch.stat().st_mode & 0o077 == 0)
     require(manifest_path.parent == scratch)
     manifest = json.loads(checked(manifest_path, 262144, True))
@@ -973,12 +973,41 @@ def read_installation(scratch, manifest_path):
     require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
     require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
     require(set(manifest["node"]) == {"path", "bytes", "sha256"})
+    return manifest
+
+
+def read_installation(manifest):
     node = Path(manifest["node"]["path"]); repo = Path(manifest["repository"])
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
     verify_sources(repo, manifest["sourcePins"], FUNDING_SPV_SOURCE_PINS if manifest["version"] == 10 else ())
-    return manifest, repo, node, expected_node
+    return repo, node, expected_node
+
+
+def read_fixture_inputs(scratch, manifest):
+    spv_selected = manifest["version"] == 10
+    pins = manifest["fixturePins"]
+    require(type(pins) is dict and set(pins) == set(FILES) | ({"fundingSpv"} if spv_selected else set()))
+    for name, minimum, maximum in (("credential", 32, 32), ("providerTls", 1, 131080)):
+        row = pins[name]
+        require(type(row) is dict and set(row) == {"bytes", "sha256"}
+                and type(row["bytes"]) is int and minimum <= row["bytes"] <= maximum
+                and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
+    data = {}
+    for name, cap in CAPS.items():
+        value = checked(scratch / FILES[name], cap, True)
+        require(pin(value) == pins[name])
+        data[name] = value
+    fixture_paths(scratch, data)
+    if not spv_selected:
+        return data, None
+    selected = checked(scratch / "funding-spv.json", FUNDING_SPV_INPUT_CAP, True)
+    selection_pin = pin(selected)
+    require(selection_pin == pins["fundingSpv"])
+    request, process_ms, tip = funding_spv_payload(data, selected)
+    require(process_ms < manifest["totalMs"])
+    return data, (request, process_ms, tip, selection_pin)
 
 
 def main():
@@ -988,12 +1017,32 @@ def main():
         rows = emit_source_pins(repo, sys.argv[2], sys.argv[3])
         print(canonical_line(rows).decode("utf-8"), end="")
         return
-    require(len(sys.argv) == 3 and sys.argv[1] in ("--check-installation", "--execute-candidate"))
-    check_only = sys.argv[1] == "--check-installation"
-    require(check_only or sys.platform == "linux")
+    require(len(sys.argv) == 3 and sys.argv[1] in ("--check-installation", "--check-fixture-inputs", "--execute-candidate"))
+    mode = sys.argv[1]
+    require(mode != "--execute-candidate" or sys.platform == "linux")
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
-    manifest, repo, node, expected_node = read_installation(scratch, Path(sys.argv[2]))
-    if check_only:
+    manifest = read_manifest(scratch, Path(sys.argv[2]))
+    if mode == "--check-fixture-inputs":
+        data, spv = read_fixture_inputs(scratch, manifest)
+        selected = {name: manifest["fixturePins"][name] for name in data}
+        if spv is not None:
+            selected["fundingSpv"] = spv[3]
+        print(canonical_line({
+            "version": 1,
+            "status": "PINNED_FIXTURE_INPUTS_MATCH",
+            "manifestVersion": manifest["version"],
+            "fixturePinsSha256": pin(canonical_line(selected))["sha256"],
+            "checkedFixtureFiles": len(selected),
+            "fundingSpvProjection": "MATCHED" if spv is not None else "NOT_SELECTED",
+            "credentialOpened": False,
+            "tlsMaterialOpened": False,
+            "applicationProgramsExecuted": 0,
+            "productAcceptance": "NOT_ESTABLISHED",
+            "authority": "NONE",
+        }).decode("utf-8"), end="")
+        return
+    repo, node, expected_node = read_installation(manifest)
+    if mode == "--check-installation":
         rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
         print(canonical_line({
             "version": 1,
@@ -1007,13 +1056,7 @@ def main():
             "authority": "NONE",
         }).decode("utf-8"), end="")
         return
-    spv_selected = manifest["version"] == 10
-    require(set(manifest["fixturePins"]) == set(FILES) | ({"fundingSpv"} if spv_selected else set()))
-    data = {}
-    for name in CAPS:
-        value = checked(scratch / FILES[name], CAPS[name], True)
-        require(pin(value) == manifest["fixturePins"][name]); data[name] = value
-    fixture_paths(scratch, data)
+    data, spv = read_fixture_inputs(scratch, manifest)
     outdir = scratch / "linux-cli-acceptance"; outdir.mkdir(mode=0o700)
     environment = {"PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
                    "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch)}
@@ -1060,13 +1103,11 @@ def main():
             and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
     funding_spv = {}
     spv_tip = None
-    if spv_selected:
-        selected = checked(scratch / "funding-spv.json", FUNDING_SPV_INPUT_CAP, True)
-        require(pin(selected) == manifest["fixturePins"]["fundingSpv"])
+    if spv is not None:
         verify_sources(repo, manifest["sourcePins"], FUNDING_SPV_SOURCE_PINS)
         require(binary_pin(node) == expected_node)
         funding_spv["fundingSpvObservation"], spv_tip = observe_selected_funding_spv(
-            node, repo, outdir, scratch, data, selected, deadline, environment)
+            node, repo, outdir, scratch, spv, deadline, environment)
     # Explicitly initialize only the selected new private journal. The known
     # close/exit barrier precedes the provider's opener for that same journal.
     verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
@@ -1167,6 +1208,7 @@ if __name__ == "__main__":
         # Raw data, private paths, credentials, proofs and exception text stay private.
         marker = {
             "--check-installation": "API_CREDIT_INSTALLATION_CHECK_REFUSED",
+            "--check-fixture-inputs": "API_CREDIT_FIXTURE_INPUTS_CHECK_REFUSED",
             "--emit-source-pins": "API_CREDIT_SOURCE_PIN_SELECTION_REFUSED",
         }.get(sys.argv[1] if len(sys.argv) > 1 else "", "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN")
         print(marker, file=sys.stderr)

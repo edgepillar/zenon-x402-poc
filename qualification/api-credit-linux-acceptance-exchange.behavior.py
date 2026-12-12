@@ -199,6 +199,19 @@ def funding_spv_data(original, observer, **limits):
             "providerProfile": json.dumps({"funding": {"observerCatchUp": catch_up}}).encode()}
 
 
+def pinned_fixture_inputs(scope, version):
+    original, fixture, observer = funding_spv_fixture()
+    files = {scope["FILES"][name]: b"declared fixture" for name in scope["CAPS"]}
+    for name, content in funding_spv_data(original, observer).items():
+        files[scope["FILES"][name]] = content
+    pins = {name: scope["pin"](files[scope["FILES"][name]]) for name in scope["CAPS"]}
+    pins.update(credential={"bytes": 32, "sha256": "a" * 64}, providerTls={"bytes": 64, "sha256": "b" * 64})
+    if version == 10:
+        files["funding-spv.json"] = json.dumps(fixture).encode()
+        pins["fundingSpv"] = scope["pin"](files["funding-spv.json"])
+    return files, {"version": version, "totalMs": 120000, "fixturePins": pins}
+
+
 class RecoveryFileIdentityTests(unittest.TestCase):
     def setUp(self):
         self.sample = runpy.run_path(str(HARNESS))["recovery_file_identities"]
@@ -264,7 +277,9 @@ class ExchangeTests(unittest.TestCase):
         data = funding_spv_data(original, observer)
         selected = json.dumps(fixture).encode()
         stage = Mock()
-        pin_data = observe.__globals__["pin"]
+        scope = observe.__globals__
+        pin_data = scope["pin"]
+        prepared = (*scope["funding_spv_payload"](data, selected), pin_data(selected))
 
         def receipt_for_input(*_):
             return (json.dumps(dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE",
@@ -275,7 +290,7 @@ class ExchangeTests(unittest.TestCase):
         scratch, outdir = Path("/synthetic"), Path("/synthetic/out")
         with patch.dict(observe.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0),
                                              "bounded_stage": stage, "checked": read}):
-            observation, tip = observe("node", Path("/repo"), outdir, scratch, data, selected, 20, {"LANG": "C"})
+            observation, tip = observe("node", Path("/repo"), outdir, scratch, prepared, 20, {"LANG": "C"})
             stage.assert_called_once()
             payload = stage.call_args.args[3]
             self.assertEqual(json.loads(payload)["input"], {**original, "selection": fixture["selection"]})
@@ -288,10 +303,11 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(observation["selectionPin"], pin_data(selected))
             self.assertEqual(tip, fixture["selection"]["verificationTip"])
             self.assertEqual(observation["verificationTipPin"], pin_data(observe.__globals__["canonical_line"](tip)))
+            self.assertNotIn("maximumOpenMs", prepared[0])
 
             stage.reset_mock()
             with self.assertRaises(ValueError):
-                observe("node", Path("/repo"), outdir, scratch, data, selected, 2, {})
+                observe("node", Path("/repo"), outdir, scratch, prepared, 2, {})
             stage.assert_not_called()
             read.side_effect = None
             for unbound in (expected[:-1], expected.replace(pin_data(payload)["sha256"].encode(), b"0" * 64),
@@ -300,7 +316,7 @@ class ExchangeTests(unittest.TestCase):
                     stage.reset_mock()
                     read.return_value = unbound
                     with self.assertRaises(ValueError):
-                        observe("node", Path("/repo"), outdir, scratch, data, selected, 20, {})
+                        observe("node", Path("/repo"), outdir, scratch, prepared, 20, {})
                     stage.assert_called_once()
 
     def test_funding_spv_refuses_mismatched_original_pins_and_duplicate_selection(self):
@@ -328,8 +344,8 @@ class ExchangeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             payload(funding_spv_data(original, observer), selected)
 
-    def test_funding_spv_refuses_unusable_observer_pages_before_launch(self):
-        observe = runpy.run_path(str(HARNESS))["observe_selected_funding_spv"]
+    def test_funding_spv_projection_refuses_unusable_observer_pages(self):
+        payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]
         original, fixture, observer = funding_spv_fixture()
         selected = json.dumps(fixture).encode()
         for name, page_index, drift in (
@@ -351,12 +367,8 @@ class ExchangeTests(unittest.TestCase):
             page = json.loads(row["reply"])
             drift(page)
             row["reply"] = json.dumps(page)
-            stage = Mock()
-            with self.subTest(name=name), patch.dict(observe.__globals__, {"bounded_stage": stage}):
-                with self.assertRaises(ValueError):
-                    observe("node", Path("/repo"), Path("/synthetic/out"), Path("/synthetic"),
-                            funding_spv_data(original, candidate), selected, 20, {})
-                stage.assert_not_called()
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                payload(funding_spv_data(original, candidate), selected)
 
     def test_funding_spv_matches_the_attested_confirmations_to_the_first_qualifying_page(self):
         payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]
@@ -1028,6 +1040,70 @@ class ExchangeTests(unittest.TestCase):
             verify.assert_not_called()
             report.assert_not_called()
             launch.assert_not_called()
+
+    def test_fixture_check_matches_pinned_bytes_without_accessing_credentials_runtime_or_outputs(self):
+        scope = runpy.run_path(str(HARNESS))["main"].__globals__
+        scratch = Path("/synthetic")
+        manifest_path = scratch / "manifest.private.json"
+        for version in (9, 10):
+            files, manifest = pinned_fixture_inputs(scope, version)
+            read = Mock(side_effect=lambda path, cap, private: files[path.name])
+            report = Mock()
+            path_check = Mock()
+            runtime = Mock(side_effect=AssertionError("fixture check evaluated the runtime"))
+            launch = Mock(side_effect=AssertionError("fixture check entered a process"))
+            ports = {
+                "sys": SimpleNamespace(platform="darwin", argv=["runner", "--check-fixture-inputs", str(manifest_path)]),
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+                "read_manifest": Mock(return_value=manifest), "read_installation": runtime,
+                "checked": read, "fixture_paths": path_check, "print": report,
+                "subprocess": SimpleNamespace(Popen=launch),
+            }
+            with self.subTest(version=version), patch.dict(scope, ports), \
+                    patch.object(Path, "mkdir", side_effect=AssertionError("fixture check created a directory")):
+                scope["main"]()
+            self.assertEqual({call.args[0] for call in read.call_args_list}, {scratch / name for name in files})
+            self.assertEqual(read.call_count, len(files))
+            self.assertTrue(all(call.args[2] is True for call in read.call_args_list))
+            self.assertEqual(path_check.call_args.args[0], scratch)
+            runtime.assert_not_called()
+            launch.assert_not_called()
+            declared = {name: value for name, value in manifest["fixturePins"].items() if name not in ("credential", "providerTls")}
+            self.assertEqual(json.loads(report.call_args.args[0]), {
+                "version": 1, "manifestVersion": version, "status": "PINNED_FIXTURE_INPUTS_MATCH",
+                "fixturePinsSha256": scope["pin"](scope["canonical_line"](declared))["sha256"],
+                "fundingSpvProjection": "MATCHED" if version == 10 else "NOT_SELECTED",
+                "checkedFixtureFiles": len(files), "credentialOpened": False, "tlsMaterialOpened": False,
+                "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED", "authority": "NONE",
+            })
+
+    def test_native_entry_refuses_unusable_spv_before_creating_evidence_or_entering_any_process(self):
+        scope = runpy.run_path(str(HARNESS))["main"].__globals__
+        scratch = Path("/synthetic")
+        for defect in ("pin drift", "unrelated original", "unreachable budget"):
+            files, manifest = pinned_fixture_inputs(scope, 10)
+            spv = json.loads(files["funding-spv.json"])
+            if defect == "unreachable budget":
+                spv["configuration"]["childTimeoutMs"] = 60000
+            else:
+                spv["selection"]["commitmentMomentumHeight"] -= 1
+            files["funding-spv.json"] = json.dumps(spv).encode()
+            if defect != "pin drift":
+                manifest["fixturePins"]["fundingSpv"] = scope["pin"](files["funding-spv.json"])
+            preflight = Mock(side_effect=AssertionError("entered preflight with an unusable fixture"))
+            ports = {
+                "sys": SimpleNamespace(platform="linux", argv=["runner", "--execute-candidate", str(scratch / "manifest")]),
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+                "read_manifest": Mock(return_value=manifest),
+                "read_installation": Mock(return_value=(Path("/repo"), Path("/node"), {})),
+                "checked": lambda path, cap, private: files[path.name], "fixture_paths": Mock(),
+                "bounded_stage": preflight,
+            }
+            with self.subTest(defect=defect), patch.dict(scope, ports), \
+                    patch.object(Path, "mkdir", side_effect=AssertionError("created premature evidence output")):
+                with self.assertRaises(ValueError):
+                    scope["main"]()
+                preflight.assert_not_called()
 
 if __name__ == "__main__":
     suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
