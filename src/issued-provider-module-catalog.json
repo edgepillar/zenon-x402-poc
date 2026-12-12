@@ -2523,8 +2523,8 @@
     },
     {
       "path": "src/issued-provider-cli.js",
-      "bytes": 2853,
-      "sha256": "e14bfbe8c26d7d6182b27113787dcd77c27e20e07bd5ee897564ca70e1354490",
+      "bytes": 4147,
+      "sha256": "8e494b934698fb56e8f1517b0a047ee644019681760ed8155cbf4f896576cf7c",
       "format": "module"
     },
     {
@@ -2571,8 +2571,8 @@
     },
     {
       "path": "src/issued-provider-native-operator.js",
-      "bytes": 15745,
-      "sha256": "5c0a3b09852466390d0e121211546ef409a9d176062fdc1e8f7aad7f52c02629",
+      "bytes": 17682,
+      "sha256": "03759c5a14cdb1a1c17a2f9e12e12055424481fe3d244149f825d1ce141b936c",
       "format": "module"
     },
     {
@@ -2871,14 +2871,14 @@
     },
     {
       "path": "src/service-credit-zenon-funding-observer-sqlite-store.js",
-      "bytes": 87075,
-      "sha256": "899a79ce7b3003b1f32ef7c23adcf06e55a74486abc4bd1cb63cb44f1c087d0c",
+      "bytes": 87202,
+      "sha256": "261806fe02e76819d3b8451993467da1e24ad598f14497806dcf33e12ebd4009",
       "format": "module"
     },
     {
       "path": "src/service-credit-zenon-funding-observer-state.js",
-      "bytes": 60857,
-      "sha256": "08eb7876519a9ccb53e8373b2c8832641dd5a0ab107a36384dd309dcbdb08f90",
+      "bytes": 61334,
+      "sha256": "dbb917dab0cdecb55224bb79b1ea4cd0e04dc76a4cd4afd27bca08265f02a762",
       "format": "module"
     },
     {
@@ -2919,8 +2919,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-native-application.js",
-      "bytes": 6359,
-      "sha256": "bbc28584fe2bf78e36e3518714db2616fafb7a72ebe010b2fa041524c56d6d11",
+      "bytes": 8097,
+      "sha256": "41a853da07d5608295a7ed0b283574de3db4a530f4521c2e409c9882657b7fa8",
       "format": "module"
     },
     {
@@ -2937,8 +2937,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-owned-native-application.js",
-      "bytes": 7470,
-      "sha256": "592bc00829426555bd51554f265e13b35dfa9380c94fedfbeaf9ca762a9b56c5",
+      "bytes": 8469,
+      "sha256": "3ee2219eb63cfcf0ea103f49db4b7050f68086c6f68dfc8dbb22d00084b79473",
       "format": "module"
     },
     {

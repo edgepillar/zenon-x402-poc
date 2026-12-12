@@ -23,7 +23,16 @@ function fixture(options={}){
  owner=create(decode(canonicalJson(options.profile??profile())),ports);return {owner,s,ports};
 }
 
-check('journal-setup-invocation-selects-two-fds-and-no-service-or-secret-channel',()=>{assert.deepEqual(invocation(ARGV,'24.19.0','node','linux','x64',FLAGS),{mode:'INITIALIZE_JOURNAL',profileFd:3,outputFd:6,bootstrapMs:1000});assert.equal(invocation(ARGV,'24.19.0','node','darwin','arm64',FLAGS).mode,'RUNTIME_REFUSED');assert.equal(invocation(ARGV,'24.18.0','node','linux','x64',FLAGS).mode,'RUNTIME_REFUSED');});
+check('journal-setup-invocation-selects-two-fds-and-no-service-or-secret-channel', () => {
+ const expected={mode:'INITIALIZE_JOURNAL',profileFd:3,outputFd:6,bootstrapMs:1000};
+ for(const version of ['24.0.0','24.18.0','24.19.0']){
+  assert.deepEqual(invocation(ARGV,version,'node','linux','x64',FLAGS),expected);
+ }
+ for(const version of ['24.19.0-rc.1','25.0.0']){
+  assert.equal(invocation(ARGV,version,'node','linux','x64',FLAGS).mode,'RUNTIME_REFUSED');
+ }
+ assert.equal(invocation(ARGV,'24.19.0','node','darwin','arm64',FLAGS).mode,'RUNTIME_REFUSED');
+});
 check('journal-setup-invocation-rejects-alias-fds-buyer-flags-and-preloads',()=>{assert.throws(()=>invocation(ARGV.map(x=>x==='6'?'3':x),'24.19.0','node','linux','x64',FLAGS));assert.throws(()=>invocation(['--inspect-fd',...ARGV.slice(1)],'24.19.0','node','linux','x64',FLAGS));assert.equal(invocation(ARGV,'24.19.0','node','linux','x64',{...FLAGS,nodeOptions:''}).mode,'EXECUTION_CONTEXT_REFUSED');});
 check('journal-setup-profile-is-canonical-keyless-and-frozen',()=>{const p=decode(canonicalJson(profile()));assert.ok(Object.isFrozen(p)&&Object.isFrozen(p.journal));assert.equal(p.expectedDevice,'1');assert.equal(p.journal.maxRecords,1);assert.throws(()=>decode(canonicalJson(profile())+'\n'));assert.throws(()=>decode(' '.repeat(8193)));});
 check('journal-setup-profile-refuses-adoption-recursion-and-noncanonical-paths',()=>{for(const change of [p=>p.journal.directory=p.journal.allowedRoot,p=>p.journal.directory='/synthetic/private/deeper/journal',p=>p.journal.directory='/synthetic/private/../foreign',p=>p.journal.existingOnly=false,p=>p.cleanup=true,p=>p.expectedDevice='01',p=>p.operationBudgetMs=0,p=>p.journal.maxFileBytes=4194305]){const p=profile();change(p);assert.throws(()=>decode(canonicalJson(p)));}});

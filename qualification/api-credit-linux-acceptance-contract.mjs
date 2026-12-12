@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { decodeBuyerApiCreditCommand } from '../src/buyer-original-funding-command.js';
+import { decodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { captureApiCreditServiceCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
 import { decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
@@ -17,8 +17,12 @@ const CAPS = [262144, 2097152, 2097152, 65536, 4096];
 const EXPECTED_PHASES = ['AWAITING_INDEPENDENT_PINS', 'LOCAL_STORE_READBACK_MATCHED',
   'FUNDING_INTAKE_BOUND', 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED'];
 export const EXECUTION_RECEIPT_TEMPLATE = 'sha256:' + '0'.repeat(64);
+export const SERVICE_COMMIT_LOSS_MARKER = 'API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n';
 function fail() { throw new TypeError('API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT'); }
 function same(a, b) { if (canonicalJson(a) !== canonicalJson(b)) fail(); }
+function textPin(value) {
+  return F({ bytes: Buffer.byteLength(value), sha256: createHash('sha256').update(value).digest('hex') });
+}
 function freeze(value) {
   if (value !== null && typeof value === 'object') { for (const v of Object.values(value)) freeze(v); F(value); }
   return value;
@@ -140,10 +144,26 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
         || recovered.responseJson !== service[0].responseJson || recovered.cachedResult.resultCode !== service[0].resultCode
         || recovered.grantId !== commands[4].input.grantId || recovered.requestId !== commands[4].input.requestId) fail();
     const inputs = {};
-    for (const name of NAMES) inputs[name] = F({ bytes: Buffer.byteLength(texts[name]), sha256: createHash('sha256').update(texts[name]).digest('hex') });
+    for (const name of NAMES) inputs[name] = textPin(texts[name]);
+    // The lost provider HTTP response still produces a local buyer result.
+    const fundingAckLossReply = encodeBuyerApiCreditCommandResult(commands[2], F({
+      ...replies[2].result, phase: 'SUBMISSION_OUTCOME_UNKNOWN', fundingIntakeStatus: 'OUTCOME_UNKNOWN',
+    }), limits.maxLineBytes);
+    const fundingAckLossTranscriptPins = F({
+      commands: textPin(commandRows.slice(0, 3).join('\n') + '\n'),
+      submitCommand: textPin(commandRows[2] + '\n'),
+      replies: textPin(replyRows.slice(0, 2).join('\n') + '\n' + fundingAckLossReply),
+      marker: textPin(SERVICE_COMMIT_LOSS_MARKER),
+    });
+    const serviceCommitLossTranscriptPins = F({
+      commands: textPin(commandRows.slice(0, 5).join('\n') + '\n'),
+      submitCommand: textPin(commandRows[4] + '\n'),
+      replies: textPin(replyRows.slice(0, 4).join('\n') + '\n'),
+      marker: textPin(SERVICE_COMMIT_LOSS_MARKER),
+    });
     return F({ version: 1, status: 'PREFLIGHT_PASS', inputPins: F(inputs), commandFrames: 106, runReplyFrames: 105,
       distinctRequests: 100, exactReplays: 1, freshReadProcesses: 1, credentialProcesses: 1,
-      receiptCodesDeferred: receiptTemplates === service.length,
+      receiptCodesDeferred: receiptTemplates === service.length, fundingAckLossTranscriptPins, serviceCommitLossTranscriptPins,
       candidatePinsAutomaticallyAdopted: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   } catch { fail(); }
   finally {

@@ -7,7 +7,7 @@ The harness has not been executed. Native execution remains disabled by the
 current user decision. Do not interpret its DATA preflight results as Linux,
 SDK/core, SQLite, HTTPS, signer, restart or release qualification.
 
-The explicit version-seven candidate retains the fixed provider journal, start,
+The explicit version-nine manifest retains the fixed provider journal, start,
 ACTIVATE and close sequence, the three selected service authorization
 negatives and one pre-credential public-offer refusal attempt to the G1 one-funding/100-request
 scenario, persisted provider-ledger, payer spending-budget and retained signer observations,
@@ -61,13 +61,27 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
     proof-bound DATA without generating a cryptographic signature.
 13. A canonical `offerRefusalProfile` with `offerRefusalVersion: 1` and one
     explicit different positive safe-integer `offerVersion`.
+14. A pinned `observerPreparation` fixture with at most four retained
+    synthetic observations and an independently signed attestation for the
+    same original. The preflight verifies its public attestation before
+    funding, using the selected authority and purchase terms.
 
 The pure preflight uses the real non-DP bootstrap, command, service-wire,
-ready-query, original-checkpoint and recorded-result codecs. It validates the
-whole supplied transcript before either TLS material or the buyer credential is read. It never converts
-actual prepare output into independent pins or generates a proof, signature,
-grant, payment, replacement or retry. Signature-shaped test strings are not
-authenticated by this preflight. The actual product retains its own checks.
+ready-query, original-checkpoint and recorded-result codecs before any TLS
+material or buyer credential is read. Using the verified attestation and the
+same activation rules over a disposable in-memory ledger, it checks the
+expected grant ID and looks up that grant by the exact original funding
+identity. It verifies the separate original-grant query proof and the 100
+distinct service proofs with the product verifier. Replay and recovery reuse
+the first proof. The preflight generates no proof, signature or payment and
+never adopts actual prepare output as an independent pin. The product performs
+its own checks at execution time.
+
+The fixture must fit the provider's configured header and control channel
+limits. Preflight projects the 100 successful executions in memory and checks
+the ledger and physical envelope byte limits using full-width execution clocks
+and revision. The projection checks the selected successful workload and
+does not measure SQLite allocations or establish runtime capacity.
 
 After pure preflight, the parent first runs the selected public-offer refusal
 attempt described below. Its specific marker, exit and EOF barrier must match
@@ -83,14 +97,24 @@ parent waits for each complete exact predeclared reply before sending the next
 command. A mismatch, refusal, unknown result, extra output, broken frame or
 deadline ends advancement. No later command or automatic recovery is sent.
 
-After matching buyer reply two (the original funding BOUND response), the
-parent pauses before sending handoff. It sends the single preselected ACTIVATE
-command to that same provider process. Only a complete matching ADMITTED
-response for the independently selected original grant and transaction allows
-handoff and the existing 100 requests plus exact replay. BOUND creates no grant
-authority. There is no RESUME, polling loop, retry, replacement or second
-observer opener. The parent continues to drain the same provider's bounded
-output/stderr while the buyer runs; unexpected provider output refuses progress.
+The preflight reports the selected purchase expiry and initial-attestation
+window. Before journal initialization, before reading the buyer credential,
+and at each write of the funding-submit frame, the parent checks that the
+window is still open and that its monotonic deadline leaves the configured
+funding observation budget. If a check fails after a partial write, the
+private process report records the number of bytes sent and keeps the
+attempt UNKNOWN.
+
+After matching the third buyer reply (the original funding BOUND response),
+the parent pauses before handoff. A fixed prep process opens the observer
+provisioned for that original, applies the selected observations, and commits
+the attestation only if the prepared request equals the independently pinned
+request. The observer must close and the prep process must return the exact
+READY report, complete EOF and zero exit before the parent sends the single
+preselected ACTIVATE. Only the same provider's matching ADMITTED reply allows
+handoff and the 100 requests plus exact replay. The parent drains bounded
+provider output while preparation runs. A refusal or uncertainty withholds
+ACTIVATE and handoff without retry, replacement or a repeated preparation.
 
 After the buyer's complete clean exit, the fixed negative probe must match all
 three selected authorization refusals and known client-close observations while
@@ -156,12 +180,13 @@ foreign or different signed original cannot qualify the clean scenario.
 
 The actual V3 selector and signer/age owner perform the existing read, UTC-day,
 current-owner, revoke and close protocol. A read-only facade records only its
-two bounded journal loads; it forwards original method returns unchanged and
-exposes no CAS, signing or record-retention method. The existing budget verifier
-checks those same bytes after the same known close. There is one payer owner,
-with no extra connection, probe process or database copy. Throwing or opaque
-reads retain the original protocol's UNKNOWN behavior without a forced close
-or another acquisition.
+two bounded journal loads and one read of the original grant query from the
+same owner. After known close, the budget verifier checks those loads and
+the grant-query reader matches the retained record against the commit frame's
+exact payment, checkpoint and query pins. The report retains only a hash of the
+query record. This observation reuses the same spending connection in the
+existing probe. Throwing or opaque reads retain the original protocol's UNKNOWN
+behavior without a forced close or another acquisition.
 
 Budget arithmetic observes the stored day. The signer owner separately checks
 its current UTC observations and selected uncertainty-age policy. The redacted
@@ -182,6 +207,13 @@ Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete
 provider-and-spending observation after recovery. An accepted native fixture,
 externally managed synthetic RPC and release evidence remain prerequisites.
+
+Before keyless recovery, the parent checks the complete selected ledger
+observation, including canonical output, unit counts and the retained query
+digest. At the boundaries of both ledger probes and the recovery process, it
+compares metadata for the four existing payer, service, spending and intake
+files. The comparison uses device, inode, owner, mode, link count, size and
+change times. These samples bind the selected files at the observed boundaries.
 
 The accompanying provider fixture is pure codec DATA with deliberately invalid
 signature-shaped bytes, synthetic authority text and a declared CA. It is not
@@ -204,6 +236,75 @@ remains unqualified. A throwing or opaque read retains uncertainty without anoth
 read/close attempt. Known bounded semantic conflicts may close once and still
 withhold the result.
 
+### Service response-loss recovery
+
+The fixed ledger probe has a separately selected `--service-commit-loss`
+mode. It binds the first declared original to one committed provider
+execution, the configured execution generation and duration, and one consumed
+unit. After the provider ledger reader closes, it derives the exact expected
+credential-free recovery reply from the stored receipt. The reply exposes
+the backend cache with `CLIENT_RECONCILIATION_REQUIRED` and
+`responseJson: null`, and grants no dispatch authority.
+
+The provider qualification adapter selects the original with the issued
+route and its exact predeclared proof. Before withholding the successful
+reply it verifies the committed ledger and the exact response bytes. Its
+one stop receipt binds the selected command, the ledger revision and both
+snapshot digests. The buyer loss exchange writes only the first five pinned
+commands and accepts the exact terminal marker and exit after four replies.
+
+Loss recovery requires that buyer stop, a closed provider, and a stop receipt
+matching the reopened snapshot and result. It then uses the existing keyless
+exchange and rechecks the provider snapshot and all selected file identities.
+In-memory tests cover the clean and loss exchanges and the provider adapter.
+
+The separate `--execute-service-commit-loss` invocation requires a V10
+manifest with `scenario: "SERVICE_COMMIT_LOSS"` and pins for the loss
+provider entry and downstream adapter. It supplies the predeclared
+qualification selection on a dedicated input pipe. The provider checks the
+exact profile on its normal descriptor, uses the ordinary module admission,
+and borrows one committed snapshot from its existing store. Observer creation
+and reopening use the same capacity within the observer store's own range.
+Both loss entries delegate the native operator import to the cataloged
+provider CLI so the active loader can verify the importing module.
+The provider emits a receipt only after explicit operator close returns. The ordinary
+V9 invocation retains the 100-request and authorization-refusal flow.
+Both native invocations and full G2 acceptance remain `NOT_ESTABLISHED`.
+
+### Funding acknowledgement loss before grant activation
+
+The read-only funding acknowledgement-loss probe matches the provider
+ledger against its exact startup revision with one offer, zero grants,
+zero requests and zero executions. It requires one original BOUND intake
+record with the first official outcome and zero follow-up observations.
+The payer must retain the exact original at revision three with
+`OUTCOME_UNKNOWN`, ambiguity latched and no retained service history.
+One existing signer and spending owner must close after matching the
+original checkpoint and grant-query record. The same single unresolved
+reservation counts in both daily and total exposure.
+
+The V11 source candidate selects `--execute-funding-ack-loss` and manifest
+scenario `FUNDING_ACK_LOSS`. It pins the buyer's first three commands, the
+prepare and commit replies, and the exact local `OUTCOME_UNKNOWN` funding
+result for the submitted original. The provider receives a separate selection
+containing the original payment, provider profile and cutpoint pins. It
+matches the original funding request and reads one committed intake snapshot
+from its owned store before withholding the `BOUND` reply.
+
+The buyer must emit that local result, close the output channel and exit with
+the exact unknown-close marker. The provider accepts
+only close, then emits its stop receipt. The parent compares the receipt's
+BOUND row digest and official record hash with a single stopped read-only
+observation of the same files. The candidate stops before observer preparation,
+grant activation or any service command. The same stopped probe reads the
+existing settlement journal and verifies any retained record against the exact
+original payment and untouched delivery state. An official settled outcome
+requires a journaled inclusion meeting the original confirmation threshold.
+An official pending outcome may have no journal entry. The parent checks the
+journal state and initialization marker identities across the probe. Real
+Linux funding acknowledgement-loss acceptance and full G2 acceptance remain
+`NOT_ESTABLISHED`.
+
 ## Future managed invocation
 
 After separate native approval and source/dependency/runtime/resource review,
@@ -219,14 +320,15 @@ launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
 global reservations, ten-GiB floor and foreground process-group supervision.
 This harness neither creates/adopts a storage root nor supplies an OS sandbox.
 
-The private manifest has exactly `version: 7`, `node`, `repository`,
+The private manifest has exactly `version: 9`, `node`, `repository`,
 `sourcePins`, `fixturePins`, `bootstrapMs` and `totalMs`. `node` has an absolute
 path plus exact `bytes` and `sha256`; `repository` is the reviewed absolute
 ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
 `sha256` rows, including this runner, both CLIs, their catalogs and admission
 modules, the shared module source guard, and the service command codec. Pin
 the fixed preflight, provider, ledger, spending, and signer contracts and
-probes, the negative and offer-refusal modules, and every source and package
+probes, the negative and offer-refusal modules, the observer preparation entry
+and observation producer, and every source and package
 row in both catalogs. The runner uses catalog rows from the bytes it just
 verified. Before launching Node it also checks each catalog's path, byte
 count and SHA-256 against its own CLI admission module. Each catalog must
@@ -235,7 +337,7 @@ when another catalog already lists the same package scope. The manifest cannot
 choose executable arguments, import conditions, a module or package resolver.
 Declared pins establish byte equality, not operator identity or authenticity.
 
-`fixturePins` binds the following fourteen fixed names in the owned scratch directory:
+`fixturePins` binds the following fifteen fixed names in the owned scratch directory:
 
 | Key | File | Maximum bytes |
 | --- | --- | ---: |
@@ -253,6 +355,13 @@ Declared pins establish byte equality, not operator identity or authenticity.
 | `offerRefusalProfile` | `offer-refusal-profile.json` | 8192 |
 | `providerTls` | `provider-tls.bin` | 131080 |
 | `credential` | `credential.bin` | exactly 32 |
+| `observerPreparation` | `observer-preparation.json` | 262144 |
+
+The observer preparation fixture is canonical JSON plus LF with `version: 2`,
+an `observations` array of `expectedRevision` and recorded `reply` pairs, and
+an `attestation` containing the `observerRevision`, `outboxRevision`, public
+`request` and signed `envelope`. The prepared request is never derived from
+the running buyer's output.
 
 Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed
@@ -260,7 +369,7 @@ root must remain beneath this task's own scratch; operator data directories
 are refused. The four explicit FRESH database paths must be distinct and absent;
 the journal directory must be absent and the selected private observer root
 empty. Bootstrap is 1-60000 ms; one total deadline of 1-120000 ms spans
-preflight, journal initialization, provider lifetime, both buyer application
+preflight, journal initialization, provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider
 command/execution/start/close allowances do not renew this parent deadline.
@@ -287,18 +396,23 @@ entry. Binary hashing streams 64-KiB chunks without copying the runtime.
 
 Each exact reply has its existing aggregate cap; unexpected stdout is refused
 and application stderr is capped at 64 KiB. Preflight stdout/stderr are capped
-at 8192/128 bytes. Each ledger and service-negative probe has a 4096-byte output and 64-KiB stderr
+at 8192/128 bytes. The observer prep and each ledger or service-negative probe have a 4096-byte output and 64-KiB stderr
 cap. No full ledger snapshot or second database copy is written by the probe;
 only bounded observations/digests are retained; raw signer/checkpoint bytes never enter probe stdout. Raw bounded observations and per-process outcomes are kept
 under a newly created private `linux-cli-acceptance` directory. The first
 offending bounded prefix remains evidence. No historical output is overwritten,
 deleted, repackaged or reclassified, and no output or fixture is public by default.
 
-Before launching a bounded probe, the runner reserves both output files and
-its private process report. A file collision stops before launch. If the child
-closes its input early, the runner keeps reading within the existing limits and
-records the observed exit and output EOF. Incomplete input leaves the stage
-UNKNOWN even if the child exits with code zero.
+Before launching a buyer, provider or bounded probe, the runner reserves
+its private process report and output files. A collision stops before
+launch. If a bounded probe closes its input early, the runner keeps reading
+within the existing limits and records the observed exit and output EOF.
+Incomplete input leaves the stage UNKNOWN even if the child exits with code zero.
+
+The parent checks the same deadline at launch, after pipe readiness, and
+after waiting for exit. It retains reply bytes already acquired before a
+deadline refusal. A late reply leaves the next command unsent, and a late
+zero exit is recorded as an observation with the stage still UNKNOWN.
 
 No helper automatically kills or retries a process. A timeout does not establish
 termination: the report retains the actual PID/exit/live observation. A still-live
@@ -357,9 +471,10 @@ This covers intentionally altered authorization DATA and an unselected grant
 reference. It does not establish interoperability with another valid holder or
 grant, changed-offer rejection, different-payment rejection, concurrency,
 interruption or physical release. Those acceptance requirements remain open.
-The source-only candidate and pure declared-memory controls do not authenticate
-fixtures or execute the Python harness/native probe, TLS, capability verification,
-SDK/core or SQLite. Current native execution remains disabled. G0-G5 stay OPEN.
+The source-only controls cover the grant prediction, exact lookup and proof
+selection using declared memory inputs. They leave actual fixture signature
+verification, the Linux application processes, TLS, SDK/core and SQLite
+unverified. Current native execution remains disabled. G0-G5 stay OPEN.
 
 ## V7 public-offer refusal before provider or credential (unexecuted)
 

@@ -2,6 +2,7 @@
 import { types } from 'node:util';
 import { hrtime } from 'node:process';
 import { setTimeout, clearTimeout } from 'node:timers';
+import { canonicalJson } from './canonical.js';
 import { createIssuedFundingGrantApplicationCore } from './x402-issued-funding-grant-application-core.js';
 import { createDurableOfficialFundingPostIntakeComposition } from './x402-official-funding-post-intake-composition.js';
 import { createServiceCreditBoundedHttpsIngressOwnerForIssuedFundingGrant } from './service-credit-bounded-https-ingress-owner.js';
@@ -16,6 +17,8 @@ import { createIssuedFundingGrantNativeActivationPreparation } from './x402-issu
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply;
 const INTAKE=ZenonFundingIntakeSqliteStore.prototype,SERVICE=ServiceCreditSqliteStore.prototype;
 const LOAD=D(INTAKE,'loadBound').value,GET=D(SERVICE,'getGrant').value;
+const DURABLE_LEDGER=D(SERVICE,'getDurableLedgerSnapshot').value;
+const BOUND_INTAKE=D(INTAKE,'readBoundOfficialSnapshot').value;
 const CUSTODY=D(INTAKE,'officialOutcomeCustody').value;
 const CLOCK=hrtime.bigint,SCHEDULE=setTimeout,CANCEL=clearTimeout;
 function exact(value,keys){
@@ -31,6 +34,22 @@ function brand(value,prototype,name,method){
  * external and explicit. Never reopen, replace or force-close a held owner. */
 export async function createIssuedFundingGrantNativeApplication(options){
   if(arguments.length!==1)throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_CONFIGURATION');
+  return createNativeApplication(options,null);
+}
+
+export async function createIssuedFundingGrantNativeApplicationForServiceLoss(options,mount){
+  if(arguments.length!==2||typeof mount!=='function'||types.isProxy(mount)||!Object.isFrozen(mount))
+    throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_CONFIGURATION');
+  return createNativeApplication(options,mount,false);
+}
+
+export async function createIssuedFundingGrantNativeApplicationForFundingLoss(options,mount){
+  if(arguments.length!==2||typeof mount!=='function'||types.isProxy(mount)||!Object.isFrozen(mount))
+    throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_CONFIGURATION');
+  return createNativeApplication(options,mount,true);
+}
+
+async function createNativeApplication(options,mount,fundingLoss=false){
   const c=exact(options,['funding','service','transport']);
   const f=exact(c.funding,['intake','official','maxIntakeAttempts','closeBudgetMs']);
   const i=exact(f.intake,['store','serviceCreditStore','authorityRecord','deriveFundingTerms','now','observerRoot','observerCatchUp','selection','resourceUrl']);
@@ -49,7 +68,25 @@ export async function createIssuedFundingGrantNativeApplication(options){
     authorityRecord:i.authorityRecord,deriveFundingTerms:i.deriveFundingTerms,now:i.now}));
   const root=await createIssuedFundingGrantApplicationCore(F({funding,service,transport}),F({
     createFunding:F(c=>createDurableOfficialFundingPostIntakeComposition(c)),
-    createIngress:F((c,route)=>createServiceCreditBoundedHttpsIngressOwnerForIssuedFundingGrant({...c,httpsServerFactory:nativeServerFactory},route)),
+    createIngress:F((c,route)=>{
+      const ingress={...c,httpsServerFactory:nativeServerFactory};
+      if(mount!==null){
+        let readEntered=false;
+        const readCommittedSnapshot=F(function readCommittedSnapshot(){
+          if(arguments.length!==0||readEntered)throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_STORE');
+          readEntered=true;
+          if(fundingLoss){
+            brand(i.store,INTAKE,'readBoundOfficialSnapshot',BOUND_INTAKE);
+            return A(BOUND_INTAKE,i.store,[]);
+          }
+          brand(s.store,SERVICE,'getDurableLedgerSnapshot',DURABLE_LEDGER);
+          const {ledger,execution}=A(DURABLE_LEDGER,s.store,[]);
+          return F({ledger:canonicalJson(ledger),execution:canonicalJson(execution)});
+        });
+        ingress.downstream=mount(readCommittedSnapshot,c.downstream);
+      }
+      return createServiceCreditBoundedHttpsIngressOwnerForIssuedFundingGrant(ingress,route);
+    }),
     createServiceSession:F(c=>createDurableServiceCreditHttpSession(c)),
     createQueryDownstream:F((store,route)=>createOriginalFundingGrantNativeHttpDownstream(store,route)),
     validateStores:F((intake,service)=>{brand(intake,INTAKE,'loadBound',LOAD);brand(intake,INTAKE,'officialOutcomeCustody',CUSTODY);brand(service,SERVICE,'getGrant',GET);}),

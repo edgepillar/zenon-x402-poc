@@ -2,10 +2,13 @@
 // grant, proof and response bytes below are declared memory DATA.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
 import { encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
+import { createBuyerApiCreditFundingCommandSession } from '../src/buyer-original-funding-command-session.js';
+import { runBuyerOriginalCommandHost } from '../src/buyer-original-command-host.js';
 import { apiCreditOperatorDataFixtures, closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { resultInspectionFixture } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { purchasedGrantRecoveryData } from './purchased-grant-recovery.fixture.mjs';
@@ -68,8 +71,64 @@ check('real-106-command-grammar-validates-100-distinct-originals-one-replay-and-
 check('fixture-pins-bind-every-exact-private-input-without-echoing-it', async () => {
   const f = await fixture(), result = capture(f), text = JSON.stringify(result);
   for (const [name, value] of Object.entries(f)) assert.equal(result.inputPins[name].bytes, Buffer.byteLength(value));
+  const pin = value => ({ bytes: Buffer.byteLength(value), sha256: createHash('sha256').update(value).digest('hex') });
+  const commands = f.commands.split('\n'), replies = f.runReplies.split('\n');
+  assert.deepEqual(result.serviceCommitLossTranscriptPins, {
+    commands: pin(commands.slice(0, 5).join('\n') + '\n'),
+    submitCommand: pin(commands[4] + '\n'),
+    replies: pin(replies.slice(0, 4).join('\n') + '\n'),
+    marker: pin('API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n'),
+  });
+  const fundingReply = JSON.parse(replies[2]);
+  fundingReply.result.phase = 'SUBMISSION_OUTCOME_UNKNOWN';
+  fundingReply.result.fundingIntakeStatus = 'OUTCOME_UNKNOWN';
+  assert.equal(fundingReply.id, JSON.parse(commands[2]).id);
+  assert.equal(fundingReply.result.transactionHash, JSON.parse(commands[2]).input.expectedPins.binding.paymentHash);
+  assert.deepEqual(result.fundingAckLossTranscriptPins, {
+    commands: pin(commands.slice(0, 3).join('\n') + '\n'),
+    submitCommand: pin(commands[2] + '\n'),
+    replies: pin([...replies.slice(0, 2), canonicalJson(fundingReply)].join('\n') + '\n'),
+    marker: pin('API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n'),
+  });
   for (const forbidden of ['ServiceCredit ', 'serializedCheckpoint', '/synthetic/', 'DECLARED_INVALID_SIGNATURE_BYTES']) assert.equal(text.includes(forbidden), false);
   assert.equal(result.candidatePinsAutomaticallyAdopted, false); assert.equal(result.G1Acceptance, 'NOT_ESTABLISHED'); assert.equal(result.G2Acceptance, 'NOT_ESTABLISHED');
+});
+check('the funding-loss reply pin includes the frame emitted by the real command session', async () => {
+  const input = await fixture();
+  const submittedLine = input.commands.split('\n')[2];
+  const submitted = JSON.parse(submittedLine);
+  const replies = [];
+  let reads = 0, submits = 0, clientClosed = false, channelClosed = false;
+  const unselected = F(() => assert.fail('an unselected operation entered the client'));
+  const client = F({
+    prepareOriginalFunding: unselected, commitOriginalFunding: unselected, handoffToService: unselected,
+    submitOriginal: unselected,
+    submitOriginalFunding: F(async value => {
+      submits++;
+      assert.deepEqual(value, submitted.input);
+      return F({ phase: 'SUBMISSION_OUTCOME_UNKNOWN', fundingIntakeStatus: 'OUTCOME_UNKNOWN',
+        transactionHash: value.expectedPins.binding.paymentHash });
+    }),
+    inspect: F(() => F({ sdk105FundingServiceLifecycleVersion: 1, phase: 'FUNDING',
+      lifecycle: clientClosed ? 'CLOSED' : 'OPEN', held: false, publicOperationActive: false })),
+    close: F(async () => { clientClosed = true; }),
+  });
+  const channel = F({
+    readCommand: F(async () => { assert.equal(++reads, 1); return submittedLine; }),
+    writeResult: F(async value => { replies.push(value); }),
+    inspect: F(() => F({ buyerCommandLineChannelVersion: 1, lifecycle: channelClosed ? 'CLOSED' : 'OPEN',
+      held: false, reading: false, writing: false })),
+    close: F(async () => { channelClosed = true; }),
+  });
+  const report = await runBuyerOriginalCommandHost(createBuyerApiCreditFundingCommandSession({ client, channel, limits: {} }));
+  assert.equal(report.fundingOutcomeUnknown, true);
+  assert.equal(report.localWriteCallbackCompleted, true);
+  assert.equal(report.outputOutcomeUnknown, false);
+  assert.deepEqual([reads, submits, replies.length], [1, 1, 1]);
+  const prefix = input.runReplies.split('\n').slice(0, 2).join('\n') + '\n';
+  const bytes = prefix + replies[0];
+  assert.deepEqual(capture(input).fundingAckLossTranscriptPins.replies,
+    { bytes: Buffer.byteLength(bytes), sha256: createHash('sha256').update(bytes).digest('hex') });
 });
 check('accessor-proxy-and-extra-field-inputs-never-enter-user-code', async () => {
   const f = await fixture(); let entered = 0;
