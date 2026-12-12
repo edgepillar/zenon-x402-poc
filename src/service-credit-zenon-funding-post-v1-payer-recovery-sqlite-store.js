@@ -511,8 +511,15 @@ function validateCustodyQuarantines(database, config, current, policy, selection
   return count;
 }
 
+function dispatchIntentBinding(current, custodyPolicy, headerDigests = null) {
+  return {
+    fundingRevision: current.revision,
+    ...(headerDigests ?? fundingHeaderDigests(current)),
+    custodyPolicy,
+  };
+}
 
-function dispatchIntentForRow(row, database, config, current, links = null, headerDigests = null) {
+function dispatchIntentForRow(row, database, config, current, links = null, binding = null) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   try {
     if (current === null || current.status !== 'BOUND' || row === undefined) fail(code);
@@ -532,11 +539,7 @@ function dispatchIntentForRow(row, database, config, current, links = null, head
       ).get(row.grant_id, row.request_id);
       original = custodyRecordFromRow(originalRow, current, config);
     }
-    const expected = INTENT_CAPTURE(original, {
-      fundingRevision: current.revision,
-      ...(headerDigests ?? fundingHeaderDigests(current)),
-      custodyPolicy: config.custodyPolicy,
-    });
+    const expected = INTENT_CAPTURE(original, binding ?? dispatchIntentBinding(current, config.custodyPolicy));
     if (INTENT_SERIALIZE(expected) !== row.envelope) fail(code);
     if (link) link.intent = expected;
     return expected;
@@ -551,7 +554,12 @@ function validateDispatchIntentRows(database, config, current, policy, links, he
     'SELECT * FROM original_dispatch_intents ORDER BY grant_id,request_id LIMIT ?',
   ).all(policy.maxRequests + 1);
   if (rows.length !== count) fail(code);
-  for (const row of rows) dispatchIntentForRow(row, database, config, current, links, headerDigests);
+  if (count > 0) {
+    // The policy was freshly read and checked against configuration in this
+    // scan. Share only this scan's binding while rebuilding each intent.
+    const binding = dispatchIntentBinding(current, policy, headerDigests);
+    for (const row of rows) dispatchIntentForRow(row, database, config, current, links, binding);
+  }
   return count;
 }
 
@@ -1978,11 +1986,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
       if (unobserved !== null && unobserved.keys.length !== 0) {
         fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CUSTODY_OUTCOME_UNKNOWN');
       }
-      const intent = INTENT_CAPTURE(original, {
-        fundingRevision: current.revision,
-        ...fundingHeaderDigests(current),
-        custodyPolicy: this.#configuration.custodyPolicy,
-      });
+      const intent = INTENT_CAPTURE(original, dispatchIntentBinding(current, this.#configuration.custodyPolicy));
       const text = INTENT_SERIALIZE(intent);
       const inserted = this.#database.prepare(
         'INSERT INTO original_dispatch_intents(grant_id,request_id,envelope) VALUES(?,?,?)',

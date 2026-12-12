@@ -982,6 +982,12 @@ function createOwner(configuration, version) {
   }
 
   function readOriginal(...args) {
+    // V6 projects the same linked read as full recovery. A narrower return
+    // value must not forget observed history or turn uncertainty into a miss.
+    if (linkedRecovery) {
+      const state = APPLY(readOriginalRecoveryState, undefined, args);
+      return state === null ? null : state.original;
+    }
     if (closed) throw failure('CLOSED');
     if (active) throw failure('BUSY');
     let key;

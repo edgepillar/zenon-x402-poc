@@ -219,11 +219,16 @@ outside a transaction still fetch the referenced rows individually.
 Each scan computes the challenge and payment digests from the funding
 headers and checks both against the stored columns. It uses these values
 to rebuild each intent and grant quarantine. A response must match the
-rebuilt intent and its original request. Each scan recomputes both header
-digests. In the 100-response memory fixture, the reader hashes
-each funding header once instead of 201 times and still checks all 100
-response checksums. This counts hash operations only. The scan still
-reads the full history, and native elapsed time remains unmeasured.
+rebuilt intent and its original request. Each scan reads the stored policy
+again and checks it against configuration. Rebuilding an intent uses the
+canonical bytes of its validated, immutable original and the digest of that
+scan's policy. A caller-supplied copy still undergoes full validation.
+
+In the 100-response memory fixture, the reader computes each funding
+header digest once, the policy digest once (previously 100 times) and
+100 original checksums (previously 200). It still checks all 100 intents
+and all 100 responses. These counts cover the named hash operations only.
+The scan still reads the full history. Native elapsed time remains unmeasured.
 
 V6 performs each public data read in a fresh transaction on both writable
 and read-only handles. Each lookup takes its original, intent, response or
@@ -247,13 +252,16 @@ payment. The comparison ends at close. Reopening still requires independent
 pins to read the checkpoint. The memory tests cover these decisions and
 do not establish rollback detection across restarts or SQLite durability.
 
-The V6 client reads one request in three transactions. Independent funding
+Both V6 client methods, `readOriginal` and `readOriginalRecoveryState`,
+read one request in three transactions. Independent funding
 reads bracket a single snapshot of the selected original, dispatch intent,
 response and grant quarantine. The client compares all three funding views,
 including for a missing key. A quarantined grant cannot report a clean miss.
 Previously observed funding ambiguity also prevents a clean miss, without
-writing a new custody quarantine. Existing records retain their uncertainty
-fields for inspection.
+writing a new custody quarantine. Both methods remember the same linked
+checksums, so alternating calls cannot hide a lost intent or response.
+`readOriginal` returns only the original record on a hit. Use
+`readOriginalRecoveryState` to inspect the uncertainty fields as well.
 The snapshot omits payment headers and checkpoint bytes. The two funding
 reads do not make the operation atomic across stores. V2 through V5 keep
 their existing read interfaces.
@@ -495,7 +503,7 @@ Run the seven contract suites and the simulated exchange with
 runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
-state, 69 for payer ownership, 35 for ledger ownership, 18 for intake,
+state, 75 for payer ownership, 35 for ledger ownership, 18 for intake,
 5 for spending, 15 for V2 preparation and 71 for SPV commitments.
 The ledger suite runs the issued provider's pricing and receipt callbacks
 for 100 requests and checks replay after the last unit is consumed. It also
