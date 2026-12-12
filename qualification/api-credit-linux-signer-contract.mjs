@@ -26,6 +26,11 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 function same(a, b) { if (canonicalJson(a) !== canonicalJson(b)) fail(); }
 function state(token) { if (token === null || typeof token !== 'object' || types.isProxy(token) || !STATES.has(token)) fail(); return STATES.get(token); }
 
+function signerHistoryDigest(original, packet, grantQueryRecordSha256) {
+  const { transactionHash, serializedCheckpoint, expectedPins } = packet;
+  return hash(canonicalJson({ ...original, transactionHash, serializedCheckpoint, expectedPins, grantQueryRecordSha256 }));
+}
+
 /** V4 adds one independently selected V3 signer profile. Independently selected
  * handoff checkpoint/commit pins are never learned from child output or a store. */
 export function captureApiCreditSignerAcceptanceSelection(input) {
@@ -57,7 +62,16 @@ export function captureApiCreditSignerAcceptanceSelection(input) {
       policyId: options.spending.storageProfile.policy.policyId });
     const selectionDigest = hash(canonicalJson({ budgetSelectionDigest: budget.summary.selectionDigest, expected,
       signerProfileSha256: hash(c.signerProfile) }));
+    // Predict the exact V1 row from the commit and handoff before a store
+    // exists. The reader independently validates the retained record bytes.
+    const expectedGrantQueryRecordSha256 = hash(canonicalJson({
+      grantQueryCustodyVersion: 1, paymentId: original.paymentId, originalDigest: original.originalDigest,
+      transactionHash: expected.transactionHash, checkpointDigest: selectedQuery.checkpointDigest,
+      queryDigest: selectedQuery.queryDigest, profileJson: originalGrantQueryProfile,
+    }));
     const summary = F({ ...budget.summary, version: 4, selectionDigest, budgetSelectionDigest: budget.summary.selectionDigest,
+      expectedGrantQueryRecordSha256,
+      expectedSignerHistoryDigest: signerHistoryDigest(expected.expectedOriginal, expected, expectedGrantQueryRecordSha256),
       inputPins: F({ ...budget.summary.inputPins, signerProfile: F({ bytes: Buffer.byteLength(c.signerProfile), sha256: hash(c.signerProfile) }) }),
       spendingCurrentGuardsPerProbe: 4, signerReadsPerProbe: 1, grantQueryReadsPerProbe: 1,
       additionalProbeProcesses: 0, additionalDatabaseConnections: 0,
@@ -163,12 +177,13 @@ export function readApiCreditAcceptanceSignerSpending(token, ports) {
       expectedPins: s.expected.expectedPins,
     }));
     const grantQueryRecordSha256 = hash(observed.grantQuery);
+    const historyDigest = signerHistoryDigest(s.expected.expectedOriginal, result, grantQueryRecordSha256);
+    if (grantQueryRecordSha256 !== token.summary.expectedGrantQueryRecordSha256
+        || historyDigest !== token.summary.expectedSignerHistoryDigest) fail();
     stage = 'SPENDING_ORIGINAL';
     if (observed.spending.length !== 2) fail();
     const [before, after] = observed.spending;
     const spending = verifyApiCreditAcceptanceSpending(s.budget, before, after);
-    const historyDigest = hash(canonicalJson({ ...s.expected.expectedOriginal, transactionHash: result.transactionHash,
-      serializedCheckpoint: result.serializedCheckpoint, expectedPins: result.expectedPins, grantQueryRecordSha256 }));
     // Current UTC observations are checked by the owner, not part of the stable
     // historical digest. A normal read across midnight is not new history.
     return F({ spending: F({ ...spending, budgetSelectionDigest: spending.selectionDigest,

@@ -1338,12 +1338,15 @@ class ExchangeTests(unittest.TestCase):
             "purchaseRequirementsSha256": "6" * 64,
             "paymentPayloadSha256": "7" * 64,
             "fundingCheckpointSha256": "a" * 64,
+            "expectedGrantQueryRecordSha256": "e" * 64,
+            "expectedSignerHistoryDigest": "1" * 64,
         }
         receipt = {
             "version": 6, "status": "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
             "selectionDigest": preflight["signerSelectionDigest"],
             "providerSelectionDigest": preflight["providerSelectionDigest"],
             "snapshotAtomicAcrossStores": False, "authority": "NONE",
+            "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
             "providerIntake": {
                 "status": "PROVIDER_ORIGINAL_INTAKE_MATCHED", "originals": 1,
                 "transactionHash": preflight["transactionHash"], "boundRowDigest": "sha256:" + "8" * 64,
@@ -1353,6 +1356,9 @@ class ExchangeTests(unittest.TestCase):
                 "atomicSnapshot": True, "storeCloseReturned": True, "authority": "NONE",
             },
             "ledger": {"status": "LEDGER_OBSERVATION_MATCHED",
+                       "ledgerAcceptanceVersion": 1, "mayDispatchService": False,
+                       "serviceDelivery": "NOT_ESTABLISHED",
+                       "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
                        "selectionDigest": preflight["ledgerSelectionDigest"], "storeCloseReturned": True,
                        "authority": "NONE", "grants": 1, "requests": 100, "successfulExecutions": 100,
                        "totalUnits": 125, "consumedUnits": 100, "availableUnits": 25, "heldUnits": 0,
@@ -1366,6 +1372,9 @@ class ExchangeTests(unittest.TestCase):
                 "storeCloseReturned": True, "authority": "NONE",
             },
             "spending": {"status": "SPENDING_OBSERVATION_MATCHED", "storeCloseReturned": True,
+                         "spendingAcceptanceVersion": 1, "spendingDigest": "2" * 64,
+                         "revision": 2, "observationDay": 12,
+                         "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
                          "selectionDigest": preflight["signerSelectionDigest"],
                          "budgetSelectionDigest": preflight["budgetSelectionDigest"], "authority": "NONE",
                          "records": 1, "spent": 1, "unresolved": 0, "physicalRelease": "NOT_ESTABLISHED",
@@ -1373,15 +1382,22 @@ class ExchangeTests(unittest.TestCase):
                          "atomicSnapshot": False, "daySource": "RECORDED_HISTORY_ONLY",
                          "mayPrepareFunding": False, "mayDispatchService": False},
             "signer": {"status": "SIGNED_HISTORY_OBSERVATION_MATCHED", "sharedExistingFileOwner": True,
-                       "grantQueryRecordSha256": "e" * 64,
+                       "signerAcceptanceVersion": 1, "historyDigest": preflight["expectedSignerHistoryDigest"],
+                       "grantQueryRecordSha256": preflight["expectedGrantQueryRecordSha256"],
                        "storeCloseReturned": True, "existingFileProfile": "GRANT_RECOVERY_V1",
                        "agePolicyCheckedByOwner": True, "authority": "NONE", "mayStartPayment": False,
                        "automaticRetry": False, "maySignPayment": False, "mayDispatchFunding": False,
                        "mayDispatchService": False, "physicalRelease": "NOT_ESTABLISHED",
                        "signatureValidation": "NOT_PERFORMED", "signerResponseLoss": "NOT_ESTABLISHED"},
         }
+        def read_report(_path, cap, private):
+            raw = stage.__globals__["canonical_line"](receipt)
+            self.assertTrue(private)
+            self.assertLessEqual(len(raw), cap)
+            return raw
+
         ports = {"verify_sources": Mock(), "binary_pin": Mock(return_value={}),
-                 "bounded_stage": Mock(), "checked": lambda *_: json.dumps(receipt).encode()}
+                 "bounded_stage": Mock(), "checked": read_report}
         with patch.dict(stage.__globals__, ports):
             def probe(name):
                 return stage(Path("/node"), Path("/repo"), Path("/out"), b"", 5, {}, name, {}, [], preflight)
@@ -1390,6 +1406,18 @@ class ExchangeTests(unittest.TestCase):
                 receipt["spending"]["dailyExposure"] = daily
                 self.assertEqual(probe("ledger-before"), receipt)
                 self.assertEqual(probe("ledger-after"), receipt)
+            for record, field in (("signer", "historyDigest"), ("spending", "spendingDigest"),
+                                  ("spending", "revision"), ("spending", "observationDay")):
+                value = receipt[record].pop(field)
+                for name in ("ledger-before", "ledger-after"):
+                    with self.subTest(name=name, missing=field), self.assertRaises(ValueError):
+                        probe(name)
+                receipt[record][field] = value
+            for record in (receipt, receipt["ledger"], receipt["signer"], receipt["spending"]):
+                record["unselected"] = "extra"
+                with self.assertRaises(ValueError):
+                    probe("ledger-after")
+                del record["unselected"]
             # A second debit for the replay must fail even if the balance still adds up.
             receipt["ledger"].update(consumedUnits=101, availableUnits=24)
             with self.assertRaises(ValueError):
@@ -1402,6 +1430,9 @@ class ExchangeTests(unittest.TestCase):
             receipt["ledger"].update(totalUnits=125, availableUnits=25)
             for record, field, replacement in (
                 ("ledger", "selectionDigest", "f" * 64),
+                ("ledger", "ledgerAcceptanceVersion", True),
+                ("ledger", "mayDispatchService", True),
+                ("ledger", "serviceDelivery", "CONFIRMED"),
                 ("ledger", "receiptCodesDigest", "invalid"),
                 ("ledger", "ledgerDigest", "invalid"),
                 ("ledger", "executionDigest", "invalid"),
@@ -1416,6 +1447,12 @@ class ExchangeTests(unittest.TestCase):
                 ("spending", "unresolved", False),
                 ("spending", "totalExposure", "12345678901234567891"),
                 ("spending", "dailyExposure", "1"),
+                ("spending", "spendingDigest", "invalid"),
+                ("spending", "revision", 1),
+                ("spending", "revision", 9007199254740991),
+                ("spending", "observationDay", False),
+                ("spending", "observationDay", 2147483648),
+                ("spending", "G1Acceptance", "PASS"),
                 ("providerIntake", "transactionHash", "f" * 64),
                 ("providerIntake", "purchaseRequirementsSha256", "f" * 64),
                 ("providerIntake", "paymentPayloadSha256", "f" * 64),
@@ -1425,6 +1462,8 @@ class ExchangeTests(unittest.TestCase):
                 ("payerHistory", "ownerEpoch", True),
                 ("payerHistory", "storeCloseReturned", False),
                 ("signer", "grantQueryRecordSha256", "invalid"),
+                ("signer", "grantQueryRecordSha256", "f" * 64),
+                ("signer", "historyDigest", "f" * 64),
             ):
                 with self.subTest(record=record, field=field):
                     expected = receipt[record][field]
@@ -2004,7 +2043,10 @@ class ExchangeTests(unittest.TestCase):
         events = ["offer-refusal", "rpc-pins", "rpc", "provider-journal", "providerTls", "listening", "credential"]
         cases = [(1002150, 0, "FUNDING_WINDOW", None), (1010000, 4, "FUNDING_WINDOW", None),
                  (1010000, 0, "BUYER_EXCHANGE", "run"), (1010000, 0, "PREFLIGHT", "window"),
-                 (1010000, 0, "PREFLIGHT", "capacity")]
+                 (1010000, 0, "PREFLIGHT", "capacity"),
+                 (1010000, 0, "PREFLIGHT", "missing-query-digest"),
+                 (1010000, 0, "PREFLIGHT", "invalid-history-digest"),
+                 (1010000, 0, "PREFLIGHT", "duplicate-history-digest")]
         for event in events:
             cases.extend([(1010000, 0, "SPENDING_CAPACITY", event),
                           (1010000, 0, "FUNDING_WINDOW", event),
@@ -2036,6 +2078,7 @@ class ExchangeTests(unittest.TestCase):
                     "serviceProofsVerified": 100, "distinctRequests": 100, "minimumProviderStateBytes": 1,
                     "ledgerSelectionDigest": digest, "budgetSelectionDigest": digest,
                     "signerSelectionDigest": digest, "providerSelectionDigest": digest,
+                    "expectedGrantQueryRecordSha256": digest, "expectedSignerHistoryDigest": digest,
                     "providerReplyPins": {name: pin(reply) for name, reply in plan.items()},
                     "predictedGrantId": "selected.grant", "fundingWindow": {
                         **fixture_window, "maximumInitialAgeSeconds": fixture_window["maximumInitialAgeSeconds"] + int(drift == "window")},
@@ -2081,6 +2124,12 @@ class ExchangeTests(unittest.TestCase):
 
                 def read(path, *_args):
                     if path.name == "preflight.stdout.private.json":
+                        if drift == "missing-query-digest":
+                            del receipt["expectedGrantQueryRecordSha256"]
+                        elif drift == "invalid-history-digest":
+                            receipt["expectedSignerHistoryDigest"] = "invalid"
+                        elif drift == "duplicate-history-digest":
+                            return b'{"expectedSignerHistoryDigest":"invalid",' + encode(receipt)[1:]
                         return encode(receipt)
                     if path.name == scope["FILES"]["providerTls"]:
                         trace.append("providerTls")
