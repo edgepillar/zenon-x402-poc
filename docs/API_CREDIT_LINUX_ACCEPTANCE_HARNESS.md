@@ -475,6 +475,19 @@ plus `reservedBytes`, twice `maxDatabaseBytes` and 65,536 bytes available
 to the current user. When fragment and block sizes differ, the launcher
 uses the smaller estimate. This observation reserves no space.
 
+Check `spendingFixtureDeviceObservation` independently of free space. It
+compares the existing `run-profile.json` with its scratch directory and the
+selected spending device without creating a probe file.
+
+| Observation | Interpretation |
+| --- | --- |
+| `MATCH` | The fixture and its directory both report the selected device. A newly created file can still differ. |
+| `FILE_DEVICE_DIFFERS` | The directory reports the selected device but the file does not. Check for a separate file mount or an overlay that reports different devices before scheduling execution. |
+| `OTHER_DIRECTORY_DEVICE` | Scratch is on a different device. Its files cannot establish how the spending volume behaves. |
+
+The file check can succeed in all three cases. A fixture observation alone
+cannot qualify the storage layout.
+
 Execution stops at `SPENDING_CAPACITY` on insufficient space before output
 creation or at any of the startup checks above. Node
 preflight must return the same requirement from the selected spending
@@ -636,7 +649,10 @@ and observer each reserve all sibling names beginning with the database
 filename and a hyphen. This includes planned directories. After shutdown
 only a validated rollback journal may occupy that space. Recovery must select
 the original payer and service files, and signer inspection must select the
-original spending file. All database parents and the journal parent must already be owned
+original spending file. During file admission the buyer and signer profiles
+must agree on the device, reservation and database limit individually, even
+if the two policies would require the same total space. All database
+parents and the journal parent must already be owned
 directories with mode 0700. The spending parent is reserved for that store.
 The spending and observer roots must be empty. The journal directory must be
 absent and distinct from every database and SQLite sidecar path. The device

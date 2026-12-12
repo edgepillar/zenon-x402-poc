@@ -399,13 +399,13 @@ def source_pin_plan(repo):
 def fixture_paths(scratch, data):
     # A future approved synthetic fixture may only select databases inside
     # this task's own scratch, never an existing operator/user data directory.
-    run = json.loads(data["runProfile"])
-    recovery = json.loads(data["recoveryProfile"])
+    run = json.loads(data["runProfile"], object_pairs_hook=unique_json_members)
+    recovery = json.loads(data["recoveryProfile"], object_pairs_hook=unique_json_members)
     payer = run["configuration"]["storeOptions"]
     spending = run["spendingFile"]
-    signer = json.loads(data["signerProfile"])["spendingFile"]
-    provider = json.loads(data["providerProfile"])
-    journal = json.loads(data["providerJournalProfile"])
+    signer = json.loads(data["signerProfile"], object_pairs_hook=unique_json_members)["spendingFile"]
+    provider = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members)
+    journal = json.loads(data["providerJournalProfile"], object_pairs_hook=unique_json_members)
     service = provider["serviceStore"]
     intake = provider["intakeStore"]
     journal_directory = provider["journal"]["directory"]
@@ -420,6 +420,11 @@ def fixture_paths(scratch, data):
         path = Path(text)
         require(path.is_absolute() and path != scratch and scratch in path.parents
                 and ".." not in path.parts and str(path) == text and str(path.parent) == root and path.parent != scratch)
+    # The reader reopens the buyer's store. Equal free-space totals alone
+    # can hide different reservations and database limits.
+    policy = spending["filePolicy"]
+    require(type(policy) is dict and set(policy) == {"expectedDevice", "reservedBytes", "maxDatabaseBytes"}
+            and canonical_line(signer["filePolicy"]) == canonical_line(policy))
     require(recovery["payerOptions"]["databasePath"] == payer["databasePath"]
             and recovery["payerOptions"]["allowedRoot"] == payer["allowedRoot"]
             and signer["storageProfile"]["databasePath"] == spending["storageProfile"]["databasePath"]
@@ -487,6 +492,16 @@ def spending_available_bytes(spending):
     require(space.f_frsize > 0 and space.f_bsize > 0 and space.f_bavail >= 0)
     require(space.f_bavail * space.f_bsize <= 2**63 - 1)
     return space.f_bavail * min(space.f_frsize, space.f_bsize)
+
+
+def spending_device_observation(path, cap, expected_device):
+    directory = path.parent.lstat()
+    require(stat.S_ISDIR(directory.st_mode))
+    if str(directory.st_dev) != expected_device:
+        return "OTHER_DIRECTORY_DEVICE"
+    if checked_stat(path, cap, True).st_dev != directory.st_dev:
+        return "FILE_DEVICE_DIFFERS"
+    return "MATCH"
 
 
 def encode_probe_selection(selection):
@@ -1676,7 +1691,12 @@ def main(mark_stage=lambda _stage: None):
     spending = run_profile["spendingFile"]
     required_bytes = spending_required_bytes(spending["filePolicy"])
     available_bytes = spending_available_bytes(spending)
+    expected_device = spending["filePolicy"]["expectedDevice"]
     if check_only:
+        # An existing input may itself be mounted. Report the observation
+        # separately from capacity and never infer how a new file will behave.
+        mark_stage("STORAGE_DEVICE")
+        fixture_device = spending_device_observation(scratch / FILES["runProfile"], CAPS["runProfile"], expected_device)
         mark_stage("OUTPUT_RESERVATION")
         require(optional_lstat(outdir) is None)
         print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
@@ -1685,6 +1705,7 @@ def main(mark_stage=lambda _stage: None):
                               "spendingAvailableFreeBytes": str(available_bytes),
                               "spendingShortfallBytes": str(max(0, required_bytes - available_bytes)),
                               "spendingCapacityFitsAtCheck": available_bytes >= required_bytes,
+                              "spendingFixtureDeviceObservation": fixture_device,
                               "retainedFundingReservedMs": retained_funding_reserved_ms,
                               "fundingWindowFitsAtCheck": funding_window_covers_budget(
                                   funding_window, time.time_ns() // 1000000, funding_budget_ms, BUYER_SERVICE_PAUSE_MS),
@@ -1706,9 +1727,7 @@ def main(mark_stage=lambda _stage: None):
     # Reuse the first new regular file as a device observation. A receipt
     # on another volume says nothing about the selected store's mount.
     mark_stage("STORAGE_DEVICE")
-    output_device = outdir.lstat().st_dev
-    if str(output_device) == spending["filePolicy"]["expectedDevice"]:
-        require(checked_stat(input_receipt, 65536, True).st_dev == output_device)
+    require(spending_device_observation(input_receipt, 65536, expected_device) in ("MATCH", "OTHER_DIRECTORY_DEVICE"))
     environment = acceptance_child_environment(node, scratch)
     # Pure preflight precedes both TLS material and buyer credential. Its
     # text inputs are independent; no observed response selects a pin.
