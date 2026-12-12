@@ -10,7 +10,6 @@ import process from 'node:process';
 import { TextDecoder } from 'node:util';
 import { WebSocketServer } from '../node_modules/ws/wrapper.mjs';
 import { canonicalJson } from '../src/canonical.js';
-import { isApiCreditRuntimeCompatible } from '../src/api-credit-cli-invocation.js';
 import { captureIssuedProviderTlsFrame } from '../src/issued-provider-operator-bootstrap.js';
 import { createApiCreditLinuxRpcFixture, RPC_FIXTURE_MAX_BYTES, RPC_REQUEST_MAX_BYTES } from './api-credit-linux-rpc-fixture.mjs';
 
@@ -125,8 +124,8 @@ try {
   if (args.length !== 8 || fixtureFlag !== '--fixture-fd' || shaFlag !== '--fixture-sha256'
       || tlsFlag !== '--tls-fd' || tlsShaFlag !== '--tls-sha256'
       || !/^[a-f0-9]{64}$/u.test(sha) || !/^[a-f0-9]{64}$/u.test(tlsSha)
-      || process.platform !== 'linux'
-      || !isApiCreditRuntimeCompatible(process.versions.node, process.release.name, process.platform, process.arch)) refuse();
+      || process.platform !== 'linux' || process.versions.node !== '24.19.0'
+      || process.release.name !== 'node' || !['x64', 'arm64'].includes(process.arch)) refuse();
   const fixtureFd = privateFileDescriptor(fixtureFdText, RPC_FIXTURE_MAX_BYTES);
   const tlsFd = privateFileDescriptor(tlsFdText, 131080);
   if (fixtureFd === tlsFd) refuse();
