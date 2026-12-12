@@ -75,6 +75,13 @@ REQUIRED_SOURCES = {
 MANIFEST_VERSION = 11
 MANIFEST_CAP = 262144
 PREFLIGHT_INPUT_CAP = 16 * 1024 * 1024
+LEDGER_PROBE_INPUT_CAP = 9 * 1024 * 1024
+PROBE_INPUT_CAPS = {
+    "observer-preparation": 2 * 1024 * 1024,
+    "service-negatives": 9 * 1024 * 1024,
+    "ledger-before": LEDGER_PROBE_INPUT_CAP,
+    "ledger-after": LEDGER_PROBE_INPUT_CAP,
+}
 FIRST_SERVICE_REPLY = 4
 BUYER_REPLY_FRAMES = FIRST_SERVICE_REPLY + 101
 # The service accepts at most 64 starts per one-second window. The second
@@ -91,7 +98,7 @@ ELF_RUNTIME_TARGETS = {
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
 PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation")
-NEGATIVE_INPUT = PROVIDER_INPUT + ("negativeProfile",)
+OBSERVER_INPUT = ("providerProfile", "providerActivation", "observerPreparation")
 
 
 def canonical_line(value):
@@ -408,6 +415,14 @@ def fixture_paths(scratch, data):
     return databases
 
 
+def encode_probe_payload(stage, selection, maximum_open_ms):
+    require(1 <= maximum_open_ms <= 120000)
+    payload = json.dumps({"version": 1, "maximumOpenMs": maximum_open_ms, "selection": selection},
+                         ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    require(len(payload) <= PROBE_INPUT_CAPS[stage])
+    return payload
+
+
 def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None):
     # Popen.communicate/run timeout helpers are deliberately avoided: run's
     # timeout can kill the child, and communicate accumulates complete output.
@@ -417,11 +432,9 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
     require(stage in commands)
     require((peer is not None) == (stage in ("service-negatives", "observer-preparation")))
     require(time.monotonic() < deadline)
-    if stage not in ("preflight", SPV_STAGE):
+    if stage in PROBE_INPUT_CAPS:
         remaining = int((deadline - time.monotonic()) * 1000)
-        require(1 <= remaining <= 120000)
-        payload = json.dumps({"version": 1, "maximumOpenMs": remaining, "selection": json.loads(payload)},
-                             ensure_ascii=True, separators=(",", ":")).encode()
+        payload = encode_probe_payload(stage, payload, remaining)
     require(time.monotonic() < deadline)
     report = dict(status="UNKNOWN", pid=None, signalsSent=0, childExit=None, childObservedLive=None,
                   launchEntered=False, launchReturned=False, inputPipeClosedEarly=False, outputEOF=False)
@@ -1204,10 +1217,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         save(outdir / (name + ".process.private.json"), report)
 
 
-def prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider):
-    payload = canonical_line({key: data[key].decode("utf-8")
-                              for key in ("providerProfile", "providerActivation", "observerPreparation")})
-    bounded_stage(node, repo, outdir, payload, deadline, environment, "observer-preparation", peer=provider)
+def prepare_provider_observer(node, repo, outdir, selection, deadline, environment, provider):
+    bounded_stage(node, repo, outdir, selection, deadline, environment, "observer-preparation", peer=provider)
     expected = b'{"authority":"NONE","status":"RETAINED_OBSERVER_READY","version":1}\n'
     require(checked(outdir / "observer-preparation.stdout.private.json", 4096, True) == expected)
 
@@ -1400,6 +1411,15 @@ def main():
     preflight_inputs = {name: data[name] for name in CAPS}
     payload = encode_preflight_payload(preflight_inputs)
     commands, expected = capture_buyer_transcript(data)
+    observer_selection = {key: data[key].decode("utf-8") for key in OBSERVER_INPUT}
+    ledger_selection = {key: data[key].decode("utf-8") for key in PROVIDER_INPUT}
+    negative_selection = {**ledger_selection, "negativeProfile": data["negativeProfile"].decode("utf-8")}
+    # The actual remaining time cannot lengthen the encoded deadline field.
+    probe_payload_bytes = {
+        stage: len(encode_probe_payload(stage, selection, manifest["totalMs"]))
+        for stage, selection in (("observer-preparation", observer_selection),
+                                 ("service-negatives", negative_selection), ("ledger-before", ledger_selection))
+    }
     source_rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
@@ -1409,6 +1429,7 @@ def main():
                               "retainedFundingReservedMs": retained_funding_reserved_ms,
                               "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
                               "preflightPayloadBytes": len(payload),
+                              "maximumProbePayloadBytes": probe_payload_bytes,
                               "runtimeElfHeaderChecked": True,
                               "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
                               "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
@@ -1491,7 +1512,7 @@ def main():
         rpc.observe_funding()
         verify_sources(repo, manifest["sourcePins"])
         require(binary_pin(node) == expected_node)
-        prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider)
+        prepare_provider_observer(node, repo, outdir, observer_selection, deadline, environment, provider)
         rpc.require_running()
 
     try:
@@ -1532,8 +1553,7 @@ def main():
         # preselected service proof mutations run while this provider is live.
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
-        negative_payload = json.dumps({k: data[k].decode("utf-8") for k in NEGATIVE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
-        bounded_stage(node, repo, outdir, negative_payload, deadline, environment, "service-negatives", peer=provider)
+        bounded_stage(node, repo, outdir, negative_selection, deadline, environment, "service-negatives", peer=provider)
         negative = json.loads(checked(outdir / "service-negatives.stdout.private.json", 4096, True))
         require(negative["version"] == 6 and negative["status"] == "SERVICE_NEGATIVE_REPLIES_MATCHED"
                 and negative["selectionDigest"] == preflight["negativeSelectionDigest"] and negative["negativeRequests"] == 3
@@ -1553,8 +1573,7 @@ def main():
             rpc.dispose()
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
     selected_files = recovery_file_identities(recovery_files)
-    ledger_payload = json.dumps({k: data[k].decode("utf-8") for k in PROVIDER_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
-    before = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-before",
+    before = ledger_stage(node, repo, outdir, ledger_selection, deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
     receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
     require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
@@ -1565,7 +1584,7 @@ def main():
                         [receipt_reply(data["recoveryReply"], receipts[0])], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
     require(recovery_file_identities(recovery_files) == selected_files)
-    after = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-after",
+    after = ledger_stage(node, repo, outdir, ledger_selection, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after and recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
     save(outdir / "result.private.json", {"version": 17 if retained_funding else 16,

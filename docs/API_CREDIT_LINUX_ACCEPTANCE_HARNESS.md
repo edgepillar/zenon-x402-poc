@@ -348,8 +348,13 @@ digest in one pass. It accepts little-endian ELF64 for x86-64 or ARM64, the
 architectures supported by the RPC server and ledger probe, and requires a
 binary that matches the host when running on Linux. It also encodes the exact
 preflight request, rejects invalid UTF-8 or a request above the 16 MiB wire
-cap, and reports its encoded length as `preflightPayloadBytes`. It also
-checks the 106 buyer command frames, 105 reply frames and deferred receipt
+cap, and reports its encoded length as `preflightPayloadBytes`. The runner
+also encodes the observer preparation, service refusal and ledger envelopes
+with their maximum deadline field and checks the child input limits of
+2 MiB, 9 MiB and 9 MiB, respectively. The `maximumProbePayloadBytes` field
+records these upper bounds for the selected inputs. Both ledger observations
+use the same input and limit. The runner also checks the 106 buyer command
+frames, 105 reply frames and deferred receipt
 placeholders for service and recovery. The total deadline must leave time
 beyond the funding allowance and service admission pause. The Node preflight
 checks the fixture semantics. The loader, libraries and Node version still

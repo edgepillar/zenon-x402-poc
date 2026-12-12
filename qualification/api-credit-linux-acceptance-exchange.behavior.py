@@ -446,6 +446,19 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(report["sourcePinsSha256"], pin(encode(rows[::-1]))["sha256"])
             self.assertEqual(report["checkedTextFixtures"], len(text_inputs))
             self.assertEqual(report["preflightPayloadBytes"], len(preflight_bytes))
+            probe_sizes = report["maximumProbePayloadBytes"]
+            provider_keys = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply",
+                             "ledgerProfile", "signerProfile", "providerProfile", "providerJournalProfile",
+                             "providerActivation")
+            selections = {"ledger-before": provider_keys,
+                          "service-negatives": (*provider_keys, "negativeProfile"),
+                          "observer-preparation": ("providerProfile", "providerActivation", "observerPreparation")}
+            self.assertEqual(probe_sizes, {
+                name: len(json.dumps({"version": 1, "maximumOpenMs": 5000,
+                                      "selection": {key: text_inputs[key].decode("utf-8") for key in keys}},
+                                     ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+                for name, keys in selections.items()
+            })
             self.assertEqual(report["applicationProgramsExecuted"], 0)
             self.assertTrue(report["runtimeElfHeaderChecked"])
             self.assertTrue(report["privateFixtureMetadataChecked"])
@@ -472,6 +485,10 @@ class ExchangeTests(unittest.TestCase):
                         patch.dict(main.__globals__, {"PREFLIGHT_INPUT_CAP": len(preflight_bytes) - 1}), \
                         self.assertRaises(ValueError):
                     main()
+                for stage, size in probe_sizes.items():
+                    with self.subTest(mode=mode, stage=stage), \
+                            patch.dict(scope["PROBE_INPUT_CAPS"], {stage: size - 1}), self.assertRaises(ValueError):
+                        main()
                 invalid_text = b"\xff"
                 invalid_manifest = json.loads(raw)
                 invalid_manifest["fixturePins"]["commands"] = pin(invalid_text)
@@ -553,6 +570,19 @@ class ExchangeTests(unittest.TestCase):
         with patch.dict(encode_payload.__globals__, {"PREFLIGHT_INPUT_CAP": len(expected) - 1}), \
                 self.assertRaises(ValueError):
             encode_payload(inputs)
+
+    def test_probe_wire_limit_counts_utf8_bytes_including_the_deadline_envelope(self):
+        scope = runpy.run_path(str(HARNESS))
+        encode = scope["encode_probe_payload"]
+        selection = {"commands": '"café" 🙂\n'}
+        expected = r'{"version":1,"maximumOpenMs":120000,"selection":{"commands":"\"café\" 🙂\n"}}'.encode("utf-8")
+        for stage in scope["PROBE_INPUT_CAPS"]:
+            with self.subTest(stage=stage):
+                with patch.dict(scope["PROBE_INPUT_CAPS"], {stage: len(expected)}):
+                    self.assertEqual(encode(stage, selection, 120000), expected)
+                    self.assertEqual(json.loads(encode(stage, selection, 300))["selection"], selection)
+                with patch.dict(scope["PROBE_INPUT_CAPS"], {stage: len(expected) - 1}), self.assertRaises(ValueError):
+                    encode(stage, selection, 120000)
 
     def test_buyer_transcript_requires_the_unanswered_close_and_deferred_receipts(self):
         scope = runpy.run_path(str(HARNESS))
@@ -940,7 +970,7 @@ class ExchangeTests(unittest.TestCase):
                     "time": SimpleNamespace(monotonic=lambda: 0),
                     "fresh_file": lambda path: capture_file(files, path.name),
                 }), contextlib.nullcontext() if accepted else self.assertRaises(ValueError):
-                    stage("node", Path("/repo"), Path("/out"), b"{}", 5, {}, name, peer)
+                    stage("node", Path("/repo"), Path("/out"), b"{}" if name == "preflight" else {}, 5, {}, name, peer)
                 report = json.loads(files[name + ".process.private.json"])
                 self.assertEqual(report["status"], "BOUNDED_STAGE_PROCESS_PASS" if accepted else "UNKNOWN")
                 self.assertEqual(report["childExit"], 0)
@@ -1326,26 +1356,23 @@ class ExchangeTests(unittest.TestCase):
         self.assertNotIn("providerObserverPreparedBeforeActivation", ports.report)
         self.assertEqual(ports.steps[0], ("activate", b""))
 
-    def test_observer_preparation_requires_exact_receipt_and_only_selected_inputs(self):
+    def test_observer_preparation_requires_exact_receipt_for_the_selected_input(self):
         prepare = runpy.run_path(str(HARNESS))["prepare_provider_observer"]
-        data = {"providerProfile": b"profile", "providerActivation": b"activation",
-                "observerPreparation": b"evidence", "credential": b"excluded"}
+        selection = {"providerProfile": "profile", "providerActivation": "activation", "observerPreparation": "evidence"}
         marker = b'{"authority":"NONE","status":"RETAINED_OBSERVER_READY","version":1}\n'
         stage = Mock()
         read = Mock(return_value=marker)
         provider = object()
         outdir = Path("/declared/output")
         with patch.dict(prepare.__globals__, {"bounded_stage": stage, "checked": read}):
-            prepare("node", Path("/repo"), outdir, data, 5, {}, provider)
-            self.assertEqual(json.loads(stage.call_args.args[3]), {
-                "providerProfile": "profile", "providerActivation": "activation", "observerPreparation": "evidence",
-            })
+            prepare("node", Path("/repo"), outdir, selection, 5, {}, provider)
+            self.assertIs(stage.call_args.args[3], selection)
             self.assertEqual(stage.call_args.args[6], "observer-preparation")
             self.assertEqual(stage.call_args.kwargs, {"peer": provider})
             read.assert_called_once_with(outdir / "observer-preparation.stdout.private.json", 4096, True)
             read.return_value = marker.replace(b"READY", b"PREPARED")
             with self.assertRaises(ValueError):
-                prepare("node", Path("/repo"), outdir, data, 5, {}, provider)
+                prepare("node", Path("/repo"), outdir, selection, 5, {}, provider)
 
     def test_one_reply_followed_by_close_can_finish(self):
         self.check_completion(1)
