@@ -402,8 +402,23 @@ after commit. A change rolls back the read and holds the handle.
 
 Closing drops the digest. A new connection must validate the history
 independently. Comparisons across the two probes still require the buyer's
-independent pins and the parent checks below. Writers always validate the
-current records before changing the budget.
+independent pins and the parent checks below.
+
+The active buyer uses a writable spending owner for each service admission.
+Every guard still enters `BEGIN IMMEDIATE`, validates the budget and owner
+epoch and reads both tables. After commit the handle keeps the bounded
+budget text, signer phases and a SHA-256 digest per retained record.
+An unchanged record reuses its validation. The signer can complete the
+same intent, and a grant query can first appear for that signed original.
+Missing rows, replacements and changes to a completed spend hold the handle.
+An uncertain commit never advances its last acknowledged revision.
+
+The memory case for one spend and 100 owner guards checks 100 transactions
+and 100 fresh reads of each table. It does not run the service commands or
+measure SQLite throughput. The writer discards this history on close.
+Across skipped revisions it checks the observed reservation prefix, spend
+days and minimum number of changes. It cannot reconstruct intermediate
+commits or establish continuity across independent opens.
 
 The probe derives the OPEN_EXISTING profile from the independently declared
 CREATE_NEW selection. It retains the same account, policy, store/owner
