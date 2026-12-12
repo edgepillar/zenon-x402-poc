@@ -707,7 +707,6 @@ export function createDurableServiceCreditExecutionOwner(options) {
     const outcome = nativePromiseCapability();
     let callbackPromise;
     try {
-      revisionOwner.assertCurrent();
       callbackPromise = REFLECT_APPLY(ASYNC_CONTEXT_RUN, CALLBACK_CONTEXT, [
         identity,
         () => {
@@ -1061,6 +1060,37 @@ export function createDurableServiceCreditExecutionOwner(options) {
       attemptUnknown('LOST_CONTROL', true, true);
     }
 
+    function canStartCallback() {
+      try {
+        revisionOwner.assertCurrent();
+      } catch {
+        // A retired owner cannot write a terminal result for a newer revision.
+        terminalClaimed = true;
+        stopTimer();
+        quarantine();
+        return false;
+      }
+      if (terminalClaimed) return false;
+
+      // Scheduling and the final store read can outlast the deadline while
+      // the event loop is unable to deliver the timer wake.
+      let startNs;
+      try {
+        startNs = readMonotonicNow();
+      } catch {
+        startNs = null;
+      }
+      if (terminalClaimed) return false;
+      if (startNs !== null && startNs < targetNs) return true;
+
+      // MAY_HAVE_STARTED is already committed. Keep the reservation even
+      // though this runtime has not entered the application.
+      terminalClaimed = true;
+      if (!stopTimer() || startNs === null) attemptUnknown('LOST_CONTROL', false, true);
+      else attemptUnknown('DEADLINE_EXPIRED', false);
+      return false;
+    }
+
     function completeCallback(cachedResult) {
       let completedValue;
       try {
@@ -1164,7 +1194,7 @@ export function createDurableServiceCreditExecutionOwner(options) {
       attemptUnknown('LOST_CONTROL', false, true);
       return runCapability.promise;
     }
-    if (terminalClaimed) return runCapability.promise;
+    if (terminalClaimed || !canStartCallback()) return runCapability.promise;
 
     callbackStarted = true;
     const callbackPromise = invokeApplication(identity);

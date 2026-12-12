@@ -54,6 +54,9 @@ try {
 } finally {
   hooks.deregister();
 }
+// This owner uses the same cached store module with both I/O ports replaced.
+const { createDurableServiceCreditExecutionOwner: createOwner } =
+  await import('../src/service-credit-durable-execution-owner.js');
 const { files } = await import(filePortUrl);
 const { databasePort } = await import(databasePortUrl);
 const closeFailed = { code: 'SERVICE_CREDIT_STORE_CLOSE_FAILED' };
@@ -245,15 +248,16 @@ function durableStore(t, inode, testHooks = {}) {
     expectedRevision: 0, ledgerId: 'ledger.local', capacity: 100,
     policy: { policyId: 'execution.fixed', policyVersion: 1, maxDurationMs: 5_000 },
   });
-  function prepare(expectedRevision, id) {
+  function runInput(id) {
     const request = {
       modelVersion: SERVICE_CREDIT_MODEL_VERSION, grantId, requestId: `request.${id}`,
       method: 'POST', routeId: 'lookup', canonicalBodyDigest: digest('b'),
       selectedContentType: 'application/json', maxCostUnits: 1,
     };
-    return store.prepareDurableExecution({ expectedRevision, request, selectedDurationMs: 1_000 });
+    return { request, selectedDurationMs: 1_000 };
   }
-  return { store, trace, calls, prepare, config, advance(ms) { time += ms; } };
+  const prepare = (expectedRevision, id) => store.prepareDurableExecution({ expectedRevision, ...runInput(id) });
+  return { store, trace, calls, prepare, runInput, config, advance(ms) { time += ms; } };
 }
 
 test('100 durable calls validate each read and each changed ledger once, including exact replay', t => {
@@ -372,6 +376,203 @@ for (const [index, phase] of ['prepared', 'fenced', 'unknown'].entries()) {
     assert.equal(calls.price, 1);
   });
 }
+
+const targetNs = 1_000_000_000n;
+for (const [index, [stage, sample]] of [
+  ['schedule', targetNs],
+  ['revision', targetNs - 1n],
+  ['revision', targetNs],
+  ['revision', targetNs + 1n],
+  ['revision', -1n],
+  ['wake', targetNs],
+].entries()) {
+  test(`the final start check accounts for ${stage} delay at ${sample} ns`, async t => {
+    let now = 0n;
+    let armed = false;
+    let cancellations = 0;
+    let starts = 0;
+    let wake;
+    const { store, calls, trace, runInput } = durableStore(t, 260n + BigInt(index), {
+      afterCommit({ operation }) {
+        if (armed && operation === 'getDurableExecutionSnapshot' && stage === 'revision') now = sample;
+      },
+    });
+    const owner = createOwner({
+      store,
+      deadlineRuntime: {
+        monotonicNowNs() {
+          if (stage === 'wake' && armed) {
+            now = sample;
+            wake();
+          }
+          return now + 1n;
+        },
+        schedule(callback) {
+          wake = callback;
+          armed = true;
+          if (stage === 'schedule') now = sample;
+          return callback;
+        },
+        cancel(handle) {
+          assert.equal(handle, wake);
+          armed = false;
+          cancellations++;
+        },
+      },
+      execute() { starts++; return { resultCode: 'done' }; },
+    });
+    const succeeded = sample >= 0n && sample < targetNs;
+    const run = owner.run(runInput(1));
+    if (sample < 0n) {
+      await assert.rejects(run, { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' });
+    } else {
+      assert.equal((await run).status, succeeded ? 'SUCCEEDED' : 'OUTCOME_UNKNOWN');
+    }
+    await owner.close();
+    assert.equal(starts, succeeded ? 1 : 0);
+    assert.equal(cancellations, 1);
+    assert.equal(armed, false);
+    wake();
+    const { ledger, execution } = store.getDurableLedgerSnapshot();
+    const [grant] = ledger.state.grants;
+    const [record] = execution.executionState.executions;
+    assert.equal(ledger.revision, 4);
+    assert.equal(trace.filter(event => event === 'update').length, 4);
+    assert.equal(record.terminalClassification, succeeded ? 'SUCCEEDED' : 'OUTCOME_UNKNOWN');
+    assert.equal(record.uncertaintyReason, succeeded ? null : sample < 0n ? 'LOST_CONTROL' : 'DEADLINE_EXPIRED');
+    assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits],
+      succeeded ? [124, 0, 1] : [124, 1, 0]);
+    assert.deepEqual(calls, { now: succeeded ? 3 : 2, price: 1 });
+  });
+}
+
+test('a revision change while arming the deadline retires the owner before dispatch', async t => {
+  const { store, config, runInput, trace } = durableStore(t, 266n);
+  const other = Store.openExisting(config);
+  t.after(() => other.close());
+  let starts = 0;
+  let cancellations = 0;
+  let winner;
+  const owner = createOwner({
+    store,
+    deadlineRuntime: {
+      monotonicNowNs: () => 0n,
+      schedule(callback) {
+        other.recoverDurableExecutionsAfterRestart({ expectedRevision: 3 });
+        winner = other.getDurableLedgerSnapshot();
+        return callback;
+      },
+      cancel() { cancellations++; },
+    },
+    execute() { starts++; return { resultCode: 'late' }; },
+  });
+  const held = { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' };
+  await assert.rejects(owner.run(runInput(1)), held);
+  await assert.rejects(owner.run(runInput(2)), held);
+  await owner.close();
+  assert.equal(starts, 0);
+  assert.equal(cancellations, 1);
+  assert.equal(winner.ledger.revision, 4);
+  assert.equal(winner.ledger.state.requests[0].state, 'OUTCOME_UNKNOWN');
+  assert.equal(winner.ledger.state.grants[0].heldUnits, 1);
+  assert.deepEqual(store.getDurableLedgerSnapshot(), winner);
+  assert.equal(trace.filter(event => event === 'update').length, 4);
+});
+
+test('overlapping owners defer fresh work, replay the winner and charge only an explicit second original', async t => {
+  const { store, config, runInput, trace, calls } = durableStore(t, 267n);
+  const other = Store.openExisting(config);
+  t.after(() => other.close());
+  const runtime = { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} };
+  const pending = Promise.withResolvers();
+  const starts = [];
+  const first = createOwner({
+    store, deadlineRuntime: runtime,
+    execute() { starts.push('first'); return pending.promise; },
+  });
+  const second = createOwner({
+    store: other, deadlineRuntime: runtime,
+    execute() { starts.push('second'); return { resultCode: 'second' }; },
+  });
+  const original = runInput(1);
+  const next = runInput(2);
+  const running = first.run(original);
+  try {
+    const before = other.getDurableLedgerSnapshot();
+    assert.equal(before.ledger.state.grants[0].heldUnits, 1);
+    assert.equal(before.execution.executionState.executions[0].fencePhase, 'MAY_HAVE_STARTED');
+    const offset = trace.length;
+    for (const input of [original, next]) {
+      await assert.rejects(first.run(input), { code: 'SERVICE_CREDIT_DURABLE_OWNER_BUSY' });
+      assert.deepEqual(await second.run(input), { status: 'RECOVERY_REQUIRED', cachedResult: null });
+    }
+    await assert.rejects(second.run({ ...original, selectedDurationMs: 999 }),
+      { code: 'SERVICE_CREDIT_DURABLE_OWNER_CONFLICT' });
+    assert.equal(trace.slice(offset).includes('BEGIN IMMEDIATE'), false);
+    assert.deepEqual(other.getDurableLedgerSnapshot(), before);
+    assert.deepEqual(starts, ['first']);
+  } finally {
+    pending.resolve({ resultCode: 'first' });
+  }
+  const winner = await running;
+  assert.equal(winner.status, 'SUCCEEDED');
+  assert.equal(winner.cachedResult.resultCode, 'first');
+  const committed = store.getDurableLedgerSnapshot();
+  assert.deepEqual(await second.run(original), { status: 'CACHED_SUCCESS', cachedResult: winner.cachedResult });
+  assert.deepEqual(other.getDurableLedgerSnapshot(), committed);
+  assert.deepEqual(starts, ['first']);
+  assert.equal((await second.run(next)).status, 'SUCCEEDED');
+  await assert.rejects(first.run(next), { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' });
+  await first.close();
+  await second.close();
+  const { ledger } = other.getDurableLedgerSnapshot();
+  const [grant] = ledger.state.grants;
+  assert.deepEqual(starts, ['first', 'second']);
+  assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [123, 0, 2]);
+  assert.equal(ledger.revision, 7);
+  assert.equal(calls.price, 2);
+  assert.equal(trace.filter(event => event === 'update').length, 7);
+});
+
+test('pre-start cancellation failure keeps the debit held across replay by a new owner', async t => {
+  const { store, config, runInput, calls, trace } = durableStore(t, 268n);
+  let now = 0n;
+  let starts = 0;
+  let cancellations = 0;
+  let wake;
+  const execute = () => { starts++; return { resultCode: 'late' }; };
+  const owner = createOwner({
+    store, execute,
+    deadlineRuntime: {
+      monotonicNowNs: () => now,
+      schedule(callback) { wake = callback; now = targetNs; return callback; },
+      cancel() { cancellations++; throw new Error('declared cancellation failure'); },
+    },
+  });
+  const original = runInput(1);
+  const held = { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' };
+  await assert.rejects(owner.run(original), held);
+  await assert.rejects(owner.run(original), held);
+  let closed = false;
+  owner.close().then(() => { closed = true; });
+  const before = store.getDurableLedgerSnapshot();
+  assert.equal(before.execution.executionState.executions[0].uncertaintyReason, 'LOST_CONTROL');
+  assert.equal(before.ledger.state.grants[0].heldUnits, 1);
+  const other = Store.openExisting(config);
+  t.after(() => other.close());
+  const reader = createOwner({
+    store: other, execute,
+    deadlineRuntime: { monotonicNowNs: () => now, schedule: callback => callback, cancel() {} },
+  });
+  const offset = trace.length;
+  wake();
+  assert.deepEqual(await reader.run(original), { status: 'OUTCOME_UNKNOWN', cachedResult: null });
+  await reader.close();
+  assert.equal(closed, false);
+  assert.equal(trace.slice(offset).includes('BEGIN IMMEDIATE'), false);
+  assert.deepEqual(other.getDurableLedgerSnapshot(), before);
+  assert.deepEqual([starts, cancellations, calls.price], [0, 1, 1]);
+});
 
 for (const [index, [label, onClose]] of [
   ['throws', () => { throw new Error('declared close failure'); }],
