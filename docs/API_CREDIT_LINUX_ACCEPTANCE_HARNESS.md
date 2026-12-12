@@ -367,11 +367,15 @@ binds `buyerPort`, `providerPort`, `originalTransactionHash` and `transcript`.
 The transcript specifies ordered JSON-RPC method, parameters and response
 records separately for `/rpc/first`, `/rpc/second`, `/rpc/account` and the
 provider WebSocket path `/`. Preflight replays the buyer's normal read codecs
-in memory through the pre-custody read. It also checks that the selected
-provider stream has exactly one publication of the retained original, an
-absent lookup before publication, and a confirmed lookup at the same inclusion
-position as the selected observer. The two RPC ports must differ from each
-other and from the provider's service port. The reviewed fixture pin is
+in memory through the pre-custody read. It consumes the provider stream in
+order using the existing node-readiness, chain-anchor and unconfirmed-block
+checks. The clean sequence requires separate readiness for verification and
+settlement, two absent lookups of the selected hash around the balance read,
+the payer frontier check, and one publication of the retained original. The
+declared subscription refusal selects polling. The final lookup must meet the
+confirmation threshold at the observer's selected inclusion position and
+exhaust the provider stream. The two RPC ports must differ from each other
+and from the provider's service port. The reviewed fixture pin is
 checked before the public-offer refusal process or either application launch.
 The runner starts one fixed fixture child with the verified transcript and a
 separate, independently pinned RPC TLS frame on private, regular descriptors.
