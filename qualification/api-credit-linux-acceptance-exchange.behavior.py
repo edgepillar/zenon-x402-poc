@@ -594,9 +594,11 @@ class ExchangeTests(unittest.TestCase):
         check_paths, check_sources, launch, save = (Mock() for _ in range(4))
         stdout = io.StringIO()
         selected_sys = SimpleNamespace(argv=argv, platform="darwin")
+        clock = SimpleNamespace(wall_ms=1001000, monotonic=10)
         with patch.dict(main.__globals__, {
                 "sys": selected_sys,
                 "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12),
+                "time": SimpleNamespace(monotonic=lambda: clock.monotonic, time_ns=lambda: clock.wall_ms * 1000000),
                 "optional_lstat": output_path,
                 "checked": read, "checked_stat": stat_file, "binary_pin": Mock(return_value=runtime),
                 "verify_sources": check_sources, "fixture_paths": check_paths, "bounded_stage": launch, "save": save,
@@ -608,6 +610,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(report["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
             self.assertEqual(report["executionMode"], "--execute-candidate")
             self.assertIsNone(report["retainedFundingReservedMs"])
+            self.assertIs(report["fundingWindowFitsAtCheck"], True)
             self.assertEqual(report["manifestPin"], pin(raw))
             self.assertEqual(report["sourcePinsSha256"], pin(encode(rows[::-1]))["sha256"])
             self.assertEqual(report["checkedTextFixtures"], len(text_inputs))
@@ -721,6 +724,21 @@ class ExchangeTests(unittest.TestCase):
 
             contents["manifest.private.json"] = raw
             argv[-1] = pin(raw)["sha256"]
+            for now_ms in (997999, 1004100, 1010000):
+                with self.subTest(now_ms=now_ms):
+                    clock.wall_ms = now_ms
+                    stdout.seek(0); stdout.truncate()
+                    stages = []
+                    main(stages.append)
+                    self.assertIs(json.loads(stdout.getvalue())["fundingWindowFitsAtCheck"], False)
+                    argv[1] = "--execute-candidate"
+                    with self.assertRaises(ValueError):
+                        main(stages.append)
+                    self.assertEqual(stages[-1], "FUNDING_WINDOW")
+                    argv[1] = "--check-candidate"
+            for operation in (mkdir, save, launch):
+                operation.assert_not_called()
+            clock.wall_ms = 1001000
             stdout.seek(0); stdout.truncate()
             output_path.side_effect = [None, SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)]
             with self.assertRaises(ValueError):
@@ -735,6 +753,18 @@ class ExchangeTests(unittest.TestCase):
                 main()
             mkdir.assert_called_once_with(mode=0o700)
             save.assert_not_called()
+            launch.assert_not_called()
+
+            mkdir.side_effect = None
+            def delay_input_receipt(*_args):
+                clock.monotonic += 4
+
+            save.side_effect = delay_input_receipt
+            stages = []
+            with self.assertRaises(ValueError):
+                main(stages.append)
+            self.assertEqual(stages[-2:], ["OUTPUT_RESERVATION", "FUNDING_WINDOW"])
+            save.assert_called_once()
             launch.assert_not_called()
 
     def test_retained_funding_budget_must_fit_before_writing_or_launching(self):
@@ -1756,7 +1786,15 @@ class ExchangeTests(unittest.TestCase):
                     "offerRefusalMarkerPin": pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"),
                 }
                 stages = []
-                preflight = Mock()
+                # Check an expiry that occurs during preflight rather than
+                # presenting a fixture that was already unusable at launch.
+                current_wall_ms = wall_ms - 1
+
+                def finish_preflight(*_args):
+                    nonlocal current_wall_ms
+                    current_wall_ms = wall_ms
+
+                preflight = Mock(side_effect=finish_preflight)
                 offer_probe = Mock(side_effect=RuntimeError("declared offer boundary"))
 
                 def verify_sources(*_args):
@@ -1766,7 +1804,7 @@ class ExchangeTests(unittest.TestCase):
                 with patch.dict(main.__globals__, {
                         "sys": SimpleNamespace(argv=argv, platform="linux"),
                         "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
-                        "time": SimpleNamespace(monotonic=lambda: clock.now, time_ns=lambda: wall_ms * 1000000),
+                        "time": SimpleNamespace(monotonic=lambda: clock.now, time_ns=lambda: current_wall_ms * 1000000),
                         "read_manifest": Mock(return_value=(manifest, {})), "binary_pin": Mock(return_value=runtime),
                         "optional_lstat": Mock(return_value=None),
                         "verify_sources": verify_sources, "read_fixture_inputs": Mock(return_value=(data, ())),

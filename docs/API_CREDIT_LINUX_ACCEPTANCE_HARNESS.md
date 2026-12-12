@@ -371,7 +371,12 @@ service and recovery. The total deadline must leave time
 beyond the funding allowance and service admission pause. The file check also
 rejects a declared purchase or attestation window that cannot fit the
 requested timing even at the earliest permitted start. This check uses the
-fixture times. Node preflight validates canonical encoding and fixture
+fixture times. The `fundingWindowFitsAtCheck` field separately reports
+whether the current wall clock permits the selected funding budget and
+admission pause. It can be false when all file pins match. Execution checks
+the current window before reserving output and again before launching Node
+preflight. Output preparation counts against the total deadline.
+Node preflight validates canonical encoding and fixture
 semantics and must return the same timing fields. Before starting the
 public-offer refusal probe, the parent checks that the attestation and
 purchase remain usable for the selected funding allowance and that the parent

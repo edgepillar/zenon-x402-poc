@@ -1533,6 +1533,8 @@ def main(mark_stage=lambda _stage: None):
         print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
                               "executionMode": execution_mode,
                               "retainedFundingReservedMs": retained_funding_reserved_ms,
+                              "fundingWindowFitsAtCheck": funding_window_covers_budget(
+                                  funding_window, time.time_ns() // 1000000, funding_budget_ms, BUYER_SERVICE_PAUSE_MS),
                               "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
                               "preflightPayloadBytes": len(payload),
                               "maximumProbePayloadBytes": probe_payload_bytes,
@@ -1540,12 +1542,17 @@ def main(mark_stage=lambda _stage: None):
                               "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
                               "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
         return
+    mark_stage("FUNDING_WINDOW")
+    deadline = time.monotonic() + manifest["totalMs"] / 1000
+    require_funding_admission(funding_window, funding_budget_ms, deadline, reserved_ms)
+    mark_stage("OUTPUT_RESERVATION")
     outdir.mkdir(mode=0o700)
     save(outdir / "inputs.private.json", input_selection)
     environment = acceptance_child_environment(node, scratch)
-    deadline = time.monotonic() + manifest["totalMs"] / 1000
     # Pure preflight precedes both TLS material and buyer credential. Its
     # text inputs are independent; no observed response selects a pin.
+    mark_stage("FUNDING_WINDOW")
+    require_funding_admission(funding_window, funding_budget_ms, deadline, reserved_ms)
     mark_stage("PREFLIGHT")
     bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight")
     del payload
