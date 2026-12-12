@@ -359,8 +359,11 @@ with their maximum deadline field and checks the child input limits of
 records these upper bounds for the selected inputs. Both ledger observations
 use the same input and limit. The runner requires 106 buyer command frames,
 105 reply frames and one recovery frame. Each frame is an LF-terminated UTF-8
-JSON object with unique member names. It also checks the deferred receipt
-placeholders for service and recovery. The total deadline must leave time
+JSON object with unique member names. The buyer command count, line sizes and
+total command and reply bytes must fit the selected buyer limits. Line sizes
+exclude the framing LF and totals include it. Recovery uses its separate
+4 KiB cap. The runner also checks the deferred receipt placeholders for
+service and recovery. The total deadline must leave time
 beyond the funding allowance and service admission pause. The Node preflight
 checks canonical encoding and fixture semantics. Before starting the public-offer refusal probe,
 the parent checks that the attestation and purchase remain usable for the

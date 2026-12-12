@@ -510,8 +510,10 @@ class ExchangeTests(unittest.TestCase):
         node = Path("/selected/node")
         files = scope["FILES"]
         text_inputs = {name: name.encode() for name in scope["CAPS"]}
-        text_inputs["runProfile"] = encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}})
+        text_inputs["runProfile"] = encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}, "limits": {}})
         text_inputs.update(buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]))
+        long_command = b'{"note":"' + "é".encode() * 130 + b'"}\n'
+        text_inputs["commands"] = long_command + text_inputs["commands"].partition(b"\n")[2]
         preflight_bytes = json.dumps({name: raw.decode("utf-8") for name, raw in text_inputs.items()},
                                      ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         contents = {files[name]: value for name, value in text_inputs.items()}
@@ -576,6 +578,34 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual({call.args[0].name for call in read.call_args_list}, set(contents))
             check_sources.assert_called_once_with(repo, rows)
             check_paths.assert_called_once_with(scratch, text_inputs)
+
+            exact_limits = {
+                "maxCommands": 106, "maxLineBytes": len(long_command) - 1,
+                "maxInputBytes": len(text_inputs["commands"]), "maxOutputBytes": len(text_inputs["runReplies"]),
+            }
+            valid_selection = ("--check-candidate", "exact", exact_limits)
+            refused_selections = [(mode, key, {**exact_limits, key: limit - 1})
+                                  for mode in ("--check-candidate", "--execute-candidate")
+                                  for key, limit in exact_limits.items()]
+            selected_sys.platform = "linux"
+            for mode, case, limits in (valid_selection, *refused_selections):
+                with self.subTest(mode=mode, limit=case):
+                    profile = json.loads(text_inputs["runProfile"])
+                    profile["limits"] = limits
+                    changed = encode(profile)
+                    new_manifest = json.loads(raw)
+                    new_manifest["fixturePins"]["runProfile"] = pin(changed)
+                    contents[files["runProfile"]] = changed
+                    contents["manifest.private.json"] = encode(new_manifest)
+                    argv[1], argv[-1] = mode, pin(contents["manifest.private.json"])["sha256"]
+                    if case == "exact":
+                        main()
+                    else:
+                        with self.assertRaises(ValueError):
+                            main()
+            contents[files["runProfile"]] = text_inputs["runProfile"]
+            contents["manifest.private.json"] = raw
+            argv[1], argv[-1] = "--check-candidate", pin(raw)["sha256"]
 
             for name in ("commands", "rpcFixture"):
                 with self.subTest(changed_fixture=name):
@@ -642,7 +672,7 @@ class ExchangeTests(unittest.TestCase):
         data = {
             **{name: b"fixture" for name in scope["CAPS"]},
             **buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]),
-            "runProfile": encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}}),
+            "runProfile": encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}, "limits": {}}),
             fixture: encode({"selection": {"commitmentMomentumHeight": 42},
                              "configuration": {"childTimeoutMs": 200},
                              "commitmentMomentumHash": "b" * 64}),
@@ -706,7 +736,7 @@ class ExchangeTests(unittest.TestCase):
         capture = scope["capture_buyer_transcript"]
         template = scope["EXECUTION_RECEIPT_TEMPLATE"]
         data = buyer_transcript_data(template)
-        commands, replies = capture(data)
+        commands, replies = capture(data, {})
         self.assertEqual((len(commands), len(replies)), (106, 105))
         self.assertEqual(commands[-1], CLOSE_COMMAND)
         self.assertEqual(b"".join(commands), data["commands"])
@@ -719,7 +749,7 @@ class ExchangeTests(unittest.TestCase):
             ("recoveryReply", data["recoveryReply"] * 2),
         ):
             with self.subTest(name=name), self.assertRaises(ValueError):
-                capture({**data, name: raw})
+                capture({**data, name: raw}, {})
 
     def test_buyer_transcript_rejects_malformed_object_frames(self):
         scope = runpy.run_path(str(HARNESS))
@@ -738,7 +768,7 @@ class ExchangeTests(unittest.TestCase):
         )
         for name, raw in variants:
             with self.subTest(name=name, invalid_frame=raw.partition(b"\n")[0][:30]), self.assertRaises(ValueError):
-                capture({**data, name: raw})
+                capture({**data, name: raw}, {})
 
     def test_acceptance_children_share_the_fixed_websocket_package_profile(self):
         environment = runpy.run_path(str(HARNESS))["acceptance_child_environment"]
@@ -1487,7 +1517,7 @@ class ExchangeTests(unittest.TestCase):
             with self.subTest(expires_at=expires_at, pin_seconds=pin_seconds):
                 clock.now = 10
                 data = {key: b"{}" for key in scope["CAPS"]}
-                data["runProfile"] = encode({"configuration": {"fundingOptions": {"deadlineMs": 100}},
+                data["runProfile"] = encode({"configuration": {"fundingOptions": {"deadlineMs": 100}}, "limits": {},
                                              "purchaseExpectationJson": encode({"terms": {"expiresAt": expires_at}}).decode()})
                 data["providerProfile"] = encode({"serviceStore": {"maxStateBytes": 1000}})
                 fixture_pin = pin(data["rpcFixture"])

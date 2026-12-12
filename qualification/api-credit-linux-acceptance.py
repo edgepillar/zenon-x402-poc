@@ -991,20 +991,32 @@ def reject_json_constant(_value):
     raise ValueError("Non-JSON numeric constant")
 
 
-def capture_jsonl_object_frames(raw, count):
+def capture_jsonl_object_frames(raw, count, line_bytes):
     require(raw.endswith(b"\n") and raw.count(b"\n") == count and b"\r" not in raw)
     frames = raw.splitlines(keepends=True)
     for frame in frames:
+        require(len(frame) - 1 <= line_bytes)
         value = json.loads(frame.decode("utf-8"), object_pairs_hook=unique_json_members,
                            parse_constant=reject_json_constant)
         require(type(value) is dict)
     return frames
 
 
-def capture_buyer_transcript(data):
-    commands = capture_jsonl_object_frames(data["commands"], BUYER_REPLY_FRAMES + 1)
-    replies = capture_jsonl_object_frames(data["runReplies"], BUYER_REPLY_FRAMES)
-    recovery, = capture_jsonl_object_frames(data["recoveryReply"], 1)
+def capture_buyer_transcript(data, limits):
+    # Match the fixed API-credit buyer's transport defaults and byte units.
+    # Canonical profile and command admission still belong to Node preflight.
+    require(type(limits) is dict)
+    command_count = limits.get("maxCommands", 128)
+    line_bytes = limits.get("maxLineBytes", 262144)
+    input_bytes = limits.get("maxInputBytes", 1048576)
+    output_bytes = limits.get("maxOutputBytes", 1048576)
+    require(type(command_count) is int and BUYER_REPLY_FRAMES + 1 <= command_count <= 128
+            and type(line_bytes) is int and 256 <= line_bytes <= 262144
+            and type(input_bytes) is int and max(line_bytes, len(data["commands"])) <= input_bytes <= CAPS["commands"]
+            and type(output_bytes) is int and max(line_bytes, len(data["runReplies"])) <= output_bytes <= CAPS["runReplies"])
+    commands = capture_jsonl_object_frames(data["commands"], BUYER_REPLY_FRAMES + 1, line_bytes)
+    replies = capture_jsonl_object_frames(data["runReplies"], BUYER_REPLY_FRAMES, line_bytes)
+    recovery, = capture_jsonl_object_frames(data["recoveryReply"], 1, CAPS["recoveryReply"] - 1)
     require_unanswered_buyer_close(commands, replies)
     require_buyer_receipt_templates(replies)
     require(recovery.count(EXECUTION_RECEIPT_TEMPLATE) == 2)
@@ -1468,7 +1480,7 @@ def main(mark_stage=lambda _stage: None):
     require(manifest["totalMs"] > reserved_ms)
     preflight_inputs = {name: data[name] for name in CAPS}
     payload = encode_preflight_payload(preflight_inputs)
-    commands, expected = capture_buyer_transcript(data)
+    commands, expected = capture_buyer_transcript(data, run_profile["limits"])
     observer_selection = {key: data[key].decode("utf-8") for key in OBSERVER_INPUT}
     ledger_selection = {key: data[key].decode("utf-8") for key in PROVIDER_INPUT}
     negative_selection = {**ledger_selection, "negativeProfile": data["negativeProfile"].decode("utf-8")}
