@@ -310,6 +310,117 @@ test('hydrate validates identities and returns a detached canonical frozen state
   }
 });
 
+test('only unchanged frozen executions survive insertion, replacement and recovery by reference', () => {
+  const b = fenced(create(), request('b')).fence;
+  const original = JSON.stringify(b);
+  const a = prepare(b.state, request('a'));
+  const c = prepare(a.state, request('c'));
+  assert.notEqual(a.state.executions, b.state.executions);
+  assert.equal(a.state.executions[1], b.state.executions[0]);
+  assert.equal(c.state.executions[0], a.state.executions[0]);
+  assert.equal(c.state.executions[1], b.state.executions[0]);
+
+  const done = completeServiceCreditExecution({
+    state: c.state, executionId: b.execution.executionId, resultCommitment: SHA_C, wallClockNowMs: 10_002,
+  });
+  assert.equal(done.state.executions[0], c.state.executions[0]);
+  assert.notEqual(done.state.executions[1], c.state.executions[1]);
+  assert.equal(done.state.executions[2], c.state.executions[2]);
+  const recovered = recoverServiceCreditExecutions({ state: done.state, wallClockNowMs: 10_003 });
+  assert.equal(recovered.noInvocationCount, 2);
+  assert.notEqual(recovered.state.executions[0], done.state.executions[0]);
+  assert.equal(recovered.state.executions[1], done.state.executions[1]);
+  assert.notEqual(recovered.state.executions[2], done.state.executions[2]);
+  assert.equal(JSON.stringify(b), original);
+  assertDeepFrozen(recovered);
+});
+
+test('replays reuse only normalized state and keep separate execution receipts', () => {
+  const { state, execution } = fenced(create()).fence;
+  const executionId = execution.executionId;
+  const repeatFence = fenceServiceCreditExecution({ state, executionId, wallClockNowMs: 10_002 });
+  assert.equal(repeatFence.fenceTransitionCandidate.state, state);
+  assertDeepFrozen(repeatFence);
+  const unknown = markServiceCreditExecutionUnknown({ state, executionId, reason: 'DISCONNECTED' });
+  const sealed = unknown.state;
+  for (const replay of [
+    prepare(sealed),
+    fenceServiceCreditExecution({ state: sealed, executionId, wallClockNowMs: 10_003 }).fenceTransitionCandidate,
+    markServiceCreditExecutionUnknown({ state: sealed, executionId, reason: 'DISCONNECTED' }),
+    completeServiceCreditExecution({ state: sealed, executionId, wallClockNowMs: null, resultCommitment: SHA_C }),
+  ]) {
+    assert.equal(replay.state, sealed);
+    assert.deepEqual(replay.execution, sealed.executions[0]);
+    assert.notEqual(replay.execution, sealed.executions[0]);
+    assert.notEqual(replay.execution.request, sealed.executions[0].request);
+    assertDeepFrozen(replay);
+  }
+  const idle = recoverServiceCreditExecutions({ state: sealed, wallClockNowMs: 10_004 });
+  assert.equal(idle.state, sealed);
+  assertDeepFrozen(idle);
+});
+
+test('external frozen lookalikes are revalidated and hydration never borrows records', () => {
+  const { state } = fenced(create()).fence;
+  const external = Object.freeze(structuredClone(state));
+  for (const [source, detached] of [
+    [state, hydrateServiceCreditExecutionContract(state)],
+    [external, prepare(external).state],
+  ]) {
+    assert.deepEqual(detached, state);
+    assert.notEqual(detached, source);
+    assert.notEqual(detached.policy, source.policy);
+    assert.notEqual(detached.executions[0], source.executions[0]);
+    assert.notEqual(detached.executions[0].request, source.executions[0].request);
+    assert.notEqual(detached.executions[0].policy, source.executions[0].policy);
+    assertDeepFrozen(detached);
+  }
+  external.executions[0].request.costUnits += 1;
+  Object.freeze(external.executions[0]);
+  errorCode(() => prepare(external), 'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_STATE');
+});
+
+test('100 requests and their replays preserve the original serialized transition history', () => {
+  // This digest covers the complete output of each step before record reuse.
+  const history = createHash('sha256');
+  const seen = new WeakSet();
+  let state = create({ capacity: 100 });
+  function capture(result, expectedNew) {
+    history.update(JSON.stringify(result));
+    state = result.state;
+    let added = 0;
+    for (const record of state.executions) {
+      if (seen.has(record)) continue;
+      seen.add(record);
+      added += 1;
+    }
+    assert.equal(added, expectedNew);
+  }
+  // Exercise insertion throughout the sorted history, including its beginning.
+  const item = index => request(`request.contract.${String((index * 37) % 100).padStart(3, '0')}`);
+  for (let i = 0; i < 100; i += 1) {
+    const prepared = prepare(state, item(i));
+    capture(prepared, 1);
+    const executionId = prepared.execution.executionId;
+    const candidate = fenceServiceCreditExecution({ state, executionId, wallClockNowMs: 10_001 });
+    capture(candidate.fenceTransitionCandidate, 1);
+    capture(completeServiceCreditExecution({
+      state, executionId, resultCommitment: SHA_C, wallClockNowMs: 10_002,
+    }), 1);
+  }
+  for (let i = 0; i < 100; i += 1) {
+    const replay = prepare(state, item(i));
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.execution.terminalClassification, 'SUCCEEDED');
+    capture(replay, 0);
+  }
+  const idle = recoverServiceCreditExecutions({ state, wallClockNowMs: 11_000 });
+  assert.equal(idle.transitioned, false);
+  history.update(JSON.stringify(idle));
+  history.update(JSON.stringify(hydrateServiceCreditExecutionContract(state)));
+  assert.equal(history.digest('hex'), 'f060f586aed5430b7d2981496bac453cf3c4d74b9d30728e1e61dca6e84c24c2');
+});
+
 test('prepare binds the complete request, policy, duration, deadline, and never authorizes invocation', () => {
   const initial = create();
   const outcome = prepare(initial);
@@ -515,7 +626,7 @@ test('success wins immutably and later uncertainty cannot downgrade or seal it',
   });
   assert.equal(later.transitioned, false);
   assert.equal(later.winner, 'SUCCEEDED');
-  assert.deepEqual(later.state, success.state);
+  assert.equal(later.state, success.state);
 
   const replay = completeServiceCreditExecution({
     state: success.state,
@@ -525,6 +636,7 @@ test('success wins immutably and later uncertainty cannot downgrade or seal it',
   });
   assert.equal(replay.transitioned, false);
   assert.equal(replay.winner, 'SUCCEEDED');
+  assert.equal(replay.state, success.state);
   errorCode(
     () => completeServiceCreditExecution({
       state: success.state,
@@ -730,6 +842,33 @@ test('multiple fenced records recover deterministically under one global seal', 
   const expectedTrigger = recovered.state.executions[0].executionId;
   assert.equal(recovered.state.generation.seal.executionId, expectedTrigger);
   assert.equal(recovered.state.generation.seal.reason, 'RESTART_LOST_CONTROL');
+});
+
+test('hydration requires a seal matching the same unknown execution and reason', () => {
+  const first = fenced(create(), request('b')).fence;
+  const both = fenced(first.state, request('a')).fence;
+  const sealed = markServiceCreditExecutionUnknown({
+    state: both.state, executionId: first.execution.executionId, reason: 'DISCONNECTED',
+  });
+  const recovered = recoverServiceCreditExecutions({ state: sealed.state, wallClockNowMs: 10_003 });
+  const state = recovered.state;
+  assert.equal(state.executions[1], sealed.state.executions[1]);
+  assert.equal(state.generation.seal.executionId, state.executions[1].executionId);
+  assert.deepEqual(hydrateServiceCreditExecutionContract(state), state);
+  for (const mutate of [
+    value => { value.generation.seal.executionId = value.executions[0].executionId; },
+    value => { value.generation.seal.reason = value.executions[0].uncertaintyReason; },
+    value => { value.generation.seal.executionId = SHA_C; },
+    value => { value.generation = both.state.generation; },
+    value => { value.executions = both.state.executions; },
+  ]) {
+    const invalid = structuredClone(state);
+    mutate(invalid);
+    errorCode(
+      () => hydrateServiceCreditExecutionContract(invalid),
+      'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_STATE',
+    );
+  }
 });
 
 test('capacity saturation fails closed without mutation or compaction', () => {

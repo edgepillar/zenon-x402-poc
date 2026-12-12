@@ -500,12 +500,13 @@ function normalizeExecution(value, ledgerId, generationId, rootPolicy, code) {
     fail(code);
   }
 
-  return {
+  // Both nested records were rebuilt from validated primitive fields above.
+  return OBJECT_FREEZE({
     executionVersion: EXECUTION_VERSION,
     executionId: input.executionId,
     generationId,
-    request,
-    policy,
+    request: OBJECT_FREEZE(request),
+    policy: OBJECT_FREEZE(policy),
     selectedDurationMs: input.selectedDurationMs,
     wallClockStartMs: input.wallClockStartMs,
     wallClockDeadlineMs: input.wallClockDeadlineMs,
@@ -514,7 +515,7 @@ function normalizeExecution(value, ledgerId, generationId, rootPolicy, code) {
     terminalReason: input.terminalReason,
     resultCommitment: input.resultCommitment,
     uncertaintyReason: input.uncertaintyReason,
-  };
+  });
 }
 
 function normalizeState(value, previousState) {
@@ -560,6 +561,8 @@ function normalizeState(value, previousState) {
   const executions = [];
   const requestKeys = new SET_CONSTRUCTOR();
   const executionIds = new SET_CONSTRUCTOR();
+  let hasUnknown = false;
+  let sealMatched = false;
   let prior = null;
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index];
@@ -577,51 +580,44 @@ function normalizeState(value, previousState) {
     }
     setAdd(requestKeys, key);
     setAdd(executionIds, execution.executionId);
+    if (execution.terminalClassification === 'OUTCOME_UNKNOWN') {
+      hasUnknown = true;
+      if (
+        seal !== null
+        && execution.executionId === seal.executionId
+        && execution.uncertaintyReason === seal.reason
+      ) {
+        sealMatched = true;
+      }
+    }
     appendArrayValue(executions, execution);
     prior = execution;
   }
-  let unknownCount = 0;
-  for (let index = 0; index < executions.length; index += 1) {
-    if (executions[index].terminalClassification === 'OUTCOME_UNKNOWN') unknownCount += 1;
-  }
-  if (unknownCount === 0 && generationInput.state !== 'OPEN') fail(code);
-  if (unknownCount > 0 && generationInput.state !== 'SEALED') fail(code);
-  if (seal !== null) {
-    let trigger = null;
-    for (let index = 0; index < executions.length; index += 1) {
-      if (executions[index].executionId === seal.executionId) {
-        trigger = executions[index];
-        break;
-      }
-    }
-    if (
-      !trigger
-      || trigger.terminalClassification !== 'OUTCOME_UNKNOWN'
-      || trigger.uncertaintyReason !== seal.reason
-    ) {
-      fail(code);
-    }
-  }
-  const state = snapshot({
+  if (hasUnknown !== (generationInput.state === 'SEALED')) fail(code);
+  if (seal !== null && !sealMatched) fail(code);
+
+  // Freeze the new container without recursively copying the validated history.
+  const state = OBJECT_FREEZE({
     contractVersion: CONTRACT_VERSION,
     ledgerId: input.ledgerId,
-    policy,
+    policy: OBJECT_FREEZE(policy),
     capacity: input.capacity,
-    generation: {
+    generation: OBJECT_FREEZE({
       generationVersion: GENERATION_VERSION,
       generationId: expectedGenerationId,
       sequence: 1,
       state: generationInput.state,
-      seal,
-    },
-    executions,
+      seal: seal === null ? null : OBJECT_FREEZE(seal),
+    }),
+    executions: OBJECT_FREEZE(executions),
   });
   REFLECT_APPLY(WEAK_SET_ADD, NORMALIZED_STATES, [state]);
   return state;
 }
 
 function checkedState(value) {
-  // A transition can borrow the exact immutable snapshot from hydration.
+  // Only this module's immutable states can be returned unchanged on replay.
+  // External values, including frozen copies, always go through normalization.
   return REFLECT_APPLY(WEAK_SET_HAS, NORMALIZED_STATES, [value])
     ? value
     : normalizeState(value);
@@ -742,7 +738,7 @@ export function prepareServiceCreditExecution(options) {
     ) {
       fail(CODE.conflict);
     }
-    return snapshot({ state, execution: existing, replayed: true });
+    return OBJECT_FREEZE({ state, execution: snapshot(existing), replayed: true });
   }
   if (!sameJson(policy, state.policy)) fail(CODE.conflict);
   if (state.generation.state === 'SEALED') fail(CODE.sealed);
@@ -795,14 +791,9 @@ export function fenceServiceCreditExecution(options) {
   const state = checkedState(input.state);
   if (!nonnegativeSafeInteger(input.wallClockNowMs)) fail(CODE.invalidInput);
   const execution = findExecution(state, input.executionId);
-  if (execution.terminalClassification !== 'NONE') {
-    return snapshot({
-      fenceTransitionCandidate: { state, execution },
-    });
-  }
-  if (execution.fencePhase === 'MAY_HAVE_STARTED') {
-    return snapshot({
-      fenceTransitionCandidate: { state, execution },
+  if (execution.terminalClassification !== 'NONE' || execution.fencePhase === 'MAY_HAVE_STARTED') {
+    return OBJECT_FREEZE({
+      fenceTransitionCandidate: OBJECT_FREEZE({ state, execution: snapshot(execution) }),
     });
   }
   if (state.generation.state === 'SEALED') fail(CODE.sealed);
@@ -842,6 +833,15 @@ export function commitServiceCreditExecutionResult(cachedResult) {
   return sha256(STORED_RESULT_DOMAIN, result);
 }
 
+function terminalReplay(state, execution) {
+  return OBJECT_FREEZE({
+    state,
+    execution: snapshot(execution),
+    transitioned: false,
+    winner: execution.terminalClassification,
+  });
+}
+
 export function completeServiceCreditExecution(options) {
   if (arguments.length !== 1) fail(CODE.invalidInput);
   const input = exactDataObject(options, COMPLETE_KEYS, CODE.invalidInput);
@@ -859,10 +859,10 @@ export function completeServiceCreditExecution(options) {
   const execution = findExecution(state, input.executionId);
   if (execution.terminalClassification === 'SUCCEEDED') {
     if (execution.resultCommitment !== input.resultCommitment) fail(CODE.conflict);
-    return snapshot({ state, execution, transitioned: false, winner: 'SUCCEEDED' });
+    return terminalReplay(state, execution);
   }
   if (execution.terminalClassification === 'OUTCOME_UNKNOWN') {
-    return snapshot({ state, execution, transitioned: false, winner: 'OUTCOME_UNKNOWN' });
+    return terminalReplay(state, execution);
   }
   if (
     execution.terminalClassification !== 'NONE'
@@ -924,11 +924,11 @@ export function markServiceCreditExecutionUnknown(options) {
   }
   const execution = findExecution(state, input.executionId);
   if (execution.terminalClassification === 'SUCCEEDED') {
-    return snapshot({ state, execution, transitioned: false, winner: 'SUCCEEDED' });
+    return terminalReplay(state, execution);
   }
   if (execution.terminalClassification === 'OUTCOME_UNKNOWN') {
     if (execution.uncertaintyReason !== input.reason) fail(CODE.conflict);
-    return snapshot({ state, execution, transitioned: false, winner: 'OUTCOME_UNKNOWN' });
+    return terminalReplay(state, execution);
   }
   if (
     execution.terminalClassification !== 'NONE'
@@ -991,7 +991,7 @@ export function recoverServiceCreditExecutions(options) {
     setArrayValue(executions, index, replacement);
   }
   if (noInvocationCount === 0 && outcomeUnknownCount === 0) {
-    return snapshot({ state, transitioned: false, noInvocationCount: 0, outcomeUnknownCount: 0 });
+    return OBJECT_FREEZE({ state, transitioned: false, noInvocationCount: 0, outcomeUnknownCount: 0 });
   }
   const generation = state.generation.state === 'OPEN' && trigger !== null
     ? sealFor(trigger, trigger.uncertaintyReason)
