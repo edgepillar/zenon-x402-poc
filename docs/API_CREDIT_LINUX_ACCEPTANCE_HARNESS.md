@@ -350,17 +350,27 @@ source plan before emitting the version-11 manifest. It leaves the runtime and
 fixture files unopened. Review the emitted manifest digest for the separate
 candidate file check and later execution.
 
-## Recovery contract checks
+## Recovery contracts and Linux behavior checks
 
 Run the seven contract suites and the simulated exchange with
 `bash scripts/test-native-integration.sh recovery-contracts`. The launcher
-runs each Node suite in a separate process with SQLite disabled. The first
-suite requires all three checks of the per-instance SQLite open state
-using a mock database. The Python suite uses declared process and
-descriptor ports. Its receipt passes only
-when all selected cases run and pass, with zero skips or expected failures.
+runs each Node suite in a separate process with SQLite disabled. Each suite
+has its own minimum passing count, so additional tests in one suite cannot
+mask a missing group in another. The counts are 3 for mock SQLite open
+state, 11 for payer ownership, 15 for ledger ownership, 18 for intake,
+5 for spending, 10 for V2 preparation and 71 for SPV commitments.
+The Python exchange uses declared process and descriptor ports. Its receipt
+requires at least 64 cases with zero skips, failures or expected failures.
 The launcher checks that Python is at least 3.10 before starting any suite.
 Use the Node version specified by the selected workflow when reproducing hosted evidence.
+
+Run the Linux behavior checks with
+`bash scripts/test-native-integration.sh linux-behavior`. They use declared
+data for CLI preflight (40 cases), ledger (32), spending (29), signer
+history (29), provider lifecycle (37), service refusal (36) and public
+offer refusal (21). Each suite must exit successfully and report at least
+its listed count with distinct passing case IDs and zero native executions.
+These checks do not start the Linux acceptance processes or establish G1.
 
 The automatic integration workflow selects one contention round, durable
 SQLite and loopback tests, and the recovery contract checks for PRs to
@@ -373,7 +383,9 @@ dependencies and checks the source tree before and after the run.
 Only that job fetches full history, so the catalog verifier can read the
 observation's pinned baseline. Before the contracts, it runs
 `node scripts/check-current-api-credit-baseline.mjs --check-candidate "$SOURCE_REVISION"`.
-Its tree receipt requires both the candidate check and the contracts to pass.
+Its tree receipt requires the candidate check and the contracts to pass.
+The automatic profile also requires all seven Linux behavior suites before
+issuing that receipt. The recovery-only label keeps its existing selection.
 The candidate check parses static relative imports separately for each role.
 It does not evaluate the application or refresh the published observation.
 

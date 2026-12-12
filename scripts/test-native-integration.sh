@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {source-tree|test [NODE_OPTIONS] FILE...|sqlite-store|contention-smoke|contention|recovery-contracts|demos}' >&2
+  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {source-tree|test [NODE_OPTIONS] FILE...|sqlite-store|contention-smoke|contention|recovery-contracts|linux-behavior|demos}' >&2
   exit 2
 }
 
@@ -162,41 +162,98 @@ run_required_tests() {
   '
 }
 
+run_recovery_suite() {
+  printf 'Recovery contract suite %s\n' "$2"
+  run_required_tests stream "$1" --no-experimental-sqlite --test-isolation=none "$2"
+}
+
 run_required_recovery_contracts() {
-  local suite transcript
   python3 -I -S -B -c '
 import sys
 
 if sys.version_info < (3, 10):
     sys.exit("The simulated transcript requires Python 3.10 or later.")
 '
-  # Each suite gets its own process for its module hooks and mocked ports.
-  run_required_tests stream 3 --no-experimental-sqlite --test-isolation=none \
-    test/sqlite-database-open-state.test.mjs
-  for suite in \
-    test/payer-v6-read-only-ownership.test.mjs \
-    test/service-credit-sqlite-read-only-ownership.test.mjs \
-    test/zenon-funding-intake-official-read.test.mjs \
-    test/original-funding-spending-inspection-transaction.test.mjs \
-    test/service-credit-execution-preparation-owner.test.mjs \
-    test/funding-spv-commitment-expectations.test.js; do
-    printf 'Recovery contract suite %s\n' "$suite"
-    run_required_tests stream 1 --no-experimental-sqlite --test-isolation=none "$suite"
-  done
+  # Isolate module hooks and require each suite to meet its own minimum.
+  run_recovery_suite 3 test/sqlite-database-open-state.test.mjs
+  run_recovery_suite 11 test/payer-v6-read-only-ownership.test.mjs
+  run_recovery_suite 15 test/service-credit-sqlite-read-only-ownership.test.mjs
+  run_recovery_suite 18 test/zenon-funding-intake-official-read.test.mjs
+  run_recovery_suite 5 test/original-funding-spending-inspection-transaction.test.mjs
+  run_recovery_suite 10 test/service-credit-execution-preparation-owner.test.mjs
+  run_recovery_suite 71 test/funding-spv-commitment-expectations.test.js
 
-  transcript=$(python3 -I -S -B qualification/api-credit-linux-acceptance-exchange.behavior.py)
+  python3 -I -S -B qualification/api-credit-linux-acceptance-exchange.behavior.py |
+    check_behavior_receipt exchange 64 SIMULATED_TRANSCRIPT
+}
+
+check_behavior_receipt() {
+  # Summarize validated stdout only. pipefail also checks the producer exit.
   python3 -I -S -B -c '
 import json
 import sys
 
-receipt = json.load(sys.stdin)
-if (type(receipt) is not dict or set(receipt) != {"scope", "cases", "passed", "nativeExecutions"}
-    or receipt["scope"] != "SIMULATED_TRANSCRIPT" or receipt["passed"] is not True
-    or type(receipt["cases"]) is not int or receipt["cases"] <= 0
-    or type(receipt["nativeExecutions"]) is not int or receipt["nativeExecutions"] != 0):
-    sys.exit("The transcript suite did not report a complete passing receipt.")
-print(json.dumps(receipt))
-' <<< "$transcript"
+def invalid_constant(_):
+    raise ValueError
+
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+suite, minimum, qualification = sys.argv[1:]
+raw = sys.stdin.buffer.read(65537)
+if len(raw) > 65536:
+    sys.exit(f"{suite} exceeded the 64 KiB receipt limit.")
+try:
+    result = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=invalid_constant)
+except (ValueError, RecursionError):
+    sys.exit(f"{suite} did not return one valid JSON receipt.")
+
+if suite == "exchange":
+    if (type(result) is not dict or set(result) != {"scope", "cases", "passed", "nativeExecutions"}
+        or result["scope"] != qualification or result["passed"] is not True
+        or type(result["cases"]) is not int or result["cases"] < int(minimum)
+        or type(result["nativeExecutions"]) is not int or result["nativeExecutions"] != 0):
+        sys.exit("The transcript suite did not report a complete passing receipt.")
+    print(json.dumps(result))
+    sys.exit(0)
+
+zero = ["failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures", "sockets",
+        "nonceSearches", "nodeChildren", "actualPrepare"]
+if suite == "provider":
+    zero.extend(["pythonHarnessExecutions", "installedSDKOrCoreEvaluation"])
+if (type(result) is not dict or result.get("qualification") != qualification
+    or any(type(result.get(k)) is not int or result[k] != 0 for k in zero)
+    or type(result.get("passed")) is not int or result["passed"] < int(minimum)
+    or type(result.get("cases")) is not list or len(result["cases"]) != result["passed"]):
+    sys.exit(f"{suite} requires at least {minimum} passing DATA cases and zero native executions.")
+seen = set()
+for index, case in enumerate(result["cases"], 1):
+    if (type(case) is not dict or set(case) != {"id", "status"} or case["status"] != "PASS"
+        or type(case["id"]) is not str or not case["id"].strip() or case["id"] in seen):
+        sys.exit(f"{suite} reported an invalid or duplicate result at case {index}.")
+    seen.add(case["id"])
+print(f"{suite} passed {len(seen)} DATA cases.")
+' "$@"
+}
+
+run_linux_behavior_suite() {
+  local suite=$1
+  printf 'Linux behavior suite %s\n' "$suite"
+  node --no-experimental-sqlite --permission --allow-fs-read="$PWD/src" --allow-fs-read="$PWD/qualification" \
+    "qualification/api-credit-linux-$suite.behavior.mjs" | check_behavior_receipt "$@"
+}
+
+run_required_linux_behavior() {
+  run_linux_behavior_suite acceptance 40 G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA
+  run_linux_behavior_suite ledger 32 G1_LINUX_LEDGER_ACCEPTANCE_DATA
+  run_linux_behavior_suite budget 29 G1_LINUX_SPENDING_ACCEPTANCE_DATA
+  run_linux_behavior_suite signer 29 G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA
+  run_linux_behavior_suite provider 37 G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA
+  run_linux_behavior_suite negative 36 G1_LINUX_SERVICE_NEGATIVE_DATA
+  run_linux_behavior_suite offer-refusal 21 G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA
 }
 
 run_required_contention() {
@@ -251,6 +308,10 @@ case ${1:-} in
   recovery-contracts)
     [[ $# == 1 ]] || usage
     run_required_recovery_contracts
+    ;;
+  linux-behavior)
+    [[ $# == 1 ]] || usage
+    run_required_linux_behavior
     ;;
   demos)
     [[ $# == 1 ]] || usage

@@ -147,13 +147,20 @@ jobs:
         id: recovery
         run: bash scripts/test-native-integration.sh recovery-contracts
 
+      - name: Run Linux API credit behavior checks with declared data
+        id: linux_behavior
+        if: inputs.profile == 'automatic'
+        run: bash scripts/test-native-integration.sh linux-behavior
+
       - name: Verify the checkout after the recovery contracts
         id: recovery_verified
         if: ${{ !cancelled() && steps.recovery_source.outcome == 'success' }}
         shell: bash
         env:
           EXPECTED_TREE: ${{ steps.recovery_source.outputs.source_tree }}
-          RECOVERY_COMPLETE: ${{ steps.candidate.outcome == 'success' && steps.recovery.outcome == 'success' }}
+          RECOVERY_COMPLETE: >-
+            ${{ steps.candidate.outcome == 'success' && steps.recovery.outcome == 'success' &&
+            (inputs.profile == 'recovery-contracts' || steps.linux_behavior.outcome == 'success') }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
