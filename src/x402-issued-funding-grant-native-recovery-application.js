@@ -15,7 +15,7 @@ import { createServiceCreditBoundedNodeHttpsServerFactory } from './service-cred
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply;
 const INTAKE=ZenonFundingIntakeSqliteStore.prototype,SERVICE=ServiceCreditSqliteStore.prototype;
-const LOAD=D(INTAKE,'loadBound').value,GET=D(SERVICE,'getGrant').value;
+const GET=D(SERVICE,'getGrant').value;
 const BOUND_SNAPSHOT=D(INTAKE,'readBoundOfficialSnapshot').value;
 const ORIGINAL=D(SERVICE,'readOriginalFundingGrant').value;
 const CLOCK=hrtime.bigint,SCHEDULE=setTimeout,CANCEL=clearTimeout;
@@ -27,6 +27,10 @@ function exact(value,keys){
 function brand(value,prototype,name,method){
   if(value===null||typeof value!=='object'||types.isProxy(value)||Object.getPrototypeOf(value)!==prototype
       ||Object.hasOwn(value,name)||D(prototype,name)?.value!==method)throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_STORE');
+}
+function readBoundSnapshot(store) {
+  brand(store, INTAKE, 'readBoundOfficialSnapshot', BOUND_SNAPSHOT);
+  return A(BOUND_SNAPSHOT, store, []);
 }
 /** Fixed native factories only. Explicit pinned history restore. Both SQL stores are borrowed; activation stays
  * external and explicit. Never reopen, replace or force-close a held owner. */
@@ -46,10 +50,7 @@ export async function restoreIssuedFundingGrantNativeApplication(options){
   const nativeServerFactory=F((settings,callbacks)=>createServiceCreditBoundedNodeHttpsServerFactory(F({bind,tlsMaterial}))(settings,callbacks));
   const transport=F({origin:t.origin,generation:t.generation,limits:t.limits,deadlineRuntime:F({schedule,cancel}),httpsServerFactory:nativeServerFactory});
   const service=F({...s,deadlineRuntime:F({monotonicNowNs:F(()=>A(CLOCK,hrtime,[])),schedule,cancel})});
-  const readBoundOfficialSnapshot=F(()=>{
-    brand(i.store,INTAKE,'readBoundOfficialSnapshot',BOUND_SNAPSHOT);
-    return A(BOUND_SNAPSHOT,i.store,[]);
-  });
+  const readBoundOfficialSnapshot=F(()=>readBoundSnapshot(i.store));
   const root=await restoreIssuedFundingGrantApplicationCore(F({funding,service,transport,recovery}),F({
     createFunding:F(async c=>{
       const i=c.funding.intake;
@@ -62,8 +63,8 @@ export async function restoreIssuedFundingGrantNativeApplication(options){
     createIngress:F((c,route)=>createServiceCreditBoundedHttpsIngressOwnerForIssuedFundingGrant({...c,httpsServerFactory:nativeServerFactory},route)),
     createServiceSession:F(c=>createDurableServiceCreditHttpSession(c)),
     createQueryDownstream:F((store,route)=>createOriginalFundingGrantNativeHttpDownstream(store,route)),
-    validateStores:F((intake,service)=>{brand(intake,INTAKE,'loadBound',LOAD);brand(intake,INTAKE,'readBoundOfficialSnapshot',BOUND_SNAPSHOT);brand(service,SERVICE,'getGrant',GET);brand(service,SERVICE,'readOriginalFundingGrant',ORIGINAL);}),
-    loadBound:F(store=>{brand(store,INTAKE,'loadBound',LOAD);return A(LOAD,store,[]);}),
+    validateStores:F((intake,service)=>{brand(intake,INTAKE,'readBoundOfficialSnapshot',BOUND_SNAPSHOT);brand(service,SERVICE,'getGrant',GET);brand(service,SERVICE,'readOriginalFundingGrant',ORIGINAL);}),
+    loadBound:F(store=>readBoundSnapshot(store).rows),
     readCommittedGrant:F((store,id)=>{brand(store,SERVICE,'getGrant',GET);return A(GET,store,[id]);}),
   }));
   let admission;
