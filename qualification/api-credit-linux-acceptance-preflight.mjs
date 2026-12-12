@@ -12,7 +12,10 @@ import {
   parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest,
   verifyZenonFundingProviderAttestationEnvelope,
 } from '../src/service-credit-zenon-funding-provider-attestation.js';
-import { captureApiCreditOfferRefusalAcceptanceSelection } from './api-credit-linux-offer-refusal-contract.mjs';
+import { captureApiCreditOfferRefusalAcceptanceSelection,
+  apiCreditOfferRefusalNegativeSelection } from './api-credit-linux-offer-refusal-contract.mjs';
+import { apiCreditNegativeAcceptanceProviderSelection } from './api-credit-linux-negative-contract.mjs';
+import { apiCreditFundingAckLossCutpointPin } from './api-credit-linux-provider-contract.mjs';
 import {
   predictFixtureGrantIdentity, predictFixtureObserverIdentity, replayFixtureObserverCandidate,
   requireFixtureObserverCandidate, requireFixtureObserverIdentity, selectObserverPreparation,
@@ -50,7 +53,8 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   try {
     const nowEpochSeconds = Math.floor(nowMs / 1000);
     const { observerPreparation, observerSteps, ...base } = input;
-    const { summary } = captureApiCreditOfferRefusalAcceptanceSelection(base);
+    const acceptance = captureApiCreditOfferRefusalAcceptanceSelection(base);
+    const { summary } = acceptance;
     const { providerProfile, providerActivation } = base;
 
     stage = 'OBSERVER';
@@ -90,7 +94,10 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
       bytes: Buffer.byteLength(observerPreparation),
       sha256: createHash('sha256').update(observerPreparation).digest('hex'),
     };
-    return { ...summary, observerPreparationPin, predictedGrantId: predicted.grantId,
+    stage = 'FUNDING_ACK_LOSS_SELECTION';
+    const provider = apiCreditNegativeAcceptanceProviderSelection(apiCreditOfferRefusalNegativeSelection(acceptance));
+    const fundingAckLossCutpointPin = apiCreditFundingAckLossCutpointPin(provider);
+    return { ...summary, observerPreparationPin, fundingAckLossCutpointPin, predictedGrantId: predicted.grantId,
       observerRecordIdentityMatched: true, observerCandidateMatched: observerSteps !== undefined,
       fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt },
       originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,

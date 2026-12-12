@@ -19,6 +19,9 @@ import { decodeApiCreditFundingInspectionProfile, consumeApiCreditFundingInspect
 import { runApiCreditFundingSnapshotInspection } from '../src/api-credit-funding-inspection-owner.js';
 import { captureApiCreditHandoffRefusalLedger } from './api-credit-linux-ledger-contract.mjs';
 import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-signer-contract.mjs';
+import { captureOfficialFundingPostHttpsRoute, captureOfficialFundingPostHttpsRequest } from '../src/x402-official-funding-post-https-request-binding.js';
+import { createIssuedFundingPostSdkResourceBinding } from '../src/x402-issued-funding-post-sdk-resource.js';
+import { createFundingBoundResponseLossGate } from './funding-bound-response-loss-gate.mjs';
 
 const F=Object.freeze,STATES=new WeakMap();
 const BASE=['runProfile','commands','runReplies','recoveryProfile','recoveryReply','ledgerProfile','signerProfile'];
@@ -143,12 +146,109 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       buyerPublicReadFallback:false,publicReadRoutePolicyChanged:false});
     const token=F({providerAcceptanceVersion:1,summary});
     STATES.set(token,{plan,signer,intake,providerProfile:c.providerProfile,originalPayment:commands[3].input.originalPayment,
-      payerOptions:JSON.parse(c.recoveryProfile).payerOptions,payerReadEntered:false});
+      payerOptions:JSON.parse(c.recoveryProfile).payerOptions,payerReadEntered:false,fundingAckLossEntered:false});
     return token;
   }catch{fail(stage);}
 }
 export function apiCreditProviderAcceptancePlan(token){if(arguments.length!==1)fail();return state(token).plan;}
 export function apiCreditProviderAcceptanceSignerSelection(token){if(arguments.length!==1)fail();return state(token).signer;}
+
+function selectFundingAckLossCutpoint(token) {
+  const { intake } = state(token);
+  const route = captureOfficialFundingPostHttpsRoute(intake.resourceUrl);
+  const originalHeader = intake.checkpoint.originalBytes.paymentPayload;
+  const payment = decodeB64Json(originalHeader, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
+  const { transaction, intentDigest } = payment.payload;
+  const issued = createIssuedFundingPostSdkResourceBinding(F({
+    status: 402, paymentRequiredHeader: intake.issuedHeader, body: 'Payment Required',
+  }), intake.resourceUrl).selection();
+  const [, first, second] = issued.resource.tags;
+  const digest = (domain, value) => 'sha256:' + hash(domain + '\0' + canonicalJson(value));
+  const expected = F({
+    selectionKey: digest('zenon-x402:funding-intake-selection-v1', {
+      ledgerDomain: intake.options.ledgerDomain, selection: JSON.parse(intake.selection),
+    }),
+    resourceUrl: intake.resourceUrl,
+    fundingCommitment: 'sha256:' + first + second,
+    transactionHash: intake.checkpoint.binding.paymentHash,
+    payloadDigest: digest('zenon-x402:funding-intake-payment-payload-v1', {
+      x402Version: payment.x402Version, resource: payment.resource, accepted: payment.accepted, transaction, intentDigest,
+    }),
+    intentDigest,
+    paymentRequiredHeader: intake.issuedHeader,
+  });
+  const cutpointPin = pin(canonicalJson({ expected, originalHeaderSha256: hash(originalHeader),
+    providerSelectionDigest: token.summary.selectionDigest }));
+  return { route, originalHeader, expected, cutpointPin };
+}
+
+export function apiCreditFundingAckLossCutpointPin(token) {
+  if (arguments.length !== 1) fail('FUNDING_ACK_LOSS_CUTPOINT');
+  return selectFundingAckLossCutpoint(token).cutpointPin;
+}
+
+/** Bind the existing one-shot loss gate to the selected loopback request.
+ * The qualification host supplies only its owned request actuator and a
+ * synchronous read of the already-open provider intake. */
+export function createApiCreditFundingAckLossCutpoint(token, readBySelectionKey) {
+  if (arguments.length !== 2 || typeof readBySelectionKey !== 'function'
+      || types.isProxy(readBySelectionKey) || !Object.isFrozen(readBySelectionKey)) fail('FUNDING_ACK_LOSS_CUTPOINT');
+  const selected = state(token);
+  if (selected.fundingAckLossEntered) fail('FUNDING_ACK_LOSS_CUTPOINT');
+  selected.fundingAckLossEntered = true;
+  const { route, originalHeader, expected, cutpointPin } = selectFundingAckLossCutpoint(token);
+  let boundRowDigest = null;
+  const gate = createFundingBoundResponseLossGate(F({
+    expected,
+    readSnapshot: F(() => {
+      const row = fields(readBySelectionKey(expected.selectionKey), ['status', 'issue', 'binding']);
+      if (row.status !== 'BOUND') return null;
+      const issue = row.issue, binding = row.binding;
+      const publication = ownData(binding, 'publication');
+      const payload = ownData(ownData(publication, 'paymentPayload'), 'payload');
+      boundRowDigest = issuedFundingGrantBoundRowDigest(row);
+      return F({
+        status: row.status,
+        selectionKey: ownData(issue, 'selectionKey'),
+        resourceUrl: ownData(issue, 'resourceUrl'),
+        fundingCommitment: ownData(ownData(issue, 'challenge'), 'fundingCommitment'),
+        transactionHash: ownData(binding, 'transactionHash'),
+        payloadDigest: ownData(binding, 'payloadDigest'),
+        intentDigest: ownData(payload, 'intentDigest'),
+        paymentRequiredHeader: ownData(ownData(issue, 'frame'), 'paymentRequiredHeader'),
+      });
+    }),
+  }));
+  return F({
+    cutpointPin,
+    armOriginal: F(function armOriginal(request, stopTransport) {
+      if (arguments.length !== 2) fail('FUNDING_ACK_LOSS_CUTPOINT');
+      let admitted;
+      try { admitted = captureOfficialFundingPostHttpsRequest(request, route); } catch { return false; }
+      if (admitted.paymentSignature !== originalHeader) return false;
+      return gate.arm(stopTransport) && gate.beginForward();
+    }),
+    observeBound: gate.fundingBoundCallback,
+    receipt: F(function receipt() {
+      if (arguments.length !== 0) fail('FUNDING_ACK_LOSS_CUTPOINT');
+      const observed = gate.inspect();
+      if (observed.phase !== 'BOUND_STOP_REQUESTED' || observed.unknown || !observed.boundMatched
+          || !observed.stopVoidObserved || observed.armAttempts !== 1 || observed.callbackEntries !== 1
+          || observed.readAttempts !== 1 || observed.stopAttempts !== 1) fail('FUNDING_ACK_LOSS_CUTPOINT');
+      return F({ version: 1, status: observed.phase, cutpointPin, boundRowDigest,
+        authority: observed.authority, nativeDeliveryLoss: observed.nativeDeliveryLoss,
+        physicalResourceRelease: observed.physicalResourceRelease });
+    }),
+    inspect: gate.inspect,
+  });
+}
+
+function ownData(value, name) {
+  if (value === null || typeof value !== 'object' || types.isProxy(value)) fail('FUNDING_ACK_LOSS_CUTPOINT');
+  const item = Object.getOwnPropertyDescriptor(value, name);
+  if (!item?.enumerable || !Object.hasOwn(item, 'value')) fail('FUNDING_ACK_LOSS_CUTPOINT');
+  return item.value;
+}
 
 /** Rebuild the same provider-bound selection before any ledger acquisition. */
 export function captureApiCreditProviderLedgerProbeEnvelope(input, stoppedBeforeGrant = false) {

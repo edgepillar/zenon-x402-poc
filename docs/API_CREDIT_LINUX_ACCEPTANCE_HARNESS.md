@@ -520,9 +520,19 @@ must be the only reservation, at revision 2 with UNKNOWN status and zero spent
 records. The amount must count in full toward both total and daily exposure
 using the journal's recorded day. The parent validator rejects both the
 ordinary handoff receipt and the earlier payer-only receipt for this selection.
-It checks file and rollback-journal identities around the probe. The Linux
-controller still needs the separate response-loss cutpoint and its process
-receipts before it can qualify RL-FUNDING-ACK.
+It checks file and rollback-journal identities around the probe.
+
+The qualification cutpoint binds the selected loopback POST to the exact
+payment header. During the selected original's callback it checks the existing
+BOUND row against the preselected intake key, resource, commitment, signed
+payload digest, intent, transaction and issued header. It requests one stop and
+emits a cutpoint pin and the BOUND row digest only after one matched read and a
+void stop receipt. That same digest appears in the later stopped-provider
+observation. The parent validates the independently selected cutpoint pin
+before opening the read-only probe and refuses a different BOUND row digest.
+The gate tests declare the read and stop capabilities. Linux
+qualification still requires the native adapter to supply them and the parent
+to observe the buyer and provider process outcomes.
 
 No approved native invocation has occurred. The outer approved task-storage
 launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,

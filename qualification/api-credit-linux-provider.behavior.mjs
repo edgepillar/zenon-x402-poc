@@ -10,6 +10,7 @@ import { verifyServiceCreditCapability } from '../src/service-credit-capability.
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
+import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnteredRecord, createOfficialFundingPostObservationRecord,
   createOfficialFundingPostOutcomeRecord } from '../src/official-funding-post-custody-record.js';
@@ -25,11 +26,106 @@ import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProvide
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
   readApiCreditProviderAcceptanceIntake as readIntake,
   readApiCreditHandoffRefusalPayerFunding as readRefusedPayer,
-  readApiCreditFundingAckLossPayerFunding as readUncertainPayer } from './api-credit-linux-provider-contract.mjs';
+  readApiCreditFundingAckLossPayerFunding as readUncertainPayer,
+  apiCreditFundingAckLossCutpointPin as lossCutpointPin,
+  createApiCreditFundingAckLossCutpoint as createLossCutpoint } from './api-credit-linux-provider-contract.mjs';
 
 const F=Object.freeze,checks=[];let saved=null;
 function check(id,run){checks.push(F({id,run}));}
 async function fixture(){if(saved===null)saved=await createApiCreditLinuxProviderDataFixture();return {...saved.input};}
+
+async function fundingLossFixture() {
+  const input = await fixture();
+  const provider = JSON.parse(input.providerProfile), run = JSON.parse(input.runProfile);
+  const purchase = JSON.parse(run.purchaseExpectationJson);
+  const { serializedCheckpoint, expectedPins } = JSON.parse(input.commands.split('\n')[3]).input.originalPayment;
+  const checkpoint = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
+  const { paymentRequirements, paymentPayload } = checkpoint.originalBytes;
+  const required = JSON.parse(Buffer.from(paymentRequirements, 'base64').toString('utf8'));
+  const payment = JSON.parse(Buffer.from(paymentPayload, 'base64').toString('utf8'));
+  const { selection, terms, offer, authorityProfile } = purchase;
+  const resourceUrl = provider.funding.resourceUrl;
+  const configuration = captureZenonFundingResourceConfiguration({ offer, selection, resourceUrl,
+    deriveFundingTerms: createFixedZenonFundingPolicy({ offer, selection, terms }), authorityProfile });
+  const digest = (domain, data) => 'sha256:' + sha256Hex(domain + '\0' + canonicalJson(data));
+  const { x402Version, resource, accepted, payload: { transaction, intentDigest } } = payment;
+  const selectionKey = digest('zenon-x402:funding-intake-selection-v1', {
+    ledgerDomain: provider.intakeStore.ledgerDomain, selection,
+  });
+  const payloadDigest = digest('zenon-x402:funding-intake-payment-payload-v1', {
+    x402Version, resource, accepted, transaction, intentDigest,
+  });
+  const row = { status: 'BOUND', issue: { selectionKey, resourceUrl, challenge: configuration.challenge,
+    frame: { paymentRequiredHeader: Buffer.from(canonicalJson(required)).toString('base64') } },
+  binding: { transactionHash: transaction.hash, payloadDigest, publication: { paymentPayload: payment } } };
+  const request = { method: 'POST', url: '/funding', httpVersion: '1.1', socket: { encrypted: true },
+    rawHeaders: ['Host', new URL(resourceUrl).host, 'Content-Length', '0', 'Payment-Signature', paymentPayload] };
+  return { token: capture(input), input, row, request, selectionKey };
+}
+
+check('funding-loss-cutpoint-arms-only-the-selected-post-and-observes-bound-before-one-stop', async () => {
+  const { token, input, row, request, selectionKey } = await fundingLossFixture();
+  const events = [];
+  const reviewedPin = lossCutpointPin(token);
+  const cutpoint = createLossCutpoint(token, F(key => {
+    assert.equal(key, selectionKey);
+    events.push('read');
+    return row;
+  }));
+  const stop = F(() => { events.push('stop'); });
+  for (const foreign of [
+    { ...request, method: 'GET' },
+    { ...request, url: '/service-credit/v1/execute' },
+    { ...request, rawHeaders: ['Host', 'foreign.invalid:4443', ...request.rawHeaders.slice(2)] },
+    { ...request, rawHeaders: [...request.rawHeaders.slice(0, -1), 'c3ludGhldGlj'] },
+    { ...request, rawHeaders: request.rawHeaders.slice(0, 4) },
+  ]) assert.equal(cutpoint.armOriginal(foreign, stop), false);
+  assert.deepEqual(events, []);
+  assert.equal(cutpoint.armOriginal(request, stop), true);
+  assert.deepEqual(events, []);
+  assert.throws(() => cutpoint.receipt());
+  assert.equal(cutpoint.observeBound(), true);
+  assert.deepEqual(cutpoint.receipt(), { version: 1, status: 'BOUND_STOP_REQUESTED',
+    cutpointPin: cutpoint.cutpointPin, boundRowDigest: issuedFundingGrantBoundRowDigest(row),
+    authority: 'NONE', nativeDeliveryLoss: 'NOT_ESTABLISHED', physicalResourceRelease: 'NOT_QUALIFIED' });
+  assert.equal(cutpoint.observeBound(), false);
+  assert.equal(cutpoint.armOriginal(request, stop), false);
+  assert.throws(() => cutpoint.receipt());
+  assert.throws(() => createLossCutpoint(token, F(() => row)));
+  assert.deepEqual(events, ['read', 'stop']);
+  assert.equal(cutpoint.inspect().boundMatched, true);
+  assert.equal(cutpoint.inspect().nativeDeliveryLoss, 'NOT_ESTABLISHED');
+  assert.equal(cutpoint.inspect().authority, 'NONE');
+  assert.deepEqual(cutpoint.cutpointPin, reviewedPin);
+  assert.deepEqual(cutpoint.cutpointPin, lossCutpointPin(capture(input)));
+  const changed = { ...input };
+  edit(changed, 'providerProfile', profile => { profile.intakeStore.ledgerDomain = 'provider.other'; });
+  assert.notDeepEqual(cutpoint.cutpointPin, createLossCutpoint(capture(changed), F(() => row)).cutpointPin);
+});
+
+check('funding-loss-cutpoint-never-qualifies-missing-foreign-or-opaque-stored-originals', async () => {
+  const { input, row, request } = await fundingLossFixture();
+  let getterEntered = false;
+  const candidates = [
+    null,
+    { ...row, status: 'ISSUED', binding: null },
+    { ...row, issue: { ...row.issue, selectionKey: 'sha256:' + 'a'.repeat(64) } },
+    { ...row, binding: { ...row.binding, payloadDigest: 'sha256:' + 'b'.repeat(64) } },
+    { ...row, binding: { ...row.binding, get publication() { getterEntered = true; } } },
+  ];
+  for (const candidate of candidates) {
+    const cutpoint = createLossCutpoint(capture(input), F(() => candidate));
+    let stops = 0;
+    assert.equal(cutpoint.armOriginal(request, F(() => { stops++; })), true);
+    assert.equal(cutpoint.observeBound(), false);
+    assert.equal(cutpoint.inspect().boundMatched, false);
+    assert.equal(cutpoint.inspect().unknown, true);
+    assert.equal(cutpoint.observeBound(), false);
+    assert.equal(stops, 1);
+    assert.throws(() => cutpoint.receipt());
+  }
+  assert.equal(getterEntered, false);
+});
 function edit(input,key,change){const value=JSON.parse(input[key]);change(value);input[key]=canonicalJson(value);}
 async function refused(key,change){const input=await fixture();edit(input,key,change);assert.throws(()=>capture(input),/API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/);}
 

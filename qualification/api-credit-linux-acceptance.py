@@ -45,6 +45,7 @@ NEGATIVE_CONTRACT = "qualification/api-credit-linux-negative-contract.mjs"
 NEGATIVE_REPLY = "qualification/api-credit-linux-negative-reply.mjs"
 NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
+FUNDING_ACK_LOSS_GATE = "qualification/funding-bound-response-loss-gate.mjs"
 OBSERVER_PREPARATION = "qualification/api-credit-linux-observer-preparation.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
 NATIVE_CATALOG_ADMISSION = {
@@ -57,6 +58,7 @@ ACCEPTANCE_SOURCE_PINS = frozenset({
     ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, "package-lock.json", PREFLIGHT, CONTRACT,
     LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
     LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
+    FUNDING_ACK_LOSS_GATE,
     OBSERVER_PREPARATION, OBSERVATION_PRODUCER, *ADMISSION_PATHS, "src/api-credit-module-source-guard.js",
     "src/api-credit-service-command.js", *CATALOG_PATHS,
 })
@@ -594,9 +596,14 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
     return validate_ledger_observation(checked(outdir / (stage + ".stdout.private.json"), 4096, True), expectation)
 
 
-def pre_grant_ledger_stage(node, repo, outdir, data, deadline, environment, expected_node, source_pins, expectation, stage):
+def pre_grant_ledger_stage(node, repo, outdir, data, deadline, environment, expected_node, source_pins, expectation, stage,
+                          *, cutpoint_receipt=None):
     require(stage in PRE_GRANT_LEDGER_ARGUMENTS)
     acknowledgement_lost = stage == FUNDING_ACK_LOSS_LEDGER_STAGE
+    if acknowledgement_lost:
+        bound_row_digest = validate_funding_ack_loss_cutpoint(cutpoint_receipt, expectation.get("cutpointPin"))
+    else:
+        require(cutpoint_receipt is None)
     provider_profile = data["providerProfile"]
     paths = tuple(recovery_databases(data).values())
     verify_sources(repo, source_pins)
@@ -634,6 +641,7 @@ def pre_grant_ledger_stage(node, repo, outdir, data, deadline, environment, expe
                           serviceRecordsAbsent=True, ambiguityLatched=acknowledgement_lost, storeCloseObserved=True, authority="NONE")
     require(canonical_line(expected_payer) == canonical_line(payer))
     if acknowledgement_lost:
+        require(observed["providerIntake"]["boundRowDigest"] == bound_row_digest)
         purchase = json.loads(json.loads(data["runProfile"])["purchaseExpectationJson"])
         validate_funding_ack_loss_spending(observed["spending"], expectation, purchase["terms"]["requirement"]["amount"])
         signer = observed["signer"]
@@ -645,6 +653,18 @@ def pre_grant_ledger_stage(node, repo, outdir, data, deadline, environment, expe
         validate_signer_history_observation(signer)
     require(recovery_file_identities(paths) == before and time.monotonic() < deadline)
     return observed
+
+
+def validate_funding_ack_loss_cutpoint(receipt, selected_pin):
+    require(type(receipt) is dict and type(selected_pin) is dict and set(selected_pin) == {"bytes", "sha256"}
+            and type(selected_pin["bytes"]) is int and 0 < selected_pin["bytes"] <= 8192
+            and type(selected_pin["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", selected_pin["sha256"]) is not None)
+    bound_digest = receipt.get("boundRowDigest")
+    require(type(bound_digest) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", bound_digest) is not None)
+    expected = dict(version=1, status="BOUND_STOP_REQUESTED", cutpointPin=selected_pin, boundRowDigest=bound_digest,
+                    authority="NONE", nativeDeliveryLoss="NOT_ESTABLISHED", physicalResourceRelease="NOT_QUALIFIED")
+    require(canonical_line(expected) == canonical_line(receipt))
+    return bound_digest
 
 
 def validate_intake_observation(intake, expectation, *, stopped_before_grant=False):
@@ -1602,6 +1622,7 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     original_pins = original["expectedPins"]
     ledger_expectation = dict(selectionDigest=preflight["signerSelectionDigest"],
                               budgetSelectionDigest=preflight["budgetSelectionDigest"],
+                              cutpointPin=preflight.get("fundingAckLossCutpointPin"),
                               totalUnits=purchase["terms"]["totalUnits"],
                               fundingCheckpointSha256=pin(original["serializedCheckpoint"].encode("utf-8"))["sha256"],
                               transactionHash=original_pins["binding"]["paymentHash"],

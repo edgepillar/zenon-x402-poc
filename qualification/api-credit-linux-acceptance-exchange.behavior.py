@@ -637,7 +637,8 @@ class ExchangeTests(unittest.TestCase):
                     signerProfile=line({"spendingFile": {"storageProfile": {"databasePath": str(spending)}}}))
         expectation = dict(transactionHash="1" * 64, fundingCheckpointSha256="2" * 64,
                            purchaseRequirementsSha256="3" * 64, paymentPayloadSha256="4" * 64,
-                           selectionDigest="5" * 64, budgetSelectionDigest="6" * 64)
+                           selectionDigest="5" * 64, budgetSelectionDigest="6" * 64,
+                           cutpointPin=scope["pin"](b"selected funding cutpoint"))
         runtime = scope["pin"](b"declared runtime")
         selection = [scope["pin"](b"declared source")]
         receipt = dict(
@@ -668,6 +669,9 @@ class ExchangeTests(unittest.TestCase):
                                mayStartPayment=False, maySignPayment=False, mayDispatchFunding=False,
                                mayDispatchService=False, automaticRetry=False, signatureValidation="NOT_PERFORMED",
                                physicalRelease="NOT_ESTABLISHED", signerResponseLoss="NOT_ESTABLISHED")
+        stop_receipt = dict(version=1, status="BOUND_STOP_REQUESTED", cutpointPin=expectation["cutpointPin"],
+                            boundRowDigest=receipt["providerIntake"]["boundRowDigest"], authority="NONE",
+                            nativeDeliveryLoss="NOT_ESTABLISHED", physicalResourceRelease="NOT_QUALIFIED")
         identity = tuple(((1, index, 3), None) for index in range(4))
         mutations = {
             "match": (), "write drift": (), "legacy ledger only": (),
@@ -691,6 +695,7 @@ class ExchangeTests(unittest.TestCase):
                     "wrong ambiguity flag": ("payerFunding", "ambiguityLatched", not lost),
                     **({
                         "payer-only receipt": (),
+                        "changed bound row after stop": ("providerIntake", "boundRowDigest", "sha256:" + "f" * 64),
                         "no daily exposure": ("spending", "dailyExposure", "0"),
                         "wrong total exposure": ("spending", "totalExposure", "18"),
                         "new reservation": ("spending", "records", 2),
@@ -727,15 +732,27 @@ class ExchangeTests(unittest.TestCase):
                                  expectation, stage_name)
                     with patch.dict(scope, ports):
                         if case in ("match", "first pending"):
-                            self.assertEqual(check(*arguments), selected)
+                            self.assertEqual(check(*arguments, cutpoint_receipt=stop_receipt if lost else None), selected)
                         else:
                             with self.assertRaises(ValueError):
-                                check(*arguments)
+                                check(*arguments, cutpoint_receipt=stop_receipt if lost else None)
                     verify.assert_called_once_with(Path("/repo"), selection)
                     run.assert_called_once_with(Path("/node"), Path("/repo"), outdir,
                                                 line({name: content.decode() for name, content in data.items()}), 5, {}, stage_name)
                     read.assert_called_once_with(outdir / (stage_name + ".stdout.private.json"), 4096, True)
                     self.assertTrue(all(call.args == ((payer, database, spending, intake),) for call in ident.call_args_list))
+
+        for invalid in (None, {**stop_receipt, "cutpointPin": scope["pin"](b"foreign selection")},
+                        {**stop_receipt, "status": "UNKNOWN"},
+                        {**stop_receipt, "nativeDeliveryLoss": "ESTABLISHED"},
+                        {**stop_receipt, "boundRowDigest": "short"}):
+            with self.subTest(invalid_cutpoint=invalid):
+                run, verify = Mock(), Mock()
+                with patch.dict(scope, {"bounded_stage": run, "verify_sources": verify}), self.assertRaises(ValueError):
+                    check(Path("/node"), Path("/repo"), outdir, data, 5, {}, runtime, selection, expectation,
+                          scope["FUNDING_ACK_LOSS_LEDGER_STAGE"], cutpoint_receipt=invalid)
+                run.assert_not_called()
+                verify.assert_not_called()
 
     def test_ledger_observation_requires_complete_and_selected_recovery_evidence(self):
         scope = runpy.run_path(str(HARNESS))
@@ -1504,6 +1521,7 @@ class ExchangeTests(unittest.TestCase):
             "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PREFLIGHT", "CONTRACT", "LEDGER_CONTRACT",
             "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT", "OBSERVER_PREPARATION", "OBSERVATION_PRODUCER",
+            "FUNDING_ACK_LOSS_GATE",
         )]
         names.extend(f"src/{owner}-native-package-admission.js" for owner in ("api-credit", "issued-provider"))
         supplements = ["src/api-credit-module-source-guard.js", "src/api-credit-service-command.js", "package-lock.json"]
@@ -1534,7 +1552,7 @@ class ExchangeTests(unittest.TestCase):
             scope["verify_sources"](Path("/repo"), pins, check_packages=False)
             self.assertEqual(read_counts, dict.fromkeys(set(sources) - {package_path}, 1))
             self.assertEqual(lookup.call_count, 2)
-            for missing in (scope["ACCEPTANCE_ENTRY"], *supplements, package_path):
+            for missing in (scope["ACCEPTANCE_ENTRY"], scope["FUNDING_ACK_LOSS_GATE"], *supplements, package_path):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
                     scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])
             sources[package_path] += b" "
