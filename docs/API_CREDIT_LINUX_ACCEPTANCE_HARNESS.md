@@ -324,6 +324,14 @@ observations. The two stores are observed separately. The current checks
 exercise preflight and simulated process transcripts. Native execution and
 G1/G2 acceptance of this candidate remain `NOT_ESTABLISHED`.
 
+Before a native acceptance attempt, qualify the SQLite runtime with the
+standalone [four-store reopen check](../qualification/sqlite-open-state-native-smoke.mjs)
+in a separately approved task. It opens each of four new synthetic databases,
+closes the writer and repeats a read-only open and close twice. The check
+requires the same file identity and no extra directory entries after each
+close. A success marker from this check establishes only the reopen observation
+for the selected checkout and runtime.
+
 ## Future managed invocation
 
 After separate native approval and source/dependency/runtime/resource review,

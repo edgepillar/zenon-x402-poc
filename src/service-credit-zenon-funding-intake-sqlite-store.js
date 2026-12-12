@@ -13,6 +13,7 @@ import {
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { types as utilTypes } from 'node:util';
+import { readOwnedSqliteOpenState } from './sqlite-database-open-state.js';
 import { paymentIntentDigest } from './canonical.js';
 import {
   MAX_X402_HEADER_ENCODED_BYTES,
@@ -38,7 +39,6 @@ const INITIAL_DATABASE_USER_VERSION = 1;
 const RETAINED_PAYMENT_DATABASE_USER_VERSION = 2;
 const MAX_CHALLENGES = 16;
 const MAX_RECORD_BYTES = 64 * 1024;
-const DATABASE_IS_OPEN = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, 'isOpen')?.get;
 const STOPPED_INTAKE_INSPECTIONS = new Set();
 const MAX_NODES = 4096;
 const MAX_DEPTH = 24;
@@ -387,7 +387,7 @@ function closeStoppedIntakeInspection(database, inspection) {
   try {
     if (database.isTransaction === true) database.exec('ROLLBACK');
     if (database.isTransaction === false && database.close() === undefined
-        && Reflect.apply(DATABASE_IS_OPEN, database, []) === false) return;
+        && readOwnedSqliteOpenState(database, DatabaseSync.prototype) === false) return;
   } catch {}
   // Keep the acquired handle reachable. Another opener or close would lose
   // the only known ownership record for this uncertain connection.
