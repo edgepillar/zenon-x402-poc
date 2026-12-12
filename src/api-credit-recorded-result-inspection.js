@@ -59,7 +59,11 @@ export function captureApiCreditRecordedResultInspection(observed,manifest){
  let cached=null,responseJson=null,backendStatus=null;
  if(local!==null){
   const original=validateOriginalServiceRequestCustody(data(local,'original'));
-  if(original.grantId!==key.grantId||original.requestId!==key.requestId||original.fundingResourceUrl!==data(manifest,'fundingResourceUrl'))fail();
+  // Even a cache-only result must refer to the independently selected payment.
+  const binding=data(data(manifest,'expectedCheckpointPins'),'binding'),funding=data(local,'funding');
+  if(original.grantId!==key.grantId||original.requestId!==key.requestId
+   ||original.fundingResourceUrl!==data(manifest,'fundingResourceUrl')||original.paymentHash!==data(binding,'paymentHash'))fail();
+  for(const name of ['paymentHash','fundingResourceUrl','network'])if(original[name]!==data(funding,name))fail();
  }
  if(backend!==null){
   backendStatus=status(data(backend,'status'));
