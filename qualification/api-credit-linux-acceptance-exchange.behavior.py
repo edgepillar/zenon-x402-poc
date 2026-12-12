@@ -271,7 +271,7 @@ class ExchangeTests(unittest.TestCase):
 
     def test_manifest_digest_precedes_source_fixture_and_process_admission(self):
         main = runpy.run_path(str(HARNESS))["main"]
-        read = Mock(return_value=b'{"version":9}\n')
+        read = Mock(return_value=b'{"version":10}\n')
         check_runtime, check_sources, check_fixtures, launch = (Mock() for _ in range(4))
         argv = ["runner", "--execute-candidate", "/owned/manifest.private.json"]
         with patch.dict(main.__globals__, {
@@ -306,7 +306,7 @@ class ExchangeTests(unittest.TestCase):
             pins[name] = {"bytes": private_sizes[files[name]], "sha256": "b" * 64}
         rows = [{"path": "z", **pin(b"z")}, {"path": "a", **pin(b"a")}]
         runtime = pin(b"runtime")
-        raw = encode({"version": 9, "node": {"path": str(node), **runtime}, "repository": str(repo),
+        raw = encode({"version": 10, "node": {"path": str(node), **runtime}, "repository": str(repo),
                       "sourcePins": rows, "fixturePins": pins, "bootstrapMs": 1000, "totalMs": 5000})
         contents["manifest.private.json"] = raw
         argv = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
@@ -337,15 +337,17 @@ class ExchangeTests(unittest.TestCase):
             check_sources.assert_called_once_with(repo, rows)
             check_paths.assert_called_once_with(scratch, text_inputs)
 
-            contents[files["commands"]] = b"changed"
-            with self.assertRaises(ValueError):
-                main()
-            contents[files["commands"]] = text_inputs["commands"]
+            for name in ("commands", "rpcFixture"):
+                with self.subTest(changed_fixture=name):
+                    contents[files[name]] = b"changed"
+                    with self.assertRaises(ValueError):
+                        main()
+                    contents[files[name]] = text_inputs[name]
             private_sizes["credential.bin"] -= 1
             with self.assertRaises(ValueError):
                 main()
             private_sizes["credential.bin"] += 1
-            duplicate = b'{"version":9,' + raw[1:]
+            duplicate = b'{"version":10,' + raw[1:]
             contents["manifest.private.json"] = duplicate
             argv[-1] = pin(duplicate)["sha256"]
             with self.assertRaises(ValueError):
@@ -831,7 +833,7 @@ class ExchangeTests(unittest.TestCase):
             "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PREFLIGHT", "CONTRACT", "LEDGER_CONTRACT",
             "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
-            "OBSERVER_PREPARATION", "OBSERVATION_PRODUCER", "OBSERVATION_PRODUCER_CORE",
+            "OBSERVER_PREPARATION", "RPC_FIXTURE_CONTRACT", "OBSERVATION_PRODUCER", "OBSERVATION_PRODUCER_CORE",
         )]
         supplements = ["package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
         names.extend(supplements)
@@ -880,7 +882,7 @@ class ExchangeTests(unittest.TestCase):
             scope["verify_sources"](Path("/repo"), pins)
             self.assertEqual(read_counts, dict.fromkeys(sources, 1))
             for missing in (scope["ACCEPTANCE_ENTRY"], scope["OBSERVER_PREPARATION"], scope["OBSERVATION_PRODUCER"],
-                            scope["OBSERVATION_PRODUCER_CORE"],
+                            scope["OBSERVATION_PRODUCER_CORE"], scope["RPC_FIXTURE_CONTRACT"],
                             *supplements, package_entry):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
                     scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])
