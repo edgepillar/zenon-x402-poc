@@ -9,6 +9,7 @@ import {
   openZenonFundingPayerRecoveryCustodyQuarantineSqliteStoreV4,
   openZenonFundingPayerRecoveryResponseObservationSqliteStoreV5,
   openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
+  openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
   openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6WithApiCreditStoreOwner,
   ZenonFundingPayerRecoverySqliteStore,
   ZenonFundingPayerRecoverySqliteStoreError,
@@ -52,6 +53,7 @@ const OPEN_V3 = openZenonFundingPayerRecoveryDispatchIntentSqliteStoreV3;
 const OPEN_V4 = openZenonFundingPayerRecoveryCustodyQuarantineSqliteStoreV4;
 const OPEN_V5 = openZenonFundingPayerRecoveryResponseObservationSqliteStoreV5;
 const OPEN_V6 = openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6;
+const OPEN_V6_HISTORY = openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly;
 const OPEN_OWNED_V6 = openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6WithApiCreditStoreOwner;
 const CREATE_CLIENT = createServiceCreditCustodiedHttpClient;
 const CREATE_CLIENT_V3 = createServiceCreditCustodiedHttpClientV3;
@@ -162,6 +164,12 @@ export function openServiceCreditCustodiedSqliteHttpClientV6(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
   return openOwnedClient(configuration, true, true, true, true);
 }
+
+/** Own the V6 payer read for the original-result inspection path. */
+export function openServiceCreditCustodiedSqliteHistoryV6(configuration) {
+  if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
+  return openOwnedClient(configuration, true, true, true, true, false, null, true);
+}
 /**
  * SOURCE-ONLY named V6 with a PRIVATE source-owned native-resource close guard.
  * Same actual store/client/slot, no substitute or implicit native transport.
@@ -181,7 +189,8 @@ export function openServiceCreditCustodiedSqliteHttpClientV6WithNativeCloseAndAp
   return openOwnedClient(configuration, true, true, true, true, true, storeAdmission);
 }
 function openOwnedClient(configuration, dispatchIntentEnabled, persistentCustody = false,
-  responseObservationEnabled = false, originalPaymentCheckpointEnabled = false, nativeGuardEnabled = false, storeAdmission = null) {
+  responseObservationEnabled = false, originalPaymentCheckpointEnabled = false, nativeGuardEnabled = false,
+  storeAdmission = null, inspectionOnly = false) {
 
   let input, policy, selected;
   try {
@@ -245,7 +254,7 @@ function openOwnedClient(configuration, dispatchIntentEnabled, persistentCustody
       resourceUrl: input.fundingResourceUrl, custodyPolicy: policy,
     };
     slot.store = storeAdmission === null
-      ? (originalPaymentCheckpointEnabled ? OPEN_V6
+      ? (inspectionOnly ? OPEN_V6_HISTORY : originalPaymentCheckpointEnabled ? OPEN_V6
         : responseObservationEnabled ? OPEN_V5 : persistentCustody ? OPEN_V4
         : dispatchIntentEnabled ? OPEN_V3 : OPEN_V2)(storeOptions)
       : OPEN_OWNED_V6(storeOptions, storeAdmission);
@@ -256,7 +265,7 @@ function openOwnedClient(configuration, dispatchIntentEnabled, persistentCustody
       throw failure('ACQUISITION_HELD');
     }
     const facade = composeOwned(slot, input, policy, selected.grantId,
-      dispatchIntentEnabled, persistentCustody, responseObservationEnabled, originalPaymentCheckpointEnabled);
+      dispatchIntentEnabled, persistentCustody, responseObservationEnabled, originalPaymentCheckpointEnabled, inspectionOnly);
     slot.phase = 'OPEN';
     return facade;
   } catch (error) {
@@ -284,7 +293,7 @@ function openOwnedClient(configuration, dispatchIntentEnabled, persistentCustody
 }
 
 function composeOwned(slot, input, policy, selectedGrantId, dispatchIntentEnabled, persistentCustody,
-  responseObservationEnabled, originalPaymentCheckpointEnabled) {
+  responseObservationEnabled, originalPaymentCheckpointEnabled, inspectionOnly) {
   let child = (responseObservationEnabled ? CREATE_CLIENT_V5 : persistentCustody ? CREATE_CLIENT_V4
     : dispatchIntentEnabled ? CREATE_CLIENT_V3 : CREATE_CLIENT)({
     store: slot.store,
@@ -466,7 +475,7 @@ function composeOwned(slot, input, policy, selectedGrantId, dispatchIntentEnable
   }
 
   return FREEZE({
-    submitOriginal: FREEZE(submitOriginal),
+    ...(inspectionOnly ? {} : { submitOriginal: FREEZE(submitOriginal) }),
     readOriginal: FREEZE(readOriginal),
     readOriginalRecoveryState: FREEZE(readOriginalRecoveryState),
     ...(dispatchIntentEnabled ? { readOriginalRecoveryKeys: FREEZE(readOriginalRecoveryKeys) } : {}),

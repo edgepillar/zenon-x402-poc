@@ -15,7 +15,7 @@ and the normal fresh-process original-result read. Full G1 additionally
 requires the actual accepted native run, changed-offer/different-payment and concurrency evidence. G2 still requires
 its specified interruption cutpoints, signer loss,
 stale-owner and physical release or controlled HELD observations. Both gates
-remain OPEN; a `PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED` report is insufficient
+remain OPEN; a `PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED` report is insufficient
 to close them by itself.
 
 ## Exact scenario
@@ -115,6 +115,13 @@ If rollback or close is uncertain, the process holds the handle and refuses
 another acquisition by path or file identity. The parent compares the two
 complete observations across fresh-process recovery.
 
+The probe next opens the stopped payer V6 store read-only. It projects the
+retained original funding checkpoint, owner epoch and all original service
+requests from one committed SQLite snapshot. The verifier requires exactly
+the 100 selected request IDs, their original bytes and their exact result
+codes. It publishes only the count, epoch and digests, after verified reader
+closure. Changed, foreign or incomplete originals withhold the observation.
+
 The probe subsequently opens the existing payer spending file using the
 actual four-table grant-recovery owner used by the product. It derives the
 OPEN_EXISTING profile from the independently declared CREATE_NEW selection:
@@ -179,8 +186,8 @@ does not establish OS/network isolation or native fixture acceptance. All routes
 and native resources still require separate review before a future native run;
 neither this preflight nor the Python source supplies a network sandbox.
 
-The service ledger observation covers one committed SQLite snapshot only.
-The surrounding spending and signer observations remain separate. The source
+The service ledger, funding intake and payer history each have their own
+committed snapshot. Spending and signer observations remain separate. The source
 adds no table, writer, grant activation or ledger migration. Store validation,
 pure state/execution hydration, original identity, unit counters and result
 commitments are checked. Matching records establish neither provider nor chain
@@ -328,7 +335,7 @@ the sequence; the token cannot retry, resume or create a fourth request.
 
 The parent drains the same provider's control output while the probe runs. It
 then requires the existing explicit provider CLOSE/EOF/zero-exit barrier. Both
-ledger/intake/spending/signer probes remain: one before fresh keyless recovery
+ledger/intake/payer/spending/signer probes remain: one before fresh keyless recovery
 and one afterward. The existing whole-original ledger verifier still requires
 one grant, exactly 100 original successful requests/executions, 100 consumed
 units, no held units and the original remaining balance. Thus these negatives

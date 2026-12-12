@@ -11,7 +11,8 @@ import { createServiceCreditExecutionContract, prepareServiceCreditExecution,
   fenceServiceCreditExecution, completeServiceCreditExecution } from '../src/service-credit-execution-contract.js';
 import { createApiCreditLinuxAcceptanceDataFixture } from './api-credit-linux-acceptance.behavior.mjs';
 import { captureApiCreditLedgerAcceptanceSelection as select, apiCreditLedgerProbeOptions as options,
-  verifyApiCreditAcceptanceLedger as verify, readApiCreditAcceptanceLedger as read } from './api-credit-linux-ledger-contract.mjs';
+  verifyApiCreditAcceptanceLedger as verify, readApiCreditAcceptanceLedger as read,
+  readApiCreditAcceptancePayerHistory as readPayer } from './api-credit-linux-ledger-contract.mjs';
 
 const F = Object.freeze, checks = [], clone = v => JSON.parse(JSON.stringify(v));
 let saved = null;
@@ -72,6 +73,67 @@ function ports(r, overrides = {}) {
     ...overrides,
   } };
 }
+function payerHistory(r) {
+  const commands = r.input.commands.trimEnd().split('\n').map(JSON.parse);
+  const replies = r.input.runReplies.trimEnd().split('\n').map(JSON.parse);
+  const serialized = commands[3].input.originalPayment.serializedCheckpoint;
+  const requests = commands.slice(4, 104).map(({ input }, i) => ({
+    grantId: input.grantId, requestId: input.requestId, originalRequestJson: input.originalRequestJson,
+    resultCode: replies[i + 4].result.resultCode,
+  }));
+  return { fundingCheckpointSha256: createHash('sha256').update(serialized).digest('hex'), historyDigest: 'sha256:' + '1'.repeat(64),
+    ownerEpoch: 2, requests: requests.reverse() };
+}
+check('payer-history-matches-all-100-selected-originals-after-provider-close', async () => {
+  const r = await fixture(), portsWithTrace = ports(r), expected = payerHistory(r);
+  const selected = JSON.parse(r.input.recoveryProfile).payerOptions;
+  assert.throws(() => readPayer(r.token, F(() => assert.fail('payer opened before provider close'))));
+  read(r.token, portsWithTrace.value);
+  let reads = 0;
+  const reader = F(configuration => {
+    reads++;
+    assert.deepEqual(portsWithTrace.trace, ['snapshot', 'close']);
+    assert.deepEqual(configuration, { databasePath: selected.databasePath, allowedRoot: selected.allowedRoot,
+      resourceUrl: selected.fundingResourceUrl, custodyPolicy: selected.custodyPolicy });
+    return expected;
+  });
+  assert.deepEqual(readPayer(r.token, reader), { status: 'PAYER_REQUEST_HISTORY_MATCHED', requests: 100,
+    fundingCheckpointSha256: expected.fundingCheckpointSha256, historyDigest: expected.historyDigest,
+    ownerEpoch: 2, storeCloseReturned: true, authority: 'NONE' });
+  assert.throws(() => readPayer(r.token, reader));
+  assert.equal(reads, 1);
+});
+check('payer-history-refuses-missing-foreign-and-changed-custody', async () => {
+  const mutations = [
+    history => { history.requests.pop(); },
+    history => { history.requests[0] = history.requests[1]; },
+    history => { history.requests[0].grantId = 'foreign'; },
+    history => { history.requests[0].originalRequestJson += ' '; },
+    history => { history.requests[0].resultCode = 'changed'; },
+    history => { history.fundingCheckpointSha256 = '0'.repeat(64); },
+    history => { history.historyDigest = history.historyDigest.slice('sha256:'.length); },
+    history => { history.ownerEpoch = 0; },
+  ];
+  for (const mutate of mutations) {
+    const r = await fixture(), history = payerHistory(r);
+    read(r.token, ports(r).value);
+    mutate(history);
+    assert.throws(() => readPayer(r.token, F(() => history)), { stage: 'PAYER_HISTORY' });
+  }
+});
+check('payer-history-refuses-uncertain-close-without-another-read', async () => {
+  const r = await fixture();
+  let reads = 0;
+  const refuse = F(() => { reads++; throw Error('declared payer close uncertainty'); });
+  read(r.token, ports(r).value);
+  assert.throws(() => readPayer(r.token, refuse), /declared payer close uncertainty/u);
+  assert.throws(() => readPayer(r.token, refuse));
+  assert.equal(reads, 1);
+  const r2 = await fixture();
+  assert.throws(() => read(r2.token, ports(r2, { close: () => true }).value));
+  assert.throws(() => readPayer(r2.token, refuse));
+  assert.equal(reads, 1);
+});
 check('one-original-grant-100-real-model-debits-and-execution-contract-results-match', async () => {
   const r = await fixture(), observed = verify(r.token, r.before, r.execution, r.after);
   assert.deepEqual([observed.grants, observed.requests, observed.successfulExecutions, observed.consumedUnits, observed.heldUnits, observed.availableUnits], [1, 100, 100, 100, 0, 0]);
