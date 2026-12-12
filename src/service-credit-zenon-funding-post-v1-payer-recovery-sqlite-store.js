@@ -15,6 +15,7 @@ import {
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { types as utilTypes } from 'node:util';
+import { readOwnedSqliteOpenState } from './sqlite-database-open-state.js';
 import {
   restoreOriginalPaymentCheckpoint,
 } from './service-credit-pilot-original-payment-checkpoint.js';
@@ -56,7 +57,6 @@ export const ZENON_FUNDING_PAYER_RECOVERY_STATUS = Object.freeze({
   PAYMENT_CONFLICT: 'PAYMENT_CONFLICT',
 });
 
-const FUNDING_INSPECTION_IS_OPEN = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, 'isOpen').get;
 const APPLICATION_ID = 0x5a505252;
 const DATABASE_USER_VERSION = 1;
 const ENVELOPE_SCHEMA_VERSION = 1;
@@ -1119,7 +1119,7 @@ function closeReadOnlyV6Database(config, database) {
   API_CREDIT_HELD_DATABASES.set(path, database);
   try {
     if (database.isTransaction === false && database.close() === undefined
-        && Reflect.apply(FUNDING_INSPECTION_IS_OPEN, database, []) === false) {
+        && readOwnedSqliteOpenState(database, DatabaseSync.prototype) === false) {
       API_CREDIT_HELD_DATABASES.delete(path);
       return;
     }
@@ -1171,6 +1171,14 @@ function validateConnection(database) {
     || (process.platform === 'darwin'
       && pragmaValue(database, 'PRAGMA fullfsync', 'fullfsync') !== 1)
   ) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_SCHEMA_UNSUPPORTED');
+}
+
+function closeWritablePayerDatabase(database) {
+  try {
+    if (database.close() === undefined
+        && readOwnedSqliteOpenState(database, DatabaseSync.prototype) === false) return;
+  } catch {}
+  fail(STORE_CLOSE_FAILED);
 }
 
 function openDatabase(config, identity, creating, storeAdmission = null) {
@@ -1240,9 +1248,7 @@ function openDatabase(config, identity, creating, storeAdmission = null) {
     if (transaction) {
       try { database?.exec('ROLLBACK'); } catch {}
     }
-    let closeFailed = false;
-    try { database?.close(); } catch { closeFailed = true; }
-    if (closeFailed) throw failure(STORE_CLOSE_FAILED);
+    if (database !== undefined) closeWritablePayerDatabase(database);
     if (
       !creating
       && lockAttempted
@@ -1278,6 +1284,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
   #hooks;
   #inspection;
   #closed = false;
+  #closeConfirmed = false;
   #quarantined = false;
   #active = false;
 
@@ -2030,7 +2037,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
   inspectFundingOriginalLifecycle() {
     if (arguments.length !== 0) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT');
     let databaseOpen = null;
-    try { databaseOpen = Reflect.apply(FUNDING_INSPECTION_IS_OPEN, this.#database, []); }
+    try { databaseOpen = readOwnedSqliteOpenState(this.#database, DatabaseSync.prototype); }
     catch { this.#quarantined = true; }
     if (databaseOpen !== !this.#closed) this.#quarantined = true;
     return Object.freeze({ payerFundingInspectionLifecycleVersion: 1, closed: this.#closed, quarantined: this.#quarantined,
@@ -2039,9 +2046,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
 
   close() {
     if (this.#closed) {
-      if (this.#inspection !== null && API_CREDIT_HELD_DATABASES.get(this.#configuration.databasePath) === this.#database) {
-        fail(STORE_CLOSE_FAILED);
-      }
+      if (!this.#closeConfirmed) fail(STORE_CLOSE_FAILED);
       return;
     }
     if (this.#inspection !== null && this.#active) {
@@ -2049,13 +2054,17 @@ export class ZenonFundingPayerRecoverySqliteStore {
     }
     this.#closed = true;
     try {
-      if (this.#inspection === null) this.#database.close();
-      else closeReadOnlyV6Database(this.#configuration, this.#database);
+      if (this.#inspection !== null) {
+        closeReadOnlyV6Database(this.#configuration, this.#database);
+      } else {
+        closeWritablePayerDatabase(this.#database);
+      }
     }
     catch {
       this.#quarantined = true;
       fail(STORE_CLOSE_FAILED);
     }
+    this.#closeConfirmed = true;
     releaseStorePath(this.#configuration.databasePath, this.#inspection === null ? null : this.#identity);
   }
 }
@@ -2173,8 +2182,10 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
     let closed = knownCode(error) !== STORE_CLOSE_FAILED;
     if (inspectionOnly && database !== null) {
       closeReadOnlyV6Database(config, database);
-    } else if (database?.isOpen === true) {
-      try { database.close(); }
+    } else if (database !== null) {
+      try {
+        if (readOwnedSqliteOpenState(database, DatabaseSync.prototype) === true) closeWritablePayerDatabase(database);
+      }
       catch { closed = false; }
     }
     if (closed) releaseStorePath(config.databasePath, inspectionIdentity);

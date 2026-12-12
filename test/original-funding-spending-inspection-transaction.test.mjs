@@ -15,10 +15,12 @@ const portUrl = 'data:text/javascript,' + encodeURIComponent(`
         port = file.port;
       }
       this.port = port;
+      Object.defineProperty(this, 'isOpen', {
+        get() { return this.#open; }, enumerable: true, configurable: false,
+      });
     }
     exec(sql) { this.port.exec(sql); }
     prepare(sql) { return this.port.prepare(sql); }
-    get isOpen() { return this.#open; }
     close() { this.#open = false; }
   }
   export function lstatSync(path) {
