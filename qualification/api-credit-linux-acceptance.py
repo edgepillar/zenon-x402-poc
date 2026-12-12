@@ -1459,6 +1459,10 @@ def main(mark_stage=lambda _stage: None):
     node = Path(manifest["node"]["path"]); repo = Path(manifest["repository"])
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
 
+    mark_stage("OUTPUT_RESERVATION")
+    outdir = scratch / "linux-cli-acceptance"
+    require(optional_lstat(outdir) is None)
+
     mark_stage("RUNTIME_PIN")
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
@@ -1493,7 +1497,9 @@ def main(mark_stage=lambda _stage: None):
     source_rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
+    mark_stage("OUTPUT_RESERVATION")
     if check_only:
+        require(optional_lstat(outdir) is None)
         print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
                               "executionMode": execution_mode,
                               "retainedFundingReservedMs": retained_funding_reserved_ms,
@@ -1504,8 +1510,7 @@ def main(mark_stage=lambda _stage: None):
                               "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
                               "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
         return
-    mark_stage("OUTPUT_RESERVATION")
-    outdir = scratch / "linux-cli-acceptance"; outdir.mkdir(mode=0o700)
+    outdir.mkdir(mode=0o700)
     save(outdir / "inputs.private.json", input_selection)
     environment = acceptance_child_environment(node, scratch)
     deadline = time.monotonic() + manifest["totalMs"] / 1000

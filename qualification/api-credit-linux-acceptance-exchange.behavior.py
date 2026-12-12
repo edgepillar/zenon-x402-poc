@@ -469,6 +469,7 @@ class ExchangeTests(unittest.TestCase):
                     "sys": SimpleNamespace(argv=selected_args, platform="linux", stderr=stderr),
                     "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
                     "read_manifest": Mock(return_value=(manifest, {})),
+                    "optional_lstat": Mock(return_value=None),
                     "binary_pin": Mock(return_value=runtime),
                     "verify_sources": Mock(),
                     "bounded_stage": Mock(),
@@ -502,6 +503,42 @@ class ExchangeTests(unittest.TestCase):
             for operation in (check_runtime, check_sources, check_fixtures, launch):
                 operation.assert_not_called()
 
+    def test_existing_output_refuses_checks_and_execution_before_runtime_reads(self):
+        scope = runpy.run_path(str(HARNESS))
+        cli = scope["cli"]
+        scratch = Path("/owned")
+        outdir = scratch / "linux-cli-acceptance"
+        runtime = {"bytes": 64, "sha256": "a" * 64}
+        manifest = {"node": {"path": "/selected/node", **runtime}, "sourcePins": [],
+                    "repository": str(HARNESS.resolve().parents[1]), "fixturePins": {}}
+        args = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
+                "--manifest-sha256", "a" * 64]
+        stderr = io.StringIO()
+        ports = {
+            "sys": SimpleNamespace(argv=args, platform="linux", stderr=stderr),
+            "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+            "read_manifest": Mock(return_value=(manifest, {})),
+            "binary_pin": Mock(return_value=runtime), "verify_sources": Mock(),
+            "read_fixture_inputs": Mock(), "save": Mock(), "bounded_stage": Mock(),
+        }
+        with patch.dict(cli.__globals__, ports), patch.object(Path, "mkdir") as mkdir, \
+                patch.object(Path, "lstat", autospec=True) as lstat:
+            for mode in ("--check-candidate", "--execute-candidate", scope["SPV_MODE"]):
+                args[1] = mode
+                manifest["fixturePins"] = {scope["SPV_FIXTURE"]: {}} if mode == scope["SPV_MODE"] else {}
+                for kind in (stat.S_IFDIR, stat.S_IFREG, stat.S_IFLNK, stat.S_IFIFO, None):
+                    with self.subTest(mode=mode, file_kind=kind):
+                        stderr.seek(0); stderr.truncate()
+                        lstat.reset_mock()
+                        lstat.side_effect = PermissionError("private path") if kind is None else None
+                        lstat.return_value = SimpleNamespace(st_mode=kind)
+                        self.assertEqual(cli(), 1)
+                        self.assertEqual(stderr.getvalue(), "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage=OUTPUT_RESERVATION\n")
+                        lstat.assert_called_once_with(outdir)
+            for name in ("binary_pin", "verify_sources", "read_fixture_inputs", "save", "bounded_stage"):
+                ports[name].assert_not_called()
+            mkdir.assert_not_called()
+
     def test_check_candidate_reuses_execute_inputs_without_opening_secrets_or_writing(self):
         scope = runpy.run_path(str(HARNESS))
         main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
@@ -529,6 +566,7 @@ class ExchangeTests(unittest.TestCase):
         argv = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
                 "--manifest-sha256", pin(raw)["sha256"]]
         read = Mock(side_effect=lambda path, *_: contents[path.name])
+        output_path = Mock(return_value=None)
         rpc_names = {files["rpcFixture"], files["rpcTls"]}
         mode_overrides = {}
 
@@ -543,6 +581,7 @@ class ExchangeTests(unittest.TestCase):
         with patch.dict(main.__globals__, {
                 "sys": selected_sys,
                 "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12),
+                "optional_lstat": output_path,
                 "checked": read, "checked_stat": stat_file, "binary_pin": Mock(return_value=runtime),
                 "verify_sources": check_sources, "fixture_paths": check_paths, "bounded_stage": launch, "save": save,
         }), patch.object(Path, "is_dir", return_value=True), \
@@ -664,6 +703,24 @@ class ExchangeTests(unittest.TestCase):
             for operation in (mkdir, save, launch):
                 operation.assert_not_called()
 
+            contents["manifest.private.json"] = raw
+            argv[-1] = pin(raw)["sha256"]
+            stdout.seek(0); stdout.truncate()
+            output_path.side_effect = [None, SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)]
+            with self.assertRaises(ValueError):
+                main()
+            self.assertEqual(stdout.getvalue(), "")
+            mkdir.assert_not_called()
+
+            argv[1] = "--execute-candidate"
+            output_path.side_effect = None
+            mkdir.side_effect = FileExistsError
+            with self.assertRaises(FileExistsError):
+                main()
+            mkdir.assert_called_once_with(mode=0o700)
+            save.assert_not_called()
+            launch.assert_not_called()
+
     def test_retained_funding_budget_must_fit_before_writing_or_launching(self):
         scope = runpy.run_path(str(HARNESS))
         main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
@@ -689,6 +746,7 @@ class ExchangeTests(unittest.TestCase):
                 "sys": SimpleNamespace(argv=argv, platform="linux"),
                 "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": "/owned"}),
                 "read_manifest": Mock(return_value=(manifest, pin(b"manifest"))),
+                "optional_lstat": Mock(return_value=None),
                 "binary_pin": Mock(return_value=runtime), "verify_sources": Mock(),
                 "read_fixture_inputs": Mock(return_value=(data, ())),
                 "bounded_stage": launch, "save": save,
@@ -1554,6 +1612,7 @@ class ExchangeTests(unittest.TestCase):
                         "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
                         "time": SimpleNamespace(monotonic=lambda: clock.now, time_ns=lambda: wall_ms * 1000000),
                         "read_manifest": Mock(return_value=(manifest, {})), "binary_pin": Mock(return_value=runtime),
+                        "optional_lstat": Mock(return_value=None),
                         "verify_sources": verify_sources, "read_fixture_inputs": Mock(return_value=(data, ())),
                         "capture_buyer_transcript": Mock(return_value=(commands, [b"{}\n"] * 105)),
                         "bounded_stage": preflight, "checked": Mock(return_value=encode(receipt)), "save": Mock(),

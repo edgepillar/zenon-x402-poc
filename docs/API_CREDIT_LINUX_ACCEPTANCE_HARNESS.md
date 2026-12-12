@@ -373,6 +373,10 @@ funding admission again before starting RPC and before reading the buyer
 credential. The loader, libraries and Node version still
 require runtime evidence. The file check reads metadata only for the buyer
 credential and both TLS bundles and emits its report to standard output.
+The output path `linux-cli-acceptance` must be absent at the start of both
+modes. The file check verifies its absence again before reporting success.
+Execution reserves it with exclusive directory creation before starting a
+process. An existing path or a failure to inspect it stops the run.
 
 ```sh
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \
