@@ -755,7 +755,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         save(outdir / (name + ".process.private.json"), report)
 
 
-def require_selected_observer_pages(observations, bootstrap, evidence, tip, decode):
+def require_selected_observer_pages(observations, bootstrap, evidence, tip, limits, decode):
     # The producer still owns DTO validation and state transitions. This
     # projection rules out inconsistent fixture cursors before the SPV launch.
     def cursor(momentum):
@@ -768,6 +768,10 @@ def require_selected_observer_pages(observations, bootstrap, evidence, tip, deco
     require(type(observations) is list and 1 <= len(observations) <= 4)
     current = cursor(bootstrap)
     expected_tip = cursor(tip)
+    page_entries, backfill_span = limits["maximumPageEntries"], limits["maximumBackfillSpan"]
+    require(type(page_entries) is int and page_entries > 0 and type(backfill_span) is int and backfill_span > 0)
+    page_limit = min(page_entries, backfill_span)
+    require(expected_tip[0] - current[0] <= page_limit * len(observations))
     inclusion = evidence["inclusionEvidence"]
     inclusion_height = inclusion["momentumHeight"]
     minimum = evidence["confirmationPolicy"]["minimumConfirmations"]
@@ -777,8 +781,10 @@ def require_selected_observer_pages(observations, bootstrap, evidence, tip, deco
     for observation in observations:
         page = decode(observation["reply"])
         require(cursor(page["checkpoint"]) == current)
+        frontier = cursor(page["frontier"])
         entries = page["momentums"]["list"]
-        require(type(entries) is list)
+        require(type(entries) is list and frontier[0] >= current[0]
+                and len(entries) == min(page_limit, frontier[0] - current[0]))
         for entry in entries:
             height, digest = cursor(entry)
             require(height == current[0] + 1 and height <= expected_tip[0]
@@ -790,13 +796,14 @@ def require_selected_observer_pages(observations, bootstrap, evidence, tip, deco
                                 and member.get("hash") == inclusion["transactionHash"]
                                 and member.get("address") == evidence["payer"] for member in members))
             current = height, digest
+        require(current[0] != frontier[0] or current == frontier)
         confirmations = current[0] - inclusion_height + 1
         if first_threshold is None and confirmations >= minimum:
             first_threshold = confirmations
     require(first_threshold == observed and current == expected_tip)
 
 
-def funding_spv_payload(commands, selected_fixture, observer_preparation):
+def funding_spv_payload(data, selected_fixture):
     def unique(pairs):
         result = dict(pairs)
         require(len(result) == len(pairs))
@@ -813,14 +820,14 @@ def funding_spv_payload(commands, selected_fixture, observer_preparation):
     require(type(selected) is dict and set(selected) == {"selection", "configuration"})
     selection, configuration = selected["selection"], selected["configuration"]
     require(type(selection) is dict and type(configuration) is dict)
-    frames = commands.split(b"\n", 4)
+    frames = data["commands"].split(b"\n", 4)
     require(len(frames) == 5)
     commit, handoff = decode(frames[1]), decode(frames[3])
     require(commit["operation"] == "commit" and handoff["operation"] == "handoff")
     original = decode(commit["input"]["originalGrantQueryProfile"])["originalPayment"]
     require(encode(original["expectedPins"], sort_keys=True) == encode(commit["input"]["expectedPins"], sort_keys=True)
             and encode(original, sort_keys=True) == encode(handoff["input"]["originalPayment"], sort_keys=True))
-    preparation = decode(observer_preparation)
+    preparation = decode(data["observerPreparation"])
     request = preparation["attestation"]["request"]
     evidence = request["unsignedFundingEvidence"]
     inclusion = evidence["inclusionEvidence"]
@@ -838,7 +845,8 @@ def funding_spv_payload(commands, selected_fixture, observer_preparation):
             and height <= tip["height"] <= 9007199254740991
             and type(inclusion["momentumHeight"]) is int and height == inclusion["momentumHeight"]
             and type(confirmations) is int and 1 <= confirmations <= tip["height"] - height + 1)
-    require_selected_observer_pages(preparation["observations"], request["bootstrapCheckpoint"], evidence, tip, decode)
+    limits = decode(data["providerProfile"])["funding"]["observerCatchUp"]
+    require_selected_observer_pages(preparation["observations"], request["bootstrapCheckpoint"], evidence, tip, limits, decode)
     timeout = configuration["childTimeoutMs"]
     require(type(timeout) is int and 1 <= timeout <= 60000)
     payload = dict(input=dict(serializedCheckpoint=original["serializedCheckpoint"],
@@ -847,8 +855,8 @@ def funding_spv_payload(commands, selected_fixture, observer_preparation):
     return payload, 2 * timeout + 3000, tip
 
 
-def observe_selected_funding_spv(node, repo, outdir, scratch, commands, selected, observer_preparation, deadline, environment):
-    request, process_ms, tip = funding_spv_payload(commands, selected, observer_preparation)
+def observe_selected_funding_spv(node, repo, outdir, scratch, data, selected, deadline, environment):
+    request, process_ms, tip = funding_spv_payload(data, selected)
     remaining_ms = int((deadline - time.monotonic()) * 1000)
     require(process_ms < remaining_ms <= 120000)
     request["maximumOpenMs"] = remaining_ms
@@ -950,7 +958,7 @@ def main():
         verify_sources(repo, manifest["sourcePins"], FUNDING_SPV_SOURCE_PINS)
         require(binary_pin(node) == expected_node)
         funding_spv["fundingSpvObservation"], spv_tip = observe_selected_funding_spv(
-            node, repo, outdir, scratch, data["commands"], selected, data["observerPreparation"], deadline, environment)
+            node, repo, outdir, scratch, data, selected, deadline, environment)
     # Explicitly initialize only the selected new private journal. The known
     # close/exit barrier precedes the provider's opener for that same journal.
     verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)

@@ -193,6 +193,12 @@ def funding_spv_commands(original, retained=None):
                     [{"operation": "prepare"}, commit, {"operation": "submitFunding"}, handoff])
 
 
+def funding_spv_data(original, observer, **limits):
+    catch_up = {"maximumPageEntries": 5, "maximumBackfillSpan": 8, **limits}
+    return {"commands": funding_spv_commands(original), "observerPreparation": json.dumps(observer).encode(),
+            "providerProfile": json.dumps({"funding": {"observerCatchUp": catch_up}}).encode()}
+
+
 class RecoveryFileIdentityTests(unittest.TestCase):
     def setUp(self):
         self.sample = runpy.run_path(str(HARNESS))["recovery_file_identities"]
@@ -255,9 +261,8 @@ class ExchangeTests(unittest.TestCase):
     def test_funding_spv_observes_one_selected_original_with_a_bounded_stage(self):
         observe = runpy.run_path(str(HARNESS))["observe_selected_funding_spv"]
         original, fixture, observer = funding_spv_fixture()
-        commands = funding_spv_commands(original)
+        data = funding_spv_data(original, observer)
         selected = json.dumps(fixture).encode()
-        preparation = json.dumps(observer).encode()
         stage = Mock()
         pin_data = observe.__globals__["pin"]
 
@@ -270,7 +275,7 @@ class ExchangeTests(unittest.TestCase):
         scratch, outdir = Path("/synthetic"), Path("/synthetic/out")
         with patch.dict(observe.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0),
                                              "bounded_stage": stage, "checked": read}):
-            observation, tip = observe("node", Path("/repo"), outdir, scratch, commands, selected, preparation, 20, {"LANG": "C"})
+            observation, tip = observe("node", Path("/repo"), outdir, scratch, data, selected, 20, {"LANG": "C"})
             stage.assert_called_once()
             payload = stage.call_args.args[3]
             self.assertEqual(json.loads(payload)["input"], {**original, "selection": fixture["selection"]})
@@ -286,7 +291,7 @@ class ExchangeTests(unittest.TestCase):
 
             stage.reset_mock()
             with self.assertRaises(ValueError):
-                observe("node", Path("/repo"), outdir, scratch, commands, selected, preparation, 2, {})
+                observe("node", Path("/repo"), outdir, scratch, data, selected, 2, {})
             stage.assert_not_called()
             read.side_effect = None
             for unbound in (expected[:-1], expected.replace(pin_data(payload)["sha256"].encode(), b"0" * 64),
@@ -295,39 +300,37 @@ class ExchangeTests(unittest.TestCase):
                     stage.reset_mock()
                     read.return_value = unbound
                     with self.assertRaises(ValueError):
-                        observe("node", Path("/repo"), outdir, scratch, commands, selected, preparation, 20, {})
+                        observe("node", Path("/repo"), outdir, scratch, data, selected, 20, {})
                     stage.assert_called_once()
 
     def test_funding_spv_refuses_mismatched_original_pins_and_duplicate_selection(self):
         payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]
         original, fixture, observer = funding_spv_fixture()
-        commands = funding_spv_commands(original)
+        data = funding_spv_data(original, observer)
         selected = json.dumps(fixture).encode()
-        preparation = json.dumps(observer).encode()
 
-        self.assertEqual(payload(commands, selected, preparation)[0]["input"]["serializedCheckpoint"],
+        self.assertEqual(payload(data, selected)[0]["input"]["serializedCheckpoint"],
                          original["serializedCheckpoint"])
         for changed in ({**original, "serializedCheckpoint": "changed"}, {**original, "expectedPins": {"binding": "foreign"}}):
             with self.assertRaises(ValueError):
-                payload(funding_spv_commands(original, changed), selected, preparation)
+                payload({**data, "commands": funding_spv_commands(original, changed)}, selected)
         with self.assertRaises(ValueError):
-            payload(commands, b'{"selection":{},"configuration":{},"selection":{}}', preparation)
+            payload(data, b'{"selection":{},"configuration":{},"selection":{}}')
 
         selection = fixture["selection"]
         for changed in ({**selection, "chainProfile": {**selection["chainProfile"], "chainIdentifier": "101"}},
                         {**selection, "commitmentMomentumHeight": 21},
                         {**selection, "verificationTip": {**selection["verificationTip"], "height": 22}}):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
-                payload(commands, json.dumps({**fixture, "selection": changed}).encode(), preparation)
+                payload(data, json.dumps({**fixture, "selection": changed}).encode())
         evidence = observer["attestation"]["request"]["unsignedFundingEvidence"]
         evidence["transactionId"] = "zenontx:" + "f" * 64
         with self.assertRaises(ValueError):
-            payload(commands, selected, json.dumps(observer).encode())
+            payload(funding_spv_data(original, observer), selected)
 
     def test_funding_spv_refuses_unusable_observer_pages_before_launch(self):
         observe = runpy.run_path(str(HARNESS))["observe_selected_funding_spv"]
         original, fixture, observer = funding_spv_fixture()
-        commands = funding_spv_commands(original)
         selected = json.dumps(fixture).encode()
         for name, page_index, drift in (
             ("wrong bootstrap", 0, lambda page: page["checkpoint"].update(hash="c" * 64)),
@@ -339,6 +342,8 @@ class ExchangeTests(unittest.TestCase):
             ("wrong parent", 1, lambda page: page["momentums"]["list"][0].update(previousHash="c" * 64)),
             ("skipped height", 1, lambda page: page["momentums"]["list"].pop(0)),
             ("unreached frontier", 1, lambda page: page["momentums"]["list"].pop()),
+            ("wrong frontier hash", 1, lambda page: page["frontier"].update(hash="c" * 64)),
+            ("unplanned short page", 0, lambda page: page["frontier"].update(height=25)),
             ("wrong terminal hash", 1, lambda page: page["momentums"]["list"][-1].update(hash="c" * 64)),
         ):
             candidate = json.loads(json.dumps(observer))
@@ -350,20 +355,31 @@ class ExchangeTests(unittest.TestCase):
             with self.subTest(name=name), patch.dict(observe.__globals__, {"bounded_stage": stage}):
                 with self.assertRaises(ValueError):
                     observe("node", Path("/repo"), Path("/synthetic/out"), Path("/synthetic"),
-                            commands, selected, json.dumps(candidate).encode(), 20, {})
+                            funding_spv_data(original, candidate), selected, 20, {})
                 stage.assert_not_called()
 
     def test_funding_spv_matches_the_attested_confirmations_to_the_first_qualifying_page(self):
         payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]
         original, fixture, observer = funding_spv_fixture(first_page_end=24)
-        commands = funding_spv_commands(original)
         selected = json.dumps(fixture).encode()
-        self.assertEqual(payload(commands, selected, json.dumps(observer).encode())[2], fixture["selection"]["verificationTip"])
+        self.assertEqual(payload(funding_spv_data(original, observer), selected)[2],
+                         fixture["selection"]["verificationTip"])
         inclusion = observer["attestation"]["request"]["unsignedFundingEvidence"]["inclusionEvidence"]
         for observed in (2, 4, 7):
             with self.subTest(observed=observed), self.assertRaises(ValueError):
                 inclusion["observedConfirmations"] = observed
-                payload(commands, selected, json.dumps(observer).encode())
+                payload(funding_spv_data(original, observer), selected)
+
+    def test_funding_spv_requires_each_page_to_fit_both_provider_limits(self):
+        payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]
+        original, fixture, observer = funding_spv_fixture()
+        selected = json.dumps(fixture).encode()
+        for field in ("maximumPageEntries", "maximumBackfillSpan"):
+            fitting = funding_spv_data(original, observer, **{field: 5})
+            self.assertEqual(payload(fitting, selected)[2], fixture["selection"]["verificationTip"])
+            for maximum in (1, 4):
+                with self.subTest(field=field, maximum=maximum), self.assertRaises(ValueError):
+                    payload(funding_spv_data(original, observer, **{field: maximum}), selected)
 
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]

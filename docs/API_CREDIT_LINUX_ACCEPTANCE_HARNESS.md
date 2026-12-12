@@ -352,8 +352,11 @@ For example, with a provider threshold of two confirmations and SPV window
 at least six headers past inclusion and still retain the inclusion header.
 
 Before launching the SPV observer, the harness projects the checkpoint
-sequence from the pinned provider reply pages. It requires consecutive heights
-and parent hashes from the attested bootstrap through the selected tip. The
+sequence from the pinned provider reply pages. It applies the provider's
+page-entry and backfill limits to each page's advertised frontier. A profile
+allowing one entry per page cannot reach the low-window target in four
+observations from a pre-inclusion bootstrap. The projection also requires
+consecutive heights and parent hashes from the bootstrap through the tip. The
 page at the attested inclusion height must contain the selected payer and
 account-block hash in the attested Momentum. The first page that meets the
 provider's minimum must end at the attested confirmation count. The last actual
