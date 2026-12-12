@@ -160,6 +160,79 @@ def dialogue(reply_count, activate=False, *, marker=CLOSED):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_ledger_stage_binds_ledger_intake_and_payer_to_the_selected_original(self):
+        stage = runpy.run_path(str(HARNESS))["ledger_stage"]
+        preflight = {
+            "signerSelectionDigest": "1" * 64,
+            "budgetSelectionDigest": "2" * 64,
+            "ledgerSelectionDigest": "3" * 64,
+            "providerSelectionDigest": "4" * 64,
+            "transactionHash": "5" * 64,
+            "purchaseRequirementsSha256": "6" * 64,
+            "paymentPayloadSha256": "7" * 64,
+            "fundingCheckpointSha256": "a" * 64,
+        }
+        receipt = {
+            "version": 6, "status": "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+            "selectionDigest": preflight["signerSelectionDigest"],
+            "providerSelectionDigest": preflight["providerSelectionDigest"],
+            "snapshotAtomicAcrossStores": False, "authority": "NONE",
+            "providerIntake": {
+                "status": "PROVIDER_ORIGINAL_INTAKE_MATCHED", "originals": 1,
+                "transactionHash": preflight["transactionHash"], "boundRowDigest": "sha256:" + "8" * 64,
+                "officialRecordSha256": "9" * 64, "officialPhase": "SETTLED",
+                "purchaseRequirementsSha256": preflight["purchaseRequirementsSha256"],
+                "paymentPayloadSha256": preflight["paymentPayloadSha256"],
+                "atomicSnapshot": True, "storeCloseReturned": True, "authority": "NONE",
+            },
+            "ledger": {"status": "LEDGER_OBSERVATION_MATCHED",
+                       "selectionDigest": preflight["ledgerSelectionDigest"], "storeCloseReturned": True,
+                       "authority": "NONE", "grants": 1, "requests": 100, "successfulExecutions": 100,
+                       "physicalRelease": "NOT_ESTABLISHED", "atomicSnapshot": True,
+                       "receiptCodesDigest": "c" * 64},
+            "payerHistory": {
+                "status": "PAYER_REQUEST_HISTORY_MATCHED", "requests": 100,
+                "fundingCheckpointSha256": preflight["fundingCheckpointSha256"],
+                "historyDigest": "sha256:" + "b" * 64, "ownerEpoch": 1,
+                "storeCloseReturned": True, "authority": "NONE",
+            },
+            "spending": {"status": "SPENDING_OBSERVATION_MATCHED", "storeCloseReturned": True,
+                         "selectionDigest": preflight["signerSelectionDigest"],
+                         "budgetSelectionDigest": preflight["budgetSelectionDigest"], "authority": "NONE",
+                         "records": 1, "spent": 1, "unresolved": 0, "physicalRelease": "NOT_ESTABLISHED",
+                         "atomicSnapshot": False, "daySource": "RECORDED_HISTORY_ONLY",
+                         "mayPrepareFunding": False, "mayDispatchService": False},
+            "signer": {"status": "SIGNED_HISTORY_OBSERVATION_MATCHED", "sharedExistingFileOwner": True,
+                       "storeCloseReturned": True, "existingFileProfile": "GRANT_RECOVERY_V1",
+                       "agePolicyCheckedByOwner": True, "authority": "NONE", "mayStartPayment": False,
+                       "automaticRetry": False, "maySignPayment": False, "mayDispatchFunding": False,
+                       "mayDispatchService": False, "physicalRelease": "NOT_ESTABLISHED",
+                       "signatureValidation": "NOT_PERFORMED", "signerResponseLoss": "NOT_ESTABLISHED"},
+        }
+        ports = {"verify_sources": Mock(), "binary_pin": Mock(return_value={}),
+                 "bounded_stage": Mock(), "checked": lambda *_: json.dumps(receipt).encode()}
+        with patch.dict(stage.__globals__, ports):
+            inputs = (Path("/node"), Path("/repo"), Path("/out"), b"", 5, {}, "ledger-before", {}, [], preflight)
+            self.assertEqual(stage(*inputs), receipt)
+            for record, field, replacement in (
+                ("ledger", "selectionDigest", "f" * 64),
+                ("ledger", "receiptCodesDigest", "invalid"),
+                ("providerIntake", "transactionHash", "f" * 64),
+                ("providerIntake", "purchaseRequirementsSha256", "f" * 64),
+                ("providerIntake", "paymentPayloadSha256", "f" * 64),
+                ("providerIntake", "storeCloseReturned", False),
+                ("payerHistory", "fundingCheckpointSha256", "f" * 64),
+                ("payerHistory", "requests", 99),
+                ("payerHistory", "ownerEpoch", True),
+                ("payerHistory", "storeCloseReturned", False),
+            ):
+                with self.subTest(record=record, field=field):
+                    expected = receipt[record][field]
+                    receipt[record][field] = replacement
+                    with self.assertRaises(ValueError):
+                        stage(*inputs)
+                    receipt[record][field] = expected
+
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
         for incomplete in ("short", "blocked"):
@@ -438,6 +511,7 @@ class ExchangeTests(unittest.TestCase):
             (4, expected[4]),
             (4, replies[4].replace(codes[0], codes[1], 1)),
             (4, replies[4].replace(b'"request":0', b'"request":1')),
+            (5, replies[5].replace(codes[1], codes[0])),
             (104, replies[-1].replace(codes[0], codes[1])),
         ):
             with self.subTest(index=index, changed=changed):
@@ -447,6 +521,7 @@ class ExchangeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
                 self.assertEqual(ports.report["repliesMatched"], index)
+                self.assertEqual(ports.report["commandsWritten"], index + 1)
                 self.assertEqual(ports.report["status"], "UNKNOWN")
 
     def test_keyless_recorded_result_needs_no_command(self):
@@ -483,11 +558,12 @@ class ExchangeTests(unittest.TestCase):
         sources["node_modules/example/package.json"] = b'{"type":"commonjs"}'
         read_counts = {}
 
-        def select_catalog(catalog, selected):
+        def select_catalog(catalog, selected, version=1):
             rows = [{"path": name, **scope["pin"](sources[name])} for name in selected]
-            sources[catalog] = json.dumps({"version": 1, "rows": rows}).encode()
+            sources[catalog] = json.dumps({"version": version, "rows": rows}).encode()
             catalog_pin = scope["pin"](sources[catalog])
-            sources[scope["CATALOG_ADMISSION"][catalog]] = (
+            _, admission = scope["CATALOG_PROFILES"][catalog]
+            sources[admission] = (
                 f"const CATALOG = '{catalog}';\n"
                 f"const CATALOG_BYTES = {catalog_pin['bytes']}; // reviewed bytes\n"
                 f"const CATALOG_SHA256 = '{catalog_pin['sha256']}';\n"
@@ -496,9 +572,9 @@ class ExchangeTests(unittest.TestCase):
         def source_pins():
             return [{"path": name, **scope["pin"](contents)} for name, contents in sources.items()]
 
-        base_rows = [scope["ENTRY"], "package.json", package_entry, "node_modules/example/package.json"]
-        for catalog in scope["CATALOG_ADMISSION"]:
-            select_catalog(catalog, [*base_rows, package_scope])
+        base_rows = ["package.json", package_entry, "node_modules/example/package.json"]
+        for catalog, (entry, _) in scope["CATALOG_PROFILES"].items():
+            select_catalog(catalog, [entry, *base_rows, package_scope])
 
         def read_source(path, cap):
             name = str(path.relative_to("/repo"))
@@ -524,12 +600,26 @@ class ExchangeTests(unittest.TestCase):
             # The buyer's selection and the outer manifest still pin the
             # existing package scope after the provider drops it.
             provider_catalog = "src/issued-provider-module-catalog.json"
-            select_catalog(provider_catalog, base_rows)
+            select_catalog(provider_catalog, [scope["PROVIDER_ENTRY"], *base_rows])
             with self.assertRaises(ValueError):
                 scope["verify_sources"](Path("/repo"), source_pins())
-            select_catalog(provider_catalog, [*base_rows, package_scope])
+            select_catalog(provider_catalog, [scope["PROVIDER_ENTRY"], *base_rows, package_scope])
 
-            for catalog, admission in scope["CATALOG_ADMISSION"].items():
+            case_alias = "node_modules/example/INDEX.cjs"
+            sources[case_alias] = sources[package_entry]
+            for catalog, (entry, admission) in scope["CATALOG_PROFILES"].items():
+                selected = [entry, *base_rows, package_scope]
+                for rejected, version in (
+                    (selected[1:], 1),
+                    ([*selected, entry], 1),
+                    ([*selected, case_alias], 1),
+                    (selected, True),
+                ):
+                    with self.subTest(catalog=catalog, entries=rejected, version=version), self.assertRaises(ValueError):
+                        select_catalog(catalog, rejected, version)
+                        scope["verify_sources"](Path("/repo"), source_pins())
+                select_catalog(catalog, selected)
+                scope["verify_sources"](Path("/repo"), source_pins())
                 original = sources[admission]
                 catalog_pin = scope["pin"](sources[catalog])
                 mismatches = {

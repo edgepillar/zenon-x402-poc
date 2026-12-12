@@ -40,9 +40,9 @@ NEGATIVE_CONTRACT = "qualification/api-credit-linux-negative-contract.mjs"
 NEGATIVE_REPLY = "qualification/api-credit-linux-negative-reply.mjs"
 NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
-CATALOG_ADMISSION = {
-    "src/api-credit-module-catalog.json": "src/api-credit-native-package-admission.js",
-    "src/issued-provider-module-catalog.json": "src/issued-provider-native-package-admission.js",
+CATALOG_PROFILES = {
+    "src/api-credit-module-catalog.json": (ENTRY, "src/api-credit-native-package-admission.js"),
+    "src/issued-provider-module-catalog.json": (PROVIDER_ENTRY, "src/issued-provider-native-package-admission.js"),
 }
 FIRST_SERVICE_REPLY = 4
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
@@ -155,28 +155,30 @@ def verify_sources(repo, rows):
     catalogs = {}
     admissions = {}
     pins = {}
+    admission_paths = {admission for _, admission in CATALOG_PROFILES.values()}
     for row in rows:
         require(type(row) is dict and set(row) == {"path", "bytes", "sha256"})
         name = row["path"]
         require(type(name) is str and name not in pins and "\\" not in name)
         parts = name.split("/")
         require(all(part not in ("", ".", "..") for part in parts) and not Path(name).is_absolute())
-        cap = 262144 if name in CATALOG_ADMISSION else 2097152
+        cap = 262144 if name in CATALOG_PROFILES else 2097152
         require(type(row["bytes"]) is int and 0 <= row["bytes"] <= cap
                 and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
         pins[name] = {"bytes": row["bytes"], "sha256": row["sha256"]}
         data = checked(repo / name, cap)
         require(pin(data) == pins[name])
-        if name in CATALOG_ADMISSION:
+        if name in CATALOG_PROFILES:
             catalogs[name] = json.loads(data)
-        elif name in CATALOG_ADMISSION.values():
+        elif name in admission_paths:
             admissions[name] = data
     require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
              PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
              "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
-             *CATALOG_ADMISSION, *CATALOG_ADMISSION.values()}.issubset(pins))
+             *CATALOG_PROFILES, *admission_paths}.issubset(pins))
     for path, catalog in catalogs.items():
-        admission = admissions[CATALOG_ADMISSION[path]]
+        entry, admission_path = CATALOG_PROFILES[path]
+        admission = admissions[admission_path]
         expected = pins[path]
         # The CLI checks these fixed values before registering loader hooks.
         # Compare the selected bytes here without importing the CLI or packages.
@@ -186,11 +188,20 @@ def verify_sources(repo, rows):
                 == [str(expected["bytes"]).encode("ascii")])
         require(re.findall(rb"^const CATALOG_SHA256 = '([0-9a-f]{64})';\r?$", admission, re.MULTILINE)
                 == [expected["sha256"].encode("ascii")])
-        require(catalog["version"] == 1 and type(catalog["rows"]) is list and len(catalog["rows"]) <= 1024)
+        require(type(catalog) is dict and type(catalog.get("version")) is int and catalog["version"] == 1
+                and type(catalog.get("rows")) is list and 1 <= len(catalog["rows"]) <= 1024)
         selected = set()
+        folded_paths = set()
         for row in catalog["rows"]:
-            require(row["path"] in pins and pins[row["path"]] == {k: row[k] for k in ("bytes", "sha256")})
-            selected.add(row["path"])
+            require(type(row) is dict and type(row.get("path")) is str
+                    and type(row.get("bytes")) is int and 0 <= row["bytes"] <= 1048576)
+            name = row["path"]
+            folded = name.lower()
+            require(name in pins and folded not in folded_paths
+                    and pins[name] == {key: row.get(key) for key in ("bytes", "sha256")})
+            selected.add(name)
+            folded_paths.add(folded)
+        require(entry in selected and "package.json" in selected)
         # Each runtime resolves package scopes against its own catalog.
         scopes = {str(parent / "package.json") for name in selected for parent in PurePosixPath(name).parents}
         for scope in sorted(scopes - selected):
@@ -355,6 +366,7 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and type(intake["officialRecordSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", intake["officialRecordSha256"]))
     ledger = observed["ledger"]; spending = observed["spending"]
     require(ledger["status"] == "LEDGER_OBSERVATION_MATCHED" and ledger["storeCloseReturned"] is True
+            and ledger["selectionDigest"] == expectation["ledgerSelectionDigest"]
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
             and ledger["requests"] == ledger["successfulExecutions"] == 100
             and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True
@@ -696,7 +708,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                             else:
                                 start = template.index(EXECUTION_RECEIPT_TEMPLATE)
                                 code = line[start:start + len(EXECUTION_RECEIPT_TEMPLATE)]
-                                require(line == receipt_reply(template, code))
+                                require(line == receipt_reply(template, code) and code not in receipts)
                                 receipts.append(code)
                             report["repliesMatched"] += 1
                             if command_writer is not None and at + 1 < len(commands):
@@ -778,6 +790,18 @@ def main():
             and len(expected) == len(commands) - 1
             and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])
             and data["recoveryReply"].count(EXECUTION_RECEIPT_TEMPLATE) == 2)
+    for key in ("ledgerSelectionDigest", "budgetSelectionDigest", "signerSelectionDigest", "providerSelectionDigest"):
+        require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
+    original = json.loads(commands[3])["input"]["originalPayment"]
+    original_pins = original["expectedPins"]
+    ledger_expectation = dict(ledgerSelectionDigest=preflight["ledgerSelectionDigest"],
+                              signerSelectionDigest=preflight["signerSelectionDigest"],
+                              providerSelectionDigest=preflight["providerSelectionDigest"],
+                              budgetSelectionDigest=preflight["budgetSelectionDigest"],
+                              fundingCheckpointSha256=pin(original["serializedCheckpoint"].encode("utf-8"))["sha256"],
+                              transactionHash=original_pins["binding"]["paymentHash"],
+                              purchaseRequirementsSha256=original_pins["digests"]["paymentRequirements"],
+                              paymentPayloadSha256=original_pins["digests"]["paymentPayload"])
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     # The real fixed CLI must reject the changed public offer before the
@@ -837,15 +861,6 @@ def main():
         provider.dispose()
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
     ledger_payload = json.dumps({k: data[k].decode("utf-8") for k in PROVIDER_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
-    original = json.loads(commands[3])["input"]["originalPayment"]
-    original_pins = original["expectedPins"]
-    ledger_expectation = dict(signerSelectionDigest=preflight["signerSelectionDigest"],
-                              providerSelectionDigest=preflight["providerSelectionDigest"],
-                              budgetSelectionDigest=preflight["budgetSelectionDigest"],
-                              fundingCheckpointSha256=pin(original["serializedCheckpoint"].encode("utf-8"))["sha256"],
-                              transactionHash=original_pins["binding"]["paymentHash"],
-                              purchaseRequirementsSha256=original_pins["digests"]["paymentRequirements"],
-                              paymentPayloadSha256=original_pins["digests"]["paymentPayload"])
     before = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
     receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]

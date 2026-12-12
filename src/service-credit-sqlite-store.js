@@ -2424,7 +2424,12 @@ export class ServiceCreditSqliteStore {
   #runTransaction(operation, body, begin = 'BEGIN IMMEDIATE') {
     this.#assertUsable();
     if (this.#readOnly && begin !== 'BEGIN') failStore('SERVICE_CREDIT_STORE_READ_ONLY');
-    this.#assertFileIdentity();
+    try {
+      this.#assertFileIdentity();
+    } catch (error) {
+      if (this.#readOnly) this.#quarantine();
+      throw error;
+    }
     let transactionStarted = false;
     let rollbackAttempted = false;
     let commitAttempted = false;

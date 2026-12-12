@@ -389,8 +389,14 @@ const scenarios = [
       // With no admitted grants the request reaches capability admission.
       q(admission.admit(request).status, 'UNAUTHORIZED');
     }
-    for (const header of [['Content-Length', '2'], ['Content-Type', 'application/json'],
-      ['Transfer-Encoding', 'chunked']]) {
+    for (const header of [
+      ['Content-Length', '2'],
+      ['Content-Length', '00'],
+      ['Content-Length', '0', 'content-length', '0'],
+      ['Content-Type', 'application/json'],
+      ['Content-Type', ''],
+      ['Transfer-Encoding', 'chunked'],
+    ]) {
       const request = { ...incoming, rawHeaders: [...rawHeaders, ...header] };
       throws(() => captureIssuedFundingGrantRequest(request, routes));
       q(admission.admit(request).status, 'BAD_REQUEST');
