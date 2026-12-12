@@ -97,17 +97,18 @@ check('owned-provider-actual-recorded-controller-and-reference-ledger-preserve-1
 check('owned-provider-partial-ingress-metrics-never-substitute-for-release-proof',async()=>{const f=fixture({view(s){return s.rootClosed?F({...view(s),ingress:F({phase:'CLOSED'})}):view(s);}});await f.owner.start();await assert.rejects(f.owner.close());assert.equal(f.owner.snapshot().held,true);assert.equal(f.owner.snapshot().intakeCloseCalls+f.owner.snapshot().serviceCloseCalls,0);assert.equal(f.s.claimed,true);});
 
 function recordedStore(change = () => {}) {
-  const offer = F(configuration().c.offer);
+  const { offer, funding } = configuration().c;
+  const serviceSelection = funding.intake.selection;
   const executionSetup = {
     ledgerId: 'ledger.test', capacity: 100,
     policy: { policyId: 'fixed', policyVersion: 1, maxDurationMs: 100 },
   };
-  const selection = deep({ offer, executionSetup, selectedDurationMs: 50 });
+  const selection = deep({ offer, serviceSelection, executionSetup, selectedDurationMs: 50 });
   const snapshot = {
-    ledger: { revision: 7, state: { offers: [{ ...offer }] } },
+    ledger: { revision: 7, state: { offers: [{ ...offer }], grants: [] } },
     execution: { revision: 7, executionState: createServiceCreditExecutionContract(executionSetup) },
   };
-  change(snapshot);
+  change(snapshot, serviceSelection);
   deep(snapshot);
   return ({ service, trace }) => admitRecorded(service, selection, F(reader => {
     assert.equal(reader, service);
@@ -123,6 +124,34 @@ check('owned-provider-recorded-service-needs-one-compound-read-before-intake', a
   assert.deepEqual(f.s.trace, ['check', 'claim', 'service-open', 'compound-read', 'intake-open', 'provider-open', 'start']);
   await f.owner.close();
   assert.equal(f.owner.snapshot().phase, 'CLOSED');
+});
+
+check('owned-provider-same-selection-preserves-exhausted-or-revoked-history', async () => {
+  for (const lifecycle of ['ACTIVE', 'REVOKED']) {
+    const f = fixture({ service: recordedStore((s, selected) => {
+      s.ledger.state.grants.push({ ...selected, activation: { ...selected }, lifecycle, availableUnits: 0 });
+    }) });
+    await f.owner.start();
+    assert.deepEqual(f.s.trace, ['claim', 'service-open', 'compound-read', 'intake-open', 'provider-open', 'start']);
+    assert.equal(f.s.operatorCalls, 0);
+    await f.owner.close();
+  }
+});
+
+check('owned-provider-foreign-grant-selection-closes-service-before-intake', async () => {
+  for (const changed of [
+    { offerId: 'another.offer' }, { offerVersion: 7 }, { holderId: 'another.holder' },
+    { capabilityCommitment: 'sha256:' + 'f'.repeat(64) },
+  ]) {
+    const f = fixture({ service: recordedStore((s, selected) => {
+      const activation = { ...selected, ...changed };
+      assert.notDeepEqual(activation, selected);
+      s.ledger.state.grants.push({ ...activation, activation });
+    }) });
+    await assert.rejects(f.owner.start(), isIssuedProviderServiceOfferRefusal);
+    await f.owner.close();
+    assert.deepEqual(f.s.trace, ['claim', 'service-open', 'compound-read', 'service-close', 'release']);
+  }
 });
 
 check('owned-provider-startup-guard-failure-precedes-store-entry-and-cannot-claim-refusal', async () => {
@@ -141,6 +170,10 @@ check('owned-provider-mixed-revisions-and-malformed-snapshots-retain-ownership',
     s => { s.execution.executionState = null; },
     s => { s.ledger.state.offers.push(s.ledger.state.offers[0]); },
     s => { delete s.ledger.state.offers[0].resourceBinding; },
+    s => { delete s.ledger.state.grants; },
+    s => { s.ledger.state.grants = [null]; },
+    s => { s.ledger.state.grants = [{}, {}]; },
+    (s, selected) => { s.ledger.state.grants = [{ ...selected, activation: { ...selected, holderId: 'other' } }]; },
   ]) {
     const f = fixture({ service: recordedStore(change) });
     await heldStart(f);

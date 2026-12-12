@@ -152,6 +152,16 @@ consumed, zero held units and the purchased balance minus 100 still available.
 For example, a 125-unit purchase must retain 25 units after replay and after
 the fresh read. A second debit fails even if the counters still add up.
 
+On provider restart, the service ledger can be empty of grants when payment
+binding preceded activation. If a grant exists, the provider checks its offer,
+holder and capability commitment alongside the execution history before
+opening intake. It then compares that same grant with the transaction in the
+pinned intake row and the original challenge, including the purchased units,
+expiry and authority profile. A mismatch stops startup before the listener
+opens. These checks neither renew the grant nor authorize a service call.
+The two stores are read separately. The comparison provides no cross-store
+transaction or proof of an actual restart.
+
 The stopped provider reader keeps the immutable ledger and execution history
 validated on open. Each projection still checks file identity, connection
 settings, schema and integrity and reads the full bounded row in a new

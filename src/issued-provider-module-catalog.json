@@ -2547,8 +2547,8 @@
     },
     {
       "path": "src/issued-provider-funding-resource-admission.js",
-      "bytes": 4690,
-      "sha256": "d07adb3426645893d1cc6cbf8e0948d31daf70e5c0e90768637579c8375450f8",
+      "bytes": 6659,
+      "sha256": "96b738a66ae9ebf0b0785b3f7e440a84d7c3fcb8ff4156bddbf21eaaa6376386",
       "format": "module"
     },
     {
@@ -2619,8 +2619,8 @@
     },
     {
       "path": "src/issued-provider-store-owner.js",
-      "bytes": 14190,
-      "sha256": "f330514acebef5f58d1d9ac53c27837caa6a745b710ce7fc7245f9106c2a170e",
+      "bytes": 14878,
+      "sha256": "61ec0e59dac351521b4506cf939f72d07fb0f99da924be80b7be13ab4b831581",
       "format": "module"
     },
     {
@@ -2949,8 +2949,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-owned-native-application.js",
-      "bytes": 7629,
-      "sha256": "8b6272fc22d72e44cf1362def88adea98a20b1943bc678c3e5f6cc40861440b6",
+      "bytes": 7995,
+      "sha256": "aa19c94edd6ed896d2b870c73e0916aa4f72de4a01a97abb422ef22b6def4ba1",
       "format": "module"
     },
     {
