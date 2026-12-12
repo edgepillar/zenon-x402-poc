@@ -1278,6 +1278,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
   #hooks;
   #inspection;
   #closed = false;
+  #closeConfirmed = false;
   #quarantined = false;
   #active = false;
 
@@ -2039,9 +2040,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
 
   close() {
     if (this.#closed) {
-      if (this.#inspection !== null && API_CREDIT_HELD_DATABASES.get(this.#configuration.databasePath) === this.#database) {
-        fail(STORE_CLOSE_FAILED);
-      }
+      if (!this.#closeConfirmed) fail(STORE_CLOSE_FAILED);
       return;
     }
     if (this.#inspection !== null && this.#active) {
@@ -2049,13 +2048,18 @@ export class ZenonFundingPayerRecoverySqliteStore {
     }
     this.#closed = true;
     try {
-      if (this.#inspection === null) this.#database.close();
-      else closeReadOnlyV6Database(this.#configuration, this.#database);
+      if (this.#inspection !== null) {
+        closeReadOnlyV6Database(this.#configuration, this.#database);
+      } else if (this.#database.close() !== undefined
+          || readOwnedSqliteOpenState(this.#database, DatabaseSync.prototype) !== false) {
+        fail(STORE_CLOSE_FAILED);
+      }
     }
     catch {
       this.#quarantined = true;
       fail(STORE_CLOSE_FAILED);
     }
+    this.#closeConfirmed = true;
     releaseStorePath(this.#configuration.databasePath, this.#inspection === null ? null : this.#identity);
   }
 }

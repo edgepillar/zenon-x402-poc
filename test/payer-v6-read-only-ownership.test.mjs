@@ -100,7 +100,7 @@ async function fixture() {
     file.tables ??= [];
     let open = true;
     let transaction = false;
-    const observeOpen = () => open;
+    const observeOpen = () => controls.observeOpen ? controls.observeOpen() : open;
     return {
       observeOpen,
       get isTransaction() { return transaction; },
@@ -168,6 +168,41 @@ function relocateFile() {
   files.set(relocated.databasePath, files.get(config.databasePath));
   files.delete(config.databasePath);
 }
+
+test('a writable V6 retains its path until the native close is confirmed', async () => {
+  const { writer, controls, trace } = await fixture();
+  const owner = writer(config);
+  controls.close = release => {
+    assert.throws(() => owner.close(), closeFailed);
+    assert.throws(() => writer(config), ownerBusy);
+    release();
+  };
+  assert.equal(owner.close(), undefined);
+  assert.equal(owner.close(), undefined);
+  assert.equal(owner.inspectFundingOriginalLifecycle().databaseOpen, false);
+  controls.close = null;
+  writer(config).close();
+  assert.equal(trace.filter(value => value === 'close').length, 2);
+});
+
+test('a writable V6 retains an uncertain close without calling SQLite again', async () => {
+  for (const hooks of [
+    { close() { throw new Error('declared close failure'); } },
+    { close(release) { release(); return { get then() { assert.fail('unexpected receipt inspection'); } }; } },
+    { close() {} },
+    { observeOpen() { throw new Error('declared state failure'); } },
+  ]) {
+    const { writer, controls, trace } = await fixture();
+    const owner = writer(config);
+    Object.assign(controls, hooks);
+    assert.throws(() => owner.close(), closeFailed);
+    assert.throws(() => owner.close(), closeFailed);
+    assert.equal(owner.inspectFundingOriginalLifecycle().quarantined, true);
+    assert.throws(() => writer(config), ownerBusy);
+    assert.deepEqual(trace.filter(Array.isArray), [['open', config.databasePath, false]]);
+    assert.equal(trace.filter(value => value === 'close').length, 1);
+  }
+});
 
 test('V6 releases the original file for a new owner after a verified close', async () => {
   const { readOnly, writer, trace } = await fixture();
