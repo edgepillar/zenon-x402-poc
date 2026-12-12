@@ -58,6 +58,11 @@ Actual mutations still reserve their writer inside their own transaction.
 An exact conflict or a missing request keeps its existing result, and the
 recorded-only read never enters preparation.
 
+The `sqlite-store` integration command runs the complete
+`test/service-credit-sqlite-store.test.js` file by itself. It requires at least
+150 passing tests and a complete report with no failures, skips, cancellations
+or TODOs. Results from other integration files cannot satisfy this count.
+
 Normal writes reuse that atomic CAS and do not add full snapshot reads before
 and after every write. Read-only request lookup is checked on both sides. The
 fixed native owner additionally checks its revision immediately before entering
