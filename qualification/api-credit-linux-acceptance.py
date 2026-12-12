@@ -131,6 +131,18 @@ def private_recovery_identity(status, uid):
     return (*identity(status), status.st_ctime_ns)
 
 
+def recovery_databases(data):
+    recovery = json.loads(data["recoveryProfile"])
+    signer = json.loads(data["signerProfile"])
+    provider = json.loads(data["providerProfile"])
+    return {
+        "payer": Path(recovery["payerOptions"]["databasePath"]),
+        "serviceLedger": Path(recovery["backendOptions"]["databasePath"]),
+        "spendingAndSigner": Path(signer["spendingFile"]["storageProfile"]["databasePath"]),
+        "providerIntake": Path(provider["intakeStore"]["databasePath"]),
+    }
+
+
 def recovery_file_identities(paths):
     identities = []
     uid = os.getuid()
@@ -1489,13 +1501,8 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
         })
         return
     attempt["stage"] = "ledger-before"
-    recovery_profile = json.loads(data["recoveryProfile"])
-    signer_profile = json.loads(data["signerProfile"])
-    recovery_files = (
-        Path(recovery_profile["payerOptions"]["databasePath"]),
-        Path(recovery_profile["backendOptions"]["databasePath"]),
-        Path(signer_profile["spendingFile"]["storageProfile"]["databasePath"]),
-    )
+    databases = recovery_databases(data)
+    recovery_files = tuple(databases.values())
     selected_files = recovery_file_identities(recovery_files)
     base_payload = json.dumps({k: data[k].decode("utf-8") for k in BASE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
     before = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-before",
@@ -1516,10 +1523,10 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     require(before == after)
     require(recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
     attempt["stage"] = "result"
-    save(outdir / "result.private.json", {"version": 15, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+    save(outdir / "result.private.json", {"version": 16, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerPayerSpendingAndSignerObservation": after,
-         "recoveryFileIdentitiesMatched": True, "recoveryRollbackJournalMetadataMatched": True,
+         "recoveryDatabaseRoles": list(databases), "recoveryFileIdentitiesMatched": True, "recoveryRollbackJournalMetadataMatched": True,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
          "observerPreparationProcesses": 1, "providerObserverPreparedBeforeActivation": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,

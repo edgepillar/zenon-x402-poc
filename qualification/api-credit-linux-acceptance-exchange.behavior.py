@@ -226,9 +226,17 @@ def pinned_fixture_inputs(scope, version):
 
 class RecoveryFileIdentityTests(unittest.TestCase):
     def setUp(self):
-        self.sample = runpy.run_path(str(HARNESS))["recovery_file_identities"]
+        scope = runpy.run_path(str(HARNESS))
+        self.sample = scope["recovery_file_identities"]
         self.root = Path("/synthetic")
-        self.paths = tuple(self.root / name for name in ("payer", "service", "spending"))
+        self.paths = tuple(self.root / name for name in ("payer", "service", "spending", "intake"))
+        payer, service, spending, intake = (str(path) for path in self.paths)
+        data = {
+            "recoveryProfile": json.dumps({"payerOptions": {"databasePath": payer}, "backendOptions": {"databasePath": service}}),
+            "signerProfile": json.dumps({"spendingFile": {"storageProfile": {"databasePath": spending}}}),
+            "providerProfile": json.dumps({"intakeStore": {"databasePath": intake}}),
+        }
+        self.databases = scope["recovery_databases"](data)
         self.directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)
         self.files = {
             path: SimpleNamespace(st_dev=1, st_ino=index, st_uid=os.getuid(),
@@ -245,10 +253,13 @@ class RecoveryFileIdentityTests(unittest.TestCase):
         return self.files[path]
 
     def test_unchanged_samples_use_only_metadata(self):
+        self.assertEqual(self.databases, dict(zip(
+            ("payer", "serviceLedger", "spendingAndSigner", "providerIntake"), self.paths, strict=True)))
+        selected = tuple(self.databases.values())
         with patch.object(Path, "lstat", autospec=True, side_effect=self.lstat), patch.object(os, "open") as opened:
-            original = self.sample(self.paths)
-            self.assertEqual(self.sample(self.paths), original)
-        self.assertEqual(len(original), 3)
+            original = self.sample(selected)
+            self.assertEqual(self.sample(selected), original)
+        self.assertEqual(len(original), 4)
         opened.assert_not_called()
 
     def test_changed_inode_or_change_time_does_not_match(self):
@@ -261,7 +272,7 @@ class RecoveryFileIdentityTests(unittest.TestCase):
                 self.assertEqual(self.sample(self.paths), original)
 
     def test_refuses_aliases_and_unsafe_file_metadata(self):
-        payer, service, _ = self.files.values()
+        payer, service, _, _ = self.files.values()
         for field, value in (
             ("st_ino", service.st_ino),
             ("st_nlink", 2),
@@ -282,7 +293,7 @@ class RecoveryFileIdentityTests(unittest.TestCase):
                 self.sample(self.paths)
 
     def test_journal_appearance_removal_and_changes_are_visible_in_read_only_samples(self):
-        payer, _, spending = self.paths
+        payer, _, spending, intake = self.paths
         def add_journal(database, inode):
             info = SimpleNamespace(**vars(self.files[database]))
             info.st_ino = inode
@@ -294,19 +305,20 @@ class RecoveryFileIdentityTests(unittest.TestCase):
             absent = self.sample(self.paths)
             payer_path, payer_journal = add_journal(payer, 30)
             _, spending_journal = add_journal(spending, 31)
+            _, intake_journal = add_journal(intake, 32)
             present = self.sample(self.paths)
             self.assertNotEqual(present, absent)
             self.assertEqual(present, self.sample(self.paths))
-            for journal in (payer_journal, spending_journal):
+            for journal in (payer_journal, spending_journal, intake_journal):
                 for field in ("st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"):
-                    with self.subTest(journal=journal.st_ino, field=field), patch.object(journal, field, 32):
+                    with self.subTest(journal=journal.st_ino, field=field), patch.object(journal, field, 33):
                         self.assertNotEqual(self.sample(self.paths), present)
             del self.files[payer_path]
             self.assertNotEqual(self.sample(self.paths), present)
         opened.assert_not_called()
 
     def test_refuses_unselected_journal_modes_and_unsafe_rollback_journals(self):
-        payer, provider, spending = self.paths
+        payer, provider, spending, _ = self.paths
         rollback = spending.with_name(spending.name + "-journal")
         journal = SimpleNamespace(**vars(self.files[spending]))
         journal.st_ino = 31

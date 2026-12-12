@@ -278,16 +278,19 @@ same-original cached response must match the preselected template using the
 first receipt code already verified against the stores. The parent checks that
 both probes used the single-transaction provider snapshot and compares their
 observations across the recovery process.
-The parent samples the payer, service ledger and spending file metadata before
-the first probe, immediately before and after the keyless process, and after
-the last probe. Each sample requires three distinct, private, owner-matched
+Before the first probe, immediately before and after the keyless process, and
+after the last probe, the parent samples metadata from the payer database,
+the service ledger, the shared spending and signer database, and the provider's
+funding-intake database.
+Each sample requires four distinct, private, owner-matched
 regular database files without symlink ancestors or additional links. It also
 records the presence and identity of any rollback journal for those files.
 The selected stores use DELETE mode, so WAL or shared-memory sidecars withhold
 the result. The device, inode, owner, mode, size, modification time and status
-change time of each selected file must match the first sample. Version 15
-records equality for the databases and journal metadata. The samples leave
-the files unopened and give no guarantee between sampling points.
+change time of each selected file must match the first sample. Version 16
+names the four sampled roles and records equality for the databases and journal
+metadata. The samples leave the files unopened and give no guarantee between
+sampling points. Funding-intake contents remain outside the ledger probes.
 Normal process exit is observed; no interruption or hardware durability claim
 is made. Each ledger probe also opens the stopped V6 payer in a read-only
 transaction. The 100 exact payer request strings and recorded result codes must
@@ -590,7 +593,7 @@ deleted, repackaged or reclassified, and no output or fixture is public by defau
 Before the first child starts, `inputs.private.json` records the manifest
 byte pin, the sorted source-pin digest and the runtime binary pin. Compare the
 manifest pin with both read-only receipts to confirm they concern the same
-selection. This record survives a later refusal. The version-15
+selection. This record survives a later refusal. The version-16
 `result.private.json` carries the same selection when the exchange finishes.
 
 The runner also reserves `attempt.private.json` before preflight. When the
