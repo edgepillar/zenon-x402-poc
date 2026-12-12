@@ -55,7 +55,12 @@ check('linux-offer-refusal-does-not-adopt-or-repair-an-invalid-positive-purchase
  const input=await fixture();edit(input,'runProfile',r=>{const p=JSON.parse(r.purchaseExpectationJson);p.terms.totalUnits++;r.purchaseExpectationJson=canonicalJson(p);});assert.throws(()=>capture(input));
 });
 check('linux-offer-refusal-retains-the-same-signer-ledger-and-provider-selection-digests',async()=>{
- const t=capture(await fixture()),n=negative(t);for(const key of ['signerSelectionDigest','budgetSelectionDigest','providerSelectionDigest'])assert.equal(t.summary[key],n.summary[key]);assert.deepEqual(t.summary.providerReplyPins,n.summary.providerReplyPins);
+ const t=capture(await fixture()),n=negative(t);
+ for(const key of ['ledgerSelectionDigest','signerSelectionDigest','budgetSelectionDigest','providerSelectionDigest']){
+  assert.match(t.summary[key],/^[a-f0-9]{64}$/u);
+  assert.equal(t.summary[key],n.summary[key]);
+ }
+ assert.deepEqual(t.summary.providerReplyPins,n.summary.providerReplyPins);
 });
 check('linux-offer-refusal-does-not-learn-an-expectation-from-child-output',async()=>{
  const input=await fixture(),rows=input.runReplies.trimEnd().split('\n').map(JSON.parse);rows[2].result.transactionHash='f'.repeat(64);input.runReplies=rows.map(r=>canonicalJson(r)+'\n').join('');assert.throws(()=>capture(input));

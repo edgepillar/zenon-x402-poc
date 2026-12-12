@@ -29,10 +29,12 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
    an exact replay of the first request, and close.
    Each service request is a bodyless POST with no Content-Type or
    Transfer-Encoding and with Content-Length either omitted or set to zero.
+   Provider routing and service admission use the same framing rule.
 3. Exactly 105 expected reply frames. The first four match in full. Each
    service reply has two copies of one receipt template, in the result code
-   and in its JSON body. The buyer sends the terminal close after reply 105
-   and waits for the clean close marker, EOF and zero exit.
+   and in its JSON body. A receipt repeated for a distinct original stops the
+   exchange before the next command. The buyer sends the terminal close
+   after reply 105 and waits for the clean close marker, EOF and zero exit.
 4. A canonical keyless recorded-result inspection profile for the same original
    checkpoint, independently retained pins, payer file, grant, request and proof.
 5. The expected historical response, including its no-authority fields.
@@ -110,8 +112,9 @@ Only a zero exit, complete matching output, EOF and the existing clean CLI
 status allow the first fixed provider-ledger probe. That separate process
 opens the existing service ledger through `ServiceCreditSqliteStore.openExistingReadOnly`.
 Its `getDurableLedgerSnapshot` method reads both histories in one deferred
-SQLite transaction and projects them from the same revision. One original
-grant, 100 distinct successful request/execution
+SQLite transaction and projects them from the same revision. The parent
+checks the provider ledger's selection digest against preflight in both
+probes. One original grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
 The provider ledger re-derives each receipt from the durable execution ID
@@ -237,9 +240,11 @@ and observation producer, and every source and package
 row in both catalogs. The runner uses catalog rows from the bytes it just
 verified. Before launching Node it also checks each catalog's path, byte
 count and SHA-256 against its own CLI admission module. Each catalog must
-include existing ancestor package scopes for its selected files, even
-when another catalog already lists the same package scope. The manifest cannot
-choose executable arguments, import conditions, a module or package resolver.
+list its CLI, the root package manifest, and all existing ancestor package
+scopes for its selected files, even when the other catalog lists the same
+scope. Paths within each catalog must be unique after case folding. The
+manifest cannot choose executable arguments, import conditions, a module or
+package resolver.
 Declared pins establish byte equality, not operator identity or authenticity.
 
 `fixturePins` binds the following fifteen fixed names in the owned scratch directory:
@@ -266,7 +271,9 @@ The observer preparation fixture is canonical JSON plus LF with `version: 2`,
 an `observations` array of `expectedRevision` and recorded `reply` pairs, and
 an `attestation` containing the `observerRevision`, `outboxRevision`, public
 `request` and signed `envelope`. The prepared request is never derived from
-the running buyer's output.
+the running buyer's output. Preparation and provider activation use the same
+observer storage capacity, derived from the selected service-store capacity
+within the observer store's supported range.
 
 Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed

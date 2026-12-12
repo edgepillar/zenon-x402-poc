@@ -11,6 +11,7 @@ import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnte
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { prepareSelectedObserver } from './api-credit-linux-observer-preparation.mjs';
+import { projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
   readApiCreditProviderAcceptanceIntake as readIntake } from './api-credit-linux-provider-contract.mjs';
@@ -74,6 +75,14 @@ check('linux-observer-preparation-requires-the-exact-request-and-known-close', (
       ? ['open', 'apply', 'peek', 'close']
       : ['open', 'apply', 'peek', 'commit', 'close']);
   }
+});
+
+check('observer preparation and reopening use the observer store capacity range', () => {
+  const observerCapacity = projectZenonFundingObserverStoreMaxStateBytes;
+  assert.equal(observerCapacity(512), 4096);
+  assert.equal(observerCapacity(128 * 1024), 128 * 1024);
+  assert.equal(observerCapacity(2 * 1024 * 1024), 1024 * 1024);
+  assert.throws(() => observerCapacity(0));
 });
 
 check('linux-provider-selection-binds-the-same-ten-independent-text-inputs',async()=>{

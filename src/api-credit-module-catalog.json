@@ -2457,8 +2457,8 @@
     },
     {
       "path": "src/api-credit-funding-grant-recovery-application.js",
-      "bytes": 17802,
-      "sha256": "ceb2cbc1af7469f8893d584ceeef755e2227ef7d5882725a01db831cf09c5557",
+      "bytes": 19556,
+      "sha256": "3689859e42a4c21178e871b4ceeb924aa62c6af36039c3d615e90964fa34770c",
       "format": "module"
     },
     {
@@ -2619,14 +2619,14 @@
     },
     {
       "path": "src/buyer-original-funding-command-session.js",
-      "bytes": 15549,
-      "sha256": "515739eee9b2e6c181ac0d13f9d3a6e4b0f2d9be6f4ff69bb2166f93d6ae9ef2",
+      "bytes": 16132,
+      "sha256": "5418b351a635cd915e2d7fb096b4eae240d747c9151a83ffa8d6031f65780909",
       "format": "module"
     },
     {
       "path": "src/buyer-original-funding-command.js",
-      "bytes": 16306,
-      "sha256": "32039c05d9e0bc0ae935b6e6d92801adf2f57016ef9bdf14a0921728d7ff3a6a",
+      "bytes": 16782,
+      "sha256": "1ebe1f210d71f969ea88301d219b642ef352a194ab6ad182a0ba5a3351372810",
       "format": "module"
     },
     {
@@ -2853,8 +2853,8 @@
     },
     {
       "path": "src/service-credit-http.js",
-      "bytes": 32432,
-      "sha256": "c76a7f1864bdfcd0c26916bf28fba615c8aecf899d53e69467e3ebe7d3353d0d",
+      "bytes": 32790,
+      "sha256": "e88850676782eb9392c992801b27eeee3d53bf024df4febff07366237bd2f428",
       "format": "module"
     },
     {
@@ -2931,8 +2931,8 @@
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 97426,
-      "sha256": "2e5e497b644bdb1108e2e44d726eb123c83f603a6043406efd59ab738ea0d287",
+      "bytes": 97531,
+      "sha256": "eb0877d01600ed17e9b4a41539b2aee3eb2b838bcfd79bbf3fcc8059e2c4ca71",
       "format": "module"
     },
     {

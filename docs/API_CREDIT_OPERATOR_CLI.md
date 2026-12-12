@@ -155,6 +155,12 @@ or upgrade an earlier UNKNOWN result. Known stops share one close budget.
 
 The exit status is 0 for an observed clean command-host/owner result, 1 for a
 clean pre-key bootstrap refusal, or 4 for unknown opening/outcome/close state.
+When the funded purchased-grant application refuses a `handoff` because only
+its expected original payment hash differs, the result pipe carries one
+`INPUT_REFUSED` frame for that command ID with reason `PAYMENT_HASH_MISMATCH`.
+The command session enters HELD after the frame and stops reading commands.
+The terminal exit status remains 4. The frame records an input refusal before
+the handoff custody read or grant query and carries authority `NONE`.
 Results remain historical observations, not settlement or service-delivery
 proof. Sanitized status goes to stderr, never to the command-result pipe after
 ownership/close. The process uses `exitCode`, not forced process termination.
@@ -197,10 +203,11 @@ nonce search, PREPARE, new payment or service transport. Existing `--inspect-fd`
 output remains redacted.
 
 Recorded-result inspection opens the service ledger through a read-only
-SQLite connection. It refuses a changed file or a rollback journal and
-releases ownership only after close returns void and the connection reports
-closed. If closure is uncertain, the original handle stays held and the
-process refuses reacquisition by path or file identity.
+SQLite connection. A change in file identity or the presence of a rollback
+journal retires that connection. The inspection releases ownership only
+after close returns void and the connection reports closed. If closure is
+uncertain, the original handle stays held and the process refuses
+reacquisition by path or file identity.
 
 The new closed output includes a bounded backend cached result, if available.
 `responseJson` is the exact already-recorded local response only when it also

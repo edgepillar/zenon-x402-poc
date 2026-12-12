@@ -2463,8 +2463,8 @@
     },
     {
       "path": "src/buyer-original-funding-command.js",
-      "bytes": 16306,
-      "sha256": "32039c05d9e0bc0ae935b6e6d92801adf2f57016ef9bdf14a0921728d7ff3a6a",
+      "bytes": 16782,
+      "sha256": "1ebe1f210d71f969ea88301d219b642ef352a194ab6ad182a0ba5a3351372810",
       "format": "module"
     },
     {
@@ -2571,8 +2571,8 @@
     },
     {
       "path": "src/issued-provider-native-operator.js",
-      "bytes": 15745,
-      "sha256": "5c0a3b09852466390d0e121211546ef409a9d176062fdc1e8f7aad7f52c02629",
+      "bytes": 15914,
+      "sha256": "c240ca5ad750f1f409bd5249eab31cc64d8f17def1664e076e13cea1e880bcd6",
       "format": "module"
     },
     {
@@ -2769,8 +2769,8 @@
     },
     {
       "path": "src/service-credit-http.js",
-      "bytes": 32432,
-      "sha256": "c76a7f1864bdfcd0c26916bf28fba615c8aecf899d53e69467e3ebe7d3353d0d",
+      "bytes": 32790,
+      "sha256": "e88850676782eb9392c992801b27eeee3d53bf024df4febff07366237bd2f428",
       "format": "module"
     },
     {
@@ -2835,8 +2835,8 @@
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 97426,
-      "sha256": "2e5e497b644bdb1108e2e44d726eb123c83f603a6043406efd59ab738ea0d287",
+      "bytes": 97531,
+      "sha256": "eb0877d01600ed17e9b4a41539b2aee3eb2b838bcfd79bbf3fcc8059e2c4ca71",
       "format": "module"
     },
     {
@@ -2871,14 +2871,14 @@
     },
     {
       "path": "src/service-credit-zenon-funding-observer-sqlite-store.js",
-      "bytes": 87075,
-      "sha256": "899a79ce7b3003b1f32ef7c23adcf06e55a74486abc4bd1cb63cb44f1c087d0c",
+      "bytes": 87202,
+      "sha256": "261806fe02e76819d3b8451993467da1e24ad598f14497806dcf33e12ebd4009",
       "format": "module"
     },
     {
       "path": "src/service-credit-zenon-funding-observer-state.js",
-      "bytes": 60857,
-      "sha256": "08eb7876519a9ccb53e8373b2c8832641dd5a0ab107a36384dd309dcbdb08f90",
+      "bytes": 61334,
+      "sha256": "dbb917dab0cdecb55224bb79b1ea4cd0e04dc76a4cd4afd27bca08265f02a762",
       "format": "module"
     },
     {
@@ -2931,8 +2931,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-native-recovery-application.js",
-      "bytes": 7479,
-      "sha256": "e39b14e02595182e74cf7d708d3ae2fe71057e9683c9b84dbbc93a2df73f1229",
+      "bytes": 7430,
+      "sha256": "b63ebe8e9baae37027ba5c2cd76d3e80767b032114ceae13a773522e00e7a0f4",
       "format": "module"
     },
     {
@@ -2949,8 +2949,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-request-binding.js",
-      "bytes": 3227,
-      "sha256": "e776e58889201d0b0d2e2277da51ce078914bda9cea957f690c42d11d9c7feae",
+      "bytes": 3312,
+      "sha256": "2a0c483bc192c9f040b561fc00cab81628176d9877ab879a9e94b29ee2d19aef",
       "format": "module"
     },
     {
