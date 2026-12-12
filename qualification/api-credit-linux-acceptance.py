@@ -10,7 +10,7 @@ from contextlib import ExitStack
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import selectors
 import stat
@@ -40,6 +40,10 @@ NEGATIVE_CONTRACT = "qualification/api-credit-linux-negative-contract.mjs"
 NEGATIVE_REPLY = "qualification/api-credit-linux-negative-reply.mjs"
 NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
+CATALOG_ADMISSION = {
+    "src/api-credit-module-catalog.json": "src/api-credit-native-package-admission.js",
+    "src/issued-provider-module-catalog.json": "src/issued-provider-native-package-admission.js",
+}
 FIRST_SERVICE_REPLY = 4
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
@@ -148,8 +152,8 @@ def save(path, value):
 
 def verify_sources(repo, rows):
     require(type(rows) is list and 3 <= len(rows) <= 1024)
-    catalog_paths = ("src/api-credit-module-catalog.json", "src/issued-provider-module-catalog.json")
     catalogs = {}
+    admissions = {}
     pins = {}
     for row in rows:
         require(type(row) is dict and set(row) == {"path", "bytes", "sha256"})
@@ -157,22 +161,44 @@ def verify_sources(repo, rows):
         require(type(name) is str and name not in pins and "\\" not in name)
         parts = name.split("/")
         require(all(part not in ("", ".", "..") for part in parts) and not Path(name).is_absolute())
-        cap = 262144 if name in catalog_paths else 2097152
+        cap = 262144 if name in CATALOG_ADMISSION else 2097152
         require(type(row["bytes"]) is int and 0 <= row["bytes"] <= cap
                 and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
         pins[name] = {"bytes": row["bytes"], "sha256": row["sha256"]}
         data = checked(repo / name, cap)
         require(pin(data) == pins[name])
-        if name in catalog_paths:
+        if name in CATALOG_ADMISSION:
             catalogs[name] = json.loads(data)
+        elif name in CATALOG_ADMISSION.values():
+            admissions[name] = data
     require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
              PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
-             "src/api-credit-native-package-admission.js", "src/issued-provider-native-package-admission.js",
-             "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js", *catalog_paths}.issubset(pins))
-    for catalog in catalogs.values():
+             "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
+             *CATALOG_ADMISSION, *CATALOG_ADMISSION.values()}.issubset(pins))
+    for path, catalog in catalogs.items():
+        admission = admissions[CATALOG_ADMISSION[path]]
+        expected = pins[path]
+        # The CLI checks these fixed values before registering loader hooks.
+        # Compare the selected bytes here without importing the CLI or packages.
+        require(re.findall(rb"^const CATALOG = '([^'\r\n]+)';\r?$", admission, re.MULTILINE)
+                == [path.encode("ascii")])
+        require(re.findall(rb"^const CATALOG_BYTES = ([0-9]+);[^\r\n]*\r?$", admission, re.MULTILINE)
+                == [str(expected["bytes"]).encode("ascii")])
+        require(re.findall(rb"^const CATALOG_SHA256 = '([0-9a-f]{64})';\r?$", admission, re.MULTILINE)
+                == [expected["sha256"].encode("ascii")])
         require(catalog["version"] == 1 and type(catalog["rows"]) is list and len(catalog["rows"]) <= 1024)
+        selected = set()
         for row in catalog["rows"]:
             require(row["path"] in pins and pins[row["path"]] == {k: row[k] for k in ("bytes", "sha256")})
+            selected.add(row["path"])
+        # Each runtime resolves package scopes against its own catalog.
+        scopes = {str(parent / "package.json") for name in selected for parent in PurePosixPath(name).parents}
+        for scope in sorted(scopes - selected):
+            try:
+                (repo / scope).lstat()
+            except FileNotFoundError:
+                continue
+            require(False)
 
 def fixture_paths(scratch, data):
     # A future approved synthetic fixture may only select databases inside

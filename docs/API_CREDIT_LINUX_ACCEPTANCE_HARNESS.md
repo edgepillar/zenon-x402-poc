@@ -228,7 +228,10 @@ modules, the shared module source guard, and the service command codec. Pin
 the fixed preflight, provider, ledger, spending, and signer contracts and
 probes, the negative and offer-refusal modules, and every source and package
 row in both catalogs. The runner uses catalog rows from the bytes it just
-verified. The manifest cannot
+verified. Before launching Node it also checks each catalog's path, byte
+count and SHA-256 against its own CLI admission module. Each catalog must
+include existing ancestor package scopes for its selected files, even
+when another catalog already lists the same package scope. The manifest cannot
 choose executable arguments, import conditions, a module or package resolver.
 Declared pins establish byte equality, not operator identity or authenticity.
 
