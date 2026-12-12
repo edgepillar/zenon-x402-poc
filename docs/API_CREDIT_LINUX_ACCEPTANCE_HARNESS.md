@@ -235,6 +235,16 @@ length and SHA-256 of each retained file. Pin the qualification
 exact staged expectations for the same original, as described in the
 [local SPV contract](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md).
 
+The version-8 selection can include a pinned `commitmentMomentumHash` beside
+`selection` and `configuration`. The runner forwards it to the bounded
+observer command. The observer checks the hash at the selected commitment
+height in the pinned retained state before opening the observer process. The
+[standalone bundle check](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md#qualification-command)
+can verify those same inputs and the three executable digests before scheduling
+the native run. The version-8 pin covers the fixture bytes. A comparison with
+the provider's attested hash needs the later acceptance profile that selects
+that attestation.
+
 The runner joins the independently pinned COMMIT original to the same
 HANDOFF after the normal public preflight. The fixed observer reads the local
 bundle and verifies the selected genesis and context before provider startup

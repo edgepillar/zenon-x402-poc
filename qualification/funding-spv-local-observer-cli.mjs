@@ -5,7 +5,9 @@ import process from 'node:process';
 import { isDeepStrictEqual, TextDecoder } from 'node:util';
 
 import { buildFundingSpvCommitmentExpectations } from '../src/zenon/funding-spv-commitment-expectations.js';
-import { observeFundingSpvCommitmentFromLocalBundle } from '../src/zenon/funding-spv-local-observer.js';
+import {
+  checkFundingSpvLocalBundle, observeFundingSpvCommitmentFromLocalBundle,
+} from '../src/zenon/funding-spv-local-observer.js';
 
 const MAX_INPUT_BYTES = 256 * 1024;
 const UNKNOWN = 'FUNDING_SPV_LOCAL_OBSERVATION_UNKNOWN';
@@ -14,10 +16,11 @@ function refuse() {
   throw new TypeError(UNKNOWN);
 }
 
-export async function runFundingSpvLocalCommand(args, stdin, observe = observeFundingSpvCommitmentFromLocalBundle) {
+export async function runFundingSpvLocalCommand(args, stdin, observe = observeFundingSpvCommitmentFromLocalBundle,
+  checkBundle = checkFundingSpvLocalBundle) {
   const started = performance.now();
   const [command] = args;
-  if (args.length !== 1 || !['--prepare-expectations', '--observe'].includes(command)) refuse();
+  if (args.length !== 1 || !['--prepare-expectations', '--check-bundle', '--observe'].includes(command)) refuse();
 
   const chunks = [];
   let size = 0;
@@ -38,13 +41,30 @@ export async function runFundingSpvLocalCommand(args, stdin, observe = observeFu
       || !Object.hasOwn(selected, 'input') || !Object.hasOwn(selected, 'configuration')) refuse();
 
   const bounded = Object.hasOwn(selected, 'maximumOpenMs');
-  if (Object.keys(selected).length !== (bounded ? 3 : 2)) refuse();
+  const boundCommitment = Object.hasOwn(selected, 'commitmentMomentumHash');
+  if (Object.keys(selected).length !== 2 + Number(bounded) + Number(boundCommitment)
+      || (boundCommitment && !bounded)) refuse();
+  const commitment = selected.commitmentMomentumHash;
+  if (boundCommitment && (typeof commitment !== 'string' || !/^[0-9a-f]{64}$/u.test(commitment)
+      || commitment.length !== 64 || commitment === '0'.repeat(64))) refuse();
   const budget = selected.maximumOpenMs;
   if (bounded && (!Number.isSafeInteger(budget) || budget < 1 || budget > 120000)) refuse();
   const deadline = bounded ? started + budget : Infinity;
+  if (command === '--check-bundle') {
+    if (!bounded || performance.now() >= deadline) refuse();
+    const receipt = boundCommitment
+      ? await checkBundle(selected.input, selected.configuration, deadline, commitment)
+      : await checkBundle(selected.input, selected.configuration, deadline);
+    const expected = { status: 'PINNED_LOCAL_BUNDLE_INPUTS_MATCH', checkedFiles: 9,
+      nativeExecutions: 0, authority: 'NONE' };
+    const inputSha256 = createHash('sha256').update(raw).digest('hex');
+    if (!isDeepStrictEqual(receipt, expected) || performance.now() >= deadline) refuse();
+    return JSON.stringify({ version: 1, ...expected, inputSha256 }) + '\n';
+  }
   const expectations = buildFundingSpvCommitmentExpectations(selected.input);
   if (performance.now() >= deadline) refuse();
-  const result = bounded ? await observe(selected.input, selected.configuration, deadline)
+  const result = boundCommitment ? await observe(selected.input, selected.configuration, deadline, commitment)
+    : bounded ? await observe(selected.input, selected.configuration, deadline)
     : await observe(selected.input, selected.configuration);
   const status = 'CONTENT_INCLUSION_OBSERVED', authority = 'NONE';
   if (!isDeepStrictEqual(result, { status, authority, contextFingerprint: expectations.context_fingerprint,
@@ -61,7 +81,8 @@ if (import.meta.main) {
     const output = await runFundingSpvLocalCommand(process.argv.slice(2), process.stdin);
     process.stdout.write(output);
   } catch {
-    process.stderr.write(UNKNOWN + '\n');
+    const marker = process.argv[2] === '--check-bundle' ? 'FUNDING_SPV_LOCAL_BUNDLE_INPUTS_UNKNOWN' : UNKNOWN;
+    process.stderr.write(marker + '\n');
     process.exitCode = 4;
   }
 }

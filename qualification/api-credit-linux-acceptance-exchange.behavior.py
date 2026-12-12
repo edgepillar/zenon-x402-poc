@@ -167,7 +167,8 @@ class ExchangeTests(unittest.TestCase):
         commands = b"".join(json.dumps(frame).encode() + b"\n" for frame in
                             [{"operation": "prepare"}, commit, {"operation": "submitFunding"}, handoff])
         selected = json.dumps({"selection": {"commitmentMomentumHeight": 22},
-                               "configuration": {"childTimeoutMs": 100}}).encode()
+                               "configuration": {"childTimeoutMs": 100},
+                               "commitmentMomentumHash": "b" * 64}).encode()
         stage = Mock()
         pin_data = observe.__globals__["pin"]
 
@@ -185,6 +186,7 @@ class ExchangeTests(unittest.TestCase):
             payload = stage.call_args.args[3]
             self.assertEqual(json.loads(payload)["input"], {**original, "selection": {"commitmentMomentumHeight": 22}})
             self.assertEqual(json.loads(payload)["maximumOpenMs"], 20000)
+            self.assertEqual(json.loads(payload)["commitmentMomentumHash"], "b" * 64)
             self.assertEqual(stage.call_args.args[5:], ({"LANG": "C", "SPV_TASK_SCRATCH": str(scratch)}, "funding-spv-local"))
             read.assert_called_once_with(outdir / "funding-spv-local.stdout.private.json", 1024, True)
             expected = receipt_for_input()
@@ -217,12 +219,18 @@ class ExchangeTests(unittest.TestCase):
             return b"{}\n" + json.dumps(commit).encode() + b"\n{}\n" + json.dumps(
                 {"operation": "handoff", "input": {"originalPayment": retained}}).encode() + b"\n"
 
-        self.assertEqual(payload(commands(original), selected)[0]["input"]["serializedCheckpoint"], "original")
+        request, _ = payload(commands(original), selected)
+        self.assertEqual(request["input"]["serializedCheckpoint"], "original")
+        self.assertNotIn("commitmentMomentumHash", request)
         for changed in ({**original, "serializedCheckpoint": "changed"}, {**original, "expectedPins": {"binding": "foreign"}}):
             with self.assertRaises(ValueError):
                 payload(commands(changed), selected)
         with self.assertRaises(ValueError):
             payload(commands(original), b'{"selection":{},"configuration":{},"selection":{}}')
+        for digest in (None, "0" * 64, "B" * 64, "b" * 63):
+            changed = {**json.loads(selected), "commitmentMomentumHash": digest}
+            with self.subTest(digest=digest), self.assertRaises(ValueError):
+                payload(commands(original), json.dumps(changed).encode())
 
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
