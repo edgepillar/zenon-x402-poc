@@ -23,11 +23,11 @@
     },
     {
       "bareEdges": 4,
-      "bytes": 104824,
+      "bytes": 104825,
       "packageRows": 404,
       "path": "src/issued-provider-module-catalog.json",
       "role": "provider",
-      "sha256": "6421287e63a0b38a8f4f3bf7bae5734205764c694eecc158ead0f47bb97ac073",
+      "sha256": "21f85109fb9d1c508a542ec203679911f1951435af4121bccf460c15d7bc7c6d",
       "sourceRows": 104
     }
   ],
@@ -39,7 +39,7 @@
     "sdkVersion": "1.0.5",
     "x402CoreVersion": "2.23.0"
   },
-  "sourceBaseline": "c7779f626ba745bc21583baa36c5c0e82cd07bc7",
+  "sourceBaseline": "989e0b484ffeb81f102deb205f33f448205fdca3",
   "supplementalSources": [
     {
       "bytes": 6414,
@@ -51,7 +51,7 @@
       "bytes": 6429,
       "format": "module",
       "path": "src/issued-provider-native-package-admission.js",
-      "sha256": "dac17911dfba6cfd60274cba95042ec6fe6c3b48fdbd3cd1a572ff6e7e835334"
+      "sha256": "9c46d56a1161dd6559938e07fe681c04822c493705a595f77202bb86696ecc64"
     },
     {
       "bytes": 9649,
