@@ -112,6 +112,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
           ref: ${{ env.SOURCE_REVISION }}
+          # The candidate verifier reads the observation's pinned ancestor locally.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up the selected Node.js runtime
@@ -134,6 +136,13 @@ jobs:
             "$SOURCE_REVISION" "$tree" "$(node --version)" "$(python3 --version)"
           printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
 
+      - name: Verify catalog admissions, source bytes and relative imports
+        id: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/check-current-api-credit-baseline.mjs --check-candidate "$SOURCE_REVISION"
+
       - name: Run recovery contracts and the simulated exchange
         id: recovery
         run: bash scripts/test-native-integration.sh recovery-contracts
@@ -144,7 +153,7 @@ jobs:
         shell: bash
         env:
           EXPECTED_TREE: ${{ steps.recovery_source.outputs.source_tree }}
-          RECOVERY_COMPLETE: ${{ steps.recovery.outcome == 'success' }}
+          RECOVERY_COMPLETE: ${{ steps.candidate.outcome == 'success' && steps.recovery.outcome == 'success' }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"

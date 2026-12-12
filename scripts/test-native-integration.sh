@@ -171,6 +171,8 @@ if sys.version_info < (3, 10):
     sys.exit("The simulated transcript requires Python 3.10 or later.")
 '
   # Each suite gets its own process for its module hooks and mocked ports.
+  run_required_tests stream 3 --no-experimental-sqlite --test-isolation=none \
+    test/sqlite-database-open-state.test.mjs
   for suite in \
     test/payer-v6-read-only-ownership.test.mjs \
     test/service-credit-sqlite-read-only-ownership.test.mjs \

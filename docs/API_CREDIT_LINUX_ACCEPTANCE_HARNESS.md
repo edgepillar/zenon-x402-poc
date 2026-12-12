@@ -318,10 +318,12 @@ candidate file check and later execution.
 
 ## Recovery contract checks
 
-Run the six contract suites and the simulated exchange with
+Run the seven contract suites and the simulated exchange with
 `bash scripts/test-native-integration.sh recovery-contracts`. The launcher
-runs each Node suite in a separate process with SQLite disabled. The Python
-suite uses declared process and descriptor ports. Its receipt passes only
+runs each Node suite in a separate process with SQLite disabled. The first
+suite requires all three checks of the per-instance SQLite open state
+using a mock database. The Python suite uses declared process and
+descriptor ports. Its receipt passes only
 when all selected cases run and pass, with zero skips or expected failures.
 The launcher checks that Python is at least 3.10 before starting any suite.
 Use the Node version specified by the selected workflow when reproducing hosted evidence.
@@ -332,9 +334,14 @@ SQLite and loopback tests, and the recovery contract checks for PRs to
 job verifies that its two parents match the event base and head in that
 order before running its tests. The verdict includes those revision IDs
 and the tested merge revision. The jobs also run on PR edits so retargeting
-to `main` triggers the checks. The
-recovery job installs no project dependencies and checks the source tree
-before and after the run.
+to `main` triggers the checks. The recovery job installs no project
+dependencies and checks the source tree before and after the run.
+Only that job fetches full history, so the catalog verifier can read the
+observation's pinned baseline. Before the contracts, it runs
+`node scripts/check-current-api-credit-baseline.mjs --check-candidate "$SOURCE_REVISION"`.
+Its tree receipt requires both the candidate check and the contracts to pass.
+The candidate check parses static relative imports separately for each role.
+It does not evaluate the application or refresh the published observation.
 
 The durable job runs the four-store SQLite smoke check in its private runner
 directory before installing packages. The smoke check uses the pinned Node
