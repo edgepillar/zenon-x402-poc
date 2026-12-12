@@ -2763,8 +2763,8 @@
     },
     {
       "path": "src/service-credit-custodied-backend-recovery-core.js",
-      "bytes": 17558,
-      "sha256": "357989fce13f990d860bb7dc9fcfe374468b2951b641d9738f966b2d480f9c4a",
+      "bytes": 17742,
+      "sha256": "4f85431117566dc9f23d1119d0f30e6e8984eedce6ecb3341cf5f4efd447dcc3",
       "format": "module"
     },
     {
@@ -2931,8 +2931,8 @@
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 93082,
-      "sha256": "77aaca97fccf2fe748a15a0559728ead2e950231e2e7aef8656450ee259b4fa0",
+      "bytes": 93087,
+      "sha256": "129c42b7c39d8408408147c856b6140f945ff41b56f091181496af72f76e5b04",
       "format": "module"
     },
     {

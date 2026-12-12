@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { types as utilTypes } from 'node:util';
-import { createServiceCreditExecutionPreparationOwner } from './service-credit-execution-revision-owner.js';
+import {
+  createServiceCreditExecutionPreparationOwner,
+  hasNonterminalExecution,
+} from './service-credit-execution-revision-owner.js';
 
 import {
   findDurableExecutionByRequest,
@@ -1206,12 +1209,13 @@ export function createDurableServiceCreditExecutionOwner(options) {
         ]);
       }
 
-      // The checked snapshot selects the read or write path. Both paths verify
-      // the revision and request again inside the store's own transaction.
-      const recorded = findDurableExecutionByRequest(
+      // A replay or a request blocked by pending work needs no writer
+      // reservation. The selected transaction checks the same revision again.
+      const readOnlyPreparation = findDurableExecutionByRequest(
         snapshot.executionState, input.request.grantId, input.request.requestId,
-      ) !== null;
-      const preparedValue = invokeStore(recorded ? 'readDurableExecutionPreparation' : 'prepareDurableExecution', [{
+      ) !== null || hasNonterminalExecution(snapshot.executionState);
+      const preparationOperation = readOnlyPreparation ? 'readDurableExecutionPreparation' : 'prepareDurableExecution';
+      const preparedValue = invokeStore(preparationOperation, [{
         expectedRevision: snapshot.revision,
         request: input.request,
         selectedDurationMs: input.selectedDurationMs,

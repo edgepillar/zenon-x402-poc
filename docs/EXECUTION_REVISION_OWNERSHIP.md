@@ -14,10 +14,11 @@ The callback still requires a committed fence and a current revision.
 When the authenticated snapshot contains the requested execution, the owner
 uses a deferred transaction to check the same revision, request terms and
 selected duration against the linked prepared or terminal record. The read
-cannot reserve credit or enter the callback. A missing record at the same
-revision is an invariant failure. A new request uses the atomic preparation
-path. If another execution remains nonterminal, the new request requires
-recovery and leaves the active runtime's revision intact. Explicit restart
+cannot reserve credit or enter the callback. When the snapshot contains
+nonterminal work for a different request, the same read transaction classifies
+the contender without taking a writer reservation. If neither record exists
+at the expected revision, the read reports an invariant failure. A new request
+with no pending execution uses the atomic preparation path. Explicit restart
 recovery resolves a pending execution if its runtime has stopped. The explicit
 `claimDurableExecutionOwnership` operation remains available for legacy
 callers and is separate from the durable runtime's request path.
@@ -40,10 +41,12 @@ checks that no transaction started and the original file is still selected.
 One deferred read can classify an existing original at the expected revision.
 An exact terminal original retains its recorded outcome. An exact in-flight
 original returns `RECOVERY_REQUIRED`, and a changed request or duration
-retains its conflict error. A missing execution at the expected revision
-leaves the busy refusal in force. A later explicit request from an unclaimed
-contender starts from a new snapshot. The read can fail if the writer blocks
-readers. Failures inside a write transaction follow the existing uncertainty rules.
+retains its conflict error. An otherwise eligible request blocked by
+another nonterminal execution also requires recovery. If the read finds
+neither a matching record nor pending work, the busy refusal stays in force.
+A later explicit request from an unclaimed contender starts from a new
+snapshot. The read can fail if the writer blocks readers. Failures inside a
+write transaction follow the existing uncertainty rules.
 
 The recorded-only reader selects the original request and linked execution
 in one deferred read transaction. Opening an existing V2 store and loading

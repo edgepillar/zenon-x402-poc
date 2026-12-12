@@ -2583,8 +2583,8 @@
     },
     {
       "path": "src/issued-provider-operator-bootstrap.js",
-      "bytes": 13332,
-      "sha256": "f115777470ca0990c1b63b375fadf09680f83f364e4cb3f56765462a23ed52f0",
+      "bytes": 13355,
+      "sha256": "d1966792c0ff39135654461199d8637b087d7566477a3f1f7b89196ce45aa29f",
       "format": "module"
     },
     {
@@ -2601,8 +2601,8 @@
     },
     {
       "path": "src/issued-provider-owned-configuration.js",
-      "bytes": 8573,
-      "sha256": "d20ec618afc73aff68fba0d7257c7dc46642999e2c43a9e76567d98c811a0bde",
+      "bytes": 8596,
+      "sha256": "266ed11b078879ad13814fb3847c4a0a9ce4e981d614408bc7a3533fbb579416",
       "format": "module"
     },
     {
@@ -2733,8 +2733,8 @@
     },
     {
       "path": "src/service-credit-durable-execution-owner.js",
-      "bytes": 42564,
-      "sha256": "e261926350945340540e993dfc760c9643c3d01ddc705ad365db58dead47b240",
+      "bytes": 42719,
+      "sha256": "2fa94112aed09a626ea44d535843b6da67555e2514d459c86c61b4fc7233dacb",
       "format": "module"
     },
     {
@@ -2835,8 +2835,8 @@
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 93082,
-      "sha256": "77aaca97fccf2fe748a15a0559728ead2e950231e2e7aef8656450ee259b4fa0",
+      "bytes": 93087,
+      "sha256": "129c42b7c39d8408408147c856b6140f945ff41b56f091181496af72f76e5b04",
       "format": "module"
     },
     {
@@ -2865,8 +2865,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-intake.js",
-      "bytes": 19392,
-      "sha256": "52d1bddeb240fe6885abdc3a1cfcf44fe94735947b69d4c6a45510ee65102a1c",
+      "bytes": 19290,
+      "sha256": "e43bc4b8fdce5cc9dc7058cb4a3d7a3cebb372eeee0419c762d9fd0ebdeab158",
       "format": "module"
     },
     {
@@ -2877,8 +2877,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-observer-state.js",
-      "bytes": 60565,
-      "sha256": "b7eb6949c3b2bc998e3785ba2c9bba9a5c9315854cd52e6352700ba1db6eff6b",
+      "bytes": 60857,
+      "sha256": "08eb7876519a9ccb53e8373b2c8832641dd5a0ab107a36384dd309dcbdb08f90",
       "format": "module"
     },
     {
