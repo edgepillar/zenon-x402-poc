@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { canonicalJson } from '../src/canonical.js';
+import { validateApiCreditRecordedResponseBinding } from '../src/api-credit-recorded-service-result.js';
 import {
   captureOriginalServiceDispatchIntent, captureOriginalServiceRequestCustody,
   serializeOriginalServiceDispatchIntent, serializeOriginalServiceRequestCustody,
@@ -417,7 +418,7 @@ test('V6 repeated custody writes validate once and keep the original outcomes', 
 });
 
 test('V6 reads back each new row and enforces the new count on the next write', async () => {
-  const { writer, readHistory, trace } = await fixture();
+  const { writer, readOnly, readHistory, trace } = await fixture();
   const { rows, expected } = populateHistory(config, 4, 2);
   const { grantId, requestId, originalRequestJson, resultCode } = expected.requests.at(-1);
   const key = { grantId, requestId };
@@ -450,6 +451,25 @@ test('V6 reads back each new row and enforces the new count on the next write', 
     assert.deepEqual(hooks, ['retainOriginalRequest', 'fenceOriginalDispatchIntent', 'recordOriginalResponseObservation']);
   } finally { owner.close(); }
   assert.deepEqual(readHistory(config), { ...expected, ownerEpoch: expected.ownerEpoch + 1 });
+
+  // Bridge the actual V6 encoder and reader to the product output check.
+  // File and database operations still go through the declared memory ports.
+  const reader = readOnly(config);
+  try {
+    const original = reader.getOriginalRequest(key);
+    const intent = reader.getOriginalDispatchIntent(key);
+    const response = reader.getOriginalResponseObservation(key);
+    const state = reader.load();
+    const funding = Object.freeze({ revision: state.revision, fundingResourceUrl: state.resourceUrl,
+      network: state.requirement.network, paymentHash: state.paymentPayload.payload.transaction.hash });
+    assert.equal(validateApiCreditRecordedResponseBinding(original, funding, intent, response), undefined);
+    const reordered = Object.freeze(Object.fromEntries(Object.entries(response).reverse()));
+    assert.equal(validateApiCreditRecordedResponseBinding(original, funding, intent, reordered), undefined);
+    const differentPayment = Object.freeze({ ...funding, paymentHash: 'f'.repeat(64) });
+    assert.throws(() => validateApiCreditRecordedResponseBinding(original, differentPayment, intent, response));
+    const changed = Object.freeze({ ...response, resultCode: 'changed', responseJson: '{"ok":true,"resultCode":"changed"}' });
+    assert.throws(() => validateApiCreditRecordedResponseBinding(original, funding, intent, changed));
+  } finally { reader.close(); }
 });
 
 test('V6 writer keeps independent checkpoint pins mandatory and recovers from a caller mismatch', async () => {

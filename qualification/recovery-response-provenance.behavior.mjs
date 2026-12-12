@@ -52,6 +52,23 @@ check('recovery-response-changed-custody-endpoint-cannot-reuse-the-intent',async
 check('recovery-response-missing-local-intent-withholds-local-bytes',async()=>{
  await refuse(local=>{const {dispatchIntent,...rest}=local;return F(rest);});
 });
+check('recovery-response-missing-observation-checksum-withholds-local-bytes',async()=>{
+ await refuse(local=>omitResponse(local,'checksum'));
+});
+check('recovery-response-checksum-mismatch-withholds-local-bytes-despite-matching-cache',async()=>{
+ await refuse(local=>response(local,{checksum:DIGEST}));
+});
+check('recovery-response-stale-checksum-withholds-coordinator-output-and-closes-once',async()=>{
+ const r=await fixture();
+ r.local=response(r.local,{checksum:DIGEST});
+ const before=JSON.stringify(r.model.exportState()),result=await r.coordinate();
+ assert.equal(result.status,'CLOSE_UNKNOWN');
+ assert.equal(result.exitCode,4);
+ assert.equal(r.writes.length,0);
+ assert.deepEqual([r.ownerReads,r.backendReads,r.payerCloseCalls,r.backendCloseCalls,r.channelCloses],[1,1,1,1,1]);
+ assert.deepEqual(r.trace,['backend-open','payer-open','backend-read','payer-close','backend-close']);
+ assert.equal(JSON.stringify(r.model.exportState()),before);
+});
 check('recovery-response-null-local-intent-withholds-local-bytes',async()=>{await refuse(local=>F({...local,dispatchIntent:null}));});
 check('recovery-response-invalid-intent-checksum-withholds-local-bytes',async()=>{await refuse(local=>intent(local,{checksum:DIGEST}));});
 check('recovery-response-valid-foreign-intent-under-the-same-key-is-refused',async()=>{
