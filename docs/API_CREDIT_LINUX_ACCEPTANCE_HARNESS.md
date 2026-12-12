@@ -391,6 +391,22 @@ modes. The file check verifies its absence again before reporting success.
 Execution reserves it with exclusive directory creation before starting a
 process. An existing path or a failure to inspect it stops the run.
 
+The file check reports `spendingRequiredFreeBytes` as a decimal string and
+`spendingCapacityFitsAtCheck` as a boolean. A candidate can match the file
+pins and still lack space. The spending volume must have at least 10 GiB
+plus `reservedBytes`, twice `maxDatabaseBytes` and 65,536 bytes available
+to the current user. When fragment and block sizes differ, the launcher
+uses the smaller estimate. This observation reserves no space.
+
+Execution stops at `SPENDING_CAPACITY` on insufficient space before output
+creation, before RPC startup or before reading the buyer credential. Node
+preflight must return the same requirement from the selected spending
+profile. When the output directory shares the selected device, the launcher
+also compares the first new receipt file's device with the directory's
+device before starting Node. A mismatch stops execution at `STORAGE_DEVICE`.
+An output directory on another device supplies no such evidence. The store
+owner still checks the actual database and available space at use time.
+
 ```sh
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \
   --check-candidate "$SPV_TASK_SCRATCH/manifest.private.json" \
