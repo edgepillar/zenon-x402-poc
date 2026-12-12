@@ -2378,26 +2378,46 @@ test('real-process SQLite contention admits exactly one fresh callback fence win
       assert.equal(grantView.availableUnits, 98);
       assert.equal(grantView.heldUnits, 0);
       assert.equal(grantView.consumedUnits, 2);
-      const persisted = reopened.getRequest({ grantId, requestId: original.request.requestId });
+      const winnerKey = { grantId, requestId: original.request.requestId };
+      const persisted = reopened.getRequest(winnerKey);
       assert.equal(persisted.state, REQUEST_STATE.SUCCEEDED);
       assert.deepEqual(persisted.cachedResult, expectedResult);
-      if (!sameRequest) {
-        const loser = inputs[1 - winnerIndex];
-        assert.equal(reopened.getRequest({ grantId, requestId: loser.request.requestId }), null);
-      }
 
       let replayCallbacks = 0;
       const replayOwner = createDurableServiceCreditExecutionOwner({
         store: reopened,
         execute: () => {
           replayCallbacks += 1;
-          return callbackResult();
+          return callbackResult('owner.process.retry');
         },
       });
       try {
         assert.deepEqual(await replayOwner.run(original), { status: 'CACHED_SUCCESS', cachedResult: expectedResult });
         assert.equal(replayCallbacks, 0);
         assert.deepEqual(reopened.getDurableExecutionSnapshot(), snapshot);
+
+        if (!sameRequest) {
+          const loser = inputs[1 - winnerIndex];
+          const loserKey = { grantId, requestId: loser.request.requestId };
+          assert.equal(reopened.getRequest(loserKey), null);
+
+          const retryResult = { statusCode: 200, contentType: 'application/json', resultCode: 'owner.process.retry' };
+          assert.deepEqual(await replayOwner.run(loser), { status: 'SUCCEEDED', cachedResult: retryResult });
+          assert.equal(replayCallbacks, 1);
+          assert.deepEqual(reopened.getRequest(winnerKey), persisted);
+          const loserRecord = reopened.getRequest(loserKey);
+          assert.equal(loserRecord.state, REQUEST_STATE.SUCCEEDED);
+          assert.deepEqual(loserRecord.cachedResult, retryResult);
+          const retriedSnapshot = reopened.getDurableExecutionSnapshot();
+          assert.equal(retriedSnapshot.revision, snapshot.revision + 3);
+          assert.equal(retriedSnapshot.executionState.executions.length, 2);
+          const retriedGrant = reopened.getGrant(grantId);
+          assert.deepEqual([retriedGrant.availableUnits, retriedGrant.heldUnits, retriedGrant.consumedUnits], [96, 0, 4]);
+
+          assert.deepEqual(await replayOwner.run(loser), { status: 'CACHED_SUCCESS', cachedResult: retryResult });
+          assert.equal(replayCallbacks, 1);
+          assert.deepEqual(reopened.getDurableExecutionSnapshot(), retriedSnapshot);
+        }
       } finally {
         await replayOwner.close();
       }
