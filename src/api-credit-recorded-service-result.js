@@ -89,6 +89,17 @@ export function captureApiCreditRecordedServiceResult(value){
   ||c.newDispatchRequested!==!c.replayed||c.source!=='LOCAL_RECORDED_RESPONSE'||c.authority!=='NONE'||c.serviceDelivery!=='NOT_ESTABLISHED')fail();
  return F({...c,grantId:key.grantId,requestId:key.requestId});
 }
+// The funding lifecycle matched this receipt to the prepared transaction
+// and independent handoff pins before entering SERVICE. Reuse the existing
+// inspection data without making a new wallet call or retaining the receipt.
+function serviceFundingHash(view) {
+ if (own(view,'fundingBound')!==true || own(view,'walletClose')!=='CLOSED') fail();
+ const owner=own(view,'wallet');
+ if (own(owner,'held')!==false || own(owner,'lifecycle')!=='CLOSED' || own(owner,'signingOutcome')!=='RETURNED_DATA') fail();
+ const hash=own(own(own(owner,'wallet'),'signedOriginal'),'hash');
+ if (typeof hash!=='string' || hash.length!==64 || !/^[0-9a-f]+$/.test(hash)) fail();
+ return hash;
+}
 /** The fixed native product supplies its SAME current V6 reader. DATA controls
  * declare that read/store boundary. No new store, proof, retry or journal. */
 export function createApiCreditRecordedServiceResultApplication(configuration){
@@ -103,6 +114,7 @@ export function createApiCreditRecordedServiceResultApplication(configuration){
  let active=false,held=false,closed=false,closing=null,baseCloseRequested=false,baseCloseTerminal=false,baseCloseClean=false;
  let borrowers=0,borrowUnknown=false;const opaqueReceipts=[];
  let submissionCallbacksEntered=0,recordedResults=0,replaysReturned=0;
+ let servicePaymentHash=null;
  function available(){if(!invariant()||held||closed||active||borrowers!==0)fail('UNAVAILABLE');}
  function borrow(fn,receiver,args,nullable=false){
   if(borrowers!==0)fail('UNAVAILABLE');borrowers++;let receipt,known=false;
@@ -123,6 +135,15 @@ export function createApiCreditRecordedServiceResultApplication(configuration){
   const view=borrow(methods.inspect,app,[]);
   if(closed||held||!invariant()||own(view,'lifecycle')!=='OPEN'||own(view,'held')!==false||own(view,'publicOperationActive')!==false
    ||own(view,'closeRequested')!==false||own(view,'phase')!=='SERVICE')fail('UNAVAILABLE');
+  // A missing history entry can lead to dispatch. Check the same payment
+  // on both sides of that lookup and across subsequent service calls.
+  try{
+   const hash=serviceFundingHash(view);
+   if(servicePaymentHash===null)servicePaymentHash=hash;
+   else if(servicePaymentHash!==hash)fail();
+  }catch{
+   held=true;fail('UNAVAILABLE');
+  }
  }
  function candidate(input){
   const selected=fields(input,INPUT),key=snapshotOriginalServiceRequestCustodyKey({grantId:selected.grantId,requestId:selected.requestId});
@@ -146,7 +167,7 @@ export function createApiCreditRecordedServiceResultApplication(configuration){
   for(const key of ['custody','submission','undrained','declaredFundingAmbiguitySeen'])if(own(uncertainty,key)!==false)fail();
   if(own(funding,'status')!=='BOUND'||own(funding,'fundingResourceUrl')!==FUNDING||own(funding,'network')!==NETWORK
    ||own(original,'fundingResourceUrl')!==FUNDING||own(original,'network')!==NETWORK
-   ||own(original,'paymentHash')!==own(funding,'paymentHash'))fail();
+   ||own(original,'paymentHash')!==servicePaymentHash||own(funding,'paymentHash')!==servicePaymentHash)fail();
   const response=own(view,'responseObservation'),intent=own(view,'dispatchIntent');
   if(response===null||intent===null)fail('RECONCILIATION_REQUIRED');
   if(own(view,'dispatchStatus')!=='POSSIBLY_ATTEMPTED'||own(view,'responseStatus')!=='LOCAL_DECLARED_SUCCESS_RESPONSE_OBSERVED')fail();

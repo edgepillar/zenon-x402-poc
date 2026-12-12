@@ -2553,8 +2553,8 @@
     },
     {
       "path": "src/api-credit-recorded-service-result.js",
-      "bytes": 16115,
-      "sha256": "7f42583000cf0a729d6c5d02524cb2ffe92d60b26665fa4219667c61fcea5a4d",
+      "bytes": 17204,
+      "sha256": "927844bdde4da02baf50feea01d3b3f85ca527d6daae2d447a5f32c28b3900a7",
       "format": "module"
     },
     {

@@ -124,6 +124,29 @@ async function runPurchase(nonDp){
 }
 check('100-distinct-results-and-exact-replay-use-one-original-funding-query-and-grant-in-106-commands',()=>runPurchase(false));
 check('non-dp-v3-purchased-grant-runs-106-commands-and-105-replies-on-declared-ports',()=>runPurchase(true));
+check('exhausted-purchased-grant-withholds-the-same-response-from-another-payment',async()=>{
+ const f=fixture({nonDp:true});await f.fund();await f.handoff();
+ const first=f.r.request('item.0'),original=await f.root.submitOriginal(first);
+ for(let i=1;i<100;i++)await f.root.submitOriginal(f.r.request('item.'+i));
+ const grant=f.h.model.getGrant(first.grantId);
+ assert.deepEqual([grant.availableUnits,grant.heldUnits,grant.consumedUnits],[0,0,100]);
+ const before=JSON.stringify(f.h.model.exportState()),spent=f.h.raw();
+ const replay=await f.root.submitOriginal(first);
+ assert.equal(replay.replayed,true);assert.equal(replay.responseJson,original.responseJson);
+ const foreign=f.r.recordForPayment(first,'f'.repeat(64));
+ assert.notEqual(foreign.funding.paymentHash,f.h.packet.expectedPins.binding.paymentHash);
+ assert.equal(foreign.responseObservation.responseJson,replay.responseJson);
+ f.r.onRead=()=>foreign;
+ await assert.rejects(f.root.submitOriginal(first));
+ assert.equal(f.root.inspect().held,true);
+ f.r.onRead=null;
+ const reads=f.r.reads;
+ await assert.rejects(f.root.submitOriginal(first));
+ assert.equal(f.r.reads,reads);
+ assert.equal(f.h.raw(),spent);assert.equal(JSON.stringify(f.h.model.exportState()),before);
+ assert.deepEqual([f.h.counts.funding,f.h.counts.grants,f.queries,f.handoffs],[1,1,1,1]);
+ assert.deepEqual([f.r.submissions,f.r.reserves,f.r.begins,f.r.completes],[100,100,100,100]);
+});
 check('no-service-entry-before-the-selected-grant-handoff',async()=>{
  let entries=0;
  const f=fixture({wrapDeclaredApplication:(_,app)=>F({...app,submitOriginal:F(input=>{entries++;return app.submitOriginal(input);})})});

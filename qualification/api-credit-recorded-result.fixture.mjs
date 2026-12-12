@@ -33,10 +33,15 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
    s.reserves++;const reserved=h.model.reserveRequest(request);assert.equal(reserved.replayed,false);
    s.begins++;assert.equal(h.model.beginExecution(key).executionAuthorized,true);h.counts.executions++;
    if(s.onSubmit)await s.onSubmit(input);
-   const responseJson=JSON.stringify({ok:true,resultCode:'api.'+input.requestId});
    h.model.completeExecution({...key,cachedResult:{statusCode:200,contentType:'application/json',resultCode:'api.'+input.requestId}});s.completes++;
+   s.records.set(input.requestId,s.recordForPayment(input,h.f.candidate.accountBlock.hash));
+   return undefined;
+  })});
+  // Build a complete declared history without entering the ledger a second time.
+  s.recordForPayment=(input,paymentHash)=>{
+   const responseJson=JSON.stringify({ok:true,resultCode:'api.'+input.requestId});
    const original=captureOriginalServiceRequestCustody({originalRequestJson:input.originalRequestJson,originalBodyBase64:'',serviceResourceUrl:input.serviceResourceUrl},
-    {fundingResourceUrl:c.fundingResourceUrl,paymentHash:h.f.candidate.accountBlock.hash,network:h.policy.network});
+    {fundingResourceUrl:c.fundingResourceUrl,paymentHash,network:h.policy.network});
    const funding=F({revision:3,status:'BOUND',ambiguityLatched:false,fundingResourceUrl:c.fundingResourceUrl,paymentHash:original.paymentHash,network:original.network});
    const dispatchIntent=captureOriginalServiceDispatchIntent(original,{fundingRevision:3,challengeDigest:digest('a'),paymentDigest:digest('b'),
     custodyPolicy:{policyVersion:1,maxRequests:requestBudget,serviceResourceUrl:input.serviceResourceUrl}});
@@ -48,12 +53,11 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
     dispatchIntentDigest:responseDigest('zenon-x402:response-observation-intent-v1',serializeOriginalServiceDispatchIntent(dispatchIntent)),
     responseJson,resultCode:'api.'+input.requestId,authority:'NONE',mayStartPayment:false,maySignPayment:false,mayDispatchService:false,deliveryConfirmed:false,serviceDelivery:'NOT_ESTABLISHED'};
    const responseObservation=F({...responseCore,checksum:responseDigest('zenon-x402:original-response-observation-v1',canonicalJson(responseCore))});
-   s.records.set(input.requestId,F({original,funding,dispatchIntent,responseObservation,
+   return F({original,funding,dispatchIntent,responseObservation,
     uncertainty:F({custody:false,submission:false,undrained:false,declaredFundingAmbiguitySeen:false}),
     evidence:'LOCAL_STORE_DECLARED_RECOVERY_STATE',qualification:'UNQUALIFIED',authority:'NONE',serviceOutcome:'NOT_ESTABLISHED',
-    dispatchStatus:'POSSIBLY_ATTEMPTED',responseStatus:'LOCAL_DECLARED_SUCCESS_RESPONSE_OBSERVED'}));
-   return undefined;
-  })});
+    dispatchStatus:'POSSIBLY_ATTEMPTED',responseStatus:'LOCAL_DECLARED_SUCCESS_RESPONSE_OBSERVED'});
+  };
   return createSdk105ApiCreditApplicationLifecycle({client,walletOwner:c.walletOwner,fileOwner:owner,fundingResourceUrl:c.fundingResourceUrl,
    spending:{policy:c.spending.policy,paymentId:c.spending.paymentId,readDay:c.spending.readDay}});
  }});
