@@ -1084,11 +1084,15 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     if peer is not None:
         report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
-    output = fresh_file(outdir / (name + ".output.private.bin"))
-    stdout = fresh_file(outdir / (name + ".stdout.private.bin"))
-    stderr = fresh_file(outdir / (name + ".stderr.private.bin"))
-    selector = selectors.DefaultSelector()
+    report_file = fresh_file(outdir / (name + ".process.private.json"))
+    owned = ExitStack()
     try:
+        output = owned.enter_context(fresh_file(outdir / (name + ".output.private.bin")))
+        stdout = owned.enter_context(fresh_file(outdir / (name + ".stdout.private.bin")))
+        stderr = owned.enter_context(fresh_file(outdir / (name + ".stderr.private.bin")))
+        selector = selectors.DefaultSelector()
+        owned.callback(selector.close)
+
         def incoming(data):
             read_fd, write_fd = os.pipe()
             all_fds.update((read_fd, write_fd)); child_ends.append(read_fd)
@@ -1115,6 +1119,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
                                  pass_fds=tuple(child_ends), shell=False)
         report["pid"] = child.pid; report["launchReturned"] = True
+        owned.callback(child.stdout.close)
+        owned.callback(child.stderr.close)
         for fd in child_ends:
             os.close(fd); all_fds.remove(fd)
         for writer in writers:
@@ -1258,21 +1264,21 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         if offer_refusal: report.update(credentialBytesProvided=0, commandFramesProvided=0, credentialEOFNotUsedAsRefusalEvidence=True)
         return report
     finally:
-        if child is not None:
-            report["childExit"] = child.poll(); report["childObservedLive"] = report["childExit"] is None
-        selector.close()
-        for fd in all_fds:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        for stream in (output, stdout, stderr):
-            stream.close()
-        if child is not None:
-            child.stdout.close(); child.stderr.close()
         # Never kill, reopen or start recovery after an uncertain first process.
         # A live child keeps the enclosing manager process group/owned task HELD.
-        save(outdir / (name + ".process.private.json"), report)
+        with report_file:
+            try:
+                with owned:
+                    for fd in all_fds:
+                        owned.callback(os.close, fd)
+                    if child is not None:
+                        code = child.poll()
+                        report.update(childExit=code, childObservedLive=code is None)
+            except Exception:
+                report.update(status="UNKNOWN", cleanupOutcomeUnknown=True)
+                raise
+            finally:
+                write_json(report_file, report)
 
 
 def prepare_provider_observer(node, repo, outdir, selection, deadline, environment, provider):

@@ -579,10 +579,10 @@ under a newly created private `linux-cli-acceptance` directory. The first
 offending bounded prefix remains evidence. No historical output is overwritten,
 deleted, repackaged or reclassified, and no output or fixture is public by default.
 
-Before launching the provider or a bounded probe, the runner reserves the
-private process report and output files. A file collision stops before launch.
-The provider retains the observed child state in its reserved report when
-closing an owned log or pipe fails. If the child
+Before launching an exchange, the provider or a bounded probe, the runner
+reserves the private process report and output files. A file collision stops
+before launch. Exchanges and the provider retain the observed child state in
+their reserved reports when closing an owned log or pipe fails. If the child
 closes its input early, the runner keeps reading within the existing limits and
 records the observed exit and output EOF. Incomplete input leaves the stage
 UNKNOWN even if the child exits with code zero.

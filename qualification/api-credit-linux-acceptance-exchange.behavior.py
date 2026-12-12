@@ -112,9 +112,6 @@ class Transcript:
         self.files_created += 1
         return io.BytesIO()
 
-    def save(self, _path, report):
-        self.report = dict(report)
-
     def register(self, fd, events, data):
         assert (fd, events) in self.channels.values()
         assert fd in self.open_fds or fd in (100, 101)
@@ -164,6 +161,12 @@ class Transcript:
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
                  prepare_observer=None):
+        write_json = harness.__globals__["write_json"]
+
+        def capture_report(stream, report):
+            write_json(stream, report)
+            self.report = dict(report)
+
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -181,7 +184,7 @@ class Transcript:
                                                         EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
             "subprocess": process,
             "time": SimpleNamespace(monotonic=lambda: self.now, time_ns=lambda: self.wall_ms * 1000000),
-            "fresh_file": self.open_file, "save": self.save,
+            "fresh_file": self.open_file, "write_json": capture_report,
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
@@ -1458,6 +1461,56 @@ class ExchangeTests(unittest.TestCase):
                     self.assertFalse(report["launchEntered"])
                     self.assertFalse(report["launchReturned"])
                     self.assertIsNone(report["childExit"])
+
+    def test_exchange_reserves_process_report_before_acquiring_pipes(self):
+        for collision in ("process.private.json", "output.private.bin", "stdout.private.bin", "stderr.private.bin"):
+            with self.subTest(collision=collision):
+                ports, commands, expected = dialogue(1)
+                files = {}
+
+                def fresh(path):
+                    if path.name == "run." + collision:
+                        raise FileExistsError()
+                    return capture_file(files, path.name)
+
+                with patch.object(ports, "open_file", side_effect=fresh), patch.object(ports, "pipe") as pipe, \
+                        patch.object(ports, "spawn") as spawn, self.assertRaises(FileExistsError):
+                    ports.exchange(self.harness, commands, expected)
+                pipe.assert_not_called()
+                spawn.assert_not_called()
+                if collision == "process.private.json":
+                    self.assertEqual(files, {})
+                else:
+                    report = json.loads(files["run.process.private.json"])
+                    self.assertEqual(report["status"], "UNKNOWN")
+                    self.assertFalse(report["launchEntered"])
+                    self.assertFalse(report["launchReturned"])
+                    self.assertIsNone(report["childObservedLive"])
+
+    def test_exchange_retains_observed_exit_when_a_log_close_fails(self):
+        ports, commands, expected = dialogue(1)
+        files = {}
+
+        def fresh(path):
+            stream = capture_file(files, path.name)
+            if path.name == "run.stderr.private.bin":
+                close = stream.close
+
+                def fail_close():
+                    close()
+                    raise OSError("declared close failure")
+
+                stream.close = fail_close
+            return stream
+
+        with patch.object(ports, "open_file", side_effect=fresh), self.assertRaises(OSError):
+            ports.exchange(self.harness, commands, expected)
+        self.assertEqual(files["run.output.private.bin"], expected[0])
+        report = json.loads(files["run.process.private.json"])
+        self.assertEqual(report["status"], "UNKNOWN")
+        self.assertTrue(report["cleanupOutcomeUnknown"])
+        self.assertEqual(report["childExit"], 0)
+        self.assertFalse(report["childObservedLive"])
 
     def test_bounded_stage_keeps_diagnostics_after_partial_input_and_early_close(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
