@@ -54,6 +54,45 @@ jobs:
           test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
           test -z "$(git status --porcelain=v1 --untracked-files=all --ignored=matching)"
 
+  recovery-contracts:
+    name: Recovery contracts (mocked stores and processes)
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.label.name == 'run-recovery-contracts' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      SOURCE_REVISION: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check out the selected revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          ref: ${{ env.SOURCE_REVISION }}
+          persist-credentials: false
+
+      - name: Set up the selected Node.js runtime
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # actions/setup-node v7.0.0
+        with:
+          node-version: '24.19.0'
+          check-latest: false
+          package-manager-cache: false
+
+      - name: Run the six recovery contract suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          test "$(node --version)" = 'v24.19.0'
+          test -z "$(git status --porcelain=v1 --untracked-files=all --ignored=matching)"
+          tree=$(git rev-parse 'HEAD^{tree}')
+          printf 'source-head=%s\nsource-tree=%s\nnode=%s\npython=%s\n' \
+            "$SOURCE_REVISION" "$tree" "$(node --version)" "$(python3 --version)"
+          bash scripts/test-native-integration.sh recovery-contracts
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
+          test -z "$(git status --porcelain=v1 --untracked-files=all --ignored=matching)"
+
   integration:
     name: Durable SQLite, loopback HTTP and x402 interop
     if: >-
