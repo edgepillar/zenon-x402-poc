@@ -45,13 +45,17 @@ NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
 OBSERVER_PREPARATION = "qualification/api-credit-linux-observer-preparation.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
-CATALOG_PATHS = ("src/api-credit-module-catalog.json", "src/issued-provider-module-catalog.json")
+NATIVE_CATALOG_ADMISSION = {
+    "src/api-credit-module-catalog.json": "src/api-credit-native-package-admission.js",
+    "src/issued-provider-module-catalog.json": "src/issued-provider-native-package-admission.js",
+}
+CATALOG_PATHS = tuple(NATIVE_CATALOG_ADMISSION)
+ADMISSION_PATHS = frozenset(NATIVE_CATALOG_ADMISSION.values())
 ACCEPTANCE_SOURCE_PINS = frozenset({
     ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, "package-lock.json", PREFLIGHT, CONTRACT,
     LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
     LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
-    OBSERVER_PREPARATION, OBSERVATION_PRODUCER, "src/api-credit-native-package-admission.js",
-    "src/issued-provider-native-package-admission.js", "src/api-credit-module-source-guard.js",
+    OBSERVER_PREPARATION, OBSERVATION_PRODUCER, *ADMISSION_PATHS, "src/api-credit-module-source-guard.js",
     "src/api-credit-service-command.js", *CATALOG_PATHS,
 })
 FUNDING_SPV_ENTRY = "qualification/funding-spv-local-observer-cli.mjs"
@@ -246,9 +250,23 @@ def catalog_source_pins(catalogs):
     return pins
 
 
+def verify_native_catalog_bindings(pins, admissions):
+    # Both native entry points compare their fixed declarations before hooks
+    # or packages load. Inspect those declarations without importing the modules.
+    for catalog, admission in NATIVE_CATALOG_ADMISSION.items():
+        source = admissions[admission]
+        catalog_pin = pins[catalog]
+        path = re.findall(rb"^const CATALOG = '([^'\r\n]+)';\r?$", source, re.MULTILINE)
+        size = re.findall(rb"^const CATALOG_BYTES = ([0-9]+);[^\r\n]*\r?$", source, re.MULTILINE)
+        digest = re.findall(rb"^const CATALOG_SHA256 = '([0-9a-f]{64})';\r?$", source, re.MULTILINE)
+        require(path == [catalog.encode("ascii")] and size == [str(catalog_pin["bytes"]).encode("ascii")]
+                and digest == [catalog_pin["sha256"].encode("ascii")])
+
+
 def verify_sources(repo, rows, extra_sources=()):
     require(type(rows) is list and 3 <= len(rows) <= 1024)
     catalogs = {}
+    admissions = {}
     pins = {}
     for row in rows:
         require(type(row) is dict and set(row) == {"path", "bytes", "sha256"})
@@ -264,8 +282,11 @@ def verify_sources(repo, rows, extra_sources=()):
         require(pin(data) == pins[name])
         if name in CATALOG_PATHS:
             catalogs[name] = json.loads(data)
+        elif name in ADMISSION_PATHS:
+            admissions[name] = data
     require(ACCEPTANCE_SOURCE_PINS.union(extra_sources).issubset(pins))
     require(all(pins.get(name) == expected for name, expected in catalog_source_pins(catalogs).items()))
+    verify_native_catalog_bindings(pins, admissions)
 
 
 def git_bytes(repo, args, input_bytes=b""):
@@ -295,6 +316,7 @@ def committed_sources(repo, revision, paths):
     require(len(response) <= total + 80 * len(objects))
     pins = {}
     catalogs = {}
+    admissions = {}
     offset = 0
     for path, (oid, size_text, size) in objects.items():
         header = oid + b" blob " + size_text + b"\n"
@@ -305,16 +327,18 @@ def committed_sources(repo, revision, paths):
         pins[path] = pin(data)
         if path in CATALOG_PATHS:
             catalogs[path] = json.loads(data)
+        elif path in ADMISSION_PATHS:
+            admissions[path] = data
         offset = end + 1
     require(offset == len(response))
-    return pins, catalogs
+    return pins, catalogs, admissions
 
 
 def emit_source_pins(repo, manifest_version, revision):
     require(manifest_version in ("9", "10") and re.fullmatch(r"[0-9a-f]{40}", revision) is not None)
     require(git_bytes(repo, ["rev-parse", "--verify", "--end-of-options", revision + "^{commit}"])
             == revision.encode("ascii") + b"\n")
-    first_pins, catalogs = committed_sources(repo, revision, set(CATALOG_PATHS))
+    first_pins, catalogs, _ = committed_sources(repo, revision, set(CATALOG_PATHS))
     selected = catalog_source_pins(catalogs)
     for name, expected in selected.items():
         require(type(name) is str and re.fullmatch(r"[A-Za-z0-9_@.+/-]{1,512}", name) is not None
@@ -325,8 +349,9 @@ def emit_source_pins(repo, manifest_version, revision):
     if manifest_version == "10":
         tracked = tracked.union(FUNDING_SPV_SOURCE_PINS)
     require(len(tracked.union(selected)) <= 1024)
-    pins, _ = committed_sources(repo, revision, tracked)
+    pins, _, admissions = committed_sources(repo, revision, tracked)
     require(all(pins[path] == first_pins[path] for path in CATALOG_PATHS))
+    verify_native_catalog_bindings(pins, admissions)
     for name, expected in selected.items():
         if name.startswith("node_modules/"):
             pins[name] = expected

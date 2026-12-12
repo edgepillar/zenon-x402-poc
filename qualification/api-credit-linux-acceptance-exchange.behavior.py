@@ -21,6 +21,12 @@ CLOSE_COMMAND = b'{"id":"close","input":{},"operation":"close","version":1}\n'
 SUBMIT_COMMAND = b'{"id":"submit","input":{},"operation":"submitFunding","version":1}\n'
 
 
+def catalog_admission_source(path, pin):
+    return (f"const CATALOG = '{path}';\n"
+            f"const CATALOG_BYTES = {pin['bytes']}; // Reviewed source.\n"
+            f"const CATALOG_SHA256 = '{pin['sha256']}';\n").encode("ascii")
+
+
 def capture_file(files, name, *, incomplete=None):
     class EvidenceFile(io.BytesIO):
         def write(self, data):
@@ -1442,9 +1448,10 @@ class ExchangeTests(unittest.TestCase):
         package_path = "node_modules/example/package.json"
         sources[package_path] = b'{"name":"example"}'
         read_counts = {}
-        for owner in ("api-credit", "issued-provider"):
+        for catalog, admission in scope["NATIVE_CATALOG_ADMISSION"].items():
             rows = [{"path": name, **scope["pin"](sources[name])} for name in (scope["ENTRY"], package_path)]
-            sources[f"src/{owner}-module-catalog.json"] = json.dumps({"version": 1, "rows": rows}).encode()
+            sources[catalog] = json.dumps({"version": 1, "rows": rows}).encode()
+            sources[admission] = catalog_admission_source(catalog, scope["pin"](sources[catalog]))
         pins = [{"path": name, **scope["pin"](contents)} for name, contents in sources.items()]
 
         def read_source(path, cap):
@@ -1475,14 +1482,16 @@ class ExchangeTests(unittest.TestCase):
         package = "node_modules/example/package.json"
         sources = {name: name.encode() for name in required | spv | {package}}
         catalog_rows = [{"path": name, **scope["pin"](sources[name])} for name in (entry, package)]
-        for catalog in catalog_paths:
+        for catalog, admission in scope["NATIVE_CATALOG_ADMISSION"].items():
             sources[catalog] = scope["canonical_line"]({"version": 1, "rows": catalog_rows})
+            sources[admission] = catalog_admission_source(catalog, scope["pin"](sources[catalog]))
 
         def read_commit(selected_repo, selected_revision, paths):
             self.assertEqual((selected_repo, selected_revision), (repo, revision))
             self.assertNotIn(package, paths)
             return ({name: scope["pin"](sources[name]) for name in paths},
-                    {name: json.loads(sources[name]) for name in paths if name in catalog_paths})
+                    {name: json.loads(sources[name]) for name in paths if name in catalog_paths},
+                    {name: sources[name] for name in paths if name in scope["ADMISSION_PATHS"]})
 
         with patch.dict(scope["emit_source_pins"].__globals__, {
             "git_bytes": Mock(return_value=(revision + "\n").encode()),
@@ -1493,6 +1502,24 @@ class ExchangeTests(unittest.TestCase):
                 rows = scope["emit_source_pins"](repo, version, revision)
                 self.assertEqual([row["path"] for row in rows], sorted(required | extras | {package}))
                 scope["verify_sources"](repo, rows, extras)
+            for catalog, admission in scope["NATIVE_CATALOG_ADMISSION"].items():
+                valid = sources[admission]
+                selected = scope["pin"](sources[catalog])
+                other_catalog = next(name for name in catalog_paths if name != catalog)
+                for invalid in (
+                    catalog_admission_source(catalog, {**selected, "sha256": "f" * 64}),
+                    catalog_admission_source(catalog, {**selected, "bytes": selected["bytes"] + 1}),
+                    catalog_admission_source(other_catalog, selected),
+                    valid + valid,
+                ):
+                    with self.subTest(admission=admission, declaration=invalid):
+                        sources[admission] = invalid
+                        rows = [{"path": name, **scope["pin"](value)} for name, value in sources.items()]
+                        with self.assertRaises(ValueError):
+                            scope["emit_source_pins"](repo, "10", revision)
+                        with self.assertRaises(ValueError):
+                            scope["verify_sources"](repo, rows, spv)
+                sources[admission] = valid
             sources[entry] += b" "
             with self.assertRaises(ValueError):
                 scope["emit_source_pins"](repo, "10", revision)

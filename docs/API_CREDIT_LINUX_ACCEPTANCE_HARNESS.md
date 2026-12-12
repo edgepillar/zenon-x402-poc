@@ -361,7 +361,9 @@ python3 -I -S -B qualification/api-credit-linux-acceptance.py \
 
 The command reads committed Git blobs, pins the dependency lockfile, checks
 the application files against both catalogs and carries forward the catalogs'
-expected package digests.
+expected package digests. It also matches each catalog's path, byte count and
+SHA-256 with the fixed declarations in its runtime admission module. A source
+revision with incompatible declarations cannot emit a launch selection.
 Use its JSON array as `sourcePins` in the private manifest. Node and fixture
 pins still come from their independently selected inputs. Generate the source
 array before staging the dependencies and fixture files. The installation
@@ -379,7 +381,8 @@ python3 -I -S -B qualification/api-credit-linux-acceptance.py \
 
 The version-2 receipt includes the exact manifest byte pin, selected
 source-pin digest, file counts and runtime binary pin. This command reads
-only the manifest and pinned files. It starts no application process,
+only the manifest and pinned files, and checks the same catalog declarations.
+It starts no application process,
 creates no output files and needs no fixture payloads.
 Ordinary module resolution, installed-namespace acceptance and the Linux
 application run still need separate observations.
