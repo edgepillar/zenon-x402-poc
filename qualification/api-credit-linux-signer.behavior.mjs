@@ -211,6 +211,39 @@ check('linux-signer-normal-history-does-not-become-a-signer-loss-or-release-proo
   assert.equal(v.signer.signerResponseLoss, 'NOT_ESTABLISHED'); assert.equal(v.spending.G1Acceptance, 'NOT_ESTABLISHED'); assert.equal(v.spending.G2Acceptance, 'NOT_ESTABLISHED');
 });
 
+check('linux-signer-both-ledger-probes-read-spent-history-under-a-declared-writer-reservation', async () => {
+  const history = await fixture();
+  const { files, spendingInspectionFixture } = await import('./original-funding-spending-inspection.fixture.mjs');
+  const { readLedgerSpendingHistory } = await import('./api-credit-linux-ledger-probe.mjs');
+  const expected = history.run();
+  const { storageProfile, filePolicy } = history.profile.spendingFile;
+  const { port, statements } = spendingInspectionFixture(true, {
+    creation: history.b.profile.spendingFile, existing: storageProfile, raw: history.raw,
+    paymentId: history.row.paymentId, signedRecord: history.signedRecord, grantRecord: history.grantRecord,
+  });
+  const opens = [];
+  files.set(storageProfile.databasePath, { opens, port, device: BigInt(filePolicy.expectedDevice) });
+  try {
+    port.writerReserved = true;
+    for (let pass = 1; pass <= 2; pass++) {
+      const selection = select(history.input);
+      const observed = await readLedgerSpendingHistory(selection, history.ports.requireOpening);
+      assert.deepEqual(observed, expected);
+      assert.equal(opens.length, pass);
+      assert.equal(opens.at(-1).readOnly, true);
+      assert.equal(port.closes, pass);
+      assert.equal(port.queryOnly, 1);
+      // Opening, four owner guards, two spending reads, signer and grant.
+      assert.ok(statements.shift().startsWith('PRAGMA temp_store='));
+      assert.equal(statements.shift(), 'PRAGMA query_only=ON');
+      assert.deepEqual(statements.splice(0), Array.from({ length: 9 }, () => ['BEGIN', 'COMMIT']).flat());
+      port.queryOnly = 0;
+    }
+  } finally {
+    files.delete(storageProfile.databasePath);
+  }
+});
+
 export const apiCreditLinuxSignerDataCases = F(checks);
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const cases = [];
