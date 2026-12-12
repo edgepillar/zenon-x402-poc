@@ -321,8 +321,10 @@ candidate file check and later execution.
 Run the six contract suites and the simulated exchange with
 `bash scripts/test-native-integration.sh recovery-contracts`. The launcher
 runs each Node suite in a separate process with SQLite disabled. The Python
-suite uses declared process and descriptor ports. Use the Node version
-specified by the selected workflow when reproducing hosted evidence.
+suite uses declared process and descriptor ports. Its receipt passes only
+when all selected cases run and pass, with zero skips or expected failures.
+The launcher checks that Python is at least 3.10 before starting any suite.
+Use the Node version specified by the selected workflow when reproducing hosted evidence.
 
 The automatic integration workflow selects one contention round, durable
 SQLite and loopback tests, and the recovery contract checks for PRs to
@@ -360,7 +362,9 @@ Before the full Linux run, qualify the four SQLite ownership paths with
 [`sqlite-open-state-native-smoke.mjs`](../qualification/sqlite-open-state-native-smoke.mjs)
 in a separately approved managed task with a fresh private scratch. It uses
 four new synthetic databases and performs two consecutive read-only
-inspections per store. The intake starts empty and must return its exact
+inspections per store. After each close it checks the database's identity,
+size and modification metadata and verifies that its directory still
+contains only the selected database. The intake starts empty and must return its exact
 missing-record code after both close attempts. This standalone source
 candidate remains unexecuted.
 
@@ -368,14 +372,26 @@ The runner can check the selected manifest, runtime binary, source tree and
 text fixtures before native execution. Supply the manifest digest retained
 from the independent review. Before reading source and fixture files, the
 runner checks the Node file's owner-execute bit, ELF header and full reviewed
-digest in one pass. On recognized Linux architectures it also matches the
-file's class, byte order and machine to the host. It also encodes the exact
+digest in one pass. It accepts little-endian ELF64 for x86-64 or ARM64, the
+architectures supported by the RPC server and ledger probe, and requires a
+binary that matches the host when running on Linux. It also encodes the exact
 preflight request, rejects invalid UTF-8 or a request above the 16 MiB wire
-cap, and reports its encoded length as `preflightPayloadBytes`. It also
-checks the 106 buyer command frames, 105 reply frames and deferred receipt
+cap, and reports its encoded length as `preflightPayloadBytes`. The runner
+also encodes the observer preparation, service refusal and ledger envelopes
+with their maximum deadline field and checks the child input limits of
+2 MiB, 9 MiB and 9 MiB, respectively. The `maximumProbePayloadBytes` field
+records these upper bounds for the selected inputs. Both ledger observations
+use the same input and limit. The runner requires 106 buyer command frames,
+105 reply frames and one recovery frame. Each frame is an LF-terminated UTF-8
+JSON object with unique member names. It also checks the deferred receipt
 placeholders for service and recovery. The total deadline must leave time
 beyond the funding allowance and service admission pause. The Node preflight
-checks the fixture semantics. The loader, libraries and Node version still
+checks canonical encoding and fixture semantics. Before starting the public-offer refusal probe,
+the parent checks that the attestation and purchase remain usable for the
+selected funding allowance and that the parent budget still covers the
+funding, pause and any selected retained funding observation. It checks
+funding admission again before starting RPC and before reading the buyer
+credential. The loader, libraries and Node version still
 require runtime evidence. The file check reads metadata only for the buyer
 credential and both TLS bundles and emits its report to standard output.
 
@@ -509,6 +525,9 @@ and from the provider's service port. The reviewed fixture pin is
 checked before the public-offer refusal process or either application launch.
 The runner starts one fixed fixture child with the verified transcript and a
 separate, independently pinned RPC TLS frame on private, regular descriptors.
+The file check and the launcher both reject special permission bits on these
+two inputs. The launcher checks the identity and single link of each opened
+descriptor before passing it to the child.
 The child rechecks both byte pins before binding the numeric loopback listeners.
 The parent's exact readiness frame must match before journal initialization or
 provider launch. After the buyer observes BOUND, the parent requires the full
@@ -523,9 +542,13 @@ Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed
 root must remain beneath this task's own scratch. The four FRESH database paths and their SQLite sidecar names must
 be distinct and absent. Recovery must select the original payer and service
-files, and signer inspection must select the original spending file. The journal directory
-must be absent and the selected private observer root
-empty. Bootstrap is 1-60000 ms. One total deadline greater than 1,050 ms
+files, and signer inspection must select the original spending file. The four
+database parents, journal parent and observer root must already be owned
+directories with mode 0700. The spending parent is reserved for that store.
+The spending and observer roots must be empty. The journal directory must be
+absent and distinct from every database and SQLite sidecar path. The device
+recorded in the spending and journal profiles
+must match both prepared parents. Bootstrap is 1-60000 ms. One total deadline greater than 1,050 ms
 and at most 120,000 ms spans preflight, journal initialization, provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider
@@ -541,7 +564,10 @@ entry starts after an observed total-deadline expiry. Buyer and provider
 bootstrap use no more than the whole milliseconds remaining immediately
 before launch. Pipe readiness and terminal success are checked against the
 same deadline. A late event leaves the phase unknown even when the child exit
-code is zero. The original product byte limits
+code is zero. The service refusal probe charges its input reads and selection
+checks to its child budget. It checks the remaining time before opening a
+client, before sending each request and before reporting a successful sequence.
+The original product byte limits
 remain unchanged. The operator must choose an adequate outer task quota for
 all retained fixtures, source aliases, outputs and receipts before admission.
 
@@ -577,6 +603,12 @@ closing an owned log or pipe fails. If the child
 closes its input early, the runner keeps reading within the existing limits and
 records the observed exit and output EOF. Incomplete input leaves the stage
 UNKNOWN even if the child exits with code zero.
+
+On refusal or failure the parent exits nonzero. Its standard error carries
+the fixed `API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN` marker followed by a
+`stage=...` line naming the last selected phase. These two lines contain no
+exception text, private paths or fixture bytes. The per-process reports
+record which work was observed in that phase.
 
 No helper automatically kills or retries a process. A timeout does not establish
 termination: the report retains the actual PID/exit/live observation. A still-live

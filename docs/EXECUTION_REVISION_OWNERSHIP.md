@@ -86,6 +86,10 @@ outside that hosted selection. No installation, SDK, socket, signature, nonce,
 actual PREPARE, payment, native reopening or process interruption is authorized
 by this source candidate.
 
+The launcher caps contention TAP stdout at 64 KiB before parsing and
+caps the combined diagnostic capture at 64 KiB. Either overflow fails
+the round. The launcher consumes excess bytes without retaining them.
+
 The process-contention regression makes two owners observe the same revision
 before either starts preparation. It covers the same original and two
 distinct originals. Each case requires one callback, one durable debit and no
