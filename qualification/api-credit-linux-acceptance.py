@@ -442,6 +442,31 @@ def fixture_paths(scratch, data):
     return databases
 
 
+def spending_required_bytes(policy):
+    # The file-only check cannot launch Node. Compare this projection with
+    # the product's captured file profile in the subsequent preflight.
+    limit, reserved = policy["maxDatabaseBytes"], policy["reservedBytes"]
+    require(type(limit) is int and 65536 <= limit <= 4194304 and limit % 4096 == 0)
+    require(type(reserved) is str and re.fullmatch(r"0|[1-9][0-9]{0,18}", reserved) is not None)
+    required = 10 * 1024**3 + int(reserved) + 2 * limit + 65536
+    require(required <= 2**63 - 1)
+    return required
+
+
+def spending_capacity_fits(spending, required):
+    # fixture_paths has already confined this directory to the selected task.
+    root = Path(spending["allowedRoot"])
+    info = root.lstat()
+    require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
+            and info.st_uid == os.getuid() and str(info.st_dev) == spending["filePolicy"]["expectedDevice"])
+    space = os.statvfs(root)
+    # statvfs counts fragments. The Node owner uses statfs block size.
+    # When they differ, require both measurements to cover the selection.
+    require(space.f_frsize > 0 and space.f_bsize > 0 and space.f_bavail >= 0)
+    require(space.f_bavail * space.f_bsize <= 2**63 - 1)
+    return space.f_bavail * min(space.f_frsize, space.f_bsize) >= required
+
+
 def encode_probe_selection(selection):
     return json.dumps(selection, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
@@ -1527,11 +1552,17 @@ def main(mark_stage=lambda _stage: None):
     source_rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
-    mark_stage("OUTPUT_RESERVATION")
+    mark_stage("SPENDING_CAPACITY")
+    spending = run_profile["spendingFile"]
+    required_bytes = spending_required_bytes(spending["filePolicy"])
+    capacity_fits = spending_capacity_fits(spending, required_bytes)
     if check_only:
+        mark_stage("OUTPUT_RESERVATION")
         require(optional_lstat(outdir) is None)
         print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
                               "executionMode": execution_mode,
+                              "spendingRequiredFreeBytes": str(required_bytes),
+                              "spendingCapacityFitsAtCheck": capacity_fits,
                               "retainedFundingReservedMs": retained_funding_reserved_ms,
                               "fundingWindowFitsAtCheck": funding_window_covers_budget(
                                   funding_window, time.time_ns() // 1000000, funding_budget_ms, BUYER_SERVICE_PAUSE_MS),
@@ -1542,12 +1573,20 @@ def main(mark_stage=lambda _stage: None):
                               "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
                               "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
         return
+    require(capacity_fits)
     mark_stage("FUNDING_WINDOW")
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     require_funding_admission(funding_window, funding_budget_ms, deadline, reserved_ms)
     mark_stage("OUTPUT_RESERVATION")
     outdir.mkdir(mode=0o700)
-    save(outdir / "inputs.private.json", input_selection)
+    input_receipt = outdir / "inputs.private.json"
+    save(input_receipt, input_selection)
+    # Reuse the first new regular file as a device observation. A receipt
+    # on another volume says nothing about the selected store's mount.
+    mark_stage("STORAGE_DEVICE")
+    output_device = outdir.lstat().st_dev
+    if str(output_device) == spending["filePolicy"]["expectedDevice"]:
+        require(checked_stat(input_receipt, 65536, True).st_dev == output_device)
     environment = acceptance_child_environment(node, scratch)
     # Pure preflight precedes both TLS material and buyer credential. Its
     # text inputs are independent; no observed response selects a pin.
@@ -1558,6 +1597,7 @@ def main(mark_stage=lambda _stage: None):
     del payload
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
+            and preflight["spendingRequiredFreeBytes"] == str(required_bytes)
             and preflight["inputPins"] == {k: pin(v) for k, v in preflight_inputs.items() if k not in ("observerPreparation", "rpcFixture")}
             and preflight["observerPreparationPin"] == pin(data["observerPreparation"])
             and preflight["observerRecordIdentityMatched"] is True
@@ -1611,6 +1651,8 @@ def main(mark_stage=lambda _stage: None):
         spv_deadline = deadline - funding_and_pause_ms / 1000
         spv_observation["fundingSpvObservation"] = observe_retained_funding(
             node, repo, outdir, original, data, spv_deadline, environment)
+    mark_stage("SPENDING_CAPACITY")
+    require(spending_capacity_fits(spending, required_bytes))
     mark_stage("FUNDING_WINDOW")
     require_funding_admission(funding_window, funding_budget_ms, deadline, funding_and_pause_ms)
     tls = bytearray()
@@ -1651,6 +1693,8 @@ def main(mark_stage=lambda _stage: None):
         tls[:] = b"\0" * len(tls)
         # An exact LISTENING reply from the selected provider must precede
         # the first buyer credential read and buyer process acquisition.
+        mark_stage("SPENDING_CAPACITY")
+        require(spending_capacity_fits(spending, required_bytes))
         mark_stage("BUYER_EXCHANGE")
         provider.require_running()
         require_funding_admission(funding_window, funding_budget_ms, deadline, funding_and_pause_ms)

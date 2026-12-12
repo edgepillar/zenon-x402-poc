@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
+import { captureOriginalFundingSpendingFileProfile } from '../src/original-funding-spending-file-profile.js';
 import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x402-wire.js';
 import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
@@ -34,6 +35,8 @@ async function fixture({ nonDpReads = false } = {}){
 function edit(input,name,fn){const value=JSON.parse(input[name]);fn(value);input[name]=canonicalJson(value);}
 check('linux-offer-refusal-retains-the-whole-v6-and-existing-original-transcript',async()=>{
  const input=await fixture(),t=capture(input);assert.equal(t.summary.version,7);assert.equal(negative(t).summary.version,6);assert.equal(t.summary.negativeSelectionDigest,negative(t).summary.selectionDigest);
+ const spending=captureOriginalFundingSpendingFileProfile(JSON.parse(input.runProfile).spendingFile);
+ assert.equal(t.summary.spendingRequiredFreeBytes,spending.requiredFreeBytes);
  assert.equal(t.summary.commandFrames,106);assert.equal(t.summary.distinctRequests,100);assert.equal(t.summary.exactReplays,1);assert.equal(t.summary.negativeServiceRequests,3);assert.equal(Object.keys(t.summary.inputPins).length,12);
 });
 check('linux-offer-refusal-changes-only-the-preselected-public-purchase-offer-version',async()=>{
