@@ -115,6 +115,36 @@ export function spendingInspectionFixture(grantRecovery, history) {
         return record === null ? [] : [{ payment_id: history.paymentId, record_json: record }];
       } };
       assert.equal(this.queryOnly, 0, 'inspection attempted a write');
+      if (sql === 'INSERT INTO main.original_spending_signer_v2 VALUES(?,?)') {
+        return { run(id, raw) {
+          assert.equal(id, history.paymentId);
+          assert.equal(history.signedRecord, null);
+          history.signedRecord = raw;
+          return { changes: 1 };
+        } };
+      }
+      if (sql === 'UPDATE main.original_spending_signer_v2 SET record_json=? WHERE payment_id=? AND record_json=?') {
+        return { run(raw, id, expected) {
+          if (id !== history.paymentId || expected !== history.signedRecord) return { changes: 0 };
+          history.signedRecord = raw;
+          return { changes: 1 };
+        } };
+      }
+      if (sql === 'INSERT INTO main.original_spending_grant_query_v1 VALUES(?,?)') {
+        return { run(id, raw) {
+          assert.equal(id, history.paymentId);
+          assert.equal(history.grantRecord, null);
+          history.grantRecord = raw;
+          return { changes: 1 };
+        } };
+      }
+      if (sql === 'SELECT record_json FROM main.original_spending_signer_v2 WHERE payment_id=?'
+          || sql === 'SELECT record_json FROM main.original_spending_grant_query_v1 WHERE payment_id=?') {
+        return { get(id) {
+          assert.equal(id, history.paymentId);
+          return { record_json: sql.includes('signer_v2') ? history.signedRecord : history.grantRecord };
+        } };
+      }
       if (sql.startsWith('INSERT INTO main.original_spending_meta_v1')) return { run: (store_id, policy_json, owner_id, owner_epoch) => {
         meta = { singleton: 1, version: 1, store_id, policy_json, owner_id, owner_epoch };
       } };

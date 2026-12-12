@@ -402,8 +402,23 @@ after commit. A change rolls back the read and holds the handle.
 
 Closing drops the digest. A new connection must validate the history
 independently. Comparisons across the two probes still require the buyer's
-independent pins and the parent checks below. Writers always validate the
-current records before changing the budget.
+independent pins and the parent checks below.
+
+The active buyer uses a writable spending owner for each service admission.
+Every guard still enters `BEGIN IMMEDIATE`, validates the budget and owner
+epoch and reads both tables. After commit the handle keeps the bounded
+budget text, signer phases and a SHA-256 digest per retained record.
+An unchanged record reuses its validation. The signer can complete the
+same intent, and a grant query can first appear for that signed original.
+Missing rows, replacements and changes to a completed spend hold the handle.
+An uncertain commit never advances its last acknowledged revision.
+
+The memory case for one spend and 100 owner guards checks 100 transactions
+and 100 fresh reads of each table. It does not run the service commands or
+measure SQLite throughput. The writer discards this history on close.
+Across skipped revisions it checks the observed reservation prefix, spend
+days and minimum number of changes. It cannot reconstruct intermediate
+commits or establish continuity across independent opens.
 
 The probe derives the OPEN_EXISTING profile from the independently declared
 CREATE_NEW selection. It retains the same account, policy, store/owner
@@ -574,7 +589,7 @@ runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
 state, 88 for payer ownership, 46 for ledger ownership, 18 for intake,
-9 for spending, 15 for V2 preparation and 71 for SPV commitments.
+14 for spending, 15 for V2 preparation and 71 for SPV commitments.
 The issued provider test starts with an empty memory ledger, registers the
 offer, initializes the execution policy and applies a synthetic activation
 record derived from the selected public terms. After 100 requests the same
@@ -592,12 +607,15 @@ Use the Node version specified by the selected workflow when reproducing hosted 
 Run the Linux behavior checks with
 `bash scripts/test-native-integration.sh linux-behavior`. They use declared
 data for CLI preflight (40 cases), ledger (32), spending (29), signer
-history (32), provider lifecycle (37), service refusal (36) and public
+history (37), provider lifecycle (37), service refusal (36) and public
 offer refusal (21). Each suite must exit successfully and report at least
 its listed count with distinct passing case IDs and zero native executions.
 The signer suite must cover both read-only ledger probes, a change in
 retained records at the same budget revision and the writer's grant-query
-check before spending. Extra cases cannot replace these three checks.
+check before spending. It also requires each custody write, completion
+of the original intent between reads, 100 active owner guards, record
+changes after open or commit and preservation of the spend day. Extra
+cases cannot replace these eight checks.
 The suites do not start the Linux acceptance processes or establish G1.
 
 The automatic integration workflow selects one contention round, durable

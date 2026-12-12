@@ -194,7 +194,7 @@ if sys.version_info < (3, 10):
   run_recovery_suite 88 test/payer-v6-read-only-ownership.test.mjs
   run_recovery_suite 46 test/service-credit-sqlite-read-only-ownership.test.mjs
   run_recovery_suite 18 test/zenon-funding-intake-official-read.test.mjs
-  run_recovery_suite 9 test/original-funding-spending-inspection-transaction.test.mjs
+  run_recovery_suite 14 test/original-funding-spending-inspection-transaction.test.mjs
   run_recovery_suite 15 test/service-credit-execution-preparation-owner.test.mjs
   run_recovery_suite 71 test/funding-spv-commitment-expectations.test.js
 
@@ -254,6 +254,11 @@ if suite == "signer" and not {
     "linux-signer-both-ledger-probes-read-spent-history-under-a-declared-writer-reservation",
     "linux-signer-stopped-history-refuses-changed-context-or-grant-at-the-same-budget-revision",
     "linux-signer-spending-writer-rechecks-the-query-before-marking-a-reservation-spent",
+    "linux-signer-active-owner-binds-each-write-before-the-budget-advances",
+    "linux-signer-active-owner-allows-only-the-original-intent-to-complete-between-reads",
+    "linux-signer-active-owner-rereads-both-tables-on-each-of-100-service-guards",
+    "linux-signer-active-owner-holds-on-spent-history-drift-after-open-or-commit",
+    "linux-signer-a-later-budget-cannot-reopen-a-spent-original-or-move-its-spend-day",
 }.issubset(seen):
     sys.exit("The signer suite is missing a required spending history case.")
 print(f"{suite} passed {len(seen)} DATA cases.")
@@ -271,7 +276,7 @@ run_required_linux_behavior() {
   run_linux_behavior_suite acceptance 40 G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA
   run_linux_behavior_suite ledger 32 G1_LINUX_LEDGER_ACCEPTANCE_DATA
   run_linux_behavior_suite budget 29 G1_LINUX_SPENDING_ACCEPTANCE_DATA
-  run_linux_behavior_suite signer 32 G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA
+  run_linux_behavior_suite signer 37 G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA
   run_linux_behavior_suite provider 37 G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA
   run_linux_behavior_suite negative 36 G1_LINUX_SERVICE_NEGATIVE_DATA
   run_linux_behavior_suite offer-refusal 21 G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA
