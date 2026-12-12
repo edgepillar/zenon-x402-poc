@@ -15,6 +15,7 @@ import {
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { types as utilTypes } from 'node:util';
+import { readOwnedSqliteOpenState } from './sqlite-database-open-state.js';
 import {
   restoreOriginalPaymentCheckpoint,
 } from './service-credit-pilot-original-payment-checkpoint.js';
@@ -56,7 +57,6 @@ export const ZENON_FUNDING_PAYER_RECOVERY_STATUS = Object.freeze({
   PAYMENT_CONFLICT: 'PAYMENT_CONFLICT',
 });
 
-const FUNDING_INSPECTION_IS_OPEN = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, 'isOpen').get;
 const APPLICATION_ID = 0x5a505252;
 const DATABASE_USER_VERSION = 1;
 const ENVELOPE_SCHEMA_VERSION = 1;
@@ -1912,7 +1912,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
   inspectFundingOriginalLifecycle() {
     if (arguments.length !== 0) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT');
     let databaseOpen = null;
-    try { databaseOpen = Reflect.apply(FUNDING_INSPECTION_IS_OPEN, this.#database, []); }
+    try { databaseOpen = readOwnedSqliteOpenState(this.#database, DatabaseSync.prototype); }
     catch { this.#quarantined = true; }
     if (databaseOpen !== !this.#closed) this.#quarantined = true;
     return Object.freeze({ payerFundingInspectionLifecycleVersion: 1, closed: this.#closed, quarantined: this.#quarantined,

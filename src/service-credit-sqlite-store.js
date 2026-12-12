@@ -16,6 +16,7 @@ import {
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual, types as utilTypes } from 'node:util';
+import { readOwnedSqliteOpenState } from './sqlite-database-open-state.js';
 import { canonicalJson } from './canonical.js';
 import {
   InMemoryServiceCreditModel,
@@ -82,7 +83,6 @@ const ARRAY_INCLUDES = Array.prototype.includes;
 const STRING_FROM = String;
 const SET_CONSTRUCTOR = Set;
 const SET_HAS = Set.prototype.has;
-const DATABASE_IS_OPEN = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(DatabaseSync.prototype, 'isOpen')?.get;
 const STOPPED_LEDGER_INSPECTIONS = new Set();
 const JSON_STRINGIFY = JSON.stringify;
 const IS_PROXY = utilTypes.isProxy;
@@ -461,7 +461,7 @@ function closeStoppedLedgerInspection(inspection, database) {
     inspection.closeState = 'CLOSING';
     try {
       if (database.isTransaction === false && database.close() === undefined
-        && REFLECT_APPLY(DATABASE_IS_OPEN, database, []) === false) {
+        && readOwnedSqliteOpenState(database, DatabaseSync.prototype) === false) {
         inspection.closeState = 'CLOSED';
         STOPPED_LEDGER_INSPECTIONS.delete(inspection);
         return;

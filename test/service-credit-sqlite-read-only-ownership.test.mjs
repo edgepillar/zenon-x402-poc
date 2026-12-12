@@ -29,8 +29,14 @@ const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
 const databasePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   export const databasePort = {};
   export class DatabaseSync {
-    constructor(path, options) { return databasePort.open(path, options); }
-    get isOpen() { return this.observeOpen(); }
+    constructor(path, options) {
+      const database = databasePort.open(path, options);
+      Object.setPrototypeOf(database, DatabaseSync.prototype);
+      Object.defineProperty(database, 'isOpen', {
+        get() { return this.observeOpen(); }, enumerable: true, configurable: false,
+      });
+      return database;
+    }
   }
 `);
 const hooks = registerHooks({
@@ -102,7 +108,6 @@ function useDatabase({ failAt = [], onClose, readOnly = true } = {}) {
     const observeOpen = () => opened;
     return {
       observeOpen,
-      get isOpen() { return observeOpen(); },
       get isTransaction() { return transaction; },
       exec(sql) {
         trace.push(sql);
