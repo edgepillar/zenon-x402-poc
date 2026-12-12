@@ -7,33 +7,45 @@ import { canonicalJson } from '../src/canonical.js';
 import { captureApiCreditSignerProbeEnvelope, apiCreditSignerAcceptanceLedgerOptions,
   readApiCreditSignerAcceptanceProviderLedger, readApiCreditSignerAcceptancePayerHistory,
   readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
+import { captureApiCreditHandoffRefusalLedgerProbeEnvelope, readApiCreditHandoffRefusalLedger } from './api-credit-linux-ledger-contract.mjs';
 import { captureApiCreditOperatorUtcDay } from '../src/api-credit-operator-clock.js';
 
-try {
+async function run() {
   const started = process.hrtime.bigint();
   if (process.versions.node !== '24.19.0' || process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)) throw new TypeError('RUNTIME');
+  const args = process.argv.slice(2);
+  const handoffRefusal = args.length === 1 && args[0] === '--handoff-refusal';
+  if (!handoffRefusal && args.length !== 0) throw new TypeError('MODE');
   const chunks = []; let total = 0;
   for (;;) {
     const bytes = Buffer.alloc(Math.min(65536, 9437185 - total)), n = readSync(0, bytes);
     if (n === 0) break; total += n; if (total > 9437184) throw new TypeError('BOUND'); chunks.push(bytes.subarray(0, n));
   }
-  const envelope = captureApiCreditSignerProbeEnvelope(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, total))));
+  const input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, total)));
+  const envelope = (handoffRefusal ? captureApiCreditHandoffRefusalLedgerProbeEnvelope : captureApiCreditSignerProbeEnvelope)(input);
   const selection = envelope.selection, deadline = started + BigInt(envelope.maximumOpenMs) * 1000000n;
   const requireOpening = Object.freeze(() => { if (process.hrtime.bigint() > deadline) throw new TypeError('OPENING_EXPIRED'); });
   requireOpening();
   // Fixed read-only store import, after complete EOF and pure fixture admission.
   const { ServiceCreditSqliteStore } = await import('../src/service-credit-sqlite-store.js');
-  const options = apiCreditSignerAcceptanceLedgerOptions(selection);
+  const options = handoffRefusal ? selection.options : apiCreditSignerAcceptanceLedgerOptions(selection);
   requireOpening();
   const store = ServiceCreditSqliteStore.openExistingReadOnly({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
-  const ledger = readApiCreditSignerAcceptanceProviderLedger(selection, Object.freeze({
+  const ports = Object.freeze({
     snapshot: () => {
       requireOpening();
       const { ledger, execution } = store.getDurableLedgerSnapshot();
       return { ledger: canonicalJson(ledger), execution: canonicalJson(execution) };
     },
     close: () => store.close(),
-  }));
+  });
+  if (handoffRefusal) {
+    const ledger = readApiCreditHandoffRefusalLedger(selection, ports);
+    requireOpening();
+    process.stdout.write(canonicalJson(ledger) + '\n');
+    return;
+  }
+  const ledger = readApiCreditSignerAcceptanceProviderLedger(selection, ports);
   requireOpening();
   const { readZenonFundingPayerOriginalServiceHistoryV6 } =
     await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
@@ -59,6 +71,10 @@ try {
     payerHistory, spending: retained.spending, signer: retained.signer, snapshotAtomicAcrossStores: false,
     authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   process.stdout.write(canonicalJson(observed) + '\n');
+}
+
+try {
+  await run();
 } catch {
   process.stderr.write('API_CREDIT_LINUX_LEDGER_UNKNOWN\n'); process.exitCode = 4;
 }

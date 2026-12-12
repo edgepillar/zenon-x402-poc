@@ -15,6 +15,7 @@ import { createApiCreditLinuxAcceptanceDataFixture } from './api-credit-linux-ac
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { captureApiCreditLedgerAcceptanceSelection as select, apiCreditLedgerProbeOptions as options,
   verifyApiCreditAcceptanceLedger as verify, readApiCreditAcceptanceLedger as read,
+  captureApiCreditHandoffRefusalLedgerProbeEnvelope as selectRefusal, readApiCreditHandoffRefusalLedger as readRefusal,
   readApiCreditAcceptancePayerHistory as readPayer } from './api-credit-linux-ledger-contract.mjs';
 
 const F = Object.freeze, checks = [], clone = v => JSON.parse(JSON.stringify(v));
@@ -249,6 +250,45 @@ check('known-semantic-conflict-closes-once-and-withholds-observation', async () 
 check('nonvoid-or-throwing-close-never-publishes-or-retries', async () => {
   for (const throws of [false, true]) { const r = await fixture(), p = ports(r, { close() { p.trace.push('bad-close'); if (throws) throw Error(); return true; } });
     assert.throws(() => read(r.token, p.value)); assert.throws(() => read(r.token, p.value)); assert.deepEqual(p.trace, ['snapshot', 'bad-close']); }
+});
+check('handoff refusal requires the selected fresh ledger after offer and execution setup', async () => {
+  const { input, provider } = await createApiCreditLinuxProviderDataFixture();
+  const model = new InMemoryServiceCreditModel({ now: () => 0, deriveCost: () => 1 });
+  model.registerOffer(provider.offer);
+  const state = model.exportState(), execution = createServiceCreditExecutionContract(provider.executionSetup);
+  const ledger = canonicalJson(envelope(state, 2));
+  const executions = canonicalJson({ revision: 2, executionState: execution });
+  const inputEnvelope = { version: 1, maximumOpenMs: 12000, selection: { providerProfile: input.providerProfile } };
+  const { selection, maximumOpenMs } = selectRefusal(inputEnvelope);
+  assert.equal(maximumOpenMs, 12000);
+  assert.deepEqual(selection.options, provider.serviceStore);
+
+  const observed = ports({ before: ledger, execution: executions });
+  const result = readRefusal(selection, observed.value);
+  assert.deepEqual([result.revision, result.offers, result.grants, result.requests, result.executions], [2, 1, 0, 0, 0]);
+  assert.equal(result.status, 'HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED');
+  assert.equal(result.atomicSnapshot, true);
+  assert.equal(result.storeCloseReturned, true);
+  assert.equal(result.physicalRelease, 'NOT_ESTABLISHED');
+  assert.equal(result.authority, 'NONE');
+  assert.deepEqual(observed.trace, ['snapshot', 'close']);
+  assert.throws(() => readRefusal(selection, observed.value));
+  assert.deepEqual(observed.trace, ['snapshot', 'close']);
+
+  const differences = [
+    [canonicalJson(envelope(state, 3)), canonicalJson({ revision: 3, executionState: execution })],
+    [mutated(ledger, v => { v.state.grants.push({ grantId: 'declared.unexpected' }); }), executions],
+    [mutated(ledger, v => { v.state.requests.push({ requestId: 'declared.unexpected' }); }), executions],
+    [ledger, mutated(executions, v => { v.executionState.executions.push({ executionId: 'declared.unexpected' }); })],
+    [mutated(ledger, v => { v.state.offers[0].offerVersion++; }), executions],
+  ];
+  for (const [before, after] of differences) {
+    const sample = ports({ before, execution: after });
+    assert.throws(() => readRefusal(selectRefusal(inputEnvelope).selection, sample.value));
+    assert.deepEqual(sample.trace, ['snapshot', 'close']);
+  }
+  const closeUnknown = ports({ before: ledger, execution: executions }, { close() { return false; } });
+  assert.throws(() => readRefusal(selectRefusal(inputEnvelope).selection, closeUnknown.value));
 });
 check('copied-tokens-and-proxy-callbacks-cannot-acquire-a-store-read', async () => {
   const r = await fixture(), p = ports(r); assert.throws(() => options({ ...r.token })); assert.throws(() => read(F({ ...r.token }), p.value));

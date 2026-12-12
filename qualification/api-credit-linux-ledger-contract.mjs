@@ -4,11 +4,12 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
-import { hydrateServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
+import { createServiceCreditExecutionContract, hydrateServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
+import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
 import { captureApiCreditLinuxAcceptanceFixture } from './api-credit-linux-acceptance-contract.mjs';
 
-const F = Object.freeze, STATES = new WeakMap();
+const F = Object.freeze, STATES = new WeakMap(), REFUSAL_LEDGERS = new WeakMap();
 const FIELDS = ['runProfile', 'commands', 'runReplies', 'recoveryProfile', 'recoveryReply', 'ledgerProfile'];
 const REQUEST_FIELDS = ['modelVersion', 'grantId', 'requestId', 'method', 'routeId', 'canonicalBodyDigest', 'selectedContentType', 'maxCostUnits'];
 function fail(stage = 'INPUT') { const e = new TypeError('API_CREDIT_LINUX_LEDGER_ACCEPTANCE'); Object.defineProperty(e, 'stage', { value: stage }); throw e; }
@@ -34,6 +35,29 @@ function json(value, cap = 1048576, canonical = true) {
   visit(root, 0); if (canonical && canonicalJson(root) !== value) fail(); return root;
 }
 function state(token) { if (token === null || typeof token !== 'object' || types.isProxy(token) || !STATES.has(token)) fail(); return STATES.get(token); }
+
+export function captureApiCreditHandoffRefusalLedgerProbeEnvelope(input) {
+  if (arguments.length !== 1) fail();
+  const { version, maximumOpenMs, selection } = record(input, ['version', 'maximumOpenMs', 'selection']);
+  if (version !== 1 || !Number.isSafeInteger(maximumOpenMs) || maximumOpenMs < 1 || maximumOpenMs > 120000) fail();
+  const { providerProfile } = record(selection, ['providerProfile']);
+  const provider = readIssuedProviderOperatorBootstrap(decodeIssuedProviderOperatorBootstrap(providerProfile));
+  if (provider.providerBootstrapVersion !== 3 || provider.applicationMode !== 'FRESH'
+      || provider.funding.pendingObservationMode !== 'JOURNAL_ONLY') fail();
+  const forbidden = () => { fail(); };
+  const model = new InMemoryServiceCreditModel({ deriveCost: forbidden, now: forbidden });
+  model.registerOffer(provider.offer);
+  // A fresh store starts at zero. Registering its one offer and initializing
+  // the execution contract are the two committed startup mutations.
+  const revision = 2, schemaVersion = 1;
+  const expected = { schemaVersion, revision, state: model.exportState() };
+  const ledger = canonicalJson({ ...expected, checksum: 'sha256:' + digest(expected) });
+  const execution = canonicalJson({ revision, executionState: createServiceCreditExecutionContract(provider.executionSetup) });
+  const profilePin = F({ bytes: Buffer.byteLength(providerProfile), sha256: createHash('sha256').update(providerProfile).digest('hex') });
+  const token = F({ options: provider.serviceStore });
+  REFUSAL_LEDGERS.set(token, { ledger, execution, revision, profilePin, readEntered: false });
+  return F({ selection: token, maximumOpenMs });
+}
 
 /** Explicit V2 fixture: retain the complete existing 106-command preflight and
  * derive ledger expectations from the SAME independent purchase/originals.
@@ -157,18 +181,41 @@ function verifyLedgerSnapshot(token, ledgerText, executionText) {
  * Missing, throwing or opaque read receipts retain the original owner. Known
  * bounded snapshots may close once even when semantic comparison refuses.
  * No unknown close is retried and no observation is published before close. */
-export function readApiCreditAcceptanceLedger(token, ports) {
-  if (arguments.length !== 2) fail(); const s = state(token); if (s.readEntered) fail();
+function captureLedgerPorts(ports) {
   const p = record(ports, ['snapshot', 'close']);
   if (Object.values(p).some(fn => typeof fn !== 'function' || types.isProxy(fn))) fail();
-  s.readEntered = true;
+  return p;
+}
+
+function withLedgerSnapshot(p, verify) {
   const snapshot = record(p.snapshot(), ['ledger', 'execution']);
   const ledger = text(snapshot.ledger, 1048576), execution = text(snapshot.execution, 1048576);
-  let result;
-  try { result = verifyLedgerSnapshot(token, ledger, execution); }
+  try { return verify(ledger, execution); }
   finally { if (p.close() !== undefined) fail(); }
+}
+
+export function readApiCreditAcceptanceLedger(token, ports) {
+  if (arguments.length !== 2) fail(); const s = state(token); if (s.readEntered) fail();
+  const p = captureLedgerPorts(ports);
+  s.readEntered = true;
+  const result = withLedgerSnapshot(p, (ledger, execution) => verifyLedgerSnapshot(token, ledger, execution));
   s.providerObserved = result;
   return F({ ...result, storeCloseReturned: true });
+}
+
+export function readApiCreditHandoffRefusalLedger(token, ports) {
+  if (arguments.length !== 2) fail();
+  const selected = REFUSAL_LEDGERS.get(token);
+  if (selected === undefined || selected.readEntered) fail();
+  const p = captureLedgerPorts(ports);
+  selected.readEntered = true;
+  const matches = withLedgerSnapshot(p, (ledger, execution) => ledger === selected.ledger && execution === selected.execution);
+  if (!matches) fail('HANDOFF_REFUSAL_LEDGER');
+  const hashText = value => createHash('sha256').update(value).digest('hex');
+  return F({ version: 1, status: 'HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED', profilePin: selected.profilePin,
+    revision: selected.revision, ledgerDigest: hashText(selected.ledger), executionDigest: hashText(selected.execution),
+    offers: 1, grants: 0, requests: 0, executions: 0, atomicSnapshot: true, storeCloseReturned: true,
+    authority: 'NONE', physicalRelease: 'NOT_ESTABLISHED' });
 }
 
 /** Compare the stopped payer's read-only history with every selected original
