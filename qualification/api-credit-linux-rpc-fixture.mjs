@@ -24,7 +24,7 @@ const ROUTES = Object.freeze({
   '/rpc/second': { maximum: 78, methods: MOMENTUM },
   '/rpc/account': { maximum: 18, methods: ACCOUNT },
   '/': { maximum: 128, methods: [
-    ...MOMENTUM, ...ACCOUNT, 'stats.networkInfo', 'stats.syncInfo',
+    ...MOMENTUM, ...ACCOUNT, 'stats.networkInfo', 'stats.syncInfo', 'embedded.token.getByZts',
     'ledger.getAccountBlockByHash', 'ledger.getUnconfirmedBlocksByAddress',
     'ledger.publishRawTransaction', 'ledger.subscribe', 'ledger.unsubscribe',
   ] },

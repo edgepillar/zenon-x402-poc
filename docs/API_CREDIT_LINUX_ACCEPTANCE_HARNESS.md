@@ -318,6 +318,14 @@ candidate file check and later execution.
 
 ## Future managed invocation
 
+Before the full Linux run, qualify the four SQLite ownership paths with
+[`sqlite-open-state-native-smoke.mjs`](../qualification/sqlite-open-state-native-smoke.mjs)
+in a separately approved managed task with a fresh private scratch. It uses
+four new synthetic databases and performs two consecutive read-only
+inspections per store. The intake starts empty and must return its exact
+missing-record code after both close attempts. This standalone source
+candidate remains unexecuted.
+
 The runner can check the selected manifest, runtime binary, source tree and
 text fixtures before native execution. Supply the manifest digest retained
 from the independent review. Before reading source and fixture files, the

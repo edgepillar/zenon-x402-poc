@@ -254,6 +254,9 @@ check('linux-clean-provider-keeps-polling-the-selected-hash-until-inclusion', as
 
 check('linux-owned-rpc-keeps-the-transcript-closed-after-its-last-declared-reply', async () => {
  const { selected } = await rpcSelectionFixture();
+ const tokenStandard = 'zts1synthetic';
+ selected.transcript['/'].push({ method: 'embedded.token.getByZts', params: [tokenStandard],
+  result: { tokenStandard } });
  const text = canonicalJson(selected);
  const rpc = createApiCreditLinuxRpcFixture(text, createHash('sha256').update(text).digest('hex'));
  for (const [route, steps] of Object.entries(selected.transcript)) {
