@@ -457,8 +457,12 @@ Run the seven contract suites and the simulated exchange with
 runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
-state, 50 for payer ownership, 33 for ledger ownership, 18 for intake,
+state, 50 for payer ownership, 35 for ledger ownership, 18 for intake,
 5 for spending, 15 for V2 preparation and 71 for SPV commitments.
+The ledger suite runs the issued provider's pricing and receipt callbacks
+for 100 requests and checks replay after the last unit is consumed. It also
+checks that released requests from before durable setup still count toward
+the ledger limit. Both cases use memory storage and a declared clock.
 The Python exchange uses declared process and descriptor ports. Its receipt
 requires at least 67 cases with zero skips, failures or expected failures.
 The launcher checks that Python is at least 3.10 before starting any suite.
