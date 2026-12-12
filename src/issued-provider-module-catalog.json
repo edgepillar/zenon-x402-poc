@@ -2583,8 +2583,8 @@
     },
     {
       "path": "src/issued-provider-operator-bootstrap.js",
-      "bytes": 13516,
-      "sha256": "b3b8b54c3b4a5b2f498730d64f17e778ff44e8623234e9ef52d47246ed357ad6",
+      "bytes": 13539,
+      "sha256": "a7baff5a9ef962389e2b7ab41460e5429bda009a20406622920213f3da1acc5c",
       "format": "module"
     },
     {
@@ -2601,8 +2601,8 @@
     },
     {
       "path": "src/issued-provider-owned-configuration.js",
-      "bytes": 8789,
-      "sha256": "03d76e8f73bbb1fcb545a111ece17dcbe1eb5f7b98d19b11cb9d4c1b5591aef3",
+      "bytes": 8812,
+      "sha256": "9bc2728996279bfecd1785e244f4dc6c9bdc0f45d8f9962fb3474a8f2b5d700d",
       "format": "module"
     },
     {
@@ -2865,8 +2865,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-intake.js",
-      "bytes": 19392,
-      "sha256": "52d1bddeb240fe6885abdc3a1cfcf44fe94735947b69d4c6a45510ee65102a1c",
+      "bytes": 19290,
+      "sha256": "e43bc4b8fdce5cc9dc7058cb4a3d7a3cebb372eeee0419c762d9fd0ebdeab158",
       "format": "module"
     },
     {
@@ -2877,8 +2877,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-observer-state.js",
-      "bytes": 60565,
-      "sha256": "b7eb6949c3b2bc998e3785ba2c9bba9a5c9315854cd52e6352700ba1db6eff6b",
+      "bytes": 60857,
+      "sha256": "08eb7876519a9ccb53e8373b2c8832641dd5a0ab107a36384dd309dcbdb08f90",
       "format": "module"
     },
     {

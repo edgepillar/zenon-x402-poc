@@ -4,6 +4,7 @@ import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { dirname,isAbsolute,resolve } from 'node:path';
 import { InMemoryServiceCreditModel } from './service-credit-model.js';
+import { captureZenonFundingObserverCatchUp } from './service-credit-zenon-funding-observer-state.js';
 import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-post-application-binding.js';
 import { captureOfficialFundingPostHttpsRoute } from './x402-official-funding-post-https-request-binding.js';
 import { captureIssuedFundingGrantRecoveryExpectation, captureIssuedFundingGrantRecordedRecoveryExpectation } from './x402-issued-funding-grant-recovery.js';
@@ -42,7 +43,7 @@ export function captureIssuedProviderOwnedConfiguration(options){
  const f=fields(c.funding,['intake','official','maxIntakeAttempts','closeBudgetMs']),fi=fields(f.intake,['authorityRecord','deriveFundingTerms','now','observerRoot','observerCatchUp','selection','resourceUrl']);
  text(fi.authorityRecord,65536);callable(fi.deriveFundingTerms);callable(fi.now);if(fi.now!==s.now)fail();path(fi.observerRoot);
  const selected=captureIssuedFundingPostServiceSelection(fi.selection),route=captureOfficialFundingPostHttpsRoute(fi.resourceUrl);
- const catchup=fields(fi.observerCatchUp,['maximumPageEntries','maximumBackfillSpan','maximumMembersPerMomentum']);for(const v of Object.values(catchup))integer(v,1,65536);
+ const catchup=captureZenonFundingObserverCatchUp(fi.observerCatchUp);if(catchup===null)fail();
  const official=fields(f.official,['localFacilitator','validateChallenge','reconcilePendingSettlement','maxPendingReconciliations']);
  if(official.localFacilitator===null||typeof official.localFacilitator!=='object'||types.isProxy(official.localFacilitator))fail();callable(official.validateChallenge);callable(official.reconcilePendingSettlement);integer(official.maxPendingReconciliations,0,16);integer(f.maxIntakeAttempts,1,16);integer(f.closeBudgetMs,1,60000);
  const service=fields(c.service,['execute','selectedDurationMs']);callable(service.execute);integer(service.selectedDurationMs,1,60000);
@@ -64,7 +65,7 @@ export function captureIssuedProviderOwnedConfiguration(options){
  const copies=[];let released=false;
  try{const key=copyBytes(material.key,copies),cert=copyBytes(material.cert,copies);
   const configuration=F({applicationMode:c.applicationMode,executionSetup,storageMode:c.applicationMode==='FRESH'?'CREATE_NEW':'OPEN_EXISTING',serviceStore:F(s),intakeStore:F(i),offer,
-   funding:F({...f,intake:F({...fi,selection:selected,observerCatchUp:F(catchup)}),official:F(official)}),service:F(service),
+   funding:F({...f,intake:F({...fi,selection:selected,observerCatchUp:catchup}),official:F(official)}),service:F(service),
    transport:F({...t,generation:F(generation),limits,bind:F(bind),tlsMaterial:F({key,cert})}),recovery,observation});
   const release=F(function release(){if(arguments.length!==0)fail();if(released)return;for(const v of copies)if(A(FILL,v,[0])!==v)fail();released=true;});
   return F({configuration,methods:METHODS[c.applicationMode],release});
