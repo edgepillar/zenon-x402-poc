@@ -382,22 +382,35 @@ architectures supported by the RPC server and ledger probe, and requires a
 binary that matches the host when running on Linux. It also encodes the exact
 preflight request, rejects invalid UTF-8 or a request above the 16 MiB wire
 cap, and reports its encoded length as `preflightPayloadBytes`. The runner
-also encodes the observer preparation, service refusal and ledger envelopes
-with their maximum deadline field and checks the child input limits of
+also encodes the observer preparation, service refusal and ledger inputs once
+and calculates their sizes with the maximum deadline field. It checks the
+child input limits of
 2 MiB, 9 MiB and 9 MiB, respectively. The `maximumProbePayloadBytes` field
 records these upper bounds for the selected inputs. Both ledger observations
-use the same input and limit. The runner requires 106 buyer command frames,
+use the same serialized selection and input limit. At launch the runner
+inserts the remaining opening budget after reserving the probe files and
+checking any provider peer.
+The runner requires 106 buyer command frames,
 105 reply frames and one recovery frame. Each frame is an LF-terminated UTF-8
 JSON object with unique member names. The buyer command count, line sizes and
 total command and reply bytes must fit the selected buyer limits. Line sizes
 exclude the framing LF and totals include it. Recovery uses its separate
 4 KiB cap. The runner also checks the deferred receipt placeholders for
 service and recovery. The total deadline must leave time
-beyond the funding allowance and service admission pause. The Node preflight
-checks canonical encoding and fixture semantics. Before starting the public-offer refusal probe,
-the parent checks that the attestation and purchase remain usable for the
-selected funding allowance and that the parent budget still covers the
-funding, pause and any selected retained funding observation. It checks
+beyond the funding allowance and service admission pause. The file check also
+rejects a declared purchase or attestation window that cannot fit the
+requested timing even at the earliest permitted start. This check uses the
+fixture times. The `fundingWindowFitsAtCheck` field separately reports
+whether the current wall clock permits the selected funding budget and
+admission pause. It can be false when all file pins match. Execution checks
+the current window before reserving output and again before launching Node
+preflight. Output preparation counts against the total deadline.
+Node preflight validates canonical encoding and fixture
+semantics and must return the same timing fields. Before starting the
+public-offer refusal probe, the parent checks that the attestation and
+purchase remain usable for the selected funding allowance and that the parent
+budget still covers the funding, pause and any selected retained funding
+observation. It checks
 funding admission again before starting RPC and before reading the buyer
 credential. The loader, libraries and Node version still
 require runtime evidence. The file check reads metadata only for the buyer
