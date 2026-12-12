@@ -235,6 +235,12 @@ ordered receipt codes must match the buyer transcript before a fresh recovery
 process can start. No claimed request count is substituted for persisted
 records.
 
+The stopped provider-ledger reader releases its ownership only when close
+returns void and the connection reports closed. An uncertain close keeps the
+original connection and refuses reacquisition by path or file identity in the
+same process. Repeating close reports the original failure without another
+SQLite call. This also applies to the fresh-process recorded-result reader.
+
 After the provider ledger connection closes, the same probe reads the existing
 official funding intake in a deferred, read-only transaction. It requires one
 BOUND record with a retained SETTLED outcome for the independently selected

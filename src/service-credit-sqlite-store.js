@@ -82,6 +82,8 @@ const ARRAY_INCLUDES = Array.prototype.includes;
 const STRING_FROM = String;
 const SET_CONSTRUCTOR = Set;
 const SET_HAS = Set.prototype.has;
+const DATABASE_IS_OPEN = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(DatabaseSync.prototype, 'isOpen')?.get;
+const STOPPED_LEDGER_INSPECTIONS = new Set();
 const JSON_STRINGIFY = JSON.stringify;
 const IS_PROXY = utilTypes.isProxy;
 const IS_NATIVE_ERROR = utilTypes.isNativeError;
@@ -445,6 +447,33 @@ function sameIdentity(left, right) {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
+function requireNoStoppedLedgerInspection(databasePath, identity) {
+  for (const inspection of STOPPED_LEDGER_INSPECTIONS) {
+    if (inspection.databasePath === databasePath || (identity && sameIdentity(inspection.identity, identity))) {
+      failStore('SERVICE_CREDIT_STORE_QUARANTINED');
+    }
+  }
+}
+
+function closeStoppedLedgerInspection(inspection, database) {
+  if (inspection.closeState === 'CLOSED') return;
+  if (inspection.closeState === 'OPEN') {
+    inspection.closeState = 'CLOSING';
+    try {
+      if (database.isTransaction === false && database.close() === undefined
+        && REFLECT_APPLY(DATABASE_IS_OPEN, database, []) === false) {
+        inspection.closeState = 'CLOSED';
+        STOPPED_LEDGER_INSPECTIONS.delete(inspection);
+        return;
+      }
+    } catch {}
+    // Keep the owner and handle so the process cannot reacquire this ledger.
+    inspection.closeState = 'HELD';
+    inspection.heldDatabase = database;
+  }
+  failStore('SERVICE_CREDIT_STORE_CLOSE_FAILED');
+}
+
 function sameInitialGeneration(left, right) {
   return sameIdentity(left, right)
     && left.uid === right.uid
@@ -606,7 +635,8 @@ function inspectHotJournal(configuration, uid) {
   }
 }
 
-function openDatabase(configuration, before, creating, readOnly = false) {
+function openDatabase(configuration, before, creating, inspection = null) {
+  const readOnly = inspection !== null;
   let database;
   try {
     if (!creating) rejectWalSidecars(configuration);
@@ -629,7 +659,12 @@ function openDatabase(configuration, before, creating, readOnly = false) {
     configureConnection(database, configuration.busyTimeoutMs, creating, readOnly);
     return database;
   } catch (error) {
-    try { database?.close(); } catch {}
+    if (inspection) {
+      if (database) closeStoppedLedgerInspection(inspection, database);
+      else STOPPED_LEDGER_INSPECTIONS.delete(inspection);
+    } else {
+      try { database?.close(); } catch {}
+    }
     const code = storeErrorCode(error);
     if (!creating && code === 'SERVICE_CREDIT_STORE_CONFIGURATION_FAILED') {
       throw storeFailure('SERVICE_CREDIT_STORE_CORRUPT');
@@ -1093,22 +1128,25 @@ export class ServiceCreditSqliteStore {
   #configuration;
   #identity;
   #readOnly;
+  #inspection;
   #closed = false;
   #quarantined = false;
   #operationActive = false;
   #callbackActive = false;
   #callbackReentryAttempted = false;
 
-  constructor(token, configuration, database, identity, readOnly = false) {
+  constructor(token, configuration, database, identity, inspection = null) {
     if (token !== CONSTRUCTOR_TOKEN) failStore('SERVICE_CREDIT_STORE_INVALID_CONFIGURATION');
     this.#configuration = configuration;
     this.#database = database;
     this.#identity = identity;
-    this.#readOnly = readOnly;
+    this.#inspection = inspection;
+    this.#readOnly = inspection !== null;
   }
 
   static create(options) {
     const configuration = captureConfiguration(options);
+    requireNoStoppedLedgerInspection(configuration.databasePath);
     const boundary = validatePathBoundary(configuration);
     const before = createExclusiveDatabaseFile(configuration, boundary);
     const database = openDatabase(configuration, before, true);
@@ -1143,13 +1181,18 @@ export class ServiceCreditSqliteStore {
     const configuration = captureConfiguration(options, readOnly);
     const boundary = validatePathBoundary(configuration);
     const before = inspectExistingDatabaseFile(configuration, boundary);
-    const database = openDatabase(configuration, before, false, readOnly);
+    requireNoStoppedLedgerInspection(configuration.databasePath, before);
+    const inspection = readOnly
+      ? { databasePath: configuration.databasePath, identity: before, closeState: 'OPEN', heldDatabase: null }
+      : null;
+    if (inspection) STOPPED_LEDGER_INSPECTIONS.add(inspection);
+    const database = openDatabase(configuration, before, false, inspection);
     const store = new ServiceCreditSqliteStore(
       CONSTRUCTOR_TOKEN,
       configuration,
       database,
       before,
-      readOnly,
+      inspection,
     );
     try {
       // Validate either handle against a committed snapshot. A writable
@@ -1163,6 +1206,9 @@ export class ServiceCreditSqliteStore {
       return store;
     } catch (error) {
       store.#closeAfterFailure();
+      if (inspection && inspection.closeState !== 'CLOSED') {
+        failStore('SERVICE_CREDIT_STORE_CLOSE_FAILED');
+      }
       const code = storeErrorCode(error);
       throw storeFailure(code ?? 'SERVICE_CREDIT_STORE_OPEN_FAILED');
     }
@@ -1172,6 +1218,7 @@ export class ServiceCreditSqliteStore {
     const configuration = captureConfiguration(options);
     const boundary = validatePathBoundary(configuration);
     const before = inspectExistingDatabaseFile(configuration, boundary);
+    requireNoStoppedLedgerInspection(configuration.databasePath, before);
     const database = openDatabase(configuration, before, false);
     const store = new ServiceCreditSqliteStore(
       CONSTRUCTOR_TOKEN,
@@ -1962,6 +2009,10 @@ export class ServiceCreditSqliteStore {
 
   close() {
     return this.#runPublicOperation(() => {
+      if (this.#inspection) {
+        this.#closeReadOnly();
+        return;
+      }
       if (this.#closed) return;
       try {
         if (this.#database?.isTransaction) {
@@ -2423,7 +2474,9 @@ export class ServiceCreditSqliteStore {
       throw storeFailure(storeCode ?? 'SERVICE_CREDIT_STORE_TRANSACTION_FAILED');
     } finally {
       let transactionStillActive = transactionStarted;
-      if (!transactionStillActive) {
+      if (this.#inspection && this.#closed) {
+        transactionStillActive = false;
+      } else if (!transactionStillActive) {
         try {
           transactionStillActive = this.#database?.isOpen === true
             && this.#database.isTransaction === true;
@@ -2541,7 +2594,21 @@ export class ServiceCreditSqliteStore {
     this.#closeAfterFailure();
   }
 
+  #closeReadOnly() {
+    this.#closed = true;
+    try {
+      closeStoppedLedgerInspection(this.#inspection, this.#database);
+    } catch (error) {
+      this.#quarantined = true;
+      throw error;
+    }
+  }
+
   #closeAfterFailure() {
+    if (this.#inspection) {
+      try { this.#closeReadOnly(); } catch {}
+      return;
+    }
     try { this.#database?.close(); } catch {}
     this.#closed = true;
   }
