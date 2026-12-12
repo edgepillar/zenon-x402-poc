@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 import re
 import selectors
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -80,6 +81,12 @@ BUYER_SERVICE_PAUSE_MS = 1050
 BUYER_SERVICE_PAUSE_SECONDS = BUYER_SERVICE_PAUSE_MS / 1000
 FUNDING_SUBMIT_INDEX = 2
 SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
+ELF_RUNTIME_TARGETS = {
+    "x86_64": (2, 1, 62), "i686": (1, 1, 3), "aarch64": (2, 1, 183),
+    "armv7l": (1, 1, 40), "armv8l": (1, 1, 40), "ppc64le": (2, 1, 21),
+    "ppc64": (2, 2, 21), "s390x": (2, 2, 22), "riscv64": (2, 1, 243),
+    "loongarch64": (2, 1, 258),
+}
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
 PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation")
@@ -194,16 +201,43 @@ def pin(data):
     return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
+def check_runtime_elf_header(header, size):
+    # ELF e_ident selects the header layout. The actual candidate bytes must
+    # describe a Linux or generic System V executable, including PIE.
+    require(len(header) >= 16 and header[:4] == b"\x7fELF" and header[6] == 1 and header[7] in (0, 3))
+    elf_class, byte_order = header[4:6]
+    require(elf_class in (1, 2) and byte_order in (1, 2))
+    word, program_entry_size = ("I", 32) if elf_class == 1 else ("Q", 56)
+    endian = "<" if byte_order == 1 else ">"
+    layout = struct.Struct(f"{endian}HHI{word * 3}IHHHHHH")
+    header_size = 16 + layout.size
+    require(len(header) >= header_size)
+    file_type, machine, version, entry, program_offset, _, _, declared_header_size, entry_size, entry_count, *_ = (
+        layout.unpack_from(header, 16))
+    require(file_type in (2, 3) and machine > 0 and version == 1 and entry > 0
+            and declared_header_size == header_size and entry_size == program_entry_size
+            and entry_count > 0 and header_size <= program_offset
+            and program_offset + entry_size * entry_count <= size)
+    if sys.platform == "linux":
+        expected = ELF_RUNTIME_TARGETS.get(os.uname().machine)
+        if expected is not None:
+            require((elf_class, byte_order, machine) == expected)
+
+
 def binary_pin(path):
     # Do not materialize the complete runtime binary or create another copy.
     for parent in (path, *path.parents):
         require(not stat.S_ISLNK(parent.lstat().st_mode))
     s = path.lstat()
-    require(path.is_absolute() and stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid()
+    require(path.is_absolute() and stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and s.st_mode & stat.S_IXUSR
             and s.st_nlink == 1 and s.st_size <= 268435456)
-    digest = hashlib.sha256(); size = 0
+    digest = hashlib.sha256()
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
         require(identity(os.fstat(stream.fileno())) == identity(s))
+        header = stream.read(64)
+        check_runtime_elf_header(header, s.st_size)
+        digest.update(header)
+        size = len(header)
         while True:
             chunk = stream.read(65536)
             if not chunk:
@@ -1288,6 +1322,7 @@ def main():
     if check_only:
         print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
                               "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
+                              "runtimeElfHeaderChecked": True,
                               "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
                               "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
         return

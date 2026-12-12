@@ -7,7 +7,7 @@ The harness has not been executed. Native execution remains disabled by the
 current user decision. Do not interpret its DATA preflight results as Linux,
 SDK/core, SQLite, HTTPS, signer, restart or release qualification.
 
-The explicit version-nine manifest retains the fixed provider journal, start,
+The explicit version-11 manifest retains the fixed provider journal, start,
 ACTIVATE and close sequence, the three selected service authorization
 negatives and one pre-credential public-offer refusal attempt to the G1 one-funding/100-request
 scenario, persisted provider-ledger, payer spending-budget and retained signer observations,
@@ -318,9 +318,13 @@ candidate file check and later execution.
 
 The runner can check the selected manifest, runtime binary, source tree and
 text fixtures before native execution. Supply the manifest digest retained
-from the independent review. The check reads only file metadata for the buyer
-credential and both TLS bundles. It launches no application and writes no
-evidence files.
+from the independent review. Before reading source and fixture files, the
+runner checks the Node file's owner-execute bit, ELF header and full reviewed
+digest in one pass. On recognized Linux architectures it also matches the
+file's class, byte order and machine to the host. The loader, libraries and
+Node version still require runtime evidence. The file check reads metadata
+only for the buyer credential and both TLS bundles and emits its report to
+standard output.
 
 ```sh
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \
