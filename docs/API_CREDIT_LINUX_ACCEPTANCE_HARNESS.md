@@ -333,15 +333,17 @@ also run on PR edits so retargeting to `main` triggers the checks. The
 recovery job installs no project dependencies and checks the source tree
 before and after the run.
 
-The durable job includes the four-store SQLite smoke check in its private
-runner directory. It accepts the smoke process only after a zero exit and
-the exact success marker, and it lists the outcome in the job summary.
+The durable job runs the four-store SQLite smoke check in its private runner
+directory before installing packages. The smoke check uses the pinned Node
+runtime and repository modules. A zero exit and the exact success marker are
+required before the job proceeds to dependency installation.
 The full SQLite store suite runs separately and must report at least 150
 passing tests with no skips. The durable receipt requires that suite to pass.
-The durable job checks the clean checkout before dependency installation and
-checks the source again after installation and after the tests. It permits
-the installed `node_modules` directory while rejecting changes to tracked files
-and new files elsewhere in the checkout, including ignored files.
+The durable job verifies the clean checkout before the smoke check, again
+before and after dependency installation, and at the end. Once installation
+has started, source verification permits the `node_modules` directory and
+still checks all tracked files and new files elsewhere, including ignored
+files.
 
 The requested integration workflow uses the same check definitions and
 reports under separate job names. Same-repository labels select the exact

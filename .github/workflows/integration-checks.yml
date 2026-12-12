@@ -169,8 +169,8 @@ jobs:
           check-latest: false
           package-manager-cache: false
 
-      - name: Record the revision and install locked dependencies
-        id: install
+      - name: Verify the clean revision and prepare temporary storage
+        id: clean_source
         shell: bash
         run: |
           set -euo pipefail
@@ -181,20 +181,14 @@ jobs:
           tracked_dependencies=$(git ls-files -- node_modules)
           test -z "$tracked_dependencies"
           tree=$(git rev-parse 'HEAD^{tree}')
-          printf 'source-head=%s\nsource-tree=%s\nnode=%s\nnpm=%s\n' \
-            "$SOURCE_REVISION" "$tree" "$(node --version)" "$(npm --version)"
+          printf 'source-head=%s\nsource-tree=%s\nnode=%s\n' "$SOURCE_REVISION" "$tree" "$(node --version)"
           printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
-          npm ci --ignore-scripts --no-audit --no-fund
-          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
-          git diff --quiet HEAD --
-          worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching -- . ':(top,exclude)node_modules')
-          test -z "$worktree"
           scratch=$(mktemp -d "${RUNNER_TEMP:?}/x402-integration.XXXXXX")
           printf 'TMPDIR=%s\n' "$scratch" >> "$GITHUB_ENV"
 
       - name: Close and reopen the four SQLite stores
         id: sqlite_reopen
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.clean_source.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -205,6 +199,29 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$marker"
+
+      - name: Install locked dependencies after the reopen check
+        id: install
+        if: ${{ !cancelled() && steps.sqlite_reopen.outcome == 'success' }}
+        shell: bash
+        env:
+          EXPECTED_TREE: ${{ steps.clean_source.outputs.source_tree }}
+        run: |
+          set -euo pipefail
+          verify_checkout() {
+            local worktree
+            test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+            test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+            git diff --quiet HEAD --
+            worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching -- . "$@")
+            test -z "$worktree"
+          }
+          verify_checkout
+          npm_version=$(npm --version)
+          printf 'npm=%s\n' "$npm_version"
+          printf 'started=true\n' >> "$GITHUB_OUTPUT"
+          npm ci --ignore-scripts --no-audit --no-fund
+          verify_checkout ':(top,exclude)node_modules'
 
       - name: Run the complete native SQLite store suite
         id: sqlite_store
@@ -272,10 +289,11 @@ jobs:
 
       - name: Verify the tested revision
         id: source
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.clean_source.outcome == 'success' }}
         shell: bash
         env:
-          EXPECTED_TREE: ${{ steps.install.outputs.source_tree }}
+          EXPECTED_TREE: ${{ steps.clean_source.outputs.source_tree }}
+          INSTALL_STARTED: ${{ steps.install.outputs.started }}
           REQUIRED_TESTS_COMPLETE: >-
             ${{ steps.sqlite_reopen.outcome == 'success' && steps.sqlite_store.outcome == 'success' &&
             steps.durable.outcome == 'success' }}
@@ -285,7 +303,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           git diff --quiet HEAD --
-          worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching -- . ':(top,exclude)node_modules')
+          status_paths=(.)
+          if [[ $INSTALL_STARTED == true ]]; then
+            status_paths+=(':(top,exclude)node_modules')
+          fi
+          worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching -- "${status_paths[@]}")
           test -z "$worktree"
           if [[ $REQUIRED_TESTS_COMPLETE == true && $REQUIRED_STRESS_COMPLETE == true ]]; then
             printf 'tree=%s\n' "$EXPECTED_TREE" >> "$GITHUB_OUTPUT"
@@ -295,7 +317,7 @@ jobs:
         if: ${{ always() }}
         shell: bash
         env:
-          SOURCE_TREE: ${{ steps.install.outputs.source_tree }}
+          SOURCE_TREE: ${{ steps.clean_source.outputs.source_tree }}
           INSTALL: ${{ steps.install.outcome }}
           SQLITE_REOPEN: ${{ steps.sqlite_reopen.outcome }}
           SQLITE_STORE: ${{ steps.sqlite_store.outcome }}
