@@ -58,6 +58,11 @@ Actual mutations still reserve their writer inside their own transaction.
 An exact conflict or a missing request keeps its existing result, and the
 recorded-only read never enters preparation.
 
+The `sqlite-store` integration command runs the complete
+`test/service-credit-sqlite-store.test.js` file by itself. It requires at least
+150 passing tests and a complete report with no failures, skips, cancellations
+or TODOs. Results from other integration files cannot satisfy this count.
+
 Normal writes reuse that atomic CAS and do not add full snapshot reads before
 and after every write. Read-only request lookup is checked on both sides. The
 fixed native owner additionally checks its revision immediately before entering
@@ -86,6 +91,10 @@ outside that hosted selection. No installation, SDK, socket, signature, nonce,
 actual PREPARE, payment, native reopening or process interruption is authorized
 by this source candidate.
 
+The launcher caps contention TAP stdout at 64 KiB before parsing and
+caps the combined diagnostic capture at 64 KiB. Either overflow fails
+the round. The launcher consumes excess bytes without retaining them.
+
 The process-contention regression makes two owners observe the same revision
 before either starts preparation. It covers the same original and two
 distinct originals. Each case requires one callback, one durable debit and no
@@ -105,6 +114,17 @@ the two contention cases in that round. The job verifies the clean source
 tree before contention and checks it again after a success or failure.
 A cancelled run can lack the final source check. The existing `run-native-v2`
 lane still selects the 50-round run and the other native integration suites.
+
+The standalone SQLite reopen smoke provides an explicit `--p0-owner-reopen`
+selection for the P0 stack. In a separately approved Linux task, run
+`node qualification/sqlite-open-state-native-smoke.mjs --p0-owner-reopen`
+with a fresh private `SPV_TASK_SCRATCH`. The spending and payer checks use
+their normal owners, which can update the synthetic database (the payer
+advances its owner epoch). The ledger and intake checks use read-only
+inspection and require the original file generation after each close. The
+P0 success marker is `SQLITE_P0_OWNER_REOPEN_SMOKE_PASS`. The default G1
+selection requires read-only reopen and unchanged file generation for all
+four stores and emits its own marker.
 
 The native execution-owner suite selects four interruption points in an owned
 test process. A bounded marker identifies a preparation COMMIT, an invocation
