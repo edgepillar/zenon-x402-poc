@@ -28,6 +28,7 @@ FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
          "providerProfile": "provider-profile.json", "providerJournalProfile": "provider-journal-profile.json",
          "providerActivation": "provider-activation.json", "providerTls": "provider-tls.bin", "negativeProfile": "negative-profile.json", "offerRefusalProfile": "offer-refusal-profile.json",
          "observerPreparation": "observer-preparation.json"}
+SECRET_INPUT_SIZES = {"credential": (32, 32), "providerTls": (10, 131080)}
 ENTRY = "src/api-credit-cli.js"
 PROVIDER_ENTRY = "src/issued-provider-cli.js"
 ACCEPTANCE_ENTRY = "qualification/api-credit-linux-acceptance.py"
@@ -171,15 +172,20 @@ def recovery_file_identities(paths):
     return tuple(identities)
 
 
-def checked(path, cap, private=False):
-    path = Path(path)
+def checked_file_stat(path, cap, private):
     require(path.is_absolute())
-    for parent in (path, *path.parents):
-        require(not stat.S_ISLNK(parent.lstat().st_mode))
+    for parent in reversed(path.parents):
+        require(stat.S_ISDIR(parent.lstat().st_mode))
     s = path.lstat()
     require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_uid == os.getuid() and s.st_size <= cap)
     if private:
         require(s.st_mode & 0o077 == 0)
+    return s
+
+
+def checked(path, cap, private=False):
+    path = Path(path)
+    s = checked_file_stat(path, cap, private)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as stream:
         require(identity(os.fstat(stream.fileno())) == identity(s))
@@ -1244,7 +1250,7 @@ def read_fixture_inputs(scratch, manifest):
     spv_selected = manifest["version"] == 10
     pins = manifest["fixturePins"]
     require(type(pins) is dict and set(pins) == set(FILES) | ({"fundingSpv"} if spv_selected else set()))
-    for name, minimum, maximum in (("credential", 32, 32), ("providerTls", 1, 131080)):
+    for name, (minimum, maximum) in SECRET_INPUT_SIZES.items():
         row = pins[name]
         require(type(row) is dict and set(row) == {"bytes", "sha256"}
                 and type(row["bytes"]) is int and minimum <= row["bytes"] <= maximum
@@ -1359,7 +1365,14 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     environment = child_environment(node, scratch)
     input_selection = attempt["inputSelection"]
     expected_node = input_selection["runtimeBinaryPin"]
-    # Pure preflight precedes both TLS material and buyer credential. No
+    # Check the staged file metadata before the first child. The bytes and
+    # their digests are checked later at each file's existing read barrier.
+    attempt["stage"] = "secret-file-metadata"
+    for name, (_, maximum) in SECRET_INPUT_SIZES.items():
+        status = checked_file_stat(scratch / FILES[name], maximum, True)
+        require(status.st_size == manifest["fixturePins"][name]["bytes"])
+    attempt["stage"] = "preflight"
+    # Preflight precedes both TLS material and buyer credential reads. No
     # observed response selects any of its independently pinned inputs.
     preflight_input = {k: v.decode("utf-8") for k, v in data.items()}
     if spv is not None:

@@ -169,6 +169,12 @@ including START. Stream totals include the terminating LF of each frame.
 The provider's exact START/LISTENING response must precede the first buyer
 credential read or buyer process launch.
 
+Before starting any child, the native candidate checks the staged credential and
+TLS file metadata. The files must exist, match their declared sizes, be
+private regular files owned by the operator and have one link and no symlink
+ancestors. This step opens neither file. The parent checks each file's digest
+at its selected read barrier.
+
 The first buyer application process receives only the fixed RUN arguments.
 The parent compares the bytes of every reply and waits for the complete
 frame before sending the next command. It checks the selected purchase expiry,
@@ -384,9 +390,10 @@ also projects the SPV selection and provider observation pages against the
 same original and total time budget. The version-2 receipt binds the exact
 manifest bytes and includes a separate digest of the fixture inputs actually
 read. The credential and TLS declarations receive a shape and size
-check while their files stay unopened. The command starts no child process,
-checks no signature and writes no output files. Full preflight and provider
-verification still run during an explicitly authorized Linux attempt.
+check while their files stay unopened. The TLS declaration must allow the
+eight-byte length prefix and nonempty key and certificate. The command starts
+no child process, checks no signature and writes no output files. The native
+candidate checks the staged file metadata before preflight.
 
 For version 10, run the [SPV bundle input check](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md#qualification-command)
 against the same manifest in the managed task:

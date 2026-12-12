@@ -1559,7 +1559,8 @@ class ExchangeTests(unittest.TestCase):
         scratch = Path("/synthetic")
         manifest_path = scratch / "manifest"
         source_rows = [{"path": path, **scope["pin"](path.encode())} for path in ("z.js", "a.js")]
-        manifest = {"version": 10, "totalMs": 120000, "sourcePins": source_rows}
+        pins = {"credential": {"bytes": 32}, "providerTls": {"bytes": 64}}
+        manifest = {"version": 10, "totalMs": 120000, "sourcePins": source_rows, "fixturePins": pins}
         manifest_pin = scope["pin"](json.dumps(manifest, indent=2).encode())
         runtime_pin = scope["pin"](b"declared runtime bytes")
         expected = {"version": 1, "manifestVersion": 10, "manifestPin": manifest_pin,
@@ -1588,6 +1589,8 @@ class ExchangeTests(unittest.TestCase):
             "read_fixture_inputs": Mock(return_value=(
                 {"commands": b"declared fixture"}, {"observer_steps": observer_steps},
             )),
+            "checked_file_stat": lambda path, cap, private: SimpleNamespace(
+                st_size=32 if path.name == "credential.bin" else 64),
             "save": save, "fresh_file": reserve, "print": terminal_marker,
             "bounded_stage": Mock(side_effect=preflight),
         }
@@ -1612,6 +1615,66 @@ class ExchangeTests(unittest.TestCase):
                 scope["main"]()
             reserve.assert_not_called()
             ports["bounded_stage"].assert_not_called()
+
+    def test_native_preflight_requires_both_secret_files_without_opening_them(self):
+        scope = runpy.run_path(str(HARNESS))["execute_candidate"].__globals__
+        scratch = Path("/synthetic")
+        pins = {"credential": {"bytes": 32}, "providerTls": {"bytes": 64}}
+        cases = (
+            ("credential", None),
+            ("credential", {"st_size": 31}),
+            ("providerTls", {"st_mode": stat.S_IFREG | 0o644}),
+            ("providerTls", {"st_uid": os.getuid() + 1}),
+            ("providerTls", {"st_mode": stat.S_IFLNK | 0o777}),
+            ("providerTls", {"st_nlink": 2}),
+            ("providerTls", {"st_mode": stat.S_IFDIR | 0o700}),
+            (None, {}),
+        )
+        for name, changes in cases:
+            with self.subTest(name=name, changes=changes):
+                metadata = {
+                    scratch / scope["FILES"][key]: SimpleNamespace(
+                        st_mode=stat.S_IFREG | 0o600, st_nlink=1, st_uid=os.getuid(), st_size=pin["bytes"],
+                    ) for key, pin in pins.items()
+                }
+                if name is not None:
+                    selected = scratch / scope["FILES"][name]
+                    if changes is None:
+                        del metadata[selected]
+                    else:
+                        vars(metadata[selected]).update(changes)
+
+                def lstat(path):
+                    if path in (scratch, scratch.parent):
+                        return SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)
+                    if path not in metadata:
+                        raise FileNotFoundError
+                    return metadata[path]
+
+                attempt = {"inputSelection": {"runtimeBinaryPin": {}}}
+                launch = Mock(side_effect=RuntimeError("simulated preflight entry"))
+                with patch.dict(scope, {"bounded_stage": launch}), \
+                        patch.object(Path, "lstat", autospec=True, side_effect=lstat), patch.object(os, "open") as opened:
+                    failure = RuntimeError if name is None else FileNotFoundError if changes is None else ValueError
+                    with self.assertRaises(failure):
+                        scope["execute_candidate"](Path("/repo"), Path("/node"), scratch, scratch / "out",
+                                                   {"fixturePins": pins}, {}, None, attempt=attempt, deadline=10)
+                    if name is None:
+                        self.assertEqual(attempt["stage"], "preflight")
+                        launch.assert_called_once()
+                    else:
+                        self.assertEqual(attempt["stage"], "secret-file-metadata")
+                        launch.assert_not_called()
+                opened.assert_not_called()
+
+    def test_fixture_input_check_refuses_impossible_tls_frame_size_before_reading(self):
+        scope = runpy.run_path(str(HARNESS))["read_fixture_inputs"].__globals__
+        _, manifest = pinned_fixture_inputs(scope, 10)
+        manifest["fixturePins"]["providerTls"]["bytes"] = 9
+        read = Mock()
+        with patch.dict(scope, {"checked": read}), self.assertRaises(ValueError):
+            scope["read_fixture_inputs"](Path("/synthetic"), manifest)
+        read.assert_not_called()
 
     def test_attempt_keeps_the_last_stage_and_requires_a_complete_write_before_success(self):
         scope = runpy.run_path(str(HARNESS))["main"].__globals__
