@@ -166,6 +166,20 @@ Exact lookups check the original offer ID and numeric version before accepting
 an issued receipt. This measures work in the fixture. The native probe
 performs one compound projection per opening and its latency is unmeasured.
 
+Writers verify the complete history on every transaction. When checking
+the proposed write, the store reuses a result check only for the same frozen
+execution object and an equal cached result. The comparison table stays
+inside that transaction. Offer and grant changes use the same conditional
+update as execution changes. A missing match for the previous envelope
+causes a rollback.
+
+In a separate memory test of 100 distinct results, preparation, fencing and
+completion took 15,050 result hashes, down from 29,900. Each step checks
+all earlier successes. Completion also hashes its input and the new linked
+result independently. The count excludes replay and other kinds of hashes.
+The store still reads and rewrites a single row. SQLite throughput remains
+unmeasured.
+
 The clean transcript uses two batches of 50 metered requests. After the
 50th metered reply is matched, the runner leaves the next buyer command
 unwritten for at least 1,050 ms. This crosses the provider's 1,000 ms
@@ -525,12 +539,15 @@ Run the seven contract suites and the simulated exchange with
 runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
-state, 88 for payer ownership, 39 for ledger ownership, 18 for intake,
+state, 88 for payer ownership, 42 for ledger ownership, 18 for intake,
 5 for spending, 15 for V2 preparation and 71 for SPV commitments.
-The ledger suite runs the issued provider's pricing and receipt callbacks
-for 100 requests and checks replay after the last unit is consumed. It also
-checks that released requests from before durable setup still count toward
-the ledger limit. Both cases use memory storage and a declared clock.
+The issued provider test starts with an empty memory ledger, registers the
+offer, initializes the execution policy and applies a synthetic activation
+record. After 100 requests the same activation returns the exhausted grant.
+Changing the unit count fails. Replaying the original request returns its
+first receipt without another charge. Other cases cover a missed conditional
+update at expiry and the capacity used by released requests from before
+durable setup. The tests use a declared clock and no funding verifier.
 The Python exchange uses declared process and descriptor ports. Its receipt
 requires at least 67 cases with zero skips, failures or expected failures.
 The launcher checks that Python is at least 3.10 before starting any suite.
