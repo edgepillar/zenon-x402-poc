@@ -302,20 +302,21 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                 write_json(report_file, report)
 
 
-def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expected_node, source_pins, selection_digest, budget_selection_digest):
+def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expected_node, source_pins, preflight):
     verify_sources(repo, source_pins); require(binary_pin(node) == expected_node)
     bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
     observed = json.loads(checked(outdir / (stage + ".stdout.private.json"), 4096, True))
     require(observed["version"] == 4 and observed["status"] == "LEDGER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
-            and observed["selectionDigest"] == selection_digest and observed["snapshotAtomicAcrossStores"] is False
+            and observed["selectionDigest"] == preflight["signerSelectionDigest"] and observed["snapshotAtomicAcrossStores"] is False
             and observed["authority"] == "NONE")
     ledger = observed["ledger"]; spending = observed["spending"]
     require(ledger["status"] == "LEDGER_OBSERVATION_MATCHED" and ledger["storeCloseReturned"] is True
+            and ledger["selectionDigest"] == preflight["ledgerSelectionDigest"]
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
             and ledger["requests"] == ledger["successfulExecutions"] == 100
-            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is False)
-    require(spending["status"] == "SPENDING_OBSERVATION_MATCHED" and spending["selectionDigest"] == selection_digest
-            and spending["budgetSelectionDigest"] == budget_selection_digest
+            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True)
+    require(spending["status"] == "SPENDING_OBSERVATION_MATCHED" and spending["selectionDigest"] == preflight["signerSelectionDigest"]
+            and spending["budgetSelectionDigest"] == preflight["budgetSelectionDigest"]
             and spending["storeCloseReturned"] is True and spending["authority"] == "NONE"
             and spending["records"] == spending["spent"] == 1 and spending["unresolved"] == 0
             and spending["physicalRelease"] == "NOT_ESTABLISHED" and spending["atomicSnapshot"] is False
@@ -693,6 +694,8 @@ def main():
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
             and preflight["inputPins"] == {k: pin(v) for k, v in data.items()})
+    for key in ("ledgerSelectionDigest", "budgetSelectionDigest", "signerSelectionDigest"):
+        require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     # The real fixed CLI must reject the changed public offer before the
@@ -752,14 +755,14 @@ def main():
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
     base_payload = json.dumps({k: data[k].decode("utf-8") for k in BASE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
     before = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-before",
-                          expected_node, manifest["sourcePins"], preflight["signerSelectionDigest"], preflight["budgetSelectionDigest"])
+                          expected_node, manifest["sourcePins"], preflight)
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
     recovery = exchange(node, repo, outdir, "recovery", data["recoveryProfile"], None, [],
                         [data["recoveryReply"]], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
     after = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-after",
-                         expected_node, manifest["sourcePins"], preflight["signerSelectionDigest"], preflight["budgetSelectionDigest"])
+                         expected_node, manifest["sourcePins"], preflight)
     require(before == after)
     save(outdir / "result.private.json", {"version": 7, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerSpendingAndSignerObservation": after,

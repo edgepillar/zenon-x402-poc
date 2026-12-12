@@ -21,14 +21,17 @@ try {
   const requireOpening = Object.freeze(() => { if (process.hrtime.bigint() > deadline) throw new TypeError('OPENING_EXPIRED'); });
   requireOpening();
   // Fixed actual store import, after complete EOF and pure fixture admission.
-  // openExisting uses real transactions; this is not a readOnly SQL handle.
+  // Use the read-only service ledger selected for recorded recovery.
   const { ServiceCreditSqliteStore } = await import('../src/service-credit-sqlite-store.js');
   const options = apiCreditSignerAcceptanceLedgerOptions(selection);
   requireOpening();
-  const store = ServiceCreditSqliteStore.openExisting({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
+  const store = ServiceCreditSqliteStore.openExistingReadOnly({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
   const ledger = readApiCreditSignerAcceptanceProviderLedger(selection, Object.freeze({
-    load: () => { requireOpening(); return canonicalJson(store.load()); },
-    executions: () => { requireOpening(); return canonicalJson(store.getDurableExecutionSnapshot()); },
+    snapshot: () => {
+      requireOpening();
+      const { ledger, execution } = store.getDurableLedgerSnapshot();
+      return { ledger: canonicalJson(ledger), execution: canonicalJson(execution) };
+    },
     close: () => store.close(),
   }));
   // The provider owner must close successfully before acquiring the spending
@@ -43,7 +46,7 @@ try {
   }));
   requireOpening();
   const observed = Object.freeze({ version: 4, status: 'LEDGER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
-    selectionDigest: selection.summary.selectionDigest, ledger, spending: retained.spending, signer: retained.signer,
+    selectionDigest: selection.summary.selectionDigest, ledger: { ...ledger, atomicSnapshot: true }, spending: retained.spending, signer: retained.signer,
     snapshotAtomicAcrossStores: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   process.stdout.write(canonicalJson(observed) + '\n');
 } catch {

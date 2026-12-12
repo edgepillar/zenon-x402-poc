@@ -1337,6 +1337,22 @@ export class ServiceCreditSqliteStore {
     ));
   }
 
+  /** Project both histories from one validated committed provider revision. */
+  getDurableLedgerSnapshot() {
+    if (arguments.length !== 0) {
+      failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+    }
+    return this.#runPublicOperation(() => this.#runTransaction('getDurableLedgerSnapshot', () => {
+      this.#validateDatabase();
+      const { physicalEnvelope, ledgerStateJson, executionState } = this.#readLedger();
+      const { revision, ledgerState } = physicalEnvelope;
+      return OBJECT_FREEZE({
+        ledger: frozenSnapshot(publicEnvelopeFor(revision, ledgerState, ledgerStateJson)),
+        execution: OBJECT_FREEZE({ revision, executionState }),
+      });
+    }, 'BEGIN'));
+  }
+
   /**
    * Reads one exact original request and its linked execution from one validated
    * compound revision. This is not admission or invocation permission: a missing

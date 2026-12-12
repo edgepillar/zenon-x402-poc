@@ -102,8 +102,12 @@ check('observations-do-not-publish-payment-owner-account-path-or-proof-data', as
 });
 check('provider-units-and-payer-money-are-checked-by-their-separate-real-contracts', async () => {
   const r = await fixture(); let closed = 0;
-  const ledger = readLedger(r.token, { load() { return r.ledger.before; }, executions() { return r.ledger.execution; }, close() { closed++; } });
+  const ledger = readLedger(r.token, {
+    snapshot() { return { ledger: r.ledger.before, execution: r.ledger.execution }; },
+    close() { closed++; },
+  });
   const spending = read(r.token, owner(r).p); assert.equal(closed, 1); assert.equal(ledger.consumedUnits, 100); assert.equal(spending.totalExposure, r.row.amount);
+  assert.equal(ledger.selectionDigest, r.token.summary.ledgerSelectionDigest);
   assert.equal(ledger.atomicSnapshot, false); assert.equal(spending.atomicSnapshot, false);
 });
 check('owned-read-guards-both-loads-before-revoke-and-one-close', async () => {
