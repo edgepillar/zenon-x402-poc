@@ -368,6 +368,12 @@ python3 -I -S -B qualification/api-credit-linux-acceptance.py \
   --manifest-sha256 "$REVIEWED_MANIFEST_SHA256"
 ```
 
+The runner supplies `WS_NO_BUFFER_UTIL=1` and `WS_NO_UTF_8_VALIDATE=1` to
+each Node child, including the buyer, provider and RPC fixture. The reviewed
+catalogs exclude these optional WebSocket accelerators. This keeps their
+resolution outside the selected run while retaining the ordinary package
+checks. See the [pinned ws environment options](https://github.com/websockets/ws/blob/8.21.3/doc/ws.md#environment-variables).
+
 No approved native invocation has occurred. The outer approved task-storage
 launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
 global reservations, ten-GiB floor and foreground process-group supervision.

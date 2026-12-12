@@ -622,11 +622,10 @@ class RpcFixtureProcess:
             require(binary_pin(node) == runtime_pin and time.monotonic() < self.deadline)
             self.report["launchEntered"] = True
             fixture_fd, tls_fd = descriptors["rpcFixture"], descriptors["rpcTls"]
-            env = dict(environment, WS_NO_BUFFER_UTIL="1", WS_NO_UTF_8_VALIDATE="1")
             self.child = subprocess.Popen([str(node), RPC_FIXTURE_SERVER,
                 "--fixture-fd", str(fixture_fd), "--fixture-sha256", fixtures["rpcFixture"]["sha256"],
                 "--tls-fd", str(tls_fd), "--tls-sha256", fixtures["rpcTls"]["sha256"]],
-                cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                cwd=repo, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 pass_fds=(fixture_fd, tls_fd), close_fds=True, shell=False)
             self.report.update(launchReturned=True, pid=self.child.pid)
             for stream in (self.child.stdin, self.child.stdout, self.child.stderr):
@@ -1323,6 +1322,16 @@ def encode_preflight_payload(inputs):
     return payload
 
 
+def acceptance_child_environment(node, scratch):
+    # The optional ws accelerators are outside the reviewed catalogs. The
+    # buyer and provider must use the same package profile as the RPC fixture.
+    return {
+        "PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
+        "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch),
+        "WS_NO_BUFFER_UTIL": "1", "WS_NO_UTF_8_VALIDATE": "1",
+    }
+
+
 def main():
     args = sys.argv[1:]
     if args == ["--source-pin-plan"]:
@@ -1370,8 +1379,7 @@ def main():
         return
     outdir = scratch / "linux-cli-acceptance"; outdir.mkdir(mode=0o700)
     save(outdir / "inputs.private.json", input_selection)
-    environment = {"PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
-                   "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch)}
+    environment = acceptance_child_environment(node, scratch)
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     # Pure preflight precedes both TLS material and buyer credential. Its
     # text inputs are independent; no observed response selects a pin.

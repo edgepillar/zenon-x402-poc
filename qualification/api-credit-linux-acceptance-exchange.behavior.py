@@ -447,6 +447,16 @@ class ExchangeTests(unittest.TestCase):
                 self.assertRaises(ValueError):
             encode_payload(inputs)
 
+    def test_acceptance_children_share_the_fixed_websocket_package_profile(self):
+        environment = runpy.run_path(str(HARNESS))["acceptance_child_environment"]
+        with patch.dict("os.environ", {"NODE_OPTIONS": "--enable-source-maps", "WS_NO_BUFFER_UTIL": ""}):
+            actual = environment(Path("/reviewed/node/bin/node"), Path("/owned"))
+        self.assertEqual(actual, {
+            "PATH": "/reviewed/node/bin", "LANG": "C", "TZ": "UTC", "TMPDIR": "/owned",
+            "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": "/owned",
+            "WS_NO_BUFFER_UTIL": "1", "WS_NO_UTF_8_VALIDATE": "1",
+        })
+
     def test_manifest_preparation_binds_the_reviewed_plan_and_supplied_pins(self):
         scope = runpy.run_path(str(HARNESS))
         prepare, pin, encode = (scope[name] for name in ("prepare_candidate_manifest", "pin", "canonical_line"))
