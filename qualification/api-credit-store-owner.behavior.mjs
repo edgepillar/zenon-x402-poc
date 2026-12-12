@@ -115,8 +115,14 @@ check('store-owner-actual-application-slow-acquisition-cannot-reset-the-window-o
 check('store-owner-baseline-brand-validation-alone-does-not-recheck-an-owner-after-await',async()=>{
  const r=app({guarded:false}),run=r.run();await r.ready.promise;r.current=false;r.gate.resolve();await run;assert.equal(r.currentCalls,1);assert.equal(r.storeOpens,1);assert.equal(r.commits,1);assert.equal(r.facadesPublished,1);await r.close().catch(()=>{});
 });
-check('store-owner-baseline-brand-validation-alone-does-not-fence-a-revoked-file',async()=>{
- const r=app({guarded:false}),run=r.run();await r.ready.promise;r.revoked=true;r.gate.resolve();await run;assert.equal(r.currentCalls,1);assert.equal(r.storeOpens,1);assert.equal(r.commits,1);assert.equal(r.facadesPublished,1);await r.close().catch(()=>{});
+check('store-owner-unguarded-child-can-commit-but-the-application-withholds-a-revoked-result',async()=>{
+ const r=app({guarded:false}),run=r.run();await r.ready.promise;const original=r.raw();r.revoked=true;r.gate.resolve();
+ await assert.rejects(run,/SDK105_API_CREDIT_FILE_OWNER/);
+ // The final application view cannot undo the effects of the unguarded child.
+ assert.equal(r.currentCalls,1);assert.equal(r.storeOpens,1);assert.equal(r.commits,1);assert.equal(r.facadesPublished,1);
+ assert.equal(JSON.parse(original).reservations[0].status,'RESERVED');assert.equal(r.h.root.inspect().held,true);
+ await assert.rejects(r.run(),/UNAVAILABLE/);await assert.rejects(r.close(),/CLOSE_UNKNOWN/);
+ assert.equal(r.raw(),original);assert.equal(r.storeOpens,1);assert.equal(r.commits,1);assert.equal(r.physicalCloseReturned,false);
 });
 export const apiCreditStoreOwnerDataCases=checks;
 if(process.argv[1]===fileURLToPath(import.meta.url)){

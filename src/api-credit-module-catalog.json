@@ -3447,8 +3447,8 @@
     },
     {
       "path": "src/zenon/sdk105-api-credit-application-lifecycle.js",
-      "bytes": 7045,
-      "sha256": "e71d3bbadeb9810c155d86d521517ff0b362dc23ac0a0064d95583830a2e88b2",
+      "bytes": 7886,
+      "sha256": "acbf7bba3392c95f1de231693eaedc1f54cf125897e16856896ed2d3caab1a1c",
       "format": "module"
     },
     {

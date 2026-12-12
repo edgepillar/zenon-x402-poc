@@ -41,12 +41,13 @@ function appFixture({ mode = 'normal', pending = false, delayedWallet = false } 
     const backend = F({ load(account) { checkOpen(); return base.load(account); }, compareAndSwap(...args) { checkOpen(); return base.compareAndSwap(...args); } });
     state.owner = F({ backend,
       assertCurrent: F(function assertCurrent() { state.currentCalls++; checkOpen(); if (state.fenced) throw Error('declared stale epoch');
-        base.load(c.spending.policy.accountId); return state.mode === 'nonvoidCurrent' ? true : undefined; }),
-      inspect: F(function inspect() { return F({ spendingFileOwnerVersion: 1,
+        base.load(c.spending.policy.accountId); return state.mode === 'nonvoidCurrent' ? true : state.onCurrent?.(); }),
+      inspect: F(function inspect() { const view = F({ spendingFileOwnerVersion: 1,
         lifecycle: state.held ? 'HELD' : state.physicalCloseReturned ? 'CLOSED' : state.revoked ? 'REVOKED' : 'OPEN',
         held: state.held, busy: state.busy, backendClosed: state.revoked, databaseOpen: state.databaseOpen,
         physicalCloseEntered: state.closeCalls > 0, physicalCloseReturned: state.physicalCloseReturned,
-        physicalRelease: state.physicalCloseReturned ? 'CLOSE_RETURNED' : 'NOT_ESTABLISHED', nativeResourceCleanup: 'NOT_QUALIFIED', authority: 'NONE' }); }),
+        physicalRelease: state.physicalCloseReturned ? 'CLOSE_RETURNED' : 'NOT_ESTABLISHED', nativeResourceCleanup: 'NOT_QUALIFIED', authority: 'NONE' });
+        return state.onView ? state.onView(view) : view; }),
       revoke: F(function revoke() { state.revokeCalls++; state.trace.push('revoke'); state.revoked = true; if (state.mode === 'revokeThrow') throw Error('declared revoke refusal'); }),
       close: F(function close() {
         state.closeCalls++; state.trace.push('physical-close'); assert.equal(state.revoked, true);
@@ -180,6 +181,110 @@ check('owner-epoch-is-rechecked-before-service-even-after-the-budget-is-spent', 
 check('a-nonvoid-current-owner-check-cannot-authorize-an-operation', async () => {
   const h = appFixture({ mode: 'nonvoidCurrent' }); await assert.rejects(h.root.prepareOriginalFunding(h.f.input));
   assert.equal(h.counts.prepares, 0); assert.equal(h.raw(), null); await assert.rejects(h.root.close()); assert.equal(h.file.closeCalls, 0);
+});
+async function retained(h) {
+  assert.equal(h.root.inspect().held, true);
+  await assert.rejects(h.root.prepareOriginalFunding(h.f.input), /UNAVAILABLE/);
+  const stop = h.root.close(); assert.equal(h.root.close(), stop); await assert.rejects(stop, /CLOSE_UNKNOWN/);
+  assert.equal(h.file.revokeCalls, 1); assert.equal(h.file.closeCalls, 0);
+}
+for (const field of ['busy', 'backendClosed', 'physicalCloseEntered', 'physicalCloseReturned']) {
+  check('post-current-' + field + '-blocks-preparation-before-reservation', async () => {
+    const h = appFixture();
+    h.file.onCurrent = () => { h.file.onView = v => F({ ...v, [field]: true }); };
+    await assert.rejects(h.root.prepareOriginalFunding(h.f.input), /FILE_OWNER/);
+    h.file.onView = null; await retained(h);
+    assert.equal(h.file.currentCalls, 1); assert.equal(h.counts.prepares, 0); assert.equal(h.raw(), null);
+  });
+}
+check('a-nonboolean-open-view-cannot-enter-the-epoch-check', async () => {
+  const h = appFixture(); h.file.onView = v => F({ ...v, busy: 0 });
+  await assert.rejects(h.root.prepareOriginalFunding(h.f.input), /FILE_OWNER/);
+  h.file.onView = null; await retained(h); assert.equal(h.file.currentCalls, 0); assert.equal(h.raw(), null);
+});
+check('an-asynchronous-epoch-receipt-is-refused-without-waiting-or-retrying', async () => {
+  const h = appFixture(); let reject;
+  h.file.onCurrent = () => new Promise((_, no) => { reject = no; });
+  await assert.rejects(h.root.prepareOriginalFunding(h.f.input), /FILE_OWNER/);
+  reject(Error('declared late refusal')); await retained(h);
+  assert.equal(h.file.currentCalls, 1); assert.equal(h.raw(), null);
+});
+for (const stage of ['before', 'current', 'after']) {
+  check('nested-preparation-cannot-overtake-the-caller-' + stage + '-epoch-check', async () => {
+    const h = appFixture(); let nested;
+    function enter() {
+      h.file.onCurrent = h.file.onView = null;
+      nested = h.root.prepareOriginalFunding(h.f.input);
+    }
+    const view = v => { enter(); return v; };
+    if (stage === 'before') h.file.onView = view;
+    else h.file.onCurrent = stage === 'current' ? enter : () => { h.file.onView = view; };
+    const outer = h.root.prepareOriginalFunding(h.f.input);
+    const [a, b] = await Promise.allSettled([outer, nested]);
+    assert.equal(a.status, 'fulfilled'); assert.equal(b.status, 'rejected'); assert.match(b.reason.message, /UNAVAILABLE/);
+    assert.equal(h.file.currentCalls, 1); assert.equal(h.counts.prepares, 1);
+    assert.equal(JSON.parse(h.raw()).reservations.length, 1); await h.root.close(); assert.equal(h.file.closeCalls, 1);
+  });
+}
+check('close-during-the-final-admission-view-cannot-release-or-admit', async () => {
+  const h = appFixture(); let stop;
+  h.file.onCurrent = () => { h.file.onView = v => { h.file.onView = null; stop = h.root.close(); return v; }; };
+  const operation = h.root.prepareOriginalFunding(h.f.input);
+  const [a, b] = await Promise.allSettled([operation, stop]);
+  assert.equal(a.status, 'rejected'); assert.match(a.reason.message, /FILE_OWNER/); assert.equal(b.status, 'rejected');
+  await retained(h); assert.equal(h.counts.prepares, 0); assert.equal(h.raw(), null);
+});
+check('a-late-busy-view-withholds-the-preparation-and-preserves-the-reservation', async () => {
+  const h = appFixture(), result = h.root.prepareOriginalFunding(h.f.input);
+  assert.equal(h.counts.prepares, 1); h.file.busy = true;
+  await assert.rejects(result, /FILE_OWNER/); h.file.busy = false;
+  await retained(h); assert.equal(h.counts.prepares, 1); assert.equal(h.counts.funding, 0);
+  assert.equal(JSON.parse(h.raw()).reservations[0].status, 'RESERVED');
+});
+check('inspection-cannot-admit-an-operation-or-hide-an-active-epoch-check', async () => {
+  const h = appFixture(); let nested, active;
+  h.file.onView = v => { h.file.onView = null; nested = h.root.prepareOriginalFunding(h.f.input); return v; };
+  assert.equal(h.root.inspect().publicOperationActive, false); await assert.rejects(nested, /UNAVAILABLE/);
+  assert.equal(h.file.currentCalls, 0); assert.equal(h.raw(), null);
+  h.file.onCurrent = () => { active = h.root.inspect().publicOperationActive; };
+  await h.root.prepareOriginalFunding(h.f.input);
+  assert.equal(active, true); assert.equal(h.root.inspect().publicOperationActive, false); await h.root.close();
+});
+check('a-revoked-idle-view-never-reports-an-open-application-again', async () => {
+  const h = appFixture(); h.file.revoked = true;
+  assert.equal(h.root.inspect().lifecycle, 'HELD'); h.file.revoked = false;
+  await retained(h); assert.equal(h.file.currentCalls, 0); assert.equal(h.raw(), null);
+});
+for (const stage of ['funding', 'service']) {
+  check('late-owner-change-after-' + stage + '-keeps-spent-and-forbids-redispatch', async () => {
+    const h = appFixture(), pins = { expectedPins: h.packet.expectedPins };
+    await h.root.prepareOriginalFunding(h.f.input); await h.root.commitOriginalFunding(pins);
+    let result;
+    if (stage === 'funding') result = h.root.submitOriginalFunding(pins);
+    else {
+      await h.root.submitOriginalFunding(pins); await h.root.handoffToService(h.handoff());
+      result = h.root.submitOriginal(f.service(h.grant.grantId));
+    }
+    h.file.busy = true;
+    await assert.rejects(result, /FILE_OWNER/); h.file.busy = false;
+    const spent = h.raw(); assert.equal(JSON.parse(spent).reservations[0].status, 'SPENT');
+    await assert.rejects(h.root.submitOriginalFunding(pins), /UNAVAILABLE/);
+    await assert.rejects(h.root.submitOriginal(f.service(h.grant.grantId)), /UNAVAILABLE/);
+    await retained(h); assert.equal(h.raw(), spent); assert.equal(h.counts.funding, 1);
+    assert.equal(h.counts.grants, 1); assert.equal(h.counts.executions, stage === 'service' ? 1 : 0);
+    assert.equal(h.counts.replays, 0); assert.equal(h.file.currentCalls, stage === 'service' ? 5 : 3);
+  });
+}
+check('a-busy-revoked-file-is-retained-while-the-wallet-finishes-stopping', async () => {
+  const h = appFixture({ delayedWallet: true }), stop = h.root.close();
+  h.file.busy = true; h.file.resolveWallet(); await assert.rejects(stop, /CLOSE_UNKNOWN/);
+  h.file.busy = false; await retained(h); assert.equal(h.file.databaseOpen, true);
+});
+check('physical-close-needs-both-entry-and-return-evidence', async () => {
+  const h = appFixture();
+  h.file.onView = v => v.lifecycle === 'CLOSED' ? F({ ...v, physicalCloseEntered: false }) : v;
+  await assert.rejects(h.root.close(), /CLOSE_UNKNOWN/); h.file.onView = null;
+  await assert.rejects(h.root.close()); assert.equal(h.file.closeCalls, 1); assert.equal(h.root.inspect().held, true);
 });
 export const apiCreditApplicationDataCases = F(checks.map(c => F(c)));
 export const apiCreditApplicationDataFixtures = F({ capturedConfiguration, appFixture });
