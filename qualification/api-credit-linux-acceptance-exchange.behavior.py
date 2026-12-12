@@ -1265,11 +1265,16 @@ class ExchangeTests(unittest.TestCase):
                     "runtimeBinaryPin": runtime_pin}
         save = Mock()
         evidence_path = scratch / "linux-cli-acceptance" / "inputs.private.json"
+        attempt_path = evidence_path.with_name("attempt.private.json")
+        evidence = {}
+        reserve = Mock(side_effect=lambda path: capture_file(evidence, path))
+        terminal_marker = Mock()
         observer_steps = [{"expectedRevision": 0, "declaredProjection": True}]
 
         def preflight(*args):
             self.assertEqual(args[-1], "preflight")
             save.assert_called_once_with(evidence_path, expected)
+            reserve.assert_called_once_with(attempt_path)
             self.assertEqual(json.loads(args[3]), {"commands": "declared fixture", "observerSteps": observer_steps})
             raise RuntimeError("simulated preflight refusal")
 
@@ -1281,17 +1286,74 @@ class ExchangeTests(unittest.TestCase):
             "read_fixture_inputs": Mock(return_value=(
                 {"commands": b"declared fixture"}, {"observer_steps": observer_steps},
             )),
-            "save": save, "bounded_stage": Mock(side_effect=preflight),
+            "save": save, "fresh_file": reserve, "print": terminal_marker,
+            "bounded_stage": Mock(side_effect=preflight),
         }
         with patch.dict(scope, ports), patch.object(Path, "mkdir"):
             with self.assertRaisesRegex(RuntimeError, "simulated preflight refusal"):
                 scope["main"]()
             ports["bounded_stage"].assert_called_once()
+            self.assertEqual(json.loads(evidence[attempt_path]), {
+                "version": 1, "status": "UNKNOWN", "stage": "preflight", "inputSelection": expected,
+            })
+            terminal_marker.assert_not_called()
             ports["bounded_stage"].reset_mock()
-            save.side_effect = FileExistsError
+
+            reserve.side_effect = FileExistsError
             with self.assertRaises(FileExistsError):
                 scope["main"]()
             ports["bounded_stage"].assert_not_called()
+
+            reserve.reset_mock()
+            save.side_effect = FileExistsError
+            with self.assertRaises(FileExistsError):
+                scope["main"]()
+            reserve.assert_not_called()
+            ports["bounded_stage"].assert_not_called()
+
+    def test_attempt_keeps_the_last_stage_and_requires_a_complete_write_before_success(self):
+        scope = runpy.run_path(str(HARNESS))["main"].__globals__
+        scratch = Path("/synthetic")
+        manifest_path = scratch / "manifest"
+        attempt_path = scratch / "linux-cli-acceptance" / "attempt.private.json"
+        manifest = {"version": 10, "totalMs": 120000, "sourcePins": []}
+
+        for outcome in ("interrupted", "complete", "short write"):
+            evidence = {}
+            terminal_marker = Mock()
+            completed = outcome != "interrupted"
+
+            def candidate(*args, attempt, deadline):
+                attempt["stage"] = "provider-close"
+                if not completed:
+                    raise RuntimeError("private diagnostic")
+
+            ports = {
+                "sys": SimpleNamespace(platform="linux", argv=["runner", "--execute-candidate", str(manifest_path)]),
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+                "read_manifest": Mock(return_value=(manifest, {})),
+                "read_installation": Mock(return_value=(Path("/repo"), Path("/node"), {})),
+                "read_fixture_inputs": Mock(return_value=({}, None)),
+                "execute_candidate": candidate, "save": Mock(), "print": terminal_marker,
+                "fresh_file": lambda path: capture_file(evidence, path, incomplete="short" if outcome == "short write" else None),
+            }
+            with self.subTest(outcome=outcome), patch.dict(scope, ports), patch.object(Path, "mkdir"):
+                if outcome == "interrupted":
+                    with self.assertRaisesRegex(RuntimeError, "private diagnostic"):
+                        scope["main"]()
+                    report = json.loads(evidence[attempt_path])
+                    self.assertEqual((report["stage"], report["status"]), ("provider-close", "UNKNOWN"))
+                    self.assertNotIn(b"private diagnostic", evidence[attempt_path])
+                    terminal_marker.assert_not_called()
+                elif outcome == "short write":
+                    with self.assertRaises(ValueError):
+                        scope["main"]()
+                    terminal_marker.assert_not_called()
+                else:
+                    scope["main"]()
+                    report = json.loads(evidence[attempt_path])
+                    self.assertEqual((report["stage"], report["status"]), ("complete", "OBSERVATIONS_MATCHED"))
+                    terminal_marker.assert_called_once()
 
 if __name__ == "__main__":
     suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)

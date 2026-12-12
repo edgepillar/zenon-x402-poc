@@ -1177,12 +1177,25 @@ def main():
         return
     data, spv = read_fixture_inputs(scratch, manifest)
     outdir = scratch / "linux-cli-acceptance"; outdir.mkdir(mode=0o700)
-    environment = {"PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
-                   "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch)}
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": source_digest, "runtimeBinaryPin": expected_node}
     save(outdir / "inputs.private.json", input_selection)
+    attempt = {"version": 1, "status": "UNKNOWN", "stage": "preflight", "inputSelection": input_selection}
+    with fresh_file(outdir / "attempt.private.json") as report:
+        try:
+            execute_candidate(repo, node, scratch, outdir, manifest, data, spv, attempt=attempt, deadline=deadline)
+            attempt.update(status="OBSERVATIONS_MATCHED", stage="complete")
+        finally:
+            write_json(report, attempt)
+    print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
+
+
+def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attempt, deadline):
+    environment = {"PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
+                   "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch)}
+    input_selection = attempt["inputSelection"]
+    expected_node = input_selection["runtimeBinaryPin"]
     # Pure preflight precedes both TLS material and buyer credential. No
     # observed response selects any of its independently pinned inputs.
     preflight_input = {k: v.decode("utf-8") for k, v in data.items()}
@@ -1222,6 +1235,7 @@ def main():
     require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
     # The real fixed CLI must reject the changed public offer before the
     # provider starts and before this parent reads TLS or credential material.
+    attempt["stage"] = "offer-refusal"
     rejected_profile = offer_refusal_plan(data)
     require(pin(rejected_profile) == preflight["offerRefusalProfilePin"]
             and pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n") == preflight["offerRefusalMarkerPin"])
@@ -1233,28 +1247,34 @@ def main():
     funding_spv = {}
     spv_tip = None
     if spv is not None:
+        attempt["stage"] = "funding-spv"
         verify_sources(repo, manifest["sourcePins"], FUNDING_SPV_SOURCE_PINS)
         require(binary_pin(node) == expected_node)
         funding_spv["fundingSpvObservation"], spv_tip = observe_selected_funding_spv(
             node, repo, outdir, scratch, spv, deadline, environment)
+    attempt["stage"] = "funding-window-after-spv"
     require(funding_window_is_open(funding_window, time.time_ns() // 1000000))
     # Explicitly initialize only the selected new private journal. The known
     # close/exit barrier precedes the provider's opener for that same journal.
+    attempt["stage"] = "provider-journal"
     verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
     journal = exchange(node, repo, outdir, "provider-journal", data["providerJournalProfile"], None, [],
                        [plan["journalReply"]], manifest["bootstrapMs"], deadline, environment)
     require(journal["status"] == "PROCESS_PROTOCOL_PASS" and journal["childObservedLive"] is False)
+    attempt["stage"] = "provider-start"
     tls = bytearray(checked(scratch / FILES["providerTls"], 131080, True))
     credential = bytearray()
     receipts = []
     provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment)
 
     def prepare_observer():
+        attempt["stage"] = "observer-preparation"
         verify_sources(repo, manifest["sourcePins"])
         require(binary_pin(node) == expected_node)
         prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider, spv_tip)
         if spv_tip is not None:
             funding_spv["fundingSpvObservation"]["providerTipMatched"] = True
+        attempt["stage"] = "buyer-run"
 
     try:
         require(pin(tls) == manifest["fixturePins"]["providerTls"])
@@ -1264,11 +1284,13 @@ def main():
         # An exact LISTENING reply from the selected provider must precede
         # the first buyer credential read and buyer process acquisition.
         provider.require_running()
+        attempt["stage"] = "buyer-credential"
         require(funding_window_is_open(funding_window, time.time_ns() // 1000000))
         credential.extend(checked(scratch / FILES["credential"], 32, True))
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
+        attempt["stage"] = "buyer-run"
         run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
                        commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
                        receipts=receipts, prepare_observer=prepare_observer, funding_window=funding_window)
@@ -1278,6 +1300,7 @@ def main():
         require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
         # No further buyer command, credential or economic operation. Three
         # preselected service proof mutations run while this provider is live.
+        attempt["stage"] = "service-negatives"
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
         negative_payload = json.dumps({k: data[k].decode("utf-8") for k in NEGATIVE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
@@ -1290,12 +1313,14 @@ def main():
                 and negative["authority"] == "NONE" and negative["mayDispatchFunding"] is False
                 and negative["additionalGrant"] is False and negative["mayRetry"] is False
                 and negative["physicalRelease"] == "NOT_ESTABLISHED")
+        attempt["stage"] = "provider-close"
         provider.close()
     finally:
         credential[:] = b"\0" * len(credential)
         tls[:] = b"\0" * len(tls)
         provider.dispose()
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
+    attempt["stage"] = "ledger-before"
     recovery_profile = json.loads(data["recoveryProfile"])
     signer_profile = json.loads(data["signerProfile"])
     recovery_files = (
@@ -1309,6 +1334,7 @@ def main():
                           expected_node, manifest["sourcePins"], ledger_expectation)
     receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
     require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
+    attempt["stage"] = "recovery"
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
     require(recovery_file_identities(recovery_files) == selected_files)
@@ -1316,10 +1342,12 @@ def main():
                         [receipt_reply(data["recoveryReply"], receipts[0])], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
     require(recovery_file_identities(recovery_files) == selected_files)
+    attempt["stage"] = "ledger-after"
     after = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after)
     require(recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
+    attempt["stage"] = "result"
     save(outdir / "result.private.json", {"version": 15, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerPayerSpendingAndSignerObservation": after,
@@ -1331,7 +1359,6 @@ def main():
          "changedOfferAcceptance": "NOT_ESTABLISHED", "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
          "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
          **funding_spv})
-    print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
 
 
 if __name__ == "__main__":

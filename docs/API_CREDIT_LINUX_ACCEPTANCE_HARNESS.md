@@ -531,6 +531,15 @@ manifest pin with both read-only receipts to confirm they concern the same
 selection. This record survives a later refusal. The version-15
 `result.private.json` carries the same selection when the exchange finishes.
 
+The runner also reserves `attempt.private.json` before preflight. When the
+parent unwinds, it records the same selection and the stage it had entered.
+An interrupted candidate is UNKNOWN. Stage names are fixed and carry no
+exception text, paths, credentials or command contents. Use the stage to
+locate the corresponding process report and check what was actually observed.
+An empty or incomplete attempt record leaves the candidate UNKNOWN. The
+terminal success marker requires the final result and a complete attempt
+record with stage `complete`.
+
 Before launching a bounded probe, the runner reserves both output files and
 its private process report. A file collision stops before launch. If the child
 closes its input early, the runner keeps reading within the existing limits and
