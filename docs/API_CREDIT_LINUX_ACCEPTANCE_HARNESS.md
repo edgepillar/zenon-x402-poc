@@ -362,6 +362,10 @@ read. The credential and TLS declarations receive a shape and size
 check while their files stay unopened. The command starts no child process,
 checks no signature and writes no output files. Full preflight and provider
 verification still run during an explicitly authorized Linux attempt.
+For version 10, use the separate [SPV bundle input check](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md#qualification-command)
+to check the staged retained files, registered expectations and three
+executable digests before committing a native attempt. Its receipt records
+input byte equality. SPV proof interpretation remains part of the observation.
 
 After separate native approval and source/dependency/runtime/resource review,
 an owned task may invoke the following source candidate:

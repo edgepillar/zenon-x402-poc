@@ -135,6 +135,16 @@ these arguments. Send a single private UTF-8 document on stdin, encoded as
 
 - `--prepare-expectations` reads the builder's `input` and returns the exact
   expectations bytes for the task owner to register privately.
+- `--check-bundle` reads `{ input, configuration, maximumOpenMs }` with a
+  required 1–120000 ms allowance. Use the same input and configuration selected
+  for the observer. It checks the registered expectations against the original,
+  the genesis anchor against the selected chain, the retained files against
+  their length and digest pins, and all three executables against their digest
+  pins. It also checks file identity and the owned scratch directory. The
+  receipt binds the exact stdin bytes, reports nine checked file roles and
+  carries `PINNED_LOCAL_BUNDLE_INPUTS_MATCH`, `nativeExecutions: 0` and
+  `authority: "NONE"`. The command opens files read-only and starts no child.
+  It leaves proof interpretation and inclusion to the separate observation.
 - `--observe` reads `{ input, configuration }` and calls the local bundle
   observer under the managed task described above. Use the same `input`
   that produced the registered expectations. The command checks the returned

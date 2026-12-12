@@ -9,7 +9,9 @@ import { performance } from 'node:perf_hooks';
 import { promisify, types } from 'node:util';
 
 import { validateZenonChainProfile } from '../x402-wire.js';
-import { observeFundingSpvCommitment } from './funding-spv-commitment-expectations.js';
+import {
+  buildFundingSpvCommitmentExpectations, observeFundingSpvCommitment,
+} from './funding-spv-commitment-expectations.js';
 
 const execute = promisify(execFile);
 const EXPECTATIONS_FILE = 'funding-spv-expectations.json';
@@ -91,6 +93,10 @@ export function assertFundingSpvGenesisAnchor(genesisJson, chainProfile) {
 
 /** The launcher accepts a local bundle and no alternate command or transport. */
 export function buildFundingSpvLocalInvocation(configuration, scratchPath, contextFingerprint) {
+  return captureInvocation(configuration, scratchPath, contextFingerprint).invocation;
+}
+
+function captureInvocation(configuration, scratchPath, contextFingerprint) {
   const selected = record(configuration, [
     'observer', 'verifier', 'consumer', 'genesisConfig', 'protocolProfile', 'schedule',
     'state', 'bundle', 'window', 'retainHeaders', 'childTimeoutMs',
@@ -111,7 +117,7 @@ export function buildFundingSpvLocalInvocation(configuration, scratchPath, conte
   if (!Number.isInteger(retainHeaders) || retainHeaders <= requiredDepth || retainHeaders > 4096
       || !Number.isInteger(childTimeoutMs) || childTimeoutMs < 1 || childTimeoutMs > 60_000) reject();
 
-  return Object.freeze({
+  const invocation = Object.freeze({
     executable: observer.path,
     observerSha256: observer.sha256,
     childExecutables: Object.freeze([verifier.path, consumer.path]),
@@ -132,6 +138,7 @@ export function buildFundingSpvLocalInvocation(configuration, scratchPath, conte
       '--window', window, '--retain-headers', String(retainHeaders), '--timeout', `${childTimeoutMs}ms`,
     ]),
   });
+  return { invocation, children: [verifier, consumer] };
 }
 
 function sameFile(before, after) {
@@ -228,6 +235,56 @@ async function checkGenesisAnchor(reference, chainProfile) {
   });
 }
 
+async function requireBundleIdentity(bundle) {
+  for (const { filename, before } of bundle.checked) await requireFileIdentity(filename, before);
+  await requireScratchIdentity(bundle.scratch, bundle.scratchIdentity);
+}
+
+async function checkLocalBundle(configuration, chainProfile, expectationsJson, deadline, verifyChildDigests) {
+  const requireTime = () => { if (performance.now() >= deadline) reject(); };
+  requireTime();
+  const scratch = path(process.env.SPV_TASK_SCRATCH);
+  const expectations = JSON.parse(expectationsJson);
+  const { invocation, children } = captureInvocation(configuration, scratch, expectations.context_fingerprint);
+  const depth = expectations.verification_tip.height - expectations.targets[0].momentum_height;
+  if (depth < invocation.requiredDepth || depth >= invocation.retainHeaders) reject();
+  const scratchIdentity = await requireScratchIdentity(scratch);
+  const checked = [await checkGenesisAnchor(invocation.genesisConfig, chainProfile)];
+  for (const reference of invocation.retainedInputs) {
+    requireTime();
+    checked.push(await checkHashedFile(reference));
+  }
+  requireTime();
+  checked.push(await checkExpectations(invocation.expectationsPath, Buffer.from(expectationsJson)));
+  requireTime();
+  checked.push(await checkHashedFile({ path: invocation.executable, sha256: invocation.observerSha256 }, true));
+  for (const child of children) {
+    requireTime();
+    checked.push(verifyChildDigests ? await checkHashedFile(child, true) : await captureChildExecutable(child.path));
+  }
+  const bundle = { invocation, scratch, scratchIdentity, checked };
+  await requireBundleIdentity(bundle);
+  requireTime();
+  return bundle;
+}
+
+function selectedChainProfile(input) {
+  const { selection } = record(input, ['serializedCheckpoint', 'expectedPins', 'selection']);
+  if (selection === null || typeof selection !== 'object' || types.isProxy(selection)) reject();
+  return record(dataProperty(selection, 'chainProfile'), ['version', 'chainIdentifier', 'genesisMomentumHash']);
+}
+
+/** Check the staged bytes without launching an observer, verifier or consumer. */
+export async function checkFundingSpvLocalBundle(input, configuration, openingDeadline) {
+  if (arguments.length !== 3 || !['linux', 'darwin'].includes(process.platform)
+      || !Number.isFinite(openingDeadline) || performance.now() >= openingDeadline) reject();
+  const chainProfile = selectedChainProfile(input);
+  const expectations = buildFundingSpvCommitmentExpectations(input);
+  const bundle = await checkLocalBundle(configuration, chainProfile, JSON.stringify(expectations) + '\n', openingDeadline, true);
+  return Object.freeze({ status: 'PINNED_LOCAL_BUNDLE_INPUTS_MATCH', checkedFiles: bundle.checked.length,
+    nativeExecutions: 0, authority: 'NONE' });
+}
+
 /** Execute from an approved managed task whose registered expectations are
  * already staged. The task owner supplies stable trusted input paths and the
  * whole-task deadline. This entry neither provisions nor removes task files. */
@@ -235,31 +292,11 @@ export async function observeFundingSpvCommitmentFromLocalBundle(input, configur
   if (arguments.length < 2 || arguments.length > 3 || !['linux', 'darwin'].includes(process.platform)
       || (openingDeadline !== undefined && !Number.isFinite(openingDeadline))) reject();
   const deadline = openingDeadline ?? Infinity;
-  const requireTime = () => { if (performance.now() >= deadline) reject(); };
-  requireTime();
-  const { selection: selected } = record(input, ['serializedCheckpoint', 'expectedPins', 'selection']);
-  if (selected === null || typeof selected !== 'object' || types.isProxy(selected)) reject();
-  const chainProfile = record(dataProperty(selected, 'chainProfile'), [
-    'version', 'chainIdentifier', 'genesisMomentumHash',
-  ]);
+  if (performance.now() >= deadline) reject();
+  const chainProfile = selectedChainProfile(input);
   return observeFundingSpvCommitment(input, async selection => {
-    const scratch = path(process.env.SPV_TASK_SCRATCH);
-    const invocation = buildFundingSpvLocalInvocation(configuration, scratch, selection.contextFingerprint);
-    const expectations = JSON.parse(selection.expectationsJson);
-    const depth = expectations.verification_tip.height - expectations.targets[0].momentum_height;
-    if (depth < invocation.requiredDepth || depth >= invocation.retainHeaders) reject();
-    const scratchIdentity = await requireScratchIdentity(scratch);
-    const checked = [await checkGenesisAnchor(invocation.genesisConfig, chainProfile)];
-    for (const reference of invocation.retainedInputs) {
-      requireTime();
-      checked.push(await checkHashedFile(reference));
-    }
-    requireTime();
-    checked.push(await checkExpectations(invocation.expectationsPath, Buffer.from(selection.expectationsJson)));
-    checked.push(await checkHashedFile({ path: invocation.executable, sha256: invocation.observerSha256 }, true));
-    for (const filename of invocation.childExecutables) checked.push(await captureChildExecutable(filename));
-    for (const { filename, before } of checked) await requireFileIdentity(filename, before);
-    await requireScratchIdentity(scratch, scratchIdentity);
+    const bundle = await checkLocalBundle(configuration, chainProfile, selection.expectationsJson, deadline, false);
+    const { invocation, scratch } = bundle;
 
     const started = performance.now();
     const timeout = Math.min(invocation.timeoutMs, Math.floor(deadline - started));
@@ -273,8 +310,7 @@ export async function observeFundingSpvCommitmentFromLocalBundle(input, configur
       killSignal: 'SIGTERM',
     });
     const { stdout } = await running;
-    for (const { filename, before } of checked) await requireFileIdentity(filename, before);
-    await requireScratchIdentity(scratch, scratchIdentity);
+    await requireBundleIdentity(bundle);
     if (performance.now() - started >= timeout) reject();
     const { child } = running;
     return {
