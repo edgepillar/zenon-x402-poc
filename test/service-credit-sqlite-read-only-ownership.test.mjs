@@ -205,3 +205,32 @@ test('an uncertain close after a failed commit is attempted only once during ope
   assert.deepEqual(trace.slice(-3), ['COMMIT', 'ROLLBACK', 'close']);
   assert.equal(trace.filter(event => event === 'close').length, 1);
 });
+
+test('a changed ledger generation retires the reader even if its original identity returns', () => {
+  const config = configuration('changed', 80n);
+  const trace = useDatabase();
+  const store = Store.openExistingReadOnly(config);
+  const begins = trace.filter(event => event === 'BEGIN').length;
+
+  files.set(config.databasePath, 81n);
+  assert.throws(() => store.load(), { code: 'SERVICE_CREDIT_STORE_UNSAFE_FILE' });
+  files.set(config.databasePath, 80n);
+  assert.throws(() => store.load(), { code: 'SERVICE_CREDIT_STORE_CLOSED' });
+  assert.equal(trace.filter(event => event === 'BEGIN').length, begins);
+  assert.equal(trace.filter(event => event === 'close').length, 1);
+});
+
+test('a rollback journal retires the reader and an uncertain close retains ownership', () => {
+  const config = configuration('journal', 90n);
+  const journal = `${config.databasePath}-journal`;
+  const trace = useDatabase({ onClose() {} });
+  const store = Store.openExistingReadOnly(config);
+
+  files.set(journal, 91n);
+  assert.throws(() => store.load(), { code: 'SERVICE_CREDIT_STORE_UNSAFE_FILE' });
+  files.delete(journal);
+  assert.throws(() => store.load(), { code: 'SERVICE_CREDIT_STORE_CLOSED' });
+  assert.throws(() => store.close(), closeFailed);
+  assertBlocked(config);
+  assert.equal(trace.filter(event => event === 'close').length, 1);
+});
