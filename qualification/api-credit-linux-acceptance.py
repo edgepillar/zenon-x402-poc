@@ -44,6 +44,14 @@ NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
 OBSERVER_PREPARATION = "qualification/api-credit-linux-observer-preparation.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
+CATALOG_PATHS = ("src/api-credit-module-catalog.json", "src/issued-provider-module-catalog.json")
+ACCEPTANCE_SOURCE_PINS = frozenset({
+    ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
+    LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
+    OBSERVER_PREPARATION, OBSERVATION_PRODUCER, "src/api-credit-native-package-admission.js",
+    "src/issued-provider-native-package-admission.js", "src/api-credit-module-source-guard.js",
+    "src/api-credit-service-command.js", *CATALOG_PATHS,
+})
 FUNDING_SPV_ENTRY = "qualification/funding-spv-local-observer-cli.mjs"
 FUNDING_SPV_SOURCE_PINS = frozenset({FUNDING_SPV_ENTRY, "src/zenon/funding-spv-local-observer.js",
                                     "src/zenon/funding-spv-commitment-expectations.js"})
@@ -168,9 +176,19 @@ def save(path, value):
         write_json(out, value)
 
 
+def catalog_source_pins(catalogs):
+    pins = {}
+    for catalog in catalogs.values():
+        require(catalog["version"] == 1 and type(catalog["rows"]) is list and len(catalog["rows"]) <= 1024)
+        for row in catalog["rows"]:
+            name = row["path"]
+            expected = {key: row[key] for key in ("bytes", "sha256")}
+            require(pins.setdefault(name, expected) == expected)
+    return pins
+
+
 def verify_sources(repo, rows, extra_sources=()):
     require(type(rows) is list and 3 <= len(rows) <= 1024)
-    catalog_paths = ("src/api-credit-module-catalog.json", "src/issued-provider-module-catalog.json")
     catalogs = {}
     pins = {}
     for row in rows:
@@ -179,24 +197,87 @@ def verify_sources(repo, rows, extra_sources=()):
         require(type(name) is str and name not in pins and "\\" not in name)
         parts = name.split("/")
         require(all(part not in ("", ".", "..") for part in parts) and not Path(name).is_absolute())
-        cap = 262144 if name in catalog_paths else 2097152
+        cap = 262144 if name in CATALOG_PATHS else 2097152
         require(type(row["bytes"]) is int and 0 <= row["bytes"] <= cap
                 and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
         pins[name] = {"bytes": row["bytes"], "sha256": row["sha256"]}
         data = checked(repo / name, cap)
         require(pin(data) == pins[name])
-        if name in catalog_paths:
+        if name in CATALOG_PATHS:
             catalogs[name] = json.loads(data)
-    require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
-             PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
-             OBSERVER_PREPARATION, OBSERVATION_PRODUCER,
-             "src/api-credit-native-package-admission.js", "src/issued-provider-native-package-admission.js",
-             "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js", *catalog_paths,
-             *extra_sources}.issubset(pins))
-    for catalog in catalogs.values():
-        require(catalog["version"] == 1 and type(catalog["rows"]) is list and len(catalog["rows"]) <= 1024)
-        for row in catalog["rows"]:
-            require(row["path"] in pins and pins[row["path"]] == {k: row[k] for k in ("bytes", "sha256")})
+    require(ACCEPTANCE_SOURCE_PINS.union(extra_sources).issubset(pins))
+    require(all(pins.get(name) == expected for name, expected in catalog_source_pins(catalogs).items()))
+
+
+def git_bytes(repo, args, input_bytes=b""):
+    command = ["git", "--no-replace-objects", "--literal-pathspecs", *args]
+    return subprocess.run(command, cwd=repo, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+                          input=input_bytes, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          check=True, timeout=30).stdout
+
+
+def committed_sources(repo, revision, paths):
+    require(0 < len(paths) <= 1024)
+    listing = git_bytes(repo, ["ls-tree", "-r", "-l", "-z", "--full-tree", revision, "--", *sorted(paths)])
+    require(listing.endswith(b"\0") and len(listing) <= 1024 * 640)
+    objects = {}
+    total = 0
+    for entry in listing[:-1].split(b"\0"):
+        match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40}) +([0-9]+)\t(.+)", entry)
+        require(match is not None)
+        oid, size_text, path_bytes = match.groups()
+        path, size = path_bytes.decode("ascii"), int(size_text)
+        cap = 262144 if path in CATALOG_PATHS else 2097152
+        total += size
+        require(path in paths and path not in objects and size <= cap and total <= 16777216)
+        objects[path] = (oid, size_text, size)
+    require(objects.keys() == paths)
+    response = git_bytes(repo, ["cat-file", "--batch"], b"".join(oid + b"\n" for oid, _, _ in objects.values()))
+    require(len(response) <= total + 80 * len(objects))
+    pins = {}
+    catalogs = {}
+    offset = 0
+    for path, (oid, size_text, size) in objects.items():
+        header = oid + b" blob " + size_text + b"\n"
+        start = offset + len(header)
+        end = start + size
+        require(response.startswith(header, offset) and response[end:end + 1] == b"\n")
+        data = response[start:end]
+        pins[path] = pin(data)
+        if path in CATALOG_PATHS:
+            catalogs[path] = json.loads(data)
+        offset = end + 1
+    require(offset == len(response))
+    return pins, catalogs
+
+
+def emit_source_pins(repo, manifest_version, revision):
+    require(manifest_version in ("9", "10") and re.fullmatch(r"[0-9a-f]{40}", revision) is not None)
+    require(git_bytes(repo, ["rev-parse", "--verify", "--end-of-options", revision + "^{commit}"])
+            == revision.encode("ascii") + b"\n")
+    first_pins, catalogs = committed_sources(repo, revision, set(CATALOG_PATHS))
+    selected = catalog_source_pins(catalogs)
+    for name, expected in selected.items():
+        require(type(name) is str and re.fullmatch(r"[A-Za-z0-9_@.+/-]{1,512}", name) is not None
+                and all(part not in ("", ".", "..") for part in name.split("/"))
+                and type(expected["bytes"]) is int and 0 <= expected["bytes"] <= 1048576
+                and type(expected["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", expected["sha256"]) is not None)
+    tracked = ACCEPTANCE_SOURCE_PINS.union(
+        {"package-lock.json"}, (name for name in selected if not name.startswith("node_modules/")),
+    )
+    if manifest_version == "10":
+        tracked = tracked.union(FUNDING_SPV_SOURCE_PINS)
+    require(len(tracked.union(selected)) <= 1024)
+    pins, _ = committed_sources(repo, revision, tracked)
+    require(all(pins[path] == first_pins[path] for path in CATALOG_PATHS))
+    for name, expected in selected.items():
+        if name.startswith("node_modules/"):
+            pins[name] = expected
+        else:
+            require(pins[name] == expected)
+    return [{"path": path, **pins[path]} for path in sorted(pins)]
+
+
 
 def fixture_paths(scratch, data):
     # A future approved synthetic fixture may only select databases inside
@@ -901,6 +982,12 @@ def read_installation(scratch, manifest_path):
 
 
 def main():
+    if sys.argv[1:2] == ["--emit-source-pins"]:
+        require(len(sys.argv) == 4)
+        repo = Path(__file__).resolve().parents[1]
+        rows = emit_source_pins(repo, sys.argv[2], sys.argv[3])
+        print(canonical_line(rows).decode("utf-8"), end="")
+        return
     require(len(sys.argv) == 3 and sys.argv[1] in ("--check-installation", "--execute-candidate"))
     check_only = sys.argv[1] == "--check-installation"
     require(check_only or sys.platform == "linux")
@@ -1078,7 +1165,9 @@ if __name__ == "__main__":
         main()
     except Exception:
         # Raw data, private paths, credentials, proofs and exception text stay private.
-        marker = ("API_CREDIT_INSTALLATION_CHECK_REFUSED" if sys.argv[1:2] == ["--check-installation"]
-                  else "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN")
+        marker = {
+            "--check-installation": "API_CREDIT_INSTALLATION_CHECK_REFUSED",
+            "--emit-source-pins": "API_CREDIT_SOURCE_PIN_SELECTION_REFUSED",
+        }.get(sys.argv[1] if len(sys.argv) > 1 else "", "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN")
         print(marker, file=sys.stderr)
         sys.exit(1)

@@ -272,6 +272,23 @@ bounded semantic conflicts may close once and still withhold the result.
 
 ## Future managed invocation
 
+Generate the `sourcePins` array from a reviewed full Git commit ID. Use
+manifest version 9 for the regular run or 10 to include the retained SPV
+observer's three source files.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --emit-source-pins 10 "$REVIEWED_COMMIT"
+```
+
+The command reads committed Git blobs, pins the dependency lockfile, checks
+the application files against both catalogs and carries forward the catalogs'
+expected package digests.
+Use its JSON array as `sourcePins` in the private manifest. Node and fixture
+pins still come from their independently selected inputs. Generate the source
+array before staging the dependencies and fixture files. The installation
+check below verifies the actual package files after staging.
+
 Use the prepared private manifest to check the installed package files, source
 files and selected Node binary by byte count and SHA-256 before preparing a
 launch. The check shares the runner's installation validation and can run on

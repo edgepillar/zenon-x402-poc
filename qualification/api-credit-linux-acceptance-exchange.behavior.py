@@ -949,6 +949,39 @@ class ExchangeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scope["verify_sources"](Path("/repo"), pins)
 
+    def test_emitted_pins_match_the_launch_selection_and_refuse_catalog_drift(self):
+        scope = runpy.run_path(str(HARNESS))
+        repo = Path("/declared-repo")
+        revision = "a" * 40
+        required = scope["ACCEPTANCE_SOURCE_PINS"] | {"package-lock.json"}
+        spv = scope["FUNDING_SPV_SOURCE_PINS"]
+        catalog_paths = scope["CATALOG_PATHS"]
+        entry = scope["ENTRY"]
+        package = "node_modules/example/package.json"
+        sources = {name: name.encode() for name in required | spv | {package}}
+        catalog_rows = [{"path": name, **scope["pin"](sources[name])} for name in (entry, package)]
+        for catalog in catalog_paths:
+            sources[catalog] = scope["canonical_line"]({"version": 1, "rows": catalog_rows})
+
+        def read_commit(selected_repo, selected_revision, paths):
+            self.assertEqual((selected_repo, selected_revision), (repo, revision))
+            self.assertNotIn(package, paths)
+            return ({name: scope["pin"](sources[name]) for name in paths},
+                    {name: json.loads(sources[name]) for name in paths if name in catalog_paths})
+
+        with patch.dict(scope["emit_source_pins"].__globals__, {
+            "git_bytes": Mock(return_value=(revision + "\n").encode()),
+            "committed_sources": read_commit,
+            "checked": lambda path, cap: sources[str(path.relative_to(repo))],
+        }):
+            for version, extras in (("9", frozenset()), ("10", spv)):
+                rows = scope["emit_source_pins"](repo, version, revision)
+                self.assertEqual([row["path"] for row in rows], sorted(required | extras | {package}))
+                scope["verify_sources"](repo, rows, extras)
+            sources[entry] += b" "
+            with self.assertRaises(ValueError):
+                scope["emit_source_pins"](repo, "10", revision)
+
     def test_installation_check_shares_the_launch_pins_and_returns_before_fixture_or_process_access(self):
         scope = runpy.run_path(str(HARNESS))
         scratch = Path("/synthetic")
