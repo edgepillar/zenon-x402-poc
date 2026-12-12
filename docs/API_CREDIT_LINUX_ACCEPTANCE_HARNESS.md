@@ -353,12 +353,14 @@ architectures supported by the RPC server and ledger probe, and requires a
 binary that matches the host when running on Linux. It also encodes the exact
 preflight request, rejects invalid UTF-8 or a request above the 16 MiB wire
 cap, and reports its encoded length as `preflightPayloadBytes`. The runner
-also encodes the observer preparation, service refusal and ledger envelopes
-with their maximum deadline field and checks the child input limits of
+also encodes the observer preparation, service refusal and ledger inputs once
+and calculates their sizes with the maximum deadline field. It checks the
+child input limits of
 2 MiB, 9 MiB and 9 MiB, respectively. The `maximumProbePayloadBytes` field
 records these upper bounds for the selected inputs. Both ledger observations
-use the same input and limit. At launch the runner inserts the remaining
-opening budget after reserving the probe files and checking any provider peer.
+use the same serialized selection and input limit. At launch the runner
+inserts the remaining opening budget after reserving the probe files and
+checking any provider peer.
 The runner requires 106 buyer command frames,
 105 reply frames and one recovery frame. Each frame is an LF-terminated UTF-8
 JSON object with unique member names. The buyer command count, line sizes and

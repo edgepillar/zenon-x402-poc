@@ -446,11 +446,12 @@ def encode_probe_selection(selection):
     return json.dumps(selection, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def encode_probe_payload(stage, selection_bytes, maximum_open_ms):
+def probe_payload_parts(stage, selection_bytes, maximum_open_ms):
     require(type(maximum_open_ms) is int and 1 <= maximum_open_ms <= 120000)
     prefix = b'{"version":1,"maximumOpenMs":%d,"selection":' % maximum_open_ms
-    require(len(prefix) + len(selection_bytes) + 1 <= PROBE_INPUT_CAPS[stage])
-    return b"".join((prefix, selection_bytes, b"}"))
+    parts = (prefix, selection_bytes, b"}")
+    require(sum(map(len, parts)) <= PROBE_INPUT_CAPS[stage])
+    return parts
 
 
 def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None):
@@ -461,10 +462,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                 SPV_STAGE: (SPV_ENTRY, "--observe")}
     require(stage in commands)
     require((peer is not None) == (stage in ("service-negatives", "observer-preparation")))
-    require(time.monotonic() < deadline)
-    if stage in PROBE_INPUT_CAPS:
-        payload = encode_probe_selection(payload)
-    require(time.monotonic() < deadline)
+    require(type(payload) is bytes and time.monotonic() < deadline)
     report = dict(status="UNKNOWN", pid=None, signalsSent=0, childExit=None, childObservedLive=None,
                   launchEntered=False, launchReturned=False, inputPipeClosedEarly=False, outputEOF=False)
     child = None
@@ -483,7 +481,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                 peer.require_running()
             if stage in PROBE_INPUT_CAPS:
                 remaining = int((deadline - time.monotonic()) * 1000)
-                payload = encode_probe_payload(stage, payload, remaining)
+                payload = b"".join(probe_payload_parts(stage, payload, remaining))
             require(time.monotonic() < deadline)
             report["launchEntered"] = True
             child = subprocess.Popen([str(node), *commands[stage]], cwd=repo, env=environment,
@@ -1515,12 +1513,14 @@ def main(mark_stage=lambda _stage: None):
     preflight_inputs = {name: data[name] for name in CAPS}
     payload = encode_preflight_payload(preflight_inputs)
     commands, expected = capture_buyer_transcript(data, run_profile["limits"])
-    observer_selection = {key: data[key].decode("utf-8") for key in OBSERVER_INPUT}
-    ledger_selection = {key: data[key].decode("utf-8") for key in PROVIDER_INPUT}
-    negative_selection = {**ledger_selection, "negativeProfile": data["negativeProfile"].decode("utf-8")}
+    observer_selection = encode_probe_selection({key: data[key].decode("utf-8") for key in OBSERVER_INPUT})
+    provider_inputs = {key: data[key].decode("utf-8") for key in PROVIDER_INPUT}
+    ledger_selection = encode_probe_selection(provider_inputs)
+    negative_selection = encode_probe_selection({**provider_inputs, "negativeProfile": data["negativeProfile"].decode("utf-8")})
+    del provider_inputs
     # The actual remaining time cannot lengthen the encoded deadline field.
     probe_payload_bytes = {
-        stage: len(encode_probe_payload(stage, encode_probe_selection(selection), manifest["totalMs"]))
+        stage: sum(map(len, probe_payload_parts(stage, selection, manifest["totalMs"])))
         for stage, selection in (("observer-preparation", observer_selection),
                                  ("service-negatives", negative_selection), ("ledger-before", ledger_selection))
     }
