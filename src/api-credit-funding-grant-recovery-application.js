@@ -9,6 +9,9 @@ import { captureApiCreditFundingGrantRecoveryProfile, projectApiCreditFundingGra
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,K=Reflect.ownKeys,O=Object.hasOwn,A=Reflect.apply;
 const NP=Promise,PP=NP.prototype,THEN=D(PP,'then'),CTOR=D(PP,'constructor'),SPECIES=D(NP,Symbol.species),HELD=new Set();
+const paymentHashRefusals = new WeakMap();
+const refusalInput = paymentHashRefusals.get.bind(paymentHashRefusals);
+const rememberPaymentHashRefusal = paymentHashRefusals.set.bind(paymentHashRefusals);
 const OPS=['prepareOriginalFunding','commitOriginalFunding','submitOriginalFunding','handoffToService','submitOriginal'];
 function error(){return new TypeError('API_CREDIT_FUNDING_GRANT_RECOVERY_UNAVAILABLE');}
 function fail(){throw error();}
@@ -23,6 +26,25 @@ function safe(p){if(!invariant()||!types.isPromise(p)||types.isProxy(p)||Object.
 function observe(p,yes,no){if(!safe(p))fail();const branch=A(THEN.value,p,[yes,no]);if(!safe(branch))fail();A(THEN.value,branch,[()=>{},()=>{}]);}
 function capability(){let resolve,reject;const promise=new NP((a,b)=>{resolve=a;reject=b;});Object.defineProperty(promise,'constructor',{value:NP});A(THEN.value,promise,[()=>{},()=>{}]);return {promise,resolve,reject};}
 function rejected(){const c=capability();c.reject(error());return c.promise;}
+
+/** Only the exact input refused at the funded public handoff boundary matches. */
+export function isApiCreditHandoffPaymentHashRefusal(reason, input) {
+  return arguments.length === 2 && input !== undefined && refusalInput(reason) === input;
+}
+
+function differsOnlyByPaymentHash(input, retained, paymentHash) {
+  const request = fields(input, ['originalPayment', 'selectedGrantId', 'paymentRequiredHeader']);
+  const original = fields(request.originalPayment, ['resourceUrl', 'serializedCheckpoint', 'expectedPins']);
+  const pins = fields(original.expectedPins, ['binding', 'digests']);
+  const binding = fields(pins.binding, ['requestId', 'paymentHash', 'origin', 'contextId']);
+  if (typeof binding.paymentHash !== 'string' || !/^[0-9a-f]{64}$/.test(binding.paymentHash)
+      || binding.paymentHash === paymentHash) return false;
+  // The existing public decoder must accept every other part of this input.
+  const corrected = { ...request, originalPayment: { ...original,
+    expectedPins: { ...pins, binding: { ...binding, paymentHash } } } };
+  const checked = captureOriginalFundingServiceHandoffRequest(corrected, retained);
+  return /^grant_[0-9a-f]{64}$/.test(checked.selectedGrantId);
+}
 
 /** Put the already-created original grant-query proof under the selected
  * spending owner's custody BEFORE checkpoint commit and first funding send.
@@ -108,7 +130,7 @@ function createApplication(configuration,purchased,nonDp=false){
             ||data(view,'publicOperationActive')!==false)fail();
         active=false;out.resolve(value);
       }catch{bad();}
-    },bad);}catch{active=false;out.reject(error());}
+    },bad);}catch(reason){active=false;out.reject(isApiCreditHandoffPaymentHashRefusal(reason,input)?reason:error());}
     return out.promise;
   }
   function delegate(name,input,after=value=>value){
@@ -154,8 +176,17 @@ function createApplication(configuration,purchased,nonDp=false){
     if(!purchased)return delegate('handoffToService',input);
     if(!fundingReturned||retained===null||querySelection===null||handoffClaimed)fail();
     const checkpoint=restoreOriginalPaymentCheckpoint(prepared,selected.expectedPins);
-    const checked=captureOriginalFundingServiceHandoffRequest(input,F({resourceUrl:c.fundingResourceUrl,
-      serializedCheckpoint:prepared,paymentRequiredHeader:checkpoint.originalBytes.paymentRequirements}));
+    const original=F({resourceUrl:c.fundingResourceUrl,
+      serializedCheckpoint:prepared,paymentRequiredHeader:checkpoint.originalBytes.paymentRequirements});
+    let checked;
+    try {
+      checked = captureOriginalFundingServiceHandoffRequest(input, original);
+    } catch (reason) {
+      if (!differsOnlyByPaymentHash(input, original, checkpoint.binding.paymentHash)) throw reason;
+      const refusal = error();
+      rememberPaymentHashRefusal(refusal, input);
+      throw refusal;
+    }
     if(!/^grant_[0-9a-f]{64}$/.test(checked.selectedGrantId))fail();
     const request=F({originalPayment:checked.originalPayment,selectedGrantId:checked.selectedGrantId,paymentRequiredHeader:checked.paymentRequiredHeader});
     // All external originals, pins and grant shape are admitted before the

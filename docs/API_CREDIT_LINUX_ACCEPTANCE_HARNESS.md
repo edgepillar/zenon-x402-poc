@@ -98,8 +98,9 @@ Only a zero exit, complete matching output, EOF and the existing clean CLI
 status allow the first fixed provider-ledger probe. That separate process
 opens the existing service ledger through `ServiceCreditSqliteStore.openExistingReadOnly`.
 Its `getDurableLedgerSnapshot` method reads both histories in one deferred
-SQLite transaction and projects them from the same revision. One original
-grant, 100 distinct successful request/execution
+SQLite transaction and projects them from the same revision. The parent
+checks the provider ledger's selection digest against preflight in both
+probes. One original grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
 No claimed request count is substituted for those persisted records.

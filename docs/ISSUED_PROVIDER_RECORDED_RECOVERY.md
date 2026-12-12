@@ -16,12 +16,13 @@ Digest generation produces a pin candidate, not authentication or authority.
 Do not obtain independent trust by copying a digest from the same untrusted row.
 
 The caller supplies the already opened, explicit official-custody intake store
-and service store. The native binding captures the actual intake reader for the
-restored backend and local original-grant admission. One joined SELECT observes
-the complete BOUND row and official outcome from the same committed intake
-snapshot without taking a writer reservation. Both digests are fixed for the
-root's lifetime. The reader holds no custody CAS, issuer, SDK, continuation or
-borrowed-store close capability. Changed, missing, opaque or asynchronous
+and service store. Native startup checks, the restored backend and local
+original-grant admission share the same intake reader. Each read uses one
+joined SELECT for the BOUND row and official outcome from the same committed
+snapshot without taking a writer reservation. The reader fetches at most two
+rows and refuses an intake with more than one BOUND original. Both digests are
+fixed for the root's lifetime. The reader holds no custody CAS, issuer, SDK,
+continuation or borrowed-store close capability. Changed, missing, opaque or asynchronous
 replies retain HELD state without a replacement opening or late repair. The
 controller checks the same history before HTTP processing and around
 committed-grant admission.
