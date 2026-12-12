@@ -2919,8 +2919,8 @@
     },
     {
       "path": "src/service-credit-recovery-inspect-cli.js",
-      "bytes": 16554,
-      "sha256": "1eb654e19ef80300a3be1d1930aea73395e30e84d1969014d26aaa9272dbf5c9",
+      "bytes": 16697,
+      "sha256": "b8765f1a220523aadc96ec4c048954028db90c67a50eff8148aac13a650c9978",
       "format": "module"
     },
     {
@@ -2931,8 +2931,8 @@
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 93087,
-      "sha256": "129c42b7c39d8408408147c856b6140f945ff41b56f091181496af72f76e5b04",
+      "bytes": 96716,
+      "sha256": "bc3dd78be1376ad846cd97ff7afb1a743ca5aa480851a125d58203bfca934cdc",
       "format": "module"
     },
     {
