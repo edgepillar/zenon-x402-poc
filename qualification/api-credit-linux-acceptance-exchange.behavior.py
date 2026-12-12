@@ -425,7 +425,14 @@ class ExchangeTests(unittest.TestCase):
         argv = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
                 "--manifest-sha256", pin(raw)["sha256"]]
         read = Mock(side_effect=lambda path, *_: contents[path.name])
-        stat_file = Mock(side_effect=lambda path, *_: SimpleNamespace(st_size=private_sizes[path.name]))
+        rpc_names = {files["rpcFixture"], files["rpcTls"]}
+        mode_overrides = {}
+
+        def fixture_stat(path, *_):
+            size = private_sizes[path.name] if path.name in private_sizes else len(contents[path.name])
+            return SimpleNamespace(st_size=size, st_mode=stat.S_IFREG | mode_overrides.get(path.name, 0o600))
+
+        stat_file = Mock(side_effect=fixture_stat)
         check_paths, check_sources, launch, save = (Mock() for _ in range(4))
         stdout = io.StringIO()
         selected_sys = SimpleNamespace(argv=argv, platform="darwin")
@@ -463,7 +470,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertTrue(report["runtimeElfHeaderChecked"])
             self.assertTrue(report["privateFixtureMetadataChecked"])
             self.assertFalse(report["privateFixtureContentsChecked"])
-            self.assertEqual({call.args[0].name for call in stat_file.call_args_list}, set(private_sizes))
+            self.assertEqual({call.args[0].name for call in stat_file.call_args_list}, set(private_sizes) | rpc_names)
             self.assertEqual({call.args[0].name for call in read.call_args_list}, set(contents))
             check_sources.assert_called_once_with(repo, rows)
             check_paths.assert_called_once_with(scratch, text_inputs)
@@ -481,6 +488,14 @@ class ExchangeTests(unittest.TestCase):
             selected_sys.platform = "linux"
             for mode in ("--check-candidate", "--execute-candidate"):
                 argv[1] = mode
+                for name in sorted(rpc_names):
+                    with self.subTest(mode=mode, file=name):
+                        mode_overrides[name] = 0o2600
+                        read.reset_mock()
+                        with self.assertRaises(ValueError):
+                            main()
+                        read.assert_called_once_with(scratch / "manifest.private.json", scope["MANIFEST_CAP"], True)
+                        del mode_overrides[name]
                 with self.subTest(mode=mode, refusal="wire cap"), \
                         patch.dict(main.__globals__, {"PREFLIGHT_INPUT_CAP": len(preflight_bytes) - 1}), \
                         self.assertRaises(ValueError):
@@ -648,6 +663,37 @@ class ExchangeTests(unittest.TestCase):
                 prepare(repo, selection)
             for operation in (runtime, file_read, launch):
                 operation.assert_not_called()
+
+    def test_rpc_launcher_refuses_an_opened_descriptor_with_multiple_links(self):
+        scope = runpy.run_path(str(HARNESS))
+        rpc_type = scope["RpcFixtureProcess"]
+        pin = {"bytes": 64, "sha256": "a" * 64}
+        scratch = Path("/owned")
+        fixture = rpc_type(scratch, 10, pin, {"/": 1})
+        files = {}
+        info = SimpleNamespace(st_dev=1, st_ino=2, st_uid=3, st_mode=stat.S_IFREG | 0o600,
+                               st_size=64, st_mtime_ns=4, st_nlink=1)
+        checked_stat = Mock(return_value=info)
+        opened, closed, launch = Mock(return_value=5), Mock(), Mock()
+        port = SimpleNamespace(open=opened, close=closed,
+                               fstat=lambda _fd: SimpleNamespace(**{**vars(info), "st_nlink": 2}),
+                               O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)
+        with patch.dict(rpc_type.start.__globals__, {
+                "checked_stat": checked_stat, "os": port, "subprocess": SimpleNamespace(Popen=launch),
+                "fresh_file": lambda path: capture_file(files, path.name),
+        }):
+            try:
+                with self.assertRaises(ValueError):
+                    fixture.start("node", Path("/repo"), scratch, {}, [], {}, {"rpcFixture": pin, "rpcTls": pin})
+            finally:
+                fixture.dispose()
+        checked_stat.assert_called_once_with(scratch / "rpc-fixture.json", scope["CAPS"]["rpcFixture"], True)
+        opened.assert_called_once_with(scratch / "rpc-fixture.json", port.O_NOFOLLOW | port.O_NONBLOCK)
+        closed.assert_called_once_with(5)
+        launch.assert_not_called()
+        report = json.loads(files["rpc-fixture.process.private.json"])
+        self.assertEqual(report["status"], "UNKNOWN")
+        self.assertFalse(report["launchEntered"])
 
     def simulate_rpc(self, chunks, exit_code=0):
         rpc_type = runpy.run_path(str(HARNESS))["RpcFixtureProcess"]

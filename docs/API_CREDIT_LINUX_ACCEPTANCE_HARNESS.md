@@ -491,6 +491,9 @@ and from the provider's service port. The reviewed fixture pin is
 checked before the public-offer refusal process or either application launch.
 The runner starts one fixed fixture child with the verified transcript and a
 separate, independently pinned RPC TLS frame on private, regular descriptors.
+The file check and the launcher both reject special permission bits on these
+two inputs. The launcher checks the identity and single link of each opened
+descriptor before passing it to the child.
 The child rechecks both byte pins before binding the numeric loopback listeners.
 The parent's exact readiness frame must match before journal initialization or
 provider launch. After the buyer observes BOUND, the parent requires the full

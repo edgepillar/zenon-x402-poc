@@ -26,6 +26,7 @@ CAPS = {"runProfile": 262144, "commands": 2097152, "runReplies": 2097152,
         "negativeProfile": 8192, "offerRefusalProfile": 8192, "observerPreparation": 262144,
         "rpcFixture": 4194304}
 PRIVATE_FIXTURE_SIZES = {"credential": (32, 32), "providerTls": (1, 131080), "rpcTls": (1, 131080)}
+RPC_DESCRIPTOR_CAPS = {"rpcFixture": CAPS["rpcFixture"], "rpcTls": PRIVATE_FIXTURE_SIZES["rpcTls"][1]}
 FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
          "runReplies": "run-replies.jsonl", "recoveryProfile": "recovery-profile.json",
          "recoveryReply": "recovery-reply.jsonl", "ledgerProfile": "ledger-profile.json", "signerProfile": "signer-profile.json", "credential": "credential.bin",
@@ -207,6 +208,12 @@ def checked_stat(path, cap, private):
     if private:
         require(s.st_mode & 0o077 == 0)
     return s
+
+
+def check_rpc_descriptor_file(path, cap, expected):
+    info = checked_stat(path, cap, True)
+    require(info.st_size == expected["bytes"] and info.st_mode & 0o7000 == 0)
+    return info
 
 
 def checked(path, cap, private=False):
@@ -618,13 +625,14 @@ class RpcFixtureProcess:
                 for name in self.log_caps}
         with ExitStack() as inputs:
             descriptors = {}
-            for name, cap in (("rpcFixture", CAPS["rpcFixture"]), ("rpcTls", PRIVATE_FIXTURE_SIZES["rpcTls"][1])):
+            for name, cap in RPC_DESCRIPTOR_CAPS.items():
                 path = scratch / FILES[name]
-                info = checked_stat(path, cap, True)
-                require(info.st_size == fixtures[name]["bytes"] and info.st_mode & 0o7077 == 0)
+                info = check_rpc_descriptor_file(path, cap, fixtures[name])
                 fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 inputs.callback(os.close, fd)
-                require(3 <= fd <= 1023 and identity(os.fstat(fd)) == identity(info))
+                require(3 <= fd <= 1023)
+                actual = os.fstat(fd)
+                require(actual.st_nlink == 1 and identity(actual) == identity(info))
                 descriptors[name] = fd
             verify_sources(repo, source_pins)
             require(binary_pin(node) == runtime_pin and time.monotonic() < self.deadline)
@@ -1334,8 +1342,11 @@ def prepare_candidate_manifest(repo, selection):
 
 def read_fixture_inputs(scratch, pins):
     require_fixture_pins(pins)
+    for name, cap in RPC_DESCRIPTOR_CAPS.items():
+        check_rpc_descriptor_file(scratch / FILES[name], cap, pins[name])
     for name, (_, maximum) in PRIVATE_FIXTURE_SIZES.items():
-        require(checked_stat(scratch / FILES[name], maximum, True).st_size == pins[name]["bytes"])
+        if name not in RPC_DESCRIPTOR_CAPS:
+            require(checked_stat(scratch / FILES[name], maximum, True).st_size == pins[name]["bytes"])
     data = {}
     for name, cap in CAPS.items():
         value = checked(scratch / FILES[name], cap, True)
