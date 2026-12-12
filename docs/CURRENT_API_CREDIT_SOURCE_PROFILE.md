@@ -35,7 +35,28 @@ Exit 0 reports matched baseline inputs, exit 2 reports observed drift and
 exit 1 reports an incomplete or refused observation. The comparison opens
 no installed package files and runs no application or qualification program.
 
-## Prepare a source observation for review
+## Check an intermediate source commit
+
+Pass the full commit ID of an intermediate stack revision to check its Git
+blobs using the committed source observation at `HEAD` as the template.
+
+```sh
+node scripts/check-current-api-credit-baseline.mjs --check-candidate CANDIDATE_COMMIT
+```
+
+The command checks the candidate catalogs, admission declarations and
+selected sources. It emits a JSON report with the candidate and template
+identities and the digest of the prospective source observation. Exit 0
+means the selected candidate inputs match. Exit 2 reports drift in the
+selected inputs. Exit 1 reports an incomplete or refused check.
+
+Keep the published observation through the intermediate stack.
+`publicationRefreshRequired` reports whether the selected pins changed.
+Review and commit the updated observation at the final integration step
+when the pins change. The candidate report covers Git source bytes and
+leaves the committed publication and runtime qualification open.
+
+## Prepare a source observation for publication
 
 After reviewing the candidate source and its two catalogs, pass the full
 candidate commit ID to the Git verifier in observation mode.
