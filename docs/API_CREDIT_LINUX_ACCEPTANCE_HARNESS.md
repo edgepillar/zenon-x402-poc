@@ -338,7 +338,9 @@ Before the full Linux run, qualify the four SQLite ownership paths with
 [`sqlite-open-state-native-smoke.mjs`](../qualification/sqlite-open-state-native-smoke.mjs)
 in a separately approved managed task with a fresh private scratch. It uses
 four new synthetic databases and performs two consecutive read-only
-inspections per store. The intake starts empty and must return its exact
+inspections per store. After each close it checks the database's identity,
+size and modification metadata and verifies that its directory still
+contains only the selected database. The intake starts empty and must return its exact
 missing-record code after both close attempts. This standalone source
 candidate remains unexecuted.
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import process from 'node:process';
 
@@ -23,6 +23,15 @@ async function run() {
     return { allowedRoot, databasePath: join(allowedRoot, 'state.sqlite') };
   }
 
+  function fileGeneration({ allowedRoot, databasePath }) {
+    assert.deepEqual(readdirSync(allowedRoot), ['state.sqlite']);
+    const file = lstatSync(databasePath, { bigint: true });
+    assert.ok(file.isFile() && file.dev === info.dev && file.uid === info.uid && file.nlink === 1n
+      && (file.mode & 0o7777n) === 0o600n && file.size > 0n);
+    // A read can update atime. Identity, size and modification times must match.
+    return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs];
+  }
+
   stage = 'SPENDING_IMPORT';
   const {
     openOriginalFundingSpendingGrantRecoveryFileOwner,
@@ -44,6 +53,7 @@ async function run() {
   writer.revoke();
   writer.close();
   stage = 'SPENDING_REOPEN';
+  const spendingGeneration = fileGeneration(spending);
   for (let attempt = 0; attempt < 2; attempt++) {
     const reader = openOriginalFundingSpendingInspectionFileOwner({
       allowedRoot: spending.allowedRoot, filePolicy, storageProfile: { ...spendingSetup, mode: 'OPEN_EXISTING', ownerToken },
@@ -53,6 +63,7 @@ async function run() {
     reader.close();
     assert.equal(reader.inspect().lifecycle, 'CLOSED');
     assert.equal(reader.inspect().databaseOpen, false);
+    assert.deepEqual(fileGeneration(spending), spendingGeneration);
   }
 
   stage = 'PAYER_IMPORT';
@@ -66,6 +77,7 @@ async function run() {
       serviceResourceUrl: 'https://payer.synthetic.invalid/service-credit/v1/execute' } };
   createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(payer).close();
   stage = 'PAYER_REOPEN';
+  const payerGeneration = fileGeneration(payer);
   for (let attempt = 0; attempt < 2; attempt++) {
     const reader = openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly(payer);
     assert.equal(reader.inspectFundingOriginalLifecycle().databaseOpen, true);
@@ -73,6 +85,7 @@ async function run() {
     const lifecycle = reader.inspectFundingOriginalLifecycle();
     assert.equal(lifecycle.databaseOpen, false);
     assert.equal(lifecycle.quarantined, false);
+    assert.deepEqual(fileGeneration(payer), payerGeneration);
   }
 
   stage = 'LEDGER_IMPORT';
@@ -83,10 +96,12 @@ async function run() {
   const initialLedger = ledgerWriter.load();
   ledgerWriter.close();
   stage = 'LEDGER_REOPEN';
+  const ledgerGeneration = fileGeneration(ledger);
   for (let attempt = 0; attempt < 2; attempt++) {
     const reader = ServiceCreditSqliteStore.openExistingReadOnly(ledger);
     assert.deepEqual(reader.load(), initialLedger);
     reader.close();
+    assert.deepEqual(fileGeneration(ledger), ledgerGeneration);
   }
 
   stage = 'INTAKE_IMPORT';
@@ -98,11 +113,13 @@ async function run() {
   const intake = { ...storage('intake'), ledgerDomain: 'synthetic.intake', maxChallenges: 1 };
   createZenonFundingIntakeOfficialCustodySqliteStore(intake).close();
   stage = 'INTAKE_REOPEN';
+  const intakeGeneration = fileGeneration(intake);
   // An empty intake yields MISSING after each read and successful close.
   // A failed rollback or close would instead leave the owner held.
   for (let attempt = 0; attempt < 2; attempt++) {
     assert.throws(() => readExistingZenonFundingIntakeOfficialSnapshot(intake),
       { code: 'ZENON_FUNDING_INTAKE_STORE_MISSING' });
+    assert.deepEqual(fileGeneration(intake), intakeGeneration);
   }
 }
 
