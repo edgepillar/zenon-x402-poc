@@ -353,6 +353,14 @@ function inspectStoredResponse(store, request, payment) {
   }));
 }
 
+function originalFunding(activation) {
+  const { transactionId, network, chainProfile, asset, amount, payee, offerId, offerVersion, holderId,
+    capabilityCommitment, paymentResourceDigest, paymentRequirementDigest, paymentIntentDigest,
+    grantFundingCommitment } = activation;
+  return { transactionId, network, chainProfile, asset, amount, payee, offerId, offerVersion, holderId,
+    capabilityCommitment, paymentResourceDigest, paymentRequirementDigest, paymentIntentDigest, grantFundingCommitment };
+}
+
 async function issuedLedgerFixture(inode) {
   const { createApiCreditLinuxProviderProfile } = await import('../qualification/api-credit-linux-provider.fixture.mjs');
   const { purchaseExpectationFixture } = await import('../qualification/api-credit-purchase-expectation.fixture.mjs');
@@ -456,6 +464,97 @@ test('recorded funding must match the grant even when its own ledger is internal
   assert.throws(() => match(undefined), refusal);
 });
 
+test('stopped history separates payments and identical request IDs across holders', async t => {
+  const { issued, issuedActivation } = await issuedLedgerFixture(277n);
+  let now = issuedActivation.expiresAt - 1;
+  const model = new InMemoryServiceCreditModel({ now: () => now, deriveCost });
+  model.registerOffer(issued.offer);
+  const other = {
+    ...issuedActivation, sourceSettlementId: 'other.payment', transactionId: 'zenontx:' + '2'.repeat(64),
+    holderId: 'other.holder', payer: 'other.holder', capabilityCommitment: 'sha256:' + '5'.repeat(64),
+  };
+  const grants = [issuedActivation, other].map(activation => model.activateGrantFromTrustedRecord(activation));
+  const keys = grants.map(({ grantId }) => ({ grantId, requestId: 'shared' }));
+  for (const key of keys) {
+    model.reserveRequest({
+      ...key, modelVersion: 1, method: 'POST', routeId: 'service-credit.execute.v1',
+      canonicalBodyDigest: 'sha256:' + createHash('sha256').update('').digest('hex'),
+      selectedContentType: 'application/json', maxCostUnits: 1,
+    });
+    model.beginExecution(key);
+    model.completeExecution({ ...key, cachedResult: {
+      statusCode: 200, contentType: 'application/json', resultCode: key.grantId,
+    } });
+  }
+  model.revokeGrant({ grantId: grants[0].grantId });
+  now++;
+  assert.equal(model.getGrant(grants[1].grantId).lifecycle, 'EXPIRED');
+  const state = model.exportState();
+  const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
+  const trace = useDatabase({ state });
+  const reader = Store.openExistingReadOnly(configuration('histories', 277n));
+  try {
+    for (const [i, input] of [issuedActivation, other].entries()) {
+      const query = originalFunding(input);
+      const history = reader.readOriginalFundingGrant(query);
+      assert.deepEqual(history, model.readOriginalFundingGrant(query));
+      assert.equal(history.record.storedLifecycle, i ? 'EXPIRED' : 'REVOKED');
+      assert.equal(history.record.consumedUnits, 1);
+      assert.deepEqual(reader.getActivation(grants[i].activationId), model.getActivation(grants[i].activationId));
+      assert.deepEqual(reader.getRequest(keys[i]), model.getRequest(keys[i]));
+      assert.equal(reader.getRequest(keys[i]).cachedResult.resultCode, grants[i].grantId);
+      const foreign = grants[1 - i];
+      for (const change of [
+        { transactionId: foreign.transactionId }, { capabilityCommitment: foreign.capabilityCommitment },
+        { holderId: foreign.holderId }, { transactionId: 'zenontx:' + '3'.repeat(64) },
+        { paymentIntentDigest: 'sha256:' + '8'.repeat(64) }, { amount: '300' },
+        { chainProfile: { ...query.chainProfile, chainIdentifier: '12345' } },
+      ]) {
+        const changed = { ...query, ...change };
+        const missing = reader.readOriginalFundingGrant(changed);
+        assert.equal(missing.status, 'NOT_RECORDED');
+        assert.deepEqual(missing, model.readOriginalFundingGrant(changed));
+      }
+    }
+    assert.equal(reader.getRequest({ ...keys[0], requestId: 'absent' }), null);
+    assert.equal(reader.getActivation('constructor'), null);
+    assert.equal(reader.getOffer({ offerId: issued.offer.offerId, offerVersion: 999 }), null);
+    assert.throws(() => reader.getGrant(grants[0].grantId), { code: 'SERVICE_CREDIT_STORE_READ_ONLY' });
+    assert.deepEqual(reader.load().state, state);
+    assert.equal(restores.callCount(), 1);
+    assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+  } finally { reader.close(); }
+});
+
+test('stopped key errors follow the model contract and never mask a failed read commit', () => {
+  let getters = 0;
+  const bad = [
+    ['getOffer', { offerId: 'offer', offerVersion: 0 }],
+    ['getRequest', { requestId: 'request', get grantId() { getters++; return 'ignored'; } }],
+    ['getActivation', 'not an ID'],
+    ['readOriginalFundingGrant', { transactionId: 'partial' }],
+  ];
+  const failAt = [];
+  const trace = useDatabase({ failAt });
+  const reader = Store.openExistingReadOnly(configuration('lookup-errors', 278n));
+  const model = new InMemoryServiceCreditModel({ deriveCost });
+  try {
+    for (const [method, input] of bad) {
+      const failure = { name: 'ServiceCreditModelError', code: 'INVALID_INPUT' };
+      assert.throws(() => model[method](input), failure);
+      assert.throws(() => reader[method](input), failure);
+      assert.deepEqual(trace.slice(-2), ['BEGIN', 'COMMIT']);
+    }
+    assert.equal(getters, 0);
+    assert.equal(reader.getRequest(Object.assign(Object.create(null), { grantId: 'g', requestId: 'r' })), null);
+    failAt.push('COMMIT');
+    assert.throws(() => reader.readOriginalFundingGrant({}), { code: 'SERVICE_CREDIT_STORE_COMMIT_FAILED' });
+    assert.throws(() => reader.load(), { code: 'SERVICE_CREDIT_STORE_CLOSED' });
+    assert.deepEqual(trace.slice(-4), ['BEGIN', 'COMMIT', 'ROLLBACK', 'close']);
+  } finally { reader.close(); }
+  assert.equal(trace.filter(event => event === 'close').length, 1);
+});
+
 test('issued receipt pricing and execution charge 100 originals once and verify history on reopen', async t => {
   const fixture = await issuedLedgerFixture(273n);
   const { issued, admission: selection, payment } = fixture;
@@ -542,8 +641,21 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
     assert.deepEqual(stopped.load(), before.ledger);
     assert.equal(stopped.getMetadata().revision, before.ledger.revision);
     assert.deepEqual(stopped.getDurableExecutionSnapshot(), before.execution);
+    const funding = originalFunding(activation);
+    const { grantId, activationId, offerId, offerVersion } = grant;
+    assert.deepEqual(stopped.getOffer({ offerId, offerVersion }), issued.offer);
+    assert.deepEqual(stopped.getActivation(activationId), { ...activation, activationId });
     for (let id = 100; id > 0; id--) {
       const input = runInput(id);
+      // Recorded delivery reads the grant and the request separately. Both
+      // must belong to the same immutable generation as the receipt lookup.
+      const history = stopped.readOriginalFundingGrant(funding);
+      assert.equal(history.record.grantId, grantId);
+      assert.equal(history.record.consumedUnits, 100);
+      assert.equal(history.mayDispatchService, false);
+      const saved = stopped.getRequest({ grantId, requestId: input.request.requestId });
+      assert.deepEqual(saved.cachedResult, results.get(input.request.requestId));
+      assert.ok(Object.isFrozen(saved.cachedResult));
       const result = inspectStoredResponse(stopped, input.request, payment);
       assert.deepEqual(result.cachedResult, results.get(input.request.requestId));
       assert.equal(result.mayDispatchService, false);
@@ -551,9 +663,9 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
     const replay = stopped.readDurableExecutionPreparation({ ...runInput(1), expectedRevision: before.ledger.revision });
     assert.equal(replay.disposition, 'UNCHANGED');
     assert.deepEqual(replay.request.cachedResult, results.get('request.1'));
-    assert.deepEqual(observations.slice(from), Array.from({ length: 105 }, () => ['BEGIN', 'COMMIT']).flat());
+    assert.deepEqual(observations.slice(from), Array.from({ length: 307 }, () => ['BEGIN', 'COMMIT']).flat());
     assert.deepEqual(calls, effects);
-    assert.equal(rowReads, 106);
+    assert.equal(rowReads, 308);
     assert.equal(restores.callCount(), 1);
   } finally { stopped.close(); }
 
@@ -586,9 +698,11 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
   const readStart = reads.length;
   const first = runInput(requests[0].requestId.slice('request.'.length));
   const wrong = runInput(requests.at(-1).requestId.slice('request.'.length));
+  const wrongKey = { grantId: grant.grantId, requestId: wrong.request.requestId };
   const expectedRevision = execution.revision;
   try {
     assert.deepEqual(inspectStoredResponse(reader, first.request, payment).cachedResult, requests[0].cachedResult);
+    assert.throws(() => reader.getRequest(wrongKey), mismatch);
     assert.throws(() => inspectStoredResponse(reader, wrong.request, payment), mismatch);
     assert.throws(() => reader.getOriginalRequestExecutionSnapshot({ ...wrong.request, maxCostUnits: 2 }),
       { code: 'REQUEST_ID_CONFLICT' });
@@ -597,9 +711,16 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
     assert.throws(() => reader.readDurableExecutionPreparation({ ...wrong, expectedRevision }), mismatch);
   } finally { reader.close(); }
   assert.deepEqual(reads.slice(readStart), [
-    'BEGIN', 'COMMIT', 'BEGIN', 'ROLLBACK', 'BEGIN', 'ROLLBACK',
+    'BEGIN', 'COMMIT', 'BEGIN', 'ROLLBACK', 'BEGIN', 'ROLLBACK', 'BEGIN', 'ROLLBACK',
     'BEGIN', 'COMMIT', 'BEGIN', 'ROLLBACK', 'close',
   ]);
+  const writable = useDatabase({ readOnly: false, state: ledger.state, ...execution });
+  const current = Store.openExisting(config);
+  try {
+    assert.equal(current.readOriginalFundingGrant(originalFunding(activation)).record.grantId, grant.grantId);
+    assert.throws(() => current.getRequest(wrongKey), mismatch);
+    assert.deepEqual(writable.slice(-4), ['BEGIN', 'COMMIT', 'BEGIN', 'ROLLBACK']);
+  } finally { current.close(); }
   for (const confirmedClose of [true, false]) {
     const reads = useDatabase({
       readOnly: false, state: ledger.state, ...execution, onClose: confirmedClose ? undefined : () => {},
@@ -1325,6 +1446,13 @@ test('live and stopped receipt lookup select the exact offer ID and numeric vers
   useDatabase({ state: ledger.state, ...execution });
   const reader = Store.openExistingReadOnly(options);
   try {
+    for (const offer of ledger.state.offers) {
+      const { offerId, offerVersion } = offer;
+      assert.deepEqual(reader.getOffer({ offerId, offerVersion }), offer);
+    }
+    assert.equal(reader.getOffer({ offerId: 'offer', offerVersion: 9 }), null);
+    const { grantId, requestId } = original.request;
+    assert.deepEqual(reader.getRequest({ grantId, requestId }).cachedResult, cachedResult);
     assert.deepEqual(inspectStoredResponse(reader, original.request).cachedResult, cachedResult);
     const replay = reader.readDurableExecutionPreparation({ ...original, expectedRevision: execution.revision });
     assert.equal(replay.disposition, 'UNCHANGED');
@@ -1357,6 +1485,9 @@ test('a stopped reader binds the entire result history even at an unchanged revi
   for (const lookup of [
     reader => reader.load(), reader => reader.getMetadata(), reader => reader.getDurableExecutionSnapshot(),
     reader => reader.getDurableLedgerSnapshot(), reader => reader.getOriginalRequestExecutionSnapshot(original.request),
+    reader => reader.getOffer({ offerId: 'offer', offerVersion: 1 }),
+    reader => reader.getActivation(ledger.state.grants[0].activationId),
+    reader => reader.readOriginalFundingGrant({}),
     reader => reader.getRequest(key), reader => reader.readDurableExecutionPreparation({
       expectedRevision: execution.revision, ...original,
     }),

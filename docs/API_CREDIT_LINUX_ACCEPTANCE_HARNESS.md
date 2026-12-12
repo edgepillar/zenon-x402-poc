@@ -170,11 +170,20 @@ including the checksum field. A mismatch rolls back the read and quarantines
 the handle even if the revision number is unchanged. Closing the handle
 drops the view. Writable connections continue to read the current revision.
 
-In the memory test, opening a 100-request store and performing 105 projections
-still requires 106 row reads. Model reconstructions fell from 106 to one.
-Exact lookups check the original offer ID and numeric version before accepting
-an issued receipt. This measures work in the fixture. The native probe
-performs one compound projection per opening and its latency is unmeasured.
+The stopped reader indexes grants by transaction and activations by ID.
+It compares the full original funding identity before returning a grant.
+It searches sorted offers by ID and numeric version and requests by grant
+and request ID. On both read-only and writable handles, a successful
+request linked to an issued receipt must pass the same receipt check
+whether read by key or together with its execution.
+
+In the memory test, the reader opens a 100-request store and performs
+307 projections. Each original accounts for one funding lookup, one request
+lookup and one compound receipt lookup. Seven other reads check the
+surrounding state and replay. The trace still contains 308 full row reads,
+including the opening read. Model reconstructions fell from 203 to one
+on this trace. The native probe performs one compound projection per
+opening and its latency is unmeasured.
 
 Writers verify the complete history on every transaction. When checking
 the proposed write, the store reuses a result check only for the same frozen
