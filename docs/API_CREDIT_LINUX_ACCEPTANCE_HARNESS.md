@@ -219,8 +219,8 @@ outside a transaction still fetch the referenced rows individually.
 Each scan computes the challenge and payment digests from the funding
 headers and checks both against the stored columns. It uses these values
 to rebuild each intent and grant quarantine. A response must match the
-rebuilt intent and its original request. No digest survives as a cache
-for the next scan. In the 100-response memory fixture, the reader hashes
+rebuilt intent and its original request. Each scan recomputes both header
+digests. In the 100-response memory fixture, the reader hashes
 each funding header once instead of 201 times and still checks all 100
 response checksums. This counts hash operations only. The scan still
 reads the full history, and native elapsed time remains unmeasured.
@@ -229,8 +229,23 @@ V6 performs each public data read in a fresh transaction on both writable
 and read-only handles. Each lookup takes its original, intent, response or
 grant quarantine from the validated scan. The reader checks every grant and
 the payment checkpoint before returning a result, including a missing key.
-An inspector also rejects a change to the owner epoch. Reading the checkpoint
-itself still requires the caller's independent pins.
+
+Each open V6 reader or writer compares its owner epoch, funding revision,
+status, ambiguity flag and complete original payment checkpoint with the
+last committed state it observed. When taking ownership, a writer checks
+that the epoch advances exactly once and funding stays unchanged. Each
+subsequent scan checks a private comparison value before returning data
+or starting a mutation. An empty store must
+remain empty until this writer commits the original funding pair and
+checkpoint. The writer compares the exact funding envelope with its
+readback before committing. Only a confirmed funding transition updates
+the comparison value. A rollback preserves the previous value.
+
+An unexpected change stops the operation and quarantines that handle,
+even if the replacement checkpoint has valid checksums for the same
+payment. The comparison ends at close. Reopening still requires independent
+pins to read the checkpoint. The memory tests cover these decisions and
+do not establish rollback detection across restarts or SQLite durability.
 
 The V6 client reads one request in three transactions. Independent funding
 reads bracket a single snapshot of the selected original, dispatch intent,
