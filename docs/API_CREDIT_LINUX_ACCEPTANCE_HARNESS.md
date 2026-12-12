@@ -390,6 +390,21 @@ both opens, identical retained history, nine read transactions per connection
 and both closes under a simulated writer reservation. Real SQLite locking
 and the Linux run remain unverified.
 
+Signer and grant-query records can change without advancing the spending
+revision. Each inspection validates the complete history at open and keeps
+a private SHA-256 digest of the journal text and the ordered payment IDs
+and record text in each selected table. The digest includes table counts
+and field lengths. Every read, including a missing payment lookup, checks
+the owner, policy, schema and budget again and rereads all selected rows.
+An exact digest match allows the reader to reuse the opening validation
+of the signer and grant-query data. It returns only freshly read values
+after commit. A change rolls back the read and holds the handle.
+
+Closing drops the digest. A new connection must validate the history
+independently. Comparisons across the two probes still require the buyer's
+independent pins and the parent checks below. Writers always validate the
+current records before changing the budget.
+
 The probe derives the OPEN_EXISTING profile from the independently declared
 CREATE_NEW selection. It retains the same account, policy, store/owner
 identity, epoch one, device, private root and file limits. It never adopts

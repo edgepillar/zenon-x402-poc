@@ -2721,8 +2721,8 @@
     },
     {
       "path": "src/original-funding-spending-sqlite-store.js",
-      "bytes": 17988,
-      "sha256": "a6cc2356f1bdbcdeb54ffd236468dc3aec0b13df66abbfb0d447ce65ae929075",
+      "bytes": 19051,
+      "sha256": "43c197bec1072ac49a59de8b475ec2bf436916ccbee317ffae010c9fe6e6599e",
       "format": "module"
     },
     {
