@@ -2961,8 +2961,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js",
-      "bytes": 86871,
-      "sha256": "b66870d38fd9b70e7bdf46a608820c3e13d9b9a8ed546de3db3078e985723ce9",
+      "bytes": 87000,
+      "sha256": "716f58fc025443bca511b5ba990febe05f7b49de908bbeb45c614d4622f9865e",
       "format": "module"
     },
     {
