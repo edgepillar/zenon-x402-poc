@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from './canonical.js';
 import { captureOfficialFundingPostCustodyContext,requireOfficialFundingPostCustodyContext,
- projectOfficialFundingPostCustodyRecord } from './official-funding-post-custody-record.js';
+ projectOfficialFundingPostCustodyRecord,projectOfficialFundingPostExpiredReceipt } from './official-funding-post-custody-record.js';
 import { captureOfficialFundingPostHttpsRoute,captureOfficialFundingPostHttpsRequest } from './x402-official-funding-post-https-request-binding.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,O=Object.hasOwn,A=Reflect.apply,K=Reflect.ownKeys,NP=Promise,PP=NP.prototype;
@@ -114,7 +114,7 @@ export function restoreIssuedFundingGrantRecordedBackend(options){
  const inspectOriginalFundingReceipt = F(function inspectOriginalFundingReceipt() {
   if (arguments.length !== 0) fail();
   current();
-  return F({
+  const receipt = {
    originalFundingReceiptVersion: 1,
    status: 'BOUND',
    transactionHash: selected.row.binding.transactionHash,
@@ -125,7 +125,20 @@ export function restoreIssuedFundingGrantRecordedBackend(options){
    settlement: 'NOT_REVALIDATED',
    deliveryLiability: 'NOT_QUERIED',
    authority: 'NONE',
-  });
+  };
+  try {
+   if (raw === null || JSON.parse(raw).version !== 2) return F(receipt);
+   const challenge = D(selected.row.issue, 'challenge')?.value;
+   const intent = D(challenge, 'activationIntent')?.value;
+   const expiredFundingHistory = projectOfficialFundingPostExpiredReceipt(raw, expected.outcomeRecordDigest, F({
+    transactionHash: receipt.transactionHash,
+    fundingCommitment: D(challenge, 'fundingCommitment')?.value,
+    expiresAt: D(intent, 'expiresAt')?.value,
+   }));
+   if (expiredFundingHistory === null) fail();
+   return F({ ...receipt, originalFundingReceiptVersion: 2,
+    deliveryLiability: expiredFundingHistory.receipt.deliveryLiability, expiredFundingHistory });
+  } catch { hold(); }
  });
  const processHttpRequest=F(function processHttpRequest(request){
   if(arguments.length!==1)return receipt(new TypeError('RECOVERY_INPUT'),true);

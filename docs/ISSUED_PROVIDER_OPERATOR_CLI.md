@@ -403,8 +403,8 @@ Native authentication, Linux, physical release and full G0-G5 remain OPEN.
 
 With an existing RECORDED profile and independently retained bound-row and
 outcome digests, send `READ_ORIGINAL_FUNDING` with a fresh command ID and
-null argument. The provider rereads the pinned BOUND row before and after
-checking the pinned official custody record. The result contains the original
+null argument. The provider reads the pinned BOUND row and the pinned official
+custody record from the same intake snapshot. The result contains the original
 transaction hash, both matched digests, the recorded official phase and the
 consumed observation count. It is available in `FIRST_IN_FLIGHT` and
 `OBSERVATION_IN_FLIGHT`, where an official result may still be unknown.
@@ -418,11 +418,18 @@ HTTP requests receive 503 and local grant reads or admissions return
 `NOT_READY`. If an outcome appears, startup refuses it or the already open
 recovery becomes HELD on the next receipt read.
 
-The receipt reports a local intake binding. Settlement is
-`NOT_REVALIDATED`, delivery liability is `NOT_QUERIED` and authority is
-`NONE`. The command uses the existing local control budget and opens no grant,
-observer or service session. Missing or changed records leave the provider
-HELD. Native restart and lost-ACK acceptance remain open.
+The version-one receipt reports local intake binding, with settlement
+`NOT_REVALIDATED`, delivery liability `NOT_QUERIED` and authority `NONE`.
+When the selected official record includes a retained expired-funding receipt,
+the command returns `originalFundingReceiptVersion: 2` with
+`deliveryLiability: RECONCILIATION_REQUIRED` and `expiredFundingHistory`.
+The retained receipt must match the pinned transaction, funding commitment
+and original challenge expiry. The history carries no authority to confirm
+delivery, dispatch service or start compensation.
+
+The command uses the existing local control budget without entering grant
+lookup, observer or service session. Missing or changed records leave the
+provider HELD. Native restart and lost-ACK acceptance remain open.
 
 ## Read original grant without service admission
 

@@ -50,6 +50,46 @@ check('expired-funding-history-preserves-obligation-when-no-grant-was-recorded',
  assert.equal(r.grantHistory.status,'NOT_RECORDED');assert.equal(r.grantHistory.record,null);assert.deepEqual(r.expiredFundingHistory.receipt,f.value);
  assert.equal(r.expiredFundingHistory.recordDigest,f.configuration.expectation.outcomeRecordDigest);noEffects(f,before);await f.owner.close();
 });
+check('expired-funding-history-funding-receipt-exposes-the-obligation-without-any-grant-read', async () => {
+ const f = await fixture();
+ const before = canonicalJson(f.ledger.m.exportState());
+ const cli = control({ mode: 'RECORDED', input: [line('READ_ORIGINAL_FUNDING'), line('CLOSE')],
+  inspectFunding: f.root.inspectOriginalFundingReceipt });
+ assert.equal((await cli.owner.run()).exitCode, 0);
+ assert.deepEqual(cli.s.operations, ['READ_ORIGINAL_FUNDING']);
+ const result = cli.s.writes[1].result;
+ assert.equal(result.originalFundingReceiptVersion, 2);
+ assert.equal(result.status, 'BOUND');
+ assert.equal(result.officialPhase, 'SETTLED');
+ assert.equal(result.settlement, 'NOT_REVALIDATED');
+ assert.equal(result.deliveryLiability, 'RECONCILIATION_REQUIRED');
+ assert.equal(result.authority, 'NONE');
+ assert.equal(result.expiredFundingHistory.recordDigest, f.configuration.expectation.outcomeRecordDigest);
+ assert.deepEqual(result.expiredFundingHistory.receipt, f.value);
+ for (const name of ['mayStartFunding', 'mayReverifyFunding', 'mayActivateGrant', 'mayDispatchService', 'mayStartCompensation'])
+  assert.equal(result.expiredFundingHistory[name], false);
+ assert.equal(f.t.lookups + f.s.grantReads + f.s.queryReads, 0);
+ noEffects(f, before);
+ await f.owner.close();
+});
+check('expired-funding-history-funding-receipt-holds-on-a-challenge-expiry-or-commitment-mismatch', async () => {
+ for (const challenge of [
+  issue => { issue.challenge.activationIntent.expiresAt++; },
+  issue => { issue.challenge.fundingCommitment = 'sha256:' + 'f'.repeat(64); },
+  issue => { delete issue.challenge; },
+ ]) {
+  const f = await fixture({ challenge });
+  const before = canonicalJson(f.ledger.m.exportState());
+  assert.throws(() => f.root.inspectOriginalFundingReceipt());
+  assert.equal(f.root.snapshot().phase, 'HELD');
+  const reads = f.f.s.reads;
+  assert.throws(() => f.root.inspectOriginalFundingReceipt());
+  assert.equal(f.f.s.reads, reads);
+  assert.equal(f.t.lookups + f.s.grantReads + f.s.queryReads, 0);
+  noEffects(f, before);
+  await assert.rejects(f.owner.close());
+ }
+});
 check('expired-funding-history-keeps-existing-grant-counters-separate-from-liability',async()=>{
  const f=await fixture();f.ledger.activate();const before=canonicalJson(f.ledger.m.exportState()),r=f.owner.inspectOriginalCommittedServiceGrant();noAuthority(r);
  assert.equal(r.grantHistory.status,'RECORDED');assert.equal(r.grantHistory.record.totalUnits,100);assert.equal(r.grantHistory.record.availableUnits,100);

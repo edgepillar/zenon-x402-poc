@@ -2943,8 +2943,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-recovery.js",
-      "bytes": 11663,
-      "sha256": "49de7f15662a8b2fbe91706cc1e8da7acd32b05b033ccf1f195ec508ffa47f99",
+      "bytes": 12419,
+      "sha256": "c21e61ac26afc25fd8263406d89f0c97b61b98f23b53a561661bdcf2864bee79",
       "format": "module"
     },
     {
