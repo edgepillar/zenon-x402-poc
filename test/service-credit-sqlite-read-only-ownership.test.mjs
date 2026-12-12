@@ -74,15 +74,21 @@ function configuration(name, inode) {
   return { allowedRoot: '/declared', databasePath, deriveCost };
 }
 
-function useDatabase({
-  failAt = [], onClose, readOnly = true, state = ledgerState, compoundWrites = false, executionState = null, revision = 0,
-} = {}) {
+function storedEnvelope(state, executionState, revision) {
   const payload = { physicalVersion: 2, revision, ledgerState: state, executionState };
   const checksum = 'sha256:' + createHash('sha256')
     .update('zenon-x402:service-credit-sqlite-physical-v2\0')
     .update(canonicalJson(payload))
     .digest('hex');
-  let envelope = canonicalJson({ ...payload, checksum });
+  return canonicalJson({ ...payload, checksum });
+}
+
+function useDatabase({
+  failAt = [], onClose, readOnly = true, state = ledgerState, compoundWrites = false, executionState = null, revision = 0,
+  observe, onRead,
+} = {}) {
+  let envelope = storedEnvelope(state, executionState, revision);
+  const selected = () => observe ? observe(envelope) : envelope;
   const trace = [];
   const rows = new Map([
     ['PRAGMA journal_mode', { journal_mode: 'delete' }],
@@ -104,8 +110,8 @@ function useDatabase({
     ['PRAGMA table_list', [{ schema: 'main', name: table, type: 'table', ncol: 2, wr: 0, strict: 1 }]],
     [`SELECT count(*) AS entries FROM ${table}`, { entries: 1 }],
     [`SELECT singleton, typeof(envelope) AS kind, length(CAST(envelope AS BLOB)) AS bytes FROM ${table}`,
-      { singleton: 1, kind: 'text', get bytes() { return Buffer.byteLength(envelope); } }],
-    [`SELECT envelope FROM ${table} WHERE singleton = 1`, { get envelope() { return envelope; } }],
+      { singleton: 1, kind: 'text', get bytes() { return Buffer.byteLength(selected()); } }],
+    [`SELECT envelope FROM ${table} WHERE singleton = 1`, { get envelope() { onRead?.(); return selected(); } }],
   ]);
   databasePort.open = (path, options) => {
     trace.push(['open', path]);
@@ -216,19 +222,21 @@ test('the maximum offer count rolls back excess admission and preserves replay',
 
 function durableStore(t, inode, testHooks = {}, {
   capacity = 100, maxRequests, totalUnits = 125, twoHolders = false, legacyRelease = false, issued = null,
+  offerVersion = 1, otherOffers = [],
 } = {}) {
   const start = 2_000_000_000_000;
   const digest = value => 'sha256:' + value.repeat(64);
   const offer = issued?.offer ?? {
     modelVersion: SERVICE_CREDIT_MODEL_VERSION, costPolicyId: 'fixed',
     providerId: 'provider', serviceId: 'service', resourceId: 'resource',
-    resourceBinding: digest('e'), offerId: 'offer', offerVersion: 1,
+    resourceBinding: digest('e'), offerId: 'offer', offerVersion,
     fundingPolicyId: 'funding', fundingPolicyVersion: 1,
   };
   const { modelVersion, costPolicyId, ...scope } = offer;
   const price = issued?.serviceStore.deriveCost ?? deriveCost;
   const model = new InMemoryServiceCreditModel({ deriveCost: price, now: () => start });
   model.registerOffer(offer);
+  for (const other of otherOffers) model.registerOffer({ ...offer, ...other });
   const activation = {
     ...scope, activationVersion: 1, authorityProfileId: 'authority.mock.reference',
     authorityProfileVersion: 1, verifierVersion: 1, authorityRecordDigest: digest('d'),
@@ -381,6 +389,37 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
   assert.deepEqual(trace.slice(start), ['BEGIN', 'COMMIT', 'close']);
   assert.deepEqual(trace.slice(offset).filter(sql => sql === 'BEGIN IMMEDIATE' || sql === 'update'), []);
 
+  // The stopped G1 reader still reads the bounded row in every transaction.
+  // Reuse its verified histories without retaining a mutable pricing model.
+  const { testHooks, ...readOnly } = config;
+  let rowReads = 0;
+  const observations = useDatabase({ state: before.ledger.state, ...before.execution, onRead() { rowReads++; } });
+  const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
+  const stopped = Store.openExistingReadOnly(readOnly);
+  try {
+    const from = observations.length;
+    const projection = stopped.getDurableLedgerSnapshot();
+    assert.deepEqual(projection, before);
+    assert.ok(Object.isFrozen(projection.execution.executionState.executions[0].request));
+    assert.ok(Object.isFrozen(projection.ledger.state.requests[0].cachedResult));
+    assert.deepEqual(stopped.load(), before.ledger);
+    assert.equal(stopped.getMetadata().revision, before.ledger.revision);
+    assert.deepEqual(stopped.getDurableExecutionSnapshot(), before.execution);
+    for (let id = 100; id > 0; id--) {
+      const input = runInput(id);
+      const result = inspectStoredResponse(stopped, input.request);
+      assert.deepEqual(result.cachedResult, results.get(input.request.requestId));
+      assert.equal(result.mayDispatchService, false);
+    }
+    const replay = stopped.readDurableExecutionPreparation({ ...runInput(1), expectedRevision: before.ledger.revision });
+    assert.equal(replay.disposition, 'UNCHANGED');
+    assert.deepEqual(replay.request.cachedResult, results.get('request.1'));
+    assert.deepEqual(observations.slice(from), Array.from({ length: 105 }, () => ['BEGIN', 'COMMIT']).flat());
+    assert.deepEqual(calls, effects);
+    assert.equal(rowReads, 106);
+    assert.equal(restores.callCount(), 1);
+  } finally { stopped.close(); }
+
   // A new completion cannot consume a unit using a different execution's
   // receipt. Keep the committed fence and its held unit for reconciliation.
   const fresh = durableStore(t, 274n, {}, { issued, totalUnits: provider.funding.terms.totalUnits });
@@ -406,7 +445,6 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
   requests.at(-1).cachedResult = { ...requests[0].cachedResult };
   history.at(-1).resultCommitment = history[0].resultCommitment;
   const reads = useDatabase({ state: ledger.state, ...execution });
-  const { testHooks, ...readOnly } = config;
   const reader = Store.openExistingReadOnly(readOnly);
   const readStart = reads.length;
   const first = runInput(requests[0].requestId.slice('request.'.length));
@@ -982,6 +1020,113 @@ test('a changed ledger generation retires the reader even if its original identi
   assert.throws(() => store.load(), { code: 'SERVICE_CREDIT_STORE_CLOSED' });
   assert.equal(trace.filter(event => event === 'BEGIN').length, begins);
   assert.equal(trace.filter(event => event === 'close').length, 1);
+});
+
+test('a stopped reader refuses a different valid revision before projecting either history', () => {
+  const config = configuration('revision-change', 281n);
+  const next = storedEnvelope(ledgerState, null, 2);
+  let changed = false;
+  const trace = useDatabase({ revision: 1, observe: text => changed ? next : text });
+  const reader = Store.openExistingReadOnly(config);
+  try {
+    changed = true;
+    assert.throws(() => reader.getDurableLedgerSnapshot(), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    changed = false;
+    assert.throws(() => reader.load(), quarantined);
+    assert.deepEqual(trace.slice(-2), ['BEGIN', 'ROLLBACK']);
+  } finally { reader.close(); }
+});
+
+test('a stopped reader compares the row itself, even with the opening checksum and revision', () => {
+  const config = configuration('same-checksum', 283n);
+  let changed = false;
+  const trace = useDatabase({
+    observe: text => changed ? text.replace('"grants":[]', '"grants":{}') : text,
+    onClose() {},
+  });
+  const reader = Store.openExistingReadOnly(config);
+  changed = true;
+  assert.throws(() => reader.getDurableExecutionSnapshot(), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  changed = false;
+  assert.throws(() => reader.getDurableLedgerSnapshot(), quarantined);
+  assert.deepEqual(trace.slice(-2), ['BEGIN', 'ROLLBACK']);
+  assert.throws(() => reader.close(), closeFailed);
+  assert.throws(() => reader.close(), closeFailed);
+  assert.equal(trace.filter(sql => sql === 'close').length, 1);
+  assertBlocked(config);
+});
+
+test('live and stopped receipt lookup select the exact offer ID and numeric version', t => {
+  const otherOffers = [['alpha', 10], ['offer', 1], ['offer', 2], ['offer', 11], ['zulu', 10]]
+    .map(([offerId, offerVersion]) => ({ offerId, offerVersion, costPolicyId: 'execution-receipt-unit-v1' }));
+  const { store, config, runInput, prepare } = durableStore(t, 284n, {}, { offerVersion: 10, otherOffers });
+  const prepared = prepare(1, 'original');
+  const { executionId } = prepared.execution;
+  const fenced = store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
+  const cachedResult = { statusCode: 200, contentType: 'application/json', resultCode: 'generic' };
+  store.completeDurableExecution({ expectedRevision: fenced.revision, executionId, cachedResult });
+  const original = runInput('original');
+  assert.deepEqual(inspectStoredResponse(store, original.request).cachedResult, cachedResult);
+  const { ledger, execution } = store.getDurableLedgerSnapshot();
+  store.close();
+  const { testHooks, ...options } = config;
+  useDatabase({ state: ledger.state, ...execution });
+  const reader = Store.openExistingReadOnly(options);
+  try {
+    assert.deepEqual(inspectStoredResponse(reader, original.request).cachedResult, cachedResult);
+    const replay = reader.readDurableExecutionPreparation({ ...original, expectedRevision: execution.revision });
+    assert.equal(replay.disposition, 'UNCHANGED');
+    assert.deepEqual(replay.request.cachedResult, cachedResult);
+  } finally { reader.close(); }
+});
+
+test('a stopped reader binds the entire result history even at an unchanged revision', t => {
+  const { store, config, runInput, prepare, calls } = durableStore(t, 282n);
+  const prepared = prepare(1, 'first');
+  const { executionId } = prepared.execution;
+  const fenced = store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
+  store.completeDurableExecution({
+    expectedRevision: fenced.revision, executionId,
+    cachedResult: { statusCode: 200, contentType: 'application/json', resultCode: 'result.a' },
+  });
+  const { ledger, execution } = store.getDurableLedgerSnapshot();
+  store.close();
+  const { testHooks, ...options } = config;
+  const effects = { ...calls };
+  const changed = structuredClone({ ledger, execution });
+  const cached = changed.ledger.state.requests[0].cachedResult;
+  cached.resultCode = 'result.b';
+  changed.execution.executionState.executions[0].resultCommitment = 'sha256:' + createHash('sha256')
+    .update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(cached)).digest('hex');
+  const next = storedEnvelope(changed.ledger.state, changed.execution.executionState, execution.revision);
+  assert.equal(next.length, storedEnvelope(ledger.state, execution.executionState, execution.revision).length);
+  const original = runInput('first');
+  const key = { grantId: original.request.grantId, requestId: original.request.requestId };
+  for (const lookup of [
+    reader => reader.load(), reader => reader.getMetadata(), reader => reader.getDurableExecutionSnapshot(),
+    reader => reader.getDurableLedgerSnapshot(), reader => reader.getOriginalRequestExecutionSnapshot(original.request),
+    reader => reader.getRequest(key), reader => reader.readDurableExecutionPreparation({
+      expectedRevision: execution.revision, ...original,
+    }),
+  ]) {
+    let replacement = false;
+    const trace = useDatabase({ ...execution, state: ledger.state, observe: text => replacement ? next : text });
+    const reader = Store.openExistingReadOnly(options);
+    try {
+      assert.equal(inspectStoredResponse(reader, original.request).cachedResult.resultCode, 'result.a');
+      replacement = true;
+      assert.throws(() => lookup(reader), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+      replacement = false;
+      assert.throws(() => reader.getMetadata(), quarantined);
+      assert.deepEqual(trace.slice(-2), ['BEGIN', 'ROLLBACK']);
+    } finally { reader.close(); }
+  }
+  // Each revision is internally consistent on its own.
+  useDatabase({ ...changed.execution, state: changed.ledger.state });
+  const fresh = Store.openExistingReadOnly(options);
+  try { assert.equal(inspectStoredResponse(fresh, original.request).cachedResult.resultCode, 'result.b'); }
+  finally { fresh.close(); }
+  assert.deepEqual(calls, effects);
 });
 
 test('a rollback journal retires the reader and an uncertain close retains ownership', () => {

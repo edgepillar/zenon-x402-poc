@@ -911,15 +911,24 @@ function findLedgerRequest(ledgerState, grantId, requestId) {
   return findRequestRecord(ledgerState.requests, { grantId, requestId }, request => request);
 }
 
-// Select the product from the same hydrated revision as the execution.
-// No additional store read, clock sample or pricing call is needed.
-function checkExecutionReceipt(model, original, execution) {
+// The exported ledger orders offers by ID, then numeric version. Select
+// from that immutable revision without retaining a mutable model on readers.
+function checkExecutionReceipt(ledgerState, original, execution) {
   if (execution?.terminalClassification !== 'SUCCEEDED') return;
   if (original === null) failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
-  const offer = REFLECT_APPLY(READ_ONLY_MODEL_METHODS.getOffer, model, [{
-    offerId: original.offerId, offerVersion: original.offerVersion,
-  }]);
-  if (offer === null || (offer.costPolicyId === ISSUED_RECEIPT_COST_POLICY && !matchesIssuedReceiptExecution(execution))) {
+  const { offers } = ledgerState;
+  let first = 0;
+  let last = offers.length;
+  while (first < last) {
+    const middle = (first + last) >>> 1;
+    const offer = offers[middle];
+    if (offer.offerId < original.offerId
+        || (offer.offerId === original.offerId && offer.offerVersion < original.offerVersion)) first = middle + 1;
+    else last = middle;
+  }
+  const offer = first < offers.length ? offers[first] : null;
+  if (offer === null || offer.offerId !== original.offerId || offer.offerVersion !== original.offerVersion
+      || (offer.costPolicyId === ISSUED_RECEIPT_COST_POLICY && !matchesIssuedReceiptExecution(execution))) {
     failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
   }
 }
@@ -1166,6 +1175,7 @@ export class ServiceCreditSqliteStore {
   #configuration;
   #identity;
   #readOnly;
+  #stoppedView = null;
   #ownership;
   #closed = false;
   #quarantined = false;
@@ -1355,7 +1365,7 @@ export class ServiceCreditSqliteStore {
       'getDurableExecutionSnapshot',
       () => {
         this.#validateDatabase();
-        const { executionState, physicalEnvelope } = this.#readLedger();
+        const { executionState, physicalEnvelope } = this.#readProjection();
         // Hydration already detached and froze the execution state.
         if (executionState !== null && physicalEnvelope.ledgerState.requests.length >= this.#configuration.maxRequests) {
           REFLECT_APPLY(WEAK_SET_ADD, FULL_REQUEST_LEDGERS, [executionState]);
@@ -1376,7 +1386,7 @@ export class ServiceCreditSqliteStore {
     }
     return this.#runPublicOperation(() => this.#runTransaction('getDurableLedgerSnapshot', () => {
       this.#validateDatabase();
-      const { physicalEnvelope, ledgerStateJson, executionState } = this.#readLedger();
+      const { physicalEnvelope, ledgerStateJson, executionState } = this.#readProjection();
       const { revision, ledgerState } = physicalEnvelope;
       return OBJECT_FREEZE({
         ledger: frozenSnapshot(publicEnvelopeFor(revision, ledgerState, ledgerStateJson)),
@@ -1400,7 +1410,7 @@ export class ServiceCreditSqliteStore {
       const input = captureReservationInput(request);
       return this.#runTransaction('getOriginalRequestExecutionSnapshot', () => {
         this.#validateDatabase();
-        const { executionState, physicalEnvelope, model } = this.#readLedger();
+        const { executionState, physicalEnvelope } = this.#readProjection();
         const original = findLedgerRequest(
           physicalEnvelope.ledgerState,
           input.grantId,
@@ -1414,7 +1424,7 @@ export class ServiceCreditSqliteStore {
           input.grantId,
           input.requestId,
         );
-        checkExecutionReceipt(model, original, execution);
+        checkExecutionReceipt(physicalEnvelope.ledgerState, original, execution);
         return receipt({ revision: physicalEnvelope.revision, request: original, execution });
       }, 'BEGIN');
     });
@@ -1550,7 +1560,7 @@ export class ServiceCreditSqliteStore {
         // Hydration is clock-free. Only a fresh reservation samples time, once,
         // after the revision, replay and capacity checks in this transaction.
         let wallClockStartMs = null;
-        const previous = this.#readLedger(() => wallClockStartMs);
+        const previous = this.#readLedger(() => wallClockStartMs, inspectOnly);
         const { executionState, physicalEnvelope } = previous;
         if (physicalEnvelope.revision !== expectedRevision) {
           return {
@@ -1583,7 +1593,7 @@ export class ServiceCreditSqliteStore {
           if (existingExecution.selectedDurationMs !== input.selectedDurationMs) {
             failStore('SERVICE_CREDIT_STORE_EXECUTION_CONFLICT');
           }
-          checkExecutionReceipt(previous.model, existingRequest, existingExecution);
+          checkExecutionReceipt(physicalEnvelope.ledgerState, existingRequest, existingExecution);
           return {
             changed: false,
             result: receipt({
@@ -1797,7 +1807,7 @@ export class ServiceCreditSqliteStore {
           current.request.grantId,
           current.request.requestId,
         );
-        checkExecutionReceipt(previous.model, requestState, completed.execution);
+        checkExecutionReceipt(physicalEnvelope.ledgerState, requestState, completed.execution);
         if (!completed.transitioned) {
           if (completed.winner === 'SUCCEEDED') {
             previous.model.completeExecution({
@@ -2017,7 +2027,7 @@ export class ServiceCreditSqliteStore {
     // writer reservation, just like the subsequent exact original lookup.
     return this.#runPublicOperation(() => this.#runTransaction('load', () => {
       this.#validateDatabase();
-      const { physicalEnvelope, ledgerStateJson } = this.#readLedger();
+      const { physicalEnvelope, ledgerStateJson } = this.#readProjection();
       return frozenSnapshot(publicEnvelopeFor(
         physicalEnvelope.revision, physicalEnvelope.ledgerState, ledgerStateJson,
       ));
@@ -2027,7 +2037,7 @@ export class ServiceCreditSqliteStore {
   getMetadata() {
     return this.#runPublicOperation(() => this.#runTransaction('getMetadata', () => {
       this.#validateDatabase();
-      const { physicalEnvelope, ledgerStateJson } = this.#readLedger();
+      const { physicalEnvelope, ledgerStateJson } = this.#readProjection();
       const publicEnvelope = publicEnvelopeFor(
         physicalEnvelope.revision, physicalEnvelope.ledgerState, ledgerStateJson,
       );
@@ -2195,9 +2205,23 @@ export class ServiceCreditSqliteStore {
     });
   }
 
-  #readLedger(now) {
+  #readProjection() {
+    return this.#readLedger(undefined, true);
+  }
+
+  #readLedger(now, projectionOnly = false) {
     try {
-      const { envelope, text } = this.#readRawEnvelope();
+      const text = this.#readEnvelopeText();
+      // The stopped file must still contain the exact text validated on
+      // open. Hash the returned code units, including the checksum field.
+      // Never trust the row's claimed checksum or revision as a cache key.
+      const fingerprint = this.#readOnly
+        ? crypto.createHash('sha256').update(text, 'utf16le').digest('hex') : null;
+      if (this.#stoppedView !== null) {
+        if (fingerprint !== this.#stoppedView.fingerprint) failStore('SERVICE_CREDIT_STORE_CORRUPT');
+        if (projectionOnly) return this.#stoppedView;
+      }
+      const envelope = JSON.parse(text);
       if (!exactKeys(envelope, [
         'physicalVersion',
         'revision',
@@ -2247,6 +2271,17 @@ export class ServiceCreditSqliteStore {
         failStore('SERVICE_CREDIT_STORE_CORRUPT');
       }
       assertPhysicalEnvelopeSize(this.#configuration, physicalEnvelopeJson);
+      if (this.#readOnly && this.#stoppedView === null) {
+        // Retain only immutable data. Operations requiring a model still
+        // hydrate it afresh, and writers never share state across reads.
+        this.#stoppedView = OBJECT_FREEZE({
+          fingerprint,
+          physicalEnvelope: normalizedEnvelope,
+          executionState: normalizedExecutionState,
+          // The public checksum can be rebuilt from the frozen state.
+          ledgerStateJson: undefined,
+        });
+      }
       return {
         executionState: normalizedExecutionState,
         physicalEnvelope: normalizedEnvelope,
@@ -2255,6 +2290,7 @@ export class ServiceCreditSqliteStore {
         ledgerStateJson,
       };
     } catch (error) {
+      if (this.#readOnly) this.#quarantined = true;
       const code = storeErrorCode(error);
       throw storeFailure(code ?? 'SERVICE_CREDIT_STORE_CORRUPT');
     }
@@ -2262,7 +2298,8 @@ export class ServiceCreditSqliteStore {
 
   #readLegacyLedger() {
     try {
-      const { envelope, text } = this.#readRawEnvelope();
+      const text = this.#readEnvelopeText();
+      const envelope = JSON.parse(text);
       if (!exactKeys(envelope, ['schemaVersion', 'revision', 'state', 'checksum'])) {
         failStore('SERVICE_CREDIT_STORE_CORRUPT');
       }
@@ -2292,7 +2329,7 @@ export class ServiceCreditSqliteStore {
     }
   }
 
-  #readRawEnvelope() {
+  #readEnvelopeText() {
     const countRow = this.#database.prepare(
       `SELECT count(*) AS entries FROM ${TABLE_NAME}`,
     ).get();
@@ -2316,13 +2353,7 @@ export class ServiceCreditSqliteStore {
     if (typeof text !== 'string' || Buffer.byteLength(text) !== sizeRow.bytes) {
       failStore('SERVICE_CREDIT_STORE_CORRUPT');
     }
-    let envelope;
-    try {
-      envelope = JSON.parse(text);
-    } catch {
-      failStore('SERVICE_CREDIT_STORE_CORRUPT');
-    }
-    return { envelope, text };
+    return text;
   }
 
   #hydrateLedgerState(state, now = () => this.#invokeTrustedCallback(this.#configuration.now, [])) {
@@ -2603,6 +2634,7 @@ export class ServiceCreditSqliteStore {
 
   #closeConnection() {
     this.#closed = true;
+    this.#stoppedView = null;
     try {
       closeLedgerConnection(this.#ownership, this.#database);
     } catch (error) {
