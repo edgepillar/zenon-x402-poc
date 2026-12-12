@@ -312,7 +312,7 @@ function inspectStoredResponse(store, request) {
   }));
 }
 
-test('issued receipt pricing and execution charge 100 originals once and replay at capacity', async t => {
+test('issued receipt pricing and execution charge 100 originals once and verify history on reopen', async t => {
   const { createApiCreditLinuxProviderProfile } = await import('../qualification/api-credit-linux-provider.fixture.mjs');
   const { purchaseExpectationFixture } = await import('../qualification/api-credit-purchase-expectation.fixture.mjs');
   const { decodeIssuedProviderOperatorBootstrap, bindIssuedProviderOperatorBootstrap } =
@@ -367,18 +367,18 @@ test('issued receipt pricing and execution charge 100 originals once and replay 
   assert.equal(started.length, 100);
   assert.equal(new Set(started).size, 100);
   assert.deepEqual(store.getDurableLedgerSnapshot(), before);
-  const { createIssuedProviderExecutionSetupOwner } = await import('../src/issued-provider-execution-setup.js');
-  function inspect(reader) {
-    const read = Object.freeze(() => reader.getDurableExecutionSnapshot());
-    return createIssuedProviderExecutionSetupOwner(issued.executionSetup, 'OPEN_EXISTING', { read }, {
-      costPolicyId: issued.offer.costPolicyId, selectedDurationMs: issued.service.selectedDurationMs,
-    }).run();
-  }
+  const { admitRecordedIssuedProviderStore } = await import('../src/issued-provider-store-owner.js');
+  const selection = Object.freeze({
+    offer: issued.offer, executionSetup: issued.executionSetup, selectedDurationMs: issued.service.selectedDurationMs,
+  });
+  const read = Object.freeze(reader => reader.getDurableLedgerSnapshot());
   await owner.close();
   store.close();
   const reopened = Store.openExisting(config);
-  try { assert.equal(inspect(reopened).status, 'EXISTING'); }
+  const start = trace.length;
+  try { assert.equal(admitRecordedIssuedProviderStore(reopened, selection, read), reopened); }
   finally { reopened.close(); }
+  assert.deepEqual(trace.slice(start), ['BEGIN', 'COMMIT', 'close']);
   assert.deepEqual(trace.slice(offset).filter(sql => sql === 'BEGIN IMMEDIATE' || sql === 'update'), []);
 
   // Both the stored response and the execution commitment refer to the
@@ -389,14 +389,54 @@ test('issued receipt pricing and execution charge 100 originals once and replay 
   assert.equal(requests.at(-1).requestId, history.at(-1).request.requestId);
   requests.at(-1).cachedResult = { ...requests[0].cachedResult };
   history.at(-1).resultCommitment = history[0].resultCommitment;
-  const reads = useDatabase({ readOnly: false, state: ledger.state, ...execution });
-  const mismatched = Store.openExisting(config);
-  try { assert.equal(inspect(mismatched).status, 'OFFER_MISMATCH'); }
-  finally { mismatched.close(); }
-  assert.deepEqual(reads.filter(sql => sql === 'BEGIN IMMEDIATE' || sql === 'update'), []);
-  assert.deepEqual(calls, effects);
-  assert.equal(started.length, 100);
+  for (const confirmedClose of [true, false]) {
+    const reads = useDatabase({
+      readOnly: false, state: ledger.state, ...execution, onClose: confirmedClose ? undefined : () => {},
+    });
+    await checkReceiptRefusal(config, selection, read, reads, confirmedClose);
+    assert.deepEqual(calls, effects);
+    assert.equal(started.length, 100);
+  }
 });
+
+async function checkReceiptRefusal(config, selection, read, reads, confirmedClose) {
+  const { admitRecordedIssuedProviderStore, createIssuedProviderStoreOwner, startIssuedProviderForControl } =
+    await import('../src/issued-provider-store-owner.js');
+  const { issuedProviderCliDataFixture } = await import('../qualification/issued-provider-cli.behavior.mjs');
+  const F = Object.freeze;
+  const stores = createIssuedProviderStoreOwner({
+    methods: F(['inspectOriginalCommittedServiceGrant']),
+    port: F({
+      claim: F(() => 'CLAIMED'),
+      openServiceStore: F(() => admitRecordedIssuedProviderStore(Store.openExisting(config), selection, read)),
+      openIntakeStore: F(() => assert.fail('unexpected intake')),
+      openProvider: F(() => assert.fail('unexpected provider')),
+      closeIntakeStore: F(() => assert.fail('unexpected intake close')),
+      closeServiceStore: F(reader => reader.close()),
+      release: F(() => { reads.push('release'); }),
+    }),
+  });
+  const control = issuedProviderCliDataFixture({
+    mode: 'RECORDED',
+    start: () => startIssuedProviderForControl(stores, F(() => {})),
+    providerView: () => stores.snapshot(), closeProvider: () => stores.close(),
+  });
+  const refusal = await control.owner.run();
+  assert.equal(refusal.status, confirmedClose ? 'INPUT_REFUSED' : 'HELD');
+  assert.equal(refusal.exitCode, confirmedClose ? 1 : 4);
+  assert.deepEqual(control.s.trace, confirmedClose
+    ? ['start', 'provider-close', 'aux-close', 'channel-close']
+    : ['start', 'provider-close', 'channel-close']);
+  assert.deepEqual(control.s.writes, []);
+  assert.equal(stores.snapshot().intakeOpenCalls, 0);
+  assert.equal(stores.snapshot().providerOpenCalls, 0);
+  assert.equal(stores.snapshot().held, !confirmedClose);
+  assert.equal(stores.snapshot().released, confirmedClose);
+  if (!confirmedClose) assert.throws(() => Store.openExisting(config), quarantined);
+  // Open validation, one compound read, one close attempt, no retry or write.
+  assert.deepEqual(reads.filter(event => !String(event).startsWith('PRAGMA ')),
+    [['open', config.databasePath], 'BEGIN', 'COMMIT', 'BEGIN', 'COMMIT', 'close', ...(confirmedClose ? ['release'] : [])]);
+}
 
 test('100 durable calls validate each read and each changed ledger once, including exact replay', t => {
   const { store, calls, prepare, runInput, trace, config } = durableStore(t, 251n);

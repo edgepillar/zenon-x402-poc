@@ -1,4 +1,5 @@
 import { types } from 'node:util';
+import { createIssuedProviderExecutionSetupOwner } from './issued-provider-execution-setup.js';
 
 const OFFER_MISMATCH = 'ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH';
 export const ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH = Symbol(OFFER_MISMATCH);
@@ -28,6 +29,46 @@ function result(v){if(v===null||typeof v!=='object'||types.isProxy(v)||!Object.i
 function selectedMethods(v){if(!Array.isArray(v)||types.isProxy(v)||Object.getPrototypeOf(v)!==Array.prototype||!Object.isFrozen(v))fail();
  const n=D(v,'length')?.value;if(!Number.isSafeInteger(n)||n<1||n>8||K(v).length!==n+1)fail();const names=[];
  for(let i=0;i<n;i++){const d=D(v,String(i));if(!d?.enumerable||!O(d,'value')||typeof d.value!=='string'||!O(ARITY,d.value)||names.includes(d.value))fail();names.push(d.value);}return F(names);}
+
+/** The owned opener supplies the validated configuration and the store's
+ * detached compound snapshot. Keep the offer and execution checks on that
+ * same revision. Only the store handle crosses the admission boundary. */
+export function admitRecordedIssuedProviderStore(service, selection, readLedger) {
+ if (arguments.length !== 3 || typeof readLedger !== 'function'
+     || types.isProxy(readLedger) || !Object.isFrozen(readLedger)) fail();
+ const { offer, executionSetup, selectedDurationMs } = fields(selection, ['offer', 'executionSetup', 'selectedDurationMs']);
+ const costPolicyId = own(offer, 'costPolicyId');
+ const { ledger, execution } = fields(A(readLedger, undefined, [service]), ['ledger', 'execution']);
+ const revision = own(ledger, 'revision');
+ if (!Number.isSafeInteger(revision) || revision < 0 || Object.is(revision, -0)
+     || !Object.is(revision, own(execution, 'revision'))) fail();
+ const offers = own(own(ledger, 'state'), 'offers');
+ // The owned provider requires maxOffers=1. A second offer cannot come
+ // from this store. The normalized model-v1 offer contains only primitives.
+ if (types.isProxy(offers) || !Array.isArray(offers) || !Object.isFrozen(offers) || offers.length > 1) fail();
+ const mismatch = () => F({ [ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH]: service });
+ const keys = K(offer);
+ if (offers.length === 0 || !same(fields(own(offers, '0'), keys), fields(offer, keys))) return mismatch();
+ const setup = createIssuedProviderExecutionSetupOwner(executionSetup, 'OPEN_EXISTING',
+   F({ read: F(() => execution) }), F({ costPolicyId, selectedDurationMs }));
+ const result = setup.run();
+ if (result.status === 'OFFER_MISMATCH') return mismatch();
+ if (result.status !== 'EXISTING') fail();
+ return service;
+}
+
+/** Only the owner's confirmed refusal may reach the command controller as
+ * an input problem. Guard, startup and close failures stay on the error path. */
+export async function startIssuedProviderForControl(owner, guard) {
+ if (arguments.length !== 2 || typeof guard !== 'function' || types.isProxy(guard) || !Object.isFrozen(guard)) fail();
+ const start = own(owner, 'start');
+ if (guard() !== undefined) fail();
+ try { return await A(start, owner, []); }
+ catch (error) {
+  if (isIssuedProviderServiceOfferRefusal(error)) return F({ status: 'OFFER_MISMATCH' });
+  throw error;
+ }
+}
 
 /** Own only resources opened through these fixed ports. A provider close receipt
  * is a barrier before SQL close, not evidence of cross-process fencing or

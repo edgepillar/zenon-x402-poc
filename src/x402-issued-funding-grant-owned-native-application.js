@@ -6,7 +6,7 @@ import { parseZenonFundingProviderAttestationAuthorityRecord } from './service-c
 import { types } from 'node:util';
 import { canonicalJson } from './canonical.js';
 import { captureIssuedProviderOwnedConfiguration } from './issued-provider-owned-configuration.js';
-import { createIssuedProviderStoreOwner, ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH } from './issued-provider-store-owner.js';
+import { admitRecordedIssuedProviderStore, createIssuedProviderStoreOwner } from './issued-provider-store-owner.js';
 import { ServiceCreditSqliteStore } from './service-credit-sqlite-store.js';
 import { ZenonFundingIntakeSqliteStore,createZenonFundingIntakeOfficialCustodySqliteStore,openZenonFundingIntakeOfficialCustodySqliteStore } from './service-credit-zenon-funding-intake-sqlite-store.js';
 import { createIssuedFundingGrantNativeApplication } from './x402-issued-funding-grant-native-application.js';
@@ -16,15 +16,15 @@ import { restoreIssuedFundingGrantNativeJournalRecovery,restoreIssuedFundingGran
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply;
 const SERVICE=ServiceCreditSqliteStore.prototype,INTAKE=ZenonFundingIntakeSqliteStore.prototype;
 const CREATE=D(ServiceCreditSqliteStore,'create').value,OPEN=D(ServiceCreditSqliteStore,'openExisting').value;
-const REGISTER=D(SERVICE,'registerOffer').value,GET=D(SERVICE,'getOffer').value,SCLOSE=D(SERVICE,'close').value,ICLOSE=D(INTAKE,'close').value;
+const REGISTER=D(SERVICE,'registerOffer').value,LEDGER=D(SERVICE,'getDurableLedgerSnapshot').value,SCLOSE=D(SERVICE,'close').value,ICLOSE=D(INTAKE,'close').value;
 const SNAPSHOT=D(SERVICE,'getDurableExecutionSnapshot').value,INITIALIZE=D(SERVICE,'initializeDurableExecution').value,LOAD=D(INTAKE,'loadBound').value;
 const ACTIVE=new Set();
 function fail(){throw new TypeError('ISSUED_PROVIDER_OWNED_NATIVE_APPLICATION');}
 function brand(v,prototype,name,fn){if(v===null||typeof v!=='object'||types.isProxy(v)||Object.getPrototypeOf(v)!==prototype||Object.hasOwn(v,name)||D(prototype,name)?.value!==fn)fail();}
 
 /** Inert creation, explicit one-shot start. Fresh creates two NEW files and one
- * selected offer; recorded modes open the two EXISTING files and only compare
- * that offer. Never migrate, adopt, replace or fall back between these modes.
+ * selected offer. Recorded modes check the original offer and execution history
+ * together before opening intake. Never migrate, adopt, replace or fall back.
  * The canonical-path lease is process-local, not physical/cross-process fencing.
  * Journal, witness, observer and facilitator capabilities remain borrowed. */
 export function createOwnedIssuedFundingGrantNativeApplication(configuration){
@@ -40,25 +40,24 @@ export function createOwnedIssuedFundingGrantNativeApplication(configuration){
   openServiceStore:F(()=>{
    if(!frame.claimed||frame.released||frame.service!==null||D(ServiceCreditSqliteStore,c.storageMode==='CREATE_NEW'?'create':'openExisting')?.value!==(c.storageMode==='CREATE_NEW'?CREATE:OPEN))fail();
    frame.service=A(c.storageMode==='CREATE_NEW'?CREATE:OPEN,ServiceCreditSqliteStore,[c.serviceStore]);
-   brand(frame.service,SERVICE,'registerOffer',REGISTER);brand(frame.service,SERVICE,'getOffer',GET);brand(frame.service,SERVICE,'close',SCLOSE);
-   const offer=c.storageMode==='CREATE_NEW'?A(REGISTER,frame.service,[c.offer]):A(GET,frame.service,[F({offerId:c.offer.offerId,offerVersion:c.offer.offerVersion})]);
-   if (canonicalJson(offer) !== canonicalJson(c.offer)) {
-    if (c.storageMode === 'OPEN_EXISTING') {
-     return F({ [ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH]: frame.service });
-    }
-    fail();
+   brand(frame.service,SERVICE,'close',SCLOSE);
+   if (c.storageMode === 'OPEN_EXISTING') {
+    return admitRecordedIssuedProviderStore(frame.service, F({
+     offer:c.offer, executionSetup:c.executionSetup, selectedDurationMs:c.service.selectedDurationMs,
+    }), F(store => {
+     brand(store,SERVICE,'getDurableLedgerSnapshot',LEDGER);
+     return A(LEDGER,store,[]);
+    }));
    }
+   brand(frame.service,SERVICE,'registerOffer',REGISTER);
+   if(canonicalJson(A(REGISTER,frame.service,[c.offer]))!==canonicalJson(c.offer))fail();
    brand(frame.service,SERVICE,'getDurableExecutionSnapshot',SNAPSHOT);brand(frame.service,SERVICE,'initializeDurableExecution',INITIALIZE);
    const read=F(()=>{brand(frame.service,SERVICE,'getDurableExecutionSnapshot',SNAPSHOT);return A(SNAPSHOT,frame.service,[]);});
    const initialize=F(input=>{brand(frame.service,SERVICE,'initializeDurableExecution',INITIALIZE);return A(INITIALIZE,frame.service,[input]);});
    frame.executionSetup=createIssuedProviderExecutionSetupOwner(c.executionSetup,c.storageMode,
-    F({read,...(c.storageMode==='CREATE_NEW'?{initialize}:{})}),
+    F({read,initialize}),
     F({costPolicyId:c.offer.costPolicyId,selectedDurationMs:c.service.selectedDurationMs}));
-   const setup=frame.executionSetup.run();
-   if(c.storageMode==='OPEN_EXISTING'&&setup.status==='OFFER_MISMATCH'){
-    return F({ [ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH]: frame.service });
-   }
-   if(setup.status!==(c.storageMode==='CREATE_NEW'?'INITIALIZED':'EXISTING'))fail();
+   if(frame.executionSetup.run().status!=='INITIALIZED')fail();
    return frame.service;
   }),
   openIntakeStore:F(()=>{if(!frame.claimed||frame.released||frame.service===null||frame.intake!==null)fail();
