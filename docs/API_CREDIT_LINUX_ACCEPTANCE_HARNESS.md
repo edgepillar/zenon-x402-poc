@@ -223,6 +223,17 @@ the payment checkpoint before returning a result, including a missing key.
 An inspector also rejects a change to the owner epoch. Reading the checkpoint
 itself still requires the caller's independent pins.
 
+The V6 client reads one request in three transactions. Independent funding
+reads bracket a single snapshot of the selected original, dispatch intent,
+response and grant quarantine. The client compares all three funding views,
+including for a missing key. A quarantined grant cannot report a clean miss.
+Previously observed funding ambiguity also prevents a clean miss, without
+writing a new custody quarantine. Existing records retain their uncertainty
+fields for inspection.
+The snapshot omits payment headers and checkpoint bytes. The two funding
+reads do not make the operation atomic across stores. V2 through V5 keep
+their existing read interfaces.
+
 The pending list uses the ordered pairs left after matching the responses.
 It includes only the selected grant's intents that lack a recorded response.
 An original without an intent stays out of that list. No lookup result
@@ -238,6 +249,12 @@ The memory tests count scans and keyed lookups for 100 requests, including
 two grants with repeated request IDs. They also cover read transaction
 failures and inconsistent epoch readback. SQLite latency, lock contention
 and durable recovery still require a native run.
+
+The recorded-result test starts with 100 preloaded records, rejects a changed
+cost limit and retrieves the original response without entering submission.
+It checks a single child close separately. When the Node test runner adds
+tracking symbols to the close promise, the wrapper must report
+`CLOSE_UNKNOWN`. An uninstrumented close must resolve without a hold.
 
 Before and after recovery, the probe opens the existing payer spending file
 with the four-table `GRANT_RECOVERY_V1` inspection owner. Each connection

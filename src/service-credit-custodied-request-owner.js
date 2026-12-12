@@ -76,6 +76,12 @@ const RESPONSE_METHODS = FREEZE([
   'recordOriginalResponseObservation', 'getOriginalResponseObservation',
   'listUnobservedOriginalDispatchKeys',
 ]);
+const SNAPSHOT_FIELDS = FREEZE([
+  'grantId', 'requestId', 'funding', 'original', 'dispatchIntent', 'responseObservation', 'quarantine',
+]);
+const SNAPSHOT_FUNDING_FIELDS = FREEZE([
+  'revision', 'status', 'ambiguityLatched', 'fundingResourceUrl', 'paymentHash', 'network',
+]);
 const CONFIG_FIELDS = FREEZE([
   'store', 'fundingResourceUrl', 'custodyPolicy', 'selectedGrantId',
 ]);
@@ -144,12 +150,12 @@ const STATUSES = FREEZE([
  */
 export function createServiceCreditCustodiedRequestOwner(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
-  return createOwner(configuration, false);
+  return createOwner(configuration, 2);
 }
 /** V3 opts into a committed original-bound fence before the actual callback. */
 export function createServiceCreditCustodiedRequestOwnerV3(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
-  return createOwner(configuration, true);
+  return createOwner(configuration, 3);
 }
 /**
  * V4 additionally requires the synchronous V4 grant-quarantine store interface.
@@ -168,7 +174,7 @@ export function createServiceCreditCustodiedRequestOwnerV3(configuration) {
  */
 export function createServiceCreditCustodiedRequestOwnerV4(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
-  return createOwner(configuration, true, true);
+  return createOwner(configuration, 4);
 }
 /**
  * V5 additionally binds the synchronous V5 response-observation interface.
@@ -189,17 +195,25 @@ export function createServiceCreditCustodiedRequestOwnerV4(configuration) {
  */
 export function createServiceCreditCustodiedRequestOwnerV5(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
-  return createOwner(configuration, true, true, true);
+  return createOwner(configuration, 5);
 }
-function createOwner(configuration, dispatchIntentEnabled, persistentCustody = false,
-  responseObservationEnabled = false) {
+/** V6 requires one linked custody read. Older stores keep their separate reads. */
+export function createServiceCreditCustodiedRequestOwnerV6(configuration) {
+  if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
+  return createOwner(configuration, 6);
+}
+function createOwner(configuration, version) {
+  const dispatchIntentEnabled = version >= 3;
+  const persistentCustody = version >= 4;
+  const responseObservationEnabled = version >= 5;
+  const linkedRecovery = version === 6;
   let config, policy, methods, selectedKey;
   try {
     config = exact(configuration, CONFIG_FIELDS);
     policy = POLICY(config.custodyPolicy, config.fundingResourceUrl);
     selectedKey = KEY({ grantId: config.selectedGrantId, requestId: 'scope' });
-    methods = captureMethods(config.store, dispatchIntentEnabled, persistentCustody,
-      responseObservationEnabled);
+    methods = captureMethods(config.store, { dispatchIntentEnabled, persistentCustody,
+      responseObservationEnabled, linkedRecovery });
     if (responseObservationEnabled) {
       const probe = APPLY(methods.listUnobservedOriginalDispatchKeys, config.store,
         [{ grantId: selectedKey.grantId }]);
@@ -226,6 +240,7 @@ function createOwner(configuration, dispatchIntentEnabled, persistentCustody = f
     dispatchCalls: 0,
     callbackCompletions: 0,
   };
+  if (linkedRecovery) counts.recoverySnapshotReads = 0;
   if (dispatchIntentEnabled) {
     counts.intentWrites = 0;
     counts.intentReads = 0;
@@ -314,10 +329,11 @@ function createOwner(configuration, dispatchIntentEnabled, persistentCustody = f
     return raw;
   }
 
-  function refreshQuarantine() {
+  function refreshQuarantine(snapshot = null) {
     if (!persistentCustody || quarantineStatus === 'PERSISTENCE_UNKNOWN') return;
     try {
-      const raw = callQuarantine('getOriginalRequestCustodyQuarantine', 'quarantineReads');
+      const raw = snapshot === null
+        ? callQuarantine('getOriginalRequestCustodyQuarantine', 'quarantineReads') : snapshot.quarantine;
       if (raw === null) {
         if (quarantineWitness !== null) throw failure('INVALID_DATA');
         return;
@@ -424,6 +440,24 @@ function createOwner(configuration, dispatchIntentEnabled, persistentCustody = f
       && left.ambiguityLatched === right.ambiguityLatched
       && left.fundingResourceUrl === right.fundingResourceUrl
       && left.paymentHash === right.paymentHash && left.network === right.network;
+  }
+
+  function readLinkedRecovery(key, current) {
+    const raw = callStore('getOriginalRecoverySnapshotV6', [key], 'recoverySnapshotReads');
+    try {
+      const snapshot = exact(raw, SNAPSHOT_FIELDS);
+      const funding = exact(snapshot.funding, SNAPSHOT_FUNDING_FIELDS);
+      if (!IS_FROZEN(raw) || !IS_FROZEN(snapshot.funding)
+          || snapshot.grantId !== key.grantId || snapshot.requestId !== key.requestId
+          || !sameFunding(current, funding)
+          || (snapshot.original === null && snapshot.dispatchIntent !== null)
+          || (snapshot.dispatchIntent === null && snapshot.responseObservation !== null)) {
+        throw failure('INVALID_DATA');
+      }
+      return snapshot;
+    } catch {
+      custodyChanged();
+    }
   }
 
   function binding(current) {
@@ -924,11 +958,14 @@ function createOwner(configuration, dispatchIntentEnabled, persistentCustody = f
     }
     active = true;
     try {
-      if (persistentCustody) refreshQuarantine();
+      if (persistentCustody && !linkedRecovery) refreshQuarantine();
       if (closed) throw failure('CLOSED');
       const current = currentFunding();
       if (closed) throw failure('CLOSED');
-      const raw = callStore('getOriginalRequest', [key], 'recordReads');
+      const snapshot = linkedRecovery ? readLinkedRecovery(key, current) : null;
+      if (snapshot !== null) refreshQuarantine(snapshot);
+      if (closed) throw failure('CLOSED');
+      const raw = snapshot === null ? callStore('getOriginalRequest', [key], 'recordReads') : snapshot.original;
       if (raw === undefined) {
         holdCustody();
         throw failure('CUSTODY_OUTCOME_UNKNOWN');
@@ -937,14 +974,16 @@ function createOwner(configuration, dispatchIntentEnabled, persistentCustody = f
         ? null : recordForCurrent(raw, key, current).record;
       let dispatchIntent = null;
       if (dispatchIntentEnabled && original !== null) {
-        const intentRaw = callStore('getOriginalDispatchIntent', [key], 'intentReads');
+        const intentRaw = snapshot === null
+          ? callStore('getOriginalDispatchIntent', [key], 'intentReads') : snapshot.dispatchIntent;
         const known = knownRecord(key);
         if (intentRaw === null && known !== null && known.intentChecksum !== null) custodyChanged();
         if (intentRaw !== null) dispatchIntent = intentForCurrent(intentRaw, key, current, original).record;
       }
       let responseObservation = null;
       if (responseObservationEnabled && original !== null) {
-        const responseRaw = callStore('getOriginalResponseObservation', [key], 'responseReads');
+        const responseRaw = snapshot === null
+          ? callStore('getOriginalResponseObservation', [key], 'responseReads') : snapshot.responseObservation;
         if (responseRaw !== null) {
           if (dispatchIntent === null) custodyChanged();
           responseObservation = responseForCurrent(responseRaw, key, current, original,
@@ -964,7 +1003,14 @@ function createOwner(configuration, dispatchIntentEnabled, persistentCustody = f
         throw failure('CUSTODY_OUTCOME_UNKNOWN');
       }
       if (closed) throw failure('CLOSED');
-      if (original === null) { requireUnobservedAbsence(key); return null; }
+      if (original === null) {
+        requireUnobservedAbsence(key);
+        // A null result carries no uncertainty fields. The recorded-result
+        // caller would treat it as a fresh request and enter submission.
+        if (linkedRecovery && held()) throw failure('CUSTODY_OUTCOME_UNKNOWN');
+        if (linkedRecovery && fundingAmbiguityObserved) throw failure('FUNDING_AMBIGUITY');
+        return null;
+      }
       rememberRecord(key, original, dispatchIntent);
       return FREEZE({
         original,
@@ -1211,7 +1257,7 @@ function exact(value, fields) {
   return project(value, fields, [], fields);
 }
 
-function captureMethods(store, dispatchIntentEnabled, persistentCustody, responseObservationEnabled) {
+function captureMethods(store, { dispatchIntentEnabled, persistentCustody, responseObservationEnabled, linkedRecovery }) {
   if (typeof store !== 'object' || store === null || IS_PROXY(store)) {
     throw failure('INVALID_CONFIGURATION');
   }
@@ -1232,6 +1278,10 @@ function captureMethods(store, dispatchIntentEnabled, persistentCustody, respons
   if (responseObservationEnabled) {
     names = [...names, ...RESPONSE_METHODS];
     for (const name of RESPONSE_METHODS) found[name] = null;
+  }
+  if (linkedRecovery) {
+    names = [...names, 'getOriginalRecoverySnapshotV6'];
+    found.getOriginalRecoverySnapshotV6 = null;
   }
   let current = store;
   let depth = 0;
@@ -1258,6 +1308,7 @@ function captureMethods(store, dispatchIntentEnabled, persistentCustody, respons
     depth++;
   }
   if (current !== null || found.load === null || found.getOriginalRequest === null
+      || (linkedRecovery && found.getOriginalRecoverySnapshotV6 === null)
       || found.retainOriginalRequest === null
       || (dispatchIntentEnabled && (found.fenceOriginalDispatchIntent === null
         || found.getOriginalDispatchIntent === null))
