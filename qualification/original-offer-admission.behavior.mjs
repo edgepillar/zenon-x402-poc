@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { bindSdk105ApiCreditProductLifecycle as bind } from '../src/zenon/sdk105-api-credit-product-profile.js';
-import { createApiCreditNonDpPurchasedGrantRecoveryApplication as nonDpRecovery } from '../src/api-credit-funding-grant-recovery-application.js';
 import { captureZenonDynamicPlasmaFundingPostPreparationInput as captureInput } from '../src/zenon/dynamic-plasma-funding-post-preparation-input.js';
 import { captureOriginalFundingSignerPreparation as captureOriginal } from '../src/original-funding-signer-context-custody.js';
 import { encodeB64Json } from '../src/x402-wire.js';
@@ -13,7 +12,7 @@ import { purchasedGrantHandoffFixture, copy, flush } from './purchased-grant-han
 const F=Object.freeze,checks=[],owned=[];
 function check(id,run){checks.push(F({id,run}));}
 function fixture({legacyOrder=false,nonDp=false,prepare=null,submit=null,...options}={}){
- const f=purchasedGrantHandoffFixture({...options,...(submit?{submit}:{}),wrapDeclaredApplication(state,child){
+ const f=purchasedGrantHandoffFixture({...options,nonDp,...(submit?{submit}:{}),wrapDeclaredApplication(state,child){
   state.preparationEntries=0;state.preparationInputs=[];
   return F({...child,prepareOriginalFunding:F(input=>{
    state.preparationEntries++;state.preparationInputs.push(input);
@@ -21,13 +20,6 @@ function fixture({legacyOrder=false,nonDp=false,prepare=null,submit=null,...opti
   })});
  }});
  f.good=copy(f.h.f.input);
- if(nonDp){
-  const policy={policyVersion:1,maxFusedPlasma:30000,maxMomentumAdvances:2};
-  // The declared child still requires exact equality with its expected DATA.
-  // Select the same non-DP policy in both copies before any preparation.
-  f.h.f.input.plannerContext.readInput.policy=copy(policy);
-  f.good.plannerContext.readInput.policy=copy(policy);f.root=nonDpRecovery(f.configuration);
- }
  f.recovery=f.root;f.originalBudget=f.h.raw();
  // Same outer stateless binding as the fixed native source. Preserve every
  // inner recovery/result/stop owner and its original close promise.
