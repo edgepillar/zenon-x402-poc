@@ -75,6 +75,7 @@ const TERMINAL_STATUSES = Object.freeze([
   ZENON_FUNDING_PAYER_RECOVERY_STATUS.PAYMENT_CONFLICT,
 ]);
 const OPEN_DATABASE_PATHS = new Set();
+const V6_INSPECTION_FILES = new Map();
 // At most one hidden guarded acquisition is retained. A stale budget-owner
 // observation after native entry never launches competing rollback/close.
 // Only a separate reviewed recovery may resolve this held physical owner.
@@ -852,6 +853,13 @@ function sameFile(left, right) {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
+function releaseStorePath(databasePath, inspectionIdentity = null) {
+  if (V6_INSPECTION_FILES.get(databasePath) === inspectionIdentity) {
+    V6_INSPECTION_FILES.delete(databasePath);
+  }
+  OPEN_DATABASE_PATHS.delete(databasePath);
+}
+
 function inspectFile(configuration, expected, creating = false) {
   try {
     privateRoot(configuration.allowedRoot);
@@ -1105,14 +1113,18 @@ function runV6ReadTransaction(database, read) {
 }
 
 function closeReadOnlyV6Database(config, database) {
+  const path = config.databasePath;
+  if (API_CREDIT_HELD_DATABASES.has(path)) fail(STORE_CLOSE_FAILED);
+  // Publish the in-flight owner before close. Only a verified close releases it.
+  API_CREDIT_HELD_DATABASES.set(path, database);
   try {
-    if (database.close() !== undefined || Reflect.apply(FUNDING_INSPECTION_IS_OPEN, database, []) !== false) {
-      fail(STORE_CLOSE_FAILED);
+    if (database.isTransaction === false && database.close() === undefined
+        && Reflect.apply(FUNDING_INSPECTION_IS_OPEN, database, []) === false) {
+      API_CREDIT_HELD_DATABASES.delete(path);
+      return;
     }
-  } catch {
-    API_CREDIT_HELD_DATABASES.set(config.databasePath, database);
-    fail(STORE_CLOSE_FAILED);
-  }
+  } catch {}
+  fail(STORE_CLOSE_FAILED);
 }
 
 function configureConnection(database, creating) {
@@ -2026,7 +2038,15 @@ export class ZenonFundingPayerRecoverySqliteStore {
   }
 
   close() {
-    if (this.#closed) return;
+    if (this.#closed) {
+      if (this.#inspection !== null && API_CREDIT_HELD_DATABASES.get(this.#configuration.databasePath) === this.#database) {
+        fail(STORE_CLOSE_FAILED);
+      }
+      return;
+    }
+    if (this.#inspection !== null && this.#active) {
+      fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_REENTRANT_OPERATION');
+    }
     this.#closed = true;
     try {
       if (this.#inspection === null) this.#database.close();
@@ -2036,7 +2056,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
       this.#quarantined = true;
       fail(STORE_CLOSE_FAILED);
     }
-    OPEN_DATABASE_PATHS.delete(this.#configuration.databasePath);
+    releaseStorePath(this.#configuration.databasePath, this.#inspection === null ? null : this.#identity);
   }
 }
 
@@ -2083,7 +2103,7 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
   if (custodyQuarantine) config = Object.freeze({ ...config, custodyQuarantineVersion: 4 });
   if (responseObservation) config = Object.freeze({ ...config, responseObservationVersion: 5 });
   if (originalPaymentCheckpoint) config = Object.freeze({ ...config, originalPaymentCheckpointVersion: 6 });
-  if (OPEN_DATABASE_PATHS.has(config.databasePath)) {
+  if (OPEN_DATABASE_PATHS.has(config.databasePath) || V6_INSPECTION_FILES.has(config.databasePath)) {
     fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY');
   }
   if (inspectionOnly && API_CREDIT_HELD_DATABASES.size !== 0) {
@@ -2091,9 +2111,19 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
   }
   OPEN_DATABASE_PATHS.add(config.databasePath);
   let database = null;
+  let inspectionIdentity = null;
   try {
     const identity = creating ? createFile(config) : inspectFile(config);
+    if (!creating) {
+      for (const ownedIdentity of V6_INSPECTION_FILES.values()) {
+        if (sameFile(ownedIdentity, identity)) {
+          fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY');
+        }
+      }
+    }
     if (inspectionOnly) {
+      inspectionIdentity = identity;
+      V6_INSPECTION_FILES.set(config.databasePath, identity);
       const journal = inspectInactiveRollbackJournal(config);
       assertVersionHeader(config, identity);
       database = new DatabaseSync(config.databasePath, {
@@ -2111,7 +2141,7 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
         closeReadOnlyV6Database(config, database);
         database = null;
         requireV6ReadIdentity(config, identity, journal);
-        OPEN_DATABASE_PATHS.delete(config.databasePath);
+        releaseStorePath(config.databasePath, inspectionIdentity);
         if (inspection === 'SERVICE_HISTORY') return observation;
         const { current, serializedCheckpoint, serviceRecordsAbsent } = observation;
         return Object.freeze({
@@ -2147,7 +2177,7 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
       try { database.close(); }
       catch { closed = false; }
     }
-    if (closed) OPEN_DATABASE_PATHS.delete(config.databasePath);
+    if (closed) releaseStorePath(config.databasePath, inspectionIdentity);
     else fail(STORE_CLOSE_FAILED);
     throw error;
   }

@@ -45,7 +45,10 @@ remain separate.
 
 The reader closes the known connection once and confirms it is closed before
 returning the snapshot. If closure is uncertain, the process retains the
-handle and refuses another acquisition of that file. The outer coordinator's
+handle and refuses another acquisition by path or file identity, including
+after a rename. An active transaction keeps its owner without a competing
+close. The V6 recorded-result reader also keeps reporting an uncertain close
+on repeated calls without invoking SQLite again. The outer coordinator's
 observation budget includes input EOF, inspection and result write. Its
 guards enclose the synchronous snapshot and cannot cancel a native call.
 
