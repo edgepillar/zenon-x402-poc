@@ -58,6 +58,7 @@ SPV_MODE = "--execute-retained-funding-candidate"
 SPV_FIXTURE = "fundingSpv"
 SPV_FIXTURE_FILE = "funding-spv.json"
 SPV_INPUT_CAP = 262144
+PROVIDER_STDOUT_CAP = 4096
 CATALOG_PROFILES = {
     "src/api-credit-module-catalog.json": (ENTRY, "src/api-credit-native-package-admission.js"),
     "src/issued-provider-module-catalog.json": (PROVIDER_ENTRY, "src/issued-provider-native-package-admission.js"),
@@ -114,6 +115,22 @@ def provider_plan(data):
         "closeCommand": canonical_line(dict(version=1, id="acceptance-close", operation="CLOSE", argument=None)),
         "closeReply": reply("acceptance-close", "CLOSE", dict(status="CLOSED")),
     }
+
+
+def provider_sdk_stdout_lines(provider_profile, transaction_hash):
+    # SDK 1.0.5 uses its default chain ID until the first successful readiness
+    # read. These private console lines are independent of the control FIFO.
+    selected = json.loads(provider_profile)
+    rpc_url = selected["chain"]["rpcUrl"]
+    chain_id = selected["funding"]["terms"]["requirement"]["extra"]["zenonChain"]["chainIdentifier"]
+    require(re.fullmatch(r"ws://127\.0\.0\.1:[0-9]{1,5}/", rpc_url)
+            and re.fullmatch(r"[1-9][0-9]{0,19}", chain_id)
+            and re.fullmatch(r"[0-9a-f]{64}", transaction_hash))
+    initialized = {f"Initializing websocket connection to:{rpc_url} on chainIdentifier {value}" for value in ("1", chain_id)}
+    lines = initialized | {"Websocket connection successfully established", "Closing websocket connection...",
+                           "Websocket client is now closed", "Websocket client is already closed",
+                           f"Published account-block: hash={transaction_hash}"}
+    return frozenset((line + "\n").encode("ascii") for line in lines)
 
 
 def offer_refusal_plan(data):
@@ -713,16 +730,18 @@ class ProviderProcess:
     opener or stop attempt. dispose() closes only known parent endpoints; the
     actual child exit/live observation is retained for the outer task owner.
     """
-    def __init__(self, node, repo, outdir, plan, bootstrap_ms, deadline, environment):
+    def __init__(self, node, repo, outdir, plan, bootstrap_ms, deadline, environment, *, sdk_stdout_lines=()):
         self.node, self.repo, self.outdir, self.plan = node, repo, outdir, plan
         self.bootstrap_ms, self.deadline, self.environment = bootstrap_ms, deadline, environment
         self.child = None; self.fds = set(); self.readers = {}; self.writers = {}; self.logs = []
         self.report_file = None
         self.report_reservation_entered = False
+        self.sdk_stdout_lines = sdk_stdout_lines
+        self.stdout_fragment = bytearray()
         self.waiting = None; self.buffer = bytearray(); self.errors = bytearray(); self.control_fd = None
         self.report = dict(status="UNKNOWN", pid=None, repliesMatched=0, commandsWritten=0,
                            signalsSent=0, activationEntered=False, closeEntered=False, childExit=None,
-                           launchEntered=False, launchReturned=False, childObservedLive=None)
+                           launchEntered=False, launchReturned=False, childObservedLive=None, stdoutBytes=0)
 
     def start(self, profile, tls):
         require(self.child is None and self.waiting is None and not self.report_reservation_entered
@@ -738,7 +757,8 @@ class ProviderProcess:
         control_read, self.control_fd = os.pipe(); self.fds.update((control_read, self.control_fd)); child_ends.append(control_read)
         output_read, output_write = os.pipe(); self.fds.update((output_read, output_write)); child_ends.append(output_write)
         require(all(3 <= fd <= 1023 and stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in child_ends))
-        for label, cap in (("output", sum(len(self.plan[k]) for k in ("startupReply", "activationReply", "closeReply"))), ("stdout", 0), ("stderr", 65536)):
+        for label, cap in (("output", sum(len(self.plan[k]) for k in ("startupReply", "activationReply", "closeReply"))),
+                           ("stdout", PROVIDER_STDOUT_CAP), ("stderr", 65536)):
             stream = fresh_file(self.outdir / ("provider." + label + ".private.bin")); self.logs.append(stream)
             self.readers[label] = dict(stream=stream, cap=cap, size=0, fd=None)
         self.waiting = self.plan["startupReply"]
@@ -777,7 +797,7 @@ class ProviderProcess:
             selector.register(fd, selectors.EVENT_READ, self)
 
     def pump_read(self, fd):
-        reader = next(r for r in self.readers.values() if r["fd"] == fd)
+        label, reader = next((label, reader) for label, reader in self.readers.items() if reader["fd"] == fd)
         try:
             chunk = os.read(fd, 4096)
         except BlockingIOError:
@@ -787,14 +807,25 @@ class ProviderProcess:
             if fd in self.fds:
                 os.close(fd); self.fds.remove(fd)
             require(self.report["closeEntered"])
+            if label == "stdout":
+                require(not self.stdout_fragment)
             return
         accepted = chunk[:max(0, reader["cap"] - reader["size"])]
         reader["size"] += len(chunk)
+        if label == "stdout":
+            self.report["stdoutBytes"] = reader["size"]
         require(reader["stream"].write(accepted) == len(accepted) and reader["size"] <= reader["cap"])
-        if reader is self.readers["stderr"]:
+        if label == "stdout":
+            self.stdout_fragment.extend(chunk)
+            while b"\n" in self.stdout_fragment:
+                end = self.stdout_fragment.index(10) + 1
+                require(bytes(self.stdout_fragment[:end]) in self.sdk_stdout_lines)
+                del self.stdout_fragment[:end]
+            require(not self.stdout_fragment or any(line.startswith(self.stdout_fragment) for line in self.sdk_stdout_lines))
+        elif label == "stderr":
             self.errors.extend(chunk)
             require(b"HELD" not in self.errors and b"REFUSED" not in self.errors)
-        if reader is self.readers["output"]:
+        else:
             require(self.waiting is not None)
             self.buffer.extend(chunk)
             require(self.waiting.startswith(self.buffer))
@@ -1405,7 +1436,9 @@ def main():
     tls = bytearray()
     credential = bytearray()
     receipts = []
-    provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment)
+    stdout_lines = provider_sdk_stdout_lines(data["providerProfile"], ledger_expectation["transactionHash"])
+    provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment,
+                               sdk_stdout_lines=stdout_lines)
     expected_calls = {route: len(rows) for route, rows in json.loads(data["rpcFixture"])["transcript"].items()}
     require(expected_calls == preflight["rpcSelection"]["expectedRpcCalls"])
     rpc = RpcFixtureProcess(outdir, deadline, manifest["fixturePins"]["rpcFixture"], expected_calls)

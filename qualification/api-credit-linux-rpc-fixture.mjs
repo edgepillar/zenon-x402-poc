@@ -185,11 +185,10 @@ function requireProviderBalance(account, original) {
   if (BigInt(entry.balance) < BigInt(original.amount)) refuse();
 }
 
-async function observeProviderReads(fixture, chain, { payload, accepted }, inclusion) {
+async function observeProviderReads(fixture, { chainProfile, operatorTrustedChainPolicy }, { payload, accepted }, inclusion) {
   const original = payload.transaction;
   validateAccountBlockJson(original);
   const signedText = canonicalJson(original);
-  const { chainProfile, operatorTrustedChainPolicy } = captureIssuedProviderChainSelection(chain, accepted);
   let id = 0;
   function exchange(method, params) {
     return JSON.parse(fixture.reply('/', canonicalJson({ jsonrpc: '2.0', id: ++id, method, params })));
@@ -283,14 +282,16 @@ export async function checkCleanFundingRpcSelection(text, buyer, provider, comma
   const checkpoint = restoreOriginalPaymentCheckpoint(originalPayment.serializedCheckpoint, commands[1].input.expectedPins);
   const payload = decodeB64Json(checkpoint.originalBytes.paymentPayload, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
   const original = payload.payload.transaction;
+  const providerConnection = captureIssuedProviderChainSelection(provider.chain, payload.accepted);
   const { fundingOptions } = buyer.configuration;
   if (buyer.loopbackRead?.profile !== 'LOOPBACK_QUALIFICATION_V1'
       || buyer.loopbackRead.port !== fixture.buyerPort
       || providerRpc.href !== `ws://127.0.0.1:${fixture.providerPort}/`
+      || providerConnection.boundRpcUrl !== undefined || providerConnection.environment.ZENON_RPC_URL !== providerRpc.href
       || runPort === fixture.buyerPort || runPort === fixture.providerPort
       || original.hash !== fixture.originalTransactionHash || original.publicKey !== fundingOptions.expectedPublicKey
       || inclusion.transactionHash !== original.hash) refuse();
-  const providerLookupCalls = await observeProviderReads(fixture, provider.chain, payload, inclusion);
+  const providerLookupCalls = await observeProviderReads(fixture, providerConnection, payload, inclusion);
   const buyerReadCycles = await observeBuyerReads(fixture, fundingOptions, commands[0].input);
   const { fixtureSha256, counts } = fixture.inspect();
   return { status: 'RPC_SELECTION_MATCHED', rpcFixturePin: { bytes: Buffer.byteLength(text), sha256: fixtureSha256 },

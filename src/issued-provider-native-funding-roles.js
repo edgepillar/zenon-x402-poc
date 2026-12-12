@@ -39,7 +39,7 @@ export function createIssuedProviderNativeFundingRoles(options){
  // Constructor is inert with respect to SDK/RPC/journal work. Only the real
  // bridge's explicit first verify/settle entry may acquire those capabilities.
  const localFacilitator=new ExactZenonFacilitator({environment:selected.environment,operatorTrustedChainPolicy:selected.operatorTrustedChainPolicy,
-  journal:c.journal,rpcUrl:selected.rpcUrl,rpcTimeoutMs:selected.rpcTimeoutMs,
+  journal:c.journal,rpcUrl:selected.boundRpcUrl,rpcTimeoutMs:selected.rpcTimeoutMs,
   ...(selected.operatorTrustedChainPolicy.profileName===PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_PROFILE_NAME?{expectedPayer:serviceSelection.holderId}:{})});
  const chainObserver=c.pendingObservationMode==='ORIGINAL_RPC'?createZenonOriginalFundingChainObserver({facilitator:localFacilitator,chainProfile:selected.chainProfile,
   expectedPayer:serviceSelection.holderId,maximumObservations:c.maximumPendingReconciliations,check:c.currentGuard}):null;

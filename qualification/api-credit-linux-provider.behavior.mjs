@@ -5,6 +5,10 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
+import { createIssuedProviderNativeFundingRoles } from '../src/issued-provider-native-funding-roles.js';
+import { SettlementJournal } from '../src/settlement-journal.js';
+import { ExactZenonFacilitator } from '../src/zenon-payment.js';
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
@@ -28,6 +32,31 @@ function check(id,run){checks.push(F({id,run}));}
 async function fixture(){if(saved===null)saved=await createApiCreditLinuxProviderDataFixture();return {...saved.input};}
 function edit(input,key,change){const value=JSON.parse(input[key]);change(value);input[key]=canonicalJson(value);}
 async function refused(key,change){const input=await fixture();edit(input,key,change);assert.throws(()=>capture(input),/API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/);}
+
+check('historical clean provider selects the reviewed loopback endpoint through its facilitator configuration', async () => {
+  const { providerProfile } = await fixture();
+  const provider = JSON.parse(providerProfile);
+  const requirement = provider.funding.terms.requirement;
+  const selected = captureIssuedProviderChainSelection(provider.chain, requirement);
+  const journal = new SettlementJournal({ ...provider.journal, existingOnly: true });
+  const roles = createIssuedProviderNativeFundingRoles({ chain: provider.chain, requirement,
+    serviceSelection: provider.funding.selection, journal,
+    maximumPendingReconciliations: provider.funding.maxPendingReconciliations,
+    pendingObservationMode: provider.funding.pendingObservationMode, currentGuard: F(() => {}) });
+  assert.equal(roles.remoteChainAuthenticated, false);
+  assert.deepEqual(roles.chainProfile, requirement.extra.zenonChain);
+  roles.close();
+  assert.equal(selected.environment.ZENON_RPC_URL, provider.chain.rpcUrl);
+  assert.equal(selected.boundRpcUrl, undefined);
+  assert.throws(() => new ExactZenonFacilitator({ environment: selected.environment, rpcUrl: selected.rpcUrl,
+    operatorTrustedChainPolicy: selected.operatorTrustedChainPolicy, rpcTimeoutMs: selected.rpcTimeoutMs }),
+  { code: 'operator_trusted_local_devnet_rpc_policy_mismatch' });
+  for (const rpcUrl of ['wss://rpc.example.invalid/', 'ws://127.0.0.1:1023/']) {
+    const other = captureIssuedProviderChainSelection({ ...provider.chain, rpcUrl }, requirement);
+    assert.equal(other.boundRpcUrl, rpcUrl);
+    assert.equal(Object.hasOwn(other.environment, 'ZENON_RPC_URL'), false);
+  }
+});
 
 check('fixture-proof-selection-covers-the-exact-originals-and-the-grant-query-scope', async () => {
   const input = await fixture();

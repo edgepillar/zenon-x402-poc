@@ -48,7 +48,9 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
    purchase offer/selection/terms, execution-receipt product and provider ledger
    database/root/limits used by both historical probes. Provider HTTPS is bound
    to the exact selected `127.0.0.1` origin; its independently selected RPC URL
-   is restricted to `ws://127.0.0.1/` with an optional explicit port.
+   is the fixture's numeric loopback WebSocket URL with its explicit port.
+   The historical testnet facilitator receives that URL through its explicit
+   provider configuration. It applies the selected historical chain policy.
 9. An explicit new-journal profile for that same provider journal and selected
    device. Initialization is a separate fixed CLI mode; no existing directory
    is adopted, reset or removed.
@@ -491,9 +493,12 @@ is used. Application children have no Node flags or loader environment. Binary
 and full selected source/package pins are rechecked before each application
 entry. Binary hashing streams 64-KiB chunks without copying the runtime.
 
-Each exact reply has its existing aggregate cap. Unexpected stdout is refused
-and application stderr is capped at 64 KiB. The provider's clean exit requires
-its exact close marker, with an optional single SQLite warning tied to its PID.
+Each exact reply has its existing aggregate cap. The provider's SDK console
+lines have a separate 4-KiB cap and match its selected loopback endpoint, chain
+IDs and original payment hash where present. Only the control FIFO can
+advance the command exchange. Application stderr is capped at 64 KiB.
+The provider's clean exit requires its exact close marker, with an optional
+single SQLite warning tied to its PID.
 Successful observer and ledger probes may emit only that PID's SQLite warning.
 Preflight and service-negative probes require empty stderr on success.
 Preflight stdout/stderr are capped at 8192/128 bytes. The observer prep and each ledger or service-negative probe have a 4096-byte output and 64-KiB stderr
