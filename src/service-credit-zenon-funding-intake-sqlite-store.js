@@ -663,6 +663,11 @@ export class ZenonFundingIntakeSqliteStore {
     }
   }
 
+  #assertCommittedRead() {
+    this.#assertUsable();
+    if (this.#database.isTransaction !== false) fail('ZENON_FUNDING_INTAKE_STORE_REJECTED');
+  }
+
   #readWhere(field, value) {
     this.#assertUsable();
     try {
@@ -695,6 +700,33 @@ export class ZenonFundingIntakeSqliteStore {
     }
   }
 
+  /** Read one BOUND challenge with its official outcome in the same snapshot.
+   * This entry is for the fixed single-original recovery profile. */
+  readBoundOfficialSnapshot() {
+    if (arguments.length !== 0) fail('ZENON_FUNDING_INTAKE_STORE_INVALID_INPUT');
+    this.#assertCommittedRead();
+    if (!this.#officialCustody) fail('ZENON_FUNDING_INTAKE_STORE_OFFICIAL_PROFILE_REQUIRED');
+    try {
+      const rows = this.#database.prepare(`
+        SELECT challenge.*, outcome.record_json AS official_record_json
+        FROM intake_challenges AS challenge
+        LEFT JOIN intake_official_outcomes AS outcome ON outcome.selection_key = challenge.selection_key
+        WHERE challenge.status = 'BOUND'
+        LIMIT 2
+      `).all();
+      if (rows.length === 0) fail('ZENON_FUNDING_INTAKE_STORE_MISSING');
+      if (rows.length !== 1) fail('ZENON_FUNDING_INTAKE_STORE_CONFLICT');
+      const source = rows[0];
+      const row = parseRow(source, this.#configuration.ledgerDomain);
+      const outcome = source.official_record_json;
+      if (outcome !== null) validateOfficialRecord(outcome, row);
+      this.#assertCommittedRead();
+      return Object.freeze({ rows: Object.freeze([row]), outcome });
+    } catch (error) {
+      throw new ZenonFundingIntakeSqliteStoreError(knownCode(error) ?? 'ZENON_FUNDING_INTAKE_STORE_REJECTED');
+    }
+  }
+
   /** New explicit three-table profile only. The returned capabilities borrow
    * this same connection and never authenticate, enter SDK or close it. */
   officialOutcomeCustody(selection) {
@@ -705,13 +737,25 @@ export class ZenonFundingIntakeSqliteStore {
     return Object.freeze({
       read: Object.freeze(function read() {
         if (arguments.length !== 0) fail('ZENON_FUNDING_INTAKE_STORE_INVALID_INPUT');
-        return owner.#write(() => {
-          const source = owner.#database.prepare('SELECT * FROM intake_challenges WHERE selection_key = ?').get(key);
-          if (!source) fail('ZENON_FUNDING_INTAKE_STORE_MISSING');
-          const row = owner.#database.prepare('SELECT record_json FROM intake_official_outcomes WHERE selection_key = ?').get(key);
-          if (!row) return null;
-          validateOfficialRecord(row.record_json, parseRow(source, owner.#configuration.ledgerDomain)); return row.record_json;
-        });
+        owner.#assertCommittedRead();
+        try {
+          // A single SELECT sees the challenge and outcome together without
+          // reserving a writer or running the custody write hooks.
+          const row = owner.#database.prepare(`
+            SELECT challenge.*, outcome.selection_key AS official_selection_key, outcome.record_json AS official_record_json
+            FROM intake_challenges AS challenge
+            LEFT JOIN intake_official_outcomes AS outcome ON outcome.selection_key = challenge.selection_key
+            WHERE challenge.selection_key = ?
+          `).get(key);
+          if (!row) fail('ZENON_FUNDING_INTAKE_STORE_MISSING');
+          if (row.official_selection_key !== null) {
+            validateOfficialRecord(row.official_record_json, parseRow(row, owner.#configuration.ledgerDomain));
+          }
+          owner.#assertCommittedRead();
+          return row.official_record_json;
+        } catch (error) {
+          throw new ZenonFundingIntakeSqliteStoreError(knownCode(error) ?? 'ZENON_FUNDING_INTAKE_STORE_REJECTED');
+        }
       }),
       compareAndSwap: Object.freeze(function compareAndSwap(expected, proposed) {
         if (arguments.length !== 2) fail('ZENON_FUNDING_INTAKE_STORE_INVALID_INPUT');

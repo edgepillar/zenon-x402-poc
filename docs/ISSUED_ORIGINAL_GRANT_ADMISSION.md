@@ -20,8 +20,8 @@ contract. Query/history alone still grants no service or activation authority.
    they never trigger lookup, settlement or grant activation.
 2. Check the independently selected full BOUND-row and outcome digests before
    parsing or lookup. Validate the same issued frame, selection, route, original
-   header/publication and persisted observation policy. Full BOUND rows surround
-   the outcome read.
+   header/publication and persisted observation policy. Each intake observation
+   reads the full BOUND row and the official outcome in one committed snapshot.
 3. Derive the existing 14-field original-funding identity from those exact
    retained bytes. Match transaction, chain, asset, amount, payee, holder and
    original intent/data. Retain resource, requirement and funding commitments.
