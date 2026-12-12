@@ -76,6 +76,7 @@ MANIFEST_VERSION = 11
 MANIFEST_CAP = 262144
 PREFLIGHT_INPUT_CAP = 16 * 1024 * 1024
 FIRST_SERVICE_REPLY = 4
+BUYER_REPLY_FRAMES = FIRST_SERVICE_REPLY + 101
 # The service accepts at most 64 starts per one-second window. The second
 # batch includes 50 originals, one replay and the three later refusal probes.
 BUYER_SERVICE_BATCH_SIZE = 50
@@ -622,11 +623,10 @@ class RpcFixtureProcess:
             require(binary_pin(node) == runtime_pin and time.monotonic() < self.deadline)
             self.report["launchEntered"] = True
             fixture_fd, tls_fd = descriptors["rpcFixture"], descriptors["rpcTls"]
-            env = dict(environment, WS_NO_BUFFER_UTIL="1", WS_NO_UTF_8_VALIDATE="1")
             self.child = subprocess.Popen([str(node), RPC_FIXTURE_SERVER,
                 "--fixture-fd", str(fixture_fd), "--fixture-sha256", fixtures["rpcFixture"]["sha256"],
                 "--tls-fd", str(tls_fd), "--tls-sha256", fixtures["rpcTls"]["sha256"]],
-                cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                cwd=repo, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 pass_fds=(fixture_fd, tls_fd), close_fds=True, shell=False)
             self.report.update(launchReturned=True, pid=self.child.pid)
             for stream in (self.child.stdin, self.child.stdout, self.child.stderr):
@@ -941,6 +941,29 @@ def receipt_reply(template, code):
     return template.replace(EXECUTION_RECEIPT_TEMPLATE, code)
 
 
+def require_buyer_receipt_templates(replies):
+    require(len(replies) == BUYER_REPLY_FRAMES
+            and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in replies[FIRST_SERVICE_REPLY:]))
+
+
+def require_unanswered_buyer_close(commands, replies):
+    require(0 < len(replies) == len(commands) - 1)
+    command = json.loads(commands[-1])
+    require(type(command) is dict and command.get("operation") == "close")
+
+
+def capture_buyer_transcript(data):
+    for name in ("commands", "runReplies", "recoveryReply"):
+        require(data[name].endswith(b"\n"))
+    commands = data["commands"].splitlines(keepends=True)
+    replies = data["runReplies"].splitlines(keepends=True)
+    recovery = data["recoveryReply"]
+    require_unanswered_buyer_close(commands, replies)
+    require_buyer_receipt_templates(replies)
+    require(len(recovery.splitlines()) == 1 and recovery.count(EXECUTION_RECEIPT_TEMPLATE) == 2)
+    return commands, replies
+
+
 def capture_funding_window(window):
     require(type(window) is dict and set(window) == {
         "purchaseExpiresAtMs", "issuedAtSeconds", "validUntilSeconds", "maximumFutureSkewSeconds", "maximumInitialAgeSeconds",
@@ -972,14 +995,11 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     require(not journal or credential is None and not commands and peer is None)
     require(not offer_refusal or credential == b"" and not commands and not expected and peer is None)
     if credential is not None and not offer_refusal:
-        require(0 < len(expected) == len(commands) - 1)
-        close_command = json.loads(commands[-1])
-        require(type(close_command) is dict and close_command.get("operation") == "close")
+        require_unanswered_buyer_close(commands, expected)
     pause_before = None
     if receipts is not None:
-        require(name == "run" and credential is not None and peer is not None and not receipts
-                and len(expected) == FIRST_SERVICE_REPLY + 101
-                and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
+        require(name == "run" and credential is not None and peer is not None and not receipts)
+        require_buyer_receipt_templates(expected)
         pause_before = FIRST_SERVICE_REPLY + BUYER_SERVICE_BATCH_SIZE
     require((peer is not None) == (prepare_observer is not None))
     require((peer is not None) == (funding_window is not None) == (funding_budget_ms is not None))
@@ -1206,7 +1226,7 @@ def unique_manifest_members(pairs):
     return value
 
 
-def retained_funding_spv_selection(original, observer_preparation, selected):
+def read_retained_funding_spv_fixture(selected):
     fixture = json.loads(selected, object_pairs_hook=unique_manifest_members)
     require(type(fixture) is dict and set(fixture) == {"selection", "configuration", "commitmentMomentumHash"})
     selection, configuration = fixture["selection"], fixture["configuration"]
@@ -1214,6 +1234,15 @@ def retained_funding_spv_selection(original, observer_preparation, selected):
     require(type(selection) is dict and type(configuration) is dict
             and type(commitment_hash) is str and re.fullmatch(r"[a-f0-9]{64}", commitment_hash) is not None
             and commitment_hash != "0" * 64)
+    child_timeout_ms = configuration["childTimeoutMs"]
+    require(type(child_timeout_ms) is int and 1 <= child_timeout_ms <= 60000)
+    return fixture, 2 * child_timeout_ms + 3000
+
+
+def retained_funding_spv_selection(original, observer_preparation, selected):
+    fixture, observer_budget_ms = read_retained_funding_spv_fixture(selected)
+    selection = fixture["selection"]
+    commitment_hash = fixture["commitmentMomentumHash"]
     attestation = json.loads(observer_preparation, object_pairs_hook=unique_manifest_members)["attestation"]
     evidence = attestation["request"]["unsignedFundingEvidence"]["inclusionEvidence"]
     height = selection["commitmentMomentumHeight"]
@@ -1222,11 +1251,9 @@ def retained_funding_spv_selection(original, observer_preparation, selected):
     require(type(height) is int and height > 0 and height == evidence["momentumHeight"]
             and commitment_hash == evidence["momentumHash"]
             and original["expectedPins"]["binding"]["paymentHash"] == evidence["transactionHash"])
-    child_timeout_ms = configuration["childTimeoutMs"]
-    require(type(child_timeout_ms) is int and 1 <= child_timeout_ms <= 60000)
     return {"input": {"serializedCheckpoint": original["serializedCheckpoint"],
                       "expectedPins": original["expectedPins"], "selection": selection},
-            "configuration": configuration, "commitmentMomentumHash": commitment_hash}, 2 * child_timeout_ms + 3000
+            "configuration": fixture["configuration"], "commitmentMomentumHash": commitment_hash}, observer_budget_ms
 
 
 def observe_retained_funding(node, repo, outdir, original, data, deadline, environment):
@@ -1323,6 +1350,16 @@ def encode_preflight_payload(inputs):
     return payload
 
 
+def acceptance_child_environment(node, scratch):
+    # The optional ws accelerators are outside the reviewed catalogs. The
+    # buyer and provider must use the same package profile as the RPC fixture.
+    return {
+        "PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
+        "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch),
+        "WS_NO_BUFFER_UTIL": "1", "WS_NO_UTF_8_VALIDATE": "1",
+    }
+
+
 def main():
     args = sys.argv[1:]
     if args == ["--source-pin-plan"]:
@@ -1347,21 +1384,35 @@ def main():
     require(check_only or sys.platform == "linux")
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
     manifest, manifest_pin = read_manifest(scratch, Path(args[1]), args[3])
-    retained_funding = args[0] == SPV_MODE
-    require(check_only or retained_funding == (SPV_FIXTURE in manifest["fixturePins"]))
+    retained_funding = SPV_FIXTURE in manifest["fixturePins"]
+    execution_mode = SPV_MODE if retained_funding else "--execute-candidate"
+    require(check_only or args[0] == execution_mode)
     node = Path(manifest["node"]["path"]); repo = Path(manifest["repository"])
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
     verify_sources(repo, manifest["sourcePins"])
     data, recovery_files = read_fixture_inputs(scratch, manifest["fixturePins"])
+    run_profile = json.loads(data["runProfile"])
+    funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
+    require(type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
+    reserved_ms = funding_budget_ms + BUYER_SERVICE_PAUSE_MS
+    retained_funding_reserved_ms = None
+    if retained_funding:
+        _, observer_budget_ms = read_retained_funding_spv_fixture(data[SPV_FIXTURE])
+        reserved_ms += observer_budget_ms
+        retained_funding_reserved_ms = reserved_ms
+    require(manifest["totalMs"] > reserved_ms)
     preflight_inputs = {name: data[name] for name in CAPS}
     payload = encode_preflight_payload(preflight_inputs)
+    commands, expected = capture_buyer_transcript(data)
     source_rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
     if check_only:
         print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
+                              "executionMode": execution_mode,
+                              "retainedFundingReservedMs": retained_funding_reserved_ms,
                               "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
                               "preflightPayloadBytes": len(payload),
                               "runtimeElfHeaderChecked": True,
@@ -1370,8 +1421,7 @@ def main():
         return
     outdir = scratch / "linux-cli-acceptance"; outdir.mkdir(mode=0o700)
     save(outdir / "inputs.private.json", input_selection)
-    environment = {"PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
-                   "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch)}
+    environment = acceptance_child_environment(node, scratch)
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     # Pure preflight precedes both TLS material and buyer credential. Its
     # text inputs are independent; no observed response selects a pin.
@@ -1385,8 +1435,6 @@ def main():
             and preflight["observerCandidateMatched"] is True
             and preflight["rpcSelection"]["status"] == "RPC_SELECTION_MATCHED"
             and preflight["rpcSelection"]["rpcFixturePin"] == manifest["fixturePins"]["rpcFixture"])
-    commands = data["commands"].splitlines(keepends=True)
-    expected = data["runReplies"].splitlines(keepends=True)
     max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)
@@ -1396,10 +1444,7 @@ def main():
             and type(preflight["serviceProofsVerified"]) is int
             and preflight["serviceProofsVerified"] == preflight["distinctRequests"] == 100
             and type(preflight["minimumProviderStateBytes"]) is int
-            and 0 < preflight["minimumProviderStateBytes"] <= max_provider_state
-            and len(expected) == len(commands) - 1
-            and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])
-            and data["recoveryReply"].count(EXECUTION_RECEIPT_TEMPLATE) == 2)
+            and 0 < preflight["minimumProviderStateBytes"] <= max_provider_state)
     for key in ("ledgerSelectionDigest", "budgetSelectionDigest", "signerSelectionDigest", "providerSelectionDigest"):
         require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
     original = json.loads(commands[3])["input"]["originalPayment"]
@@ -1415,12 +1460,9 @@ def main():
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
-    run_profile = json.loads(data["runProfile"])
     purchase = json.loads(run_profile["purchaseExpectationJson"])
     funding_window = capture_funding_window(preflight["fundingWindow"])
-    funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
-    require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"]
-            and type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
+    require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"])
     # The real fixed CLI must reject the changed public offer before the
     # provider starts and before this parent reads TLS or credential material.
     rejected_profile = offer_refusal_plan(data)

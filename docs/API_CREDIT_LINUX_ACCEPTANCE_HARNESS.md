@@ -360,11 +360,13 @@ runner checks the Node file's owner-execute bit, ELF header and full reviewed
 digest in one pass. On recognized Linux architectures it also matches the
 file's class, byte order and machine to the host. It also encodes the exact
 preflight request, rejects invalid UTF-8 or a request above the 16 MiB wire
-cap, and reports its encoded length as `preflightPayloadBytes`. This step
-covers transport bytes. Fixture semantics are checked later by the Node
-preflight. The loader, libraries and Node version still require runtime
-evidence. The file check reads metadata only for the buyer credential and
-both TLS bundles and emits its report to standard output.
+cap, and reports its encoded length as `preflightPayloadBytes`. It also
+checks the 106 buyer command frames, 105 reply frames and deferred receipt
+placeholders for service and recovery. The total deadline must leave time
+beyond the funding allowance and service admission pause. The Node preflight
+checks the fixture semantics. The loader, libraries and Node version still
+require runtime evidence. The file check reads metadata only for the buyer
+credential and both TLS bundles and emits its report to standard output.
 
 ```sh
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \
@@ -380,6 +382,12 @@ python3 -I -S -B qualification/api-credit-linux-acceptance.py \
   --execute-candidate "$SPV_TASK_SCRATCH/manifest.private.json" \
   --manifest-sha256 "$REVIEWED_MANIFEST_SHA256"
 ```
+
+The runner supplies `WS_NO_BUFFER_UTIL=1` and `WS_NO_UTF_8_VALIDATE=1` to
+each Node child, including the buyer, provider and RPC fixture. The reviewed
+catalogs exclude these optional WebSocket accelerators. This keeps their
+resolution outside the selected run while retaining the ordinary package
+checks. See the [pinned ws environment options](https://github.com/websockets/ws/blob/8.21.3/doc/ws.md#environment-variables).
 
 No approved native invocation has occurred. The outer approved task-storage
 launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
@@ -401,6 +409,11 @@ for the selected SPV bundle and executables belong to the SPV bundle command.
 For an approved native run, select `--execute-retained-funding-candidate` in
 place of `--execute-candidate`. The ordinary execution mode refuses a
 manifest containing `fundingSpv`, and the retained funding mode requires it.
+The file check reports the manifest's native flag in `executionMode` and
+checks that `totalMs` exceeds the reservation for the observer, funding and
+the service admission pause. Its `retainedFundingReservedMs` field records
+that reservation. The running observer still has to fit in the time left
+after the earlier stages.
 After preflight matches the two buyer originals and the reconstructed
 attestation, the runner checks the proof selection against that attestation's
 transaction hash and commitment Momentum height and hash. It runs the fixed

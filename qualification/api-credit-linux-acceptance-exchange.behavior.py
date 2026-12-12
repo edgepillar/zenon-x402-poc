@@ -24,6 +24,15 @@ FUNDING_WINDOW = dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUn
                       maximumFutureSkewSeconds=2, maximumInitialAgeSeconds=3)
 
 
+def buyer_transcript_data(template):
+    receipt = b'{"response":"' + template + b'","code":"' + template + b'"}\n'
+    return {
+        "commands": 'quoted "text" and café\n'.encode("utf-8") * 105 + CLOSE_COMMAND,
+        "runReplies": b"funding\n" * 4 + receipt * 101,
+        "recoveryReply": receipt,
+    }
+
+
 def capture_file(files, name, *, incomplete=None):
     class EvidenceFile(io.BytesIO):
         def write(self, data):
@@ -356,7 +365,8 @@ class ExchangeTests(unittest.TestCase):
         node = Path("/selected/node")
         files = scope["FILES"]
         text_inputs = {name: name.encode() for name in scope["CAPS"]}
-        text_inputs["commands"] = 'quoted "text" and café\n'.encode("utf-8")
+        text_inputs["runProfile"] = encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}})
+        text_inputs.update(buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]))
         preflight_bytes = json.dumps({name: raw.decode("utf-8") for name, raw in text_inputs.items()},
                                      ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         contents = {files[name]: value for name, value in text_inputs.items()}
@@ -387,6 +397,8 @@ class ExchangeTests(unittest.TestCase):
             main()
             report = json.loads(stdout.getvalue())
             self.assertEqual(report["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
+            self.assertEqual(report["executionMode"], "--execute-candidate")
+            self.assertIsNone(report["retainedFundingReservedMs"])
             self.assertEqual(report["manifestPin"], pin(raw))
             self.assertEqual(report["sourcePinsSha256"], pin(encode(rows[::-1]))["sha256"])
             self.assertEqual(report["checkedTextFixtures"], len(text_inputs))
@@ -428,12 +440,64 @@ class ExchangeTests(unittest.TestCase):
                 contents[files["commands"]] = text_inputs["commands"]
                 contents["manifest.private.json"] = raw
                 argv[-1] = pin(raw)["sha256"]
+            short_manifest = json.loads(raw)
+            short_manifest["totalMs"] = 250 + scope["BUYER_SERVICE_PAUSE_MS"]
+            contents["manifest.private.json"] = encode(short_manifest)
+            argv[-1] = pin(contents["manifest.private.json"])["sha256"]
+            for mode in ("--check-candidate", "--execute-candidate"):
+                argv[1] = mode
+                with self.subTest(mode=mode, refusal="funding and pacing reservation"), self.assertRaises(ValueError):
+                    main()
             argv[1] = "--check-candidate"
             duplicate = b'{"version":11,' + raw[1:]
             contents["manifest.private.json"] = duplicate
             argv[-1] = pin(duplicate)["sha256"]
             with self.assertRaises(ValueError):
                 main()
+            for operation in (mkdir, save, launch):
+                operation.assert_not_called()
+
+    def test_retained_funding_budget_must_fit_before_writing_or_launching(self):
+        scope = runpy.run_path(str(HARNESS))
+        main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
+        mode, fixture = (scope[name] for name in ("SPV_MODE", "SPV_FIXTURE"))
+        runtime = pin(b"runtime")
+        data = {
+            **{name: b"fixture" for name in scope["CAPS"]},
+            **buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]),
+            "runProfile": encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}}),
+            fixture: encode({"selection": {"commitmentMomentumHeight": 42},
+                             "configuration": {"childTimeoutMs": 200},
+                             "commitmentMomentumHash": "b" * 64}),
+        }
+        # Two observer children, 3000 ms of observer overhead, 250 ms
+        # for funding and the existing 1050 ms admission pause.
+        reserved_ms = 2 * 200 + 3000 + 250 + 1050
+        manifest = {"version": 11, "node": {"path": "/selected/node", **runtime},
+                    "repository": str(HARNESS.resolve().parents[1]), "sourcePins": [],
+                    "fixturePins": {fixture: pin(data[fixture])}, "totalMs": reserved_ms}
+        argv = ["runner", "--check-candidate", "/owned/manifest.private.json", "--manifest-sha256", "0" * 64]
+        launch, save = Mock(), Mock()
+        with patch.dict(main.__globals__, {
+                "sys": SimpleNamespace(argv=argv, platform="linux"),
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": "/owned"}),
+                "read_manifest": Mock(return_value=(manifest, pin(b"manifest"))),
+                "binary_pin": Mock(return_value=runtime), "verify_sources": Mock(),
+                "read_fixture_inputs": Mock(return_value=(data, ())),
+                "bounded_stage": launch, "save": save,
+        }), patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", io.StringIO()) as stdout:
+            for flag in ("--check-candidate", mode, "--execute-candidate"):
+                argv[1] = flag
+                with self.subTest(flag=flag), self.assertRaises(ValueError):
+                    main()
+            self.assertEqual(stdout.getvalue(), "")
+            manifest["totalMs"] += 1
+            argv[1] = "--check-candidate"
+            main()
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report["executionMode"], mode)
+            self.assertEqual(report["retainedFundingReservedMs"], reserved_ms)
+            self.assertEqual(report["applicationProgramsExecuted"], 0)
             for operation in (mkdir, save, launch):
                 operation.assert_not_called()
 
@@ -446,6 +510,34 @@ class ExchangeTests(unittest.TestCase):
         with patch.dict(encode_payload.__globals__, {"PREFLIGHT_INPUT_CAP": len(expected) - 1}), \
                 self.assertRaises(ValueError):
             encode_payload(inputs)
+
+    def test_buyer_transcript_requires_the_unanswered_close_and_deferred_receipts(self):
+        scope = runpy.run_path(str(HARNESS))
+        capture = scope["capture_buyer_transcript"]
+        template = scope["EXECUTION_RECEIPT_TEMPLATE"]
+        data = buyer_transcript_data(template)
+        commands, replies = capture(data)
+        self.assertEqual((len(commands), len(replies)), (106, 105))
+        self.assertEqual(commands[-1], CLOSE_COMMAND)
+        for name, raw in (
+            ("commands", b"".join(commands[:-1])),
+            ("commands", b"".join(commands[:-1]) + SUBMIT_COMMAND),
+            ("runReplies", data["runReplies"].replace(template, b"sha256:" + b"b" * 64, 1)),
+            ("runReplies", data["runReplies"][:-1]),
+            ("recoveryReply", data["recoveryReply"] * 2),
+        ):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                capture({**data, name: raw})
+
+    def test_acceptance_children_share_the_fixed_websocket_package_profile(self):
+        environment = runpy.run_path(str(HARNESS))["acceptance_child_environment"]
+        with patch.dict("os.environ", {"NODE_OPTIONS": "--enable-source-maps", "WS_NO_BUFFER_UTIL": ""}):
+            actual = environment(Path("/reviewed/node/bin/node"), Path("/owned"))
+        self.assertEqual(actual, {
+            "PATH": "/reviewed/node/bin", "LANG": "C", "TZ": "UTC", "TMPDIR": "/owned",
+            "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": "/owned",
+            "WS_NO_BUFFER_UTIL": "1", "WS_NO_UTF_8_VALIDATE": "1",
+        })
 
     def test_manifest_preparation_binds_the_reviewed_plan_and_supplied_pins(self):
         scope = runpy.run_path(str(HARNESS))
