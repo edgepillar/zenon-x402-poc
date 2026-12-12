@@ -9,6 +9,7 @@ import {
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MANIFEST = 'qualification/acceptance/api-credit-current.source-observation.json';
+const CATALOGS = ['src/api-credit-module-catalog.json', 'src/issued-provider-module-catalog.json'];
 const COMMIT = /^[0-9a-f]{40}$/u;
 const MAX_FILE = 1024 * 1024;
 const MAX_BYTES = 16 * MAX_FILE;
@@ -72,33 +73,85 @@ function compareCommit(commit, plan, paths) {
   return compareCurrentApiCreditSourceProfile(plan, Object.freeze(path => inputs.get(path) ?? null));
 }
 
-try {
-  const [ref = 'HEAD', ...extra] = process.argv.slice(2);
-  if (extra.length || (ref !== 'HEAD' && !COMMIT.test(ref))) throw new Error('Invalid revision');
-  const observationCommit = resolveCommit(ref);
-  const manifest = readBlobs(observationCommit, [MANIFEST]).get(MANIFEST);
+function readManifest(commit) {
+  const manifest = readBlobs(commit, [MANIFEST]).get(MANIFEST);
   if (!manifest || manifest.length > 262_144) throw new Error('Missing source observation manifest');
-  const digest = createHash('sha256').update(manifest).digest('hex');
-  const catalogs = readBlobs(observationCommit, [
-    'src/api-credit-module-catalog.json',
-    'src/issued-provider-module-catalog.json',
-  ]);
-  const plan = planCurrentApiCreditSourceProfile(manifest, digest, Object.freeze(path => catalogs.get(path)));
-  if (plan.profileVersion !== 2) throw new Error('Expected the source-only profile');
+  return manifest;
+}
 
+function blobPin(raw) {
+  if (!raw) throw new Error('Missing source observation input');
+  return { bytes: raw.length, sha256: createHash('sha256').update(raw).digest('hex') };
+}
+
+function planObservation(manifest, catalogs) {
+  const plan = planCurrentApiCreditSourceProfile(
+    manifest, blobPin(manifest).sha256, Object.freeze(path => catalogs.get(path)),
+  );
+  if (plan.profileVersion !== 2) throw new Error('Expected the source-only profile');
+  return plan;
+}
+
+function prepareObservation(commit) {
+  const template = readManifest(resolveCommit('HEAD'));
+  const observation = JSON.parse(template);
+  if (!COMMIT.test(observation.sourceBaseline)) throw new Error('Invalid template baseline');
+  const previous = resolveCommit(observation.sourceBaseline);
+  planObservation(template, readBlobs(previous, CATALOGS));
+
+  const catalogs = readBlobs(commit, CATALOGS);
+  const supplemental = readBlobs(commit, observation.supplementalSources.map(source => source.path));
+  for (const [index, entry] of observation.catalogs.entries()) {
+    const raw = catalogs.get(entry.path);
+    const pin = blobPin(raw);
+    const catalog = JSON.parse(raw);
+    const sourceRows = catalog.rows.filter(row => row.path.startsWith('src/')).length;
+    const packageRows = catalog.rows.filter(row => row.path.startsWith('node_modules/')).length;
+    const admission = supplemental.get(observation.supplementalSources[index].path)?.toString('utf8');
+    const bytes = admission?.match(/^const CATALOG_BYTES = ([0-9]+);/mu)?.[1];
+    const sha256 = admission?.match(/^const CATALOG_SHA256 = '([0-9a-f]{64})';/mu)?.[1];
+    if (bytes !== String(pin.bytes) || sha256 !== pin.sha256) throw new Error('Catalog admission changed');
+    Object.assign(entry, pin, { sourceRows, packageRows, bareEdges: catalog.edges.length });
+  }
+  for (const source of observation.supplementalSources) {
+    Object.assign(source, blobPin(supplemental.get(source.path)));
+  }
+  observation.sourceBaseline = commit;
+  const candidate = Buffer.from(JSON.stringify(observation, null, 2) + '\n');
+  const plan = planObservation(candidate, catalogs);
+  const verified = compareCommit(commit, plan, listCurrentApiCreditSourceProfileInputPaths(plan));
+  if (verified.status !== 'BASELINE_INPUTS_MATCH') throw new Error('Candidate source drift');
+  return candidate;
+}
+
+function verifyObservation(commit) {
+  const plan = planObservation(readManifest(commit), readBlobs(commit, CATALOGS));
   const baseline = resolveCommit(plan.sourceBaseline);
   const paths = listCurrentApiCreditSourceProfileInputPaths(plan);
   const baselineResult = compareCommit(baseline, plan, paths);
   let observationResult = null;
   if (baselineResult.status === 'BASELINE_INPUTS_MATCH') {
-    observationResult = observationCommit === baseline ? baselineResult : compareCommit(observationCommit, plan, paths);
+    observationResult = commit === baseline ? baselineResult : compareCommit(commit, plan, paths);
   }
   const result = observationResult ?? baselineResult;
   const observationStatus = observationResult?.status === 'BASELINE_INPUTS_MATCH'
     ? 'OBSERVATION_INPUTS_MATCH' : observationResult?.status ?? 'NOT_CHECKED';
-  process.stdout.write(JSON.stringify({ ...result, observationCommit, baselineStatus: baselineResult.status,
+  process.stdout.write(JSON.stringify({ ...result, observationCommit: commit, baselineStatus: baselineResult.status,
     observationStatus }) + '\n');
   if (result.status !== 'BASELINE_INPUTS_MATCH') process.exitCode = result.status === 'SOURCE_DRIFT' ? 2 : 1;
+}
+
+try {
+  const args = process.argv.slice(2);
+  if (args[0] === '--emit-source-observation') {
+    const [, ref] = args;
+    if (args.length !== 2 || !COMMIT.test(ref)) throw new Error('Expected an exact candidate commit');
+    process.stdout.write(prepareObservation(resolveCommit(ref)));
+  } else {
+    const [ref = 'HEAD', ...extra] = args;
+    if (extra.length || (ref !== 'HEAD' && !COMMIT.test(ref))) throw new Error('Invalid revision');
+    verifyObservation(resolveCommit(ref));
+  }
 } catch {
   process.stderr.write('API_CREDIT_GIT_BASELINE_CHECK_REFUSED\n');
   process.exitCode = 1;

@@ -35,6 +35,22 @@ Exit 0 reports matched baseline inputs, exit 2 reports observed drift and
 exit 1 reports an incomplete or refused observation. The comparison opens
 no installed package files and runs no application or qualification program.
 
+## Prepare a source observation for review
+
+After reviewing the candidate source and its two catalogs, pass the full
+candidate commit ID to the Git verifier in observation mode.
+
+```sh
+node scripts/check-current-api-credit-baseline.mjs --emit-source-observation CANDIDATE_COMMIT
+```
+
+The command emits the source-only observation JSON to stdout after checking
+the catalog admission pins and every selected source blob in that commit.
+It keeps the runtime selection and open acceptance gates from the existing
+observation. Commit the reviewed JSON with the updated manifest digest in
+`STATUS.md`, then run the same verifier without arguments to check the
+observation commit against its named source baseline.
+
 ## Retained source-profile history
 
 ### V98 recorded source description
