@@ -474,6 +474,14 @@ function normalizeActivation(input) {
   });
 }
 
+function authoritySettlementKey(activation) {
+  return canonicalJson([
+    activation.authorityProfileId,
+    activation.authorityProfileVersion,
+    activation.sourceSettlementId,
+  ]);
+}
+
 function activationIdFor(normalized) {
   return `activation_${sha256Commitment({
     domain: ACTIVATION_DOMAIN,
@@ -944,10 +952,6 @@ export class InMemoryServiceCreditModel {
         model.#offers.set(key, normalized);
       }
 
-      const authoritySettlements = new Set();
-      const transactions = new Set();
-      const activations = new Set();
-      const capabilities = new Set();
       let priorGrantId = null;
       for (const input of grants) {
         const record = normalizeExportedGrant(input);
@@ -967,30 +971,17 @@ export class InMemoryServiceCreditModel {
         ) {
           failState();
         }
-        const authoritySettlement = canonicalJson([
-          record.activation.authorityProfileId,
-          record.activation.authorityProfileVersion,
-          record.sourceSettlementId,
-        ]);
+        const authoritySettlement = authoritySettlementKey(record.activation);
         if (
-          authoritySettlements.has(authoritySettlement)
-          || transactions.has(record.transactionId)
-          || activations.has(record.activationId)
-          || capabilities.has(record.capabilityCommitment)
+          model.#activationByAuthoritySettlement.has(authoritySettlement)
+          || model.#activationByTransaction.has(record.transactionId)
+          || model.#activations.has(record.activationId)
+          || model.#grantByCapability.has(record.capabilityCommitment)
           || model.#grants.has(record.grantId)
         ) {
           failState();
         }
-        authoritySettlements.add(authoritySettlement);
-        transactions.add(record.transactionId);
-        activations.add(record.activationId);
-        capabilities.add(record.capabilityCommitment);
-        model.#activations.set(record.activationId, record.activation);
-        model.#grants.set(record.grantId, record);
-        model.#activationByAuthoritySettlement.set(authoritySettlement, record.activationId);
-        model.#activationByTransaction.set(record.transactionId, record.activationId);
-        model.#grantByCapability.set(record.capabilityCommitment, record.grantId);
-        model.#requests.set(record.grantId, new Map());
+        model.#indexGrant(record, authoritySettlement);
       }
 
       const heldByGrant = new Map();
@@ -1079,6 +1070,7 @@ export class InMemoryServiceCreditModel {
         return snapshot(existing);
       }
 
+      if (this.#offers.size >= MAX_HYDRATED_OFFERS) fail('OFFER_CAPACITY_EXCEEDED');
       this.#offers.set(key, normalized);
       return snapshot(normalized);
     });
@@ -1101,11 +1093,7 @@ export class InMemoryServiceCreditModel {
       const grantDescription = grantDescriptionFor(activationId, normalized);
       const description = canonicalJson(grantDescription);
       const grantId = grantIdFor(grantDescription);
-      const authoritySettlement = canonicalJson([
-        normalized.authorityProfileId,
-        normalized.authorityProfileVersion,
-        normalized.sourceSettlementId,
-      ]);
+      const authoritySettlement = authoritySettlementKey(normalized);
       const existingActivation = this.#activations.get(activationId);
       const byAuthoritySettlement = this.#activationByAuthoritySettlement.get(authoritySettlement);
       const byTransaction = this.#activationByTransaction.get(normalized.transactionId);
@@ -1132,6 +1120,7 @@ export class InMemoryServiceCreditModel {
         fail('GRANT_IDENTITY_CONFLICT');
       }
 
+      if (this.#grants.size >= MAX_HYDRATED_GRANTS) fail('GRANT_CAPACITY_EXCEEDED');
       const offer = this.#offers.get(offerKey(normalized.offerId, normalized.offerVersion));
       if (!offer) fail('OFFER_NOT_FOUND');
       if (
@@ -1165,12 +1154,7 @@ export class InMemoryServiceCreditModel {
         consumedUnits: 0,
       };
       this.#assertCounters(record);
-      this.#activations.set(activationId, activation);
-      this.#grants.set(grantId, record);
-      this.#activationByAuthoritySettlement.set(authoritySettlement, activationId);
-      this.#activationByTransaction.set(normalized.transactionId, activationId);
-      this.#grantByCapability.set(normalized.capabilityCommitment, grantId);
-      this.#requests.set(grantId, new Map());
+      this.#indexGrant(record, authoritySettlement);
       return this.#grantSnapshot(record);
     });
   }
@@ -1471,6 +1455,15 @@ export class InMemoryServiceCreditModel {
     ) {
       record.lifecycle = GRANT_LIFECYCLE.EXPIRED;
     }
+  }
+
+  #indexGrant(record, authoritySettlement) {
+    this.#activations.set(record.activationId, record.activation);
+    this.#grants.set(record.grantId, record);
+    this.#activationByAuthoritySettlement.set(authoritySettlement, record.activationId);
+    this.#activationByTransaction.set(record.transactionId, record.activationId);
+    this.#grantByCapability.set(record.capabilityCommitment, record.grantId);
+    this.#requests.set(record.grantId, new Map());
   }
 
   #requireGrant(grantId) {
