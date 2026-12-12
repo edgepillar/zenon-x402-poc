@@ -54,7 +54,7 @@ function fixture(mutate = () => {}) {
   const originalBytes = { requestBody: '', context: 'eA==' };
   const selection = {
     chainProfile: { ...chainProfile }, contextFingerprint: 'e'.repeat(64),
-    verificationTip: { hash: 'f'.repeat(64), height: 24 }, commitmentMomentumHeight: 21,
+    verificationTip: { hash: 'f'.repeat(64), height: 27 }, commitmentMomentumHeight: 21,
     allowedTrustAssumptions: [
       'TRUST_CONFIGURED_ANCHOR', 'TRUST_PERSISTED_STATE', 'TRUST_RETAINED_WINDOW_DEPTH',
     ],
@@ -73,7 +73,7 @@ test('produces the complete single-commitment expectations from the retained fun
     schema_version: 1,
     command: 'verify-commitment',
     context_fingerprint: 'e'.repeat(64),
-    verification_tip: { hash: 'f'.repeat(64), height: 24 },
+    verification_tip: { hash: 'f'.repeat(64), height: 27 },
     targets: [{
       scope: 'commitment',
       index: 0,
@@ -141,7 +141,7 @@ const wrongSelections = {
   'missing context pin': selected => { delete selected.contextFingerprint; },
   'zero verification tip hash': selected => { selected.verificationTip.hash = ZERO; },
   'unsafe JSON integer tip': selected => { selected.verificationTip.height = Number.MAX_SAFE_INTEGER + 1; },
-  'commitment after the tip': selected => { selected.commitmentMomentumHeight = 25; },
+  'commitment after the tip': selected => { selected.commitmentMomentumHeight = selected.verificationTip.height + 1; },
   'commitment at the acknowledged Momentum': selected => { selected.commitmentMomentumHeight = 19; },
   'missing persisted-state trust': selected => { selected.allowedTrustAssumptions.splice(1, 1); },
   'duplicate trust assumption': selected => { selected.allowedTrustAssumptions.push('TRUST_CONFIGURED_ANCHOR'); },
@@ -382,6 +382,8 @@ test('builds the fixed local command using the staged funding expectations and i
     genesisConfig: input.genesisConfig,
     retainedInputs: [input.protocolProfile, input.schedule, input.state, input.bundle],
     expectationsPath: SCRATCH + '/funding-spv-expectations.json',
+    requiredDepth: 6,
+    retainHeaders: 256,
     timeoutMs: 53_000,
     argv: [
       '--verifier', input.verifier.path, '--verifier-sha256', input.verifier.sha256,
@@ -398,6 +400,17 @@ test('builds the fixed local command using the staged funding expectations and i
   input.state.bytes = 800;
   assert.equal(result.retainedInputs[2].bytes, 400);
   assert.equal(Object.isFrozen(result.retainedInputs[2]), true);
+});
+
+test('each SPV window reserves room for its target header and the required later headers', () => {
+  for (const [window, requiredDepth] of [['low', 6], ['medium', 60], ['high', 360]]) {
+    const input = { ...localConfiguration(), window, retainHeaders: requiredDepth };
+    assert.throws(() => buildFundingSpvLocalInvocation(input, SCRATCH, CONTEXT), LOCAL_REJECTED);
+    const minimum = { ...input, retainHeaders: requiredDepth + 1 };
+    const invocation = buildFundingSpvLocalInvocation(minimum, SCRATCH, CONTEXT);
+    assert.equal(invocation.requiredDepth, requiredDepth);
+    assert.equal(invocation.retainHeaders, requiredDepth + 1);
+  }
 });
 
 test('matches the verifier genesis anchor to the retained funding chain', () => {
@@ -482,10 +495,9 @@ test('the local observer requires exact retained bytes and stable files through 
       return next(url, context);
     },
   });
-  const input = fixture();
   const { verifier, consumer } = localConfiguration();
   const executablePaths = { verifier: verifier.path, consumer: consumer.path };
-  let files, launches, banner, mode, scratch, now;
+  let files, launches, metadataReads, banner, mode, scratch, now;
   const stat = row => ({
     dev: 1n, ino: row.ino, uid: BigInt(process.getuid()), gid: 1n, size: BigInt(row.data.length), nlink: 1n,
     mode: row.mode, mtimeNs: row.revision, ctimeNs: row.revision,
@@ -511,7 +523,10 @@ test('the local observer requires exact retained bytes and stable files through 
   globalThis[fake] = {
     now: () => now,
     realpath: async path => mode === 'alias' && path === '/reviewed/state.json' ? '/unselected/state.json' : path,
-    lstat: async path => path === SCRATCH ? { ...scratch, isDirectory: () => true } : stat(files.get(path)),
+    lstat: async path => {
+      metadataReads++;
+      return path === SCRATCH ? { ...scratch, isDirectory: () => true } : stat(files.get(path));
+    },
     open: async path => {
       const row = files.get(path);
       assert.ok(row, path);
@@ -530,13 +545,20 @@ test('the local observer requires exact retained bytes and stable files through 
   };
   try {
     const { observeFundingSpvCommitmentFromLocalBundle: observe } = await import(moduleUrl);
-    for (mode of ['stable', 'scratch-content-change', 'wrong-digest', 'wrong-length', 'alias',
+    for (mode of ['stable', 'oldest-retained-target', 'shallow-tip', 'evicted-target',
+      'scratch-content-change', 'wrong-digest', 'wrong-length', 'alias',
       'non-executable-consumer', 'early-scratch-replacement', 'late-file-change',
       'late-verifier-change', 'late-consumer-replacement', 'late-scratch-replacement',
       'early-deadline', 'bounded-launch', 'late-deadline']) {
       const configuration = localConfiguration();
+      const input = fixture(({ selection }) => {
+        if (mode === 'shallow-tip') selection.verificationTip.height--;
+        if (mode === 'evicted-target') selection.verificationTip.height++;
+      });
+      if (mode === 'oldest-retained-target' || mode === 'evicted-target') configuration.retainHeaders = 7;
       files = new Map();
       launches = 0;
+      metadataReads = 0;
       now = 0;
       scratch = { dev: 1n, ino: 1n, uid: BigInt(process.getuid()), gid: 1n, mode: 0o700n, mtimeNs: 1n };
       banner = matchedCapture().stdout;
@@ -560,12 +582,13 @@ test('the local observer requires exact retained bytes and stable files through 
       add(SCRATCH + '/funding-spv-expectations.json', JSON.stringify(buildFundingSpvCommitmentExpectations(input)) + '\n');
       if (mode === 'wrong-digest') configuration.schedule.sha256 = '0'.repeat(64);
       if (mode === 'wrong-length') configuration.bundle.bytes++;
-      const accepted = ['stable', 'scratch-content-change', 'bounded-launch'].includes(mode);
+      const accepted = ['stable', 'oldest-retained-target', 'scratch-content-change', 'bounded-launch'].includes(mode);
       const observation = mode.endsWith('-deadline') || mode === 'bounded-launch'
         ? observe(input, configuration, 100) : observe(input, configuration);
       if (accepted) assert.equal((await observation).status, 'CONTENT_INCLUSION_OBSERVED');
       else await assert.rejects(observation, OBSERVATION_REJECTED);
       assert.equal(launches, accepted || mode.startsWith('late-') ? 1 : 0);
+      if (mode === 'shallow-tip' || mode === 'evicted-target') assert.equal(metadataReads, 0);
     }
   } finally {
     hooks.deregister();

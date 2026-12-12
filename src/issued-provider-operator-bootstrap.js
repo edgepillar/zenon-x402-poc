@@ -6,6 +6,7 @@ import { dirname,isAbsolute,resolve } from 'node:path';
 import { canonicalJson,sha256Hex } from './canonical.js';
 import { InMemoryServiceCreditModel } from './service-credit-model.js';
 import { createFixedZenonFundingPolicy } from './service-credit-zenon-fixed-funding-policy.js';
+import { captureZenonFundingObserverCatchUp } from './service-credit-zenon-funding-observer-state.js';
 import { captureIssuedProviderChainSelection } from './issued-provider-chain-selection.js';
 import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-post-application-binding.js';
 import { captureIssuedFundingGrantRecoveryExpectation } from './x402-issued-funding-grant-recovery.js';
@@ -52,7 +53,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  text(f.authorityRecord,65536);path(f.observerRoot);const selection=captureIssuedFundingPostServiceSelection(f.selection);
  const deriveFundingTerms=createFixedZenonFundingPolicy({offer,selection,terms:f.terms});if(f.terms.totalUnits<100)fail();
  const chain=captureIssuedProviderChainSelection(c.chain,f.terms.requirement);integer(f.maxPendingReconciliations,0,16);integer(f.maxIntakeAttempts,1,16);integer(f.closeBudgetMs,1,1000);
- const catchup=fields(f.observerCatchUp,['maximumPageEntries','maximumBackfillSpan','maximumMembersPerMomentum']);for(const v of Object.values(catchup))integer(v,1,65536);
+ const catchup=captureZenonFundingObserverCatchUp(f.observerCatchUp);if(catchup===null)fail();
  const service=fields(c.service,['productId','selectedDurationMs']);if(service.productId!=='execution-receipt-v1')fail();integer(service.selectedDurationMs,1,60000);
  const executionSetup=c.providerBootstrapVersion===3?captureIssuedProviderExecutionSetup(c.executionSetup,service.selectedDurationMs,s.maxRequests):null;
  const transport=fields(c.transport,['origin','generation','limits','bind']),u=new URL(transport.origin);
@@ -68,7 +69,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  let witness=null;if(c.applicationMode==='WITNESSED'){witness=fields(c.witness,['directory','expectedDevice','mode']);path(witness.directory);if(!['CREATE_NEW','READ_EXISTING'].includes(witness.mode)||typeof witness.expectedDevice!=='string'||!/^(0|[1-9][0-9]{0,19})$/.test(witness.expectedDevice))fail();witness=F(witness);}else if(c.witness!==null)fail();
  const control=fields(c.control,['maxCommands','maxLineBytes','maxInputBytes','maxOutputBytes','closeWaitMs','operationBudgetMs']);integer(control.operationBudgetMs,1,60000);
  const channelLimits=captureBuyerOriginalFundingCommandLimits(F({maxCommands:control.maxCommands,maxLineBytes:control.maxLineBytes,maxInputBytes:control.maxInputBytes,maxOutputBytes:control.maxOutputBytes,closeWaitMs:control.closeWaitMs}));
- const state={configuration:F({...c,...(c.providerBootstrapVersion===3?{executionSetup}:{}),serviceStore:F(s),intakeStore:F(i),offer,funding:F({...f,selection,observerCatchUp:F(catchup)}),service:F(service),transport:F({...transport,generation:F(generation),limits,bind:F(bind)}),journal:F(j),recovery,witness,control:F(control)}),deriveFundingTerms,chain,channelLimits,consumed:false};
+ const state={configuration:F({...c,...(c.providerBootstrapVersion===3?{executionSetup}:{}),serviceStore:F(s),intakeStore:F(i),offer,funding:F({...f,selection,observerCatchUp:catchup}),service:F(service),transport:F({...transport,generation:F(generation),limits,bind:F(bind)}),journal:F(j),recovery,witness,control:F(control)}),deriveFundingTerms,chain,channelLimits,consumed:false};
  const prepared=F({providerBootstrapVersion:c.providerBootstrapVersion,applicationMode:c.applicationMode,productId:service.productId,channelLimits,operationBudgetMs:control.operationBudgetMs});PREPARED.set(prepared,state);return prepared;
 }
 

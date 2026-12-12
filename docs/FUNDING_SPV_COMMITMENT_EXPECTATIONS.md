@@ -92,7 +92,13 @@ with an absolute `path` and independently reviewed `sha256`. Supply `path`,
 `bytes` and `sha256` for each of `genesisConfig`, `protocolProfile`, `schedule`,
 `state` and `bundle`. Use physical paths with stable, protected parent
 directories. The selected `window`, `retainHeaders` and `childTimeoutMs`
-complete the configuration. The owner checks the reviewed byte length and
+complete the configuration. The selected window requires 6, 60 or 360
+headers strictly after the commitment for `low`, `medium` or `high`,
+respectively. The owner refuses a retention capacity that cannot meet the
+selected depth or a target outside that capacity before opening any file.
+A depth and capacity match still requires the actual header in the retained
+state. See the pinned [SPV retention policy](https://github.com/edgepillar/zenon-spv/blob/8cc35ce89cf0c88b5eb4983051755f570a568614/docs/retention-policy.md).
+The owner checks the reviewed byte length and
 digest of each retained input. It compares the checked file identities before
 and after the observer invocation and withholds the result if one changes.
 It also checks the genesis chain identifier, height one, and hash against

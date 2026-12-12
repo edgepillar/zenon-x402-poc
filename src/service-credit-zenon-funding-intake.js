@@ -19,7 +19,7 @@ import {
   openZenonFundingObserverSqliteStore,
   ZenonFundingObserverSqliteStoreError,
 } from './service-credit-zenon-funding-observer-sqlite-store.js';
-import { createZenonFundingObserverState } from './service-credit-zenon-funding-observer-state.js';
+import { captureZenonFundingObserverCatchUp, createZenonFundingObserverState } from './service-credit-zenon-funding-observer-state.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord } from './service-credit-zenon-funding-provider-attestation.js';
 import { ServiceCreditSqliteStore } from './service-credit-sqlite-store.js';
 import { preflightZenonPayment } from './zenon-payment.js';
@@ -234,12 +234,8 @@ export function createZenonFundingIntake(options) {
     || !isAbsolute(value.observerRoot)
     || resolve(value.observerRoot) !== value.observerRoot
   ) fail('ZENON_FUNDING_INTAKE_INVALID_CONFIGURATION');
-  const catchUp = dataObject(value.observerCatchUp, [
-    'maximumPageEntries', 'maximumBackfillSpan', 'maximumMembersPerMomentum',
-  ]);
-  if (Object.values(catchUp).some(number => !Number.isSafeInteger(number) || number <= 0)) {
-    fail('ZENON_FUNDING_INTAKE_INVALID_CONFIGURATION');
-  }
+  const catchUp = captureZenonFundingObserverCatchUp(value.observerCatchUp);
+  if (catchUp === null) fail('ZENON_FUNDING_INTAKE_INVALID_CONFIGURATION');
   let authority;
   try {
     authority = parseZenonFundingProviderAttestationAuthorityRecord(value.authorityRecord);

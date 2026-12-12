@@ -536,6 +536,16 @@ function normalizeCatchUpConfiguration(input, onFailure = failInput) {
   return deepFreeze({ ...value });
 }
 
+/** Admit the same bounds before a provider opens or configures intake stores. */
+export function captureZenonFundingObserverCatchUp(input) {
+  if (arguments.length !== 1) return null;
+  try {
+    return normalizeCatchUpConfiguration(snapshotJson(input));
+  } catch {
+    return null;
+  }
+}
+
 function normalizeMembership(input, onFailure = failState) {
   const value = exactObject(
     input,
