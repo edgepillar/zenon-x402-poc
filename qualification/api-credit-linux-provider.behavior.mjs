@@ -5,13 +5,16 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
+import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
+import { projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
 import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnteredRecord,
   createOfficialFundingPostOutcomeRecord } from '../src/official-funding-post-custody-record.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
-import { prepareSelectedObserver } from './api-credit-linux-observer-preparation.mjs';
-import { projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
+import { predictFixtureGrantIdentity, prepareSelectedObserver } from './api-credit-linux-observer-preparation.mjs';
+import { captureLinuxFixtureProofInputs } from './api-credit-linux-acceptance-preflight.mjs';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
   readApiCreditProviderAcceptanceIntake as readIntake } from './api-credit-linux-provider-contract.mjs';
@@ -21,6 +24,64 @@ function check(id,run){checks.push(F({id,run}));}
 async function fixture(){if(saved===null)saved=await createApiCreditLinuxProviderDataFixture();return {...saved.input};}
 function edit(input,key,change){const value=JSON.parse(input[key]);change(value);input[key]=canonicalJson(value);}
 async function refused(key,change){const input=await fixture();edit(input,key,change);assert.throws(()=>capture(input),/API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/);}
+
+check('fixture-proof-selection-covers-the-exact-originals-and-the-grant-query-scope', async () => {
+  const input = await fixture();
+  capture(input);
+  const commands = input.commands.trimEnd().split('\n').map(JSON.parse);
+  const purchase = JSON.parse(JSON.parse(input.runProfile).purchaseExpectationJson);
+  const commitment = purchase.selection.capabilityCommitment;
+  const { originalFunding, originalGrantQuery, service } = captureLinuxFixtureProofInputs(commands, commitment);
+  const profile = JSON.parse(commands[1].input.originalGrantQueryProfile);
+  assert.deepEqual(originalFunding, profile.originalFunding);
+  assert.deepEqual(originalGrantQuery.proof, profile.query.proof);
+  assert.equal(originalGrantQuery.request.canonicalBodyDigest, profile.query.expectedQueryDigest);
+  assert.notEqual(originalGrantQuery.grant.grantId, service[0].grant.grantId);
+  assert.equal(service.length, 100);
+  assert.equal(new Set(service.map(({ request }) => request.requestId)).size, 100);
+  for (const [index, candidate] of service.entries()) {
+    const { originalRequestJson, authorizationHeader, requestId } = commands[index + 4].input;
+    assert.equal(JSON.stringify(candidate.request), originalRequestJson);
+    assert.equal(candidate.proof.requestId, requestId);
+    assert.equal('ServiceCredit ' + Buffer.from(JSON.stringify(candidate.proof)).toString('base64url'), authorizationHeader);
+    assert.deepEqual(candidate.grant, { grantId: commands[3].input.selectedGrantId, capabilityCommitment: commitment });
+  }
+  assert.throws(() => captureLinuxFixtureProofInputs(commands, 'sha256:' + '0'.repeat(64)),
+    /FIXTURE_QUERY_COMMITMENT_MISMATCH/u);
+});
+
+check('fixture-grant-prediction-requires-the-exact-original-funding-query', async () => {
+  const input = await fixture();
+  const run = JSON.parse(input.runProfile);
+  const purchase = JSON.parse(run.purchaseExpectationJson);
+  const { offer, terms, selection, authorityProfile } = purchase;
+  const { resourceUrl } = run.configuration.storeOptions;
+  const commands = input.commands.trimEnd().split('\n').map(JSON.parse);
+  const { originalFunding } = captureLinuxFixtureProofInputs(commands, selection.capabilityCommitment);
+  const transactionHash = originalFunding.transactionId.slice('zenontx:'.length);
+  const { challenge } = captureZenonFundingResourceConfiguration({ offer, selection, resourceUrl, authorityProfile,
+    deriveFundingTerms: createFixedZenonFundingPolicy({ offer, selection, terms }) });
+  const target = deriveZenonFundingObserverTarget({ offer, challenge, authorityProfile, resourceUrl,
+    transactionHash, payer: selection.holderId });
+  const { providerId, serviceId, resourceId, scheme, paymentFlow, settlement, ...payment } = target;
+  const evidence = { ...payment, evidenceVersion: 1, evidenceType: 'zenon-authenticated-funding-evidence',
+    authorityProfileId: authorityProfile.profileId, authorityProfileVersion: authorityProfile.profileVersion,
+    verifierVersion: authorityProfile.verifierVersion, authorityRecordDigest: authorityProfile.recordDigest,
+    chainProfile: authorityProfile.chainProfile, confirmationPolicy: authorityProfile.confirmationPolicy,
+    inclusionEvidence: { state: 'MOMENTUM_INCLUDED', transactionHash, momentumHeight: 21,
+      momentumHash: 'd'.repeat(64), observedConfirmations: authorityProfile.confirmationPolicy.minimumConfirmations } };
+  const selected = { transactionId: originalFunding.transactionId, authorityProfile,
+    attestation: { request: { unsignedFundingEvidence: evidence } } };
+  const beforeExpiry = terms.expiresAt - 2000;
+  const grantId = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding);
+  assert.match(grantId, /^grant_[a-f0-9]{64}$/u);
+  assert.equal(await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry + 1000, originalFunding), grantId);
+  await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, terms.expiresAt, originalFunding));
+  for (const field of ['paymentIntentDigest', 'capabilityCommitment', 'grantFundingCommitment']) {
+    await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry,
+      { ...originalFunding, [field]: 'sha256:' + '0'.repeat(64) }), /FIXTURE_ORIGINAL_GRANT_MISMATCH/u);
+  }
+});
 
 check('linux-observer-preparation-requires-the-exact-request-and-known-close', () => {
   const request = { attestationId: 'declared-attestation', funding: 'original-funding' };

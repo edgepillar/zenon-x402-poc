@@ -6,7 +6,9 @@ import process from 'node:process';
 import { performance } from 'node:perf_hooks';
 import { TextDecoder } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { captureVerifiedZenonIssuedFunding, captureZenonFundingResourceConfiguration } from '../src/service-credit-zenon-funding-evidence.js';
+import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
+import { captureVerifiedZenonIssuedFunding, captureZenonFundingResourceConfiguration,
+  createZenonFundingEvidenceActivation } from '../src/service-credit-zenon-funding-evidence.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
@@ -20,17 +22,35 @@ function requireThat(condition) {
   if (!condition) throw new TypeError(UNKNOWN);
 }
 
-export function bindObserverPreparationToPurchase(selection, purchase, resourceUrl) {
+// Use the actual activation and lookup rules over a disposable ledger that
+// cannot price or deliver service. Only the expected identity is retained.
+export async function predictFixtureGrantIdentity(selection, purchase, resourceUrl, nowMs, originalFunding) {
+  requireThat(revision(nowMs));
   const { offer, terms, authorityProfile } = purchase;
   requireThat(canonicalJson(authorityProfile) === canonicalJson(selection.authorityProfile));
   const deriveFundingTerms = createFixedZenonFundingPolicy({ offer, selection: purchase.selection, terms });
   const { challenge } = captureZenonFundingResourceConfiguration({ offer, selection: purchase.selection,
     resourceUrl, authorityProfile, deriveFundingTerms });
-  captureVerifiedZenonIssuedFunding({
+  const { verifiedRecord } = captureVerifiedZenonIssuedFunding({
     verifiedRecord: selection.attestation.request.unsignedFundingEvidence,
     offer, challenge, authorityProfile, resourceUrl,
     transactionHash: selection.transactionId.slice('zenontx:'.length), payer: purchase.selection.holderId,
   });
+  const now = () => nowMs;
+  const store = new InMemoryServiceCreditModel({ now, deriveCost: () => requireThat(false) });
+  store.registerOffer(offer);
+  const activation = createZenonFundingEvidenceActivation({
+    store, deriveFundingTerms, authorityProfile, now, verifyFundingEvidence: async () => verifiedRecord,
+  });
+  const { grant } = await activation.activate({
+    intent: challenge.activationIntent, paymentRequired: challenge.paymentRequired,
+    fundingEvidence: { evidenceVersion: 1, artifact: { scope: 'DECLARED_FIXTURE' } },
+  });
+  const { record } = store.readOriginalFundingGrant(originalFunding);
+  if (record === null || record.grantId !== grant.grantId || record.activationId !== grant.activationId) {
+    throw new TypeError('FIXTURE_ORIGINAL_GRANT_MISMATCH');
+  }
+  return grant.grantId;
 }
 
 function exact(value, names) {
@@ -97,7 +117,7 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
       authorityGeneration: authority.authorityGeneration, chainProfile: authority.chainProfile,
       bootstrapCheckpoint: authority.bootstrapCheckpoint }),
     observations: fixture.observations,
-    attestation: { ...attestation, request },
+    attestation: { ...attestation, authorityRecord: authority, request },
     attestationWindow: Object.freeze({ issuedAtSeconds: envelope.issuedAt, validUntilSeconds: envelope.validUntil,
       maximumFutureSkewSeconds: authority.maximumFutureSkewSeconds, maximumInitialAgeSeconds: authority.maximumInitialAgeSeconds }),
   };

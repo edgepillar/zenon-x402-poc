@@ -69,11 +69,15 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
     funding, using the selected authority and purchase terms.
 
 The pure preflight uses the real non-DP bootstrap, command, service-wire,
-ready-query, original-checkpoint and recorded-result codecs. It validates the
-whole supplied transcript before either TLS material or the buyer credential is read. It never converts
-actual prepare output into independent pins or generates a proof, signature,
-grant, payment, replacement or retry. Signature-shaped test strings are not
-authenticated by this preflight. The actual product retains its own checks.
+ready-query, original-checkpoint and recorded-result codecs before any TLS
+material or buyer credential is read. Using the verified attestation and the
+same activation rules over a disposable in-memory ledger, it checks the
+expected grant ID and looks up that grant by the exact original funding
+identity. It verifies the separate original-grant query proof and the 100
+distinct service proofs with the product verifier. Replay and recovery reuse
+the first proof. The preflight generates no proof, signature or payment and
+never adopts actual prepare output as an independent pin. The product performs
+its own checks at execution time.
 
 After pure preflight, the parent first runs the selected public-offer refusal
 attempt described below. Its specific marker, exit and EOF barrier must match
@@ -386,9 +390,10 @@ This covers intentionally altered authorization DATA and an unselected grant
 reference. It does not establish interoperability with another valid holder or
 grant, changed-offer rejection, different-payment rejection, concurrency,
 interruption or physical release. Those acceptance requirements remain open.
-The source-only candidate and pure declared-memory controls do not authenticate
-fixtures or execute the Python harness/native probe, TLS, capability verification,
-SDK/core or SQLite. Current native execution remains disabled. G0-G5 stay OPEN.
+The source-only controls cover the grant prediction, exact lookup and proof
+selection using declared memory inputs. They leave actual fixture signature
+verification, the Linux application processes, TLS, SDK/core and SQLite
+unverified. Current native execution remains disabled. G0-G5 stay OPEN.
 
 ## V7 public-offer refusal before provider or credential (unexecuted)
 
