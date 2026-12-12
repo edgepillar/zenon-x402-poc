@@ -61,6 +61,30 @@ check('response-provenance-unsupported-intent-version-is-refused',async()=>{awai
 check('response-provenance-foreign-intent-state-is-refused',async()=>{await refuse(v=>intent(v,{state:'UNCOMMITTED'}));});
 check('response-provenance-foreign-intent-profile-is-refused',async()=>{await refuse(v=>intent(v,{profile:'foreign'}));});
 check('response-provenance-missing-response-original-digest-is-refused',async()=>{await refuse(v=>omit(v,'originalDigest'));});
+check('response-provenance-missing-observation-checksum-withholds-replay',async()=>{
+ await refuse(v=>omit(v,'checksum'));
+});
+check('response-provenance-unrelated-observation-checksum-withholds-replay',async()=>{
+ await refuse(v=>response(v,{checksum:digest}));
+});
+for(const afterFirstDispatch of [true,false]){
+ check('response-provenance-stale-body-checksum-withholds-'+(afterFirstDispatch?'readback':'replay'),async()=>{
+  const resultCode='api.changed';
+  await refuse(v=>response(v,{responseJson:JSON.stringify({ok:true,resultCode}),resultCode}),{afterFirstDispatch});
+ });
+}
+check('response-provenance-observation-checksum-accessor-is-not-entered',async()=>{
+ let hooks=0;
+ await refuse(v=>{
+  const next={...v.responseObservation};
+  Object.defineProperty(next,'checksum',{enumerable:true,get(){hooks++;return v.responseObservation.checksum;}});
+  return F({...v,responseObservation:F(next)});
+ });
+ assert.equal(hooks,0);
+});
+check('response-provenance-undeclared-observation-fields-withhold-replay',async()=>{
+ await refuse(v=>response(v,{extra:true}));
+});
 check('response-provenance-changed-response-original-digest-is-refused',async()=>{await refuse(v=>response(v,{originalDigest:digest}));});
 check('response-provenance-missing-response-intent-digest-is-refused',async()=>{await refuse(v=>omit(v,'dispatchIntentDigest'));});
 check('response-provenance-changed-response-intent-digest-is-refused',async()=>{await refuse(v=>response(v,{dispatchIntentDigest:digest}));});
