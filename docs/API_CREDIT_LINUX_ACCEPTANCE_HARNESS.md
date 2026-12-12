@@ -7,7 +7,7 @@ The harness has not been executed. Native execution remains disabled by the
 current user decision. Do not interpret its DATA preflight results as Linux,
 SDK/core, SQLite, HTTPS, signer, restart or release qualification.
 
-The explicit version-seven candidate retains the fixed provider journal, start,
+The explicit version-nine manifest retains the fixed provider journal, start,
 ACTIVATE and close sequence, the three selected service authorization
 negatives and one pre-credential public-offer refusal attempt to the G1 one-funding/100-request
 scenario, persisted provider-ledger, payer spending-budget and retained signer observations,
@@ -61,6 +61,10 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
     proof-bound DATA without generating a cryptographic signature.
 13. A canonical `offerRefusalProfile` with `offerRefusalVersion: 1` and one
     explicit different positive safe-integer `offerVersion`.
+14. A pinned `observerPreparation` fixture with at most four retained
+    synthetic observations and an independently signed attestation for the
+    same original. The preflight verifies its public attestation before
+    funding, using the selected authority and purchase terms.
 
 The pure preflight uses the real non-DP bootstrap, command, service-wire,
 ready-query, original-checkpoint and recorded-result codecs. It validates the
@@ -83,14 +87,16 @@ parent waits for each complete exact predeclared reply before sending the next
 command. A mismatch, refusal, unknown result, extra output, broken frame or
 deadline ends advancement. No later command or automatic recovery is sent.
 
-After matching buyer reply two (the original funding BOUND response), the
-parent pauses before sending handoff. It sends the single preselected ACTIVATE
-command to that same provider process. Only a complete matching ADMITTED
-response for the independently selected original grant and transaction allows
-handoff and the existing 100 requests plus exact replay. BOUND creates no grant
-authority. There is no RESUME, polling loop, retry, replacement or second
-observer opener. The parent continues to drain the same provider's bounded
-output/stderr while the buyer runs; unexpected provider output refuses progress.
+After matching the third buyer reply (the original funding BOUND response),
+the parent pauses before handoff. A fixed prep process opens the observer
+provisioned for that original, applies the selected observations, and commits
+the attestation only if the prepared request equals the independently pinned
+request. The observer must close and the prep process must return the exact
+READY report, complete EOF and zero exit before the parent sends the single
+preselected ACTIVATE. Only the same provider's matching ADMITTED reply allows
+handoff and the 100 requests plus exact replay. The parent drains bounded
+provider output while preparation runs. A refusal or uncertainty withholds
+ACTIVATE and handoff without retry, replacement or a repeated preparation.
 
 After the buyer's complete clean exit, the fixed negative probe must match all
 three selected authorization refusals and known client-close observations while
@@ -219,14 +225,15 @@ launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
 global reservations, ten-GiB floor and foreground process-group supervision.
 This harness neither creates/adopts a storage root nor supplies an OS sandbox.
 
-The private manifest has exactly `version: 7`, `node`, `repository`,
+The private manifest has exactly `version: 9`, `node`, `repository`,
 `sourcePins`, `fixturePins`, `bootstrapMs` and `totalMs`. `node` has an absolute
 path plus exact `bytes` and `sha256`; `repository` is the reviewed absolute
 ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
 `sha256` rows, including this runner, both CLIs, their catalogs and admission
 modules, the shared module source guard, and the service command codec. Pin
 the fixed preflight, provider, ledger, spending, and signer contracts and
-probes, the negative and offer-refusal modules, and every source and package
+probes, the negative and offer-refusal modules, the observer preparation entry
+and observation producer, and every source and package
 row in both catalogs. The runner uses catalog rows from the bytes it just
 verified. Before launching Node it also checks each catalog's path, byte
 count and SHA-256 against its own CLI admission module. Each catalog must
@@ -235,7 +242,7 @@ when another catalog already lists the same package scope. The manifest cannot
 choose executable arguments, import conditions, a module or package resolver.
 Declared pins establish byte equality, not operator identity or authenticity.
 
-`fixturePins` binds the following fourteen fixed names in the owned scratch directory:
+`fixturePins` binds the following fifteen fixed names in the owned scratch directory:
 
 | Key | File | Maximum bytes |
 | --- | --- | ---: |
@@ -253,6 +260,13 @@ Declared pins establish byte equality, not operator identity or authenticity.
 | `offerRefusalProfile` | `offer-refusal-profile.json` | 8192 |
 | `providerTls` | `provider-tls.bin` | 131080 |
 | `credential` | `credential.bin` | exactly 32 |
+| `observerPreparation` | `observer-preparation.json` | 262144 |
+
+The observer preparation fixture is canonical JSON plus LF with `version: 2`,
+an `observations` array of `expectedRevision` and recorded `reply` pairs, and
+an `attestation` containing the `observerRevision`, `outboxRevision`, public
+`request` and signed `envelope`. The prepared request is never derived from
+the running buyer's output.
 
 Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed
@@ -260,7 +274,7 @@ root must remain beneath this task's own scratch; operator data directories
 are refused. The four explicit FRESH database paths must be distinct and absent;
 the journal directory must be absent and the selected private observer root
 empty. Bootstrap is 1-60000 ms; one total deadline of 1-120000 ms spans
-preflight, journal initialization, provider lifetime, both buyer application
+preflight, journal initialization, provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider
 command/execution/start/close allowances do not renew this parent deadline.
@@ -287,7 +301,7 @@ entry. Binary hashing streams 64-KiB chunks without copying the runtime.
 
 Each exact reply has its existing aggregate cap; unexpected stdout is refused
 and application stderr is capped at 64 KiB. Preflight stdout/stderr are capped
-at 8192/128 bytes. Each ledger and service-negative probe has a 4096-byte output and 64-KiB stderr
+at 8192/128 bytes. The observer prep and each ledger or service-negative probe have a 4096-byte output and 64-KiB stderr
 cap. No full ledger snapshot or second database copy is written by the probe;
 only bounded observations/digests are retained; raw signer/checkpoint bytes never enter probe stdout. Raw bounded observations and per-process outcomes are kept
 under a newly created private `linux-cli-acceptance` directory. The first

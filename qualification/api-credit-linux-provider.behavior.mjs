@@ -10,6 +10,7 @@ import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnte
   createOfficialFundingPostOutcomeRecord } from '../src/official-funding-post-custody-record.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
+import { prepareSelectedObserver } from './api-credit-linux-observer-preparation.mjs';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
   readApiCreditProviderAcceptanceIntake as readIntake } from './api-credit-linux-provider-contract.mjs';
@@ -19,6 +20,61 @@ function check(id,run){checks.push(F({id,run}));}
 async function fixture(){if(saved===null)saved=await createApiCreditLinuxProviderDataFixture();return {...saved.input};}
 function edit(input,key,change){const value=JSON.parse(input[key]);change(value);input[key]=canonicalJson(value);}
 async function refused(key,change){const input=await fixture();edit(input,key,change);assert.throws(()=>capture(input),/API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/);}
+
+check('linux-observer-preparation-requires-the-exact-request-and-known-close', () => {
+  const request = { attestationId: 'declared-attestation', funding: 'original-funding' };
+  const selected = {
+    database: { expectedRecordKey: 'original-observer' },
+    transactionId: 'original-transaction',
+    sourceBinding: Object.freeze({}),
+    observations: [{ expectedRevision: 0, reply: 'declared-observation' }],
+    attestation: { observerRevision: 2, outboxRevision: 1, request,
+      envelope: { attestationId: request.attestationId } },
+  };
+  for (const mode of ['ready', 'changed-request', 'refused-commit', 'uncertain-close']) {
+    const calls = [];
+    const store = {
+      load() {
+        const prepared = calls.includes('apply');
+        return { recordKey: selected.database.expectedRecordKey,
+          state: { target: { transactionId: selected.transactionId }, revision: prepared ? 2 : 0 },
+          outbox: { status: prepared ? 'PREPARED' : 'NONE', revision: prepared ? 1 : 0 } };
+      },
+      peekPreparedAttestation() {
+        calls.push('peek');
+        return mode === 'changed-request' ? { ...request, funding: 'different-funding' } : request;
+      },
+      commitAuthenticatedEnvelope(input) {
+        calls.push('commit');
+        assert.deepEqual(input, { expectedObserverRevision: 2, expectedOutboxRevision: 1,
+          attestationId: request.attestationId, envelope: selected.attestation.envelope, nowEpochSeconds: 10 });
+        return { disposition: mode === 'refused-commit' ? 'EQUIVOCATED' : 'READY' };
+      },
+      close() {
+        calls.push('close');
+        if (mode === 'uncertain-close') throw Error('declared close uncertainty');
+      },
+    };
+    const prepare = () => prepareSelectedObserver(selected, {
+      open(options) { assert.equal(options, selected.database); calls.push('open'); return store; },
+      createProducer({ fundingObserverStore }) {
+        assert.equal(fundingObserverStore, store);
+        return { apply(observation) {
+          assert.deepEqual(observation, { ...selected.observations[0], sourceBinding: selected.sourceBinding });
+          calls.push('apply');
+          return { status: 'APPLIED' };
+        } };
+      },
+      check() {},
+      nowEpochSeconds: () => 10,
+    });
+    if (mode === 'ready') assert.deepEqual(prepare(), { version: 1, status: 'RETAINED_OBSERVER_READY', authority: 'NONE' });
+    else assert.throws(prepare);
+    assert.deepEqual(calls, mode === 'changed-request'
+      ? ['open', 'apply', 'peek', 'close']
+      : ['open', 'apply', 'peek', 'commit', 'close']);
+  }
+});
 
 check('linux-provider-selection-binds-the-same-ten-independent-text-inputs',async()=>{
   const input=await fixture(),s=capture(input).summary;assert.equal(s.version,5);assert.equal(s.status,'PREFLIGHT_PASS');

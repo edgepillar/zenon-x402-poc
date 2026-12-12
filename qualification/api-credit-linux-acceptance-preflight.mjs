@@ -3,20 +3,49 @@ import { readSync } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { TextDecoder } from 'node:util';
 import process from 'node:process';
+import { createHash } from 'node:crypto';
+import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { captureApiCreditOfferRefusalAcceptanceSelection } from './api-credit-linux-offer-refusal-contract.mjs';
+import { bindObserverPreparationToPurchase, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
 
-try {
+export function summarizeLinuxAcceptancePreflight(input, scratch, nowEpochSeconds) {
+  const { observerPreparation, ...base } = input;
+  const { summary } = captureApiCreditOfferRefusalAcceptanceSelection(base);
+  const { providerProfile, providerActivation } = base;
+  const selected = selectObserverPreparation({ providerProfile, providerActivation, observerPreparation }, scratch, nowEpochSeconds);
+  const buyer = JSON.parse(base.runProfile);
+  bindObserverPreparationToPurchase(selected, JSON.parse(buyer.purchaseExpectationJson), buyer.configuration.storeOptions.resourceUrl);
+  const { request, envelope } = selected.attestation;
+  verifyZenonFundingProviderAttestationEnvelope({
+    authorityRecord: selected.database.authorityRecord, request, envelope, nowEpochSeconds, replayMode: 'INITIAL',
+  });
+  const observerPreparationPin = {
+    bytes: Buffer.byteLength(observerPreparation),
+    sha256: createHash('sha256').update(observerPreparation).digest('hex'),
+  };
+  return { ...summary, observerPreparationPin };
+}
+
+function run() {
   if (process.versions.node !== '24.19.0' || process.platform !== 'linux') throw new TypeError('RUNTIME');
+  const maximumBytes = 10 * 1024 * 1024;
   const chunks = []; let total = 0;
   for (;;) {
-    const chunk = Buffer.alloc(Math.min(65536, 9437185 - total));
+    const chunk = Buffer.alloc(Math.min(65536, maximumBytes + 1 - total));
     const count = readSync(0, chunk);
     if (count === 0) break;
-    total += count; if (total > 9437184) throw new TypeError('BOUND'); chunks.push(chunk.subarray(0, count));
+    total += count; if (total > maximumBytes) throw new TypeError('BOUND'); chunks.push(chunk.subarray(0, count));
   }
   const bytes = Buffer.concat(chunks, total);
   const input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-  process.stdout.write(JSON.stringify(captureApiCreditOfferRefusalAcceptanceSelection(input).summary) + '\n');
-} catch {
-  process.stderr.write('API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT_REFUSED\n'); process.exitCode = 1;
+  const summary = summarizeLinuxAcceptancePreflight(input, process.env.SPV_TASK_SCRATCH, Math.floor(Date.now() / 1000));
+  process.stdout.write(JSON.stringify(summary) + '\n');
+}
+
+if (import.meta.main) {
+  try {
+    run();
+  } catch {
+    process.stderr.write('API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT_REFUSED\n'); process.exitCode = 1;
+  }
 }
