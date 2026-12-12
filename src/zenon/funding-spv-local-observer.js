@@ -21,6 +21,8 @@ const MAX_PROTOCOL_PROFILE_BYTES = 16 * 1024;
 const MAX_SCHEDULE_BYTES = 256 * 1024 * 1024;
 const MAX_STATE_BYTES = 64 * 1024 * 1024;
 const MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
+// Matches the pinned SPV verifier's strict-past depth selections.
+const WINDOW_DEPTH = Object.freeze({ low: 6, medium: 60, high: 360 });
 const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const HASH = /^[0-9a-f]{64}$/u;
 
@@ -104,8 +106,9 @@ export function buildFundingSpvLocalInvocation(configuration, scratchPath, conte
   const bundle = inputFile(selected.bundle, MAX_BUNDLE_BYTES);
   const expectationsPath = join(scratch, EXPECTATIONS_FILE);
   const { window, retainHeaders, childTimeoutMs } = selected;
-  if (!['low', 'medium', 'high'].includes(window)
-      || !Number.isInteger(retainHeaders) || retainHeaders < 1 || retainHeaders > 4096
+  if (typeof window !== 'string' || !Object.hasOwn(WINDOW_DEPTH, window)) reject();
+  const requiredDepth = WINDOW_DEPTH[window];
+  if (!Number.isInteger(retainHeaders) || retainHeaders <= requiredDepth || retainHeaders > 4096
       || !Number.isInteger(childTimeoutMs) || childTimeoutMs < 1 || childTimeoutMs > 60_000) reject();
 
   return Object.freeze({
@@ -115,6 +118,8 @@ export function buildFundingSpvLocalInvocation(configuration, scratchPath, conte
     genesisConfig,
     retainedInputs: Object.freeze([protocolProfile, schedule, state, bundle]),
     expectationsPath,
+    requiredDepth,
+    retainHeaders,
     timeoutMs: 2 * childTimeoutMs + 3000,
     argv: Object.freeze([
       '--verifier', verifier.path, '--verifier-sha256', verifier.sha256,
@@ -240,6 +245,9 @@ export async function observeFundingSpvCommitmentFromLocalBundle(input, configur
   return observeFundingSpvCommitment(input, async selection => {
     const scratch = path(process.env.SPV_TASK_SCRATCH);
     const invocation = buildFundingSpvLocalInvocation(configuration, scratch, selection.contextFingerprint);
+    const expectations = JSON.parse(selection.expectationsJson);
+    const depth = expectations.verification_tip.height - expectations.targets[0].momentum_height;
+    if (depth < invocation.requiredDepth || depth >= invocation.retainHeaders) reject();
     const scratchIdentity = await requireScratchIdentity(scratch);
     const checked = [await checkGenesisAnchor(invocation.genesisConfig, chainProfile)];
     for (const reference of invocation.retainedInputs) {

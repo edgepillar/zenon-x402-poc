@@ -166,7 +166,7 @@ def funding_spv_fixture():
     chain = {"version": 1, "chainIdentifier": "100", "genesisMomentumHash": "c" * 64}
     original = {"serializedCheckpoint": "synthetic checkpoint", "expectedPins": {"binding": {"paymentHash": "a" * 64}}}
     selection = {"chainProfile": chain, "commitmentMomentumHeight": 22,
-                 "verificationTip": {"hash": "b" * 64, "height": 23}}
+                 "verificationTip": {"hash": "b" * 64, "height": 28}}
     evidence = {"chainProfile": chain, "transactionId": "zenontx:" + "a" * 64,
                 "inclusionEvidence": {"state": "MOMENTUM_INCLUDED", "transactionHash": "a" * 64,
                                       "momentumHeight": 22, "observedConfirmations": 2}}
@@ -307,8 +307,7 @@ class ExchangeTests(unittest.TestCase):
         selection = fixture["selection"]
         for changed in ({**selection, "chainProfile": {**selection["chainProfile"], "chainIdentifier": "101"}},
                         {**selection, "commitmentMomentumHeight": 21},
-                        {**selection, "verificationTip": {**selection["verificationTip"], "height": 22}},
-                        {**selection, "verificationTip": {**selection["verificationTip"], "height": 24}}):
+                        {**selection, "verificationTip": {**selection["verificationTip"], "height": 22}}):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 payload(commands(original), json.dumps({**fixture, "selection": changed}).encode(), preparation)
         evidence = observer["attestation"]["request"]["unsignedFundingEvidence"]
@@ -703,11 +702,14 @@ class ExchangeTests(unittest.TestCase):
             read.return_value = marker.replace(b"READY", b"PREPARED")
             with self.assertRaises(ValueError):
                 stage("node", Path("/repo"), outdir, data, 5, {}, provider)
-            tip = {"hash": "b" * 64, "height": 23}
+            tip = {"hash": "b" * 64, "height": 28}
             read.return_value = marker
             with self.assertRaises(ValueError):
                 stage("node", Path("/repo"), outdir, data, 5, {}, provider, tip)
             read.return_value = scope["canonical_line"]({**json.loads(marker), "spvThresholdMatched": True})
+            with self.assertRaises(ValueError):
+                stage("node", Path("/repo"), outdir, data, 5, {}, provider, tip)
+            read.return_value = scope["canonical_line"]({**json.loads(marker), "version": 2, "spvTipMatched": True})
             stage("node", Path("/repo"), outdir, data, 5, {}, provider, tip)
             self.assertEqual(json.loads(run.call_args.args[3])["spvVerificationTip"], tip)
 

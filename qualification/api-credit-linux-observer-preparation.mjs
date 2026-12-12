@@ -170,12 +170,15 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
 // The fixed CLI is the only caller supplying native ports. An unknown attempt
 // withholds success and never repeats an operation or opens a second handle.
 export function prepareSelectedObserver(selection, { open, createProducer, check, nowEpochSeconds, spvVerificationTip = null }) {
+  let expectedThreshold = null;
   if (spvVerificationTip !== null) {
     exact(spvVerificationTip, ['hash', 'height']);
     const { hash, height } = spvVerificationTip;
     const { momentumHeight, observedConfirmations } = selection.attestation.request.unsignedFundingEvidence.inclusionEvidence;
     requireThat(typeof hash === 'string' && hash.length === 64 && /^[0-9a-f]{64}$/u.test(hash)
-      && hash !== '0'.repeat(64) && revision(height) && height === momentumHeight + (observedConfirmations - 1));
+      && hash !== '0'.repeat(64) && revision(height) && height >= momentumHeight
+      && observedConfirmations <= height - momentumHeight + 1);
+    expectedThreshold = { height: momentumHeight + (observedConfirmations - 1), confirmations: observedConfirmations };
   }
   check();
   const store = open(selection.database);
@@ -201,9 +204,12 @@ export function prepareSelectedObserver(selection, { open, createProducer, check
       && prepared.state.revision === observerRevision && prepared.outbox.revision === outboxRevision
       && prepared.outbox.status === 'PREPARED');
     requireThat(canonicalJson(store.peekPreparedAttestation()) === canonicalJson(request));
-    if (spvVerificationTip !== null) {
-      const threshold = prepared.state.firstThreshold?.checkpoint;
-      requireThat(threshold?.height === spvVerificationTip.height && threshold.hash === spvVerificationTip.hash);
+    if (expectedThreshold !== null) {
+      const { checkpoint, firstThreshold } = prepared.state;
+      requireThat(firstThreshold?.checkpoint?.height === expectedThreshold.height
+        && firstThreshold.confirmations === expectedThreshold.confirmations
+        && checkpoint?.height === spvVerificationTip.height && checkpoint.hash === spvVerificationTip.hash
+        && (expectedThreshold.height !== checkpoint.height || firstThreshold.checkpoint.hash === checkpoint.hash));
     }
     check();
     const committed = store.commitAuthenticatedEnvelope({ expectedObserverRevision: observerRevision,
@@ -214,8 +220,9 @@ export function prepareSelectedObserver(selection, { open, createProducer, check
     requireThat(store.close() === undefined);
   }
   check();
-  return { version: 1, status: 'RETAINED_OBSERVER_READY', authority: 'NONE',
-    ...(spvVerificationTip === null ? {} : { spvThresholdMatched: true }) };
+  return spvVerificationTip === null
+    ? { version: 1, status: 'RETAINED_OBSERVER_READY', authority: 'NONE' }
+    : { version: 2, status: 'RETAINED_OBSERVER_READY', authority: 'NONE', spvTipMatched: true };
 }
 
 async function run() {

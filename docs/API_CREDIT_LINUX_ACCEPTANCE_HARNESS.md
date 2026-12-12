@@ -232,7 +232,7 @@ the first probe, immediately before and after the keyless process, and after
 the last probe. Each sample requires three distinct, private, owner-matched
 regular files without symlink ancestors or additional links. The device, inode,
 owner, mode, size, modification time and status change time must match the
-first sample. A version 12 result records that these samples matched. The
+first sample. A version 13 result records that these samples matched. The
 samples leave the files unopened and give no guarantee between sampling points.
 Normal process exit is observed; no interruption or hardware durability claim
 is made. Each ledger probe also opens the stopped V6 payer in a read-only
@@ -289,8 +289,8 @@ path plus exact `bytes` and `sha256`; `repository` is the reviewed absolute
 ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
 `sha256` rows, including this runner, both CLIs, their catalogs and admission
 modules, the shared module source guard, and the service command codec. Pin
-the fixed observer preparation entry and observation producer.
-the fixed preflight, provider, ledger, spending, and signer contracts and
+the fixed observer preparation entry and observation producer, the fixed
+preflight, provider, ledger, spending, and signer contracts and
 probes, the negative and offer-refusal modules, and every source and package
 row in both catalogs. The runner uses catalog rows from the bytes it just
 verified. The manifest cannot
@@ -341,9 +341,13 @@ exact staged expectations for the same original, as described in the
 The runner joins the independently pinned COMMIT original to the same
 HANDOFF after the normal public preflight. Before starting the SPV observer,
 the harness checks that the attestation and SPV selection use the same chain,
-original transaction and inclusion height. Select the SPV verification tip at
-the attestation's first confirmation threshold. Its height must match the
-inclusion height plus the reported confirmation count minus one.
+original transaction and inclusion height. Select the SPV verification tip
+at or after the attestation's first confirmation threshold. The provider
+attestation records confirmations at that threshold. The SPV verifier counts
+headers strictly after inclusion, so its selected tip may need to be later.
+For example, with a provider threshold of two confirmations and SPV window
+`low`, the first threshold is one header past inclusion. The SPV tip must be
+at least six headers past inclusion and still retain the inclusion header.
 
 The fixed observer verifies the bundle, genesis, context and selected tip
 before provider startup or credential loading. The SPV command counts input
@@ -353,11 +357,11 @@ command checks the returned context, tip and commitment target against the
 original selection. The bounded command returns a private version-2 receipt
 with the digest of the exact input bytes. The parent requires that receipt
 before proceeding to the provider journal stage.
-After funding returns BOUND,
-the provider observer must reach the same first-threshold checkpoint hash and
-height when replaying the retained observations. A mismatch withholds the
-attestation commit and prevents the ACTIVATE command. The private report
-records the selected tip's digest and the checkpoint comparison. The SPV
+After funding returns BOUND, the provider observer replays the retained
+observations. It must preserve the attested first threshold and reach the
+SPV verification tip's exact hash and height before committing the envelope.
+A mismatch withholds the attestation commit and prevents the ACTIVATE command.
+The private report records the selected tip's digest and the comparison. The SPV
 consumer checks the commitment by height and the tip by hash and height. The
 commitment Momentum hash itself still comes from the provider observation.
 The authority stays `NONE`. Active-rule acceptance, signature authentication,

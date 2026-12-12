@@ -264,18 +264,24 @@ check('observer-preparation-commits-the-preselected-envelope-once-and-closes-bef
   const { scratch, input } = await createLinuxObserverPreparationDataFixture();
   const selected = selectObserverPreparation(input, scratch, 1_000_005);
   const { momentumHeight, observedConfirmations } = selected.attestation.request.unsignedFundingEvidence.inclusionEvidence;
-  const tip = { height: momentumHeight + observedConfirmations - 1, hash: 'e'.repeat(64) };
+  const threshold = { height: momentumHeight + observedConfirmations - 1, hash: 'e'.repeat(64) };
+  assert.equal(observedConfirmations, 2);
+  const laterTip = { height: momentumHeight + 6, hash: 'f'.repeat(64) };
   for (const outcome of ['clean', 'foreign', 'not-prepared', 'wrong-attestation', 'refused-envelope', 'close-unknown',
-    'spv-match', 'spv-wrong-hash', 'spv-missing-threshold', 'spv-wrong-depth']) {
+    'spv-later-tip', 'spv-wrong-hash', 'spv-missing-threshold', 'spv-early-tip',
+    'spv-stopped-at-threshold', 'spv-changed-confirmations']) {
     const trace = [];
     let step = 0;
+    const checkpoint = outcome === 'spv-stopped-at-threshold' ? threshold
+      : outcome === 'spv-wrong-hash' ? { ...laterTip, hash: 'c'.repeat(64) } : laterTip;
     const store = {
       load() {
         return { recordKey: selected.database.expectedRecordKey, state: {
           target: { transactionId: outcome === 'foreign' ? 'foreign' : selected.transactionId },
           revision: step === 0 ? 0 : 4,
+          checkpoint,
           firstThreshold: step === 0 || outcome === 'spv-missing-threshold' ? null
-            : { checkpoint: { ...tip, hash: outcome === 'spv-wrong-hash' ? 'f'.repeat(64) : tip.hash } },
+            : { checkpoint: threshold, confirmations: observedConfirmations + Number(outcome === 'spv-changed-confirmations') },
         }, outbox: { status: step === 0 || outcome === 'not-prepared' ? 'NONE' : 'PREPARED',
           revision: 1 } };
       },
@@ -307,22 +313,23 @@ check('observer-preparation-commits-the-preselected-envelope-once-and-closes-bef
       },
       check() {},
       nowEpochSeconds: () => 1_000_005,
-      spvVerificationTip: outcome === 'spv-wrong-depth' ? { ...tip, height: tip.height + 1 }
-        : outcome.startsWith('spv-') ? tip : null,
+      spvVerificationTip: outcome === 'spv-early-tip' ? { ...threshold, height: threshold.height - 1 }
+        : outcome.startsWith('spv-') ? laterTip : null,
     };
     if (outcome === 'clean') assert.deepEqual(prepareSelectedObserver(selected, ports),
       { version: 1, status: 'RETAINED_OBSERVER_READY', authority: 'NONE' });
-    else if (outcome === 'spv-match') assert.deepEqual(prepareSelectedObserver(selected, ports),
-      { version: 1, status: 'RETAINED_OBSERVER_READY', authority: 'NONE', spvThresholdMatched: true });
+    else if (outcome === 'spv-later-tip') assert.deepEqual(prepareSelectedObserver(selected, ports),
+      { version: 2, status: 'RETAINED_OBSERVER_READY', authority: 'NONE', spvTipMatched: true });
     else assert.throws(() => prepareSelectedObserver(selected, ports));
-    if (outcome === 'spv-wrong-depth') {
+    if (outcome === 'spv-early-tip') {
       assert.deepEqual(trace, []);
       continue;
     }
     assert.deepEqual(trace, ['open',
       ...(outcome === 'foreign' ? [] : ['apply', 'apply']),
       ...(['foreign', 'not-prepared'].includes(outcome) ? [] : ['peek']),
-      ...(['foreign', 'not-prepared', 'wrong-attestation', 'spv-wrong-hash', 'spv-missing-threshold']
+      ...(['foreign', 'not-prepared', 'wrong-attestation', 'spv-wrong-hash', 'spv-missing-threshold',
+        'spv-stopped-at-threshold', 'spv-changed-confirmations']
         .includes(outcome) ? [] : ['commit']), 'close']);
   }
 });

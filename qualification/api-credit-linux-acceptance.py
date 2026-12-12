@@ -794,7 +794,7 @@ def funding_spv_payload(commands, selected_fixture, observer_preparation):
     require(type(height) is int and height > 0 and type(tip["height"]) is int
             and height <= tip["height"] <= 9007199254740991
             and type(inclusion["momentumHeight"]) is int and height == inclusion["momentumHeight"]
-            and type(confirmations) is int and confirmations == tip["height"] - height + 1)
+            and type(confirmations) is int and 1 <= confirmations <= tip["height"] - height + 1)
     timeout = configuration["childTimeoutMs"]
     require(type(timeout) is int and 1 <= timeout <= 60000)
     payload = dict(input=dict(serializedCheckpoint=original["serializedCheckpoint"],
@@ -826,7 +826,7 @@ def prepare_provider_observer(node, repo, outdir, data, deadline, environment, p
     expected = {"authority": "NONE", "status": "RETAINED_OBSERVER_READY", "version": 1}
     if spv_tip is not None:
         payload["spvVerificationTip"] = spv_tip
-        expected["spvThresholdMatched"] = True
+        expected.update(version=2, spvTipMatched=True)
     bounded_stage(node, repo, outdir, canonical_line(payload), deadline, environment, "observer-preparation", peer=provider)
     require(checked(outdir / "observer-preparation.stdout.private.json", 4096, True) == canonical_line(expected))
 
@@ -923,7 +923,7 @@ def main():
         require(binary_pin(node) == expected_node)
         prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider, spv_tip)
         if spv_tip is not None:
-            funding_spv["fundingSpvObservation"]["providerFirstThresholdMatched"] = True
+            funding_spv["fundingSpvObservation"]["providerTipMatched"] = True
 
     try:
         require(pin(tls) == manifest["fixturePins"]["providerTls"])
@@ -987,7 +987,7 @@ def main():
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after)
     require(recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
-    save(outdir / "result.private.json", {"version": 12, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
+    save(outdir / "result.private.json", {"version": 13, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerPayerSpendingAndSignerObservation": after,
          "recoveryFileIdentitiesMatched": True,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
