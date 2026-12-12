@@ -160,6 +160,17 @@ replay leave room for the three later refusal probes. The selector keeps
 observing the processes during the pause. The grant expiry and run deadline
 remain in effect throughout, and an early buyer EOF leaves the run unknown.
 
+The parent checks the purchase expiry and the monotonic deadline after
+observer preparation and before each write of ACTIVATE, handoff and service
+commands. This includes each remaining fragment after a partial write.
+Through the first batch, both clocks must leave more than 1,050 ms for
+the mandatory pause. After that pause, the second batch and replay only
+require both windows to remain open. The check reserves no time for I/O.
+If this check refuses a write, the process outcome stays UNKNOWN and the
+parent sends no more commands. The private `serviceWindowRefusal` entry
+records the stage, bytes already sent in this frame, required pause and
+which clock limits failed.
+
 Before opening the ledger, each probe derives the expected execution
 generation from the selected provider's ledger ID, policy and capacity.
 The stored generation must match, and all 100 executions must use the
