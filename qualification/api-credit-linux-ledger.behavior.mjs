@@ -14,6 +14,7 @@ import { EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contra
 import { createApiCreditLinuxAcceptanceDataFixture } from './api-credit-linux-acceptance.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { captureApiCreditProviderLedgerProbeEnvelope } from './api-credit-linux-provider-contract.mjs';
+import { createApiCreditServiceCommitLossDownstream } from './api-credit-linux-service-loss-downstream.mjs';
 import { readApiCreditSignerAcceptancePayerHistory, readApiCreditSignerAcceptanceProviderLedger,
   readApiCreditSignerServiceCommitLossLedger as readLoss } from './api-credit-linux-signer-contract.mjs';
 import { captureApiCreditLedgerAcceptanceSelection as select, apiCreditLedgerProbeOptions as options,
@@ -98,6 +99,112 @@ async function serviceLossFixture(overrides = {}) {
   const { selection } = captureApiCreditProviderLedgerProbeEnvelope({ version: 1, maximumOpenMs: 500, selection: input });
   return { ...snapshot, token: selection };
 }
+
+function serviceLossDelivery(fixture, options = {}) {
+  const { input: command } = JSON.parse(fixture.input.commands.split('\n')[4]);
+  const url = new URL(command.serviceResourceUrl);
+  const request = {
+    method: 'POST', url: url.pathname, httpVersion: '1.1',
+    rawHeaders: ['Host', url.host, 'Content-Length', '0', 'Authorization', command.authorizationHeader],
+  };
+  const resultCode = JSON.parse(fixture.before).state.requests[0].cachedResult.resultCode;
+  const body = Buffer.from(JSON.stringify({ ok: true, resultCode }));
+  const events = [];
+  const response = {
+    setHeader() { events.push('header'); },
+    end(value) { events.push(['body', value]); },
+    destroy() { events.push('ordinary cleanup'); },
+  };
+  let finish;
+  const downstream = F({
+    handle: F((_, output) => {
+      events.push('handle');
+      finish = () => {
+        output.statusCode = options.status ?? 200;
+        output.setHeader('Content-Type', 'application/json');
+        try { output.end(options.body ?? body); }
+        catch (error) {
+          if (options.cleanup) output.destroy();
+          throw error;
+        }
+      };
+      if (!options.deferred) finish();
+      return options.handleReturn;
+    }),
+    close: F(() => { events.push('close'); }),
+  });
+  const read = F(() => {
+    events.push('snapshot');
+    return options.snapshot ?? F({ ledger: fixture.before, execution: fixture.execution });
+  });
+  const transport = F({ abort: F(() => { events.push('stop'); return options.stop?.(); }) });
+  const mounted = createApiCreditServiceCommitLossDownstream(fixture.token, read, downstream);
+  return { ...mounted, request, response, transport, events, body, finish: () => finish(), read, original: downstream };
+}
+
+check('service loss withholds the selected success and binds the stop receipt to the reopened ledger', async () => {
+  const r = await serviceLossFixture(), delivery = serviceLossDelivery(r, { deferred: true });
+  const { downstream, receipt, request, response, transport, events, body } = delivery;
+  assert.throws(() => receipt());
+  downstream.handle(request, response, transport, undefined);
+  assert.deepEqual(events, ['handle']);
+  assert.throws(() => receipt());
+  delivery.finish();
+  assert.deepEqual(events, ['handle', 'snapshot', 'stop']);
+  assert.equal(response.statusCode, undefined);
+  const { ledger } = readLoss(r.token, ports(r).value);
+  const planned = r.token.summary.serviceCommitLossTranscriptPins;
+  assert.deepEqual(receipt(), {
+    version: 1, status: 'SERVICE_COMMIT_STOP_REQUESTED', commandPin: planned.submitCommand,
+    ledgerSelectionDigest: ledger.selectionDigest, revision: ledger.revision,
+    ledgerDigest: ledger.ledgerDigest, executionDigest: ledger.executionDigest,
+    responsePin: { bytes: body.length, sha256: createHash('sha256').update(body).digest('hex') },
+    authority: 'NONE', nativeDeliveryLoss: 'NOT_ESTABLISHED',
+  });
+  assert.throws(() => createApiCreditServiceCommitLossDownstream(r.token, delivery.read, delivery.original));
+  assert.throws(() => downstream.handle(request, response, transport, undefined));
+  assert.throws(() => receipt());
+  assert.deepEqual(events, ['handle', 'snapshot', 'stop']);
+  downstream.close();
+  assert.equal(events.at(-1), 'close');
+});
+
+check('service loss leaves other requests and normal provider refusals on the original response', async () => {
+  for (const variant of ['foreign proof', 'other host', 'other route', 'duplicate proof', 'refused']) {
+    const r = await serviceLossFixture(), fallback = Buffer.from('declared refusal');
+    const { downstream, receipt, request, response, transport, events, body } = serviceLossDelivery(r,
+      variant === 'refused' ? { status: 503, body: fallback } : {});
+    if (variant === 'foreign proof') request.rawHeaders[5] = 'ServiceCredit DECLARED_FOREIGN';
+    if (variant === 'other host') request.rawHeaders[1] = '127.0.0.1:4444';
+    if (variant === 'other route') request.url = '/funding';
+    if (variant === 'duplicate proof') request.rawHeaders.push('Authorization', request.rawHeaders[5]);
+    downstream.handle(request, response, transport, undefined);
+    assert.deepEqual(events, ['handle', 'header', ['body', variant === 'refused' ? fallback : body]]);
+    assert.equal(response.statusCode, variant === 'refused' ? 503 : 200);
+    assert.throws(() => receipt());
+  }
+});
+
+check('service loss withholds evidence on unverified result bytes, uncertain stop, or invalid owner return', async () => {
+  const wrongOriginal = await serviceLossFixture({ firstOriginal: 1 });
+  let entered = false;
+  for (const [options, trace] of [
+    [{ snapshot: F({ ledger: wrongOriginal.before, execution: wrongOriginal.execution }) }, ['handle', 'snapshot']],
+    [{ snapshot: F({ get ledger() { entered = true; }, execution: '' }) }, ['handle', 'snapshot']],
+    [{ body: Buffer.from(JSON.stringify({ ok: true, resultCode: 'sha256:' + '0'.repeat(64) })) }, ['handle', 'snapshot']],
+    [{ body: 'wrong representation', cleanup: true }, ['handle', 'ordinary cleanup']],
+    [{ stop: () => false, cleanup: true }, ['handle', 'snapshot', 'stop']],
+    [{ handleReturn: true }, ['handle', 'snapshot', 'stop']],
+  ]) {
+    const r = await serviceLossFixture();
+    const { downstream, receipt, request, response, transport, events } = serviceLossDelivery(r, options);
+    assert.throws(() => downstream.handle(request, response, transport, undefined));
+    assert.throws(() => receipt());
+    assert.throws(() => downstream.handle(request, response, transport, undefined));
+    assert.deepEqual(events, trace);
+  }
+  assert.equal(entered, false);
+});
 
 check('one committed original produces the exact keyless recovery expectation after close', async () => {
   const r = await serviceLossFixture(), p = ports(r);

@@ -246,16 +246,22 @@ credential-free recovery reply from the stored receipt. The reply exposes
 the backend cache with `CLIENT_RECONCILIATION_REQUIRED` and
 `responseJson: null`, and grants no dispatch authority.
 
-The Python recovery stage compares that reply byte for byte through the
-existing keyless application exchange. It checks the selected funding and
-request, ledger digests and file identities before and after the exchange.
-The clean run uses the same before/after comparison with its declared replay
-receipt. In-memory transcripts cover both paths.
+The provider qualification adapter selects the original with the issued
+route and its exact predeclared proof. Before withholding the successful
+reply it verifies the committed ledger and the exact response bytes. Its
+one stop receipt binds the selected command, the ledger revision and both
+snapshot digests. The buyer loss exchange writes only the first five pinned
+commands and accepts the exact terminal marker and exit after four replies.
+
+Loss recovery requires that buyer stop, a closed provider, and a stop receipt
+matching the reopened snapshot and result. It then uses the existing keyless
+exchange and rechecks the provider snapshot and all selected file identities.
+In-memory tests cover the clean and loss exchanges and the provider adapter.
 
 The top-level native invocation covers the clean and authorization-refusal
-flow. Service response suppression and the buyer's terminal observation
-still need to be connected to the loss recovery stage. Native G2 acceptance
-remains `NOT_ESTABLISHED`.
+flow. The provider adapter and loss exchange still need a dedicated native
+entry wired to the fixed provider owner. Native G2 acceptance remains
+`NOT_ESTABLISHED`.
 
 ## Future managed invocation
 

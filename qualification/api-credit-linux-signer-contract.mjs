@@ -10,7 +10,7 @@ import { runApiCreditSignerInspectionWithUncertaintyAgeOwner,
   captureApiCreditSignerInspectionOutput } from '../src/original-funding-signer-inspection-owner.js';
 import { captureApiCreditBudgetAcceptanceSelection, apiCreditBudgetProbeOptions, apiCreditBudgetExpectedOriginal,
   readApiCreditAcceptanceProviderLedger, readApiCreditBudgetAcceptancePayerHistory, verifyApiCreditAcceptanceSpending,
-  readApiCreditBudgetServiceCommitLossLedger } from './api-credit-linux-budget-contract.mjs';
+  prepareApiCreditBudgetServiceCommitLoss, readApiCreditBudgetServiceCommitLossLedger } from './api-credit-linux-budget-contract.mjs';
 
 const F = Object.freeze, STATES = new WeakMap();
 const INPUT = ['runProfile', 'commands', 'runReplies', 'recoveryProfile', 'recoveryReply', 'ledgerProfile', 'signerProfile'];
@@ -81,6 +81,9 @@ export function readApiCreditSignerAcceptanceProviderLedger(token, ports) {
 }
 export function readApiCreditSignerServiceCommitLossLedger(token, ports) {
   if (arguments.length !== 2) fail(); return readApiCreditBudgetServiceCommitLossLedger(state(token).budget, ports);
+}
+export function prepareApiCreditSignerServiceCommitLoss(token) {
+  if (arguments.length !== 1) fail(); return prepareApiCreditBudgetServiceCommitLoss(state(token).budget);
 }
 export function readApiCreditSignerAcceptancePayerHistory(token, readSnapshot) {
   if (arguments.length !== 2) fail(); return readApiCreditBudgetAcceptancePayerHistory(state(token).budget, readSnapshot);

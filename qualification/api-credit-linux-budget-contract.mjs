@@ -9,7 +9,7 @@ import { inspectOriginalFundingSpendingState, createOriginalFundingSpendingReser
 import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zenon/dynamic-plasma-funding-post-preparation-input.js';
 import { captureApiCreditLedgerAcceptanceSelection, apiCreditLedgerProbeOptions,
   readApiCreditAcceptanceLedger, readApiCreditAcceptancePayerHistory,
-  readApiCreditServiceCommitLossLedger } from './api-credit-linux-ledger-contract.mjs';
+  prepareApiCreditServiceCommitLoss, readApiCreditServiceCommitLossLedger } from './api-credit-linux-ledger-contract.mjs';
 
 const F = Object.freeze, STATES = new WeakMap();
 const VIEW = ['spendingFileOwnerVersion', 'lifecycle', 'held', 'busy', 'backendClosed', 'databaseOpen',
@@ -73,6 +73,9 @@ export function readApiCreditAcceptanceProviderLedger(token, ports) {
 }
 export function readApiCreditBudgetServiceCommitLossLedger(token, ports) {
   if (arguments.length !== 2) fail(); return readApiCreditServiceCommitLossLedger(state(token).ledger, ports);
+}
+export function prepareApiCreditBudgetServiceCommitLoss(token) {
+  if (arguments.length !== 1) fail(); return prepareApiCreditServiceCommitLoss(state(token).ledger);
 }
 export function readApiCreditBudgetAcceptancePayerHistory(token, readSnapshot) {
   if (arguments.length !== 2) fail(); return readApiCreditAcceptancePayerHistory(state(token).ledger, readSnapshot);

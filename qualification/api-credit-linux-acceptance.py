@@ -57,6 +57,9 @@ PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "pro
 NEGATIVE_INPUT = PROVIDER_INPUT + ("negativeProfile",)
 CLEAN_LEDGER_STAGES = ("ledger-before", "ledger-after")
 SERVICE_LOSS_LEDGER_STAGES = ("service-loss-ledger-before", "service-loss-ledger-after")
+SERVICE_COMMIT_LOSS_PHASE = "service-commit-loss"
+SERVICE_COMMIT_LOSS_MARKER = b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n"
+SERVICE_COMMIT_LOSS_BUYER_STATUS = "SERVICE_COMMIT_LOSS_BUYER_STOP_OBSERVED"
 
 
 def canonical_line(value):
@@ -481,12 +484,42 @@ def validate_service_loss_ledger_observation(raw, expectation):
     return observed
 
 
-def confirm_keyless_recovery(read_ledger, sample_files, recover, deadline, *, loss=False,
+def validate_service_loss_stop(evidence):
+    require(type(evidence) is dict and set(evidence) == {"transcriptPins", "buyer", "provider", "cutpoint"})
+    selected, buyer, provider, cutpoint = (evidence[name] for name in ("transcriptPins", "buyer", "provider", "cutpoint"))
+    require(type(selected) is dict and set(selected) == {"commands", "submitCommand", "replies", "marker"}
+            and selected["marker"] == pin(SERVICE_COMMIT_LOSS_MARKER))
+    for frame_pin in selected.values():
+        require(type(frame_pin) is dict and set(frame_pin) == {"bytes", "sha256"}
+                and type(frame_pin["bytes"]) is int and 0 < frame_pin["bytes"] <= CAPS["commands"]
+                and type(frame_pin["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", frame_pin["sha256"]))
+    expected_buyer = dict(phase=SERVICE_COMMIT_LOSS_PHASE, status=SERVICE_COMMIT_LOSS_BUYER_STATUS,
+                          childExit=4, childObservedLive=False, outputEOF=True, stdoutBytes=0, signalsSent=0, retries=0,
+                          providerObserverPreparedBeforeActivation=True, providerActivationMatchedBeforeHandoff=True,
+                          commandsWritten=FIRST_SERVICE_REPLY + 1, repliesMatched=FIRST_SERVICE_REPLY,
+                          serviceSubmitBytesWritten=selected["submitCommand"]["bytes"],
+                          serviceCommitLossTranscriptPins=selected)
+    expected_provider = dict(status="PROVIDER_PROCESS_PROTOCOL_PASS", closeMatched=True,
+                             childExit=0, childObservedLive=False, outputEOF=True)
+    for observed, expected in ((buyer, expected_buyer), (provider, expected_provider)):
+        require(type(observed) is dict
+                and canonical_line({key: observed.get(key) for key in expected}) == canonical_line(expected))
+    require(type(cutpoint) is dict and set(cutpoint) == {"version", "status", "commandPin", "ledgerSelectionDigest",
+            "revision", "ledgerDigest", "executionDigest", "responsePin", "authority", "nativeDeliveryLoss"}
+            and type(cutpoint["version"]) is int and cutpoint["version"] == 1
+            and cutpoint["status"] == "SERVICE_COMMIT_STOP_REQUESTED"
+            and cutpoint["authority"] == "NONE" and cutpoint["nativeDeliveryLoss"] == "NOT_ESTABLISHED"
+            and canonical_line(cutpoint["commandPin"]) == canonical_line(selected["submitCommand"]))
+    return cutpoint
+
+
+def confirm_keyless_recovery(read_ledger, sample_files, recover, deadline, *, loss_evidence=None,
                              clean_reply=None, clean_receipt_digest=None):
     """Compare a new read-only recovery process with two closed ledger probes."""
-    require(type(loss) is bool)
-    if loss:
+    cutpoint = None
+    if loss_evidence is not None:
         require(clean_reply is None and clean_receipt_digest is None)
+        cutpoint = validate_service_loss_stop(loss_evidence)
         before_stage, after_stage = SERVICE_LOSS_LEDGER_STAGES
     else:
         require(type(clean_reply) is bytes and type(clean_receipt_digest) is str)
@@ -494,7 +527,13 @@ def confirm_keyless_recovery(read_ledger, sample_files, recover, deadline, *, lo
     selected = sample_files()
     before = read_ledger(before_stage)
     require(sample_files() == selected and time.monotonic() < deadline)
-    if loss:
+    if cutpoint is not None:
+        ledger = before["ledger"]
+        body = canonical_line(dict(ok=True, resultCode=ledger["resultCode"]))[:-1]
+        require(cutpoint["ledgerSelectionDigest"] == ledger["selectionDigest"]
+                and type(cutpoint["revision"]) is int and cutpoint["revision"] == ledger["revision"]
+                and cutpoint["ledgerDigest"] == ledger["ledgerDigest"] and cutpoint["executionDigest"] == ledger["executionDigest"]
+                and canonical_line(cutpoint["responsePin"]) == canonical_line(pin(body)))
         reply = before["recoveryReply"].encode()
     else:
         require(before["ledger"]["receiptCodesDigest"] == clean_receipt_digest)
@@ -723,8 +762,21 @@ def funding_window_is_open(window, now_ms):
             and now_seconds - window["issuedAtSeconds"] <= window["maximumInitialAgeSeconds"])
 
 
+def service_commit_loss_plan(commands, expected, selected):
+    prefix = commands[:FIRST_SERVICE_REPLY + 1]
+    replies = expected[:FIRST_SERVICE_REPLY]
+    require(len(prefix) == FIRST_SERVICE_REPLY + 1 and len(replies) == FIRST_SERVICE_REPLY)
+    require([json.loads(command)["operation"] for command in prefix]
+            == ["prepare", "commit", "submitFunding", "handoff", "submitService"])
+    actual = dict(commands=pin(b"".join(prefix)), submitCommand=pin(prefix[-1]),
+                  replies=pin(b"".join(replies)), marker=pin(SERVICE_COMMIT_LOSS_MARKER))
+    require(canonical_line(actual) == canonical_line(selected))
+    return prefix, replies
+
+
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
-             peer=None, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=None):
+             peer=None, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=None, *,
+             service_commit_loss_pins=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
     socket-backed extra stdio. Only this call's child ends are inherited.
     Every next command waits for the complete, predeclared preceding reply.
@@ -732,9 +784,15 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     require(time.monotonic() < deadline)
     journal = name == "provider-journal"
     offer_refusal = name == "offer-refusal"
+    service_loss = name == SERVICE_COMMIT_LOSS_PHASE
     require(not journal or credential is None and not commands and peer is None)
     require(not offer_refusal or credential == b"" and not commands and not expected and peer is None)
-    if credential is not None and not offer_refusal:
+    require(service_loss == (service_commit_loss_pins is not None))
+    if service_loss:
+        require(credential is not None and peer is not None and receipts is None
+                and service_commit_loss_plan(commands, expected, service_commit_loss_pins) == (commands, expected))
+        peer.require_running()
+    elif credential is not None and not offer_refusal:
         require(0 < len(expected) == len(commands) - 1)
         close_command = json.loads(commands[-1])
         require(type(close_command) is dict and close_command.get("operation") == "close")
@@ -745,7 +803,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     require((peer is not None) == (prepare_observer is not None))
     require((peer is not None) == (funding_window is not None) == (funding_budget_ms is not None))
     if peer is not None:
-        require(name == "run" and credential is not None and len(expected) > FUNDING_SUBMIT_INDEX + 1
+        require((name == "run" or service_loss) and credential is not None and len(expected) > FUNDING_SUBMIT_INDEX + 1
                 and callable(prepare_observer) and json.loads(commands[FUNDING_SUBMIT_INDEX])["operation"] == "submitFunding"
                 and type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
     writers = []
@@ -758,6 +816,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     if peer is not None:
         report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
+    if service_loss:
+        report["serviceSubmitBytesWritten"] = 0
     owned = ExitStack()
     report_file = fresh_file(outdir / (name + ".process.private.json"))
     try:
@@ -839,6 +899,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                     require(count > 0); writer["offset"] += count
                     if funding_submit:
                         report["fundingSubmitBytesWritten"] = writer["offset"]
+                    if service_loss and writer["commands"] and command_index == FIRST_SERVICE_REPLY:
+                        report["serviceSubmitBytesWritten"] = writer["offset"]
                     if writer["offset"] == len(writer["data"]):
                         selector.unregister(fd)
                         if writer["commands"]:
@@ -905,12 +967,16 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         report.update(childExit=child_exit, childObservedLive=False)
         require(time.monotonic() < deadline)
         marker = (b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if offer_refusal else
+                  SERVICE_COMMIT_LOSS_MARKER if service_loss else
                   b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n")
-        require(report["childExit"] == (1 if offer_refusal else 0)
+        require(report["childExit"] == (1 if offer_refusal else 4 if service_loss else 0)
                 and bytes(errors) in (marker, sqlite_warning(child.pid) + marker))
         if peer is not None:
             peer.require_running(); require(report.get("providerActivationMatchedBeforeHandoff") is True)
-        report["status"] = "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" if offer_refusal else "PROCESS_PROTOCOL_PASS"
+        report["status"] = ("PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" if offer_refusal else
+                            SERVICE_COMMIT_LOSS_BUYER_STATUS if service_loss else "PROCESS_PROTOCOL_PASS")
+        if service_loss:
+            report["serviceCommitLossTranscriptPins"] = service_commit_loss_pins
         if offer_refusal: report.update(credentialBytesProvided=0, commandFramesProvided=0, credentialEOFNotUsedAsRefusalEvidence=True)
         return report
     finally:

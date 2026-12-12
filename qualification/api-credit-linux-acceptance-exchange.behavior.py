@@ -132,7 +132,7 @@ class Transcript:
         self.observer_preparations += 1
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
-                 prepare_observer=None):
+                 prepare_observer=None, service_commit_loss_pins=None):
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -154,7 +154,8 @@ class Transcript:
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
-                           FUNDING_WINDOW if activate else None, 125 if activate else None)
+                           FUNDING_WINDOW if activate else None, 125 if activate else None,
+                           service_commit_loss_pins=service_commit_loss_pins)
 
 
 def closed_streams(marker=CLOSED):
@@ -214,6 +215,30 @@ def service_loss_fixture(scope):
                     G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED"),
     )
     return expectation, observed, reply
+
+
+def service_loss_evidence(scope, observed, buyer=None, transcript_pins=None):
+    pin, encode = scope["pin"], scope["canonical_line"]
+    selected = transcript_pins if transcript_pins is not None else dict(
+        commands=pin(b"five command frames"), submitCommand=pin(b"first service command"),
+        replies=pin(b"four reply frames"), marker=pin(scope["SERVICE_COMMIT_LOSS_MARKER"]),
+    )
+    buyer = buyer if buyer is not None else dict(
+        phase=scope["SERVICE_COMMIT_LOSS_PHASE"], status=scope["SERVICE_COMMIT_LOSS_BUYER_STATUS"],
+        commandsWritten=5, repliesMatched=4, childExit=4, childObservedLive=False, stdoutBytes=0,
+        providerObserverPreparedBeforeActivation=True, providerActivationMatchedBeforeHandoff=True,
+        serviceCommitLossTranscriptPins=selected, serviceSubmitBytesWritten=selected["submitCommand"]["bytes"],
+        outputEOF=True, signalsSent=0, retries=0,
+    )
+    ledger = observed["ledger"]
+    return dict(transcriptPins=selected, buyer=buyer,
+                provider=dict(status="PROVIDER_PROCESS_PROTOCOL_PASS", closeMatched=True, childExit=0,
+                              childObservedLive=False, outputEOF=True),
+                cutpoint=dict(version=1, status="SERVICE_COMMIT_STOP_REQUESTED", commandPin=selected["submitCommand"],
+                              ledgerSelectionDigest=ledger["selectionDigest"], revision=ledger["revision"],
+                              ledgerDigest=ledger["ledgerDigest"], executionDigest=ledger["executionDigest"],
+                              responsePin=pin(encode(dict(ok=True, resultCode=ledger["resultCode"]))[:-1]),
+                              authority="NONE", nativeDeliveryLoss="NOT_ESTABLISHED"))
 
 
 class ExchangeTests(unittest.TestCase):
@@ -336,11 +361,85 @@ class ExchangeTests(unittest.TestCase):
                 replacement = encode({**json.loads(reply), **changes}).decode()
                 validate(encode({**observed, "recoveryReply": replacement}), expectation)
 
+    def test_service_loss_buyer_writes_only_the_pinned_first_service_and_requires_exact_stop(self):
+        scope = self.harness.__globals__
+        encode, pin = scope["canonical_line"], scope["pin"]
+        operations = ["prepare", "commit", "submitFunding", "handoff", "submitService"]
+        commands = [encode(dict(operation=op)) for op in operations]
+        replies = [f"reply {op}\n".encode() for op in operations[:4]]
+        marker = scope["SERVICE_COMMIT_LOSS_MARKER"]
+        pins = dict(commands=pin(b"".join(commands)), submitCommand=pin(commands[-1]),
+                    replies=pin(b"".join(replies)), marker=pin(marker))
+        plan = scope["service_commit_loss_plan"]
+        self.assertEqual(plan(commands + [CLOSE_COMMAND], replies + [b"clean service reply\n"], pins), (commands, replies))
+        config = dict(phase=scope["SERVICE_COMMIT_LOSS_PHASE"], activate=True, service_commit_loss_pins=pins)
+        for variant in ("exact", "extra reply", "wrong exit", "wrong marker"):
+            with self.subTest(variant=variant):
+                steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
+                for index, reply in enumerate(replies):
+                    steps.extend((("command", commands[index]), ("output", reply)))
+                    if index == scope["FUNDING_SUBMIT_INDEX"]:
+                        steps.extend((("prepare-observer", b""), ("activate", b"")))
+                steps.extend((("command", commands[-1][:3]), ("command", commands[-1][3:])))
+                if variant == "extra reply":
+                    steps.append(("output", b"unexpected service reply\n"))
+                ports = Transcript(steps + closed_streams(CLOSED if variant == "wrong marker" else marker),
+                                   exit_code=0 if variant == "wrong exit" else 4)
+                if variant == "exact":
+                    report = ports.exchange(self.harness, commands, replies, **config)
+                    self.assertEqual(report["status"], scope["SERVICE_COMMIT_LOSS_BUYER_STATUS"])
+                    self.assertEqual(report["serviceSubmitBytesWritten"], len(commands[-1]))
+                    self.assertEqual(report["serviceCommitLossTranscriptPins"], pins)
+                    self.assertEqual((report["commandsWritten"], report["repliesMatched"], report["childExit"]), (5, 4, 4))
+                    _, observed, reply = service_loss_fixture(scope)
+                    read = Mock(return_value=observed)
+                    recover = Mock(return_value=dict(status="PROCESS_PROTOCOL_PASS", childObservedLive=False))
+                    evidence = service_loss_evidence(scope, observed, buyer=report, transcript_pins=pins)
+                    confirm = scope["confirm_keyless_recovery"]
+                    with patch.dict(confirm.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0)}):
+                        self.assertEqual(confirm(read, lambda: "selected files", recover, 5, loss_evidence=evidence), observed)
+                    recover.assert_called_once_with(reply)
+                else:
+                    with self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, replies, **config)
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertEqual(ports.observer_preparations, 1)
+                self.assertEqual(ports.activations, 1)
+        for frames, selected in ((commands + [CLOSE_COMMAND], pins),
+                                 (commands, {**pins, "submitCommand": pin(b"foreign")})):
+            ports = Transcript([])
+            with self.assertRaises(ValueError):
+                ports.exchange(self.harness, frames, replies, **{**config, "service_commit_loss_pins": selected})
+            self.assertEqual(ports.files_created, 0)
+
+    def test_service_loss_recovery_requires_correlated_stop_close_and_commit_evidence(self):
+        scope = self.harness.__globals__
+        _, observed, _ = service_loss_fixture(scope)
+        confirm = scope["confirm_keyless_recovery"]
+        for section, changes, ledger_reads in (
+            ("buyer", {"serviceSubmitBytesWritten": 0}, 0),
+            ("buyer", {"childObservedLive": True}, 0),
+            ("buyer", {"commandsWritten": 6}, 0),
+            ("provider", {"closeMatched": False}, 0),
+            ("cutpoint", {"commandPin": scope["pin"](b"foreign command")}, 0),
+            ("cutpoint", {"revision": 6}, 1),
+            ("cutpoint", {"responsePin": scope["pin"](b"foreign body")}, 1),
+        ):
+            with self.subTest(section=section, changes=changes):
+                evidence = service_loss_evidence(scope, observed)
+                evidence[section].update(changes)
+                read, recover = Mock(return_value=observed), Mock()
+                with patch.dict(confirm.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0)}), self.assertRaises(ValueError):
+                    confirm(read, lambda: "selected files", recover, 5, loss_evidence=evidence)
+                self.assertEqual(read.call_count, ledger_reads)
+                recover.assert_not_called()
+
     def test_service_loss_brackets_the_exact_command_free_recovery_with_closed_snapshots(self):
         scope = runpy.run_path(str(HARNESS))
         expectation, observed, reply = service_loss_fixture(scope)
         read = Mock(side_effect=lambda _: scope["validate_service_loss_ledger_observation"](
             scope["canonical_line"](observed), expectation))
+        evidence = service_loss_evidence(scope, observed)
         confirm = scope["confirm_keyless_recovery"]
         for actual in (reply, reply.replace(b'"responseJson":null', b'"responseJson":"{}"')):
             with self.subTest(reply_matches=actual == reply):
@@ -350,12 +449,12 @@ class ExchangeTests(unittest.TestCase):
                                                                            phase="recovery", credential=None))
                 with patch.dict(confirm.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0)}):
                     if actual == reply:
-                        self.assertEqual(confirm(read, lambda: "selected files", recover, 5, loss=True), observed)
+                        self.assertEqual(confirm(read, lambda: "selected files", recover, 5, loss_evidence=evidence), observed)
                         self.assertEqual([call.args[0] for call in read.call_args_list], list(scope["SERVICE_LOSS_LEDGER_STAGES"]))
                         self.assertEqual(ports.report["status"], "PROCESS_PROTOCOL_PASS")
                     else:
                         with self.assertRaises(ValueError):
-                            confirm(read, lambda: "selected files", recover, 5, loss=True)
+                            confirm(read, lambda: "selected files", recover, 5, loss_evidence=evidence)
                         read.assert_called_once_with("service-loss-ledger-before")
                         self.assertEqual(ports.report["status"], "UNKNOWN")
                 recover.assert_called_once_with(reply)
@@ -365,6 +464,7 @@ class ExchangeTests(unittest.TestCase):
         scope = runpy.run_path(str(HARNESS))
         _, observed, reply = service_loss_fixture(scope)
         confirm = scope["confirm_keyless_recovery"]
+        evidence = service_loss_evidence(scope, observed)
         changed = {**observed, "ledger": {**observed["ledger"], "revision": 6}}
         for samples, observations, recoveries in (
             (["first", "changed"], [observed], 0),
@@ -376,7 +476,7 @@ class ExchangeTests(unittest.TestCase):
                 read, sample = Mock(side_effect=observations), Mock(side_effect=samples)
                 recover = Mock(return_value=dict(status="PROCESS_PROTOCOL_PASS", childObservedLive=False))
                 with patch.dict(confirm.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0)}), self.assertRaises(ValueError):
-                    confirm(read, sample, recover, 5, loss=True)
+                    confirm(read, sample, recover, 5, loss_evidence=evidence)
                 self.assertEqual(read.call_count, len(observations))
                 if recoveries:
                     recover.assert_called_once_with(reply)

@@ -2,6 +2,7 @@
 // grant, proof and response bytes below are declared memory DATA.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
@@ -68,6 +69,14 @@ check('real-106-command-grammar-validates-100-distinct-originals-one-replay-and-
 check('fixture-pins-bind-every-exact-private-input-without-echoing-it', async () => {
   const f = await fixture(), result = capture(f), text = JSON.stringify(result);
   for (const [name, value] of Object.entries(f)) assert.equal(result.inputPins[name].bytes, Buffer.byteLength(value));
+  const pin = value => ({ bytes: Buffer.byteLength(value), sha256: createHash('sha256').update(value).digest('hex') });
+  const commands = f.commands.split('\n'), replies = f.runReplies.split('\n');
+  assert.deepEqual(result.serviceCommitLossTranscriptPins, {
+    commands: pin(commands.slice(0, 5).join('\n') + '\n'),
+    submitCommand: pin(commands[4] + '\n'),
+    replies: pin(replies.slice(0, 4).join('\n') + '\n'),
+    marker: pin('API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n'),
+  });
   for (const forbidden of ['ServiceCredit ', 'serializedCheckpoint', '/synthetic/', 'DECLARED_INVALID_SIGNATURE_BYTES']) assert.equal(text.includes(forbidden), false);
   assert.equal(result.candidatePinsAutomaticallyAdopted, false); assert.equal(result.G1Acceptance, 'NOT_ESTABLISHED'); assert.equal(result.G2Acceptance, 'NOT_ESTABLISHED');
 });

@@ -8,6 +8,8 @@ import { commitServiceCreditExecutionResult, createServiceCreditExecutionContrac
   hydrateServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
 import { captureApiCreditRecordedResultInspectionOutput } from '../src/api-credit-recorded-result-inspection.js';
+import { captureOriginalFundingGrantRoute } from '../src/service-credit-original-grant-http-binding.js';
+import { captureIssuedFundingGrantRequest, captureIssuedFundingGrantRoutes } from '../src/x402-issued-funding-grant-request-binding.js';
 import { captureApiCreditLinuxAcceptanceFixture } from './api-credit-linux-acceptance-contract.mjs';
 
 const F = Object.freeze, STATES = new WeakMap();
@@ -85,6 +87,7 @@ export function captureApiCreditLedgerAcceptanceSelection(input, providerExecuti
     const token = F({ ledgerAcceptanceVersion: 1, summary });
     const payer = recovery.payerOptions;
     STATES.set(token, { expected, readEntered: false, providerObserved: false, payerReadEntered: false,
+      firstService: commands[4].input,
       options: F({ ...ledger.backendOptions.limits, databasePath: ledger.backendOptions.databasePath, allowedRoot: ledger.allowedRoot }),
       payer: F({ databasePath: payer.databasePath, allowedRoot: payer.allowedRoot, resourceUrl: payer.fundingResourceUrl,
         custodyPolicy: payer.custodyPolicy }),
@@ -103,6 +106,36 @@ export function verifyApiCreditAcceptanceLedger(token, beforeText, executionText
   if (arguments.length !== 4) fail();
   if (beforeText !== afterText) fail('SNAPSHOT_INPUT');
   return verifyLedgerSnapshot(token, beforeText, executionText);
+}
+
+/** Private selection for one provider-side response-loss observation. */
+export function prepareApiCreditServiceCommitLoss(token) {
+  if (arguments.length !== 1) fail();
+  const s = state(token);
+  if (s.expected.executionProfile === undefined || !token.summary.receiptCodesDeferred) fail('EXECUTION_PROFILE');
+  const routes = captureIssuedFundingGrantRoutes(captureOriginalFundingGrantRoute(
+    s.payer.resourceUrl, s.expected.originalFunding.paymentResourceDigest,
+  ));
+  const { authorizationHeader, serviceResourceUrl } = s.firstService;
+  if (serviceResourceUrl !== routes.origin + '/service-credit/v1/execute') fail();
+  const matchesOriginal = F(request => {
+    try {
+      if (captureIssuedFundingGrantRequest(request, routes).role !== 'SERVICE') return false;
+      // The issued route validates the complete header vector and rejects
+      // duplicate names before this exact proof comparison.
+      const raw = Object.getOwnPropertyDescriptor(request, 'rawHeaders').value;
+      for (let i = 0; i < raw.length; i += 2) {
+        if (raw[i].toLowerCase() === 'authorization') return raw[i + 1] === authorizationHeader;
+      }
+    } catch { return false; }
+    return false;
+  });
+  const verifySnapshot = F(snapshot => {
+    const { ledger, execution } = record(snapshot, ['ledger', 'execution']);
+    if (!Object.isFrozen(snapshot)) fail();
+    return verifyLedgerSnapshot(token, ledger, execution, true);
+  });
+  return F({ matchesOriginal, verifySnapshot, commandPin: token.summary.serviceCommitLossTranscriptPins.submitCommand });
 }
 
 function verifyLedgerSnapshot(token, ledgerText, executionText, serviceCommitLoss = false) {
