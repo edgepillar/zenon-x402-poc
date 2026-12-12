@@ -787,6 +787,10 @@ def funding_window_is_open(window, now_ms):
             and now_seconds - window["issuedAtSeconds"] <= window["maximumInitialAgeSeconds"])
 
 
+def funding_observation_time_available(deadline, budget_ms):
+    return deadline - time.monotonic() > budget_ms / 1000
+
+
 def capture_funding_window(window):
     require(type(window) is dict and set(window) == {
         "purchaseExpiresAtMs", "issuedAtSeconds", "validUntilSeconds", "maximumFutureSkewSeconds", "maximumInitialAgeSeconds",
@@ -797,7 +801,7 @@ def capture_funding_window(window):
 
 
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
-             peer=None, receipts=None, prepare_observer=None, funding_window=None):
+             peer=None, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
     socket-backed extra stdio. Only this call's child ends are inherited.
     Every next command waits for the complete, predeclared preceding reply.
@@ -822,9 +826,11 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                 and len(expected) > FIRST_SERVICE_REPLY + 1
                 and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
     require(prepare_observer is None or name == "run" and credential is not None and peer is not None)
+    require((funding_window is None) == (funding_budget_ms is None))
     if funding_window is not None:
         require(name in ("run", HANDOFF_REFUSAL_PHASE) and credential is not None and len(expected) > FUNDING_SUBMIT_COMMAND
                 and json.loads(commands[FUNDING_SUBMIT_COMMAND])["operation"] == "submitFunding")
+        require(type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
     writers = []
     child_ends = []
     all_fds = set()
@@ -833,7 +839,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
               "commandsWritten": 0, "repliesMatched": 0, "signalsSent": 0, "retries": 0,
               "launchEntered": False, "launchReturned": False}
     if funding_window is not None:
-        report.update(fundingWindowRefused=False, fundingSubmitBytesWritten=0)
+        report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
+                      fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
     output = fresh_file(outdir / (name + ".output.private.bin"))
     stdout = fresh_file(outdir / (name + ".stdout.private.bin"))
     stderr = fresh_file(outdir / (name + ".stderr.private.bin"))
@@ -899,9 +906,10 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                     writer = key.data
                     funding_submit = (funding_window is not None and writer["commands"]
                                       and command_index == FUNDING_SUBMIT_COMMAND)
-                    if funding_submit and not funding_window_is_open(funding_window, time.time_ns() // 1000000):
-                        report["fundingWindowRefused"] = True
-                        require(False)
+                    if funding_submit:
+                        report["fundingWindowRefused"] = not funding_window_is_open(funding_window, time.time_ns() // 1000000)
+                        report["fundingBudgetRefused"] = not funding_observation_time_available(deadline, funding_budget_ms)
+                        require(not report["fundingWindowRefused"] and not report["fundingBudgetRefused"])
                     try:
                         count = os.write(fd, memoryview(writer["data"])[writer["offset"]:])
                     except BlockingIOError:
@@ -1378,7 +1386,10 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
             and 0 < len(expected) == len(commands) - 1
             and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])
             and data["recoveryReply"].count(EXECUTION_RECEIPT_TEMPLATE) == 2)
-    purchase = json.loads(json.loads(data["runProfile"])["purchaseExpectationJson"])
+    run_profile = json.loads(data["runProfile"])
+    purchase = json.loads(run_profile["purchaseExpectationJson"])
+    funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
+    require(type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
     funding_window = capture_funding_window(preflight["fundingWindow"])
     require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"])
     refusal = (handoff_refusal_plan(commands, expected, preflight["handoffRefusalPins"])
@@ -1412,6 +1423,8 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
             node, repo, outdir, scratch, spv, deadline, environment)
     attempt["stage"] = "funding-window-after-spv"
     require(funding_window_is_open(funding_window, time.time_ns() // 1000000))
+    attempt["stage"] = "funding-budget-after-spv"
+    require(funding_observation_time_available(deadline, funding_budget_ms))
     # Explicitly initialize only the selected new private journal. The known
     # close/exit barrier precedes the provider's opener for that same journal.
     attempt["stage"] = "provider-journal"
@@ -1444,6 +1457,7 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
         provider.require_running()
         attempt["stage"] = "buyer-credential"
         require(funding_window_is_open(funding_window, time.time_ns() // 1000000))
+        require(funding_observation_time_available(deadline, funding_budget_ms))
         credential.extend(checked(scratch / FILES["credential"], 32, True))
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
@@ -1452,17 +1466,19 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
             attempt["stage"] = HANDOFF_REFUSAL_PHASE
             refused = exchange(node, repo, outdir, HANDOFF_REFUSAL_PHASE, data["runProfile"], credential,
                                *refusal, manifest["bootstrapMs"], deadline, environment, peer=provider,
-                               funding_window=funding_window)
+                               funding_window=funding_window, funding_budget_ms=funding_budget_ms)
             require(refused["status"] == HANDOFF_REFUSAL_STATUS and refused["childObservedLive"] is False
-                    and refused["fundingWindowRefused"] is False
+                    and refused["fundingWindowRefused"] is False and refused["fundingBudgetRefused"] is False
                     and refused["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_COMMAND]))
         else:
             attempt["stage"] = "buyer-run"
             run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
                            commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
-                           receipts=receipts, prepare_observer=prepare_observer, funding_window=funding_window)
+                           receipts=receipts, prepare_observer=prepare_observer, funding_window=funding_window,
+                           funding_budget_ms=funding_budget_ms)
             require(run["status"] == "PROCESS_PROTOCOL_PASS" and run["childObservedLive"] is False
                     and run["providerObserverPreparedBeforeActivation"] is True and run["fundingWindowRefused"] is False
+                    and run["fundingBudgetRefused"] is False
                     and run["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_COMMAND]))
             require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
             # No further buyer command, credential or economic operation.

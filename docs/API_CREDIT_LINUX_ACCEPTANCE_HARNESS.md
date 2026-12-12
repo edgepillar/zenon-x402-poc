@@ -175,9 +175,12 @@ frame before sending the next command. It checks the selected purchase expiry,
 attestation validity, maximum initial age and future skew again after SPV
 preparation and before reading the buyer credential. Before each write of the
 funding submit frame, it samples the same bounds using the current wall clock.
-If the window closes, the parent stops writing that frame and retains the
-number of bytes written in its private process report. The existing provider
-and observer clock checks still apply after dispatch. The parent permits one
+At those same checkpoints the remaining monotonic time must exceed the
+buyer's selected funding operation deadline. If either check fails, the parent
+withholds all remaining submit bytes. The private process report records
+which check failed, the selected budget, and how many bytes were written.
+A partial frame stays UNKNOWN. The provider and observer clock checks still
+apply after dispatch. The parent permits one
 identical SHA-256 code in both receipt fields of a service reply. The replay must
 carry the first request's original code. The parent records the observed
 codes in command order for an independent check after provider shutdown.

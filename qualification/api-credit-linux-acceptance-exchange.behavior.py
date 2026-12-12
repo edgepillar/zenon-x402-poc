@@ -125,7 +125,7 @@ class Transcript:
         self.activations += 1
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL,
-                 activate=False, receipts=None, prepare_observer=None, funding_window=None):
+                 activate=False, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=125):
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -143,7 +143,8 @@ class Transcript:
             "fresh_file": self.open_file, "save": self.save,
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
-                           commands, expected, 100, 5, {}, peer, receipts, prepare_observer, funding_window)
+                           commands, expected, 100, 5, {}, peer, receipts, prepare_observer, funding_window,
+                           funding_budget_ms if funding_window is not None else None)
 
 
 def closed_streams(marker=CLOSED):
@@ -847,6 +848,7 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(ports.steps[0], ("command", stale_at))
                 self.assertEqual(ports.report["fundingSubmitBytesWritten"], written)
                 self.assertTrue(ports.report["fundingWindowRefused"])
+                self.assertFalse(ports.report["fundingBudgetRefused"])
                 self.assertEqual(ports.report["commandsWritten"], 2)
                 self.assertEqual(ports.report["repliesMatched"], 2)
                 self.assertEqual(ports.report["status"], "UNKNOWN")
@@ -856,6 +858,39 @@ class ExchangeTests(unittest.TestCase):
         report = ports.exchange(self.harness, commands, expected, funding_window=window)
         self.assertEqual(report["fundingSubmitBytesWritten"], len(SUBMIT_COMMAND))
         self.assertFalse(report["fundingWindowRefused"])
+        self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
+
+    def test_funding_submit_withholds_bytes_when_total_time_cannot_fit_the_selected_budget(self):
+        window = dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUntilSeconds=1006,
+                      maximumFutureSkewSeconds=2, maximumInitialAgeSeconds=3)
+        for target, written in ((SUBMIT_COMMAND[:3], 0), (SUBMIT_COMMAND[3:], 3)):
+            with self.subTest(written=written):
+                ports, commands, expected = dialogue(4, funding=True)
+                ports.wall_ms = 1001000
+                select = ports.select
+
+                def select_at_budget_boundary(timeout):
+                    ready = select(timeout)
+                    if ports.steps[0] == ("command", target):
+                        ports.now = 4.875  # The parent has exactly the selected 125 ms left.
+                    return ready
+
+                with patch.object(ports, "select", side_effect=select_at_budget_boundary), self.assertRaises(ValueError):
+                    ports.exchange(self.harness, commands, expected, funding_window=window)
+                self.assertEqual(ports.steps[0], ("command", target))
+                self.assertEqual(ports.report["fundingSubmitBytesWritten"], written)
+                self.assertEqual(ports.report["fundingObservationBudgetMs"], 125)
+                self.assertTrue(ports.report["fundingBudgetRefused"])
+                self.assertFalse(ports.report["fundingWindowRefused"])
+                self.assertEqual(ports.report["commandsWritten"], 2)
+                self.assertEqual(ports.report["repliesMatched"], 2)
+                self.assertEqual(ports.report["status"], "UNKNOWN")
+
+        ports, commands, expected = dialogue(4, funding=True)
+        ports.wall_ms, ports.now = 1001000, 4.75
+        report = ports.exchange(self.harness, commands, expected, funding_window=window)
+        self.assertEqual(report["fundingSubmitBytesWritten"], len(SUBMIT_COMMAND))
+        self.assertFalse(report["fundingBudgetRefused"])
         self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
 
     def test_buyer_keeps_late_bound_reply_without_preparing_observer(self):
