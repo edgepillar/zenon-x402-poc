@@ -345,10 +345,13 @@ text fixtures before native execution. Supply the manifest digest retained
 from the independent review. Before reading source and fixture files, the
 runner checks the Node file's owner-execute bit, ELF header and full reviewed
 digest in one pass. On recognized Linux architectures it also matches the
-file's class, byte order and machine to the host. The loader, libraries and
-Node version still require runtime evidence. The file check reads metadata
-only for the buyer credential and both TLS bundles and emits its report to
-standard output.
+file's class, byte order and machine to the host. It also encodes the exact
+preflight request, rejects invalid UTF-8 or a request above the 16 MiB wire
+cap, and reports its encoded length as `preflightPayloadBytes`. This step
+covers transport bytes. Fixture semantics are checked later by the Node
+preflight. The loader, libraries and Node version still require runtime
+evidence. The file check reads metadata only for the buyer credential and
+both TLS bundles and emits its report to standard output.
 
 ```sh
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \
