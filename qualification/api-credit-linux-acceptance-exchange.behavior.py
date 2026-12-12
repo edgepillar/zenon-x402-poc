@@ -599,6 +599,48 @@ class ExchangeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stage(*inputs)
 
+    def test_retained_funding_observation_requires_the_original_and_exact_receipt(self):
+        scope = runpy.run_path(str(HARNESS))
+        observe, encode, pin = (scope[name] for name in ("observe_retained_funding", "canonical_line", "pin"))
+        original = {"serializedCheckpoint": '{"version":1}', "expectedPins": {"binding": {"paymentHash": "a" * 64}}}
+        evidence = dict(transactionHash="a" * 64, momentumHash="b" * 64, momentumHeight=42)
+        preparation = dict(attestation=dict(request=dict(unsignedFundingEvidence=dict(inclusionEvidence=evidence))))
+        selection = dict(selection={"commitmentMomentumHeight": 42}, configuration={"childTimeoutMs": 1000},
+                         commitmentMomentumHash="b" * 64)
+        data = {"observerPreparation": encode(preparation), scope["SPV_FIXTURE"]: encode(selection)}
+        node, repo, outdir = map(Path, ("/selected/node", "/repo", "/owned"))
+        stage = Mock()
+        save = Mock()
+
+        def receipt(path, limit, private):
+            self.assertEqual((path.name, limit, private), ("retained-funding-spv.stdout.private.json", 1024, True))
+            payload = stage.call_args.args[3]
+            self.assertEqual(json.loads(payload)["input"], {**original, "selection": selection["selection"]})
+            return (json.dumps(dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE",
+                                    inputSha256=pin(payload)["sha256"]), separators=(",", ":")) + "\n").encode()
+
+        with patch.dict(observe.__globals__, {"bounded_stage": stage, "checked": receipt, "save": save,
+                                             "time": SimpleNamespace(monotonic=lambda: 20)}):
+            observed = observe(node, repo, outdir, original, data, 30, {})
+            self.assertEqual(observed["maximumOpenMs"], 10000)
+            self.assertEqual(observed["inputPin"], pin(stage.call_args.args[3]))
+            self.assertEqual(observed["selectionPin"], pin(data[scope["SPV_FIXTURE"]]))
+            self.assertEqual(stage.call_args.args[4:], (30, {}, scope["SPV_STAGE"]))
+            save.assert_called_once_with(outdir / "retained-funding-spv.input.private.json",
+                                         {name: value for name, value in observed.items() if name != "result"})
+            for field, changed in (("transactionHash", "c" * 64), ("momentumHash", "d" * 64), ("momentumHeight", 43)):
+                stage.reset_mock()
+                evidence[field], previous = changed, evidence[field]
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    observe(node, repo, outdir, original, {**data, "observerPreparation": encode(preparation)}, 30, {})
+                stage.assert_not_called()
+                evidence[field] = previous
+            with self.assertRaises(ValueError):
+                observe(node, repo, outdir, original, data, 25, {})
+            stage.assert_not_called()
+            with patch.dict(observe.__globals__, {"checked": Mock(return_value=b'{}\n')}), self.assertRaises(ValueError):
+                observe(node, repo, outdir, original, data, 30, {})
+
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
         for incomplete in ("short", "blocked"):
@@ -1236,7 +1278,9 @@ class ExchangeTests(unittest.TestCase):
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
             "OBSERVER_PREPARATION", "RPC_FIXTURE_CONTRACT", "RPC_FIXTURE_SERVER", "OBSERVATION_PRODUCER", "OBSERVATION_PRODUCER_CORE",
         )]
-        supplements = ["package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
+        supplements = ["package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
+                       scope["SPV_ENTRY"], "src/zenon/funding-spv-local-observer.js",
+                       "src/zenon/funding-spv-commitment-expectations.js"]
         names.extend(supplements)
         sources = {name: name.encode() for name in names}
         sources["package.json"] = b'{"type":"module"}'

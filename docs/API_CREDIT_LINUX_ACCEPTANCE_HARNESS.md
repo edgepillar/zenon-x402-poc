@@ -342,6 +342,36 @@ launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
 global reservations, ten-GiB floor and foreground process-group supervision.
 This harness neither creates/adopts a storage root nor supplies an OS sandbox.
 
+### Clean acceptance with retained funding SPV
+
+Select this variant when the reviewed SPV bundle and the synthetic RPC
+transcript describe the same original transaction and commitment Momentum.
+Add the independently reviewed `fundingSpv` pin to `fixturePins` for the
+private `funding-spv.json` file. That document contains exactly `selection`,
+`configuration` and `commitmentMomentumHash`. Use the managed local bundle
+contract and pre-registered expectations file described in
+[Funding SPV commitment expectations](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md#managed-local-bundle).
+The version-11 manifest check checks the selection file's pin. File checks
+for the selected SPV bundle and executables belong to the SPV bundle command.
+
+For an approved native run, select `--execute-retained-funding-candidate` in
+place of `--execute-candidate`. The ordinary execution mode refuses a
+manifest containing `fundingSpv`, and the retained funding mode requires it.
+After preflight matches the two buyer originals and the reconstructed
+attestation, the runner checks the proof selection against that attestation's
+transaction hash and commitment Momentum height and hash. It runs the fixed
+local observer before it opens TLS or the buyer credential, starts the
+provider and RPC children, or submits funding. A refused observation stops
+the run at that point. The observer's deadline reserves the selected funding
+and service pacing allowance for the rest of the clean profile.
+
+The runner saves the SPV input and fixture digests before launch so they
+remain available if a later step fails. The version-17 result also includes
+those digests and the exact inclusion receipt with `authority: "NONE"`. This observation
+provides no grant authority. The runner still requires the original
+provider activation and the stopped-store recovery checks. Native execution
+of this combined profile and production acceptance remain unqualified.
+
 The private manifest has exactly `version: 11`, `node`, `repository`,
 `sourcePins`, `fixturePins`, `bootstrapMs` and `totalMs`. `node` has an absolute
 path plus exact `bytes` and `sha256`; `repository` is the reviewed absolute

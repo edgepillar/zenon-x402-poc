@@ -51,6 +51,12 @@ RPC_FIXTURE_CONTRACT = "qualification/api-credit-linux-rpc-fixture.mjs"
 RPC_FIXTURE_SERVER = "qualification/api-credit-linux-rpc-server.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
 OBSERVATION_PRODUCER_CORE = "src/service-credit-zenon-funding-observation-producer-core.js"
+SPV_ENTRY = "qualification/funding-spv-local-observer-cli.mjs"
+SPV_STAGE = "retained-funding-spv"
+SPV_MODE = "--execute-retained-funding-candidate"
+SPV_FIXTURE = "fundingSpv"
+SPV_FIXTURE_FILE = "funding-spv.json"
+SPV_INPUT_CAP = 262144
 CATALOG_PROFILES = {
     "src/api-credit-module-catalog.json": (ENTRY, "src/api-credit-native-package-admission.js"),
     "src/issued-provider-module-catalog.json": (PROVIDER_ENTRY, "src/issued-provider-native-package-admission.js"),
@@ -60,6 +66,7 @@ REQUIRED_SOURCES = {
     ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
     LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
     OBSERVER_PREPARATION, RPC_FIXTURE_CONTRACT, RPC_FIXTURE_SERVER, OBSERVATION_PRODUCER, OBSERVATION_PRODUCER_CORE,
+    SPV_ENTRY, "src/zenon/funding-spv-local-observer.js", "src/zenon/funding-spv-commitment-expectations.js",
     "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
     *CATALOG_PROFILES, *ADMISSION_PATHS,
 }
@@ -357,17 +364,17 @@ def fixture_paths(scratch, data):
 def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None):
     # Popen.communicate/run timeout helpers are deliberately avoided: run's
     # timeout can kill the child, and communicate accumulates complete output.
-    entries = {"preflight": PREFLIGHT, "ledger-before": LEDGER_PROBE, "ledger-after": LEDGER_PROBE,
-               "service-negatives": NEGATIVE_PROBE, "observer-preparation": OBSERVER_PREPARATION}
-    require(stage in entries)
+    commands = {"preflight": (PREFLIGHT,), "ledger-before": (LEDGER_PROBE,), "ledger-after": (LEDGER_PROBE,),
+                "service-negatives": (NEGATIVE_PROBE,), "observer-preparation": (OBSERVER_PREPARATION,),
+                SPV_STAGE: (SPV_ENTRY, "--observe")}
+    require(stage in commands)
     require((peer is not None) == (stage in ("service-negatives", "observer-preparation")))
     require(time.monotonic() < deadline)
-    if stage != "preflight":
+    if stage not in ("preflight", SPV_STAGE):
         remaining = int((deadline - time.monotonic()) * 1000)
         require(1 <= remaining <= 120000)
         payload = json.dumps({"version": 1, "maximumOpenMs": remaining, "selection": json.loads(payload)},
                              ensure_ascii=True, separators=(",", ":")).encode()
-    entry = entries[stage]
     require(time.monotonic() < deadline)
     report = dict(status="UNKNOWN", pid=None, signalsSent=0, childExit=None, childObservedLive=None,
                   launchEntered=False, launchReturned=False, inputPipeClosedEarly=False, outputEOF=False)
@@ -387,7 +394,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                 peer.require_running()
             require(time.monotonic() < deadline)
             report["launchEntered"] = True
-            child = subprocess.Popen([str(node), entry], cwd=repo, env=environment,
+            child = subprocess.Popen([str(node), *commands[stage]], cwd=repo, env=environment,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      close_fds=True, shell=False)
             report.update(pid=child.pid, launchReturned=True)
@@ -1133,6 +1140,48 @@ def unique_manifest_members(pairs):
     return value
 
 
+def retained_funding_spv_selection(original, observer_preparation, selected):
+    fixture = json.loads(selected, object_pairs_hook=unique_manifest_members)
+    require(type(fixture) is dict and set(fixture) == {"selection", "configuration", "commitmentMomentumHash"})
+    selection, configuration = fixture["selection"], fixture["configuration"]
+    commitment_hash = fixture["commitmentMomentumHash"]
+    require(type(selection) is dict and type(configuration) is dict
+            and type(commitment_hash) is str and re.fullmatch(r"[a-f0-9]{64}", commitment_hash) is not None
+            and commitment_hash != "0" * 64)
+    attestation = json.loads(observer_preparation, object_pairs_hook=unique_manifest_members)["attestation"]
+    evidence = attestation["request"]["unsignedFundingEvidence"]["inclusionEvidence"]
+    height = selection["commitmentMomentumHeight"]
+    # Preflight already matches the committed and handed-off buyer originals
+    # and independently reconstructs this provider observer candidate.
+    require(type(height) is int and height > 0 and height == evidence["momentumHeight"]
+            and commitment_hash == evidence["momentumHash"]
+            and original["expectedPins"]["binding"]["paymentHash"] == evidence["transactionHash"])
+    child_timeout_ms = configuration["childTimeoutMs"]
+    require(type(child_timeout_ms) is int and 1 <= child_timeout_ms <= 60000)
+    return {"input": {"serializedCheckpoint": original["serializedCheckpoint"],
+                      "expectedPins": original["expectedPins"], "selection": selection},
+            "configuration": configuration, "commitmentMomentumHash": commitment_hash}, 2 * child_timeout_ms + 3000
+
+
+def observe_retained_funding(node, repo, outdir, original, data, deadline, environment):
+    request, observer_budget_ms = retained_funding_spv_selection(
+        original, data["observerPreparation"], data[SPV_FIXTURE])
+    maximum_open_ms = int((deadline - time.monotonic()) * 1000)
+    require(observer_budget_ms < maximum_open_ms <= 120000)
+    payload = canonical_line({**request, "maximumOpenMs": maximum_open_ms})
+    require(len(payload) <= SPV_INPUT_CAP)
+    selection = {"inputPin": pin(payload), "selectionPin": pin(data[SPV_FIXTURE]),
+                 "observerPreparationPin": pin(data["observerPreparation"]), "maximumOpenMs": maximum_open_ms}
+    save(outdir / (SPV_STAGE + ".input.private.json"), selection)
+    bounded_stage(node, repo, outdir, payload, deadline, environment, SPV_STAGE)
+    expected = {"version": 2, "status": "CONTENT_INCLUSION_OBSERVED", "authority": "NONE",
+                "inputSha256": selection["inputPin"]["sha256"]}
+    receipt = checked(outdir / (SPV_STAGE + ".stdout.private.json"), 1024, True)
+    expected_line = (json.dumps(expected, separators=(",", ":")) + "\n").encode()
+    require(receipt == expected_line and time.monotonic() < deadline)
+    return {"result": expected, **selection}
+
+
 def validate_manifest(manifest):
     require(type(manifest) is dict
             and set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
@@ -1159,7 +1208,9 @@ def read_manifest(scratch, manifest_path, expected_digest):
 
 
 def require_fixture_pins(fixtures):
-    require(type(fixtures) is dict and set(fixtures) == set(FILES))
+    require(type(fixtures) is dict and set(fixtures) - {SPV_FIXTURE} == set(FILES))
+    if SPV_FIXTURE in fixtures:
+        require_pin(fixtures[SPV_FIXTURE], 1, SPV_INPUT_CAP)
     for name, cap in CAPS.items():
         require_pin(fixtures[name], 1, cap)
     for name, (minimum, maximum) in PRIVATE_FIXTURE_SIZES.items():
@@ -1192,6 +1243,10 @@ def read_fixture_inputs(scratch, pins):
         value = checked(scratch / FILES[name], cap, True)
         require(pin(value) == pins[name])
         data[name] = value
+    if SPV_FIXTURE in pins:
+        selected = checked(scratch / SPV_FIXTURE_FILE, SPV_INPUT_CAP, True)
+        require(pin(selected) == pins[SPV_FIXTURE])
+        data[SPV_FIXTURE] = selected
     return data, fixture_paths(scratch, data)
 
 
@@ -1213,12 +1268,14 @@ def main():
         manifest = prepare_candidate_manifest(Path(__file__).resolve().parents[1], selection)
         require(sys.stdout.buffer.write(manifest) == len(manifest))
         return
-    require(len(args) == 4 and args[0] in ("--check-candidate", "--execute-candidate")
+    require(len(args) == 4 and args[0] in ("--check-candidate", "--execute-candidate", SPV_MODE)
             and args[2] == "--manifest-sha256" and re.fullmatch(r"[a-f0-9]{64}", args[3]) is not None)
     check_only = args[0] == "--check-candidate"
     require(check_only or sys.platform == "linux")
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
     manifest, manifest_pin = read_manifest(scratch, Path(args[1]), args[3])
+    retained_funding = args[0] == SPV_MODE
+    require(check_only or retained_funding == (SPV_FIXTURE in manifest["fixturePins"]))
     node = Path(manifest["node"]["path"]); repo = Path(manifest["repository"])
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
@@ -1241,13 +1298,14 @@ def main():
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     # Pure preflight precedes both TLS material and buyer credential. Its
     # text inputs are independent; no observed response selects a pin.
-    payload = json.dumps({k: v.decode("utf-8") for k, v in data.items()}, ensure_ascii=False, separators=(",", ":")).encode()
+    preflight_inputs = {k: v for k, v in data.items() if k != SPV_FIXTURE}
+    payload = json.dumps({k: v.decode("utf-8") for k, v in preflight_inputs.items()}, ensure_ascii=False, separators=(",", ":")).encode()
     require(len(payload) <= 16 * 1024 * 1024)
     bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight")
     del payload
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
-            and preflight["inputPins"] == {k: pin(v) for k, v in data.items() if k not in ("observerPreparation", "rpcFixture")}
+            and preflight["inputPins"] == {k: pin(v) for k, v in preflight_inputs.items() if k not in ("observerPreparation", "rpcFixture")}
             and preflight["observerPreparationPin"] == pin(data["observerPreparation"])
             and preflight["observerRecordIdentityMatched"] is True
             and preflight["observerCandidateMatched"] is True
@@ -1299,6 +1357,12 @@ def main():
                              manifest["bootstrapMs"], deadline, environment)
     require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
             and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
+    spv_observation = {}
+    if retained_funding:
+        verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+        spv_deadline = deadline - (funding_budget_ms + BUYER_SERVICE_PAUSE_MS) / 1000
+        spv_observation["fundingSpvObservation"] = observe_retained_funding(
+            node, repo, outdir, original, data, spv_deadline, environment)
     require(
         funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms, BUYER_SERVICE_PAUSE_MS)
         and deadline - time.monotonic() > (funding_budget_ms + BUYER_SERVICE_PAUSE_MS) / 1000
@@ -1392,7 +1456,8 @@ def main():
     after = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after and recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
-    save(outdir / "result.private.json", {"version": 16, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+    save(outdir / "result.private.json", {"version": 17 if retained_funding else 16,
+         "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
          "recoveryFileIdentitiesMatched": True, "recoveryRollbackJournalMetadataMatched": True,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakePayerSpendingAndSignerObservation": after,
@@ -1403,7 +1468,8 @@ def main():
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,
          "executionReceiptCodesDigest": receipt_digest, "serviceAdmissionPauseMatched": run["serviceAdmissionPauseMatched"],
          "changedOfferAcceptance": "NOT_ESTABLISHED", "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
-         "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED"})
+         "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
+         **spv_observation})
     print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
 
 
