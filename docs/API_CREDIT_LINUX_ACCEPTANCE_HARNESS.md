@@ -324,12 +324,18 @@ runs each Node suite in a separate process with SQLite disabled. The Python
 suite uses declared process and descriptor ports. Use the Node version
 specified by the selected workflow when reproducing hosted evidence.
 
-The integration workflow proposes three automatic checks for PRs to
-`main` and pushes to `main`: one contention round, durable SQLite and
-loopback tests, and the recovery contract checks. Automatic PR jobs select
-the GitHub merge commit. The existing same-repository labels keep their
-exact-head selection. The recovery job installs no project dependencies
-and checks the source tree before and after the run.
+The automatic integration workflow selects one contention round, durable
+SQLite and loopback tests, and the recovery contract checks for PRs to
+`main` and pushes to `main`. PR jobs select the GitHub merge commit. They
+also run on PR edits so retargeting to `main` triggers the checks. The
+recovery job installs no project dependencies and checks the source tree
+before and after the run.
+
+The requested integration workflow uses the same check definitions and
+reports under separate job names. Same-repository labels select the exact
+PR head. Use the automatic workflow's observed check names when reviewing
+branch protection. A requested or skipped check supplies no evidence for
+the automatic merge candidate.
 
 The 50-round contention test runs after the durable suite passes on
 a push to `main`, or during the explicit extended integration run.
