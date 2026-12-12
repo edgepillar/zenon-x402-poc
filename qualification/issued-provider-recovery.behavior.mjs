@@ -61,8 +61,10 @@ function declaredRecordedOutcome(status,request=null){
  const terminal=request===null?null:request.state==='SUCCEEDED'?'SUCCEEDED':request.state==='OUTCOME_UNKNOWN'?'OUTCOME_UNKNOWN':'NONE';
  const resultCommitment=terminal==='SUCCEEDED'
   ?'sha256:'+sha256Hex('zenon-x402:service-credit-sqlite-result-v1\0'+canonicalJson(request.cachedResult)):null;
+ const requestFields=['modelVersion','grantId','requestId','requestDigest','method','routeId','canonicalBodyDigest','selectedContentType','maxCostUnits','costUnits'];
  return deep({status,revision:status==='CLOSED'?null:0,originalRequest:request,execution:terminal===null?null:{terminalClassification:terminal,resultCommitment,
-   request:{grantId:request.grantId,requestId:request.requestId,requestDigest:request.requestDigest}},
+   fencePhase:'MAY_HAVE_STARTED',terminalReason:null,uncertaintyReason:null,
+   request:Object.fromEntries(requestFields.map(name=>[name,request[name]]))},
   cachedResult:status==='CACHED_SUCCESS'?request.cachedResult:null,executionAuthorized:false,paymentAuthorized:false,signingAuthorized:false,deliveryStatus:'NOT_ESTABLISHED'});
 }
 async function app(options={}){

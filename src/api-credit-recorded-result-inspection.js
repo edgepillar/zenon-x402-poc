@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
-import { commitServiceCreditExecutionResult } from './service-credit-execution-contract.js';
+import { requireServiceCreditCommittedResult } from './service-credit-execution-contract.js';
 import { snapshotOriginalServiceRequestCustodyKey, validateOriginalServiceRequestCustody } from './service-credit-original-request-custody-contract.js';
 import { captureApiCreditRecordedServiceResult, validateApiCreditRecordedResponseBinding } from './api-credit-recorded-service-result.js';
 
@@ -77,26 +77,15 @@ export function captureApiCreditRecordedResultInspection(observed,manifest){
    if(local===null||!['CACHED_SUCCESS','CLIENT_RECONCILIATION_REQUIRED'].includes(current))fail();
    const original=data(local,'original'),request=data(backend,'originalRequest'),execution=data(backend,'execution');
    const expected=JSON.parse(data(original,'originalRequestJson'));
-   const executedRequest=data(execution,'request');
    // A cached ledger result and a terminal execution must identify the same
    // original request before this product projection releases a result.
-   for(const name of REQUEST)if(data(request,name)!==expected[name]||data(executedRequest,name)!==expected[name])fail();
-   const revision = data(backend, 'revision');
-   const costUnits = data(request, 'costUnits'), requestDigest = data(request, 'requestDigest');
-   if (!Number.isSafeInteger(revision) || Object.is(revision, -0) || revision < 0
-       || !Number.isSafeInteger(costUnits) || costUnits < 1 || costUnits > expected.maxCostUnits
-       || data(executedRequest, 'costUnits') !== costUnits
-       || typeof requestDigest !== 'string' || /^sha256:[0-9a-f]{64}$/u.exec(requestDigest)?.[0] !== requestDigest
-       || data(executedRequest, 'requestDigest') !== requestDigest
-       || data(request, 'state') !== 'SUCCEEDED' || data(execution, 'terminalClassification') !== 'SUCCEEDED'
-       || data(execution, 'fencePhase') !== 'MAY_HAVE_STARTED' || data(execution, 'terminalReason') !== null
-       || data(execution, 'uncertaintyReason') !== null) fail();
+   for(const name of REQUEST)if(data(request,name)!==expected[name])fail();
    cached=cache(data(backend,'cachedResult'));const requestCache=cache(data(request,'cachedResult'));
    if(JSON.stringify(cached)!==JSON.stringify(requestCache))fail();
    // Match the existing durable store's v1 result commitment before releasing
    // any cache or local response. Agreement between two cache copies alone
    // does not bind either copy to the terminal execution's committed result.
-   if(data(execution,'resultCommitment')!==commitServiceCreditExecutionResult(cached))fail();
+   try{requireServiceCreditCommittedResult(data(backend,'revision'),request,execution,cached);}catch{fail();}
    responseJson=localResponse(local,key,cached);
   }else if(data(backend,'cachedResult')!==null)fail();
  }

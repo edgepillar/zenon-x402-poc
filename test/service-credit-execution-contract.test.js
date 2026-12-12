@@ -102,6 +102,7 @@ test('module has only the bounded pure contract surface', () => {
     'markServiceCreditExecutionUnknown',
     'prepareServiceCreditExecution',
     'recoverServiceCreditExecutions',
+    'requireServiceCreditCommittedResult',
   ]);
   for (const name of Object.keys(contractModule)) assert.equal(typeof contractModule[name], 'function');
   for (const forbidden of ['reconcile', 'successor', 'clearGeneration', 'migrate', 'downgrade']) {

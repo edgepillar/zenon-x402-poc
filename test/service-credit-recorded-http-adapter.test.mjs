@@ -9,11 +9,12 @@ const request = Object.freeze({
 });
 const requestDigest = 'sha256:' + 'c'.repeat(64);
 const cachedResult = Object.freeze({ statusCode: 200, contentType: 'application/json', resultCode: 'recorded.result' });
+const executedRequest = Object.freeze({ ...request, requestDigest, costUnits: 1 });
 const recorded = Object.freeze({
   revision: 12,
-  request: Object.freeze({ ...request, requestDigest, state: 'SUCCEEDED', cachedResult }),
+  request: Object.freeze({ ...executedRequest, state: 'SUCCEEDED', cachedResult }),
   execution: Object.freeze({
-    request: Object.freeze({ grantId, requestId: request.requestId, requestDigest }),
+    request: executedRequest, fencePhase: 'MAY_HAVE_STARTED', terminalReason: null, uncertaintyReason: null,
     terminalClassification: 'SUCCEEDED', resultCommitment: commitServiceCreditExecutionResult(cachedResult),
   }),
 });

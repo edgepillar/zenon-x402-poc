@@ -16,12 +16,16 @@ function deep(v) { if (v !== null && typeof v === 'object') { for (const x of Ob
 function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function result(status = 'CACHED_SUCCESS') {
   const cached = F({ statusCode: 200, contentType: 'application/json', resultCode: 'result.fixed' });
+  const request = { modelVersion: 1, grantId: GRANT, requestId: 'original', requestDigest: DIGEST,
+    method: 'POST', routeId: 'api.fixed', canonicalBodyDigest: DIGEST, selectedContentType: 'application/json',
+    maxCostUnits: 1, costUnits: 1 };
   return deep({ status, revision: status === 'CLOSED' ? null : 7,
-    originalRequest: status === 'CACHED_SUCCESS' ? { grantId: GRANT, requestId: 'original', requestDigest: DIGEST, state: 'SUCCEEDED', cachedResult: cached } : null,
+    originalRequest: status === 'CACHED_SUCCESS' ? { ...request, state: 'SUCCEEDED', cachedResult: cached } : null,
     execution: status === 'CACHED_SUCCESS' ? {
+      fencePhase: 'MAY_HAVE_STARTED', terminalReason: null, uncertaintyReason: null,
       terminalClassification: 'SUCCEEDED',
       resultCommitment: 'sha256:' + sha256Hex('zenon-x402:service-credit-sqlite-result-v1\0' + canonicalJson(cached)),
-      request: { grantId: GRANT, requestId: 'original', requestDigest: DIGEST },
+      request,
     } : null,
     cachedResult: status === 'CACHED_SUCCESS' ? cached : null,
     executionAuthorized: false, paymentAuthorized: false, signingAuthorized: false, deliveryStatus: 'NOT_ESTABLISHED' });
@@ -229,6 +233,21 @@ check('recorded-http-requires-the-cached-response-to-match-the-durable-result-co
   await held(f);
   assert.equal(f.s.frames[0].statusCode, 503);
   assert.equal(f.s.frames[0].body.includes('different.retained.result'), false);
+});
+check('recorded-http-withholds-results-with-an-incomplete-fence-or-inconsistent-original-debit', async () => {
+  for (const change of [
+    r => { r.execution.fencePhase = 'PREPARED'; },
+    r => { r.originalRequest.costUnits = r.execution.request.costUnits = 2; },
+    r => { r.execution.request.routeId = 'api.other'; },
+    r => { r.revision = -0; },
+  ]) {
+    const value = clone(result()); change(value);
+    const f = reader({ read: () => deep(value) });
+    await held(f);
+    await assert.rejects(f.root.handle(F({}), F({})));
+    assert.equal(f.s.reads, 1);
+    assert.ok(f.s.frames.every(frame => frame.statusCode === 503 && !frame.body.includes('result.fixed')));
+  }
 });
 check('recorded-http-rejects-cache-conflicts-and-action-authority', async () => {
   for (const change of [r => r.cachedResult.resultCode = 'conflict', r => r.cachedResult.statusCode = 201,

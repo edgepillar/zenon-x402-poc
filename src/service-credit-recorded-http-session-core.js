@@ -1,5 +1,5 @@
 import { types } from 'node:util';
-import { commitServiceCreditExecutionResult } from './service-credit-execution-contract.js';
+import { requireServiceCreditCommittedResult } from './service-credit-execution-contract.js';
 
 const F = Object.freeze, D = Object.getOwnPropertyDescriptor, A = Reflect.apply;
 const NP = Promise, PP = NP.prototype, THEN = D(PP, 'then'), CTOR = D(PP, 'constructor'), SPECIES = D(NP, Symbol.species);
@@ -63,17 +63,13 @@ function cache(value) {
 function response(value, grantId) {
   const r = capturedResult(value);
   if (r.status === 'CACHED_SUCCESS') {
-    const request = r.originalRequest, execution = r.execution, reference = own(execution, 'request');
+    const request = r.originalRequest, execution = r.execution;
     const c = cache(r.cachedResult), stored = cache(own(request, 'cachedResult'));
-    const requestId = own(request, 'requestId'), requestDigest = own(request, 'requestDigest');
-    if (!Number.isSafeInteger(r.revision) || r.revision < 0 || own(request, 'grantId') !== grantId
+    const requestId = own(request, 'requestId');
+    if (own(request, 'grantId') !== grantId
         || !matches(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/, requestId) || requestId.includes('://')
-        || !matches(/^sha256:[0-9a-f]{64}$/, requestDigest)
-        || own(request, 'state') !== 'SUCCEEDED' || own(execution, 'terminalClassification') !== 'SUCCEEDED'
-        || own(reference, 'grantId') !== grantId || own(reference, 'requestId') !== own(request, 'requestId')
-        || own(reference, 'requestDigest') !== own(request, 'requestDigest')
-        || c.statusCode !== stored.statusCode || c.contentType !== stored.contentType || c.resultCode !== stored.resultCode
-        || own(execution, 'resultCommitment') !== commitServiceCreditExecutionResult(c)) fail();
+        || c.statusCode !== stored.statusCode || c.contentType !== stored.contentType || c.resultCode !== stored.resultCode) fail();
+    requireServiceCreditCommittedResult(r.revision, request, execution, c);
     return frame(200, { ok: true, resultCode: c.resultCode });
   }
   if (r.cachedResult !== null || !Object.hasOwn(RESPONSES, r.status)) fail(); return RESPONSES[r.status];

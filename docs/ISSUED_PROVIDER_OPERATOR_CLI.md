@@ -338,7 +338,9 @@ is refreshed. Fresh grant admission keeps its existing ACTIVE-only binding.
 The result-only session uses the same existing scoped capability-proof admission
 and getOriginalRequestExecutionSnapshot reader on the same borrowed store. It
 accepts the original POST path and proof-bound request tuple. A committed original
-success returns the same canonical success body. A new request ID, conflicting
+success returns the same canonical success body after matching the ledger
+revision, exact request, durable fence, charge and result commitment. It uses the
+same committed-result check as keyless inspection. A new request ID, conflicting
 request or NOT_INVOKED result returns 409. Unresolved and OUTCOME_UNKNOWN results
 return 503; their reservations remain held. Known admission UNAVAILABLE also
 returns 503 without replacing the reader or resetting its request budget.

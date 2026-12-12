@@ -8,6 +8,8 @@ const REFLECT_GET_OWN_PROPERTY_DESCRIPTOR = Reflect.getOwnPropertyDescriptor;
 const OBJECT_CREATE = Object.create;
 const OBJECT_DEFINE_PROPERTY = Object.defineProperty;
 const OBJECT_FREEZE = Object.freeze;
+const OBJECT_IS = Object.is;
+const OBJECT_IS_FROZEN = Object.isFrozen;
 const OBJECT_HAS_OWN = Object.hasOwn;
 const OBJECT_KEYS = Object.keys;
 const OBJECT_PROTOTYPE = Object.prototype;
@@ -840,6 +842,34 @@ export function commitServiceCreditExecutionResult(cachedResult) {
       || typeof result.contentType !== 'string' || !regexpMatches(CONTENT_TYPE, result.contentType)
       || !validIdentifier(result.resultCode)) fail(CODE.invalidInput);
   return sha256(STORED_RESULT_DOMAIN, result);
+}
+
+function committedField(value, key) {
+  if (value === null || typeof value !== 'object' || IS_PROXY(value)
+      || REFLECT_GET_PROTOTYPE_OF(value) !== OBJECT_PROTOTYPE || !OBJECT_IS_FROZEN(value)) fail(CODE.invalidState);
+  const field = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(value, key);
+  if (!field?.enumerable || !OBJECT_HAS_OWN(field, 'value')) fail(CODE.invalidState);
+  return field.value;
+}
+
+/** Validate a successful result from an existing compound ledger read. The
+ * caller still binds the original to its own selected request and authority. */
+export function requireServiceCreditCommittedResult(revision, ledgerRequest, execution, cachedResult) {
+  if (arguments.length !== 4 || !nonnegativeSafeInteger(revision) || OBJECT_IS(revision, -0)) fail(CODE.invalidInput);
+  const reference = committedField(execution, 'request');
+  const request = normalizeRequest(reference, CODE.invalidState);
+  const digestMatch = REFLECT_APPLY(REGEXP_EXEC, SHA256_COMMITMENT, [request.requestDigest]);
+  if (digestMatch?.[0] !== request.requestDigest || !OBJECT_IS_FROZEN(reference)) fail(CODE.invalidState);
+  for (let index = 0; index < REQUEST_KEYS.length; index += 1) {
+    const key = REQUEST_KEYS[index];
+    if (committedField(ledgerRequest, key) !== request[key]) fail(CODE.invalidState);
+  }
+  if (committedField(ledgerRequest, 'state') !== 'SUCCEEDED'
+      || committedField(execution, 'terminalClassification') !== 'SUCCEEDED'
+      || committedField(execution, 'fencePhase') !== 'MAY_HAVE_STARTED'
+      || committedField(execution, 'terminalReason') !== null
+      || committedField(execution, 'uncertaintyReason') !== null
+      || committedField(execution, 'resultCommitment') !== commitServiceCreditExecutionResult(cachedResult)) fail(CODE.invalidState);
 }
 
 export function completeServiceCreditExecution(options) {
