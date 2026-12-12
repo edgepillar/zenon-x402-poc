@@ -14,6 +14,8 @@ import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavi
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { predictFixtureGrantIdentity, prepareSelectedObserver } from './api-credit-linux-observer-preparation.mjs';
 import { captureLinuxFixtureProofInputs } from './api-credit-linux-acceptance-preflight.mjs';
+import { createApiCreditServiceLossProviderPorts } from './api-credit-linux-service-loss-provider.mjs';
+import { projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
   readApiCreditProviderAcceptanceIntake as readIntake } from './api-credit-linux-provider-contract.mjs';
@@ -23,6 +25,42 @@ function check(id,run){checks.push(F({id,run}));}
 async function fixture(){if(saved===null)saved=await createApiCreditLinuxProviderDataFixture();return {...saved.input};}
 function edit(input,key,change){const value=JSON.parse(input[key]);change(value);input[key]=canonicalJson(value);}
 async function refused(key,change){const input=await fixture();edit(input,key,change);assert.throws(()=>capture(input),/API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/);}
+
+check('observer preparation and reopening use the observer capacity range', () => {
+  const project = projectZenonFundingObserverStoreMaxStateBytes;
+  assert.deepEqual([512, 4096, 16384, 1048576, 4194304].map(project), [4096, 4096, 16384, 1048576, 1048576]);
+  for (const invalid of [0, 1.5, '4096', Infinity]) assert.throws(() => project(invalid));
+});
+
+check('service loss provider entry selects one loopback fixture and matches the exact provider profile before mounting', async () => {
+  const input = await fixture();
+  const line = () => canonicalJson(input) + '\n';
+  assert.throws(() => createApiCreditServiceLossProviderPorts(line()), /API_CREDIT_LINUX_SERVICE_LOSS_PROVIDER/);
+  edit(input, 'runProfile', run => {
+    run.operatorBootstrapVersion = 3;
+    run.productProfileVersion = 3;
+    run.loopbackRead = { profile: 'LOOPBACK_QUALIFICATION_V1', port: 4444 };
+    const endpoint = path => ({ route: { hostname: 'localhost', ipv4Address: '127.0.0.1', path }, timeoutMs: 200, closeGraceMs: 100 });
+    run.configuration.fundingOptions.readSessionOptions = {
+      endpoints: [endpoint('/rpc/first'), endpoint('/rpc/second')], accountEndpoint: endpoint('/rpc/account'),
+    };
+  });
+  assert.throws(() => createApiCreditServiceLossProviderPorts(' ' + line()), /API_CREDIT_LINUX_SERVICE_LOSS_PROVIDER/);
+  const downstream = F({ handle: F(() => assert.fail('unexpected service request')), close: F(() => {}) });
+  const read = F(() => assert.fail('unexpected snapshot'));
+  const refused = createApiCreditServiceLossProviderPorts(line());
+  assert.throws(() => refused.selectProfile(input.providerProfile + ' '));
+  assert.throws(() => refused.selectProfile(input.providerProfile));
+  assert.throws(() => refused.mount(read, downstream));
+  assert.throws(() => refused.receipt());
+  const ports = createApiCreditServiceLossProviderPorts(line());
+  assert.throws(() => ports.mount(read, downstream));
+  assert.equal(ports.selectProfile(input.providerProfile), input.providerProfile);
+  assert.throws(() => ports.selectProfile(input.providerProfile));
+  assert.equal(ports.mount(read, downstream).close, downstream.close);
+  assert.throws(() => ports.mount(read, downstream));
+  assert.throws(() => ports.receipt());
+});
 
 check('fixture-proof-selection-covers-the-exact-originals-and-the-grant-query-scope', async () => {
   const input = await fixture();

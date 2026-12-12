@@ -258,10 +258,16 @@ matching the reopened snapshot and result. It then uses the existing keyless
 exchange and rechecks the provider snapshot and all selected file identities.
 In-memory tests cover the clean and loss exchanges and the provider adapter.
 
-The top-level native invocation covers the clean and authorization-refusal
-flow. The provider adapter and loss exchange still need a dedicated native
-entry wired to the fixed provider owner. Native G2 acceptance remains
-`NOT_ESTABLISHED`.
+The separate `--execute-service-commit-loss` invocation requires a V10
+manifest with `scenario: "SERVICE_COMMIT_LOSS"` and pins for the loss
+provider entry and downstream adapter. It supplies the predeclared
+qualification selection on a dedicated input pipe. The provider checks the
+exact profile on its normal descriptor, uses the ordinary module admission,
+and borrows one committed snapshot from its existing store. Observer creation
+and reopening use the same capacity within the observer store's own range.
+The provider emits a receipt only after explicit operator close returns. The ordinary
+V9 invocation retains the 100-request and authorization-refusal flow.
+Both native invocations and full G2 acceptance remain `NOT_ESTABLISHED`.
 
 ## Future managed invocation
 

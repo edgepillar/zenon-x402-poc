@@ -9,11 +9,11 @@ import { setTimeout,clearTimeout } from 'node:timers';
 import { types,TextDecoder } from 'node:util';
 import { canonicalJson } from './canonical.js';
 import { decodeIssuedProviderOperatorBootstrap,readIssuedProviderOperatorBootstrap,bindIssuedProviderOperatorBootstrap,captureIssuedProviderTlsFrame } from './issued-provider-operator-bootstrap.js';
-import { createIssuedProviderOperatorControl } from './issued-provider-operator-control.js';
+import { createIssuedProviderOperatorControl, decodeIssuedProviderControlCommand } from './issued-provider-operator-control.js';
 import { createIssuedProviderStartupStop } from './issued-provider-startup-stop.js';
 import { createNativeIssuedProviderOperatorPipes } from './issued-provider-native-pipes.js';
 import { createBuyerCommandLineChannel } from './buyer-command-line-channel.js';
-import { createOwnedIssuedFundingGrantNativeApplication } from './x402-issued-funding-grant-owned-native-application.js';
+import { createOwnedIssuedFundingGrantNativeApplication, createOwnedIssuedFundingGrantNativeApplicationForServiceLoss } from './x402-issued-funding-grant-owned-native-application.js';
 import { createIssuedProviderNativeFundingRoles } from './issued-provider-native-funding-roles.js';
 import { SettlementJournal } from './settlement-journal.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord } from './service-credit-zenon-funding-provider-attestation.js';
@@ -21,6 +21,7 @@ import { captureIssuedProviderFundingResourceAdmission } from './issued-provider
 import { createFixedZenonFundingPolicy } from './service-credit-zenon-fixed-funding-policy.js';
 import { openNativeFundingTransitionWitness,NativeFundingTransitionWitness } from './native-funding-transition-witness.js';
 import { openZenonFundingObserverSqliteStore,ZenonFundingObserverSqliteStore } from './service-credit-zenon-funding-observer-sqlite-store.js';
+import { projectZenonFundingObserverStoreMaxStateBytes } from './service-credit-zenon-funding-observer-state.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply,NOW=Date.now,DATE=Date,CLOCK=hrtime.bigint,THEN=Promise.prototype.then,FAILED=new Set();
 const OBSERVER=ZenonFundingObserverSqliteStore.prototype,OCLOSE=D(OBSERVER,'close').value,LOAD=D(SettlementJournal.prototype,'load').value;
@@ -35,7 +36,17 @@ function brand(v,proto,name,method){if(v===null||typeof v!=='object'||types.isPr
  * choose a wallet/profile, run a pilot or publish a replacement transaction.
  */
 export async function runNativeIssuedProviderOperator(args,readPackageState){
- if(arguments.length!==2||entered||FAILED.size!==0||typeof readPackageState!=='function'||types.isProxy(readPackageState))fail();entered=true;
+ if(arguments.length!==2)fail();
+ return runOperator(args,readPackageState,null,null);
+}
+
+export async function runNativeIssuedProviderServiceLossOperator(args,readPackageState,selectProfile,mount){
+ if(arguments.length!==4||![selectProfile,mount].every(fn=>typeof fn==='function'&&!types.isProxy(fn)&&Object.isFrozen(fn)))fail();
+ return runOperator(args,readPackageState,selectProfile,mount);
+}
+
+async function runOperator(args,readPackageState,selectProfile,mount){
+ if(entered||FAILED.size!==0||typeof readPackageState!=='function'||types.isProxy(readPackageState))fail();entered=true;
   const frame={pipes:null,pipesEntered:false,prepared:null,config:null,tls:null,journal:null,roles:null,witness:null,witnessEntered:false,app:null,appEntered:false,
   channel:null,channelEntered:false,commandsEntered:false,observer:null,observerEntered:false,observerName:null,observerKey:null,observerClosed:false,auxEntered:false,auxClosed:false,auxHeld:false,control:null,deadline:null,pendingJournal:null};
   const now=F(()=>A(NOW,DATE,[])),clock=F(()=>A(CLOCK,hrtime,[]));
@@ -78,10 +89,16 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
    // subscribing so a partial subscription failure still owns its removal.
    for(const name of ['SIGINT','SIGTERM']){signals.push(name);process.on(name,onSignal);}
    guard();frame.pipesEntered=true;frame.pipes=createNativeIssuedProviderOperatorPipes(args);guard();
-   const raw=await frame.pipes.readProfile(guard,args.bootstrapMs);try{guard();frame.prepared=decodeIssuedProviderOperatorBootstrap(new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(raw));}finally{raw.fill(0);}guard();
+   const raw=await frame.pipes.readProfile(guard,args.bootstrapMs);
+   try{
+    guard();
+    const text=new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(raw);
+    frame.prepared=decodeIssuedProviderOperatorBootstrap(selectProfile===null?text:selectProfile(text));
+   }finally{raw.fill(0);}
+   guard();
   const c=frame.config=readIssuedProviderOperatorBootstrap(frame.prepared);
   // Older DATA decoders remain inspectable; native product startup needs explicit execution terms.
-  if(c.providerBootstrapVersion!==3)throw new TypeError('ISSUED_PROVIDER_EXECUTION_SETUP_REQUIRED');
+  if(c.providerBootstrapVersion!==3||mount!==null&&c.applicationMode!=='FRESH')throw new TypeError('ISSUED_PROVIDER_EXECUTION_SETUP_REQUIRED');
   const authority=parseZenonFundingProviderAttestationAuthorityRecord(c.funding.authorityRecord);
   if(canonicalJson(authority.chainProfile)!==canonicalJson(c.funding.terms.requirement.extra.zenonChain)
    ||authority.confirmationPolicy.minimumConfirmations!==c.funding.terms.requirement.extra.minimumMomentumConfirmations)fail();
@@ -106,8 +123,21 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
   if(c.applicationMode==='WITNESSED'){frame.witnessEntered=true;frame.witness=openNativeFundingTransitionWitness({...c.witness,expectation:c.recovery});observation=F({journal:frame.journal,transitionWitness:frame.witness});}
   else if(c.applicationMode==='JOURNAL')observation=F({journal:frame.journal});
   const configuration=bindIssuedProviderOperatorBootstrap(frame.prepared,official,frame.tls.material,now,observation);
-  frame.appEntered=true;frame.app=createOwnedIssuedFundingGrantNativeApplication(configuration);frame.tls.release();guard();
+  frame.appEntered=true;
+  frame.app=mount===null?createOwnedIssuedFundingGrantNativeApplication(configuration)
+   :createOwnedIssuedFundingGrantNativeApplicationForServiceLoss(configuration,mount);
+  frame.tls.release();guard();
   frame.commandsEntered=true;const streams=frame.pipes.adoptCommands(guard);frame.channelEntered=true;frame.channel=createBuyerCommandLineChannel({input:streams.input,output:streams.output,limits:frame.prepared.channelLimits});
+  let qualificationCommands=0;
+  const readQualificationCommand=F(async()=>{
+   guard();
+   const line=await frame.channel.readCommand();
+   guard();
+   const command=decodeIssuedProviderControlCommand(line,'FRESH',frame.prepared.channelLimits.maxLineBytes);
+   if(command.operation!==['ACTIVATE','CLOSE'][qualificationCommands])fail();
+   qualificationCommands++;
+   return line;
+  });
   const invoke=F((name,a)=>{guard();const value=frame.app[name](...a);return value;});
   const startProvider = F(async () => {
    guard();
@@ -128,12 +158,13 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
     const enter=F(selected=>{
      if(frame.observer===null){if(frame.observerEntered)fail();frame.observerEntered=true;frame.observerName=selected.observerFileName;frame.observerKey=selected.recordKey;
       frame.observer=openZenonFundingObserverSqliteStore({databasePath:join(c.funding.observerRoot,selected.observerFileName),allowedRoot:c.funding.observerRoot,
-       expectedRecordKey:selected.recordKey,authorityRecord:c.funding.authorityRecord,busyTimeoutMs:c.serviceStore.busyTimeoutMs,maxStateBytes:c.serviceStore.maxStateBytes});}
+       expectedRecordKey:selected.recordKey,authorityRecord:c.funding.authorityRecord,busyTimeoutMs:c.serviceStore.busyTimeoutMs,
+       maxStateBytes:projectZenonFundingObserverStoreMaxStateBytes(c.serviceStore.maxStateBytes)});}
      if(frame.observerClosed||frame.observerName!==selected.observerFileName||frame.observerKey!==selected.recordKey)fail();return frame.observer;
     });
     enterIssuedProviderOriginalObserver(argument,F({check:guard,select:F(value=>frame.app.selectOriginalActivationObserver(value)),open:enter}));
     const value=await frame.app.activateOriginalCommittedFunding(frame.observer);guard();return value;}),
-   readCommand:frame.channel.readCommand,writeResult:frame.channel.writeResult,closeChannel:frame.channel.close,inspectChannel:frame.channel.inspect,
+   readCommand:mount===null?frame.channel.readCommand:readQualificationCommand,writeResult:frame.channel.writeResult,closeChannel:frame.channel.close,inspectChannel:frame.channel.inspect,
    closeAuxiliary,inspectAuxiliary:F(()=>F({closed:frame.auxClosed,held:frame.auxHeld,active:frame.roles?.snapshot().busy??false})),clock,
    armTimer:F((ms,fn)=>setTimeout(fn,ms)),cancelTimer:F(token=>{clearTimeout(token);})});
   frame.control=createIssuedProviderOperatorControl({mode:c.applicationMode,limits:frame.prepared.channelLimits,operationBudgetMs:frame.prepared.operationBudgetMs,ports});

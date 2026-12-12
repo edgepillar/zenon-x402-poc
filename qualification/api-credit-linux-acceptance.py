@@ -31,6 +31,8 @@ FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
          "observerPreparation": "observer-preparation.json"}
 ENTRY = "src/api-credit-cli.js"
 PROVIDER_ENTRY = "src/issued-provider-cli.js"
+SERVICE_LOSS_PROVIDER_ENTRY = "qualification/api-credit-linux-service-loss-provider.mjs"
+SERVICE_LOSS_DOWNSTREAM = "qualification/api-credit-linux-service-loss-downstream.mjs"
 ACCEPTANCE_ENTRY = "qualification/api-credit-linux-acceptance.py"
 PREFLIGHT = "qualification/api-credit-linux-acceptance-preflight.mjs"
 CONTRACT = "qualification/api-credit-linux-acceptance-contract.mjs"
@@ -60,6 +62,7 @@ SERVICE_LOSS_LEDGER_STAGES = ("service-loss-ledger-before", "service-loss-ledger
 SERVICE_COMMIT_LOSS_PHASE = "service-commit-loss"
 SERVICE_COMMIT_LOSS_MARKER = b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n"
 SERVICE_COMMIT_LOSS_BUYER_STATUS = "SERVICE_COMMIT_LOSS_BUYER_STOP_OBSERVED"
+SERVICE_COMMIT_LOSS_MODE = "--execute-service-commit-loss"
 
 
 def canonical_line(value):
@@ -176,7 +179,7 @@ def save(path, value):
         write_json(out, value)
 
 
-def verify_sources(repo, rows):
+def verify_sources(repo, rows, *, service_loss=False):
     require(type(rows) is list and 3 <= len(rows) <= 1024)
     catalogs = {}
     admissions = {}
@@ -202,6 +205,8 @@ def verify_sources(repo, rows):
              OBSERVER_PREPARATION, OBSERVATION_PRODUCER,
              "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
              *CATALOG_ADMISSION, *CATALOG_ADMISSION.values()}.issubset(pins))
+    if service_loss:
+        require({SERVICE_LOSS_PROVIDER_ENTRY, SERVICE_LOSS_DOWNSTREAM}.issubset(pins))
     for path, catalog in catalogs.items():
         admission = admissions[CATALOG_ADMISSION[path]]
         expected = pins[path]
@@ -560,14 +565,20 @@ class ProviderProcess:
         self.child = None; self.fds = set(); self.readers = {}; self.writers = {}; self.logs = []
         self.waiting = None; self.buffer = bytearray(); self.errors = bytearray(); self.control_fd = None
         self.report_file = None
+        self.loss_output = None
+        self.cutpoint = None
         self.report = dict(status="UNKNOWN", pid=None, repliesMatched=0, commandsWritten=0,
                            signalsSent=0, activationEntered=False, closeEntered=False, childExit=None,
                            launchEntered=False, launchReturned=False, childObservedLive=None)
 
-    def start(self, profile, tls):
+    def start(self, profile, tls, *, loss_selection=None):
         require(self.report_file is None and self.child is None and self.waiting is None and time.monotonic() < self.deadline)
+        if loss_selection is not None:
+            require(type(loss_selection) is bytes and 0 < len(loss_selection) <= 9 * 1024 * 1024)
+            self.loss_output = bytearray()
         self.report_file = fresh_file(self.outdir / "provider.process.private.json")
-        for label, cap in (("output", sum(len(self.plan[k]) for k in ("startupReply", "activationReply", "closeReply"))), ("stdout", 0), ("stderr", 65536)):
+        for label, cap in (("output", sum(len(self.plan[k]) for k in ("startupReply", "activationReply", "closeReply"))),
+                           ("stdout", 0 if self.loss_output is None else 4096), ("stderr", 65536)):
             stream = fresh_file(self.outdir / ("provider." + label + ".private.bin")); self.logs.append(stream)
             self.readers[label] = dict(stream=stream, cap=cap, size=0, fd=None)
         child_ends = []
@@ -576,16 +587,19 @@ class ProviderProcess:
             self.writers[write_fd] = dict(data=data, offset=0, label=label)
             return read_fd
         profile_fd = incoming(profile, "profile"); tls_fd = incoming(tls, "tls")
+        selection_fd = None if loss_selection is None else incoming(loss_selection, "loss-selection")
         control_read, self.control_fd = os.pipe(); self.fds.update((control_read, self.control_fd)); child_ends.append(control_read)
         output_read, output_write = os.pipe(); self.fds.update((output_read, output_write)); child_ends.append(output_write)
         require(all(3 <= fd <= 1023 and stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in child_ends))
         require(time.monotonic() < self.deadline)
         self.waiting = self.plan["startupReply"]
         self.report["launchEntered"] = True
-        self.child = subprocess.Popen([str(self.node), PROVIDER_ENTRY, "--profile-fd", str(profile_fd), "--tls-fd", str(tls_fd),
+        entry = PROVIDER_ENTRY if selection_fd is None else SERVICE_LOSS_PROVIDER_ENTRY
+        self.child = subprocess.Popen([str(self.node), entry, "--profile-fd", str(profile_fd), "--tls-fd", str(tls_fd),
             "--input-fd", str(control_read), "--output-fd", str(output_write), "--bootstrap-ms", str(self.bootstrap_ms)],
-            cwd=self.repo, env=self.environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            close_fds=True, pass_fds=tuple(child_ends), shell=False)
+            cwd=self.repo, env=self.environment, stdin=subprocess.DEVNULL if selection_fd is None else selection_fd,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
+            pass_fds=tuple(fd for fd in child_ends if fd != selection_fd), shell=False)
         self.report["pid"] = self.child.pid; self.report["launchReturned"] = True
         for fd in child_ends:
             os.close(fd); self.fds.remove(fd)
@@ -633,6 +647,9 @@ class ProviderProcess:
         if reader is self.readers["stderr"]:
             self.errors.extend(chunk)
             require(b"HELD" not in self.errors and b"REFUSED" not in self.errors)
+        if reader is self.readers["stdout"]:
+            require(self.loss_output is not None and self.report["closeEntered"])
+            self.loss_output.extend(chunk)
         if reader is self.readers["output"]:
             require(self.waiting is not None)
             self.buffer.extend(chunk)
@@ -701,6 +718,10 @@ class ProviderProcess:
         require(time.monotonic() < self.deadline and child_exit == 0
                 and bytes(self.errors) == b"ISSUED_PROVIDER_CLOSED\n"
                 and self.report["repliesMatched"] == 3 and self.report["commandsWritten"] == 2)
+        if self.loss_output is not None:
+            receipt = json.loads(self.loss_output)
+            require(type(receipt) is dict and canonical_line(receipt) == self.loss_output)
+            self.cutpoint = receipt
         self.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", closeMatched=True)
 
     def dispose(self):
@@ -1010,13 +1031,18 @@ def prepare_provider_observer(node, repo, outdir, data, deadline, environment, p
 
 
 def main():
-    require(sys.platform == "linux" and len(sys.argv) == 3 and sys.argv[1] == "--execute-candidate")
+    require(sys.platform == "linux" and len(sys.argv) == 3 and sys.argv[1] in ("--execute-candidate", SERVICE_COMMIT_LOSS_MODE))
+    service_loss = sys.argv[1] == SERVICE_COMMIT_LOSS_MODE
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
     require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid() and scratch.stat().st_mode & 0o077 == 0)
     manifest_path = Path(sys.argv[2]); require(manifest_path.parent == scratch)
     manifest = json.loads(checked(manifest_path, 262144, True))
-    require(set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
-            and type(manifest["version"]) is int and manifest["version"] == 9)
+    manifest_fields = {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
+    if service_loss:
+        manifest_fields.add("scenario")
+    require(type(manifest) is dict and set(manifest) == manifest_fields and type(manifest["version"]) is int
+            and manifest["version"] == (10 if service_loss else 9)
+            and (not service_loss or manifest["scenario"] == "SERVICE_COMMIT_LOSS"))
     require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
     require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
     require(set(manifest["node"]) == {"path", "bytes", "sha256"})
@@ -1024,7 +1050,7 @@ def main():
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
-    verify_sources(repo, manifest["sourcePins"])
+    verify_sources(repo, manifest["sourcePins"], service_loss=service_loss)
     require(set(manifest["fixturePins"]) == set(FILES))
     data = {}
     for name in CAPS:
@@ -1045,6 +1071,8 @@ def main():
             and preflight["observerPreparationPin"] == pin(data["observerPreparation"]))
     commands = data["commands"].splitlines(keepends=True)
     expected = data["runReplies"].splitlines(keepends=True)
+    loss_pins = preflight["serviceCommitLossTranscriptPins"] if service_loss else None
+    run_commands, run_replies = service_commit_loss_plan(commands, expected, loss_pins) if service_loss else (commands, expected)
     max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)
@@ -1067,16 +1095,17 @@ def main():
     funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
     require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"]
             and type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
-    # The real fixed CLI must reject the changed public offer before the
-    # provider starts and before this parent reads TLS or credential material.
-    rejected_profile = offer_refusal_plan(data)
-    require(pin(rejected_profile) == preflight["offerRefusalProfilePin"]
-            and pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n") == preflight["offerRefusalMarkerPin"])
-    verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
-    offer_refusal = exchange(node, repo, outdir, "offer-refusal", rejected_profile, b"", [], [],
-                             manifest["bootstrapMs"], deadline, environment)
-    require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
-            and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
+    if not service_loss:
+        # The clean acceptance profile includes the real changed-offer
+        # refusal before provider startup or credential acquisition.
+        rejected_profile = offer_refusal_plan(data)
+        require(pin(rejected_profile) == preflight["offerRefusalProfilePin"]
+                and pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n") == preflight["offerRefusalMarkerPin"])
+        verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+        offer_refusal = exchange(node, repo, outdir, "offer-refusal", rejected_profile, b"", [], [],
+                                 manifest["bootstrapMs"], deadline, environment)
+        require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
+                and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
     require(funding_window_is_open(funding_window, time.time_ns() // 1000000)
             and deadline - time.monotonic() > funding_budget_ms / 1000)
     # Explicitly initialize only the selected new private journal. The known
@@ -1089,6 +1118,8 @@ def main():
     credential = bytearray()
     receipts = []
     provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment)
+    provider_inputs = {k: data[k].decode("utf-8") for k in PROVIDER_INPUT}
+    provider_payload = canonical_line(provider_inputs)
 
     def prepare_observer():
         verify_sources(repo, manifest["sourcePins"])
@@ -1098,7 +1129,7 @@ def main():
     try:
         require(pin(tls) == manifest["fixturePins"]["providerTls"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
-        provider.start(data["providerProfile"], tls)
+        provider.start(data["providerProfile"], tls, loss_selection=provider_payload if service_loss else None)
         tls[:] = b"\0" * len(tls)
         # An exact LISTENING reply from the selected provider must precede
         # the first buyer credential read and buyer process acquisition.
@@ -1109,28 +1140,29 @@ def main():
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
-        run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
-                       commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
-                       receipts=receipts, prepare_observer=prepare_observer,
-                       funding_window=funding_window, funding_budget_ms=funding_budget_ms)
-        require(run["status"] == "PROCESS_PROTOCOL_PASS" and run["childObservedLive"] is False
+        run = exchange(node, repo, outdir, SERVICE_COMMIT_LOSS_PHASE if service_loss else "run", data["runProfile"], credential,
+                       run_commands, run_replies, manifest["bootstrapMs"], deadline, environment, peer=provider,
+                       receipts=None if service_loss else receipts, prepare_observer=prepare_observer,
+                       funding_window=funding_window, funding_budget_ms=funding_budget_ms, service_commit_loss_pins=loss_pins)
+        expected_buyer_status = SERVICE_COMMIT_LOSS_BUYER_STATUS if service_loss else "PROCESS_PROTOCOL_PASS"
+        require(run["status"] == expected_buyer_status and run["childObservedLive"] is False
                 and run["providerObserverPreparedBeforeActivation"] is True
                 and run["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_INDEX]))
-        require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
-        # No further buyer command, credential or economic operation. Three
-        # preselected service proof mutations run while this provider is live.
-        verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
-        provider.require_running()
-        negative_payload = json.dumps({k: data[k].decode("utf-8") for k in NEGATIVE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
-        bounded_stage(node, repo, outdir, negative_payload, deadline, environment, "service-negatives", peer=provider)
-        negative = json.loads(checked(outdir / "service-negatives.stdout.private.json", 4096, True))
-        require(negative["version"] == 6 and negative["status"] == "SERVICE_NEGATIVE_REPLIES_MATCHED"
-                and negative["selectionDigest"] == preflight["negativeSelectionDigest"] and negative["negativeRequests"] == 3
-                and [row["kind"] for row in negative["observations"]] == preflight["negativeRequestKinds"]
-                and all(row["statusCode"] == 401 for row in negative["observations"])
-                and negative["authority"] == "NONE" and negative["mayDispatchFunding"] is False
-                and negative["additionalGrant"] is False and negative["mayRetry"] is False
-                and negative["physicalRelease"] == "NOT_ESTABLISHED")
+        if not service_loss:
+            require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
+            # The clean profile includes three independent authorization refusals.
+            verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+            provider.require_running()
+            negative_payload = json.dumps({k: data[k].decode("utf-8") for k in NEGATIVE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
+            bounded_stage(node, repo, outdir, negative_payload, deadline, environment, "service-negatives", peer=provider)
+            negative = json.loads(checked(outdir / "service-negatives.stdout.private.json", 4096, True))
+            require(negative["version"] == 6 and negative["status"] == "SERVICE_NEGATIVE_REPLIES_MATCHED"
+                    and negative["selectionDigest"] == preflight["negativeSelectionDigest"] and negative["negativeRequests"] == 3
+                    and [row["kind"] for row in negative["observations"]] == preflight["negativeRequestKinds"]
+                    and all(row["statusCode"] == 401 for row in negative["observations"])
+                    and negative["authority"] == "NONE" and negative["mayDispatchFunding"] is False
+                    and negative["additionalGrant"] is False and negative["mayRetry"] is False
+                    and negative["physicalRelease"] == "NOT_ESTABLISHED")
         provider.close()
     finally:
         credential[:] = b"\0" * len(credential)
@@ -1145,7 +1177,6 @@ def main():
         Path(signer_profile["spendingFile"]["storageProfile"]["databasePath"]),
         Path(json.loads(data["providerProfile"])["intakeStore"]["databasePath"]),
     )
-    ledger_payload = json.dumps({k: data[k].decode("utf-8") for k in PROVIDER_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
     original = json.loads(commands[3])["input"]["originalPayment"]
     original_pins = original["expectedPins"]
     first_request = json.loads(commands[FIRST_SERVICE_REPLY])["input"]
@@ -1160,7 +1191,7 @@ def main():
                               purchaseRequirementsSha256=original_pins["digests"]["paymentRequirements"],
                               paymentPayloadSha256=original_pins["digests"]["paymentPayload"])
     def read_ledger(stage):
-        return ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, stage,
+        return ledger_stage(node, repo, outdir, provider_payload, deadline, environment, stage,
                             expected_node, manifest["sourcePins"], ledger_expectation)
 
     def recover(reply):
@@ -1169,8 +1200,22 @@ def main():
         return exchange(node, repo, outdir, "recovery", data["recoveryProfile"], None, [],
                         [reply], manifest["bootstrapMs"], deadline, environment)
 
+    def sample_files():
+        return recovery_file_identities(recovery_files)
+
+    if service_loss:
+        loss_evidence = dict(transcriptPins=loss_pins, buyer=run, provider=provider.report, cutpoint=provider.cutpoint)
+        after = confirm_keyless_recovery(read_ledger, sample_files, recover, deadline, loss_evidence=loss_evidence)
+        save(outdir / "result.private.json", dict(version=1, status="SERVICE_COMMIT_LOSS_REOPEN_OBSERVATIONS_MATCHED",
+             sourcePins=pin(canonical_line(manifest["sourcePins"])), preflight=preflight, lossEvidence=loss_evidence,
+             providerLedgerAndIntake=after, buyerProcesses=2, providerProcesses=1, ledgerProbeProcesses=2,
+             originalServiceCommands=1, signalsSent=0, automaticRetries=0, physicalRelease="NOT_ESTABLISHED",
+             G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED"))
+        print("API_CREDIT_LINUX_SERVICE_COMMIT_LOSS_REOPEN_OBSERVATIONS_MATCHED")
+        return
+
     receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
-    after = confirm_keyless_recovery(read_ledger, lambda: recovery_file_identities(recovery_files), recover,
+    after = confirm_keyless_recovery(read_ledger, sample_files, recover,
                                     deadline, clean_reply=receipt_reply(data["recoveryReply"], receipts[0]),
                                     clean_receipt_digest=receipt_digest)
     save(outdir / "result.private.json", {"version": 12, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
