@@ -142,7 +142,8 @@ these arguments. Send a single private UTF-8 document on stdin, encoded as
 
 With `maximumOpenMs`, both bundle commands accept the additional
 `commitmentMomentumHash` field as a nonzero lowercase 64-digit hexadecimal
-string. Their receipt digests cover the field when supplied.
+string. Their receipt digests cover the field when supplied. Manifest version
+8 requires this hash in the Linux acceptance selection.
 
 - `--prepare-expectations` reads the builder's `input` and returns the exact
   expectations bytes for the task owner to register privately.

@@ -686,14 +686,12 @@ def funding_spv_payload(commands, selected_fixture):
                           separators=(",", ":")).encode()
 
     selected = decode(selected_fixture)
-    require(type(selected) is dict)
-    fields = {"selection", "configuration"}
-    has_commitment_hash = "commitmentMomentumHash" in selected
-    if has_commitment_hash:
-        fields.add("commitmentMomentumHash")
-    require(set(selected) == fields)
+    require(type(selected) is dict and set(selected) == {"selection", "configuration", "commitmentMomentumHash"})
     selection, configuration = selected["selection"], selected["configuration"]
-    require(type(selection) is dict and type(configuration) is dict)
+    commitment_hash = selected["commitmentMomentumHash"]
+    require(type(selection) is dict and type(configuration) is dict
+            and type(commitment_hash) is str and re.fullmatch(r"[0-9a-f]{64}", commitment_hash) is not None
+            and commitment_hash != "0" * 64)
     frames = commands.split(b"\n", 4)
     require(len(frames) == 5)
     commit, handoff = decode(frames[1]), decode(frames[3])
@@ -705,12 +703,7 @@ def funding_spv_payload(commands, selected_fixture):
     require(type(timeout) is int and 1 <= timeout <= 60000)
     request = dict(input=dict(serializedCheckpoint=original["serializedCheckpoint"],
                                expectedPins=original["expectedPins"], selection=selection),
-                   configuration=configuration)
-    if has_commitment_hash:
-        commitment_hash = selected["commitmentMomentumHash"]
-        require(type(commitment_hash) is str and re.fullmatch(r"[0-9a-f]{64}", commitment_hash) is not None
-                and commitment_hash != "0" * 64)
-        request["commitmentMomentumHash"] = commitment_hash
+                   configuration=configuration, commitmentMomentumHash=commitment_hash)
     return request, 2 * timeout + 3000
 
 

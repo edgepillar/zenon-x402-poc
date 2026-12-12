@@ -198,6 +198,11 @@ class ExchangeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observe("node", Path("/repo"), outdir, scratch, commands, selected, 2, {})
             stage.assert_not_called()
+            missing_hash = json.loads(selected)
+            del missing_hash["commitmentMomentumHash"]
+            with self.assertRaises(ValueError):
+                observe("node", Path("/repo"), outdir, scratch, commands, json.dumps(missing_hash).encode(), 20, {})
+            stage.assert_not_called()
             read.side_effect = None
             for unbound in (expected[:-1], expected.replace(pin_data(payload)["sha256"].encode(), b"0" * 64),
                             b'{"version":1,"status":"CONTENT_INCLUSION_OBSERVED","authority":"NONE"}\n'):
@@ -213,7 +218,8 @@ class ExchangeTests(unittest.TestCase):
         original = {"serializedCheckpoint": "original", "expectedPins": {"binding": "pinned"}}
         commit = {"operation": "commit", "input": {"expectedPins": original["expectedPins"],
                   "originalGrantQueryProfile": json.dumps({"originalPayment": original})}}
-        selected = b'{"selection":{},"configuration":{"childTimeoutMs":100}}'
+        selected = json.dumps(dict(selection={}, configuration=dict(childTimeoutMs=100),
+                                   commitmentMomentumHash="b" * 64)).encode()
 
         def commands(retained):
             return b"{}\n" + json.dumps(commit).encode() + b"\n{}\n" + json.dumps(
@@ -221,7 +227,7 @@ class ExchangeTests(unittest.TestCase):
 
         request, _ = payload(commands(original), selected)
         self.assertEqual(request["input"]["serializedCheckpoint"], "original")
-        self.assertNotIn("commitmentMomentumHash", request)
+        self.assertEqual(request["commitmentMomentumHash"], "b" * 64)
         for changed in ({**original, "serializedCheckpoint": "changed"}, {**original, "expectedPins": {"binding": "foreign"}}):
             with self.assertRaises(ValueError):
                 payload(commands(changed), selected)
