@@ -60,7 +60,7 @@ function providerWireFits(commands, origin, limits) {
   return linuxProviderRequestHeadersFit(limits, origin.host, fundingHeaders)
     && linuxProviderRequestHeadersFit(limits, route.authority, grantRequest.headers)
     && commands.slice(4, -2).every(({ input }) =>
-      linuxProviderRequestHeadersFit(limits, origin.host, { Authorization: input.authorizationHeader }));
+      linuxProviderRequestHeadersFit(limits, origin.host, { Authorization: input.authorizationHeader, 'Content-Length': '0' }));
 }
 
 function providerControlFits(plan, limits) {
