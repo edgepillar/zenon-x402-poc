@@ -81,8 +81,16 @@ export function captureApiCreditRecordedResultInspection(observed,manifest){
    // A cached ledger result and a terminal execution must identify the same
    // original request before this product projection releases a result.
    for(const name of REQUEST)if(data(request,name)!==expected[name]||data(executedRequest,name)!==expected[name])fail();
-   for(const name of ['requestDigest','costUnits'])if(data(executedRequest,name)!==data(request,name))fail();
-   if(data(request,'state')!=='SUCCEEDED'||data(execution,'terminalClassification')!=='SUCCEEDED')fail();
+   const revision = data(backend, 'revision');
+   const costUnits = data(request, 'costUnits'), requestDigest = data(request, 'requestDigest');
+   if (!Number.isSafeInteger(revision) || Object.is(revision, -0) || revision < 0
+       || !Number.isSafeInteger(costUnits) || costUnits < 1 || costUnits > expected.maxCostUnits
+       || data(executedRequest, 'costUnits') !== costUnits
+       || typeof requestDigest !== 'string' || /^sha256:[0-9a-f]{64}$/u.exec(requestDigest)?.[0] !== requestDigest
+       || data(executedRequest, 'requestDigest') !== requestDigest
+       || data(request, 'state') !== 'SUCCEEDED' || data(execution, 'terminalClassification') !== 'SUCCEEDED'
+       || data(execution, 'fencePhase') !== 'MAY_HAVE_STARTED' || data(execution, 'terminalReason') !== null
+       || data(execution, 'uncertaintyReason') !== null) fail();
    cached=cache(data(backend,'cachedResult'));const requestCache=cache(data(request,'cachedResult'));
    if(JSON.stringify(cached)!==JSON.stringify(requestCache))fail();
    // Match the existing durable store's v1 result commitment before releasing

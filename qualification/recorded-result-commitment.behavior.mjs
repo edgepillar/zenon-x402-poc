@@ -36,6 +36,31 @@ check('result-commitment-agreeing-cache-copies-cannot-replace-the-executed-resul
  });
 });
 check('result-commitment-foreign-terminal-commitment-withholds-cache',async()=>{await refuse(v=>execution(v,{resultCommitment:'sha256:'+'f'.repeat(64)}));});
+check('result-commitment-requires-a-known-durable-revision-and-successful-fence', async () => {
+ for (const revision of [null, -1, -0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+  await refuse(v => F({ ...v, backend: F({ ...v.backend, revision }) }));
+ }
+ for (const fields of [
+  { fencePhase: 'PREPARED' }, { terminalReason: 'UNKNOWN' }, { uncertaintyReason: 'UNKNOWN' },
+ ]) {
+  await refuse(v => execution(v, fields));
+ }
+});
+check('result-commitment-requires-consistent-original-debit-within-the-request-ceiling', async () => {
+ for (const declared of [
+  { costUnits: 0 }, { costUnits: 1.5 }, null,
+  { requestDigest: 'unknown' }, { requestDigest: 'sha256:' + '0'.repeat(64) + '\n' },
+ ]) {
+  await refuse(v => {
+   const patch = declared ?? { costUnits: v.backend.originalRequest.maxCostUnits + 1 };
+   return F({ ...v, backend: F({
+    ...v.backend,
+    originalRequest: F({ ...v.backend.originalRequest, ...patch }),
+    execution: F({ ...v.backend.execution, request: F({ ...v.backend.execution.request, ...patch }) }),
+   }) });
+  });
+ }
+});
 check('result-commitment-null-terminal-commitment-withholds-cache',async()=>{await refuse(v=>execution(v,{resultCommitment:null}));});
 check('result-commitment-missing-terminal-commitment-withholds-cache',async()=>{
  await refuse(v=>{const{resultCommitment,...rest}=v.backend.execution;return F({...v,backend:F({...v.backend,execution:F(rest)})});});
