@@ -442,13 +442,16 @@ page-entry and backfill limits to each page's advertised frontier. A profile
 allowing one entry per page cannot reach the low-window target in four
 observations from a pre-inclusion bootstrap. The projection also requires
 consecutive heights and parent hashes from the bootstrap through the tip. The
-page at the attested inclusion height must contain the selected payer and
-account-block hash in the attested Momentum. The first page that meets the
-provider's minimum must end at the attested confirmation count. The last actual
-page entry determines the terminal checkpoint. A frontier advertised beyond
-the available entries cannot supply it. This check uses the declared fixture
-bytes. The provider's actual DTO, lineage, revision and attestation checks
-still run before activation.
+page at the attested inclusion height must link the selected payer and account
+block to the confirming Momentum. Later pages must retain that confirmation.
+The first page that meets the provider's minimum must end at the attested
+confirmation count. The last actual page entry determines the terminal
+checkpoint. A frontier advertised beyond the available entries cannot supply
+it. The projection counts observer revisions from changed Momentum version
+bounds, applied pages and the first linked inclusion. Each declared starting
+revision and the final observer revision must match. The fresh attestation
+outbox must be at its first PREPARED revision. The producer and store still
+validate the complete DTOs, revisions and attestation before activation.
 
 The fixed observer verifies the bundle, genesis, context and selected tip
 before provider startup or credential loading. The SPV command counts input

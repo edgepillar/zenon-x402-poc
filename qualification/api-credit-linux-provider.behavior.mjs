@@ -108,6 +108,7 @@ check('observer-preparation-selects-one-task-local-original-and-one-bounded-atte
   for (const alter of [
     data => { data.observations[0].expectedRevision = 1; },
     data => { data.observations[1].expectedRevision = 0; },
+    data => { data.attestation.outboxRevision = 2; },
     data => { data.observations = Array.from({ length: 5 }, (_, index) => ({ expectedRevision: index, reply: '{}' })); },
     data => { data.attestation.envelope.keyId = 'foreign'; },
     data => { data.attestation.envelope.signerPath = '/unselected'; },

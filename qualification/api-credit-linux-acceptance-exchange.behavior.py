@@ -173,15 +173,23 @@ def funding_spv_fixture(first_page_end=23):
                 "inclusionEvidence": {"state": "MOMENTUM_INCLUDED", "transactionHash": payment_hash,
                                       "momentumHeight": 22, "momentumHash": cursors[22]["hash"],
                                       "observedConfirmations": first_page_end - 22 + 1}}
+    def momentum(height):
+        return {**cursors[height], "version": 1, "timestamp": height,
+                "content": [{"address": payer, "hash": payment_hash, "height": 10}] if height == 22 else []}
+
+    account_block = {"hash": payment_hash, "address": payer, "height": 10,
+                     "confirmationDetail": {"numConfirmations": 206, "momentumHeight": 22,
+                                            "momentumHash": cursors[22]["hash"], "momentumTimestamp": 22}}
     observations = []
     for revision, start, end in ((0, 21, first_page_end), (3, first_page_end, 28)):
-        entries = [{**cursors[height], "previousHash": cursors[height - 1]["hash"],
-                    "content": [{"address": payer, "hash": payment_hash, "height": 10}] if height == 22 else []}
+        entries = [{**momentum(height), "previousHash": cursors[height - 1]["hash"]}
                    for height in range(start + 1, end + 1)]
-        reply = {"checkpoint": cursors[start], "frontier": cursors[end], "momentums": {"count": len(entries), "list": entries}}
+        reply = {"checkpoint": momentum(start), "frontier": momentum(end), "momentums": {"count": len(entries), "list": entries},
+                 "accountBlock": account_block, "inclusionMomentum": momentum(22)}
         observations.append({"expectedRevision": revision, "reply": json.dumps(reply)})
     observer = {"observations": observations,
-                "attestation": {"request": {"bootstrapCheckpoint": cursors[21], "unsignedFundingEvidence": evidence}}}
+                "attestation": {"observerRevision": 5, "outboxRevision": 1,
+                                "request": {"bootstrapCheckpoint": cursors[21], "unsignedFundingEvidence": evidence}}}
     return original, {"selection": selection, "configuration": {"childTimeoutMs": 100}}, observer
 
 
@@ -402,6 +410,13 @@ class ExchangeTests(unittest.TestCase):
             ("foreign payment", 0, lambda page: page["momentums"]["list"][0]["content"][0].update(hash="c" * 64)),
             ("missing inclusion", 0, lambda page: page["momentums"]["list"][0]["content"].clear()),
             ("wrong inclusion Momentum", 0, lambda page: page["momentums"]["list"][0].update(hash="c" * 64)),
+            ("account block absent at inclusion", 0, lambda page: page.update(accountBlock=None, inclusionMomentum=None)),
+            ("account block vanishes after inclusion", 1, lambda page: page.update(accountBlock=None, inclusionMomentum=None)),
+            ("account block height mismatch", 0, lambda page: page["accountBlock"].update(height=11)),
+            ("wrong confirmation timestamp", 0, lambda page: page["accountBlock"]["confirmationDetail"].update(momentumTimestamp=23)),
+            ("missing confirming Momentum member", 1, lambda page: page["inclusionMomentum"]["content"].clear()),
+            ("target repeated in a different Momentum", 1, lambda page: page["momentums"]["list"][0]["content"].extend(page["inclusionMomentum"]["content"])),
+            ("crossed Momentum lineage bounds", 1, lambda page: page["checkpoint"].update(version=2)),
             ("wrong page cursor", 1, lambda page: page["checkpoint"].update(height=22)),
             ("wrong parent", 1, lambda page: page["momentums"]["list"][0].update(previousHash="c" * 64)),
             ("skipped height", 1, lambda page: page["momentums"]["list"].pop(0)),
@@ -417,6 +432,31 @@ class ExchangeTests(unittest.TestCase):
             row["reply"] = json.dumps(page)
             with self.subTest(name=name), self.assertRaises(ValueError):
                 payload(funding_spv_data(original, candidate), selected)
+
+    def test_funding_spv_projects_bound_learning_and_each_observer_revision(self):
+        payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]
+        original, fixture, observer = funding_spv_fixture()
+        selected = json.dumps(fixture).encode()
+        for version, final_revision in ((1, 5), (2, 4)):
+            case = json.loads(json.dumps(observer))
+            case["attestation"]["observerRevision"] = final_revision
+            for row in case["observations"]:
+                reply = json.loads(row["reply"])
+                for item in (reply["checkpoint"], reply["frontier"], reply["inclusionMomentum"], *reply["momentums"]["list"]):
+                    item["version"] = version
+                row["reply"] = json.dumps(reply)
+            self.assertEqual(payload(funding_spv_data(original, case), selected)[2], fixture["selection"]["verificationTip"])
+            for field, record, bad in (
+                ("expectedRevision", case["observations"][0], 1),
+                ("expectedRevision", case["observations"][1], 2),
+                ("observerRevision", case["attestation"], final_revision + 1),
+                ("outboxRevision", case["attestation"], 2),
+            ):
+                saved = record[field]
+                record[field] = bad
+                with self.subTest(version=version, field=field, bad=bad), self.assertRaises(ValueError):
+                    payload(funding_spv_data(original, case), selected)
+                record[field] = saved
 
     def test_funding_spv_matches_the_attested_confirmations_to_the_first_qualifying_page(self):
         payload = runpy.run_path(str(HARNESS))["funding_spv_payload"]

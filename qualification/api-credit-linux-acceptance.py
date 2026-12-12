@@ -854,9 +854,9 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         save(outdir / (name + ".process.private.json"), report)
 
 
-def require_selected_observer_pages(observations, bootstrap, evidence, tip, limits, decode):
-    # The producer still owns DTO validation and state transitions. This
-    # projection rules out inconsistent fixture cursors before the SPV launch.
+def require_selected_observer_pages(preparation, tip, limits, decode):
+    # Project the clean observation sequence. The producer still owns complete
+    # DTO validation, store transitions, and the final outbox request.
     def cursor(momentum):
         require(type(momentum) is dict and {"height", "hash"} <= momentum.keys())
         height, digest = momentum["height"], momentum["hash"]
@@ -864,8 +864,11 @@ def require_selected_observer_pages(observations, bootstrap, evidence, tip, limi
                 and type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest) is not None)
         return height, digest
 
+    observations, attestation = preparation["observations"], preparation["attestation"]
+    request = attestation["request"]
+    evidence = request["unsignedFundingEvidence"]
     require(type(observations) is list and 1 <= len(observations) <= 4)
-    current = cursor(bootstrap)
+    current = cursor(request["bootstrapCheckpoint"])
     expected_tip = cursor(tip)
     page_entries, backfill_span = limits["maximumPageEntries"], limits["maximumBackfillSpan"]
     require(type(page_entries) is int and page_entries > 0 and type(backfill_span) is int and backfill_span > 0)
@@ -877,29 +880,80 @@ def require_selected_observer_pages(observations, bootstrap, evidence, tip, limi
     observed = inclusion["observedConfirmations"]
     require(current[0] < inclusion_height and type(minimum) is int and 1 <= minimum <= observed)
     first_threshold = None
+    included = False
+    expected_revision = 0
+    max_v1_height = min_v2_height = None
     for observation in observations:
+        require(type(observation["expectedRevision"]) is int and observation["expectedRevision"] == expected_revision)
         page = decode(observation["reply"])
         require(cursor(page["checkpoint"]) == current)
         frontier = cursor(page["frontier"])
         entries = page["momentums"]["list"]
         require(type(entries) is list and frontier[0] >= current[0]
                 and len(entries) == min(page_limit, frontier[0] - current[0]))
+        block, inclusion_momentum = page["accountBlock"], page["inclusionMomentum"]
+        require(block is None or type(block) is dict)
+        confirmation = None if block is None else block.get("confirmationDetail")
+        require((confirmation is None) == (inclusion_momentum is None))
+        if block is not None:
+            require(block["hash"] == inclusion["transactionHash"] and block["address"] == evidence["payer"]
+                    and type(block["height"]) is int and block["height"] > 0)
+        momentums = [page["checkpoint"], page["frontier"], *entries]
+        if confirmation is not None:
+            require(type(confirmation) is dict
+                    and type(confirmation["momentumHeight"]) is int and confirmation["momentumHeight"] == inclusion_height
+                    and confirmation["momentumHash"] == inclusion["momentumHash"]
+                    and cursor(inclusion_momentum) == (inclusion_height, inclusion["momentumHash"])
+                    and type(confirmation["momentumTimestamp"]) is int
+                    and confirmation["momentumTimestamp"] == inclusion_momentum["timestamp"])
+            members = inclusion_momentum["content"]
+            require(type(members) is list and any(type(member) is dict
+                    and member.get("hash") == block["hash"] and member.get("address") == block["address"]
+                    and member.get("height") == block["height"] for member in members))
+            momentums.append(inclusion_momentum)
+
+        v1, v2 = [], []
+        for momentum in momentums:
+            height, _ = cursor(momentum)
+            require(type(momentum["version"]) is int and momentum["version"] in (1, 2))
+            (v1 if momentum["version"] == 1 else v2).append(height)
+        if max_v1_height is not None:
+            v1.append(max_v1_height)
+        if min_v2_height is not None:
+            v2.append(min_v2_height)
+        version_bounds = (max(v1, default=None), min(v2, default=None))
+        require(None in version_bounds or version_bounds[0] < version_bounds[1])
+        revision_step = int(version_bounds != (max_v1_height, min_v2_height))
+        max_v1_height, min_v2_height = version_bounds
+
         for entry in entries:
             height, digest = cursor(entry)
             require(height == current[0] + 1 and height <= expected_tip[0]
                     and entry["previousHash"] == current[1])
+            members = entry["content"]
+            require(type(members) is list)
+            target_members = [member for member in members
+                              if type(member) is dict and member.get("hash") == inclusion["transactionHash"]]
+            require(bool(target_members) == (height == inclusion_height))
             if height == inclusion_height:
-                members = entry["content"]
-                require(digest == inclusion["momentumHash"] and type(members) is list
-                        and any(type(member) is dict
-                                and member.get("hash") == inclusion["transactionHash"]
-                                and member.get("address") == evidence["payer"] for member in members))
+                require(confirmation is not None and digest == inclusion["momentumHash"]
+                        and all(member.get("address") == block["address"] and member.get("height") == block["height"]
+                                for member in target_members))
             current = height, digest
         require(current[0] != frontier[0] or current == frontier)
+        revision_step += int(bool(entries))
+        if current[0] >= inclusion_height:
+            require(confirmation is not None)
+            revision_step += int(not included)
+            included = True
+        require(revision_step > 0)  # The runner accepts only APPLIED observations.
+        expected_revision += revision_step
         confirmations = current[0] - inclusion_height + 1
         if first_threshold is None and confirmations >= minimum:
             first_threshold = confirmations
-    require(first_threshold == observed and current == expected_tip)
+    require(first_threshold == observed and current == expected_tip
+            and type(attestation["observerRevision"]) is int and attestation["observerRevision"] == expected_revision
+            and type(attestation["outboxRevision"]) is int and attestation["outboxRevision"] == 1)
 
 
 def funding_spv_payload(data, selected_fixture):
@@ -945,7 +999,7 @@ def funding_spv_payload(data, selected_fixture):
             and type(inclusion["momentumHeight"]) is int and height == inclusion["momentumHeight"]
             and type(confirmations) is int and 1 <= confirmations <= tip["height"] - height + 1)
     limits = decode(data["providerProfile"])["funding"]["observerCatchUp"]
-    require_selected_observer_pages(preparation["observations"], request["bootstrapCheckpoint"], evidence, tip, limits, decode)
+    require_selected_observer_pages(preparation, tip, limits, decode)
     timeout = configuration["childTimeoutMs"]
     require(type(timeout) is int and 1 <= timeout <= 60000)
     payload = dict(input=dict(serializedCheckpoint=original["serializedCheckpoint"],

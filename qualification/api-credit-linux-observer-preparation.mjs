@@ -171,7 +171,7 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
   const { attestation } = fixture;
   exact(attestation, ['observerRevision', 'outboxRevision', 'request', 'envelope']);
   requireThat(revision(attestation.observerRevision) && attestation.observerRevision > previous
-    && revision(attestation.outboxRevision) && attestation.outboxRevision > 0);
+    && attestation.outboxRevision === 1);
   const { envelope } = attestation;
   exact(envelope, ['envelopeVersion', 'attestationId', 'issuedAt', 'keyId', 'signature', 'validUntil']);
   const authority = parseZenonFundingProviderAttestationAuthorityRecord(funding.authorityRecord);
