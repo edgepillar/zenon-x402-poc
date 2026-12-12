@@ -64,7 +64,8 @@ check('linux-offer-refusal-does-not-adopt-or-repair-an-invalid-positive-purchase
 });
 check('linux-offer-refusal-retains-the-same-signer-ledger-and-provider-selection-digests',async()=>{
  const t=capture(await fixture()),n=negative(t);
- for(const key of ['ledgerSelectionDigest','signerSelectionDigest','budgetSelectionDigest','providerSelectionDigest']){
+ for(const key of ['ledgerSelectionDigest','signerSelectionDigest','budgetSelectionDigest','providerSelectionDigest',
+   'expectedGrantQueryRecordSha256','expectedSignerHistoryDigest']){
   assert.match(t.summary[key],/^[a-f0-9]{64}$/u);
   assert.equal(t.summary[key],n.summary[key]);
  }

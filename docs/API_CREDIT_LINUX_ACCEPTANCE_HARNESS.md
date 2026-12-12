@@ -262,11 +262,19 @@ Its transaction hash, complete serialized checkpoint and all independent pins
 must equal the independently selected handoff checkpoint and commit pins. No byte or expectation is learned from actual child output or the database. An intent-only, missing,
 foreign or different signed original cannot qualify the clean scenario.
 
-The grant query must match the original payment ID, original digest, checkpoint
-and full query profile selected by the buyer commit. After the same owner reports
-close, the observation emits a SHA-256 digest of that row. The parent compares
-the digest across recovery. A missing or changed query withholds success, and
-an unknown query read follows the existing owner uncertainty rules.
+Before any store opens, preflight derives two SHA-256 digests from the buyer
+commit and handoff. The first covers the complete canonical V1 grant-query
+row, including the selected profile bytes. The second binds that row to the
+payment ID, original digest, funding URL, transaction hash, checkpoint and
+independent pins. Both observations must reproduce both preflight digests.
+An incomplete first observation stops the runner before recorded-result
+recovery. An unknown query read follows the existing owner uncertainty rules.
+
+The spending journal includes the actual recorded day and revision, which
+preflight cannot predict. Each probe must report a valid day, revision and
+SHA-256 digest of the stored bytes. The parent compares the complete reports
+across recovery and refuses missing or additional fields, duplicate JSON
+members and claims of delivery or acceptance.
 
 The actual V3 selector and signer/age owner perform the existing read, UTC-day,
 current-owner, revoke and close protocol. A read-only facade records only its

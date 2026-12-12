@@ -71,10 +71,18 @@ async function refused(change) {
   input.signerProfile = canonicalJson(profile); assert.throws(() => select(input), /API_CREDIT_LINUX_SIGNER_ACCEPTANCE/); assert.equal(r.calls.open, 0);
 }
 check('linux-signer-one-current-owner-binds-the-same-budget-and-original-packet', async () => {
-  const r = await fixture(), before = r.raw, v = r.run(); assert.equal(v.signer.status, 'SIGNED_HISTORY_OBSERVATION_MATCHED');
+  const r = await fixture(), before = r.raw;
+  const { expectedGrantQueryRecordSha256, expectedSignerHistoryDigest } = r.token.summary;
+  assert.equal(expectedGrantQueryRecordSha256, createHash('sha256').update(r.grantRecord).digest('hex'));
+  assert.equal(expectedSignerHistoryDigest, createHash('sha256').update(canonicalJson({
+    ...r.profile.expectedOriginal, ...r.packet, grantQueryRecordSha256: expectedGrantQueryRecordSha256,
+  })).digest('hex'));
+  assert.equal(r.calls.open, 0);
+  const v = r.run(); assert.equal(v.signer.status, 'SIGNED_HISTORY_OBSERVATION_MATCHED');
   assert.equal(v.spending.totalExposure, r.row.amount); assert.equal(v.spending.spent, 1); assert.equal(v.spending.unresolved, 0);
   assert.equal(v.spending.selectionDigest, r.token.summary.selectionDigest); assert.equal(v.spending.budgetSelectionDigest, r.b.token.summary.selectionDigest);
-  assert.equal(v.signer.grantQueryRecordSha256, createHash('sha256').update(r.grantRecord).digest('hex'));
+  assert.equal(v.signer.grantQueryRecordSha256, expectedGrantQueryRecordSha256);
+  assert.equal(v.signer.historyDigest, expectedSignerHistoryDigest);
   assert.equal(v.signer.sharedExistingFileOwner, true); assert.equal(v.signer.storeCloseReturned, true); assert.equal(r.closed, true); assert.equal(r.raw, before);
   assert.deepEqual(r.calls, { open: 1, legacy: 0, load: 2, current: 4, signer: 1, grantQuery: 1, revoke: 1, close: 1, day: 2 });
 });
