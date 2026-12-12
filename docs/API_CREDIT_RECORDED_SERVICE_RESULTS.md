@@ -86,3 +86,20 @@ No key, signing, funding, pricing, reservation, execution or resend is entered
 by this query. See [the operator contract](API_CREDIT_OPERATOR_CLI.md) for input,
 close and output bounds. Reconstructed reference DATA is not native restart or
 proof-verification evidence; those G1/G2 gates remain OPEN.
+
+## Binding a recorded receipt to its execution
+
+For `execution-receipt-unit-v1`, a matching cached response and stored
+commitment alone cannot identify the correct receipt. On successful durable
+completion, original-request lookup and replay preparation, the store looks
+up the request's offer and version in the same transaction. It checks the
+one-unit request and derives the expected success commitment from the
+execution ID using the provider's receipt rule. Other cost policies retain
+their existing result rules.
+
+A mismatched completion rolls back, preserving the existing fence and held
+unit. A mismatched lookup or replay returns no result. The raw ledger snapshot
+remains available for provider admission and diagnosis. The 100-request DATA
+control uses a memory database port and exercises both a misplaced receipt
+and a matching pair of misplaced response and commitment. It does not exercise
+native SQLite, process restart or authenticated delivery.

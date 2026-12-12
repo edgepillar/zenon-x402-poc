@@ -1,7 +1,11 @@
 import { types } from 'node:util';
-import { canonicalJson, sha256Hex } from './canonical.js';
-import { commitServiceCreditExecutionResult, createServiceCreditExecutionContract,
+import { canonicalJson } from './canonical.js';
+import { createServiceCreditExecutionContract,
   hydrateServiceCreditExecutionContract } from './service-credit-execution-contract.js';
+import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode, matchesIssuedReceiptExecution,
+  matchesIssuedReceiptRequest } from './service-credit-execution-receipt.js';
+
+export { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode, matchesIssuedReceiptRequest };
 
 const F = Object.freeze, D = Object.getOwnPropertyDescriptor, A = Reflect.apply;
 function fail() { throw new TypeError('ISSUED_PROVIDER_EXECUTION_SETUP'); }
@@ -20,34 +24,10 @@ function integer(value, minimum, maximum) {
   if (!Number.isSafeInteger(value) || Object.is(value, -0) || value < minimum || value > maximum) fail();
 }
 
-export const ISSUED_RECEIPT_COST_POLICY = 'execution-receipt-unit-v1';
-const EMPTY_BODY = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
-
-// Both callers have already captured the request's primitive fields.
-export function matchesIssuedReceiptRequest(request) {
-  return request.modelVersion === 1 && request.method === 'POST'
-    && request.routeId === 'service-credit.execute.v1'
-    && request.canonicalBodyDigest === EMPTY_BODY && request.selectedContentType === 'application/json';
-}
-
-export function issuedExecutionReceiptCode(executionId) {
-  if (typeof executionId !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(executionId)) fail();
-  return 'sha256:' + sha256Hex({ domain: 'zenon-x402-execution-receipt-v1', executionId });
-}
-
 function matchesReceiptHistory(state, duration) {
-  // Hydration has already bound each execution ID to its request and timing.
-  // The store checks that the cached bytes match the stored result commitment.
-  // Independently derive which commitment this product could have produced.
   for (let i = 0; i < state.executions.length; i++) {
     const row = state.executions[i];
-    if (row.selectedDurationMs !== duration || row.request.costUnits !== 1
-        || !matchesIssuedReceiptRequest(row.request)) return false;
-    if (row.terminalClassification !== 'SUCCEEDED') continue;
-    const resultCode = issuedExecutionReceiptCode(row.executionId);
-    if (row.resultCommitment !== commitServiceCreditExecutionResult({
-      statusCode: 200, contentType: 'application/json', resultCode,
-    })) return false;
+    if (row.selectedDurationMs !== duration || !matchesIssuedReceiptExecution(row)) return false;
   }
   return true;
 }
