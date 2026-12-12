@@ -23,7 +23,7 @@ import { captureOfficialFundingPostHttpsRoute, captureOfficialFundingPostHttpsRe
 import { createIssuedFundingPostSdkResourceBinding } from '../src/x402-issued-funding-post-sdk-resource.js';
 import { createFundingBoundResponseLossGate } from './funding-bound-response-loss-gate.mjs';
 
-const F=Object.freeze,STATES=new WeakMap();
+const F=Object.freeze,STATES=new WeakMap(),FUNDING_LOSS_STATES=new WeakMap();
 const BASE=['runProfile','commands','runReplies','recoveryProfile','recoveryReply','ledgerProfile','signerProfile'];
 const EXTRA=['providerProfile','providerJournalProfile','providerActivation'];
 function fail(stage='INPUT'){const e=new TypeError('API_CREDIT_LINUX_PROVIDER_ACCEPTANCE');Object.defineProperty(e,'stage',{value:stage});throw e;}
@@ -118,12 +118,7 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     const hashValue=commands[1].input.expectedPins.binding.paymentHash;
     const grantId=commands[3].input.selectedGrantId;
     if(activation.argument.observerFileName!=='funding-observer-'+hashValue+'.sqlite')fail();
-    const { serializedCheckpoint, expectedPins } = commands[3].input.originalPayment;
-    const checkpoint = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
-    const issuedHeader = Buffer.from(canonicalJson(decodeB64Json(checkpoint.originalBytes.paymentRequirements,
-      { maxDecodedBytes: 4096, maxEncodedBytes: 5464 }))).toString('base64');
-    const intake = F({ options: provider.intakeStore, selection: canonicalJson(provider.funding.selection),
-      resourceUrl: provider.funding.resourceUrl, issuedHeader, checkpoint });
+    const intake = selectOriginalIntake(provider, commands[3].input.originalPayment);
     const plan=F({
       journalReply:line({providerJournalSetupResultVersion:1,status:'INITIALIZED',exitCode:0,records:0,revision:0,authority:'NONE',physicalRelease:'NOT_ESTABLISHED',nativeAcceptance:'NOT_ESTABLISHED'}),
       startupReply:reply('startup','START',{status:'LISTENING'}),
@@ -153,8 +148,18 @@ export function captureApiCreditProviderAcceptanceSelection(input){
 export function apiCreditProviderAcceptancePlan(token){if(arguments.length!==1)fail();return state(token).plan;}
 export function apiCreditProviderAcceptanceSignerSelection(token){if(arguments.length!==1)fail();return state(token).signer;}
 
-function selectFundingAckLossCutpoint(token) {
-  const { intake } = state(token);
+function selectOriginalIntake(provider, originalPayment) {
+  const { serializedCheckpoint, expectedPins, resourceUrl } = fields(originalPayment,
+    ['serializedCheckpoint', 'expectedPins', 'resourceUrl']);
+  if (resourceUrl !== provider.funding.resourceUrl) fail('FUNDING_ACK_LOSS_CUTPOINT');
+  const checkpoint = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
+  const issuedHeader = Buffer.from(canonicalJson(decodeB64Json(checkpoint.originalBytes.paymentRequirements,
+    { maxDecodedBytes: 4096, maxEncodedBytes: 5464 }))).toString('base64');
+  return F({ options: provider.intakeStore, selection: canonicalJson(provider.funding.selection),
+    resourceUrl, issuedHeader, checkpoint });
+}
+
+function selectFundingAckLossCutpoint(intake, providerSelectionDigest) {
   const route = captureOfficialFundingPostHttpsRoute(intake.resourceUrl);
   const originalHeader = intake.checkpoint.originalBytes.paymentPayload;
   const payment = decodeB64Json(originalHeader, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
@@ -178,13 +183,34 @@ function selectFundingAckLossCutpoint(token) {
     paymentRequiredHeader: intake.issuedHeader,
   });
   const cutpointPin = pin(canonicalJson({ expected, originalHeaderSha256: hash(originalHeader),
-    providerSelectionDigest: token.summary.selectionDigest }));
+    providerSelectionDigest }));
   return { route, originalHeader, expected, cutpointPin };
 }
 
 export function apiCreditFundingAckLossCutpointPin(token) {
   if (arguments.length !== 1) fail('FUNDING_ACK_LOSS_CUTPOINT');
-  return selectFundingAckLossCutpoint(token).cutpointPin;
+  return selectFundingAckLossCutpoint(state(token).intake, token.summary.selectionDigest).cutpointPin;
+}
+
+// Reconstruct the preflight cutpoint in the provider child without transferring
+// the buyer's service command list, grant proofs or credential.
+export function captureApiCreditFundingAckLossProviderSelection(input) {
+  if (arguments.length !== 1) fail('FUNDING_ACK_LOSS_CUTPOINT');
+  const { providerProfile, originalPayment, providerSelectionDigest, cutpointPin } = fields(input,
+    ['providerProfile', 'originalPayment', 'providerSelectionDigest', 'cutpointPin']);
+  if (typeof providerSelectionDigest !== 'string' || !/^[a-f0-9]{64}$/.test(providerSelectionDigest))
+    fail('FUNDING_ACK_LOSS_CUTPOINT');
+  const provider = readIssuedProviderOperatorBootstrap(decodeIssuedProviderOperatorBootstrap(providerProfile));
+  if (provider.providerBootstrapVersion !== 3 || provider.applicationMode !== 'FRESH'
+      || provider.funding.pendingObservationMode !== 'JOURNAL_ONLY' || provider.transport.bind.host !== '127.0.0.1'
+      || Number(loopbackOrigin(provider.transport.origin).port || 443) !== provider.transport.bind.port)
+    fail('FUNDING_ACK_LOSS_CUTPOINT');
+  const selection = selectFundingAckLossCutpoint(selectOriginalIntake(provider, originalPayment), providerSelectionDigest);
+  const declaredPin = fields(cutpointPin, ['bytes', 'sha256']);
+  same(selection.cutpointPin, declaredPin);
+  const token = F({});
+  FUNDING_LOSS_STATES.set(token, { selection, fundingAckLossEntered: false });
+  return token;
 }
 
 /** Bind the existing one-shot loss gate to the selected loopback request.
@@ -193,10 +219,12 @@ export function apiCreditFundingAckLossCutpointPin(token) {
 export function createApiCreditFundingAckLossCutpoint(token, readBySelectionKey) {
   if (arguments.length !== 2 || typeof readBySelectionKey !== 'function'
       || types.isProxy(readBySelectionKey) || !Object.isFrozen(readBySelectionKey)) fail('FUNDING_ACK_LOSS_CUTPOINT');
-  const selected = state(token);
+  const bridge = FUNDING_LOSS_STATES.get(token);
+  const selected = bridge ?? state(token);
   if (selected.fundingAckLossEntered) fail('FUNDING_ACK_LOSS_CUTPOINT');
   selected.fundingAckLossEntered = true;
-  const { route, originalHeader, expected, cutpointPin } = selectFundingAckLossCutpoint(token);
+  const { route, originalHeader, expected, cutpointPin } = bridge?.selection
+    ?? selectFundingAckLossCutpoint(selected.intake, token.summary.selectionDigest);
   let boundRowDigest = null;
   const gate = createFundingBoundResponseLossGate(F({
     expected,

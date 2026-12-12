@@ -541,10 +541,19 @@ existing response writer for the selected original. It keeps the 202 headers
 and BOUND body off the native response and calls the ingress-owned abort
 after the BOUND read, at the point where the application has already obtained
 the recorded official outcome. A failed read or abort withholds the receipt.
-Other responses keep their normal delivery path. The adapter and process
-checks have been exercised with in-memory ports and simulated transcripts.
-Linux qualification still requires mounting the adapter in the selected
-provider child and observing the process outcomes.
+Other responses keep their normal delivery path.
+
+The separate Linux-only `--execute-funding-ack-loss` scenario selects a
+provider qualification entry. It reconstructs the preflight cutpoint from
+the selected original and mounts the adapter with the existing FRESH intake
+store's row reader. The provider accepts only CLOSE on its control channel.
+It emits one canonical cutpoint receipt on stdout after clean operator
+shutdown. The parent binds those exact bytes to the provider process report
+and requires the matching fresh read-only observations before publishing
+`funding-ack-loss-result.private.json` in the private acceptance directory.
+The adapter and process checks have been exercised with in-memory ports and
+simulated transcripts. The Linux scenario and physical release remain
+unqualified.
 
 No approved native invocation has occurred. The outer approved task-storage
 launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,

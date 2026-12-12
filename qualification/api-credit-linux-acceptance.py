@@ -47,6 +47,7 @@ NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
 FUNDING_ACK_LOSS_GATE = "qualification/funding-bound-response-loss-gate.mjs"
 FUNDING_ACK_LOSS_DOWNSTREAM = "qualification/api-credit-linux-funding-loss-downstream.mjs"
+FUNDING_ACK_LOSS_PROVIDER_ENTRY = "qualification/api-credit-linux-funding-loss-provider.mjs"
 OBSERVER_PREPARATION = "qualification/api-credit-linux-observer-preparation.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
 NATIVE_CATALOG_ADMISSION = {
@@ -59,7 +60,7 @@ ACCEPTANCE_SOURCE_PINS = frozenset({
     ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, "package-lock.json", PREFLIGHT, CONTRACT,
     LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
     LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
-    FUNDING_ACK_LOSS_GATE, FUNDING_ACK_LOSS_DOWNSTREAM,
+    FUNDING_ACK_LOSS_GATE, FUNDING_ACK_LOSS_DOWNSTREAM, FUNDING_ACK_LOSS_PROVIDER_ENTRY,
     OBSERVER_PREPARATION, OBSERVATION_PRODUCER, *ADMISSION_PATHS, "src/api-credit-module-source-guard.js",
     "src/api-credit-service-command.js", *CATALOG_PATHS,
 })
@@ -75,7 +76,9 @@ HANDOFF_REFUSAL_MODE = "--execute-" + HANDOFF_REFUSAL_PHASE
 HANDOFF_REFUSAL_STATUS = "HANDOFF_PAYMENT_HASH_REFUSAL_OBSERVED"
 HANDOFF_REFUSAL_LEDGER_STAGE = "handoff-refusal-ledger"
 FUNDING_ACK_LOSS_PHASE = "funding-ack-loss"
+FUNDING_ACK_LOSS_MODE = "--execute-" + FUNDING_ACK_LOSS_PHASE
 FUNDING_ACK_LOSS_BUYER_STATUS = "FUNDING_ACK_LOSS_BUYER_STOP_OBSERVED"
+FUNDING_ACK_LOSS_STATUS = "FUNDING_ACK_LOSS_OBSERVATIONS_MATCHED"
 FUNDING_ACK_LOSS_LEDGER_STAGE = "funding-ack-loss-ledger"
 CLOSE_UNKNOWN_MARKER = b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n"
 PRE_GRANT_LEDGER_ARGUMENTS = {
@@ -133,6 +136,18 @@ def handoff_refusal_plan(commands, expected, selected):
         result=dict(reason="PAYMENT_HASH_MISMATCH", authority="NONE", serviceDelivery="NOT_ESTABLISHED")))
     require(selected == {"command": pin(command), "reply": pin(reply)})
     return [*commands[:3], command], [*expected[:3], reply]
+
+
+def funding_ack_loss_provider_profile(data, original_payment, preflight):
+    digest = preflight["fundingAckLossProviderSelectionDigest"]
+    require(type(digest) is str and re.fullmatch(r"[a-f0-9]{64}", digest) is not None)
+    selected_pin = preflight["fundingAckLossCutpointPin"]
+    require_funding_ack_loss_cutpoint_pin(selected_pin)
+    selection = dict(providerProfile=data["providerProfile"].decode("utf-8"), originalPayment=original_payment,
+                     providerSelectionDigest=digest, cutpointPin=selected_pin)
+    profile = canonical_line(selection)[:-1]
+    require(len(profile) <= CAPS["providerProfile"])
+    return profile
 
 
 def funding_ack_loss_plan(commands, expected, selected):
@@ -623,6 +638,7 @@ def pre_grant_ledger_stage(node, repo, outdir, data, deadline, environment, expe
     if acknowledgement_lost:
         bound_row_digest = validate_funding_ack_loss_cutpoint(cutpoint_receipt, expectation.get("cutpointPin"))
         validate_funding_ack_loss_processes(buyer_report, provider_report, expectation.get("transcriptPins"))
+        require(provider_report.get("fundingAckLossReceiptPin") == pin(canonical_line(cutpoint_receipt)))
     else:
         require(cutpoint_receipt is None and buyer_report is None and provider_report is None)
     provider_profile = data["providerProfile"]
@@ -700,10 +716,15 @@ def validate_funding_ack_loss_processes(buyer, provider, transcript_pins):
             and all(type(report.get("pid")) is int and report["pid"] > 0 for report in (buyer, provider)))
 
 
-def validate_funding_ack_loss_cutpoint(receipt, selected_pin):
-    require(type(receipt) is dict and type(selected_pin) is dict and set(selected_pin) == {"bytes", "sha256"}
+def require_funding_ack_loss_cutpoint_pin(selected_pin):
+    require(type(selected_pin) is dict and set(selected_pin) == {"bytes", "sha256"}
             and type(selected_pin["bytes"]) is int and 0 < selected_pin["bytes"] <= 8192
             and type(selected_pin["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", selected_pin["sha256"]) is not None)
+
+
+def validate_funding_ack_loss_cutpoint(receipt, selected_pin):
+    require_funding_ack_loss_cutpoint_pin(selected_pin)
+    require(type(receipt) is dict)
     bound_digest = receipt.get("boundRowDigest")
     require(type(bound_digest) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", bound_digest) is not None)
     expected = dict(version=1, status="BOUND_STOP_REQUESTED", cutpointPin=selected_pin, boundRowDigest=bound_digest,
@@ -803,12 +824,15 @@ class ProviderProcess:
     opener or stop attempt. dispose() closes only known parent endpoints; the
     actual child exit/live observation is retained for the outer task owner.
     """
-    def __init__(self, node, repo, outdir, plan, bootstrap_ms, deadline, environment):
+    def __init__(self, node, repo, outdir, plan, bootstrap_ms, deadline, environment, *, funding_loss_pin=None):
         self.node, self.repo, self.outdir, self.plan = node, repo, outdir, plan
         self.bootstrap_ms, self.deadline, self.environment = bootstrap_ms, deadline, environment
         self.child = None; self.fds = set(); self.readers = {}; self.writers = {}; self.logs = []
         self.waiting = None; self.buffer = bytearray(); self.errors = bytearray(); self.control_fd = None
         self.report_file = None
+        self.funding_loss_pin = funding_loss_pin
+        self.funding_loss_stdout = bytearray()
+        self.funding_loss_receipt = None
         self.report = dict(status="UNKNOWN", pid=None, repliesMatched=0, commandsWritten=0,
                            signalsSent=0, activationEntered=False, closeEntered=False, childExit=None,
                            launchEntered=False, launchReturned=False, childObservedLive=None)
@@ -816,7 +840,9 @@ class ProviderProcess:
     def start(self, profile, tls):
         require(self.report_file is None and self.child is None and self.waiting is None and time.monotonic() < self.deadline)
         self.report_file = fresh_file(self.outdir / "provider.process.private.json")
-        for label, cap in (("output", sum(len(self.plan[k]) for k in ("startupReply", "activationReply", "closeReply"))), ("stdout", 0), ("stderr", 65536)):
+        stdout_cap = 8192 if self.funding_loss_pin is not None else 0
+        for label, cap in (("output", sum(len(self.plan[k]) for k in ("startupReply", "activationReply", "closeReply"))),
+                           ("stdout", stdout_cap), ("stderr", 65536)):
             stream = fresh_file(self.outdir / ("provider." + label + ".private.bin")); self.logs.append(stream)
             self.readers[label] = dict(stream=stream, cap=cap, size=0, fd=None)
         child_ends = []
@@ -831,7 +857,8 @@ class ProviderProcess:
         require(time.monotonic() < self.deadline)
         self.waiting = self.plan["startupReply"]
         self.report["launchEntered"] = True
-        self.child = subprocess.Popen([str(self.node), PROVIDER_ENTRY, "--profile-fd", str(profile_fd), "--tls-fd", str(tls_fd),
+        entry = FUNDING_ACK_LOSS_PROVIDER_ENTRY if self.funding_loss_pin is not None else PROVIDER_ENTRY
+        self.child = subprocess.Popen([str(self.node), entry, "--profile-fd", str(profile_fd), "--tls-fd", str(tls_fd),
             "--input-fd", str(control_read), "--output-fd", str(output_write), "--bootstrap-ms", str(self.bootstrap_ms)],
             cwd=self.repo, env=self.environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             close_fds=True, pass_fds=tuple(child_ends), shell=False)
@@ -881,6 +908,9 @@ class ProviderProcess:
         if reader is self.readers["stderr"]:
             self.errors.extend(chunk)
             require(b"HELD" not in self.errors and b"REFUSED" not in self.errors)
+        if reader is self.readers["stdout"] and self.funding_loss_pin is not None:
+            require(self.report["closeEntered"])
+            self.funding_loss_stdout.extend(chunk)
         if reader is self.readers["output"]:
             require(self.waiting is not None)
             self.buffer.extend(chunk)
@@ -925,6 +955,7 @@ class ProviderProcess:
             selector.close()
 
     def activate(self):
+        require(self.funding_loss_pin is None)
         self.require_running()
         require(self.report["repliesMatched"] == 1 and not self.report["activationEntered"] and self.waiting is None and not self.writers)
         self.report["activationEntered"] = True
@@ -935,6 +966,7 @@ class ProviderProcess:
         self.report["activationMatched"] = True
 
     def close(self, *, activated=True):
+        require(self.funding_loss_pin is None or activated is False)
         self.require_running()
         require(self.waiting is None and not self.writers)
         require(self.report["startupMatched"] is True and self.report["activationEntered"] is activated
@@ -952,6 +984,13 @@ class ProviderProcess:
                 and bytes(self.errors) == b"ISSUED_PROVIDER_CLOSED\n"
                 and self.report["repliesMatched"] == 2 + int(activated)
                 and self.report["commandsWritten"] == 1 + int(activated))
+        if self.funding_loss_pin is not None:
+            raw = bytes(self.funding_loss_stdout)
+            receipt = json.loads(raw)
+            require(raw == canonical_line(receipt))
+            validate_funding_ack_loss_cutpoint(receipt, self.funding_loss_pin)
+            self.report["fundingAckLossReceiptPin"] = pin(raw)
+            self.funding_loss_receipt = receipt
         self.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", outputEOF=True, closeMatched=True)
 
     def dispose(self):
@@ -1533,10 +1572,10 @@ def main():
         return
     require(len(sys.argv) == 3 and sys.argv[1] in (
         "--check-installation", "--check-fixture-inputs", "--check-funding-spv-bundle", "--execute-candidate", HANDOFF_REFUSAL_MODE,
-        FIXTURE_PREFLIGHT_MODE,
+        FUNDING_ACK_LOSS_MODE, FIXTURE_PREFLIGHT_MODE,
     ))
     mode = sys.argv[1]
-    require(mode not in ("--execute-candidate", HANDOFF_REFUSAL_MODE) or sys.platform == "linux")
+    require(mode not in ("--execute-candidate", HANDOFF_REFUSAL_MODE, FUNDING_ACK_LOSS_MODE) or sys.platform == "linux")
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
     manifest, manifest_pin = read_manifest(scratch, Path(sys.argv[2]))
     check_spv = mode == "--check-funding-spv-bundle"
@@ -1611,13 +1650,16 @@ def main():
     attempt = {"version": 1, "status": "UNKNOWN", "stage": "preflight", "inputSelection": input_selection}
     if mode == HANDOFF_REFUSAL_MODE:
         attempt["scenario"] = HANDOFF_REFUSAL_PHASE
+    elif mode == FUNDING_ACK_LOSS_MODE:
+        attempt["scenario"] = FUNDING_ACK_LOSS_PHASE
     with fresh_file(outdir / "attempt.private.json") as report:
         try:
             execute_candidate(repo, node, scratch, outdir, manifest, data, spv, attempt=attempt, deadline=deadline)
             attempt.update(status="OBSERVATIONS_MATCHED", stage="complete")
         finally:
             write_json(report, attempt)
-    print("API_CREDIT_LINUX_" + HANDOFF_REFUSAL_STATUS if mode == HANDOFF_REFUSAL_MODE else
+    print("API_CREDIT_LINUX_" + FUNDING_ACK_LOSS_STATUS if mode == FUNDING_ACK_LOSS_MODE else
+          "API_CREDIT_LINUX_" + HANDOFF_REFUSAL_STATUS if mode == HANDOFF_REFUSAL_MODE else
           "API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
 
 
@@ -1681,6 +1723,13 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     refusal = (handoff_refusal_plan(commands, expected, preflight["handoffRefusalPins"])
                if attempt.get("scenario") == HANDOFF_REFUSAL_PHASE else None)
     original = json.loads(commands[3])["input"]["originalPayment"]
+    funding_loss = None
+    provider_profile = data["providerProfile"]
+    funding_loss_pin = None
+    if attempt.get("scenario") == FUNDING_ACK_LOSS_PHASE:
+        funding_loss = funding_ack_loss_plan(commands, expected, preflight["fundingAckLossTranscriptPins"])
+        provider_profile = funding_ack_loss_provider_profile(data, original, preflight)
+        funding_loss_pin = preflight["fundingAckLossCutpointPin"]
     original_pins = original["expectedPins"]
     ledger_expectation = dict(selectionDigest=preflight["signerSelectionDigest"],
                               budgetSelectionDigest=preflight["budgetSelectionDigest"],
@@ -1725,7 +1774,8 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     tls = bytearray(checked(scratch / FILES["providerTls"], 131080, True))
     credential = bytearray()
     receipts = []
-    provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment)
+    provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment,
+                               funding_loss_pin=funding_loss_pin)
 
     def prepare_observer():
         attempt["stage"] = "observer-preparation"
@@ -1739,7 +1789,7 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     try:
         require(pin(tls) == manifest["fixturePins"]["providerTls"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
-        provider.start(data["providerProfile"], tls)
+        provider.start(provider_profile, tls)
         tls[:] = b"\0" * len(tls)
         # An exact LISTENING reply from the selected provider must precede
         # the first buyer credential read and buyer process acquisition.
@@ -1751,7 +1801,14 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
-        if refusal is not None:
+        if funding_loss is not None:
+            attempt["stage"] = FUNDING_ACK_LOSS_PHASE
+            stopped = exchange(node, repo, outdir, FUNDING_ACK_LOSS_PHASE, data["runProfile"], credential,
+                               *funding_loss, manifest["bootstrapMs"], deadline, environment, peer=provider,
+                               funding_window=funding_window, funding_budget_ms=funding_budget_ms,
+                               funding_ack_loss_pins=preflight["fundingAckLossTranscriptPins"])
+            require(stopped["status"] == FUNDING_ACK_LOSS_BUYER_STATUS and stopped["childObservedLive"] is False)
+        elif refusal is not None:
             attempt["stage"] = HANDOFF_REFUSAL_PHASE
             refused = exchange(node, repo, outdir, HANDOFF_REFUSAL_PHASE, data["runProfile"], credential,
                                *refusal, manifest["bootstrapMs"], deadline, environment, peer=provider,
@@ -1785,12 +1842,28 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
                     and negative["additionalGrant"] is False and negative["mayRetry"] is False
                     and negative["physicalRelease"] == "NOT_ESTABLISHED")
         attempt["stage"] = "provider-close"
-        provider.close(activated=refusal is None)
+        provider.close(activated=refusal is None and funding_loss is None)
     finally:
         credential[:] = b"\0" * len(credential)
         tls[:] = b"\0" * len(tls)
         provider.dispose()
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
+    if funding_loss is not None:
+        attempt["stage"] = FUNDING_ACK_LOSS_LEDGER_STAGE
+        observation = pre_grant_ledger_stage(node, repo, outdir, data, deadline, environment,
+                                             expected_node, manifest["sourcePins"], ledger_expectation,
+                                             FUNDING_ACK_LOSS_LEDGER_STAGE, cutpoint_receipt=provider.funding_loss_receipt,
+                                             buyer_report=stopped, provider_report=provider.report)
+        attempt["stage"] = "result"
+        require(time.monotonic() < deadline)
+        save(outdir / "funding-ack-loss-result.private.json", {
+            "version": 1, "status": FUNDING_ACK_LOSS_STATUS, "inputSelection": input_selection,
+            "preflightPin": selected["preflightPin"], "buyer": stopped, "provider": provider.report,
+            "cutpoint": provider.funding_loss_receipt, "observation": observation,
+            "recoveryFileIdentitiesMatched": True, "authority": "NONE", "physicalRelease": "NOT_ESTABLISHED",
+            "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED", **funding_spv,
+        })
+        return
     if refusal is not None:
         attempt["stage"] = HANDOFF_REFUSAL_LEDGER_STAGE
         observation = pre_grant_ledger_stage(node, repo, outdir, data, deadline, environment,
@@ -1856,6 +1929,7 @@ if __name__ == "__main__":
             "--check-funding-spv-bundle": "API_CREDIT_FUNDING_SPV_BUNDLE_CHECK_UNKNOWN",
             "--emit-source-pins": "API_CREDIT_SOURCE_PIN_SELECTION_REFUSED",
             HANDOFF_REFUSAL_MODE: "API_CREDIT_LINUX_HANDOFF_PAYMENT_HASH_REFUSAL_UNKNOWN",
+            FUNDING_ACK_LOSS_MODE: "API_CREDIT_LINUX_FUNDING_ACK_LOSS_UNKNOWN",
         }.get(sys.argv[1] if len(sys.argv) > 1 else "", "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN")
         print(marker, file=sys.stderr)
         sys.exit(1)

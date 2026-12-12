@@ -684,6 +684,7 @@ class ExchangeTests(unittest.TestCase):
         stop_receipt = dict(version=1, status="BOUND_STOP_REQUESTED", cutpointPin=expectation["cutpointPin"],
                             boundRowDigest=receipt["providerIntake"]["boundRowDigest"], authority="NONE",
                             nativeDeliveryLoss="NOT_ESTABLISHED", physicalResourceRelease="NOT_QUALIFIED")
+        provider["fundingAckLossReceiptPin"] = scope["pin"](line(stop_receipt))
         identity = tuple(((1, index, 3), None) for index in range(4))
         mutations = {
             "match": (), "write drift": (), "legacy ledger only": (),
@@ -780,6 +781,7 @@ class ExchangeTests(unittest.TestCase):
                 (buyer, {**provider, "childExit": 4}),
                 (buyer, {**provider, "closeMatched": False}),
                 (buyer, {**provider, "activationMatched": True}),
+                (buyer, {**provider, "fundingAckLossReceiptPin": scope["pin"](b"foreign stop receipt")}),
         ):
             with self.subTest(buyer=changed_buyer, provider=changed_provider):
                 run, verify = Mock(), Mock()
@@ -881,6 +883,52 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(provider.waiting, reply)
                 self.assertEqual(provider.report["repliesMatched"], 0)
                 self.assertEqual(provider.report["status"], "UNKNOWN")
+
+    def test_funding_ack_loss_provider_accepts_only_a_canonical_receipt_at_clean_close(self):
+        scope = runpy.run_path(str(HARNESS))
+        selected = scope["pin"](b"selected provider cutpoint")
+        receipt = dict(version=1, status="BOUND_STOP_REQUESTED", cutpointPin=selected, boundRowDigest="sha256:" + "a" * 64,
+                       authority="NONE", nativeDeliveryLoss="NOT_ESTABLISHED", physicalResourceRelease="NOT_QUALIFIED")
+        line = scope["canonical_line"](receipt)
+        cases = {"valid": (line, 0), "missing receipt": (b"", 0), "duplicate receipt": (line + line, 0),
+                 "noncanonical receipt": (b" " + line, 0), "failed exit": (line, 4),
+                 "foreign cutpoint": (scope["canonical_line"]({**receipt, "cutpointPin": scope["pin"](b"foreign")}), 0)}
+        for name, (observed, exit_code) in cases.items():
+            with self.subTest(case=name):
+                provider = scope["ProviderProcess"]("node", Path("/repo"), Path("/out"), {"closeCommand": CLOSE_COMMAND,
+                    "closeReply": b"closed\n"}, 100, float("inf"), {}, funding_loss_pin=selected)
+                provider.report.update(startupMatched=True, repliesMatched=1)
+                provider.control_fd = 11
+                provider.require_running = Mock()
+                provider.child = SimpleNamespace(wait=Mock(return_value=exit_code))
+                files = {}
+                with capture_file(files, "stdout") as output:
+                    provider.readers["stdout"] = dict(fd=4, stream=output, cap=8192, size=0)
+                    provider.readers["stderr"] = dict(fd=None)
+                    provider.readers["output"] = dict(fd=None)
+
+                    def observe(closing):
+                        self.assertTrue(closing)
+                        provider.report.update(commandsWritten=1, repliesMatched=2)
+                        provider.errors = b"ISSUED_PROVIDER_CLOSED\n"
+                        if observed:
+                            provider.pump_read(4)
+
+                    provider.observe = Mock(side_effect=observe)
+                    with patch.dict(provider.close.__globals__, {"os": SimpleNamespace(read=lambda *_: observed)}):
+                        with self.assertRaises(ValueError):
+                            provider.activate()
+                        with self.assertRaises(ValueError):
+                            provider.close(activated=True)
+                        if name == "valid":
+                            provider.close(activated=False)
+                            self.assertEqual(provider.funding_loss_receipt, receipt)
+                            self.assertEqual(provider.report["fundingAckLossReceiptPin"], scope["pin"](line))
+                        else:
+                            with self.assertRaises(ValueError):
+                                provider.close(activated=False)
+                            self.assertIsNone(provider.funding_loss_receipt)
+                            self.assertEqual(provider.report["status"], "UNKNOWN")
 
     def test_provider_does_not_launch_if_evidence_setup_exhausts_deadline(self):
         provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
@@ -1609,7 +1657,7 @@ class ExchangeTests(unittest.TestCase):
             "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PREFLIGHT", "CONTRACT", "LEDGER_CONTRACT",
             "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT", "OBSERVER_PREPARATION", "OBSERVATION_PRODUCER",
-            "FUNDING_ACK_LOSS_GATE", "FUNDING_ACK_LOSS_DOWNSTREAM",
+            "FUNDING_ACK_LOSS_GATE", "FUNDING_ACK_LOSS_DOWNSTREAM", "FUNDING_ACK_LOSS_PROVIDER_ENTRY",
         )]
         names.extend(f"src/{owner}-native-package-admission.js" for owner in ("api-credit", "issued-provider"))
         supplements = ["src/api-credit-module-source-guard.js", "src/api-credit-service-command.js", "package-lock.json"]
@@ -1641,7 +1689,8 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(read_counts, dict.fromkeys(set(sources) - {package_path}, 1))
             self.assertEqual(lookup.call_count, 2)
             for missing in (scope["ACCEPTANCE_ENTRY"], scope["FUNDING_ACK_LOSS_GATE"],
-                            scope["FUNDING_ACK_LOSS_DOWNSTREAM"], *supplements, package_path):
+                            scope["FUNDING_ACK_LOSS_DOWNSTREAM"], scope["FUNDING_ACK_LOSS_PROVIDER_ENTRY"],
+                            *supplements, package_path):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
                     scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])
             sources[package_path] += b" "
@@ -2120,6 +2169,66 @@ class ExchangeTests(unittest.TestCase):
                         self.assertEqual(attempt["stage"], "secret-file-metadata")
                         launch.assert_not_called()
                 opened.assert_not_called()
+
+    def test_funding_ack_loss_candidate_uses_the_selected_provider_and_stops_before_service(self):
+        scope = runpy.run_path(str(HARNESS))["execute_candidate"].__globals__
+        line, pin = scope["canonical_line"], scope["pin"]
+        original = dict(serializedCheckpoint="synthetic original",
+                        expectedPins=dict(binding={"paymentHash": "a" * 64},
+                                          digests={"paymentRequirements": "b" * 64, "paymentPayload": "c" * 64}))
+        commands = [line({"operation": op}) for op in ("prepare", "commit", "submitFunding")]
+        commands.append(line({"operation": "handoff", "input": {"originalPayment": original}}))
+        replies = [b"prepared\n", b"committed\n", b"bound\n"]
+        cutpoint = pin(b"cutpoint")
+        refusal = b"offer refusal"
+        selected = dict(summary=dict(fundingAckLossTranscriptPins=scope["funding_ack_loss_transcript_pins"](commands[:3], replies[:2]),
+                                     fundingAckLossCutpointPin=cutpoint, fundingAckLossProviderSelectionDigest="d" * 64,
+                                     signerSelectionDigest="e" * 64, budgetSelectionDigest="f" * 64, offerRefusalProfilePin=pin(refusal),
+                                     offerRefusalMarkerPin=pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n")),
+                        commands=commands, expected=replies, fundingWindow={}, fundingBudgetMs=500, providerPlan={"journalReply": b"journal\n"},
+                        purchase=dict(terms={"totalUnits": 100}), preflightPin=pin(b"preflight"))
+        provider = Mock(report={"status": "PROVIDER_PROCESS_PROTOCOL_PASS", "childObservedLive": False},
+                        funding_loss_receipt={"status": "BOUND_STOP_REQUESTED"})
+        construct = Mock(return_value=provider)
+        stopped = dict(status=scope["FUNDING_ACK_LOSS_BUYER_STATUS"], childObservedLive=False)
+        exchange = Mock(side_effect=[
+            dict(status="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS", childObservedLive=False, credentialBytesProvided=0, commandFramesProvided=0),
+            dict(status="PROCESS_PROTOCOL_PASS", childObservedLive=False),
+            stopped,
+        ])
+        read_ledger = Mock(return_value={"version": 4})
+        save = Mock()
+        raw_tls, raw_key = b"declared TLS", b"x" * 32
+        runtime = pin(b"runtime")
+        scratch = Path("/synthetic")
+        outdir = scratch / "out"
+        attempt = {"scenario": scope["FUNDING_ACK_LOSS_PHASE"], "inputSelection": {"runtimeBinaryPin": runtime}}
+        manifest = dict(bootstrapMs=100, sourcePins=[], fixturePins={"credential": pin(raw_key), "providerTls": pin(raw_tls)})
+        data = dict(providerProfile=b"{}", providerJournalProfile=b"{}", runProfile=b"{}")
+        with patch.dict(scope, dict(checked_file_stat=Mock(side_effect=[SimpleNamespace(st_size=32), SimpleNamespace(st_size=len(raw_tls))]),
+                        run_selected_preflight=Mock(return_value=selected), offer_refusal_plan=Mock(return_value=refusal),
+                        verify_sources=Mock(), binary_pin=Mock(return_value=runtime), exchange=exchange,
+                        funding_window_is_open=Mock(return_value=True), funding_observation_time_available=Mock(return_value=True),
+                        checked=Mock(side_effect=[raw_tls, raw_key]), ProviderProcess=construct,
+                        pre_grant_ledger_stage=read_ledger, save=save, time=SimpleNamespace(monotonic=lambda: 0, time_ns=lambda: 0))):
+            scope["execute_candidate"](Path("/repo"), Path("/node"), scratch, outdir, manifest, data, None,
+                                       attempt=attempt, deadline=5)
+        self.assertEqual(construct.call_args.kwargs, {"funding_loss_pin": cutpoint})
+        bootstrap, _ = provider.start.call_args.args
+        self.assertEqual(json.loads(bootstrap), dict(providerProfile="{}", originalPayment=original,
+                                                     providerSelectionDigest="d" * 64, cutpointPin=cutpoint))
+        self.assertEqual([call.args[3] for call in exchange.call_args_list], ["offer-refusal", "provider-journal", scope["FUNDING_ACK_LOSS_PHASE"]])
+        self.assertEqual(exchange.call_args.args[6:8], (commands[:3], replies[:2]))
+        provider.activate.assert_not_called()
+        provider.close.assert_called_once_with(activated=False)
+        provider.dispose.assert_called_once_with()
+        self.assertEqual(read_ledger.call_args.args[-1], scope["FUNDING_ACK_LOSS_LEDGER_STAGE"])
+        self.assertEqual(read_ledger.call_args.kwargs, dict(cutpoint_receipt=provider.funding_loss_receipt,
+                                                           buyer_report=stopped, provider_report=provider.report))
+        result = save.call_args.args[1]
+        self.assertEqual(save.call_args.args[0], outdir / "funding-ack-loss-result.private.json")
+        self.assertEqual(result["status"], scope["FUNDING_ACK_LOSS_STATUS"])
+        self.assertEqual(result["G2Acceptance"], "NOT_ESTABLISHED")
 
     def test_fixture_input_check_refuses_impossible_tls_frame_size_before_reading(self):
         scope = runpy.run_path(str(HARNESS))["read_fixture_inputs"].__globals__

@@ -17,6 +17,7 @@ import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnte
   createOfficialFundingPostOutcomeRecord } from '../src/official-funding-post-custody-record.js';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { createApiCreditFundingAckLossDownstream } from './api-credit-linux-funding-loss-downstream.mjs';
+import { createApiCreditFundingLossProviderPorts } from './api-credit-linux-funding-loss-provider.mjs';
 import {
   predictFixtureGrantIdentity, prepareSelectedObserver, replayFixtureObserverCandidate,
   requireFixtureObserverCandidate, requireFixtureObserverIdentity, selectObserverPreparation,
@@ -209,6 +210,59 @@ check('funding-loss-downstream-refuses-an-accessor-actuator-before-forwarding-th
   assert.deepEqual(events, []);
   assert.equal(entered, false);
   assert.throws(() => receipt());
+});
+
+function fundingLossBootstrap(input, token) {
+  return {
+    providerProfile: input.providerProfile,
+    originalPayment: JSON.parse(input.commands.split('\n')[3]).input.originalPayment,
+    providerSelectionDigest: token.summary.selectionDigest,
+    cutpointPin: lossCutpointPin(token),
+  };
+}
+
+check('funding-loss-provider-bootstrap-mounts-once-with-the-independent-cutpoint-pin', async () => {
+  const { token, input, row, request, selectionKey } = await fundingLossFixture();
+  const ports = createApiCreditFundingLossProviderPorts();
+  const selection = fundingLossBootstrap(input, token);
+  const events = [];
+  const read = F(key => { assert.equal(key, selectionKey); events.push('read'); return row; });
+  const sink = F({
+    handle: F((_request, response) => {
+      assert.equal(writeIssuedApplicationResponse(response, fundingResponse(), '/funding'), true);
+    }),
+    close: F(() => {}),
+  });
+  assert.throws(() => ports.mount(read, sink));
+  assert.equal(ports.selectProfile(canonicalJson(selection)), input.providerProfile);
+  assert.throws(() => ports.selectProfile(canonicalJson(selection)));
+  const downstream = ports.mount(read, sink);
+  assert.throws(() => ports.mount(read, sink));
+  assert.throws(() => ports.receipt());
+  downstream.handle(request, {}, F({ abort: F(() => { events.push('abort'); }) }), undefined);
+  assert.deepEqual(events, ['read', 'abort']);
+  assert.deepEqual(ports.receipt().cutpointPin, selection.cutpointPin);
+  assert.equal(ports.receipt().boundRowDigest, issuedFundingGrantBoundRowDigest(row));
+});
+
+check('funding-loss-provider-bootstrap-refuses-drift-before-mounting', async () => {
+  const { input, token } = await fundingLossFixture();
+  const selected = fundingLossBootstrap(input, token);
+  const changed = { ...input };
+  edit(changed, 'providerProfile', profile => { profile.intakeStore.ledgerDomain = 'provider.other'; });
+  for (const text of [
+    canonicalJson({ ...selected, providerProfile: changed.providerProfile }),
+    canonicalJson({ ...selected, providerSelectionDigest: 'a'.repeat(64) }),
+    canonicalJson({ ...selected, originalPayment: { ...selected.originalPayment, resourceUrl: 'https://127.0.0.1:443/funding' } }),
+    canonicalJson({ ...selected, credential: 'forbidden-extra-field' }),
+    canonicalJson(selected) + '\n',
+  ]) {
+    const ports = createApiCreditFundingLossProviderPorts();
+    assert.throws(() => ports.selectProfile(text));
+    assert.throws(() => ports.selectProfile(canonicalJson(selected)));
+    assert.throws(() => ports.mount(F(() => { throw Error('read entered'); }), {}));
+    assert.throws(() => ports.receipt());
+  }
 });
 
 function edit(input,key,change){const value=JSON.parse(input[key]);change(value);input[key]=canonicalJson(value);}

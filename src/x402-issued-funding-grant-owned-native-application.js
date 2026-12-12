@@ -9,7 +9,7 @@ import { captureIssuedProviderOwnedConfiguration } from './issued-provider-owned
 import { createIssuedProviderStoreOwner, ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH } from './issued-provider-store-owner.js';
 import { ServiceCreditSqliteStore } from './service-credit-sqlite-store.js';
 import { ZenonFundingIntakeSqliteStore,createZenonFundingIntakeOfficialCustodySqliteStore,openZenonFundingIntakeOfficialCustodySqliteStore } from './service-credit-zenon-funding-intake-sqlite-store.js';
-import { createIssuedFundingGrantNativeApplication } from './x402-issued-funding-grant-native-application.js';
+import { createIssuedFundingGrantNativeApplication, createIssuedFundingGrantNativeApplicationForQualification } from './x402-issued-funding-grant-native-application.js';
 import { restoreIssuedFundingGrantNativeApplication } from './x402-issued-funding-grant-native-recovery-application.js';
 import { restoreIssuedFundingGrantNativeJournalRecovery,restoreIssuedFundingGrantNativeWitnessedJournalRecovery } from './x402-issued-funding-grant-native-journal-recovery.js';
 
@@ -28,8 +28,16 @@ function brand(v,prototype,name,fn){if(v===null||typeof v!=='object'||types.isPr
  * The canonical-path lease is process-local, not physical/cross-process fencing.
  * Journal, witness, observer and facilitator capabilities remain borrowed. */
 export function createOwnedIssuedFundingGrantNativeApplication(configuration){
- if(arguments.length!==1)fail();const lease=captureIssuedProviderOwnedConfiguration(configuration),c=lease.configuration;
- if(c.executionSetup===null){lease.release();fail();}
+ if(arguments.length!==1)fail();
+ return createOwnedApplication(configuration,null);
+}
+export function createOwnedIssuedFundingGrantNativeApplicationForQualification(configuration,mount){
+ if(arguments.length!==2||typeof mount!=='function'||types.isProxy(mount)||!Object.isFrozen(mount))fail();
+ return createOwnedApplication(configuration,mount);
+}
+function createOwnedApplication(configuration,mount){
+ const lease=captureIssuedProviderOwnedConfiguration(configuration),c=lease.configuration;
+ if(c.executionSetup===null||mount!==null&&c.applicationMode!=='FRESH'){lease.release();fail();}
  const paths = issuedProviderDatabasePaths(c.serviceStore, c.intakeStore);
  if (paths === null) { lease.release(); fail(); }
  const frame={paths,service:null,executionSetup:null,intake:null,root:null,opening:null,claimed:false,released:false};
@@ -68,7 +76,8 @@ export function createOwnedIssuedFundingGrantNativeApplication(configuration){
    }
    const options=F({funding:F({...c.funding,intake:F({...c.funding.intake,store:intake,serviceCreditStore:service})}),service:F({...c.service,store:service}),transport:c.transport,
     ...(c.applicationMode==='FRESH'?{}:{recovery:c.recovery}),...(['JOURNAL','WITNESSED'].includes(c.applicationMode)?{observation:c.observation}:{})});
-   frame.opening=c.applicationMode==='FRESH'?createIssuedFundingGrantNativeApplication(options):c.applicationMode==='RECORDED'?restoreIssuedFundingGrantNativeApplication(options)
+   frame.opening=mount!==null?createIssuedFundingGrantNativeApplicationForQualification(options,mount)
+    :c.applicationMode==='FRESH'?createIssuedFundingGrantNativeApplication(options):c.applicationMode==='RECORDED'?restoreIssuedFundingGrantNativeApplication(options)
     :c.applicationMode==='JOURNAL'?restoreIssuedFundingGrantNativeJournalRecovery(options):restoreIssuedFundingGrantNativeWitnessedJournalRecovery(options);
    frame.root=await frame.opening;return frame.root;
   }),

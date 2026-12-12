@@ -97,7 +97,8 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     stage = 'FUNDING_ACK_LOSS_SELECTION';
     const provider = apiCreditNegativeAcceptanceProviderSelection(apiCreditOfferRefusalNegativeSelection(acceptance));
     const fundingAckLossCutpointPin = apiCreditFundingAckLossCutpointPin(provider);
-    return { ...summary, observerPreparationPin, fundingAckLossCutpointPin, predictedGrantId: predicted.grantId,
+    return { ...summary, observerPreparationPin, fundingAckLossCutpointPin,
+      fundingAckLossProviderSelectionDigest: provider.summary.selectionDigest, predictedGrantId: predicted.grantId,
       observerRecordIdentityMatched: true, observerCandidateMatched: observerSteps !== undefined,
       fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt },
       originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
