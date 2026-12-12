@@ -195,7 +195,7 @@ if sys.version_info < (3, 10):
   run_recovery_suite 15 test/service-credit-sqlite-read-only-ownership.test.mjs
   run_recovery_suite 18 test/zenon-funding-intake-official-read.test.mjs
   run_recovery_suite 5 test/original-funding-spending-inspection-transaction.test.mjs
-  run_recovery_suite 10 test/service-credit-execution-preparation-owner.test.mjs
+  run_recovery_suite 15 test/service-credit-execution-preparation-owner.test.mjs
   run_recovery_suite 71 test/funding-spv-commitment-expectations.test.js
 
   python3 -I -S -B qualification/api-credit-linux-acceptance-exchange.behavior.py |
