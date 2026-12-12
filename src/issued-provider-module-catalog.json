@@ -2835,8 +2835,8 @@
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 97531,
-      "sha256": "eb0877d01600ed17e9b4a41539b2aee3eb2b838bcfd79bbf3fcc8059e2c4ca71",
+      "bytes": 97519,
+      "sha256": "b01b2aed13e170c167196760667953375dd7ccd2bd09d6ef24df76bf373855b7",
       "format": "module"
     },
     {
@@ -2891,6 +2891,12 @@
       "path": "src/settlement-journal.js",
       "bytes": 66619,
       "sha256": "29cce1c48105d9fc71fa9ff626b2cac4f8697dc3e3b29f3ba04c165c2ccb0cb5",
+      "format": "module"
+    },
+    {
+      "path": "src/sqlite-database-open-state.js",
+      "bytes": 957,
+      "sha256": "64c758c5d7e80a98bffcf33c7eda6366d1e496e42ed45e9710cc4dd7426fd3d4",
       "format": "module"
     },
     {
