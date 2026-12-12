@@ -3624,6 +3624,7 @@ test('durable SQLite integration exposes only the reviewed inert store boundary'
     'markDurableExecutionUnknown',
     'persistDurableExecutionFence',
     'prepareDurableExecution',
+    'readDurableExecutionPreparation',
     'recoverDurableExecutionsAfterRestart',
   ]);
 

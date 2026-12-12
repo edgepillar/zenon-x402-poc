@@ -2,6 +2,7 @@ import { types } from 'node:util';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply,K=Reflect.ownKeys;
 const WRITERS=new Set(['prepareDurableExecution','persistDurableExecutionFence','completeDurableExecution','markDurableExecutionUnknown']);
+const READ_PREPARATION = 'readDurableExecutionPreparation';
 const NP=Promise,PP=NP.prototype,TD=D(PP,'then'),CD=D(PP,'constructor'),SD=D(NP,Symbol.species),THEN=TD.value;
 function same(a,b){return !!a&&!!b&&K(a).length===K(b).length&&K(b).every(k=>Object.hasOwn(a,k)&&a[k]===b[k]);}
 function invariant(){return D(Object.prototype,'then')===undefined&&D(Object.prototype,'toJSON')===undefined
@@ -55,13 +56,13 @@ function discard(value){try{
 }catch{}}
 function argumentsFor(name,args){
  if(!Array.isArray(args)||types.isProxy(args)||Object.getPrototypeOf(args)!==Array.prototype)fail();
- const count=D(args,'length')?.value,writes=WRITERS.has(name),expected=name==='getDurableExecutionSnapshot'?0:1;
+ const count=D(args,'length')?.value,expected=name==='getDurableExecutionSnapshot'?0:1;
  if(count!==expected||K(args).length!==count+1)fail();if(count===0)return F([]);
  const d=D(args,'0');if(!d?.enumerable||!Object.hasOwn(d,'value'))fail();object(d.value);
  const keys=K(d.value);if(keys.length>16)fail();const value={};
  for(const key of keys){if(typeof key!=='string'||['then','toJSON','__proto__','constructor','prototype'].includes(key))fail();
   const field=D(d.value,key);if(!field?.enumerable||!Object.hasOwn(field,'value'))fail();Object.defineProperty(value,key,{value:field.value,enumerable:true});}
- if(writes)revision(own(F(value),'expectedRevision'));return F([F(value)]);
+ if(WRITERS.has(name)||name===READ_PREPARATION)revision(own(F(value),'expectedRevision'));return F([F(value)]);
 }
 
 /** Revision control over fixed synchronous store ports. Construction is inert.
@@ -71,9 +72,24 @@ function argumentsFor(name,args){
  * Store authentication, SQL durability, funding ownership and physical lifetime
  * remain the native host's. This controller grants no invocation authority. */
 export function createServiceCreditExecutionRevisionOwner(port){
- if(arguments.length!==1||!invariant())fail();const p=fields(port,['readSnapshot','claim','invoke','knownRefusal']);
+ if (arguments.length !== 1) fail();
+ return createRevisionController(port, true);
+}
+
+/** Observe the revision before making the first reservation. The owner is
+ * bound to the revision returned by a successful atomic preparation. */
+export function createServiceCreditExecutionPreparationOwner(port) {
+ if (arguments.length !== 1) fail();
+ return createRevisionController(port, false);
+}
+
+function createRevisionController(port, claimOnRead) {
+ if (!invariant()) fail();
+ const p = fields(port, claimOnRead
+  ? ['readSnapshot', 'claim', 'invoke', 'knownRefusal']
+  : ['readSnapshot', 'invoke', 'knownRefusal']);
  for(const fn of Object.values(p))if(typeof fn!=='function'||types.isProxy(fn)||!Object.isFrozen(fn))fail();
- if(new Set(Object.values(p)).size!==4)fail();
+ if(new Set(Object.values(p)).size!==Object.keys(p).length)fail();
  let claimed=false,held=false,busy=false,at=null,reads=0,claims=0,calls=0,writes=0,refusals=0;
  const retained=[];
  function hold(value){held=true;if(value!==undefined){retained.push(value);discard(value);}fail();}
@@ -86,7 +102,12 @@ export function createServiceCreditExecutionRevisionOwner(port){
  }
  function current(){const raw=read();if(own(raw,'revision')!==at||own(raw,'executionState')===null)hold(raw);return raw;}
  function initial(){
-  const before=read();if(own(before,'executionState')===null)return before;
+  const before=read();
+  if (!claimOnRead) {
+   at = own(before, 'executionState') === null ? null : own(before, 'revision');
+   return before;
+  }
+  if(own(before,'executionState')===null)return before;
   const expected=own(before,'revision');if(expected===Number.MAX_SAFE_INTEGER)hold();
   let raw;claims++;try{raw=A(p.claim,undefined,[F({expectedRevision:expected})]);}catch(error){hold(error);}
   let r;try{r=fields(raw,['disposition','revision','executionState']);
@@ -100,31 +121,52 @@ export function createServiceCreditExecutionRevisionOwner(port){
   const after=current();claimed=true;return after;
  }
  const call=F(function call(name,args){
-  if(arguments.length!==2||typeof name!=='string'||(!WRITERS.has(name)&&name!=='getDurableExecutionSnapshot'&&name!=='getRequest'))fail();
+  const readPreparation = !claimOnRead && name === READ_PREPARATION;
+  const revisionBound = WRITERS.has(name) || readPreparation;
+  if(arguments.length!==2||typeof name!=='string'||(!revisionBound&&name!=='getDurableExecutionSnapshot'&&name!=='getRequest'))fail();
   const selected=argumentsFor(name,args);live();busy=true;
   try{
    if(name==='getDurableExecutionSnapshot')return claimed?current():initial();
-   if(!claimed)hold();const writer=WRITERS.has(name);
-   if(writer){if(own(selected[0],'expectedRevision')!==at)hold();}
+   const firstPrepare = !claimOnRead && !claimed && at !== null
+    && (name === 'prepareDurableExecution' || readPreparation);
+   if (!claimed && !firstPrepare) hold();
+   if(revisionBound){if(own(selected[0],'expectedRevision')!==at)hold();}
    else current();
-   // Writers already compare this exact revision inside their SQL transaction.
-   // Never read a newer revision to repair STALE, and avoid two extra full-store
-   // reads around every acknowledged CAS. Invocation has its own current check.
+   // Revision-bound operations compare it inside their own SQL transaction.
+   // Invocation has its own current check. The first preparation can lose
+   // without owning a revision. Later stale writes still retire this owner.
    calls++;
    let value;try{value=A(p.invoke,undefined,[name,selected]);}
    catch(error){
     if(held)fail();let known;try{known=A(p.knownRefusal,undefined,[error]);}catch(other){hold(other);}
     if(known!==true)hold(known===false?error:known);
-    current();refusals++;throw error;
+    if (firstPrepare) {
+     // This transaction refused the request before granting ownership. The
+     // current owner can advance the ledger while this contender reads back.
+     const afterRefusal = read();
+     if (own(afterRefusal, 'revision') < at || own(afterRefusal, 'executionState') === null) {
+      hold(afterRefusal);
+     }
+     at = null;
+    } else {
+     current();
+    }
+    refusals++;
+    throw error;
    }
    if(held)fail();if(!invariant())hold();
-   if(writer){
+   if(revisionBound){
     let disposition,next;try{disposition=own(value,'disposition');next=revision(own(value,'revision'));
-     if(disposition==='APPLIED'){if(at===Number.MAX_SAFE_INTEGER||next!==at+1)fail();}
+     if (firstPrepare && disposition === 'STALE' && next > at
+         && own(value, 'request') === null && own(value, 'execution') === null) {
+      at = null;
+      return value;
+     }
+     if(disposition==='APPLIED'){if(readPreparation||at===Number.MAX_SAFE_INTEGER||next!==at+1)fail();}
      else if(disposition!=='UNCHANGED'||next!==at)fail();
-    }catch{hold(value);}if(disposition==='APPLIED'){at=next;writes++;}
+    }catch{hold(value);}if(disposition==='APPLIED'){at=next;claimed=true;writes++;}
    }else if(value!==null){try{object(value,true);}catch{hold(value);}}
-   if(!writer)current();return value;
+   if(!revisionBound)current();return value;
   }finally{busy=false;}
  });
  const assertCurrent=F(function assertCurrent(){if(arguments.length!==0)fail();live();if(!claimed)fail();busy=true;

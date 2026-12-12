@@ -84,6 +84,7 @@ const SET_CONSTRUCTOR = Set;
 const SET_HAS = Set.prototype.has;
 const JSON_STRINGIFY = JSON.stringify;
 const IS_PROXY = utilTypes.isProxy;
+const IS_NATIVE_ERROR = utilTypes.isNativeError;
 
 export class ServiceCreditSqliteStoreError extends Error {
   constructor(code) {
@@ -290,6 +291,18 @@ function storeErrorCode(error) {
   } catch {
     return null;
   }
+}
+
+function isSqliteBusy(error) {
+  if (!IS_NATIVE_ERROR(error)) return false;
+  const code = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(error, 'code');
+  const resultCode = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(error, 'errcode');
+  if (!code || !OBJECT_HAS_OWN(code, 'value') || code.value !== 'ERR_SQLITE_ERROR'
+      || !resultCode || !OBJECT_HAS_OWN(resultCode, 'value')) return false;
+  const value = resultCode.value;
+  // Node preserves the extended SQLite result code. Its low byte is primary.
+  return NUMBER_IS_SAFE_INTEGER(value) && value >= 0 && value <= 0x7fff_ffff
+    && (value & 0xff) === 5;
 }
 
 function captureDataObject(value, requiredKeys, optionalKeys = []) {
@@ -855,7 +868,9 @@ function findLedgerRequest(ledgerState, grantId, requestId) {
   return findRequestRecord(ledgerState.requests, { grantId, requestId }, request => request);
 }
 
-function findDurableExecutionByRequest(executionState, grantId, requestId) {
+/** Finds the request in a validated execution snapshot. The caller must
+ * still match the request and expected revision in its own transaction. */
+export function findDurableExecutionByRequest(executionState, grantId, requestId) {
   return findRequestRecord(executionState.executions, { grantId, requestId }, execution => execution.request);
 }
 
@@ -1122,11 +1137,13 @@ export class ServiceCreditSqliteStore {
       before,
     );
     try {
+      // Schema and ledger validation need a committed snapshot. The eventual
+      // writer takes its own reservation when it actually changes the ledger.
       store.#runTransaction('openExisting', () => {
         store.#validateDatabase();
         store.#readLedger();
         return null;
-      });
+      }, 'BEGIN');
       store.#refreshIdentity();
       return store;
     } catch (error) {
@@ -1254,6 +1271,7 @@ export class ServiceCreditSqliteStore {
           executionState,
         });
       },
+      'BEGIN',
     ));
   }
 
@@ -1261,7 +1279,8 @@ export class ServiceCreditSqliteStore {
    * Reads one exact original request and its linked execution from one validated
    * compound revision. This is not admission or invocation permission: a missing
    * record never reserves credit, and this method never prepares or recovers work.
-   * Like the other store reads it uses BEGIN IMMEDIATE, not an OS-readonly handle.
+   * A deferred read transaction can use committed state while a peer holds
+   * the write reservation on the same ledger.
    */
   getOriginalRequestExecutionSnapshot(request) {
     if (arguments.length !== 1) {
@@ -1286,7 +1305,7 @@ export class ServiceCreditSqliteStore {
           input.requestId,
         );
         return receipt({ revision: physicalEnvelope.revision, request: original, execution });
-      });
+      }, 'BEGIN');
     });
   }
 
@@ -1393,6 +1412,17 @@ export class ServiceCreditSqliteStore {
     if (arguments.length !== 1) {
       failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
     }
+    return this.#prepareOrReadDurableExecution(options, false);
+  }
+
+  readDurableExecutionPreparation(options) {
+    if (arguments.length !== 1) {
+      failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+    }
+    return this.#prepareOrReadDurableExecution(options, true);
+  }
+
+  #prepareOrReadDurableExecution(options, readOnly) {
     return this.#runPublicOperation(() => {
       const input = captureDurableObject(options, [
         'expectedRevision',
@@ -1404,7 +1434,7 @@ export class ServiceCreditSqliteStore {
       if (!NUMBER_IS_SAFE_INTEGER(input.selectedDurationMs) || input.selectedDurationMs < 1) {
         failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
       }
-      const outcome = this.#runTransaction('prepareDurableExecution', () => {
+      const prepare = (inspectOnly) => {
         this.#validateDatabase();
         const previous = this.#readLedger();
         const { executionState, physicalEnvelope } = previous;
@@ -1449,6 +1479,8 @@ export class ServiceCreditSqliteStore {
             }),
           };
         }
+        const pending = hasNonterminalExecution(executionState);
+        if (inspectOnly && !pending) return null;
         if (input.selectedDurationMs > executionState.policy.maxDurationMs) {
           failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
         }
@@ -1461,7 +1493,7 @@ export class ServiceCreditSqliteStore {
         if (executionState.executions.length >= executionState.capacity) {
           failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
         }
-        if (hasNonterminalExecution(executionState)) {
+        if (pending) {
           throw fixedModelFailure('UNRESOLVED_EXECUTION');
         }
         const wallClockStartMs = this.#captureTrustedNow();
@@ -1498,8 +1530,26 @@ export class ServiceCreditSqliteStore {
             execution: prepared.execution,
           }),
         };
-      });
-      return outcome.result;
+      };
+      if (readOnly) {
+        const recorded = this.#runTransaction('readDurableExecutionPreparation', () => prepare(true), 'BEGIN');
+        if (recorded === null) failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
+        return recorded.result;
+      }
+      try {
+        return this.#runTransaction('prepareDurableExecution', () => prepare(false)).result;
+      } catch (error) {
+        if (storeErrorCode(error) !== 'SERVICE_CREDIT_STORE_PREPARATION_BUSY') throw error;
+        // BEGIN IMMEDIATE failed before any write. Use the committed
+        // snapshot to classify an existing original, pending work or a stale revision.
+        const recorded = this.#runTransaction(
+          'readDurableExecutionAfterBusyPreparation',
+          () => prepare(true),
+          'BEGIN',
+        );
+        if (recorded === null) throw error;
+        return recorded.result;
+      }
     });
   }
 
@@ -1852,13 +1902,15 @@ export class ServiceCreditSqliteStore {
   }
 
   load() {
+    // Recovery admission can read the last committed ledger under a peer's
+    // writer reservation, just like the subsequent exact original lookup.
     return this.#runPublicOperation(() => this.#runTransaction('load', () => {
       this.#validateDatabase();
       const { physicalEnvelope, ledgerStateJson } = this.#readLedger();
       return frozenSnapshot(publicEnvelopeFor(
         physicalEnvelope.revision, physicalEnvelope.ledgerState, ledgerStateJson,
       ));
-    }));
+    }, 'BEGIN'));
   }
 
   getMetadata() {
@@ -2286,7 +2338,7 @@ export class ServiceCreditSqliteStore {
     }
   }
 
-  #runTransaction(operation, body) {
+  #runTransaction(operation, body, begin = 'BEGIN IMMEDIATE') {
     this.#assertUsable();
     this.#assertFileIdentity();
     let transactionStarted = false;
@@ -2295,7 +2347,16 @@ export class ServiceCreditSqliteStore {
     let committed = false;
     try {
       this.#invokeHook('beforeBegin', operation, false);
-      this.#database.exec('BEGIN IMMEDIATE');
+      try {
+        this.#database.exec(begin);
+      } catch (error) {
+        if (operation === 'prepareDurableExecution' && begin === 'BEGIN IMMEDIATE'
+            && isSqliteBusy(error) && this.#database.isTransaction === false) {
+          this.#assertFileIdentity();
+          failStore('SERVICE_CREDIT_STORE_PREPARATION_BUSY');
+        }
+        throw error;
+      }
       transactionStarted = true;
       this.#invokeHook('afterBegin', operation, false);
       const value = body();

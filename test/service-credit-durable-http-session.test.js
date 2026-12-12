@@ -515,7 +515,7 @@ test('post-import dispatch poisoning cannot forge durable success or alter accou
   await session.close();
 });
 
-test('inherited toJSON poisoning cannot forge durable success response bytes or replay', async t => {
+test('inherited toJSON refuses admission without writes and clean requests still replay', async t => {
   const ledger = createLedger(t);
   const request = requestDescription(ledger.activeGrant.grantId, {
     requestId: 'request.session.to-json',
@@ -530,14 +530,8 @@ test('inherited toJSON poisoning cannot forge durable success response bytes or 
     Object.prototype,
     'toJSON',
   );
+  const before = ledger.store.load();
   let hookCalls = 0;
-  t.after(() => {
-    if (originalDescriptor === undefined) {
-      NATIVE_DELETE_PROPERTY(Object.prototype, 'toJSON');
-    } else {
-      NATIVE_DEFINE_PROPERTY(Object.prototype, 'toJSON', originalDescriptor);
-    }
-  });
   NATIVE_DEFINE_PROPERTY(Object.prototype, 'toJSON', {
     value() {
       hookCalls += 1;
@@ -547,6 +541,20 @@ test('inherited toJSON poisoning cannot forge durable success response bytes or 
     writable: true,
     configurable: true,
   });
+  let refused;
+  try {
+    refused = await exchange(session.handle, auth);
+  } finally {
+    if (originalDescriptor === undefined) {
+      NATIVE_DELETE_PROPERTY(Object.prototype, 'toJSON');
+    } else {
+      NATIVE_DEFINE_PROPERTY(Object.prototype, 'toJSON', originalDescriptor);
+    }
+  }
+  assert.equal(refused.statusCode, 503);
+  assert.deepEqual(parsed(refused), { error: 'service_unavailable' });
+  assert.equal(calls, 0);
+  assert.deepEqual(ledger.store.load(), before);
 
   const first = await exchange(session.handle, auth);
   assert.equal(first.statusCode, 200);
