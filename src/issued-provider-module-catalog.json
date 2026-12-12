@@ -2871,14 +2871,14 @@
     },
     {
       "path": "src/service-credit-zenon-funding-observer-sqlite-store.js",
-      "bytes": 87079,
-      "sha256": "5d8fe02de70503e5b8896b77c2cd7e7973575708e8475270fe7bce23b0c78246",
+      "bytes": 86942,
+      "sha256": "bd1cb8bcddacfbb01dba2225d8da94afdfae458edf04edf6057dc2be01b711f1",
       "format": "module"
     },
     {
       "path": "src/service-credit-zenon-funding-observer-state.js",
-      "bytes": 62029,
-      "sha256": "a8ea0975a8a4eef1d67e761d0599237d09f79571603ad0cf412d4b3230a3cf4e",
+      "bytes": 62417,
+      "sha256": "34226b1734385686549476fa7d3999f5f7f04cc6b93466cd611c24df4e97e1ec",
       "format": "module"
     },
     {

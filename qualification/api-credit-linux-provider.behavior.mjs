@@ -8,13 +8,16 @@ import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
-import { createZenonFundingObserverState, projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
+import { applyZenonFundingInclusionObservation, applyZenonFundingMomentumVersionLineage, applyZenonFundingObserverPage,
+  createZenonFundingObserverState, planZenonFundingObserverBackfill, projectZenonFundingObservationCandidate,
+  projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnteredRecord,
   createOfficialFundingPostOutcomeRecord } from '../src/official-funding-post-custody-record.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
-import { predictFixtureGrantIdentity, prepareSelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
+import { predictFixtureGrantIdentity, prepareSelectedObserver, replaySelectedObserver,
+  selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
 import { captureLinuxFixtureProofInputs } from './api-credit-linux-acceptance-preflight.mjs';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
@@ -139,10 +142,11 @@ check('provider-control-limits-fit-the-complete-start-activate-close-transcript'
   }
 });
 
-check('observer preparation matches the original intake record and preserves its storage key', async () => {
+check('observer preparation matches the original intake record and the first threshold from its raw replies', async () => {
   const fixtureInput = await fixture();
   const { offer, funding, serviceStore } = JSON.parse(fixtureInput.providerProfile);
-  const { terms, selection, resourceUrl, observerCatchUp } = funding;
+  const { terms, selection, resourceUrl } = funding;
+  const observerCatchUp = { maximumPageEntries: 2, maximumBackfillSpan: 2, maximumMembersPerMomentum: 1 };
   const scratch = '/synthetic';
   const transactionHash = 'c'.repeat(64);
   const commitment = (domain, value) => 'sha256:' + sha256Hex(domain + '\0' + canonicalJson(value));
@@ -167,10 +171,11 @@ check('observer preparation matches the original intake record and preserves its
     deriveFundingTerms: createFixedZenonFundingPolicy({ offer, selection, terms }) });
   const target = deriveZenonFundingObserverTarget({ offer, challenge, authorityProfile, resourceUrl,
     transactionHash, payer: selection.holderId });
-  const { observerRecordId, targetBindingDigest } = createZenonFundingObserverState({
+  const initial = createZenonFundingObserverState({
     observerPolicy, authorityGeneration, chainProfile, confirmationPolicy, target,
     checkpoint: bootstrapCheckpoint, catchUp: observerCatchUp,
   });
+  const { observerRecordId, targetBindingDigest } = initial;
   const recordKey = commitment('zenon-x402:funding-observer-sqlite-record-v3', {
     storeSchemaVersion: 3, observerRecordId, targetBindingDigest, authorityRecordDigest,
   });
@@ -187,15 +192,15 @@ check('observer preparation matches the original intake record and preserves its
     inclusionAuthorizationId: recordKey, bootstrapCheckpoint, sourcePolicyCommitment,
     unsignedFundingEvidenceDigest: commitment('zenon-x402:funding-provider-attestation-evidence-v1', unsignedFundingEvidence),
   };
-  function select(identity) {
+  function select(identity, reply = '{}', observerRevision = 2) {
     const attestationId = commitment('zenon-x402:funding-provider-attestation-id-v1', identity);
     return selectObserverPreparation({
-      providerProfile: canonicalJson({ offer, funding: { ...funding, authorityRecord: authorityText }, serviceStore }),
+      providerProfile: canonicalJson({ offer, funding: { ...funding, authorityRecord: authorityText, observerCatchUp }, serviceStore }),
       providerActivation: canonicalJson({ argument: { recordKey: identity.recordKey,
         observerFileName: `funding-observer-${transactionHash}.sqlite` } }),
       observerPreparation: canonicalJson({
-        version: 2, observations: [{ expectedRevision: 0, reply: '{}' }],
-        attestation: { observerRevision: 2, outboxRevision: 1,
+        version: 2, observations: [{ expectedRevision: 0, reply }],
+        attestation: { observerRevision, outboxRevision: 1,
           request: { ...identity, attestationId, unsignedFundingEvidence },
           envelope: { envelopeVersion: 1, attestationId, keyId, issuedAt: 1_000_000,
             validUntil: 1_000_030, signature: 'A'.repeat(86) } },
@@ -210,6 +215,61 @@ check('observer preparation matches the original intake record and preserves its
     assert.throws(() => select({ ...original, [field]: 'sha256:' + 'e'.repeat(64) }),
       /FIXTURE_OBSERVER_IDENTITY_MISMATCH/u, field);
   }
+
+  const momentumHash = unsignedFundingEvidence.inclusionEvidence.momentumHash;
+  const frontier = { height: 22, hash: 'e'.repeat(64) };
+  const members = [{ transactionId: target.transactionId, targetBindingDigest }];
+  const momentums = [
+    { height: 21, hash: momentumHash, previousHash: bootstrapCheckpoint.hash, members },
+    { ...frontier, previousHash: momentumHash, members: [] },
+  ];
+  const context = { observerRecordId, targetBindingDigest, authorityGeneration, chainProfile };
+  const { state: lineage } = applyZenonFundingMomentumVersionLineage({
+    state: initial, expectedRevision: 0, maxV1Height: 22, minV2Height: null,
+  });
+  const { plan: page } = planZenonFundingObserverBackfill({
+    state: lineage, expectedRevision: 1, ...context, source: {
+      status: 'AVAILABLE', frontier, checkpointHash: bootstrapCheckpoint.hash,
+    },
+  });
+  const { state: paged } = applyZenonFundingObserverPage({
+    state: lineage, expectedRevision: 1, plan: page, page: {
+      pageVersion: 1, ...context, planId: page.planId, startCheckpoint: bootstrapCheckpoint, frontier, entries: momentums,
+    },
+  });
+  const { state: included } = applyZenonFundingInclusionObservation({
+    state: paged, expectedRevision: 2, ...context, observation: { status: 'FOUND',
+      transactionId: target.transactionId, targetBindingDigest, momentumHeight: 21, momentumHash,
+      pageDigest: paged.catchUp.lastAppliedPage.pageDigest },
+  });
+  const candidate = projectZenonFundingObservationCandidate(included);
+  const matched = { ...original,
+    audienceDigest: commitment('zenon-x402:funding-provider-attestation-audience-v1', target),
+    candidateDigest: commitment('zenon-x402:funding-provider-attestation-candidate-v1', candidate),
+    inclusionAuthorizationId: candidate.inclusionAuthorizationId,
+  };
+  const chainIdentifier = Number(chainProfile.chainIdentifier);
+  const rawMomentum = ({ height, hash }, previousHash, content = []) => ({
+    version: 1, chainIdentifier, height, hash, previousHash, timestamp: height, content, data: '',
+    changesHash: '0'.repeat(64), producer: 'producer.fixture', publicKey: '', signature: '',
+  });
+  const checkpoint = rawMomentum(bootstrapCheckpoint, '0'.repeat(64));
+  const inBlock = rawMomentum(momentums[0], checkpoint.hash, [{ address: target.payer, hash: transactionHash, height: 1 }]);
+  const end = rawMomentum(frontier, inBlock.hash);
+  const reply = { checkpoint, frontier: end, momentums: { count: 2, list: [inBlock, end] }, inclusionMomentum: inBlock,
+    accountBlock: { version: 1, chainIdentifier, blockType: 2, hash: transactionHash, previousHash: '0'.repeat(64),
+      height: 1, momentumAcknowledged: bootstrapCheckpoint, address: target.payer, toAddress: target.payee,
+      amount: target.amount, tokenStandard: target.asset, fromBlockHash: '0'.repeat(64), fusedPlasma: 0, difficulty: 0,
+      data: Buffer.from(target.paymentIntentDigest.slice(7), 'hex').toString('base64'), nonce: '', publicKey: [], signature: [],
+      confirmationDetail: { numConfirmations: 2, momentumHeight: 21, momentumHash, momentumTimestamp: 21 },
+    },
+  };
+  assert.equal(replaySelectedObserver(select(matched, JSON.stringify(reply), 3)), undefined);
+  assert.throws(() => replaySelectedObserver(select(original, JSON.stringify(reply), 3)), /FIXTURE_OBSERVER_CANDIDATE_MISMATCH/u);
+  assert.throws(() => replaySelectedObserver(select(matched, JSON.stringify(reply), 4)), /OBSERVER_PREPARATION_UNKNOWN/u);
+  const changedBlock = { ...reply, accountBlock: { ...reply.accountBlock, amount: '6' } };
+  assert.throws(() => replaySelectedObserver(select(matched, JSON.stringify(changedBlock), 3)),
+    /OBSERVATION_PRODUCER_TARGET_MISMATCH/u);
 });
 
 check('linux-observer-preparation-requires-the-exact-request-and-known-close', () => {

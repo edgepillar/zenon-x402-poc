@@ -18,6 +18,7 @@ import {
   applyZenonFundingInclusionObservation,
   applyZenonFundingObserverPage,
   createZenonFundingObserverState,
+  deriveZenonFundingObserverCandidateDigests,
   deriveZenonFundingObserverStoreRecordKey,
   parseZenonFundingObserverState,
   planZenonFundingObserverBackfill,
@@ -55,8 +56,6 @@ const TABLE_SQL = 'CREATE TABLE zenon_funding_observer_state(singleton INTEGER P
 const INDEX_SQL = 'CREATE UNIQUE INDEX zenon_funding_observer_state_record_key ON zenon_funding_observer_state(record_key)';
 const ENVELOPE_DOMAIN = 'zenon-x402:funding-observer-sqlite-envelope-v3';
 const READY_ARTIFACT_DOMAIN = 'zenon-x402:funding-observer-ready-artifact-v1';
-const ATTESTATION_AUDIENCE_DOMAIN = 'zenon-x402:funding-provider-attestation-audience-v1';
-const ATTESTATION_CANDIDATE_DOMAIN = 'zenon-x402:funding-provider-attestation-candidate-v1';
 const ATTESTATION_EVIDENCE_DOMAIN = 'zenon-x402:funding-provider-attestation-evidence-v1';
 const ATTESTATION_ID_DOMAIN = 'zenon-x402:funding-provider-attestation-id-v1';
 const ATTESTATION_REQUEST_TYPE = 'zenon-funding-provider-attestation-request';
@@ -447,6 +446,7 @@ function requestForState(authority, recordKey, state) {
   if (candidate === null) return null;
   try {
     const target = state.target;
+    const { audienceDigest, candidateDigest } = deriveZenonFundingObserverCandidateDigests(target, candidate);
     const unsignedFundingEvidence = deepFreeze({
       evidenceVersion: 1,
       evidenceType: 'zenon-authenticated-funding-evidence',
@@ -491,10 +491,10 @@ function requestForState(authority, recordKey, state) {
       authorityRecordDigest: authority.authorityRecordDigest,
       generationCommitment: authority.authorityGeneration.generationCommitment,
       keyId: authority.keyId,
-      audienceDigest: hashCommitment(ATTESTATION_AUDIENCE_DOMAIN, target),
+      audienceDigest,
       observerRecordId: state.observerRecordId,
       targetBindingDigest: state.targetBindingDigest,
-      candidateDigest: hashCommitment(ATTESTATION_CANDIDATE_DOMAIN, candidate),
+      candidateDigest,
       inclusionAuthorizationId: candidate.inclusionAuthorizationId,
       bootstrapCheckpoint: cloneTrusted(authority.bootstrapCheckpoint),
       sourcePolicyCommitment: authority.sourcePolicyCommitment,

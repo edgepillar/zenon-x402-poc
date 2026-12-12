@@ -71,6 +71,12 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
     verifies the public envelope against the selected authority. Preparation
     repeats the identity check before opening the observer store.
 
+Before funding, the same observation decoder and transition ordering used by
+the SQLite-backed producer replay the retained replies against the initial
+state in memory. The resulting revision, inclusion and first-threshold
+commitments must match the attestation. The provider preparation stage still
+requires a matching prepared request and known close from the real store.
+
 The pure preflight uses the real non-DP bootstrap, command, service-wire,
 ready-query, original-checkpoint and recorded-result codecs before any TLS
 material or buyer credential is read. Using the verified attestation and the
@@ -170,7 +176,8 @@ schema. The actual opener also validates its retained signer/grant-query rows;
 the probe has no signing, record-retention or grant-query-write operation.
 
 Four current-owner guards bracket two complete spending loads and one retained
-signer read through the actual same-owned signer/age protocol. Both spending strings
+signer read through the actual same-owned signer/age protocol. That read also
+observes the retained grant query through the same owner. Both spending strings
 must be identical and pass the actual spending-history decoder and journal
 arithmetic. Exactly one SPENT row must bind the same payment ID, accepted
 network/asset/recipient/amount and preparation digest used by the real spending
@@ -183,6 +190,12 @@ The selected signer record must contain SIGNED_DATA for that same original.
 Its transaction hash, complete serialized checkpoint and all independent pins
 must equal the independently selected handoff checkpoint and commit pins. No byte or expectation is learned from actual child output or the database. An intent-only, missing,
 foreign or different signed original cannot qualify the clean scenario.
+
+The grant query must match the original payment ID, original digest, checkpoint
+and full query profile selected by the buyer commit. After the same owner reports
+close, the observation emits a SHA-256 digest of that row. The parent compares
+the digest across recovery. A missing or changed query withholds success, and
+an unknown query read follows the existing owner uncertainty rules.
 
 The actual V3 selector and signer/age owner perform the existing read, UTC-day,
 current-owner, revoke and close protocol. A read-only facade records only its
@@ -210,7 +223,13 @@ and `--output-fd`; it receives no credential or service-command input. Its
 same-original cached response must match the selected first response exactly.
 Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete
-provider-and-spending observation after recovery. An accepted native fixture,
+provider-and-spending observation after recovery. After both application
+owners report close, the parent records the device, inode and stable metadata
+of the four original SQLite files and any rollback journals. The same files
+and journal metadata must match before and after the keyless recovery and
+after the second observation. WAL or SHM sidecars cause refusal in this
+DELETE-journal scenario. The parent opens no additional SQLite handle for
+these boundary observations. An accepted native fixture,
 externally managed synthetic RPC and release evidence remain prerequisites.
 
 The accompanying provider fixture is pure codec DATA with deliberately invalid
@@ -270,7 +289,7 @@ ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
 modules, the shared module source guard, and the service command codec. Pin
 the fixed preflight, provider, ledger, spending, and signer contracts and
 probes, the negative and offer-refusal modules, the observer preparation entry
-and observation producer, and every source and package
+and observation producer and its shared core, and every source and package
 row in both catalogs, plus `package-lock.json`. The runner uses catalog rows from the bytes it just
 verified. Before launching Node it also checks each catalog's path, byte
 count and SHA-256 against its own CLI admission module. Each catalog must
@@ -314,9 +333,10 @@ within the observer store's supported range.
 
 Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed
-root must remain beneath this task's own scratch; operator data directories
-are refused. The four explicit FRESH database paths must be distinct and absent;
-the journal directory must be absent and the selected private observer root
+root must remain beneath this task's own scratch. The four FRESH database paths and their SQLite sidecar names must
+be distinct and absent. Recovery must select the original payer and service
+files, and signer inspection must select the original spending file. The journal directory
+must be absent and the selected private observer root
 empty. Bootstrap is 1-60000 ms; one total deadline of 1-120000 ms spans
 preflight, journal initialization, provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative

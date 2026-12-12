@@ -177,6 +177,98 @@ def dialogue(reply_count, activate=False, *, marker=CLOSED):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_selected_recovery_paths_bind_the_fresh_files_and_reserve_their_sidecar_names(self):
+        select = runpy.run_path(str(HARNESS))["fixture_paths"]
+        scratch = Path("/owned")
+        store_root = scratch / "stores"
+        payer, spending, service, intake = (str(store_root / name) for name in
+                                             ("payer.sqlite", "spending.sqlite", "service.sqlite", "intake.sqlite"))
+        observer = store_root / "observers"
+        private_directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=select.__globals__["os"].getuid())
+        provider = {"serviceStore": {"databasePath": service, "allowedRoot": str(store_root)},
+                    "intakeStore": {"databasePath": intake, "allowedRoot": str(store_root)},
+                    "funding": {"observerRoot": str(observer)},
+                    "journal": {"directory": str(store_root / "journal"), "allowedRoot": str(store_root)}}
+        run = {"configuration": {"storeOptions": {"databasePath": payer, "allowedRoot": str(store_root)}},
+               "spendingFile": {"storageProfile": {"databasePath": spending}, "allowedRoot": str(store_root)}}
+        recovery = {"payerOptions": {"databasePath": payer, "allowedRoot": str(store_root)},
+                    "backendOptions": {"databasePath": service}}
+        existing = {path: private_directory for path in (Path("/"), scratch, store_root, observer)}
+
+        def lstat(path):
+            if path not in existing:
+                raise FileNotFoundError(path)
+            return existing[path]
+
+        def fixture():
+            return {name: json.dumps(profile).encode() for name, profile in (
+                ("runProfile", run), ("providerProfile", provider), ("recoveryProfile", recovery),
+                ("signerProfile", {"spendingFile": run["spendingFile"]}),
+            )}
+
+        with patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
+                patch.object(Path, "iterdir", return_value=iter(())):
+            self.assertEqual(select(scratch, fixture()), tuple(map(Path, (payer, spending, service, intake))))
+            recovery["backendOptions"]["databasePath"] = str(scratch / "other.sqlite")
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            recovery["backendOptions"]["databasePath"] = service
+            for suffix in ("-journal", "-wal", "-shm"):
+                sidecar = Path(intake + suffix)
+                existing[sidecar] = SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)
+                with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+                del existing[sidecar]
+            provider["intakeStore"]["databasePath"] = service + "-journal"
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+
+    def test_recovery_file_observations_check_database_and_journal_identity_without_opening(self):
+        observe = runpy.run_path(str(HARNESS))["recovery_file_identities"]
+        os_port = observe.__globals__["os"]
+        scratch = Path("/owned")
+        paths = tuple(scratch / name for name in ("payer", "spending", "service", "intake"))
+        directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)
+        files = {path: SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=os_port.getuid(), st_nlink=1,
+                                       st_dev=1, st_ino=index, st_mtime_ns=100, st_ctime_ns=200, st_size=4096)
+                 for index, path in enumerate(paths, 10)}
+        journal = paths[0].with_name(paths[0].name + "-journal")
+
+        def lstat(path):
+            if path in (scratch, scratch.parent):
+                return directory
+            if path not in files:
+                raise FileNotFoundError(path)
+            return files[path]
+
+        with patch.object(Path, "lstat", autospec=True, side_effect=lstat), patch.object(os_port, "open") as opened:
+            baseline = observe(paths)
+            self.assertEqual(observe(paths), baseline)
+            for path in paths:
+                with self.subTest(path=path), patch.object(files[path], "st_ino", 99):
+                    self.assertNotEqual(observe(paths), baseline)
+            files[journal] = SimpleNamespace(**vars(files[paths[0]]))
+            files[journal].st_ino = 50
+            with_journal = observe(paths)
+            self.assertNotEqual(with_journal, baseline)
+            self.assertEqual(observe(paths), with_journal)
+            with patch.object(files[journal], "st_ctime_ns", 300):
+                self.assertNotEqual(observe(paths), with_journal)
+            for field, bad in (("st_ino", 10), ("st_dev", 2), ("st_nlink", 2), ("st_mode", stat.S_IFLNK | 0o777)):
+                with self.subTest(field=field), patch.object(files[journal], field, bad), self.assertRaises(ValueError):
+                    observe(paths)
+            for suffix in ("-wal", "-shm"):
+                sidecar = paths[1].with_name(paths[1].name + suffix)
+                files[sidecar] = files[journal]
+                with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                    observe(paths)
+                del files[sidecar]
+            del files[journal]
+            self.assertEqual(observe(paths), baseline)
+            with patch.object(directory, "st_mode", stat.S_IFLNK | 0o777), self.assertRaises(ValueError):
+                observe(paths)
+            opened.assert_not_called()
+
     def test_manifest_digest_precedes_source_fixture_and_process_admission(self):
         main = runpy.run_path(str(HARNESS))["main"]
         read = Mock(return_value=b'{"version":9}\n')
@@ -304,6 +396,7 @@ class ExchangeTests(unittest.TestCase):
                          "atomicSnapshot": False, "daySource": "RECORDED_HISTORY_ONLY",
                          "mayPrepareFunding": False, "mayDispatchService": False},
             "signer": {"status": "SIGNED_HISTORY_OBSERVATION_MATCHED", "sharedExistingFileOwner": True,
+                       "grantQueryRecordSha256": "e" * 64,
                        "storeCloseReturned": True, "existingFileProfile": "GRANT_RECOVERY_V1",
                        "agePolicyCheckedByOwner": True, "authority": "NONE", "mayStartPayment": False,
                        "automaticRetry": False, "maySignPayment": False, "mayDispatchFunding": False,
@@ -326,6 +419,7 @@ class ExchangeTests(unittest.TestCase):
                 ("payerHistory", "requests", 99),
                 ("payerHistory", "ownerEpoch", True),
                 ("payerHistory", "storeCloseReturned", False),
+                ("signer", "grantQueryRecordSha256", "invalid"),
             ):
                 with self.subTest(record=record, field=field):
                     expected = receipt[record][field]
@@ -333,6 +427,9 @@ class ExchangeTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         stage(*inputs)
                     receipt[record][field] = expected
+            del receipt["signer"]["grantQueryRecordSha256"]
+            with self.assertRaises(ValueError):
+                stage(*inputs)
 
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
@@ -734,7 +831,7 @@ class ExchangeTests(unittest.TestCase):
             "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PREFLIGHT", "CONTRACT", "LEDGER_CONTRACT",
             "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
-            "OBSERVER_PREPARATION", "OBSERVATION_PRODUCER",
+            "OBSERVER_PREPARATION", "OBSERVATION_PRODUCER", "OBSERVATION_PRODUCER_CORE",
         )]
         supplements = ["package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
         names.extend(supplements)
@@ -783,6 +880,7 @@ class ExchangeTests(unittest.TestCase):
             scope["verify_sources"](Path("/repo"), pins)
             self.assertEqual(read_counts, dict.fromkeys(sources, 1))
             for missing in (scope["ACCEPTANCE_ENTRY"], scope["OBSERVER_PREPARATION"], scope["OBSERVATION_PRODUCER"],
+                            scope["OBSERVATION_PRODUCER_CORE"],
                             *supplements, package_entry):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
                     scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])
