@@ -364,11 +364,15 @@ total command and reply bytes must fit the selected buyer limits. Line sizes
 exclude the framing LF and totals include it. Recovery uses its separate
 4 KiB cap. The runner also checks the deferred receipt placeholders for
 service and recovery. The total deadline must leave time
-beyond the funding allowance and service admission pause. The Node preflight
-checks canonical encoding and fixture semantics. Before starting the public-offer refusal probe,
-the parent checks that the attestation and purchase remain usable for the
-selected funding allowance and that the parent budget still covers the
-funding, pause and any selected retained funding observation. It checks
+beyond the funding allowance and service admission pause. The file check also
+rejects a declared purchase or attestation window that cannot fit the
+requested timing even at the earliest permitted start. This check uses the
+fixture times. Node preflight validates canonical encoding and fixture
+semantics and must return the same timing fields. Before starting the
+public-offer refusal probe, the parent checks that the attestation and
+purchase remain usable for the selected funding allowance and that the parent
+budget still covers the funding, pause and any selected retained funding
+observation. It checks
 funding admission again before starting RPC and before reading the buyer
 credential. The loader, libraries and Node version still
 require runtime evidence. The file check reads metadata only for the buyer

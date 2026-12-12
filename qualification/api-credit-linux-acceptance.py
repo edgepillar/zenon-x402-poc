@@ -1032,6 +1032,20 @@ def capture_funding_window(window):
     return window
 
 
+def read_fixture_funding_window(run_profile, provider_profile, observer_preparation):
+    purchase = json.loads(run_profile["purchaseExpectationJson"], object_pairs_hook=unique_json_members)
+    authority = json.loads(provider_profile["funding"]["authorityRecord"], object_pairs_hook=unique_json_members)
+    observer = json.loads(observer_preparation, object_pairs_hook=unique_json_members)
+    envelope = observer["attestation"]["envelope"]
+    return capture_funding_window({
+        "purchaseExpiresAtMs": purchase["terms"]["expiresAt"],
+        "issuedAtSeconds": envelope["issuedAt"],
+        "validUntilSeconds": envelope["validUntil"],
+        "maximumFutureSkewSeconds": authority["maximumFutureSkewSeconds"],
+        "maximumInitialAgeSeconds": authority["maximumInitialAgeSeconds"],
+    })
+
+
 def funding_window_covers_budget(window, now_ms, budget_ms, service_pause_ms=0):
     now_seconds = now_ms // 1000
     through_ms = now_ms + budget_ms
@@ -1477,7 +1491,8 @@ def main(mark_stage=lambda _stage: None):
     mark_stage("FIXTURE_FILES")
     data, recovery_files = read_fixture_inputs(scratch, manifest["fixturePins"])
     mark_stage("FIXTURE_INPUTS")
-    run_profile = json.loads(data["runProfile"])
+    run_profile = json.loads(data["runProfile"], object_pairs_hook=unique_json_members)
+    provider_profile = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members)
     funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
     require(type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
     funding_and_pause_ms = funding_budget_ms + BUYER_SERVICE_PAUSE_MS
@@ -1488,6 +1503,10 @@ def main(mark_stage=lambda _stage: None):
         reserved_ms += observer_budget_ms
         retained_funding_reserved_ms = reserved_ms
     require(manifest["totalMs"] > reserved_ms)
+    funding_window = read_fixture_funding_window(run_profile, provider_profile, data["observerPreparation"])
+    # Any later start can only reduce the remaining purchase and attestation time.
+    earliest_start_ms = max(0, funding_window["issuedAtSeconds"] - funding_window["maximumFutureSkewSeconds"]) * 1000
+    require(funding_window_covers_budget(funding_window, earliest_start_ms, funding_budget_ms, BUYER_SERVICE_PAUSE_MS))
     preflight_inputs = {name: data[name] for name in CAPS}
     payload = encode_preflight_payload(preflight_inputs)
     commands, expected = capture_buyer_transcript(data, run_profile["limits"])
@@ -1533,7 +1552,7 @@ def main(mark_stage=lambda _stage: None):
             and preflight["observerCandidateMatched"] is True
             and preflight["rpcSelection"]["status"] == "RPC_SELECTION_MATCHED"
             and preflight["rpcSelection"]["rpcFixturePin"] == manifest["fixturePins"]["rpcFixture"])
-    max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]
+    max_provider_state = provider_profile["serviceStore"]["maxStateBytes"]
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)
             and preflight["afterBuyerReply"] == FUNDING_SUBMIT_INDEX
@@ -1558,9 +1577,7 @@ def main(mark_stage=lambda _stage: None):
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
-    purchase = json.loads(run_profile["purchaseExpectationJson"])
-    funding_window = capture_funding_window(preflight["fundingWindow"])
-    require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"])
+    require(capture_funding_window(preflight["fundingWindow"]) == funding_window)
     # The real fixed CLI must reject the changed public offer before the
     # provider starts and before this parent reads TLS or credential material.
     mark_stage("OFFER_REFUSAL_INPUTS")
