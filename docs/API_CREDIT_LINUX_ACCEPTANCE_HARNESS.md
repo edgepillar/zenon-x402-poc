@@ -328,8 +328,11 @@ Use the Node version specified by the selected workflow when reproducing hosted 
 
 The automatic integration workflow selects one contention round, durable
 SQLite and loopback tests, and the recovery contract checks for PRs to
-`main` and pushes to `main`. PR jobs select the GitHub merge commit. They
-also run on PR edits so retargeting to `main` triggers the checks. The
+`main` and pushes to `main`. PR jobs select the GitHub merge commit. Each
+job verifies that its two parents match the event base and head in that
+order before running its tests. The verdict includes those revision IDs
+and the tested merge revision. The jobs also run on PR edits so retargeting
+to `main` triggers the checks. The
 recovery job installs no project dependencies and checks the source tree
 before and after the run.
 

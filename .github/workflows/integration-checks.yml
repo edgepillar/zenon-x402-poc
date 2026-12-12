@@ -9,6 +9,15 @@ on:
       profile:
         required: true
         type: string
+      verify_pull_request_parents:
+        type: boolean
+        default: false
+      pr_base_revision:
+        type: string
+        default: ''
+      pr_head_revision:
+        type: string
+        default: ''
       stress_after_durable:
         type: boolean
         default: false
@@ -25,6 +34,9 @@ permissions:
 
 env:
   SOURCE_REVISION: ${{ inputs.source_revision }}
+  VERIFY_PR_PARENTS: ${{ inputs.verify_pull_request_parents }}
+  PR_BASE_REVISION: ${{ inputs.pr_base_revision }}
+  PR_HEAD_REVISION: ${{ inputs.pr_head_revision }}
 
 jobs:
   ownership-smoke:
@@ -53,12 +65,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          tree=$(bash scripts/test-native-integration.sh source-tree)
           version=$(node --version)
           test "$version" = 'v24.19.0'
           worktree=$(git status --porcelain=v1 --untracked-files=all --ignored=matching)
           test -z "$worktree"
-          tree=$(git rev-parse 'HEAD^{tree}')
           printf 'source-head=%s\nsource-tree=%s\nnode=%s\n' "$SOURCE_REVISION" "$tree" "$version"
           printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
 
@@ -115,11 +126,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          tree=$(bash scripts/test-native-integration.sh source-tree)
           test "$(node --version)" = 'v24.19.0'
           worktree=$(git status --porcelain=v1 --untracked-files=all --ignored=matching)
           test -z "$worktree"
-          tree=$(git rev-parse 'HEAD^{tree}')
           printf 'source-head=%s\nsource-tree=%s\nnode=%s\npython=%s\n' \
             "$SOURCE_REVISION" "$tree" "$(node --version)" "$(python3 --version)"
           printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
@@ -174,13 +184,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          tree=$(bash scripts/test-native-integration.sh source-tree)
           test "$(node --version)" = 'v24.19.0'
           worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching)
           test -z "$worktree"
           tracked_dependencies=$(git ls-files -- node_modules)
           test -z "$tracked_dependencies"
-          tree=$(git rev-parse 'HEAD^{tree}')
           printf 'source-head=%s\nsource-tree=%s\nnode=%s\n' "$SOURCE_REVISION" "$tree" "$(node --version)"
           printf 'source_tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
           scratch=$(mktemp -d "${RUNNER_TEMP:?}/x402-integration.XXXXXX")

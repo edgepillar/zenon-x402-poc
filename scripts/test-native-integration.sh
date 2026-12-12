@@ -2,11 +2,35 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {test [NODE_OPTIONS] FILE...|sqlite-store|contention-smoke|contention|recovery-contracts|demos}' >&2
+  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {source-tree|test [NODE_OPTIONS] FILE...|sqlite-store|contention-smoke|contention|recovery-contracts|demos}' >&2
   exit 2
 }
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+verify_source_tree() {
+  local parents
+  if [[ $(git rev-parse HEAD) != "${SOURCE_REVISION:?}" ]]; then
+    printf '%s\n' 'The checkout does not match the selected integration revision.' >&2
+    return 1
+  fi
+  if [[ ${VERIFY_PR_PARENTS:?} == true ]]; then
+    if [[ ! ${PR_BASE_REVISION:-} =~ ^[0-9a-f]{40}$ || ! ${PR_HEAD_REVISION:-} =~ ^[0-9a-f]{40}$ ]]; then
+      printf '%s\n' 'Automatic PR integration requires both event revision IDs.' >&2
+      return 1
+    fi
+    # Read raw headers because shallow Git history omits the merge parents.
+    parents=$(git cat-file commit "$SOURCE_REVISION" | awk '/^$/ { body=1 } !body && /^parent / { print $2 }')
+    if [[ $parents != "$PR_BASE_REVISION"$'\n'"$PR_HEAD_REVISION" ]]; then
+      printf '%s\n' 'The integration revision does not merge the event base and head.' >&2
+      return 1
+    fi
+  elif [[ $VERIFY_PR_PARENTS != false ]]; then
+    printf '%s\n' 'The integration source verification mode must be true or false.' >&2
+    return 1
+  fi
+  git rev-parse 'HEAD^{tree}'
+}
 
 run_required_demo() {
   local entry=$1
@@ -201,6 +225,10 @@ run_required_contention() {
 }
 
 case ${1:-} in
+  source-tree)
+    [[ $# == 1 ]] || usage
+    verify_source_tree
+    ;;
   test)
     shift
     (( $# > 0 )) || usage

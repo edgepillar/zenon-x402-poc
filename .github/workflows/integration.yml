@@ -23,6 +23,9 @@ jobs:
     with:
       source_revision: ${{ github.sha }}
       profile: automatic
+      verify_pull_request_parents: ${{ github.event_name == 'pull_request' }}
+      pr_base_revision: ${{ github.event.pull_request.base.sha || '' }}
+      pr_head_revision: ${{ github.event.pull_request.head.sha || '' }}
       stress_after_durable: ${{ github.event_name == 'push' }}
 
   integration-verdict:
@@ -38,6 +41,8 @@ jobs:
         env:
           CHECK_RESULT: ${{ needs.merge-candidate.result }}
           SOURCE_REVISION: ${{ github.sha }}
+          PR_BASE_REVISION: ${{ github.event.pull_request.base.sha || '' }}
+          PR_HEAD_REVISION: ${{ github.event.pull_request.head.sha || '' }}
           OWNERSHIP_TREE: ${{ needs.merge-candidate.outputs.ownership_tree }}
           RECOVERY_TREE: ${{ needs.merge-candidate.outputs.recovery_tree }}
           DURABLE_TREE: ${{ needs.merge-candidate.outputs.durable_tree }}
@@ -48,4 +53,7 @@ jobs:
             printf '%s\n' 'Automatic integration requires three completed checks of the same source tree.' >&2
             exit 1
           fi
-          printf 'verified-source-head=%s\nverified-source-tree=%s\n' "$SOURCE_REVISION" "$OWNERSHIP_TREE"
+          printf 'verified-source-revision=%s\nverified-source-tree=%s\n' "$SOURCE_REVISION" "$OWNERSHIP_TREE"
+          if [[ -n $PR_BASE_REVISION && -n $PR_HEAD_REVISION ]]; then
+            printf 'verified-pr-base=%s\nverified-pr-head=%s\n' "$PR_BASE_REVISION" "$PR_HEAD_REVISION"
+          fi
