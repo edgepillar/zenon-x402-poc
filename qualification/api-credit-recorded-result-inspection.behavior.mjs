@@ -41,6 +41,25 @@ check('recorded-inspection-lost-local-response-returns-only-backend-cache-and-ke
  assert.equal(v.resultAvailable,true);assert.equal(v.responseJson,null);assert.equal(v.source,'BACKEND_CACHE');assert.equal(v.localReconciliationRequired,true);
  assert.equal(v.status,'CLIENT_RECONCILIATION_REQUIRED');assert.equal(r.local.uncertainty.submission,true);assert.equal(r.local.responseObservation,null);powerless(v);unchanged(r,before);
 });
+check('recorded-inspection-backend-cache-requires-reconciliation-without-local-intent-or-uncertainty', async () => {
+  const r = await fixture(), before = JSON.stringify(r.model.exportState());
+  r.local = F({ ...r.local, dispatchIntent: null, responseObservation: null, responseStatus: 'NOT_OBSERVED' });
+  assert.equal(r.local.funding.status, 'BOUND');
+  assert.equal(r.local.funding.ambiguityLatched, false);
+  assert.ok(Object.values(r.local.uncertainty).every(value => value === false));
+
+  const value = await r.run();
+  assert.equal(value.backendStatus, 'CACHED_SUCCESS');
+  assert.equal(value.status, 'CLIENT_RECONCILIATION_REQUIRED');
+  assert.equal(value.localReconciliationRequired, true);
+  assert.equal(value.source, 'BACKEND_CACHE');
+  assert.equal(value.responseJson, null);
+  assert.equal(value.cachedResult.resultCode, r.model.getRequest(r.key).cachedResult.resultCode);
+  assert.throws(() => output(F({ ...value, status: 'CACHED_SUCCESS', localReconciliationRequired: false })));
+  assert.equal(r.backendReads, 1);
+  powerless(value);
+  unchanged(r, before);
+});
 check('recorded-inspection-unauthorized-backend-never-releases-even-an-existing-local-response',async()=>{
  const r=await fixture({backendStatus:'UNAUTHORIZED'}),v=await r.run();assert.equal(v.backendStatus,'UNAUTHORIZED');assert.equal(v.resultAvailable,false);
  assert.equal(v.cachedResult,null);assert.equal(v.responseJson,null);assert.equal(v.source,'NONE');powerless(v);
@@ -97,6 +116,7 @@ check('recorded-inspection-unknown-execution-or-conflicting-cache-cannot-become-
 });
 check('recorded-inspection-local-response-must-match-backend-code-and-funding-context',async()=>{
  const r=await fixture(),v=r.observation(),m=r.manifest(),response=v.local.responseObservation;
+ assert.throws(()=>project(F({...v,local:F({...v.local,responseObservation:null})}),m));
  for(const edit of [{resultCode:'different'},{paymentHash:'f'.repeat(64)},{fundingRevision:99},{network:'zenon:foreign'},
   {fundingResourceUrl:'https://foreign.example.test/funding'},{responseJson:' {"ok":true,"resultCode":"different"}'},{deliveryConfirmed:true}])
   assert.throws(()=>project(F({...v,local:F({...v.local,responseObservation:F({...response,...edit})})}),m));

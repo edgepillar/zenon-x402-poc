@@ -308,7 +308,7 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
     bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
     observed = json.loads(checked(outdir / (stage + ".stdout.private.json"), 4096, True))
     selection_digest = expectation["signerSelectionDigest"]
-    require(observed["version"] == 5 and observed["status"] == "LEDGER_INTAKE_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
+    require(observed["version"] == 6 and observed["status"] == "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
             and observed["selectionDigest"] == selection_digest
             and observed["providerSelectionDigest"] == expectation["providerSelectionDigest"]
             and observed["snapshotAtomicAcrossStores"] is False and observed["authority"] == "NONE")
@@ -330,6 +330,15 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
             and ledger["requests"] == ledger["successfulExecutions"] == 100
             and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True)
+    payer = observed["payerHistory"]
+    require(type(payer) is dict and set(payer) == {"status", "requests", "fundingCheckpointSha256",
+            "historyDigest", "ownerEpoch", "storeCloseReturned", "authority"})
+    require(payer["status"] == "PAYER_REQUEST_HISTORY_MATCHED" and type(payer["requests"]) is int
+            and payer["requests"] == ledger["requests"] and payer["storeCloseReturned"] is True
+            and payer["authority"] == "NONE" and type(payer["ownerEpoch"]) is int
+            and 1 <= payer["ownerEpoch"] <= 9007199254740991
+            and payer["fundingCheckpointSha256"] == expectation["fundingCheckpointSha256"]
+            and type(payer["historyDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", payer["historyDigest"]))
     require(spending["status"] == "SPENDING_OBSERVATION_MATCHED" and spending["selectionDigest"] == selection_digest
             and spending["budgetSelectionDigest"] == expectation["budgetSelectionDigest"]
             and spending["storeCloseReturned"] is True and spending["authority"] == "NONE"
@@ -767,10 +776,12 @@ def main():
         provider.dispose()
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
     ledger_payload = json.dumps({k: data[k].decode("utf-8") for k in PROVIDER_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
-    original_pins = json.loads(data["commands"].splitlines()[3])["input"]["originalPayment"]["expectedPins"]
+    original = json.loads(data["commands"].splitlines()[3])["input"]["originalPayment"]
+    original_pins = original["expectedPins"]
     ledger_expectation = dict(signerSelectionDigest=preflight["signerSelectionDigest"],
                               providerSelectionDigest=preflight["providerSelectionDigest"],
                               budgetSelectionDigest=preflight["budgetSelectionDigest"],
+                              fundingCheckpointSha256=pin(original["serializedCheckpoint"].encode("utf-8"))["sha256"],
                               transactionHash=original_pins["binding"]["paymentHash"],
                               purchaseRequirementsSha256=original_pins["digests"]["paymentRequirements"],
                               paymentPayloadSha256=original_pins["digests"]["paymentPayload"])
@@ -784,13 +795,13 @@ def main():
     after = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after)
-    save(outdir / "result.private.json", {"version": 8, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
-         "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakeSpendingAndSignerObservation": after,
+    save(outdir / "result.private.json", {"version": 9, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
+         "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakePayerSpendingAndSignerObservation": after,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,
          "changedOfferAcceptance": "NOT_ESTABLISHED", "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
          "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED"})
-    print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
+    print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import { openServiceCreditCustodiedSqliteHttpClientV3 } from './service-credit-c
 import { openServiceCreditCustodiedSqliteHttpClientV4 } from './service-credit-custodied-sqlite-http-client.js';
 import { openServiceCreditCustodiedSqliteHttpClientV5 } from './service-credit-custodied-sqlite-http-client.js';
 import { openServiceCreditCustodiedSqliteHttpClientV6 } from './service-credit-custodied-sqlite-http-client.js';
+import { openServiceCreditCustodiedSqliteHistoryV6 } from './service-credit-custodied-sqlite-http-client.js';
 import { openServiceCreditCustodiedSqliteRecoveryReaderV5 } from './service-credit-custodied-sqlite-recovery-reader.js';
 import { openServiceCreditCustodiedSqliteRecoveryReaderV6 } from './service-credit-custodied-sqlite-recovery-reader.js';
 import { createServiceCreditBackendOriginalOutcomeReader } from './service-credit-backend-original-outcome-reader.js';
@@ -264,6 +265,12 @@ export async function openServiceCreditCustodiedSqliteBackendRecoveryClientV6(op
   return openOwnedBackendClient(options, false, false, true, true, true);
 }
 
+/** Inspect the selected original through the existing guarded V6 query. */
+export async function openServiceCreditCustodiedSqliteBackendRecordedResultClientV6(options) {
+  if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
+  return openOwnedBackendClient(options, false, false, true, true, true, true);
+}
+
 export async function openServiceCreditCustodiedSqliteBackendClientV6(options) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
   return openOwnedBackendClient(options, true, false, true, true, true);
@@ -392,7 +399,8 @@ export async function openServiceCreditCustodiedSqliteBackendRecoveryConsumerV6(
 }
 
 async function openOwnedBackendClient(options, serviceDispatchEnabled, sequentialEnabled = false,
-  persistentCustody = false, responseObservationEnabled = false, originalPaymentCheckpointEnabled = false) {
+  persistentCustody = false, responseObservationEnabled = false, originalPaymentCheckpointEnabled = false,
+  inspectionOnly = false) {
   let client = null, backend = null, config = null;
   try {
     config = exact(options, serviceDispatchEnabled ? SQLITE_DISPATCH_FIELDS : SQLITE_FIELDS);
@@ -402,7 +410,8 @@ async function openOwnedBackendClient(options, serviceDispatchEnabled, sequentia
     }
     const selectedGrantId = KEY({ grantId: config.selectedGrantId, requestId: 'scope' }).grantId;
     backend = CREATE_BACKEND({ store: config.backendStore, admittedGrantId: selectedGrantId });
-    const OPEN = originalPaymentCheckpointEnabled ? OPEN_SQLITE_CLIENT_V6
+    const OPEN = inspectionOnly ? openServiceCreditCustodiedSqliteHistoryV6
+      : originalPaymentCheckpointEnabled ? OPEN_SQLITE_CLIENT_V6
       : responseObservationEnabled ? OPEN_SQLITE_CLIENT_V5
       : persistentCustody ? OPEN_SQLITE_CLIENT_V4 : OPEN_SQLITE_CLIENT;
     client = OPEN({
