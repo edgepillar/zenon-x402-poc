@@ -21,12 +21,11 @@ try {
   const selection = envelope.selection, deadline = started + BigInt(envelope.maximumOpenMs) * 1000000n;
   const requireOpening = Object.freeze(() => { if (process.hrtime.bigint() > deadline) throw new TypeError('OPENING_EXPIRED'); });
   requireOpening();
-  // Fixed actual store import, after complete EOF and pure fixture admission.
-  // openExisting uses real transactions; this is not a readOnly SQL handle.
+  // Fixed read-only store import, after complete EOF and pure fixture admission.
   const { ServiceCreditSqliteStore } = await import('../src/service-credit-sqlite-store.js');
   const options = apiCreditSignerAcceptanceLedgerOptions(selection);
   requireOpening();
-  const store = ServiceCreditSqliteStore.openExisting({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
+  const store = ServiceCreditSqliteStore.openExistingReadOnly({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
   const ledger = readApiCreditSignerAcceptanceProviderLedger(selection, Object.freeze({
     snapshot: () => {
       requireOpening();

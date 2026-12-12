@@ -102,7 +102,8 @@ async function inspectCaptured(manifest, proof, serializedCheckpoint, requireOpe
   const { openServiceCreditCustodiedSqliteBackendRecoveryClientV6,
     openServiceCreditCustodiedSqliteBackendRecordedResultClientV6 } = await import('./service-credit-custodied-backend-recovery-client.js');
   requireServiceCreditRecoveryOpeningReceipt(requireOpening(), 'MODULES');
-  const OPEN_BACKEND = ServiceCreditSqliteStore.openExisting, CLOSE_BACKEND = ServiceCreditSqliteStore.prototype.close;
+  const OPEN_BACKEND = recorded ? ServiceCreditSqliteStore.openExistingReadOnly : ServiceCreditSqliteStore.openExisting;
+  const CLOSE_BACKEND = ServiceCreditSqliteStore.prototype.close;
   const openPayer = recorded ? openServiceCreditCustodiedSqliteBackendRecordedResultClientV6
     : openServiceCreditCustodiedSqliteBackendRecoveryClientV6;
   // The inspection owner checks the receipt immediately before each opener.

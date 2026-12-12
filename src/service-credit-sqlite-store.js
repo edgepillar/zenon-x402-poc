@@ -358,7 +358,7 @@ function captureHooks(input) {
   return Object.freeze({ ...value });
 }
 
-function captureConfiguration(options) {
+function captureConfiguration(options, readOnly = false) {
   const value = captureDataObject(options, [
     'databasePath',
     'allowedRoot',
@@ -370,7 +370,7 @@ function captureConfiguration(options) {
     'maxOffers',
     'maxGrants',
     'maxRequests',
-    'testHooks',
+    ...(readOnly ? [] : ['testHooks']),
   ]);
   if (
     typeof value.databasePath !== 'string'
@@ -606,16 +606,17 @@ function inspectHotJournal(configuration, uid) {
   }
 }
 
-function openDatabase(configuration, before, creating) {
+function openDatabase(configuration, before, creating, readOnly = false) {
   let database;
   try {
     if (!creating) rejectWalSidecars(configuration);
     const hotJournal = !creating && inspectHotJournal(configuration, process.getuid());
+    if (readOnly && hotJournal) failStore('SERVICE_CREDIT_STORE_UNSAFE_FILE');
     database = new DatabaseSync(configuration.databasePath, {
       allowExtension: false,
       enableDoubleQuotedStringLiterals: false,
       enableForeignKeyConstraints: true,
-      readOnly: false,
+      readOnly,
       timeout: configuration.busyTimeoutMs,
     });
     const after = lstatSync(configuration.databasePath, { bigint: true });
@@ -625,7 +626,7 @@ function openDatabase(configuration, before, creating) {
     ) {
       failStore('SERVICE_CREDIT_STORE_UNSAFE_FILE');
     }
-    configureConnection(database, configuration.busyTimeoutMs, creating);
+    configureConnection(database, configuration.busyTimeoutMs, creating, readOnly);
     return database;
   } catch (error) {
     try { database?.close(); } catch {}
@@ -644,7 +645,7 @@ function pragmaValue(database, sql, field) {
   return row?.[field];
 }
 
-function configureConnection(database, busyTimeoutMs, creating) {
+function configureConnection(database, busyTimeoutMs, creating, readOnly) {
   try {
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
     const journal = pragmaValue(
@@ -658,14 +659,15 @@ function configureConnection(database, busyTimeoutMs, creating) {
     database.exec('PRAGMA trusted_schema = OFF');
     database.exec('PRAGMA recursive_triggers = OFF');
     if (process.platform === 'darwin') database.exec('PRAGMA fullfsync = ON');
-    assertConnectionSettings(database, busyTimeoutMs);
+    if (readOnly) database.exec('PRAGMA query_only = ON');
+    assertConnectionSettings(database, busyTimeoutMs, readOnly);
   } catch (error) {
     const code = storeErrorCode(error);
     throw storeFailure(code ?? 'SERVICE_CREDIT_STORE_CONFIGURATION_FAILED');
   }
 }
 
-function assertConnectionSettings(database, busyTimeoutMs) {
+function assertConnectionSettings(database, busyTimeoutMs, readOnly) {
   try {
     if (
       pragmaValue(database, 'PRAGMA journal_mode', 'journal_mode') !== 'delete'
@@ -674,6 +676,7 @@ function assertConnectionSettings(database, busyTimeoutMs) {
       || pragmaValue(database, 'PRAGMA foreign_keys', 'foreign_keys') !== 1
       || pragmaValue(database, 'PRAGMA trusted_schema', 'trusted_schema') !== 0
       || pragmaValue(database, 'PRAGMA recursive_triggers', 'recursive_triggers') !== 0
+      || (readOnly && pragmaValue(database, 'PRAGMA query_only', 'query_only') !== 1)
       || (
         process.platform === 'darwin'
         && pragmaValue(database, 'PRAGMA fullfsync', 'fullfsync') !== 1
@@ -1089,17 +1092,19 @@ export class ServiceCreditSqliteStore {
   #database;
   #configuration;
   #identity;
+  #readOnly;
   #closed = false;
   #quarantined = false;
   #operationActive = false;
   #callbackActive = false;
   #callbackReentryAttempted = false;
 
-  constructor(token, configuration, database, identity) {
+  constructor(token, configuration, database, identity, readOnly = false) {
     if (token !== CONSTRUCTOR_TOKEN) failStore('SERVICE_CREDIT_STORE_INVALID_CONFIGURATION');
     this.#configuration = configuration;
     this.#database = database;
     this.#identity = identity;
+    this.#readOnly = readOnly;
   }
 
   static create(options) {
@@ -1126,19 +1131,29 @@ export class ServiceCreditSqliteStore {
   }
 
   static openExisting(options) {
-    const configuration = captureConfiguration(options);
+    return ServiceCreditSqliteStore.#openExisting(options, false);
+  }
+
+  /** Read a stopped V2 ledger without opening a SQLite writer or recovering a journal. */
+  static openExistingReadOnly(options) {
+    return ServiceCreditSqliteStore.#openExisting(options, true);
+  }
+
+  static #openExisting(options, readOnly) {
+    const configuration = captureConfiguration(options, readOnly);
     const boundary = validatePathBoundary(configuration);
     const before = inspectExistingDatabaseFile(configuration, boundary);
-    const database = openDatabase(configuration, before, false);
+    const database = openDatabase(configuration, before, false, readOnly);
     const store = new ServiceCreditSqliteStore(
       CONSTRUCTOR_TOKEN,
       configuration,
       database,
       before,
+      readOnly,
     );
     try {
-      // Schema and ledger validation need a committed snapshot. The eventual
-      // writer takes its own reservation when it actually changes the ledger.
+      // Validate either handle against a committed snapshot. A writable
+      // handle takes its reservation only when an operation needs one.
       store.#runTransaction('openExisting', () => {
         store.#validateDatabase();
         store.#readLedger();
@@ -2297,7 +2312,7 @@ export class ServiceCreditSqliteStore {
 
   #validateDatabase(expectedVersion = SERVICE_CREDIT_SQLITE_SCHEMA_VERSION) {
     try {
-      assertConnectionSettings(this.#database, this.#configuration.busyTimeoutMs);
+      assertConnectionSettings(this.#database, this.#configuration.busyTimeoutMs, this.#readOnly);
       const integrityRows = this.#database.prepare('PRAGMA integrity_check').all();
       if (
         integrityRows.length !== 1
@@ -2358,6 +2373,7 @@ export class ServiceCreditSqliteStore {
 
   #runTransaction(operation, body, begin = 'BEGIN IMMEDIATE') {
     this.#assertUsable();
+    if (this.#readOnly && begin !== 'BEGIN') failStore('SERVICE_CREDIT_STORE_READ_ONLY');
     this.#assertFileIdentity();
     let transactionStarted = false;
     let rollbackAttempted = false;
@@ -2498,10 +2514,14 @@ export class ServiceCreditSqliteStore {
     try {
       validatePathBoundary(this.#configuration);
       rejectWalSidecars(this.#configuration);
+      if (this.#readOnly && inspectHotJournal(this.#configuration, process.getuid())) {
+        failStore('SERVICE_CREDIT_STORE_UNSAFE_FILE');
+      }
       const current = lstatSync(this.#configuration.databasePath, { bigint: true });
       if (
         !safeDatabaseFile(current, process.getuid())
         || !sameIdentity(this.#identity, current)
+        || (this.#readOnly && !sameInitialGeneration(this.#identity, current))
         || realpathSync(this.#configuration.databasePath) !== this.#configuration.databasePath
       ) {
         failStore('SERVICE_CREDIT_STORE_UNSAFE_FILE');
@@ -2514,7 +2534,7 @@ export class ServiceCreditSqliteStore {
 
   #refreshIdentity() {
     this.#assertFileIdentity();
-    this.#identity = lstatSync(this.#configuration.databasePath, { bigint: true });
+    if (!this.#readOnly) this.#identity = lstatSync(this.#configuration.databasePath, { bigint: true });
   }
 
   #quarantine() {

@@ -655,6 +655,46 @@ test('openExisting never creates a missing database', () => {
   });
 });
 
+test('read-only inspection preserves the committed ledger and refuses write transactions', () => {
+  withPrivateDirectory(directory => {
+    const configuration = options(directory);
+    const { activeGrant, store } = initializedStore(directory);
+    const selected = request(activeGrant.grantId);
+    store.reserveRequest(selected);
+    const expected = store.getDurableLedgerSnapshot();
+    const original = store.getOriginalRequestExecutionSnapshot(selected);
+    store.close();
+    const before = readFileSync(configuration.databasePath);
+
+    const reader = ServiceCreditSqliteStore.openExistingReadOnly(configuration);
+    try {
+      assert.deepEqual(reader.getDurableLedgerSnapshot(), expected);
+      assert.deepEqual(reader.getOriginalRequestExecutionSnapshot(selected), original);
+      expectCode(() => reader.getGrant(activeGrant.grantId), 'SERVICE_CREDIT_STORE_READ_ONLY');
+      expectCode(() => reader.reserveRequest(selected), 'SERVICE_CREDIT_STORE_READ_ONLY');
+      assert.deepEqual(reader.load(), expected.ledger);
+    } finally {
+      reader.close();
+    }
+    assert.deepEqual(readFileSync(configuration.databasePath), before);
+    assert.equal(existsSync(`${configuration.databasePath}-journal`), false);
+  });
+});
+
+test('read-only inspection leaves an existing rollback journal untouched', () => {
+  withPrivateDirectory(directory => {
+    const configuration = options(directory);
+    ServiceCreditSqliteStore.create(configuration).close();
+    const before = readFileSync(configuration.databasePath);
+    const journalPath = `${configuration.databasePath}-journal`;
+    const journal = Buffer.from('retained journal marker');
+    writeFileSync(journalPath, journal, { flag: 'wx', mode: 0o600 });
+    expectCode(() => ServiceCreditSqliteStore.openExistingReadOnly(configuration), 'SERVICE_CREDIT_STORE_UNSAFE_FILE');
+    assert.deepEqual(readFileSync(journalPath), journal);
+    assert.deepEqual(readFileSync(configuration.databasePath), before);
+  });
+});
+
 test('restart preserves every request state, pinned cost/result, lifecycle, and counters', async t => {
   const states = [
     REQUEST_STATE.RESERVED,

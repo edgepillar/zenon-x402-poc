@@ -256,13 +256,15 @@ does not establish OS/network isolation or native fixture acceptance. All routes
 and native resources still require separate review before a future native run;
 neither this preflight nor the Python source supplies a network sandbox.
 
-The provider's existing-store validation and compound execution snapshot use
-deferred transactions. The payer uses a read-only connection. Each probe must
-return a canonical observation with the provider revision, ledger and execution
-digests, spending and signer history digests, and the independently selected
-original checkpoint. The parent checks the purchased, available, consumed and
-held units before it compares the two observations. The provider's snapshot is
-local to one store. Equality across stores is a conditional observation.
+The provider and payer both use read-only connections. Provider store
+validation and its compound execution snapshot run in deferred transactions.
+A provider rollback journal or a file change withholds the observation. Each
+probe must return a canonical observation with the provider revision, ledger
+and execution digests, spending and signer history digests, and the
+independently selected original checkpoint. The parent checks the purchased,
+available, consumed and held units before comparing the two observations.
+The provider's snapshot is local to one store. Equality across stores is a
+conditional observation.
 Authenticity and anti-rollback need separate evidence. A known void close
 precedes output. Physical handle release remains unqualified. A throwing or
 opaque read retains uncertainty without another read/close attempt. Known
