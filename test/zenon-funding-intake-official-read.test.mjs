@@ -237,6 +237,20 @@ test('a stopped inspection opens read-only and closes after refusing a foreign p
   });
 });
 
+test('a refused profile rechecks the original file after closing', () => {
+  withStoppedDatabase({ close() { file.mtime = 2n; } }, trace => {
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE' });
+    assert.deepEqual(trace.slice(-3), ['ROLLBACK', 'close', 'isOpen']);
+  });
+  withStoppedDatabase({ queryOnly: 0, close() { file.sidecars = ['intake.sqlite-journal']; } }, trace => {
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_UNEXPECTED_SIDECAR' });
+    assert.ok(!trace.includes('BEGIN'));
+    assert.deepEqual(trace.slice(-2), ['close', 'isOpen']);
+  });
+});
+
 test('empty stopped intake is reported only after closing and rechecking the original file', () => {
   withStoppedDatabase({ officialEmpty: true }, trace => {
     for (let attempt = 0; attempt < 2; attempt++) {
