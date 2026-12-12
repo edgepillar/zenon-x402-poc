@@ -216,6 +216,15 @@ holds at most the policy's request limit and lasts for one validation.
 Every scan rebuilds the bindings and compares the stored envelopes. Reads
 outside a transaction still fetch the referenced rows individually.
 
+Each scan computes the challenge and payment digests from the funding
+headers and checks both against the stored columns. It uses these values
+to rebuild each intent and grant quarantine. A response must match the
+rebuilt intent and its original request. No digest survives as a cache
+for the next scan. In the 100-response memory fixture, the reader hashes
+each funding header once instead of 201 times and still checks all 100
+response checksums. This counts hash operations only. The scan still
+reads the full history, and native elapsed time remains unmeasured.
+
 V6 performs each public data read in a fresh transaction on both writable
 and read-only handles. Each lookup takes its original, intent, response or
 grant quarantine from the validated scan. The reader checks every grant and
@@ -471,7 +480,7 @@ Run the seven contract suites and the simulated exchange with
 runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
-state, 57 for payer ownership, 35 for ledger ownership, 18 for intake,
+state, 60 for payer ownership, 35 for ledger ownership, 18 for intake,
 5 for spending, 15 for V2 preparation and 71 for SPV commitments.
 The ledger suite runs the issued provider's pricing and receipt callbacks
 for 100 requests and checks replay after the last unit is consumed. It also

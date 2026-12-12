@@ -62,6 +62,23 @@ const fixturePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   }
 `);
 const { files, databasePort } = await import(fixturePortUrl);
+// Count only fixed digest domains on the selected store import. The actual
+// hash consumes every byte. No header or payload text enters the counters.
+const countingHashUrl = 'data:text/javascript,' + encodeURIComponent(`
+  import { createHash as hash } from 'node:crypto';
+  export const counts = { challenge: 0, payment: 0, response: 0 };
+  export function createHash(...args) {
+    const h = hash(...args);
+    const update = h.update;
+    h.update = function (domain, ...rest) {
+      if (domain === 'zenon-x402:payer-recovery-challenge-v1') counts.challenge++;
+      if (domain === 'zenon-x402:payer-recovery-payment-v1') counts.payment++;
+      if (domain === 'zenon-x402:original-response-observation-v1') counts.response++;
+      return update.call(this, domain, ...rest);
+    };
+    return h;
+  }
+`);
 const root = '/declared';
 const resourceUrl = 'https://payer.synthetic.invalid/funding';
 const policy = {
@@ -75,7 +92,7 @@ const ownerBusy = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY' };
 const held = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_API_CREDIT_OWNER_HELD' };
 let fixtureNumber = 0;
 
-async function fixture(selection = config) {
+async function fixture(selection = config, { countDigests = false } = {}) {
   files.clear();
   const storeUrl = new URL(storeLocation);
   storeUrl.searchParams.set('fixture', ++fixtureNumber);
@@ -83,6 +100,9 @@ async function fixture(selection = config) {
   clientUrl.search = storeUrl.search;
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (countDigests && context.parentURL === storeUrl.href && specifier === 'node:crypto') {
+        return { url: countingHashUrl, shortCircuit: true };
+      }
       if (context.parentURL === clientUrl.href && new URL(specifier, clientUrl).href === storeLocation.href) {
         return { url: storeUrl.href, shortCircuit: true };
       }
@@ -323,6 +343,31 @@ test('V6 history verifies 100 linked responses in one snapshot without per-row l
 
 const corrupt = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT' };
 
+test('V6 hashes each funding header once per scan and still verifies every linked response', async () => {
+  const selection = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
+  const { readHistory, readOnly, writer } = await fixture(selection, { countDigests: true });
+  const { counts } = await import(countingHashUrl);
+  const { rows, expected } = populateHistory(selection, 100, 2);
+  function verifyScan(read) {
+    Object.assign(counts, { challenge: 0, payment: 0, response: 0 });
+    read();
+    assert.deepEqual(counts, { challenge: 1, payment: 1, response: 100 });
+  }
+  verifyScan(() => assert.deepEqual(readHistory(selection), expected));
+  const owner = writer(selection);
+  try {
+    for (const grantId of ['grant.2', 'grant.3']) owner.latchOriginalRequestCustodyQuarantine({ grantId });
+  } finally { owner.close(); }
+  const reader = readOnly(selection);
+  try {
+    verifyScan(() => assert.equal(reader.getOriginalRequestCustodyQuarantine({ grantId: 'grant.3' }).grantId, 'grant.3'));
+    verifyScan(() => assert.equal(reader.getOriginalRecoverySnapshotV6(serviceKey).responseObservation.resultCode, 'result.0'));
+    verifyScan(() => assert.equal(reader.getOriginalSubmissionSnapshotV6(serviceKey).atCapacity, true));
+    rows.payer_recovery_state[0].payment_digest = 'sha256:' + 'a'.repeat(64);
+    assert.throws(() => reader.load(), corrupt);
+  } finally { reader.close(); }
+});
+
 test('V6 revalidates every link on a fresh snapshot and rolls back inconsistent rows', async () => {
   const { readHistory, readFunding, trace } = await fixture();
   for (const mutate of [
@@ -330,6 +375,8 @@ test('V6 revalidates every link on a fresh snapshot and rolls back inconsistent 
     rows => { rows.original_service_requests[1] = rows.original_service_requests[0]; },
     rows => { rows.original_service_requests.shift(); },
     rows => { rows.original_dispatch_intents.shift(); },
+    rows => { rows.original_dispatch_intents[0].request_id = 'other'; },
+    rows => { rows.original_dispatch_intents.at(-1).envelope += ' '; },
     rows => { rows.original_dispatch_intents[1] = rows.original_dispatch_intents[0]; },
     rows => { rows.original_dispatch_intents[0].envelope = rows.original_dispatch_intents[2].envelope; },
     rows => { rows.original_response_observations[0].envelope = rows.original_response_observations[2].envelope; },
@@ -345,6 +392,53 @@ test('V6 revalidates every link on a fresh snapshot and rolls back inconsistent 
       assert.deepEqual(trace.filter(entry => ['BEGIN', 'COMMIT', 'ROLLBACK', 'close'].includes(entry)),
         ['BEGIN', 'ROLLBACK', 'close']);
     }
+  }
+});
+
+test('V6 checks the funding binding even for a canonical original with no intent', async () => {
+  const { readFunding, trace } = await fixture();
+  for (const change of [
+    { paymentHash: 'f'.repeat(64) }, { network: 'zenon:other' },
+    { fundingResourceUrl: 'https://payer.synthetic.invalid/other' },
+  ]) {
+    const { rows } = populateHistory(config, 4, 2);
+    rows.original_response_observations.pop();
+    rows.original_dispatch_intents.pop();
+    assert.equal(readFunding(config).serviceRecordsAbsent, false);
+    const row = rows.original_service_requests.at(-1);
+    const { originalRequestJson, originalBodyBase64, serviceResourceUrl,
+      fundingResourceUrl, paymentHash, network } = JSON.parse(row.envelope);
+    const other = captureOriginalServiceRequestCustody({
+      originalRequestJson, originalBodyBase64, serviceResourceUrl,
+    }, { fundingResourceUrl, paymentHash, network, ...change });
+    row.envelope = serializeOriginalServiceRequestCustody(other);
+    row.payment_hash = other.paymentHash;
+    row.network = other.network;
+    trace.length = 0;
+    assert.throws(() => readFunding(config), corrupt);
+    assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
+  }
+});
+
+test('V6 rejects canonical pending intents for a different funding revision, header or policy', async () => {
+  const { readFunding, trace } = await fixture();
+  for (const change of [
+    { fundingRevision: 4 }, { challengeDigest: 'sha256:' + 'e'.repeat(64) },
+    { paymentDigest: 'sha256:' + 'd'.repeat(64) }, { custodyPolicy: { ...policy, maxRequests: 5 } },
+  ]) {
+    const { rows } = populateHistory(config, 4, 2);
+    rows.original_response_observations.pop();
+    assert.equal(readFunding(config).serviceRecordsAbsent, false);
+    const original = JSON.parse(rows.original_service_requests.at(-1).envelope);
+    const row = rows.original_dispatch_intents.at(-1);
+    const { fundingRevision, challengeDigest, paymentDigest } = JSON.parse(row.envelope);
+    const other = captureOriginalServiceDispatchIntent(original, {
+      fundingRevision, challengeDigest, paymentDigest, custodyPolicy: policy, ...change,
+    });
+    row.envelope = serializeOriginalServiceDispatchIntent(other);
+    trace.length = 0;
+    assert.throws(() => readFunding(config), corrupt);
+    assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
   }
 });
 
