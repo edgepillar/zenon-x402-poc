@@ -68,9 +68,12 @@ history reader. It does not establish external owner fencing.
 
 The pure reader validates the complete anchored, bounded, nonbranching witness
 chain and compares only the latest BEFORE or PROPOSED value to actual custody
-bytes. An older rollback, foreign context or broken chain is refused. Full
-BOUND rows surround outcome/witness reads; a second outcome and detached-chain
-check reject drift. Returned history and matching expectation have NONE
+bytes. An older rollback, foreign context or broken chain is refused. The
+standalone native reader takes a joined BOUND/outcome snapshot before reading
+the witness and a fresh joined snapshot after validating the last witness read.
+The journal observation owner checks its separate BOUND and outcome reads
+around the same witness sequence. Both paths reject a change in the record or
+the witness chain. Returned history and matching expectation have NONE
 authority; a matching value is not a recovered commit receipt. Existing restore
 still needs explicit operator ownership selection and an actual matching ACTIVE
 grant before any service admission. The old HELD operation remains HELD.

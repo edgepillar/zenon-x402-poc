@@ -123,23 +123,31 @@ export function createWitnessedOriginalFundingJournalObservation(options){
   witnessRetained:lastWitness!==null,borrowedWitnessClosed:false,authority:'NONE'})});});
  return F({...owner,observe,recoverFirstResult,close,snapshot,inspectRecordedHistory});
 }
-/** Synchronous read-only bridge. No provider opening, owner acquisition or CAS.
- * Full BOUND rows surround both outcome and witness reads. Caller owns lifetime. */
+/** Synchronous read-only bridge. The intake observations bracket both witness
+ * reads. No provider opening, owner acquisition or CAS. Caller owns lifetime. */
 export function inspectWitnessedOfficialFundingStoreHistory(options){
  if(arguments.length!==1)fail();const c=fields(options,['expectation','serviceSelection','resourceUrl','maximumPendingReconciliations','port']);
  const anchor=captureIssuedFundingGrantRecoveryExpectation(c.expectation),selection=captureIssuedFundingPostServiceSelection(c.serviceSelection),route=captureOfficialFundingPostHttpsRoute(c.resourceUrl);
  integer(c.maximumPendingReconciliations,16);
- const p=fields(c.port,['loadBound','readOfficialOutcome','readWitnesses']);for(const fn of Object.values(p))if(typeof fn!=='function'||types.isProxy(fn)||!Object.isFrozen(fn))fail();
- if(new Set(Object.values(p)).size!==3)fail();
+ const joined=c.port!==null&&typeof c.port==='object'&&!types.isProxy(c.port)&&Object.hasOwn(c.port,'readBoundOfficialSnapshot');
+ const p=fields(c.port,joined?['readBoundOfficialSnapshot','readWitnesses']:['loadBound','readOfficialOutcome','readWitnesses']);
+ for(const fn of Object.values(p))if(typeof fn!=='function'||types.isProxy(fn)||!Object.isFrozen(fn))fail();
+ if(new Set(Object.values(p)).size!==(joined?2:3))fail();
  const read=fn=>{let v;try{v=A(fn,undefined,[]);}catch{fail();}if(types.isPromise(v)){safeDiscard(v);fail();}return v;};
- const before=captureIssuedFundingGrantRecoveryRows(read(p.loadBound),selection,route.resourceUrl,anchor),raw=read(p.readOfficialOutcome),values=read(p.readWitnesses);
+ const initial=joined?fields(read(p.readBoundOfficialSnapshot),['rows','outcome']):null;
+ const before=captureIssuedFundingGrantRecoveryRows(joined?initial.rows:read(p.loadBound),selection,route.resourceUrl,anchor);
+ const raw=joined?initial.outcome:read(p.readOfficialOutcome),values=read(p.readWitnesses);
  const firstChain=captureOfficialFundingTransitionWitnessChain(values,anchor),chainJson=canonicalJson(firstChain);
  const result=projectWitnessedOfficialFundingHistory(anchor,values,raw),context=captureOfficialFundingPostCustodyContext({issuedFrame:before.row.issue.frame,resourceUrl:route.resourceUrl,
   serviceSelection:selection,maximumPendingReconciliations:c.maximumPendingReconciliations});
  const r=requireOfficialFundingPostCustodyContext(raw,context),b=before.row.binding;
  if(r.boundJson!==canonicalJson({status:'BOUND',transactionHash:b.transactionHash,observerRecordKey:b.observerRecordKey,observerFileName:b.observerFileName})
     ||canonicalJson(JSON.parse(Buffer.from(r.originalHeader,'base64').toString('utf8')))!==canonicalJson(b.publication?.paymentPayload))fail();
- const again=read(p.readOfficialOutcome),witnessAgain=read(p.readWitnesses),last=captureIssuedFundingGrantRecoveryRows(read(p.loadBound),selection,route.resourceUrl,anchor);
- if(again!==raw||last.rowJson!==before.rowJson||canonicalJson(captureOfficialFundingTransitionWitnessChain(witnessAgain,anchor))!==chainJson)fail();
+ const witnessAgain=read(p.readWitnesses);
+ if(canonicalJson(captureOfficialFundingTransitionWitnessChain(witnessAgain,anchor))!==chainJson)fail();
+ const latest=joined?fields(read(p.readBoundOfficialSnapshot),['rows','outcome']):null;
+ const again=joined?latest.outcome:read(p.readOfficialOutcome);
+ const last=captureIssuedFundingGrantRecoveryRows(joined?latest.rows:read(p.loadBound),selection,route.resourceUrl,anchor);
+ if(again!==raw||last.rowJson!==before.rowJson)fail();
  return result;
 }

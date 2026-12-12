@@ -6,7 +6,7 @@ import { captureIssuedFundingGrantRecoveryExpectation } from './x402-issued-fund
 import { inspectWitnessedOfficialFundingStoreHistory } from './official-funding-post-transition-witness.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply,S=ZenonFundingIntakeSqliteStore.prototype,W=NativeFundingTransitionWitness.prototype;
-const LOAD=D(S,'loadBound').value,CUSTODY=D(S,'officialOutcomeCustody').value,ANCHOR=D(W,'anchor').value,ALL=D(W,'readAll').value;
+const SNAPSHOT=D(S,'readBoundOfficialSnapshot').value,ANCHOR=D(W,'anchor').value,ALL=D(W,'readAll').value;
 function fail(){throw new TypeError('ISSUED_FUNDING_WITNESS_HISTORY');}
 function fields(v,names){if(v===null||typeof v!=='object'||types.isProxy(v)||Object.getPrototypeOf(v)!==Object.prototype||Reflect.ownKeys(v).length!==names.length)fail();
  const out={};for(const k of names){const d=D(v,k);if(!d?.enumerable||!Object.hasOwn(d,'value'))fail();Object.defineProperty(out,k,{value:d.value,enumerable:true});}return out;}
@@ -17,12 +17,11 @@ function brand(v,proto,name,fn){if(v===null||typeof v!=='object'||types.isProxy(
 export function inspectIssuedFundingGrantNativeWitnessHistory(options){
  if(arguments.length!==1)fail();const c=fields(options,['expectation','serviceSelection','resourceUrl','maximumPendingReconciliations','store','transitionWitness']);
  const anchor=captureIssuedFundingGrantRecoveryExpectation(c.expectation);
- brand(c.store,S,'loadBound',LOAD);brand(c.store,S,'officialOutcomeCustody',CUSTODY);brand(c.transitionWitness,W,'anchor',ANCHOR);brand(c.transitionWitness,W,'readAll',ALL);
+ brand(c.store,S,'readBoundOfficialSnapshot',SNAPSHOT);brand(c.transitionWitness,W,'anchor',ANCHOR);brand(c.transitionWitness,W,'readAll',ALL);
  const selected=captureIssuedFundingGrantRecoveryExpectation(A(ANCHOR,c.transitionWitness,[]));
  if(selected.boundRowDigest!==anchor.boundRowDigest||selected.outcomeRecordDigest!==anchor.outcomeRecordDigest)fail();
- const custody=fields(A(CUSTODY,c.store,[c.serviceSelection]),['read','compareAndSwap']);
- if(typeof custody.read!=='function'||types.isProxy(custody.read)||!Object.isFrozen(custody.read))fail();
  const store=c.store,witness=c.transitionWitness;
  return inspectWitnessedOfficialFundingStoreHistory(F({expectation:anchor,serviceSelection:c.serviceSelection,resourceUrl:c.resourceUrl,maximumPendingReconciliations:c.maximumPendingReconciliations,
-  port:F({loadBound:F(()=>A(LOAD,store,[])),readOfficialOutcome:custody.read,readWitnesses:F(()=>A(ALL,witness,[]))})}));
+  port:F({readBoundOfficialSnapshot:F(()=>{brand(store,S,'readBoundOfficialSnapshot',SNAPSHOT);return A(SNAPSHOT,store,[]);}),
+   readWitnesses:F(()=>{brand(witness,W,'readAll',ALL);return A(ALL,witness,[]);})})}));
 }

@@ -2685,8 +2685,8 @@
     },
     {
       "path": "src/official-funding-post-transition-witness.js",
-      "bytes": 15064,
-      "sha256": "fc28583cb307ac5809a9a5f22bee8e730550e96ee800294a0d5a036df60079c4",
+      "bytes": 15551,
+      "sha256": "b83dfbbffd8cef93f0264692633d82350b7cc30ccefb1d79bf3018337823e4d5",
       "format": "module"
     },
     {

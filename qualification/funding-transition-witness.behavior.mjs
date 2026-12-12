@@ -32,6 +32,9 @@ function fixture(options={}){
 async function held(f){await assert.rejects(f.owner.observe());assert.equal(f.owner.snapshot().held,true);await assert.rejects(f.owner.close());}
 function historyConfig(f,overrides={}){return {expectation:f.d.expected,serviceSelection:f.d.config.serviceSelection,resourceUrl:f.d.config.resourceUrl,
  maximumPendingReconciliations:f.d.config.maximumPendingReconciliations,port:F({loadBound:F(()=>f.s.rows),readOfficialOutcome:F(()=>f.s.raw),readWitnesses:F(()=>F([...f.w.values])),...overrides})};}
+function joinedHistoryConfig(f, port) {
+  return { ...historyConfig(f), port: F(port) };
+}
 
 check('witness-intent-is-canonical-bounded-and-no-commit-or-economic-receipt',()=>{const f=sample(),r=inspect(f.x);assert.equal(r.authority,'NONE');assert.equal(r.expectedOutcomeDigest,digest(f.a));assert.equal(r.proposedOutcomeDigest,digest(f.b));assert.equal(r.beforePhase,'PENDING');assert.equal(r.afterPhase,'OBSERVATION_IN_FLIGHT');assert.ok(Buffer.byteLength(f.x)<=4096);assert.equal(Object.isFrozen(r),true);});
 check('witness-codec-refuses-noncanonical-extra-and-oversized-records',()=>{const f=sample();for(const raw of [f.x+'\n',canonicalJson({...JSON.parse(f.x),extra:true}),'x'.repeat(4097)])assert.throws(()=>inspect(raw));assert.throws(()=>intent(f.d.expected,f.a,f.a));assert.throws(()=>intent(f.d.expected,f.a,f.c));});
@@ -57,6 +60,36 @@ check('witness-original-budget-is-shared-across-explicit-observations',async()=>
 check('witness-original-exhausted-budget-cannot-be-renewed-by-history-inspection',async()=>{const f=fixture({base:{maximum:1,journal(s){const v=clone(s.journal);v.entry.evidenceState='SUBMISSION_ACKNOWLEDGED';v.entry.momentumEvidence=null;return Promise.resolve(v);}}});await f.owner.observe();assert.equal(f.owner.inspectRecordedHistory().history.phase,'EXHAUSTED');await assert.rejects(f.owner.observe());assert.equal(f.w.retainCalls,2);assert.equal(f.s.journalReads,1);await f.owner.close();});
 check('witness-store-reader-compares-full-bound-rows-before-and-after',async()=>{const f=fixture();await f.owner.observe();let reads=0;assert.throws(()=>readHistory(historyConfig(f,{loadBound:F(()=>++reads===1?f.s.rows:[])})));assert.equal(reads,2);await f.owner.close();});
 check('witness-store-reader-refuses-a-changed-outcome-between-read-witnesses',async()=>{const f=fixture();await f.owner.observe();let reads=0;assert.throws(()=>readHistory(historyConfig(f,{readOfficialOutcome:F(()=>++reads===1?f.s.raw:f.d.raw)})));await f.owner.close();});
+check('witness-store-reader-brackets-both-witness-reads-with-joined-intake-snapshots', async () => {
+  const f = fixture(), trace = [];
+  await f.owner.observe();
+  const result = readHistory(joinedHistoryConfig(f, {
+    readBoundOfficialSnapshot: F(() => { trace.push('intake'); return F({ rows: f.s.rows, outcome: f.s.raw }); }),
+    readWitnesses: F(() => { trace.push('witness'); return F([...f.w.values]); }),
+  }));
+  assert.deepEqual(trace, ['intake', 'witness', 'witness', 'intake']);
+  assert.equal(result.history.phase, 'SETTLED');
+  assert.equal(result.commitReceiptRecovered, false);
+  await f.owner.close();
+});
+check('witness-store-reader-refuses-an-outcome-that-changes-during-the-final-witness-read', async () => {
+  for (const joined of [false, true]) {
+    const f = fixture();
+    await f.owner.observe();
+    let reads = 0;
+    const readWitnesses = F(() => {
+      if (++reads === 2) f.s.raw = f.d.raw;
+      return F([...f.w.values]);
+    });
+    const config = joined ? joinedHistoryConfig(f, {
+      readBoundOfficialSnapshot: F(() => F({ rows: f.s.rows, outcome: f.s.raw })),
+      readWitnesses,
+    }) : historyConfig(f, { readWitnesses });
+    assert.throws(() => readHistory(config), /ORIGINAL_FUNDING_TRANSITION_WITNESS/);
+    assert.equal(reads, 2);
+    await f.owner.close();
+  }
+});
 check('witness-store-reader-detaches-the-first-chain-before-a-mutating-second-read',async()=>{const f=fixture();await f.owner.observe();let calls=0;const values=[...f.w.values];assert.throws(()=>readHistory(historyConfig(f,{readWitnesses:F(()=>{if(++calls===2)values.pop();return values;})})));await f.owner.close();});
 check('witness-inspection-reentry-close-stops-before-another-store-read',async()=>{let close,loads=0,reading=false;const f=fixture({base:{load(s,d){loads++;if(reading)close=owner.close();return s.rows;}}});const owner=f.owner;await owner.observe();reading=true;const before=loads;assert.throws(()=>owner.inspectRecordedHistory());await assert.rejects(close);assert.equal(loads,before+1);assert.equal(owner.snapshot().transitionWitness.held,true);});
 check('witness-inspection-before-provider-close-or-during-observation-does-no-io',async()=>{const pending=deferred(),f=fixture({base:{journal:()=>pending.promise}});assert.throws(()=>f.owner.inspectRecordedHistory());assert.equal(f.w.allCalls,0);const work=f.owner.observe();await flush();assert.throws(()=>f.owner.inspectRecordedHistory());pending.resolve(f.s.journal);await work;await f.owner.close();});
