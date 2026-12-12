@@ -398,7 +398,7 @@ Run the seven contract suites and the simulated exchange with
 runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
-state, 24 for payer ownership, 15 for ledger ownership, 18 for intake,
+state, 24 for payer ownership, 33 for ledger ownership, 18 for intake,
 5 for spending, 15 for V2 preparation and 71 for SPV commitments.
 The Python exchange uses declared process and descriptor ports. Its receipt
 requires at least 67 cases with zero skips, failures or expected failures.
@@ -408,10 +408,12 @@ Use the Node version specified by the selected workflow when reproducing hosted 
 Run the Linux behavior checks with
 `bash scripts/test-native-integration.sh linux-behavior`. They use declared
 data for CLI preflight (40 cases), ledger (32), spending (29), signer
-history (29), provider lifecycle (37), service refusal (36) and public
+history (30), provider lifecycle (37), service refusal (36) and public
 offer refusal (21). Each suite must exit successfully and report at least
 its listed count with distinct passing case IDs and zero native executions.
-These checks do not start the Linux acceptance processes or establish G1.
+The signer suite must include the read-only spending test for both ledger
+probes, even when other cases exceed the minimum. These checks do not
+start the Linux acceptance processes or establish G1.
 
 The automatic integration workflow selects one contention round, durable
 SQLite and loopback tests, and the recovery contract checks for PRs to

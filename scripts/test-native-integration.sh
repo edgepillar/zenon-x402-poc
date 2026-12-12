@@ -192,7 +192,7 @@ if sys.version_info < (3, 10):
   # Isolate module hooks and require each suite to meet its own minimum.
   run_recovery_suite 3 test/sqlite-database-open-state.test.mjs
   run_recovery_suite 24 test/payer-v6-read-only-ownership.test.mjs
-  run_recovery_suite 15 test/service-credit-sqlite-read-only-ownership.test.mjs
+  run_recovery_suite 33 test/service-credit-sqlite-read-only-ownership.test.mjs
   run_recovery_suite 18 test/zenon-funding-intake-official-read.test.mjs
   run_recovery_suite 5 test/original-funding-spending-inspection-transaction.test.mjs
   run_recovery_suite 15 test/service-credit-execution-preparation-owner.test.mjs
@@ -250,6 +250,8 @@ for index, case in enumerate(result["cases"], 1):
         or type(case["id"]) is not str or not case["id"].strip() or case["id"] in seen):
         sys.exit(f"{suite} reported an invalid or duplicate result at case {index}.")
     seen.add(case["id"])
+if suite == "signer" and "linux-signer-both-ledger-probes-read-spent-history-under-a-declared-writer-reservation" not in seen:
+    sys.exit("The signer suite is missing the read-only ledger probe case.")
 print(f"{suite} passed {len(seen)} DATA cases.")
 ' "$@"
 }
@@ -265,7 +267,7 @@ run_required_linux_behavior() {
   run_linux_behavior_suite acceptance 40 G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA
   run_linux_behavior_suite ledger 32 G1_LINUX_LEDGER_ACCEPTANCE_DATA
   run_linux_behavior_suite budget 29 G1_LINUX_SPENDING_ACCEPTANCE_DATA
-  run_linux_behavior_suite signer 29 G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA
+  run_linux_behavior_suite signer 30 G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA
   run_linux_behavior_suite provider 37 G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA
   run_linux_behavior_suite negative 36 G1_LINUX_SERVICE_NEGATIVE_DATA
   run_linux_behavior_suite offer-refusal 21 G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA
