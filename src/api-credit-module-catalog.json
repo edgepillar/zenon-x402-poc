@@ -2493,8 +2493,8 @@
     },
     {
       "path": "src/api-credit-operator-bootstrap.js",
-      "bytes": 10200,
-      "sha256": "54c7c35cea82a46a8b593e07cf120bbc84301a16ae796a0b7d88c0266cba69ff",
+      "bytes": 10992,
+      "sha256": "28dc4f84611c37f4a5cef2356fc871da41bafe0eb994a9bb0a0f683580582baa",
       "format": "module"
     },
     {
