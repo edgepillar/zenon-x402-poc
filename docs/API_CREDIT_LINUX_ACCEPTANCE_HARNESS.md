@@ -231,8 +231,13 @@ modules, the shared module source guard, and the service command codec. Pin
 the fixed preflight, provider, ledger, spending, and signer contracts and
 probes, the negative and offer-refusal modules, and every source and package
 row in both catalogs. The runner uses catalog rows from the bytes it just
-verified. The manifest cannot
-choose executable arguments, import conditions, a module or package resolver.
+verified. Before launching Node it also checks each catalog's path, byte
+count and SHA-256 against its own CLI admission module. Each catalog must
+list its CLI, the root package manifest, and all existing ancestor package
+scopes for its selected files, even when the other catalog lists the same
+scope. Paths within each catalog must be unique after case folding. The
+manifest cannot choose executable arguments, import conditions, a module or
+package resolver.
 Declared pins establish byte equality, not operator identity or authenticity.
 
 `fixturePins` binds the following fourteen fixed names in the owned scratch directory:

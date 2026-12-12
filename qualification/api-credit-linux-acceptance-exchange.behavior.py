@@ -547,15 +547,34 @@ class ExchangeTests(unittest.TestCase):
             "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
         )]
-        names.extend(f"src/{owner}-native-package-admission.js" for owner in ("api-credit", "issued-provider"))
         supplements = ["src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
         names.extend(supplements)
         sources = {name: name.encode() for name in names}
+        sources["package.json"] = b'{"type":"module"}'
+        package_scope = "src/package.json"
+        sources[package_scope] = b'{"type":"module"}'
+        package_entry = "node_modules/example/index.cjs"
+        sources[package_entry] = b"module.exports = {};"
+        sources["node_modules/example/package.json"] = b'{"type":"commonjs"}'
         read_counts = {}
-        for owner in ("api-credit", "issued-provider"):
-            as_row = {"path": scope["ENTRY"], **scope["pin"](sources[scope["ENTRY"]])}
-            sources[f"src/{owner}-module-catalog.json"] = json.dumps({"version": 1, "rows": [as_row]}).encode()
-        pins = [{"path": name, **scope["pin"](contents)} for name, contents in sources.items()]
+
+        def select_catalog(catalog, selected, version=1):
+            rows = [{"path": name, **scope["pin"](sources[name])} for name in selected]
+            sources[catalog] = json.dumps({"version": version, "rows": rows}).encode()
+            catalog_pin = scope["pin"](sources[catalog])
+            _, admission = scope["CATALOG_PROFILES"][catalog]
+            sources[admission] = (
+                f"const CATALOG = '{catalog}';\n"
+                f"const CATALOG_BYTES = {catalog_pin['bytes']}; // reviewed bytes\n"
+                f"const CATALOG_SHA256 = '{catalog_pin['sha256']}';\n"
+            ).encode()
+
+        def source_pins():
+            return [{"path": name, **scope["pin"](contents)} for name, contents in sources.items()]
+
+        base_rows = ["package.json", package_entry, "node_modules/example/package.json"]
+        for catalog, (entry, _) in scope["CATALOG_PROFILES"].items():
+            select_catalog(catalog, [entry, *base_rows, package_scope])
 
         def read_source(path, cap):
             name = str(path.relative_to("/repo"))
@@ -564,12 +583,56 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(cap, 262144)
             return sources[name]
 
-        with patch.dict(scope["verify_sources"].__globals__, {"checked": read_source}):
+        def stat_package_scope(path):
+            if str(path.relative_to("/repo")) not in sources:
+                raise FileNotFoundError
+            return SimpleNamespace(st_mode=stat.S_IFREG)
+
+        with patch.dict(scope["verify_sources"].__globals__, {"checked": read_source}), \
+                patch.object(Path, "lstat", autospec=True, side_effect=stat_package_scope):
+            pins = source_pins()
             scope["verify_sources"](Path("/repo"), pins)
             self.assertEqual(read_counts, dict.fromkeys(sources, 1))
-            for missing in (scope["ACCEPTANCE_ENTRY"], *supplements):
+            for missing in (scope["ACCEPTANCE_ENTRY"], *supplements, package_entry):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
                     scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])
+
+            # The buyer's selection and the outer manifest still pin the
+            # existing package scope after the provider drops it.
+            provider_catalog = "src/issued-provider-module-catalog.json"
+            select_catalog(provider_catalog, [scope["PROVIDER_ENTRY"], *base_rows])
+            with self.assertRaises(ValueError):
+                scope["verify_sources"](Path("/repo"), source_pins())
+            select_catalog(provider_catalog, [scope["PROVIDER_ENTRY"], *base_rows, package_scope])
+
+            case_alias = "node_modules/example/INDEX.cjs"
+            sources[case_alias] = sources[package_entry]
+            for catalog, (entry, admission) in scope["CATALOG_PROFILES"].items():
+                selected = [entry, *base_rows, package_scope]
+                for rejected, version in (
+                    (selected[1:], 1),
+                    ([*selected, entry], 1),
+                    ([*selected, case_alias], 1),
+                    (selected, True),
+                ):
+                    with self.subTest(catalog=catalog, entries=rejected, version=version), self.assertRaises(ValueError):
+                        select_catalog(catalog, rejected, version)
+                        scope["verify_sources"](Path("/repo"), source_pins())
+                select_catalog(catalog, selected)
+                scope["verify_sources"](Path("/repo"), source_pins())
+                original = sources[admission]
+                catalog_pin = scope["pin"](sources[catalog])
+                mismatches = {
+                    "path": original.replace(catalog.encode(), b"src/unrelated.json"),
+                    "bytes": original.replace(b"CATALOG_BYTES = ", b"CATALOG_BYTES = 9"),
+                    "digest": original.replace(catalog_pin["sha256"].encode(), b"0" * 64),
+                }
+                for declaration, candidate in mismatches.items():
+                    with self.subTest(admission=admission, declaration=declaration):
+                        sources[admission] = candidate
+                        with self.assertRaises(ValueError):
+                            scope["verify_sources"](Path("/repo"), source_pins())
+                sources[admission] = original
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ExchangeTests)
