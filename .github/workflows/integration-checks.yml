@@ -160,6 +160,20 @@ jobs:
           scratch=$(mktemp -d "${RUNNER_TEMP:?}/x402-integration.XXXXXX")
           printf 'TMPDIR=%s\n' "$scratch" >> "$GITHUB_ENV"
 
+      - name: Close and reopen the four SQLite stores
+        id: sqlite_reopen
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          marker='SQLITE_INSTANCE_OPEN_STATE_SMOKE_PASS'
+          if ! SPV_TASK_SCRATCH="${TMPDIR:?}" node qualification/sqlite-open-state-native-smoke.mjs \
+            | cmp -s - <(printf '%s\n' "$marker"); then
+            printf '%s\n' 'SQLite reopen smoke failed to return its complete success receipt.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$marker"
+
       - name: Run the durable store, HTTP and demo tests
         id: durable
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -182,7 +196,8 @@ jobs:
         id: contention
         if: >-
           ${{ !cancelled() && steps.install.outcome == 'success' &&
-          (env.EXTENDED_RUN == 'true' || (inputs.stress_after_durable && steps.durable.outcome == 'success')) }}
+          (env.EXTENDED_RUN == 'true' || (inputs.stress_after_durable &&
+          steps.sqlite_reopen.outcome == 'success' && steps.durable.outcome == 'success')) }}
         run: bash scripts/test-native-integration.sh contention
 
       - name: Run official x402 interop against synthetic payment fixtures
@@ -236,6 +251,7 @@ jobs:
         env:
           SOURCE_TREE: ${{ steps.install.outputs.source_tree }}
           INSTALL: ${{ steps.install.outcome }}
+          SQLITE_REOPEN: ${{ steps.sqlite_reopen.outcome }}
           DURABLE: ${{ steps.durable.outcome }}
           OBSERVER: ${{ steps.observer.outcome }}
           CONTENTION: ${{ steps.contention.outcome }}
@@ -250,6 +266,7 @@ jobs:
             printf '| Check | Outcome |\n| --- | --- |\n'
             printf '| %s | %s |\n' \
               'Locked dependency installation' "${INSTALL:-unobserved}" \
+              'Four SQLite store close and reopen checks' "${SQLITE_REOPEN:-unobserved}" \
               'Durable SQLite and HTTP tests' "${DURABLE:-unobserved}" \
               'Funding observation producer tests' "${OBSERVER:-unobserved}" \
               'Owner contention rounds' "${CONTENTION:-unobserved} (${CONTENTION_ROUNDS:-unobserved}/50)" \

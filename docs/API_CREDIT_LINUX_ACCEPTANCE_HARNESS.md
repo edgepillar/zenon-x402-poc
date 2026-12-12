@@ -331,14 +331,18 @@ also run on PR edits so retargeting to `main` triggers the checks. The
 recovery job installs no project dependencies and checks the source tree
 before and after the run.
 
+The durable job includes the four-store SQLite smoke check in its private
+runner directory. It accepts the smoke process only after a zero exit and
+the exact success marker, and it lists the outcome in the job summary.
+
 The requested integration workflow uses the same check definitions and
 reports under separate job names. Same-repository labels select the exact
 PR head. Use the automatic workflow's observed check names when reviewing
 branch protection. A requested or skipped check supplies no evidence for
 the automatic merge candidate.
 
-The 50-round contention test runs after the durable suite passes on
-a push to `main`, or during the explicit extended integration run.
+The 50-round contention test runs after the SQLite smoke and durable suite
+pass on a push to `main`, or during the explicit extended integration run.
 Official x402 interop and the extended demo and benchmark commands remain
 part of that explicit run. Branch protection and hosted runtime evidence
 are tracked separately.
