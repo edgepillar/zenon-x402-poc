@@ -1,9 +1,10 @@
 import { issuedProviderDatabasePaths, issuedProviderDirectoryFits } from './issued-provider-database-paths.js';
-import { captureIssuedProviderExecutionSetup } from './issued-provider-execution-setup.js';
+import { captureIssuedProviderExecutionSetup, ISSUED_RECEIPT_COST_POLICY,
+  issuedExecutionReceiptCode, matchesIssuedReceiptRequest } from './issued-provider-execution-setup.js';
 import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { dirname,isAbsolute,resolve } from 'node:path';
-import { canonicalJson,sha256Hex } from './canonical.js';
+import { canonicalJson } from './canonical.js';
 import { InMemoryServiceCreditModel } from './service-credit-model.js';
 import { createFixedZenonFundingPolicy } from './service-credit-zenon-fixed-funding-policy.js';
 import { captureZenonFundingObserverCatchUp } from './service-credit-zenon-funding-observer-state.js';
@@ -14,7 +15,7 @@ import { captureServiceCreditBoundedHttpsIngressLimits,SERVICE_CREDIT_BOUNDED_HT
 import { captureBuyerOriginalFundingCommandLimits } from './buyer-original-funding-command.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,PREPARED=new WeakMap(),REGISTER=InMemoryServiceCreditModel.prototype.registerOffer;
-const ABORTED=D(AbortSignal.prototype,'aborted').get,EMPTY='sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+const ABORTED=D(AbortSignal.prototype,'aborted').get;
 const TP=Object.getPrototypeOf(Uint8Array.prototype),LENGTH=D(TP,'byteLength').get,AB=D(TP,'buffer').get,READ32=Buffer.prototype.readUInt32BE,SUBARRAY=Buffer.prototype.subarray,FILL=Buffer.prototype.fill;
 function fail(){throw new TypeError('ISSUED_PROVIDER_OPERATOR_BOOTSTRAP');}
 function fields(v,names){if(v===null||typeof v!=='object'||types.isProxy(v)||Object.getPrototypeOf(v)!==Object.prototype||Reflect.ownKeys(v).length!==names.length)fail();
@@ -45,7 +46,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  integer(s.busyTimeoutMs,1,60000);integer(s.maxStateBytes,512,16777216);integer(s.maxRequests,100,10000);if(s.maxOffers!==1||s.maxGrants!==1)fail();
  const i=fields(c.intakeStore,['databasePath','allowedRoot','ledgerDomain','maxChallenges']);child(i.databasePath,i.allowedRoot);text(i.ledgerDomain,128);integer(i.maxChallenges,1,16);
  const model=new InMemoryServiceCreditModel({deriveCost:F(()=>1),now:F(()=>0)}),offer=Reflect.apply(REGISTER,model,[c.offer]);
- if(offer.costPolicyId!=='execution-receipt-unit-v1')fail();
+ if(offer.costPolicyId!==ISSUED_RECEIPT_COST_POLICY)fail();
  const fundingFields=['authorityRecord','terms','observerRoot','observerCatchUp','selection','resourceUrl','maxPendingReconciliations','maxIntakeAttempts','closeBudgetMs'];
  const f=fields(c.funding,c.providerBootstrapVersion===1?fundingFields:[...fundingFields,'pendingObservationMode']);
  if(c.providerBootstrapVersion>=2&&(!['JOURNAL_ONLY','ORIGINAL_RPC'].includes(f.pendingObservationMode)||f.pendingObservationMode==='ORIGINAL_RPC'&&c.applicationMode!=='FRESH'))fail();
@@ -85,11 +86,11 @@ export function bindIssuedProviderOperatorBootstrap(prepared,official,tlsMateria
  // The receipt product uses the existing service-credit HTTP wire route.
  // Product and cost-policy names are not alternative request route IDs.
  const deriveCost=F(function deriveCost(input){const v=fields(input,['modelVersion','offer','grant','request']),o=fields(v.offer,['providerId','serviceId','offerId','offerVersion','costPolicyId']),g=fields(v.grant,['grantId','offerId','offerVersion']),r=fields(v.request,['modelVersion','grantId','requestId','method','routeId','canonicalBodyDigest','selectedContentType']);
-  if(v.modelVersion!==1||r.modelVersion!==1||r.grantId!==g.grantId||g.offerId!==c.offer.offerId||g.offerVersion!==c.offer.offerVersion||Object.keys(o).some(k=>o[k]!==c.offer[k])
-   ||r.method!=='POST'||r.routeId!=='service-credit.execute.v1'||r.canonicalBodyDigest!==EMPTY||r.selectedContentType!=='application/json')fail();return 1;});
+  if(v.modelVersion!==1||r.grantId!==g.grantId||g.offerId!==c.offer.offerId||g.offerVersion!==c.offer.offerVersion||Object.keys(o).some(k=>o[k]!==c.offer[k])
+   ||!matchesIssuedReceiptRequest(r))fail();return 1;});
  const execute=F(function execute(input){if(arguments.length!==1)fail();const v=fields(input,['executionId','signal']);
   if(typeof v.executionId!=='string'||!/^sha256:[0-9a-f]{64}$/.test(v.executionId)||types.isProxy(v.signal)||Reflect.apply(ABORTED,v.signal,[]))fail();
-  return F({resultCode:'sha256:'+sha256Hex({domain:'zenon-x402-execution-receipt-v1',executionId:v.executionId})});});
+  return F({resultCode:issuedExecutionReceiptCode(v.executionId)});});
  return F({applicationMode:c.applicationMode,...(c.providerBootstrapVersion===3?{executionSetup:c.executionSetup}:{}),serviceStore:F({...c.serviceStore,deriveCost,now}),intakeStore:c.intakeStore,offer:c.offer,
   funding:F({intake:F({authorityRecord:f.authorityRecord,deriveFundingTerms:state.deriveFundingTerms,now,observerRoot:f.observerRoot,observerCatchUp:f.observerCatchUp,selection:f.selection,resourceUrl:f.resourceUrl}),
    official,maxIntakeAttempts:f.maxIntakeAttempts,closeBudgetMs:f.closeBudgetMs}),service:F({execute,selectedDurationMs:c.service.selectedDurationMs}),

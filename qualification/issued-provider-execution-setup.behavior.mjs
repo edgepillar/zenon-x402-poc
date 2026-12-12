@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
-import { createServiceCreditExecutionContract as contract } from '../src/service-credit-execution-contract.js';
+import { createServiceCreditExecutionContract as contract, prepareServiceCreditExecution as prepare,
+  fenceServiceCreditExecution as fence, markServiceCreditExecutionUnknown as unknown,
+  completeServiceCreditExecution as complete, commitServiceCreditExecutionResult as commit
+} from '../src/service-credit-execution-contract.js';
 import { captureIssuedProviderExecutionSetup as capture, createIssuedProviderExecutionSetupOwner as create } from '../src/issued-provider-execution-setup.js';
 import { decodeIssuedProviderOperatorBootstrap as decode, readIssuedProviderOperatorBootstrap as read, bindIssuedProviderOperatorBootstrap as bind } from '../src/issued-provider-operator-bootstrap.js';
 import { captureIssuedProviderOwnedConfiguration as owned } from '../src/issued-provider-owned-configuration.js';
@@ -53,6 +56,85 @@ check('execution-setup-v3-real-bootstrap-binding-and-owned-capture-preserve-term
   const lease=owned({...f.bound,observation});assert.deepEqual(lease.configuration.executionSetup,p.executionSetup);assert.equal(f.calls(),0);lease.release();}});
 check('execution-setup-v3-missing-terms-and-duration-conflict-refuse-in-decoder',()=>{const p=profile();delete p.executionSetup;assert.throws(()=>decode(canonicalJson(p)));const q=profile();q.service.selectedDurationMs=1001;assert.throws(()=>decode(canonicalJson(q)));});
 check('execution-setup-legacy-v1-v2-data-decoders-cannot-smuggle-new-terms',()=>{for(const version of [1,2]){const p=legacyProfile();p.providerBootstrapVersion=version;if(version===2)p.funding.pendingObservationMode='JOURNAL_ONLY';assert.equal(read(decode(canonicalJson(p))).providerBootstrapVersion,version);p.executionSetup=setup();assert.throws(()=>decode(canonicalJson(p)));}});
+
+function receiptHistory(changes = {}, stage = 'success') {
+  const state = contract(setup());
+  const request = {
+    modelVersion: 1, grantId: 'grant.test', requestId: 'request.test', requestDigest: 'sha256:' + 'a'.repeat(64),
+    method: 'POST', routeId: 'service-credit.execute.v1', selectedContentType: 'application/json',
+    canonicalBodyDigest: 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    maxCostUnits: 2, costUnits: 1, ...changes,
+  };
+  const started = prepare({ state, request, policy: state.policy, selectedDurationMs: 100, wallClockStartMs: 1000 });
+  const { executionId } = started.execution;
+  if (stage === 'prepared') return started.state;
+  const fenced = fence({ state: started.state, executionId, wallClockNowMs: stage === 'expired' ? 1100 : 1001 })
+    .fenceTransitionCandidate.state;
+  if (stage === 'expired' || stage === 'fenced') return fenced;
+  if (stage === 'unknown') return unknown({ state: fenced, executionId, reason: 'ABORT_REQUESTED' }).state;
+  const { execute } = memoryBinding(profile()).bound.service;
+  const { resultCode } = execute({ executionId, signal: new AbortController().signal });
+  const resultCommitment = commit({ statusCode: 200, contentType: 'application/json', resultCode });
+  return complete({ state: fenced, executionId, resultCommitment, wallClockNowMs: 1002 }).state;
+}
+
+const receiptTerms = F({ costPolicyId: 'execution-receipt-unit-v1', selectedDurationMs: 100 });
+function reader(state, terms = receiptTerms) {
+  const read = F(() => F({ revision: 7, executionState: state }));
+  return create(setup(), 'OPEN_EXISTING', F({ read }), terms);
+}
+
+check('execution-setup-fixed-product-leaves-non-successes-and-sealed-history-intact', () => {
+  for (const stage of ['prepared', 'fenced', 'expired', 'unknown']) {
+    const history = receiptHistory({}, stage), before = canonicalJson(history);
+    const owner = reader(history);
+    assert.deepEqual(owner.run(), {
+      status: 'EXISTING', revision: 7, generationState: stage === 'unknown' ? 'SEALED' : 'OPEN', authority: 'NONE',
+    });
+    assert.equal(owner.inspect().initializationCalls, 0);
+    assert.equal(canonicalJson(history), before);
+  }
+});
+check('execution-setup-fixed-product-requires-its-unit-price-and-wire-request', () => {
+  for (const change of [{ costUnits: 2 }, { method: 'GET' }, { routeId: 'execution-receipt.v1' },
+    { canonicalBodyDigest: 'sha256:' + '0'.repeat(64) }, { selectedContentType: 'text/plain' }, { modelVersion: 2 }]) {
+    const owner = reader(receiptHistory(change));
+    assert.deepEqual(owner.run(), { status: 'OFFER_MISMATCH', revision: 7, authority: 'NONE' });
+    assert.equal(owner.inspect().phase, 'REFUSED');
+    assert.equal(owner.inspect().initializationCalls, 0);
+  }
+});
+check('execution-setup-fixed-product-requires-selected-duration-even-within-policy', () => {
+  const state = receiptHistory();
+  assert.equal(reader(state).run().status, 'EXISTING');
+  assert.equal(reader(state, { ...receiptTerms, selectedDurationMs: 99 }).run().status, 'OFFER_MISMATCH');
+});
+check('execution-setup-explicit-product-terms-are-captured-before-reading', () => {
+  const state = receiptHistory(), terms = { ...receiptTerms, selectedDurationMs: 99 };
+  const owner = reader(state, terms);
+  terms.costPolicyId = 'other';
+  terms.selectedDurationMs = 100;
+  assert.equal(owner.run().status, 'OFFER_MISMATCH');
+  let calls = 0;
+  const port = F({ read: F(() => { calls++; }) });
+  for (const invalid of [null, {}, { ...receiptTerms, selectedDurationMs: 1001 },
+    { ...receiptTerms, costPolicyId: ' ' }, { ...receiptTerms, get costPolicyId() { calls++; } }]) {
+    assert.throws(() => create(setup(), 'OPEN_EXISTING', port, invalid));
+  }
+  assert.equal(calls, 0);
+});
+check('execution-setup-other-products-keep-their-own-cost-and-result-contract', () => {
+  const state = clone(receiptHistory({ costUnits: 2 }));
+  state.executions[0].resultCommitment = commit({ statusCode: 200, contentType: 'application/json', resultCode: 'other' });
+  assert.equal(reader(state, { ...receiptTerms, costPolicyId: 'other' }).run().status, 'EXISTING');
+});
+check('execution-setup-malformed-history-retains-held-instead-of-clean-refusal', () => {
+  const state = clone(receiptHistory());
+  state.executions[0].executionId = 'sha256:' + '0'.repeat(64);
+  const owner = reader(state);
+  assert.throws(() => owner.run());
+  assert.equal(owner.inspect().phase, 'HELD');
+});
 
 export const issuedProviderExecutionSetupDataCases=F([...checks]);
 if(process.argv[1]===fileURLToPath(import.meta.url)){
