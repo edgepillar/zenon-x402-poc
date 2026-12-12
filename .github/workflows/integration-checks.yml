@@ -204,9 +204,25 @@ jobs:
           scratch=$(mktemp -d "${RUNNER_TEMP:?}/x402-integration.XXXXXX")
           printf 'TMPDIR=%s\n' "$scratch" >> "$GITHUB_ENV"
 
+      - name: Check the SQLite scratch filesystem and device
+        id: sqlite_storage
+        if: ${{ !cancelled() && steps.clean_source.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -B1 --output=fstype,avail -- "${TMPDIR:?}"
+          # Check a new regular file on this mount, outside all store directories.
+          probe=$(mktemp "$TMPDIR/device.XXXXXX")
+          directory_device=$(stat -c '%d' -- "$TMPDIR")
+          file_device=$(stat -c '%d' -- "$probe")
+          if [[ ! $directory_device =~ ^[0-9]+$ || $directory_device != "$file_device" ]]; then
+            echo '::error::SQLite scratch needs a directory and new files on the same device. Use a single-device volume.'
+            exit 1
+          fi
+
       - name: Close and reopen the four SQLite stores
         id: sqlite_reopen
-        if: ${{ !cancelled() && steps.clean_source.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.sqlite_storage.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -337,6 +353,7 @@ jobs:
         env:
           SOURCE_TREE: ${{ steps.clean_source.outputs.source_tree }}
           INSTALL: ${{ steps.install.outcome }}
+          SQLITE_STORAGE: ${{ steps.sqlite_storage.outcome }}
           SQLITE_REOPEN: ${{ steps.sqlite_reopen.outcome }}
           SQLITE_STORE: ${{ steps.sqlite_store.outcome }}
           DURABLE: ${{ steps.durable.outcome }}
@@ -352,8 +369,9 @@ jobs:
             printf '### Selected native integration\n\nCommit `%s`\n\nTree `%s`\n\n' "$SOURCE_REVISION" "${SOURCE_TREE:-unverified}"
             printf '| Check | Outcome |\n| --- | --- |\n'
             printf '| %s | %s |\n' \
-              'Locked dependency installation' "${INSTALL:-unobserved}" \
+              'SQLite scratch filesystem and device' "${SQLITE_STORAGE:-unobserved}" \
               'Four SQLite store close and reopen checks' "${SQLITE_REOPEN:-unobserved}" \
+              'Locked dependency installation' "${INSTALL:-unobserved}" \
               'Complete SQLite store suite (at least 150 tests)' "${SQLITE_STORE:-unobserved}" \
               'Durable SQLite and HTTP tests' "${DURABLE:-unobserved}" \
               'Funding observation producer tests' "${OBSERVER:-unobserved}" \

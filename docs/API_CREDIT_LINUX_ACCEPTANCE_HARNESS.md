@@ -373,6 +373,26 @@ are tracked separately.
 
 ## Future managed invocation
 
+### SQLite storage requirements
+
+Use a private directory on a single-device volume for the spending store.
+In containers, prefer a dedicated ext4 or XFS bind mount. Check that the
+scratch directory, store directory and newly created files report the same
+`st_dev`. Some overlay configurations report different devices for files and
+directories. The integration job reports filesystem type and available bytes,
+then checks a new regular file against the directory before the reopen test.
+It stops on a mismatch without switching volumes.
+
+Allow at least 10 GiB of available space plus reserved bytes, twice the
+database limit and 65,536 bytes for journal overhead. The smoke profile
+requires 10,737,614,848 bytes with a 65,536-byte limit and zero profile
+reservations. Leave additional room for the task and other reservations.
+The smoke checks the selected profile before creation and reports
+`SPENDING_CAPACITY` with available and required bytes on a shortfall.
+The owner continues to check actual capacity and device identity during use.
+
+### Reopen and acceptance sequence
+
 Before the full Linux run, qualify the four SQLite ownership paths with
 [`sqlite-open-state-native-smoke.mjs`](../qualification/sqlite-open-state-native-smoke.mjs)
 in a separately approved managed task with a fresh private scratch. It uses
