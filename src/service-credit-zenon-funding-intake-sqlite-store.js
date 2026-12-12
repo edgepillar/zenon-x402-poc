@@ -39,7 +39,7 @@ const INITIAL_DATABASE_USER_VERSION = 1;
 const RETAINED_PAYMENT_DATABASE_USER_VERSION = 2;
 const MAX_CHALLENGES = 16;
 const MAX_RECORD_BYTES = 64 * 1024;
-const STOPPED_INTAKE_INSPECTIONS = new Set();
+const INTAKE_FILE_HOLDS = new Set();
 const MAX_NODES = 4096;
 const MAX_DEPTH = 24;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -375,23 +375,39 @@ function sameFile(left, right) {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
-function requireNoStoppedIntakeInspection(config, identity) {
-  for (const inspection of STOPPED_INTAKE_INSPECTIONS) {
-    if (inspection.databasePath === config.databasePath || (identity && sameFile(identity, inspection.identity))) {
+function requireNoIntakeFileHold(config, identity) {
+  for (const hold of INTAKE_FILE_HOLDS) {
+    if (hold.databasePath === config.databasePath || (identity && sameFile(identity, hold.identity))) {
       fail('ZENON_FUNDING_INTAKE_STORE_QUARANTINED');
     }
   }
 }
 
+function confirmIntakeClose(database) {
+  return database.close() === undefined
+    && readOwnedSqliteOpenState(database, DatabaseSync.prototype) === false;
+}
+
 function closeStoppedIntakeInspection(database, inspection) {
   try {
     if (database.isTransaction === true) database.exec('ROLLBACK');
-    if (database.isTransaction === false && database.close() === undefined
-        && readOwnedSqliteOpenState(database, DatabaseSync.prototype) === false) return;
+    if (database.isTransaction === false && confirmIntakeClose(database)) return;
   } catch {}
   // Keep the acquired handle reachable. Another opener or close would lose
   // the only known ownership record for this uncertain connection.
   inspection.heldDatabase = database;
+  fail('ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED');
+}
+
+function closeWritableIntake(config, identity, database) {
+  const hold = { databasePath: config.databasePath, identity, heldDatabase: database };
+  INTAKE_FILE_HOLDS.add(hold);
+  try {
+    if (confirmIntakeClose(database)) {
+      INTAKE_FILE_HOLDS.delete(hold);
+      return;
+    }
+  } catch {}
   fail('ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED');
 }
 
@@ -610,7 +626,9 @@ function openDatabase(config, identity, { creating, officialCustody, inspection 
     if (readOnly && database !== undefined) {
       closeStoppedIntakeInspection(database, inspection);
       inspectStoppedFile(config, identity);
-    } else { try { database?.close(); } catch {} }
+    } else if (database !== undefined) {
+      closeWritableIntake(config, identity, database);
+    }
     throw new ZenonFundingIntakeSqliteStoreError(
       knownCode(error) ?? 'ZENON_FUNDING_INTAKE_STORE_OPEN_FAILED',
     );
@@ -699,6 +717,7 @@ export class ZenonFundingIntakeSqliteStore {
   #database;
   #identity;
   #closed = false;
+  #closeConfirmed = false;
   #quarantined = false;
   #testHooks;
   #officialCustody;
@@ -944,9 +963,13 @@ export class ZenonFundingIntakeSqliteStore {
   }
 
   close() {
-    if (this.#closed) return;
+    if (this.#closed) {
+      if (!this.#closeConfirmed) fail('ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED');
+      return;
+    }
     this.#closed = true;
-    try { this.#database.close(); } catch { fail('ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED'); }
+    closeWritableIntake(this.#configuration, this.#identity, this.#database);
+    this.#closeConfirmed = true;
   }
 }
 
@@ -982,13 +1005,13 @@ function open(options, creating, officialCustody = false) {
     || (testHooks.afterCommit !== undefined && typeof testHooks.afterCommit !== 'function')
   )) fail('ZENON_FUNDING_INTAKE_STORE_INVALID_CONFIGURATION');
   const config = configuration(configurationInput);
-  requireNoStoppedIntakeInspection(config);
+  requireNoIntakeFileHold(config);
   const identity = creating ? createFile(config) : inspectFile(config);
-  requireNoStoppedIntakeInspection(config, identity);
+  requireNoIntakeFileHold(config, identity);
   const database = openDatabase(config, identity, { creating, officialCustody });
   if (creating) {
     try { syncParentDirectory(config.allowedRoot); } catch (error) {
-      try { database.close(); } catch {}
+      closeWritableIntake(config, identity, database);
       throw error;
     }
   }
@@ -1016,11 +1039,11 @@ export function openZenonFundingIntakeOfficialCustodySqliteStore(options) {
 export function readExistingZenonFundingIntakeOfficialSnapshot(options) {
   if (arguments.length !== 1) fail('ZENON_FUNDING_INTAKE_STORE_INVALID_INPUT');
   const config = configuration(options);
-  requireNoStoppedIntakeInspection(config);
+  requireNoIntakeFileHold(config);
   const identity = inspectStoppedFile(config);
-  requireNoStoppedIntakeInspection(config, identity);
+  requireNoIntakeFileHold(config, identity);
   const inspection = { databasePath: config.databasePath, identity, heldDatabase: null };
-  STOPPED_INTAKE_INSPECTIONS.add(inspection);
+  INTAKE_FILE_HOLDS.add(inspection);
   try {
     const database = openDatabase(config, identity, { creating: false, officialCustody: true, inspection });
     let observed;
@@ -1037,6 +1060,6 @@ export function readExistingZenonFundingIntakeOfficialSnapshot(options) {
     if (refusal !== undefined) throw refusal;
     return observed;
   } finally {
-    if (inspection.heldDatabase === null) STOPPED_INTAKE_INSPECTIONS.delete(inspection);
+    if (inspection.heldDatabase === null) INTAKE_FILE_HOLDS.delete(inspection);
   }
 }

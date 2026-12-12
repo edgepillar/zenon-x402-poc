@@ -5,7 +5,7 @@ import { test } from 'node:test';
 const intakeUrl = new URL('../src/service-credit-zenon-funding-intake-sqlite-store.js', import.meta.url).href;
 const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   export const file = { inode: 2n, mtime: 1n, sidecars: [] };
-  export const constants = {};
+  export const constants = { O_DIRECTORY: 1, O_NOFOLLOW: 2, O_CREAT: 4, O_EXCL: 8, O_RDWR: 16, O_RDONLY: 0 };
   export const realpathSync = path => path;
   export const readdirSync = () => ['intake.sqlite', ...file.sidecars];
   export function lstatSync(path) {
@@ -17,11 +17,16 @@ const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
       isDirectory: () => directory, isFile: () => !directory, isSymbolicLink: () => false,
     };
   }
-  function unavailable() { throw new Error('unexpected file operation'); }
-  export {
-    unavailable as closeSync, unavailable as fchmodSync, unavailable as fstatSync,
-    unavailable as fsyncSync, unavailable as openSync,
-  };
+  export function openSync(path) {
+    if (!file.create) throw new Error('unexpected file operation');
+    return path;
+  }
+  export function fchmodSync() {}
+  export function fstatSync(path) { return lstatSync(path); }
+  export function fsyncSync(path) {
+    if (path === '/declared' && file.failDirectorySync) throw new Error('declared directory sync failure');
+  }
+  export function closeSync() {}
 `);
 const databasePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   export const databasePort = {};
@@ -157,9 +162,9 @@ function withStoppedDatabase(options, run) {
   const trace = [];
   const settings = {
     journal_mode: 'delete', busy_timeout: 5000, foreign_keys: 1, trusted_schema: 0,
-    recursive_triggers: 0, query_only: options.queryOnly ?? 1,
+    recursive_triggers: 0, query_only: options.queryOnly ?? 1, synchronous: 2, fullfsync: 1,
     page_size: 4096, page_count: options.pageCount ?? 1, user_version: 1,
-    application_id: options.officialEmpty ? 0x5a464952 : 0, integrity_check: 'ok',
+    application_id: options.officialEmpty ? 0x5a464952 : 0, integrity_check: options.integrity ?? 'ok',
   };
   databasePort.open = (path, openOptions) => {
     trace.push(['open', path, openOptions.readOnly]);
@@ -177,6 +182,7 @@ function withStoppedDatabase(options, run) {
       prepare(sql) {
         trace.push(sql);
         if (options.officialEmpty) {
+          if (sql.startsWith('INSERT INTO intake_meta')) return { run: () => ({ changes: 1 }) };
           if (sql === 'SELECT ledger_domain FROM intake_meta WHERE singleton = 1') {
             return { get: () => ({ ledger_domain: stoppedConfiguration.ledgerDomain }) };
           }
@@ -189,7 +195,11 @@ function withStoppedDatabase(options, run) {
             return { all: () => [] };
           }
         }
-        const setting = sql.slice('PRAGMA '.length);
+        const rawSetting = sql.slice('PRAGMA '.length);
+        const [setting, value] = rawSetting.split(' = ');
+        if (setting === 'max_page_count' && value !== undefined) {
+          return { get: () => ({ max_page_count: Number(value) }) };
+        }
         assert.ok(Object.hasOwn(settings, setting), sql);
         return { get: () => ({ [setting === 'busy_timeout' ? 'timeout' : setting]: settings[setting] }) };
       },
@@ -209,6 +219,8 @@ function withStoppedDatabase(options, run) {
     file.inode = 2n;
     file.mtime = 1n;
     file.sidecars = [];
+    delete file.create;
+    delete file.failDirectorySync;
   }
 }
 
@@ -354,4 +366,64 @@ test('failed rollback holds the read-only intake without closing or reopening it
     assert.equal(trace.filter(event => event === 'ROLLBACK').length, 1);
     assert.equal(trace.includes('close'), false);
   });
+});
+
+test('failed writable intake validation preserves its error after a confirmed close', () => {
+  const selected = { ...stoppedConfiguration, databasePath: '/declared/bad-schema.sqlite' };
+  withStoppedDatabase({ officialEmpty: true, integrity: 'bad' }, trace => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.throws(() => intake.openZenonFundingIntakeOfficialCustodySqliteStore(selected),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED' });
+      assert.deepEqual(trace.slice(-2), ['close', 'isOpen']);
+    }
+    assert.equal(trace.filter(Array.isArray).length, 2);
+  });
+});
+
+test('failed writable intake directory sync preserves its error after a confirmed close', () => {
+  withStoppedDatabase({ officialEmpty: true }, trace => {
+    file.create = true;
+    file.failDirectorySync = true;
+    assert.throws(() => intake.createZenonFundingIntakeOfficialCustodySqliteStore(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_DIRECTORY_SYNC_FAILED' });
+    assert.deepEqual(trace.slice(-2), ['close', 'isOpen']);
+    const reopened = intake.openZenonFundingIntakeOfficialCustodySqliteStore(stoppedConfiguration);
+    reopened.close();
+    reopened.close();
+    assert.equal(trace.filter(Array.isArray).length, 2);
+    assert.equal(trace.filter(event => event === 'close').length, 2);
+  });
+});
+
+test('uncertain writable intake cleanup holds both the database path and original file', () => {
+  const closeFailed = { code: 'ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED' };
+  const quarantined = { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' };
+  for (const [index, stage] of ['open', 'sync', 'close'].entries()) {
+    const selected = { ...stoppedConfiguration, databasePath: '/declared/writable-' + stage + '.sqlite' };
+    withStoppedDatabase({
+      officialEmpty: true,
+      integrity: stage === 'open' ? 'bad' : 'ok',
+      remainsOpen: true,
+    }, trace => {
+      file.inode = BigInt(51 + index);
+      if (stage === 'open') {
+        assert.throws(() => intake.openZenonFundingIntakeOfficialCustodySqliteStore(selected), closeFailed);
+      } else if (stage === 'sync') {
+        file.create = true;
+        file.failDirectorySync = true;
+        assert.throws(() => intake.createZenonFundingIntakeOfficialCustodySqliteStore(selected), closeFailed);
+      } else {
+        const store = intake.openZenonFundingIntakeOfficialCustodySqliteStore(selected);
+        assert.throws(() => store.close(), closeFailed);
+        assert.throws(() => store.close(), closeFailed);
+      }
+      const alias = { ...selected, databasePath: '/declared/writable-renamed.sqlite' };
+      assert.throws(() => intake.openZenonFundingIntakeOfficialCustodySqliteStore(alias), quarantined);
+      assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(alias), quarantined);
+      file.inode += 100n;
+      assert.throws(() => intake.openZenonFundingIntakeOfficialCustodySqliteStore(selected), quarantined);
+      assert.equal(trace.filter(Array.isArray).length, 1);
+      assert.equal(trace.filter(event => event === 'close').length, 1);
+    });
+  }
 });
