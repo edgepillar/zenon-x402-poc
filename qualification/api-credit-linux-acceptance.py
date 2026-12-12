@@ -560,11 +560,24 @@ def validate_ledger_observation(raw, expectation):
     require(type(observed) is dict and canonical_line(observed) == raw)
     selection_digest = expectation["selectionDigest"]
     total_units = expectation["totalUnits"]
-    require(observed["version"] == 6 and observed["status"] == "LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
+    require(observed["version"] == 7 and observed["status"] == "LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
             and observed["selectionDigest"] == selection_digest and observed["snapshotAtomicAcrossStores"] is False
             and observed["authority"] == "NONE"
             and observed.get("G1Acceptance") == observed.get("G2Acceptance") == "NOT_ESTABLISHED")
     ledger, payer, spending, signer = (observed[name] for name in ("ledger", "payerHistory", "spending", "signer"))
+    intake = observed.get("providerIntake")
+    require(type(intake) is dict and set(intake) == {"status", "originals", "transactionHash", "boundRowDigest",
+            "officialRecordSha256", "officialPhase", "purchaseRequirementsSha256", "paymentPayloadSha256",
+            "atomicSnapshot", "storeCloseReturned", "authority"})
+    require(intake["status"] == "PROVIDER_ORIGINAL_INTAKE_MATCHED" and type(intake["originals"]) is int
+            and intake["originals"] == 1 and intake["officialPhase"] == "SETTLED"
+            and intake["transactionHash"] == expectation["transactionHash"]
+            and intake["purchaseRequirementsSha256"] == expectation["purchaseRequirementsSha256"]
+            and intake["paymentPayloadSha256"] == expectation["paymentPayloadSha256"]
+            and intake["atomicSnapshot"] is True and intake["storeCloseReturned"] is True
+            and intake["authority"] == "NONE"
+            and type(intake["boundRowDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", intake["boundRowDigest"])
+            and type(intake["officialRecordSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", intake["officialRecordSha256"]))
     for section, fields in ((ledger, ("ledgerDigest", "executionDigest", "receiptCodesDigest")),
                             (spending, ("spendingDigest",)), (signer, ("historyDigest", "grantQueryRecordSha256"))):
         require(all(type(section.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", section[key]) for key in fields))
@@ -1437,11 +1450,15 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"])
     refusal = (handoff_refusal_plan(commands, expected, preflight["handoffRefusalPins"])
                if attempt.get("scenario") == HANDOFF_REFUSAL_PHASE else None)
-    original = json.loads(commands[3])["input"]["originalPayment"]["serializedCheckpoint"]
+    original = json.loads(commands[3])["input"]["originalPayment"]
+    original_pins = original["expectedPins"]
     ledger_expectation = dict(selectionDigest=preflight["signerSelectionDigest"],
                               budgetSelectionDigest=preflight["budgetSelectionDigest"],
                               totalUnits=purchase["terms"]["totalUnits"],
-                              fundingCheckpointSha256=pin(original.encode("utf-8"))["sha256"])
+                              fundingCheckpointSha256=pin(original["serializedCheckpoint"].encode("utf-8"))["sha256"],
+                              transactionHash=original_pins["binding"]["paymentHash"],
+                              purchaseRequirementsSha256=original_pins["digests"]["paymentRequirements"],
+                              paymentPayloadSha256=original_pins["digests"]["paymentPayload"])
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
@@ -1582,7 +1599,7 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     require(before == after)
     require(recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
     attempt["stage"] = "result"
-    save(outdir / "result.private.json", {"version": 16, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+    save(outdir / "result.private.json", {"version": 17, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerPayerSpendingAndSignerObservation": after,
          "recoveryDatabaseRoles": list(databases), "recoveryFileIdentitiesMatched": True, "recoveryRollbackJournalMetadataMatched": True,

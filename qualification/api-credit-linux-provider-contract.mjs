@@ -11,6 +11,9 @@ import {
   createOriginalFundingGrantWireRequest,
 } from '../src/service-credit-original-grant-http-binding.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
+import { inspectOfficialFundingPostCustodyRecord } from '../src/official-funding-post-custody-record.js';
+import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
+import { decodeB64Json } from '../src/x402-wire.js';
 import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-signer-contract.mjs';
 
 const F=Object.freeze,STATES=new WeakMap();
@@ -108,6 +111,12 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     const hashValue=commands[1].input.expectedPins.binding.paymentHash;
     const grantId=commands[3].input.selectedGrantId;
     if(activation.argument.observerFileName!=='funding-observer-'+hashValue+'.sqlite')fail();
+    const { serializedCheckpoint, expectedPins } = commands[3].input.originalPayment;
+    const checkpoint = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
+    const issuedHeader = Buffer.from(canonicalJson(decodeB64Json(checkpoint.originalBytes.paymentRequirements,
+      { maxDecodedBytes: 4096, maxEncodedBytes: 5464 }))).toString('base64');
+    const intake = F({ options: provider.intakeStore, selection: canonicalJson(provider.funding.selection),
+      resourceUrl: provider.funding.resourceUrl, issuedHeader, checkpoint });
     const plan=F({
       journalReply:line({providerJournalSetupResultVersion:1,status:'INITIALIZED',exitCode:0,records:0,revision:0,authority:'NONE',physicalRelease:'NOT_ESTABLISHED',nativeAcceptance:'NOT_ESTABLISHED'}),
       startupReply:reply('startup','START',{status:'LISTENING'}),
@@ -128,7 +137,7 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       buyerReadRoutesIsolation:'NOT_ESTABLISHED',nativeFixtureAcceptance:'NOT_ESTABLISHED',
       selectedBuyerReadProfile:run.operatorBootstrapVersion===3?'LOOPBACK_QUALIFICATION_V1':'PUBLIC_PINNED_READS',
       buyerPublicReadFallback:false,publicReadRoutePolicyChanged:false});
-    const token=F({providerAcceptanceVersion:1,summary});STATES.set(token,{plan,signer});return token;
+    const token=F({providerAcceptanceVersion:1,summary});STATES.set(token,{plan,signer,intake});return token;
   }catch{fail(stage);}
 }
 export function apiCreditProviderAcceptancePlan(token){if(arguments.length!==1)fail();return state(token).plan;}
@@ -140,5 +149,29 @@ export function captureApiCreditProviderLedgerProbeEnvelope(input) {
   const { version, maximumOpenMs, selection } = fields(input, ['version', 'maximumOpenMs', 'selection']);
   if (version !== 1 || !Number.isSafeInteger(maximumOpenMs) || maximumOpenMs < 1 || maximumOpenMs > 120000) fail();
   const provider = captureApiCreditProviderAcceptanceSelection(selection);
-  return F({ maximumOpenMs, selection: apiCreditProviderAcceptanceSignerSelection(provider) });
+  return F({ maximumOpenMs, provider, selection: apiCreditProviderAcceptanceSignerSelection(provider) });
+}
+
+/** Project history after the selected intake reader has returned and closed. */
+export function readApiCreditProviderAcceptanceIntake(token, readSnapshot) {
+  if (arguments.length !== 2) fail('INTAKE');
+  const { intake } = state(token);
+  const { rows, outcome } = readSnapshot(intake.options);
+  const record = inspectOfficialFundingPostCustodyRecord(outcome);
+  const [row] = rows;
+  const { checkpoint } = intake;
+  if (rows.length !== 1 || row.status !== 'BOUND' || record.phase !== 'SETTLED'
+      || row.issue.resourceUrl !== intake.resourceUrl
+      || canonicalJson(row.issue.selection) !== intake.selection
+      || row.binding?.transactionHash !== checkpoint.binding.paymentHash
+      || row.issue.frame.paymentRequiredHeader !== intake.issuedHeader
+      || record.transactionHash !== checkpoint.binding.paymentHash
+      || record.originalHeader !== checkpoint.originalBytes.paymentPayload) fail('INTAKE');
+  return F({ status: 'PROVIDER_ORIGINAL_INTAKE_MATCHED', originals: 1,
+    transactionHash: row.binding.transactionHash,
+    boundRowDigest: issuedFundingGrantBoundRowDigest(row),
+    officialRecordSha256: hash(outcome), officialPhase: record.phase,
+    purchaseRequirementsSha256: checkpoint.digests.paymentRequirements,
+    paymentPayloadSha256: checkpoint.digests.paymentPayload,
+    atomicSnapshot: true, storeCloseReturned: true, authority: 'NONE' });
 }

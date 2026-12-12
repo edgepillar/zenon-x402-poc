@@ -11,6 +11,8 @@ import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTar
 import { parseZenonFundingProviderAttestationAuthorityRecord } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
+import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnteredRecord,
+  createOfficialFundingPostOutcomeRecord } from '../src/official-funding-post-custody-record.js';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import {
   predictFixtureGrantIdentity, prepareSelectedObserver, replayFixtureObserverCandidate,
@@ -20,7 +22,8 @@ import {
   captureLinuxFixtureProofInputs, predictLinuxFixtureGrant, predictLinuxFixtureObserver,
 } from './api-credit-linux-acceptance-preflight.mjs';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
-  apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe } from './api-credit-linux-provider-contract.mjs';
+  apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
+  readApiCreditProviderAcceptanceIntake as readIntake } from './api-credit-linux-provider-contract.mjs';
 
 const F=Object.freeze,checks=[];let saved=null;
 function check(id,run){checks.push(F({id,run}));}
@@ -514,6 +517,56 @@ check('linux-provider-ledger-probe-retains-the-exact-preflight-execution-selecti
   const missing = { ...input };
   delete missing.providerProfile;
   assert.throws(() => ledgerProbe({ ...envelope, selection: missing }), /API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/u);
+});
+check('linux-provider-intake-probe-requires-the-same-original-and-settled-history', async () => {
+  const input = await fixture(), provider = capture(input);
+  const profile = JSON.parse(input.providerProfile);
+  const { originalPayment } = JSON.parse(input.commands.split('\n')[3]).input;
+  const checkpoint = restoreOriginalPaymentCheckpoint(originalPayment.serializedCheckpoint, originalPayment.expectedPins);
+  const originalHeader = checkpoint.originalBytes.paymentPayload;
+  const transactionHash = checkpoint.binding.paymentHash;
+  const requirements = JSON.parse(Buffer.from(checkpoint.originalBytes.paymentRequirements, 'base64'));
+  const issuedHeader = Buffer.from(canonicalJson(requirements)).toString('base64');
+  assert.notEqual(issuedHeader, checkpoint.originalBytes.paymentRequirements);
+  const { resourceUrl, selection } = profile.funding;
+  const issuedFrame = { status: 402, paymentRequiredHeader: issuedHeader, body: 'Payment Required' };
+  const context = captureOfficialFundingPostCustodyContext({
+    issuedFrame, resourceUrl, serviceSelection: selection, maximumPendingReconciliations: 0,
+  });
+  const bound = Object.freeze(Object.assign(Object.create(null), {
+    status: 'BOUND', transactionHash, observerRecordKey: 'sha256:' + '2'.repeat(64),
+    observerFileName: 'funding-observer-' + transactionHash + '.sqlite',
+  }));
+  const entered = createOfficialFundingPostEnteredRecord(context, originalHeader, bound);
+  const settle = raw => createOfficialFundingPostOutcomeRecord(raw, {
+    phase: 'INTAKE_BOUND_OFFICIAL_SETTLED', intake: bound, transactionHash,
+    official: { type: 'settled', settlement: { success: true, transaction: transactionHash, network: requirements.accepts[0].network } },
+    acknowledgementDomainsIndependent: true, authority: 'NONE', grantActivation: 'NOT_ESTABLISHED', serviceDelivery: 'NOT_ESTABLISHED',
+  });
+  const outcome = settle(entered);
+  const row = { status: 'BOUND', issue: { resourceUrl, selection, frame: issuedFrame }, binding: { transactionHash } };
+  const read = snapshot => readIntake(provider, options => {
+    assert.deepEqual(options, profile.intakeStore);
+    return snapshot;
+  });
+  const result = read({ rows: [row], outcome });
+  assert.equal(result.originals, 1);
+  assert.equal(result.purchaseRequirementsSha256, checkpoint.digests.paymentRequirements);
+  assert.equal(result.paymentPayloadSha256, checkpoint.digests.paymentPayload);
+  assert.equal(result.officialRecordSha256, sha256Hex(outcome));
+  assert.equal(result.transactionHash, transactionHash);
+  assert.throws(() => readIntake(provider, () => { throw Error('declared close failed'); }), /declared close failed/u);
+  const reencodedHeader = Buffer.from(canonicalJson(JSON.parse(Buffer.from(originalHeader, 'base64')))).toString('base64');
+  assert.notEqual(reencodedHeader, originalHeader);
+  for (const candidate of [
+    { rows: [], outcome },
+    { rows: [row, row], outcome },
+    { rows: [row], outcome: null },
+    { rows: [row], outcome: entered },
+    { rows: [row], outcome: settle(createOfficialFundingPostEnteredRecord(context, reencodedHeader, bound)) },
+    { rows: [{ ...row, binding: { transactionHash: 'a'.repeat(64) } }], outcome },
+    { rows: [{ ...row, issue: { ...row.issue, frame: { ...issuedFrame, paymentRequiredHeader: originalHeader } } }], outcome },
+  ]) assert.throws(() => read(candidate));
 });
 check('linux-provider-start-and-close-frames-match-the-existing-control-protocol',async()=>{
   const p=plan(capture(await fixture()));assert.deepEqual(JSON.parse(p.startupReply),{version:1,id:'startup',operation:'START',outcome:'RETURNED',result:{status:'LISTENING'}});

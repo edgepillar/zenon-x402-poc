@@ -661,9 +661,11 @@ class ExchangeTests(unittest.TestCase):
         validate = scope["validate_ledger_observation"]
         encode = scope["canonical_line"]
         expectation = dict(selectionDigest="1" * 64, budgetSelectionDigest="2" * 64,
-                           totalUnits=120, fundingCheckpointSha256="3" * 64)
+                           totalUnits=120, fundingCheckpointSha256="3" * 64,
+                           transactionHash="b" * 64, purchaseRequirementsSha256="c" * 64,
+                           paymentPayloadSha256="d" * 64)
         observed = dict(
-            version=6, status="LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+            version=7, status="LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
             selectionDigest=expectation["selectionDigest"], snapshotAtomicAcrossStores=False,
             authority="NONE", G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED",
             ledger=dict(status="LEDGER_OBSERVATION_MATCHED", storeCloseReturned=True, authority="NONE",
@@ -671,6 +673,11 @@ class ExchangeTests(unittest.TestCase):
                         grants=1, requests=100, successfulExecutions=100, revision=401,
                         totalUnits=120, availableUnits=20, consumedUnits=100, heldUnits=0,
                         ledgerDigest="4" * 64, executionDigest="5" * 64, receiptCodesDigest="6" * 64),
+            providerIntake=dict(status="PROVIDER_ORIGINAL_INTAKE_MATCHED", originals=1, transactionHash="b" * 64,
+                                boundRowDigest="sha256:" + "e" * 64, officialRecordSha256="f" * 64,
+                                officialPhase="SETTLED", purchaseRequirementsSha256="c" * 64,
+                                paymentPayloadSha256="d" * 64, atomicSnapshot=True, storeCloseReturned=True,
+                                authority="NONE"),
             payerHistory=dict(status="PAYER_REQUEST_HISTORY_MATCHED", requests=100, storeCloseReturned=True,
                               authority="NONE", ownerEpoch=1, fundingCheckpointSha256="3" * 64,
                               historyDigest="sha256:" + "7" * 64),
@@ -692,7 +699,7 @@ class ExchangeTests(unittest.TestCase):
         for section, field in (("ledger", "ledgerDigest"), ("ledger", "executionDigest"),
                                ("ledger", "receiptCodesDigest"), ("ledger", "revision"),
                                ("ledger", "availableUnits"), ("spending", "spendingDigest"),
-                               ("signer", "historyDigest")):
+                               ("signer", "historyDigest"), ("providerIntake", "officialRecordSha256")):
             with self.subTest(missing=(section, field)), self.assertRaises(ValueError):
                 changed = json.loads(raw)
                 del changed[section][field]
@@ -703,6 +710,13 @@ class ExchangeTests(unittest.TestCase):
             ("ledger", {"heldUnits": False}),
             ("ledger", {"executionDigest": "unavailable"}),
             ("payerHistory", {"fundingCheckpointSha256": "b" * 64}),
+            ("providerIntake", {"originals": 2}),
+            ("providerIntake", {"originals": True}),
+            ("providerIntake", {"officialPhase": "PENDING"}),
+            ("providerIntake", {"transactionHash": "a" * 64}),
+            ("providerIntake", {"purchaseRequirementsSha256": "a" * 64}),
+            ("providerIntake", {"paymentPayloadSha256": "a" * 64}),
+            ("providerIntake", {"storeCloseReturned": False}),
         ):
             with self.subTest(changed=(section, replacements)), self.assertRaises(ValueError):
                 changed = json.loads(raw)
@@ -710,7 +724,12 @@ class ExchangeTests(unittest.TestCase):
                 validate(encode(changed), expectation)
 
         with self.assertRaises(ValueError):
-            validate(b'{"version":6,' + raw[1:], expectation)
+            validate(b'{"version":7,' + raw[1:], expectation)
+
+        legacy = dict(observed, version=6)
+        del legacy["providerIntake"]
+        with self.assertRaises(ValueError):
+            validate(encode(legacy), expectation)
 
     def test_provider_accepts_a_reply_only_after_a_complete_log_write(self):
         provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]

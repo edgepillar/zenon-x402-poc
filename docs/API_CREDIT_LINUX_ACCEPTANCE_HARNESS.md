@@ -10,7 +10,7 @@ SDK/core, SQLite, HTTPS, signer, restart or release qualification.
 The candidate's version-seven preflight retains the fixed provider journal, start,
 ACTIVATE and close sequence, the three selected service authorization
 negatives and one pre-credential public-offer refusal attempt to the G1 one-funding/100-request
-scenario, persisted provider-ledger, payer spending-budget and retained signer observations,
+scenario, persisted provider ledger and original funding intake, payer spending budget, and retained signer observations,
 and the normal fresh-process original-result read. Full G1 additionally
 requires the actual accepted native run, changed-offer/different-payment and concurrency evidence. G2 still requires
 its specified interruption cutpoints, signer loss,
@@ -235,6 +235,14 @@ ordered receipt codes must match the buyer transcript before a fresh recovery
 process can start. No claimed request count is substituted for persisted
 records.
 
+After the provider ledger connection closes, the same probe reads the existing
+official funding intake in a deferred, read-only transaction. It requires one
+BOUND record with a retained SETTLED outcome for the independently selected
+transaction, resource, and offer/holder selection. It compares the canonical
+issued requirements and the exact payment header bytes with the buyer
+checkpoint. A sidecar, changed file generation, or failed close withholds the
+observation. The probe emits only the matched identity and history digests.
+
 The same probe process then opens the existing payer spending file using the
 actual four-table grant-recovery owner used by the product. It derives the
 OPEN_EXISTING profile from the independently declared CREATE_NEW selection:
@@ -277,7 +285,7 @@ its current UTC observations and selected uncertainty-age policy. The redacted
 stable history digest excludes the current day, so a normal read across midnight
 is not mistaken for changed history. No clock, expiry or age observation releases
 a reservation, replaces an original, authorizes a signer or permits dispatch.
-The probe observes provider, payer custody and spending through separate
+The probe observes provider ledger, intake, payer custody and spending through separate
 connections. Cross-store atomicity remains unestablished.
 
 This normal retained-history observation is a prerequisite for G2 qualification,
@@ -299,10 +307,11 @@ regular database files without symlink ancestors or additional links. It also
 records the presence and identity of any rollback journal for those files.
 The selected stores use DELETE mode, so WAL or shared-memory sidecars withhold
 the result. The device, inode, owner, mode, size, modification time and status
-change time of each selected file must match the first sample. Version 16
+change time of each selected file must match the first sample. Version 17
 names the four sampled roles and records equality for the databases and journal
-metadata. The samples leave the files unopened and give no guarantee between
-sampling points. Funding-intake contents remain outside the ledger probes.
+metadata. These metadata samples leave the files unopened and give no guarantee
+between sampling points. The two ledger probes also compare the matched
+original intake row and outcome digests across recovery.
 Normal process exit is observed; no interruption or hardware durability claim
 is made. Each ledger probe also opens the stopped V6 payer in a read-only
 transaction. The 100 exact payer request strings and recorded result codes must
@@ -325,7 +334,7 @@ does not establish OS/network isolation or native fixture acceptance. All routes
 and native resources still require separate review before a future native run;
 neither this preflight nor the Python source supplies a network sandbox.
 
-The provider and payer both use read-only connections. Provider store
+The provider ledger, intake, and payer custody use read-only connections. Provider store
 validation and its compound execution snapshot run in deferred transactions.
 A provider rollback journal or a file change withholds the observation. Each
 probe must return a canonical observation with the provider revision, ledger
@@ -611,7 +620,7 @@ deleted, repackaged or reclassified, and no output or fixture is public by defau
 Before the first child starts, `inputs.private.json` records the manifest
 byte pin, the sorted source-pin digest and the runtime binary pin. Compare the
 manifest pin with both read-only receipts to confirm they concern the same
-selection. This record survives a later refusal. The version-16
+selection. This record survives a later refusal. The version-17
 `result.private.json` carries the same selection when the exchange finishes.
 
 The runner also reserves `attempt.private.json` before preflight. When the

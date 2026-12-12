@@ -8,7 +8,7 @@ import { apiCreditSignerAcceptanceLedgerOptions,
   readApiCreditSignerAcceptanceProviderLedger, readApiCreditSignerAcceptancePayerHistory,
   readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
 import { captureApiCreditHandoffRefusalLedgerProbeEnvelope, readApiCreditHandoffRefusalLedger } from './api-credit-linux-ledger-contract.mjs';
-import { captureApiCreditProviderLedgerProbeEnvelope } from './api-credit-linux-provider-contract.mjs';
+import { captureApiCreditProviderLedgerProbeEnvelope, readApiCreditProviderAcceptanceIntake } from './api-credit-linux-provider-contract.mjs';
 import { captureApiCreditOperatorUtcDay } from '../src/api-credit-operator-clock.js';
 
 async function run() {
@@ -48,6 +48,13 @@ async function run() {
   }
   const ledger = readApiCreditSignerAcceptanceProviderLedger(selection, ports);
   requireOpening();
+  const { readExistingZenonFundingIntakeOfficialSnapshot } = await import('../src/service-credit-zenon-funding-intake-sqlite-store.js');
+  const providerIntake = readApiCreditProviderAcceptanceIntake(envelope.provider, intakeOptions => {
+    requireOpening();
+    const snapshot = readExistingZenonFundingIntakeOfficialSnapshot(intakeOptions);
+    requireOpening();
+    return snapshot;
+  });
   const { readZenonFundingPayerOriginalServiceHistoryV6 } =
     await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
   const payerHistory = readApiCreditSignerAcceptancePayerHistory(selection, Object.freeze(payerOptions => {
@@ -67,9 +74,9 @@ async function run() {
     requireOpening, readDay: Object.freeze(() => captureApiCreditOperatorUtcDay(Date.now())),
   }));
   requireOpening();
-  const observed = Object.freeze({ version: 6, status: 'LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
+  const observed = Object.freeze({ version: 7, status: 'LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
     selectionDigest: selection.summary.selectionDigest, ledger: { ...ledger, atomicSnapshot: true },
-    payerHistory, spending: retained.spending, signer: retained.signer, snapshotAtomicAcrossStores: false,
+    providerIntake, payerHistory, spending: retained.spending, signer: retained.signer, snapshotAtomicAcrossStores: false,
     authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   process.stdout.write(canonicalJson(observed) + '\n');
 }

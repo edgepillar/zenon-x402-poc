@@ -4,15 +4,16 @@ import { test } from 'node:test';
 
 const intakeUrl = new URL('../src/service-credit-zenon-funding-intake-sqlite-store.js', import.meta.url).href;
 const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
-  export const file = { inode: 2n };
+  export const file = { inode: 2n, mtime: 1n, sidecars: [] };
   export const constants = {};
   export const realpathSync = path => path;
-  export const readdirSync = () => ['intake.sqlite'];
+  export const readdirSync = () => ['intake.sqlite', ...file.sidecars];
   export function lstatSync(path) {
     const directory = path === '/declared';
     return {
       dev: 1n, ino: directory ? 1n : file.inode, uid: BigInt(process.getuid()),
       mode: directory ? 0o700n : 0o600n, nlink: 1n,
+      size: 4096n, mtimeNs: file.mtime, ctimeNs: 1n,
       isDirectory: () => directory, isFile: () => !directory, isSymbolicLink: () => false,
     };
   }
@@ -22,10 +23,16 @@ const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
     unavailable as fsyncSync, unavailable as openSync,
   };
 `);
+const databasePortUrl = 'data:text/javascript,' + encodeURIComponent(`
+  export const databasePort = {};
+  export class DatabaseSync {
+    constructor(path, options) { return databasePort.open(path, options); }
+  }
+`);
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'node:sqlite') {
-      return { url: 'data:text/javascript,export class DatabaseSync {}', shortCircuit: true };
+      return { url: databasePortUrl, shortCircuit: true };
     }
     if (specifier === 'node:fs' && context.parentURL === intakeUrl) {
       return { url: filePortUrl, shortCircuit: true };
@@ -40,6 +47,7 @@ try {
   hooks.deregister();
 }
 const { file } = await import(filePortUrl);
+const { databasePort } = await import(databasePortUrl);
 const configuration = { databasePath: '/declared/intake.sqlite', allowedRoot: '/declared', ledgerDomain: 'synthetic.intake' };
 const selection = { offerId: 'offer.synthetic', offerVersion: 1, holderId: 'holder.synthetic', capabilityCommitment: 'sha256:' + 'a'.repeat(64) };
 
@@ -111,4 +119,88 @@ test('recorded recovery checks the single-original BOUND snapshot in one read', 
     assert.throws(() => store.readBoundOfficialSnapshot(), { code });
     assert.deepEqual(trace, ['select']);
   }
+});
+
+const stoppedConfiguration = { ...configuration, maxChallenges: 1 };
+function withStoppedDatabase(options, run) {
+  const trace = [];
+  const settings = {
+    journal_mode: 'delete', busy_timeout: 5000, foreign_keys: 1, trusted_schema: 0,
+    recursive_triggers: 0, query_only: options.queryOnly ?? 1,
+    page_size: 4096, page_count: options.pageCount ?? 1, user_version: 1, application_id: 0,
+  };
+  databasePort.open = (path, openOptions) => {
+    trace.push(['open', path, openOptions.readOnly]);
+    options.open?.();
+    return {
+      exec(sql) { trace.push(sql); },
+      prepare(sql) {
+        trace.push(sql);
+        const setting = sql.slice('PRAGMA '.length);
+        assert.ok(Object.hasOwn(settings, setting), sql);
+        return { get: () => ({ [setting === 'busy_timeout' ? 'timeout' : setting]: settings[setting] }) };
+      },
+      close() { trace.push('close'); options.close?.(); },
+    };
+  };
+  try {
+    run(trace);
+  } finally {
+    delete databasePort.open;
+    file.mtime = 1n;
+    file.sidecars = [];
+  }
+}
+
+test('a stopped inspection refuses any SQLite sidecar before it opens a connection', () => {
+  withStoppedDatabase({}, trace => {
+    for (const suffix of ['-journal', '-shm', '-other']) {
+      file.sidecars = ['intake.sqlite' + suffix];
+      assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_UNEXPECTED_SIDECAR' });
+    }
+    assert.deepEqual(trace, []);
+  });
+});
+
+test('a stopped inspection opens read-only and closes after refusing a foreign profile', () => {
+  withStoppedDatabase({}, trace => {
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED' });
+    assert.deepEqual(trace[0], ['open', stoppedConfiguration.databasePath, true]);
+    assert.deepEqual(trace.slice(trace.indexOf('PRAGMA query_only')), [
+      'PRAGMA query_only', 'BEGIN', 'PRAGMA page_size', 'PRAGMA page_count',
+      'PRAGMA user_version', 'PRAGMA application_id', 'close',
+    ]);
+    assert.ok(trace.includes('PRAGMA query_only = ON'));
+    assert.ok(!trace.some(sql => typeof sql === 'string' && /^(BEGIN IMMEDIATE|PRAGMA (journal_mode|synchronous|fullfsync|max_page_count) = )/u.test(sql)));
+  });
+});
+
+test('a stopped inspection refuses missing read-only protection and an oversized file', () => {
+  withStoppedDatabase({ queryOnly: 0 }, trace => {
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED' });
+    assert.ok(!trace.includes('BEGIN'));
+    assert.equal(trace.at(-1), 'close');
+  });
+  withStoppedDatabase({ pageCount: 1025 }, trace => {
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED' });
+    assert.deepEqual(trace.slice(-2), ['PRAGMA page_count', 'close']);
+  });
+});
+
+test('a stopped inspection closes on file generation drift and reports uncertain close', () => {
+  withStoppedDatabase({ open() { file.mtime = 2n; } }, trace => {
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE' });
+    assert.equal(trace.length, 2);
+    assert.equal(trace.at(-1), 'close');
+  });
+  withStoppedDatabase({ close() { throw Error('declared close failure'); } }, trace => {
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED' });
+    assert.equal(trace.filter(event => event === 'close').length, 1);
+  });
 });
