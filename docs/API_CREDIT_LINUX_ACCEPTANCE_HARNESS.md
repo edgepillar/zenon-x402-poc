@@ -216,7 +216,13 @@ and `--output-fd`; it receives no credential or service-command input. Its
 same-original cached response must match the selected first response exactly.
 Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete
-provider-and-spending observation after recovery. An accepted native fixture,
+provider-and-spending observation after recovery. After both application
+owners report close, the parent records the device, inode and stable metadata
+of the four original SQLite files and any rollback journals. The same files
+and journal metadata must match before and after the keyless recovery and
+after the second observation. WAL or SHM sidecars cause refusal in this
+DELETE-journal scenario. The parent opens no additional SQLite handle for
+these boundary observations. An accepted native fixture,
 externally managed synthetic RPC and release evidence remain prerequisites.
 
 The accompanying provider fixture is pure codec DATA with deliberately invalid
@@ -320,9 +326,10 @@ within the observer store's supported range.
 
 Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed
-root must remain beneath this task's own scratch; operator data directories
-are refused. The four explicit FRESH database paths must be distinct and absent;
-the journal directory must be absent and the selected private observer root
+root must remain beneath this task's own scratch. The four FRESH database paths and their SQLite sidecar names must
+be distinct and absent. Recovery must select the original payer and service
+files, and signer inspection must select the original spending file. The journal directory
+must be absent and the selected private observer root
 empty. Bootstrap is 1-60000 ms; one total deadline of 1-120000 ms spans
 preflight, journal initialization, provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
