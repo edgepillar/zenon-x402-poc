@@ -106,6 +106,17 @@ tree before contention and checks it again after a success or failure.
 A cancelled run can lack the final source check. The existing `run-native-v2`
 lane still selects the 50-round run and the other native integration suites.
 
+The standalone SQLite reopen smoke provides an explicit `--p0-owner-reopen`
+selection for the P0 stack. In a separately approved Linux task, run
+`node qualification/sqlite-open-state-native-smoke.mjs --p0-owner-reopen`
+with a fresh private `SPV_TASK_SCRATCH`. The spending and payer checks use
+their normal owners, which can update the synthetic database (the payer
+advances its owner epoch). The ledger and intake checks use read-only
+inspection and require the original file generation after each close. The
+P0 success marker is `SQLITE_P0_OWNER_REOPEN_SMOKE_PASS`. The default G1
+selection requires read-only reopen and unchanged file generation for all
+four stores and emits its own marker.
+
 The native execution-owner suite selects four interruption points in an owned
 test process. A bounded marker identifies a preparation COMMIT, an invocation
 fence COMMIT, callback entry, or a completion COMMIT. The parent observes the
