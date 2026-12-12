@@ -7,7 +7,7 @@ import { captureServiceCreditOriginalFundingGrantQuery, createServiceCreditOrigi
 import { decodeApiCreditOriginalGrantQueryProfile, releaseApiCreditOriginalGrantQueryProfile } from '../src/api-credit-original-grant-query-profile.js';
 import { captureApiCreditPurchasedGrantQuery, requireApiCreditPurchasedGrantHandoff } from '../src/api-credit-purchased-grant-handoff.js';
 import { createApiCreditPurchasedGrantRecoveryApplication } from '../src/api-credit-funding-grant-recovery-application.js';
-import { captureSdk105ApiCreditProductSelection } from '../src/zenon/sdk105-api-credit-product-profile.js';
+import { bindSdk105ApiCreditProductLifecycle, captureSdk105ApiCreditProductSelection } from '../src/zenon/sdk105-api-credit-product-profile.js';
 import { apiCreditApplicationDataFixtures as applications } from './api-credit-application.behavior.mjs';
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { createBuyerApiCreditFundingCommandSession } from '../src/buyer-original-funding-command-session.js';
@@ -88,8 +88,14 @@ check('matching-original-query-closes-once-before-the-existing-selected-grant-ha
  assert.equal(f.lastOutput.authority,'NONE');assert.equal(f.lastOutput.history.grantAuthority,'NOT_REVALIDATED');
  assert.equal(f.h.counts.funding,1);assert.equal(f.h.counts.grants,1);assert.equal(f.lastOutput.mayDispatchService,false);
 });
-check('100-distinct-results-and-exact-replay-use-one-original-funding-query-and-grant-in-106-commands',async()=>{
- const f=fixture(),h=f.h,limits={maxCommands:106},owner=createBuyerApiCreditFundingCommandSession({client:f.root,
+async function runPurchase(nonDp){
+ const f=fixture({nonDp}),h=f.h,limits={maxCommands:106};
+ if(nonDp){
+  assert.equal(f.r.profile.productProfileVersion,3);assert.equal(f.r.profile.readSessionProfile,'LOOPBACK_QUALIFICATION_V1');
+  assert.equal(f.r.profile.productionRouteQualified,false);
+ }
+ const client=nonDp?bindSdk105ApiCreditProductLifecycle(f.root,f.r.profile):f.root;
+ const owner=createBuyerApiCreditFundingCommandSession({client,
   channel:createBuyerApiCreditCommandLineChannel({input:h.input,output:h.output,limits}),limits});
  const send=(id,operation,input={})=>h.input.write(encodeBuyerApiCreditCommand({version:1,id,operation,input}));
  h.onWrite=(value,done)=>{
@@ -103,13 +109,83 @@ check('100-distinct-results-and-exact-replay-use-one-original-funding-query-and-
   done();
  };
  send('prepare','prepare',h.f.input);const outcome=await runBuyerOriginalCommandHost(owner);
- assert.equal(outcome.status,'CLOSED');assert.equal(owner.inspect().commands,106);
+ assert.equal(outcome.status,'CLOSED');assert.equal(owner.inspect().commands,106);assert.equal(h.replies.length,105);
  const replies=h.replies.filter(x=>x.operation==='submitService');assert.equal(replies.length,101);
- assert.equal(replies[100].result.replayed,true);assert.equal(replies[0].result.responseJson,replies[100].result.responseJson);
+ for(let i=0;i<101;i++){
+  const result=replies[i].result;
+  assert.equal(result.grantId,h.grant.grantId);assert.equal(result.requestId,'item.'+(i===100?0:i));
+  assert.equal(result.replayed,i===100);assert.equal(result.newDispatchRequested,i!==100);
+ }
+ assert.equal(replies[0].result.responseJson,replies[100].result.responseJson);
  assert.deepEqual([f.r.submissions,f.r.reserves,f.r.begins,f.r.completes],[100,100,100,100]);
  assert.deepEqual([f.queries,f.queryReads,f.queryCloses,f.handoffs,h.counts.funding,h.counts.grants],[1,1,1,1,1,1]);
  const grant=h.model.getGrant(h.grant.grantId);assert.deepEqual([grant.availableUnits,grant.heldUnits,grant.consumedUnits],[0,0,100]);
  assert.equal(outcome.serviceDelivery,'NOT_ESTABLISHED');assert.equal(f.r.profileFixture.keyCalls+f.r.profileFixture.clockCalls,0);
+}
+check('100-distinct-results-and-exact-replay-use-one-original-funding-query-and-grant-in-106-commands',()=>runPurchase(false));
+check('non-dp-v3-purchased-grant-runs-106-commands-and-105-replies-on-declared-ports',()=>runPurchase(true));
+check('no-service-entry-before-the-selected-grant-handoff',async()=>{
+ let entries=0;
+ const f=fixture({wrapDeclaredApplication:(_,app)=>F({...app,submitOriginal:F(input=>{entries++;return app.submitOriginal(input);})})});
+ await f.fund();const input=f.r.request();
+ await assert.rejects(f.root.submitOriginal(input));
+ assert.equal(entries,0);assert.equal(f.r.reads,0);assert.equal(f.root.inspect().held,false);
+ await f.handoff();await f.root.submitOriginal(input);assert.equal(entries,1);assert.equal(f.queries,1);
+});
+check('non-dp-one-active-request-keeps-its-original-identity-and-replay-is-read-only',async()=>{
+ const f=fixture({nonDp:true});await f.fund();await f.handoff();
+ const input=f.r.request('first'),other=f.r.request('second');
+ const first=f.root.submitOriginal(input),overlap=f.root.submitOriginal(other);
+ input.requestId=other.requestId;
+ const [a,b]=await Promise.allSettled([first,overlap]);
+ assert.equal(a.status,'fulfilled');assert.equal(a.value.requestId,'first');assert.equal(b.status,'rejected');
+ assert.equal(f.r.records.has('second'),false);assert.equal(f.r.submissions,1);
+ assert.equal(f.root.inspect().held,false);
+ const second=await f.root.submitOriginal(other),replay=await f.root.submitOriginal(f.r.request('first'));
+ assert.equal(second.requestId,'second');assert.equal(second.replayed,false);
+ assert.equal(replay.replayed,true);assert.equal(replay.responseJson,a.value.responseJson);
+ assert.deepEqual([f.h.counts.funding,f.queries,f.r.reserves,f.r.begins,f.r.completes],[1,1,2,2,2]);
+ const grant=f.h.model.getGrant(f.h.grant.grantId);
+ assert.deepEqual([grant.availableUnits,grant.heldUnits,grant.consumedUnits],[98,0,2]);
+});
+check('a-grant-accessor-or-proxy-cannot-enter-the-purchased-service-reader',async()=>{
+ const f=fixture();await f.fund();await f.handoff();
+ const input=f.r.request();let calls=0;
+ const read=()=>{calls++;return input.grantId;};
+ await assert.rejects(f.root.submitOriginal(Object.defineProperty({...input},'grantId',{get:read})));
+ await assert.rejects(f.root.submitOriginal(new Proxy(input,{get:read,getOwnPropertyDescriptor:read})));
+ assert.deepEqual([calls,f.r.reads,f.r.submissions],[0,0,0]);assert.equal(f.root.inspect().held,false);
+ assert.equal((await f.root.submitOriginal(input)).replayed,false);
+});
+for(const nonDp of [false,true])check('foreign-grant-does-not-enter-history-or-consume-the-original-'+(nonDp?'non-dp':'dp'),async()=>{
+ const f=fixture({nonDp});await f.fund();await f.handoff();
+ const input=f.r.request(),original=await f.root.submitOriginal(input),reads=f.r.reads,spent=f.h.raw();
+ const foreign=f.r.request(input.requestId,{grantId:'grant_'+'f'.repeat(64)});
+ await assert.rejects(f.root.submitOriginal(foreign));
+ assert.equal(f.r.reads,reads);assert.equal(f.root.inspect().held,false);
+ const replay=await f.root.submitOriginal(input);
+ assert.equal(replay.replayed,true);assert.equal(replay.responseJson,original.responseJson);
+ assert.equal(f.h.raw(),spent);assert.deepEqual([f.r.submissions,f.r.begins,f.r.completes,f.queries,f.handoffs],[1,1,1,1,1]);
+});
+check('a-bound-receipt-for-a-different-payment-cannot-start-the-grant-query',async()=>{
+ const f=fixture({submit:async(s,input)=>F({...await s.r.root.submitOriginalFunding(input),transactionHash:'f'.repeat(64)})});
+ await f.prepare();await f.commit();await assert.rejects(f.submit());
+ assert.equal(f.root.inspect().held,true);assert.equal(state(f).fundingReturned,false);
+ await assert.rejects(f.handoff());await assert.rejects(f.submit());
+ assert.equal(f.h.counts.funding,1);assert.equal(f.queries+f.handoffs+f.r.reads,0);
+ assert.equal(JSON.parse(f.h.raw()).reservations[0].status,'SPENT');
+});
+for(const key of ['grantId','requestId','authority','missing'])check('a-mismatched-return-after-service-is-held-'+key,async()=>{
+ const f=fixture({wrapDeclaredApplication:(_,app)=>F({...app,submitOriginal:F(async input=>{
+  const result=await app.submitOriginal(input);
+  if(key==='missing')return undefined;
+  return F({...result,[key]:key==='grantId'?'grant_'+'f'.repeat(64):key==='requestId'?'another':'EXECUTE'});
+ })})});
+ await f.fund();await f.handoff();const input=f.r.request();
+ await assert.rejects(f.root.submitOriginal(input));assert.equal(f.root.inspect().held,true);
+ await assert.rejects(f.root.submitOriginal(input));
+ assert.deepEqual([f.r.submissions,f.r.begins,f.r.completes,f.h.counts.funding],[1,1,1,1]);
+ assert.equal(f.h.model.getGrant(f.h.grant.grantId).consumedUnits,1);
 });
 check('another-selected-grant-cannot-use-the-same-original-query-observation',async()=>{
  const f=await refusesHistory(v=>{v.record.grantId='grant_'+'f'.repeat(64);return v;});assert.equal(f.queryClosed,true);

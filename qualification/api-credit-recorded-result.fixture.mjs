@@ -6,6 +6,7 @@ import { apiCreditCommandDataFixtures as commands } from './api-credit-command.b
 import { apiCreditApplicationDataFixtures as applications } from './api-credit-application.behavior.mjs';
 import { createSdk105ApiCreditApplicationLifecycle } from '../src/zenon/sdk105-api-credit-application-lifecycle.js';
 import { captureSdk105ApiCreditProductSelection, consumeSdk105ApiCreditProductSelection,
+ captureSdk105NonDpApiCreditProductSelection, consumeSdk105NonDpApiCreditProductSelection,
  bindSdk105ApiCreditProductLifecycleWithRecordedResults } from '../src/zenon/sdk105-api-credit-product-profile.js';
 import { captureOriginalServiceRequestCustody, captureOriginalServiceDispatchIntent, serializeOriginalServiceRequestCustody,
  serializeOriginalServiceDispatchIntent } from '../src/service-credit-original-request-custody-contract.js';
@@ -17,9 +18,9 @@ const EMPTY='sha256:'+createHash('sha256').update('').digest('hex');
 const digest=c=>'sha256:'+c.repeat(64);
 const responseDigest=(domain,text)=>'sha256:'+createHash('sha256').update(domain).update('\0').update(text,'utf8').digest('hex');
 export function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};}
-export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=128,wrapDeclaredApplication=null,wrapDeclaredReadState=null}={}){
+export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=128,wrapDeclaredApplication=null,wrapDeclaredReadState=null,nonDp=false}={}){
  let h,s;
- h=commands.fixture({createLifecycle(c){
+ h=commands.fixture({nonDp,createLifecycle(c){
   s={current:true,revoked:false,closed:false,held:false,currentCalls:0,reads:0,submissions:0,reserves:0,begins:0,completes:0,records:new Map(),onRead,onSubmit};
   const owner=F({backend:c.spending.backend,assertCurrent:F(()=>{s.currentCalls++;if(!s.current||s.revoked){s.held=true;throw Error('declared owner unavailable');}}),
    inspect:F(()=>F({spendingFileOwnerVersion:1,lifecycle:s.held?'HELD':s.closed?'CLOSED':s.revoked?'REVOKED':'OPEN',held:s.held,busy:false,
@@ -62,7 +63,17 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
  profileFixture.input.purchaseExpectationJson=h.f.purchaseExpectationJson;
  profileFixture.input.configuration.storeOptions.custodyPolicy.maxRequests=requestBudget;
  profileFixture.input.configuration.serviceOptions.transportOptions.maxRequestStarts=requestBudget;
- const selected=captureSdk105ApiCreditProductSelection(profileFixture.input),profile=consumeSdk105ApiCreditProductSelection(selected).profile;
+ if(nonDp){
+  const input=profileFixture.input,funding=input.configuration.fundingOptions;
+  const endpoint=path=>F({route:F({hostname:'localhost',ipv4Address:'127.0.0.1',path}),timeoutMs:200,closeGraceMs:100});
+  input.productProfileVersion=3;
+  input.localReadOptions=F({port:4444,ca:funding.fundingTransportOptions.ca});
+  funding.readSessionOptions=F({endpoints:F([endpoint('/rpc/first'),endpoint('/rpc/second')]),accountEndpoint:endpoint('/rpc/account')});
+  funding.expectedPublicKey=funding.materialOptions.publicKey;
+  delete funding.materialOptions;delete funding.materialWaitMs;
+ }
+ const selected=(nonDp?captureSdk105NonDpApiCreditProductSelection:captureSdk105ApiCreditProductSelection)(profileFixture.input);
+ const profile=(nonDp?consumeSdk105NonDpApiCreditProductSelection:consumeSdk105ApiCreditProductSelection)(selected).profile;
  s.readState=F(key=>{s.owner.assertCurrent();s.reads++;if(key.grantId!==h.grant?.grantId)throw Error('declared foreign grant');
   let value=s.records.get(key.requestId)??null;if(s.onRead)value=s.onRead(value,key,s);s.owner.assertCurrent();return value;});
  if(wrapDeclaredReadState)s.readState=wrapDeclaredReadState(s,s.readState);

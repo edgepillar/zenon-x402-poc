@@ -5,7 +5,8 @@ import { canonicalJson } from '../src/canonical.js';
 import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
 import { fundingGrantCustodyDataFixture } from './funding-grant-custody.behavior.mjs';
 import { createApiCreditFundingGrantRecoveryRecord } from '../src/api-credit-funding-grant-recovery-record.js';
-import { createApiCreditPurchasedGrantRecoveryApplication, createApiCreditFundingGrantRecoveryApplication } from '../src/api-credit-funding-grant-recovery-application.js';
+import { createApiCreditPurchasedGrantRecoveryApplication, createApiCreditNonDpPurchasedGrantRecoveryApplication,
+ createApiCreditFundingGrantRecoveryApplication } from '../src/api-credit-funding-grant-recovery-application.js';
 import { decodeApiCreditOriginalGrantQueryProfile, consumeApiCreditOriginalGrantQueryProfile,
  releaseApiCreditOriginalGrantQueryProfile } from '../src/api-credit-original-grant-query-profile.js';
 import { runApiCreditOriginalGrantQueryOwner } from '../src/api-credit-original-grant-query-owner.js';
@@ -16,7 +17,7 @@ export function frozenData(value){if(value&&typeof value==='object'){for(const v
 export function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};}
 export async function flush(){for(let i=0;i<40;i++)await Promise.resolve();}
 export function purchasedGrantHandoffFixture(options={}){
- const r=recordedResultFixture({requestBudget:100}),h=r.h;
+ const r=recordedResultFixture({requestBudget:100,nonDp:options.nonDp}),h=r.h;
  const lookupPolicy=F({caBase64:r.selection.configuration.serviceOptions.transportOptions.ca.toString('base64'),
   maxTotalMs:r.selection.configuration.serviceOptions.deadlineMs});
  const d=fundingGrantCustodyDataFixture({fundingFixture:h.f,purchase:r.profile.purchase,paymentId:'payment.api.synthetic',caBase64:lookupPolicy.caBase64});
@@ -77,6 +78,7 @@ export function purchasedGrantHandoffFixture(options={}){
  s.configuration=F({application,custody,paymentId:d.row.paymentId,fundingResourceUrl:d.f.resourceUrl,
   purchase:s.purchase,inspectGrant,lookupPolicy});
  s.root=options.legacy?createApiCreditFundingGrantRecoveryApplication(F({application,custody,paymentId:d.row.paymentId,fundingResourceUrl:d.f.resourceUrl}))
+  :options.nonDp?createApiCreditNonDpPurchasedGrantRecoveryApplication(s.configuration)
   :createApiCreditPurchasedGrantRecoveryApplication(s.configuration);
  s.prepare=()=>s.root.prepareOriginalFunding(h.f.input);
  s.commit=(text=d.text)=>s.root.commitOriginalFunding(F({expectedPins:h.packet.expectedPins,originalGrantQueryProfile:text}));
