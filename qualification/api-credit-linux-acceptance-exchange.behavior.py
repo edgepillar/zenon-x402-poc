@@ -186,6 +186,13 @@ def provider_intake_fixture(expectation):
                 storeCloseReturned=True, authority="NONE")
 
 
+def funding_loss_reply_fixture(command_id, transaction_hash):
+    return dict(version=1, id=command_id, operation="submitFunding", outcome="CALLBACK_RETURNED",
+                result=dict(phase="SUBMISSION_OUTCOME_UNKNOWN", fundingIntakeStatus="OUTCOME_UNKNOWN",
+                            transactionHash=transaction_hash, authority="NONE", chainPublication="NOT_ESTABLISHED",
+                            inclusion="NOT_ESTABLISHED", grant="NOT_ESTABLISHED", serviceDelivery="NOT_ESTABLISHED"))
+
+
 def service_loss_fixture(scope):
     expectation = dict(providerSelectionDigest="2" * 64, ledgerSelectionDigest="3" * 64, totalUnits=120,
                        grantId="declared-grant", requestId="declared-first-request", transactionHash="5" * 64,
@@ -468,22 +475,40 @@ class ExchangeTests(unittest.TestCase):
     def test_funding_ack_loss_buyer_stops_without_observer_or_activation(self):
         scope = self.harness.__globals__
         encode, pin = scope["canonical_line"], scope["pin"]
-        commands = [encode(dict(operation=name)) for name in ("prepare", "commit", "submitFunding")]
-        replies = [b"prepared\n", b"committed\n"]
+        transaction_hash = "5" * 64
+        submit = dict(version=1, id="selected-submit", operation="submitFunding",
+                      input=dict(expectedPins=dict(binding=dict(paymentHash=transaction_hash))))
+        commands = [encode(dict(operation="prepare")), encode(dict(operation="commit")), encode(submit)]
+        reply = funding_loss_reply_fixture(submit["id"], transaction_hash)
+        replies = [b"prepared\n", b"committed\n", encode(reply)]
         marker = scope["SERVICE_COMMIT_LOSS_MARKER"]
         pins = dict(commands=pin(b"".join(commands)), submitCommand=pin(commands[-1]),
                     replies=pin(b"".join(replies)), marker=pin(marker))
-        self.assertEqual(scope["funding_ack_loss_plan"](commands + [CLOSE_COMMAND], replies + [b"BOUND\n"], pins),
+        self.assertEqual(scope["funding_ack_loss_plan"](commands + [CLOSE_COMMAND], replies[:2] + [b"BOUND\n"], pins),
                          (commands, replies))
         config = dict(phase=scope["FUNDING_ACK_LOSS_PHASE"], activate=True, funding_ack_loss_pins=pins)
-        for variant in ("exact", "extra reply", "wrong exit", "wrong marker"):
+        for variant in ("exact", "missing", "extra reply", "bound", "different payment", "different command",
+                        "early", "wrong exit", "wrong marker"):
             with self.subTest(variant=variant):
+                terminal = json.loads(replies[2])
+                if variant == "bound":
+                    terminal["result"].update(phase="FUNDING_INTAKE_BOUND", fundingIntakeStatus="BOUND")
+                if variant == "different payment":
+                    terminal["result"]["transactionHash"] = "f" * 64
+                if variant == "different command":
+                    terminal["id"] = "foreign"
+                tail = encode(terminal)
                 steps = [("profile", PROFILE), ("credential", CREDENTIAL),
                          ("command", commands[0]), ("output", replies[0]),
                          ("command", commands[1]), ("output", replies[1]),
-                         ("command", commands[2][:3]), ("command", commands[2][3:])]
+                         ("command", commands[2][:3])]
+                if variant == "early":
+                    steps.append(("output", tail))
+                steps.append(("command", commands[2][3:]))
+                if variant != "missing" and variant != "early":
+                    steps.extend((("output", tail[:-1]), ("output", tail[-1:])))
                 if variant == "extra reply":
-                    steps.append(("output", b"BOUND\n"))
+                    steps.append(("output", tail))
                 ports = Transcript(steps + closed_streams(CLOSED if variant == "wrong marker" else marker),
                                    exit_code=0 if variant == "wrong exit" else 4)
                 if variant == "exact":
@@ -491,7 +516,7 @@ class ExchangeTests(unittest.TestCase):
                     self.assertEqual(report["status"], scope["FUNDING_ACK_LOSS_BUYER_STATUS"])
                     self.assertEqual(report["fundingSubmitBytesWritten"], len(commands[-1]))
                     self.assertEqual(report["fundingAckLossTranscriptPins"], pins)
-                    self.assertEqual((report["commandsWritten"], report["repliesMatched"], report["childExit"]), (3, 2, 4))
+                    self.assertEqual((report["commandsWritten"], report["repliesMatched"], report["childExit"]), (3, 3, 4))
                     self.assertNotIn("providerActivationMatchedBeforeHandoff", report)
                 else:
                     with self.assertRaises(ValueError):
@@ -636,9 +661,10 @@ class ExchangeTests(unittest.TestCase):
         original_pins = dict(binding=dict(paymentHash=expectation["transactionHash"]),
                              digests=dict(paymentRequirements=expectation["purchaseRequirementsSha256"],
                                           paymentPayload=expectation["paymentPayloadSha256"]))
-        originals = [dict(operation=operation, input={}) for operation in
-                     ("prepare", "commit", "submitFunding", "handoff", *(["submitService"] * 101), "close")]
+        originals = [dict(id=f"request-{index}", operation=operation, input={}) for index, operation in
+                     enumerate(("prepare", "commit", "submitFunding", "handoff", *(["submitService"] * 101), "close"))]
         originals[1]["input"]["expectedPins"] = original_pins
+        originals[2]["input"]["expectedPins"] = original_pins
         originals[3]["input"] = dict(selectedGrantId=selected_grant["grantId"],
                                      originalPayment=dict(expectedPins=original_pins, serializedCheckpoint="selected"))
         originals[4]["input"] = selected_grant
@@ -646,8 +672,12 @@ class ExchangeTests(unittest.TestCase):
         placeholder = scope["EXECUTION_RECEIPT_TEMPLATE"]
         replies = [b"declared reply\n"] * 4 + [placeholder + b" " + placeholder + b"\n"] * 101
         prefix_size = 3 if funding_loss else 5
+        selected_replies = replies[:4]
+        if funding_loss:
+            unknown_reply = funding_loss_reply_fixture(originals[2]["id"], expectation["transactionHash"])
+            selected_replies = [*replies[:2], line(unknown_reply)]
         expected_pins = dict(commands=pin(b"".join(commands[:prefix_size])), submitCommand=pin(commands[prefix_size - 1]),
-                             replies=pin(b"".join(replies[:prefix_size - 1])), marker=pin(scope["SERVICE_COMMIT_LOSS_MARKER"]))
+                             replies=pin(b"".join(selected_replies)), marker=pin(scope["SERVICE_COMMIT_LOSS_MARKER"]))
         cutpoint_pin = pin(b"selected cutpoint")
         data = dict.fromkeys(scope["CAPS"], b"declared")
         data.update(commands=b"".join(commands), runReplies=b"".join(replies), recoveryReply=replies[4],
@@ -683,7 +713,7 @@ class ExchangeTests(unittest.TestCase):
             intake = observed["providerIntake"]
             evidence = dict(
                 buyer=dict(phase=scope["FUNDING_ACK_LOSS_PHASE"], status=scope["FUNDING_ACK_LOSS_BUYER_STATUS"],
-                           commandsWritten=3, repliesMatched=2, childExit=4, childObservedLive=False, outputEOF=True,
+                           commandsWritten=3, repliesMatched=3, childExit=4, childObservedLive=False, outputEOF=True,
                            stdoutBytes=0, signalsSent=0, retries=0, fundingWindowRefused=False, fundingBudgetRefused=False,
                            fundingAckLossTranscriptPins=expected_pins),
                 provider=dict(status="PROVIDER_PROCESS_PROTOCOL_PASS", startupMatched=True, activationEntered=False,
@@ -719,7 +749,7 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(expected, [plan["journalReply"]])
             elif phase == scope["FUNDING_ACK_LOSS_PHASE" if funding_loss else "SERVICE_COMMIT_LOSS_PHASE"]:
                 self.assertEqual(credential, data["credential"])
-                self.assertEqual((frames, expected), (commands[:prefix_size], replies[:prefix_size - 1]))
+                self.assertEqual((frames, expected), (commands[:prefix_size], selected_replies))
                 if funding_loss:
                     self.assertEqual(ports["funding_ack_loss_pins"], expected_pins)
                     self.assertIsNone(ports["service_commit_loss_pins"])

@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { decodeBuyerApiCreditCommand } from '../src/buyer-original-funding-command.js';
+import { decodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { captureApiCreditServiceCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
 import { decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
@@ -145,10 +145,14 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
         || recovered.grantId !== commands[4].input.grantId || recovered.requestId !== commands[4].input.requestId) fail();
     const inputs = {};
     for (const name of NAMES) inputs[name] = textPin(texts[name]);
+    // The lost provider HTTP response still produces a local buyer result.
+    const fundingAckLossReply = encodeBuyerApiCreditCommandResult(commands[2], F({
+      ...replies[2].result, phase: 'SUBMISSION_OUTCOME_UNKNOWN', fundingIntakeStatus: 'OUTCOME_UNKNOWN',
+    }), limits.maxLineBytes);
     const fundingAckLossTranscriptPins = F({
       commands: textPin(commandRows.slice(0, 3).join('\n') + '\n'),
       submitCommand: textPin(commandRows[2] + '\n'),
-      replies: textPin(replyRows.slice(0, 2).join('\n') + '\n'),
+      replies: textPin(replyRows.slice(0, 2).join('\n') + '\n' + fundingAckLossReply),
       marker: textPin(SERVICE_COMMIT_LOSS_MARKER),
     });
     const serviceCommitLossTranscriptPins = F({

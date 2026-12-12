@@ -284,13 +284,15 @@ original checkpoint and grant-query record. The same single unresolved
 reservation counts in both daily and total exposure.
 
 The V11 source candidate selects `--execute-funding-ack-loss` and manifest
-scenario `FUNDING_ACK_LOSS`. It pins the buyer's first three commands and
-two replies. The provider receives a separate selection containing the
-original payment, provider profile and cutpoint pins. It matches the original
-funding request and reads one committed intake snapshot from its owned store
-before withholding the `BOUND` reply.
+scenario `FUNDING_ACK_LOSS`. It pins the buyer's first three commands, the
+prepare and commit replies, and the exact local `OUTCOME_UNKNOWN` funding
+result for the submitted original. The provider receives a separate selection
+containing the original payment, provider profile and cutpoint pins. It
+matches the original funding request and reads one committed intake snapshot
+from its owned store before withholding the `BOUND` reply.
 
-The buyer must exit with the exact unknown-close marker. The provider accepts
+The buyer must emit that local result, close the output channel and exit with
+the exact unknown-close marker. The provider accepts
 only close, then emits its stop receipt. The parent compares the receipt's
 BOUND row digest and official record hash with a single stopped read-only
 observation of the same files. The candidate stops before observer preparation,

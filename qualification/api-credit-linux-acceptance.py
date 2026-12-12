@@ -517,7 +517,7 @@ def validate_funding_ack_loss_observation(raw, expectation):
 def validate_funding_ack_loss_stop(buyer, provider, receipt, transcript_pins, cutpoint_pin, transaction_hash):
     expected_buyer = dict(phase=FUNDING_ACK_LOSS_PHASE, status=FUNDING_ACK_LOSS_BUYER_STATUS,
                           childExit=4, childObservedLive=False, outputEOF=True, stdoutBytes=0, signalsSent=0, retries=0,
-                          commandsWritten=3, repliesMatched=2, fundingWindowRefused=False, fundingBudgetRefused=False,
+                          commandsWritten=3, repliesMatched=3, fundingWindowRefused=False, fundingBudgetRefused=False,
                           fundingSubmitBytesWritten=transcript_pins["submitCommand"]["bytes"], fundingAckLossTranscriptPins=transcript_pins)
     expected_provider = dict(status="PROVIDER_PROCESS_PROTOCOL_PASS", startupMatched=True, activationEntered=False,
                              closeMatched=True, childExit=0, childObservedLive=False, outputEOF=True,
@@ -887,14 +887,26 @@ def service_commit_loss_plan(commands, expected, selected):
 
 
 def funding_ack_loss_plan(commands, expected, selected):
-    return loss_transcript(commands, expected, selected, ["prepare", "commit", "submitFunding"])
+    require(len(commands) > FUNDING_SUBMIT_INDEX)
+    submit = json.loads(commands[FUNDING_SUBMIT_INDEX])
+    transaction_hash = submit["input"]["expectedPins"]["binding"]["paymentHash"]
+    require(type(transaction_hash) is str and re.fullmatch(r"[a-f0-9]{64}", transaction_hash))
+    # Derive the terminal local callback from the submitted original. Neither
+    # incoming bytes nor a provider response can select this expectation.
+    funding_reply = canonical_line(dict(version=1, id=submit["id"], operation="submitFunding", outcome="CALLBACK_RETURNED",
+        result=dict(phase="SUBMISSION_OUTCOME_UNKNOWN", fundingIntakeStatus="OUTCOME_UNKNOWN", transactionHash=transaction_hash,
+                    authority="NONE", chainPublication="NOT_ESTABLISHED", inclusion="NOT_ESTABLISHED",
+                    grant="NOT_ESTABLISHED", serviceDelivery="NOT_ESTABLISHED")))
+    return loss_transcript(commands, expected, selected, ["prepare", "commit", "submitFunding"], terminal_reply=funding_reply)
 
 
-def loss_transcript(commands, expected, selected, operations):
+def loss_transcript(commands, expected, selected, operations, *, terminal_reply=None):
     prefix = commands[:len(operations)]
     replies = expected[:len(operations) - 1]
     require(len(prefix) == len(operations) and len(replies) == len(operations) - 1)
     require([json.loads(command)["operation"] for command in prefix] == operations)
+    if terminal_reply is not None:
+        replies = [*replies, terminal_reply]
     actual = dict(commands=pin(b"".join(prefix)), submitCommand=pin(prefix[-1]),
                   replies=pin(b"".join(replies)), marker=pin(SERVICE_COMMIT_LOSS_MARKER))
     require(canonical_line(actual) == canonical_line(selected))
