@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {test [NODE_OPTIONS] FILE...|contention-smoke|contention|demos}' >&2
+  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {test [NODE_OPTIONS] FILE...|sqlite-store|contention-smoke|contention|demos}' >&2
   exit 2
 }
 
@@ -77,8 +77,8 @@ if len(prefix) > limit:
 }
 
 run_required_tests() {
-  local report_mode=$1 argument selected=false
-  shift
+  local report_mode=$1 minimum_tests=$2 argument selected=false
+  shift 2
   for argument in "$@"; do
     case $argument in
       test/*.test.js|test/*.test.mjs) selected=true ;;
@@ -92,7 +92,7 @@ run_required_tests() {
     "${command[@]}" | cap_contention_report
   else
     "${command[@]}"
-  fi | TEST_ARGUMENTS="$(printf '%s\n' "$@")" TEST_ROOT="$PWD/" awk '
+  fi | TEST_ARGUMENTS="$(printf '%s\n' "$@")" TEST_ROOT="$PWD/" awk -v minimum_tests="$minimum_tests" '
     BEGIN {
       size = split(ENVIRON["TEST_ARGUMENTS"], arguments, "\n")
       for (i = 1; i <= size; i++) {
@@ -129,9 +129,9 @@ run_required_tests() {
         if (count[required[field]] != 1) complete = 0
       }
       if (!complete || empty_file || plans != 1 || top_level_passes != planned || planned == 0 ||
-          summary["tests"] == 0 || summary["pass"] != summary["tests"] ||
+          summary["tests"] < minimum_tests || summary["pass"] != summary["tests"] ||
           summary["fail"] || summary["cancelled"] || summary["skipped"] || summary["todo"]) {
-        print "Required integration tests did not report a complete all-pass result." > "/dev/stderr"
+        printf "Required integration tests did not report a complete all-pass result (minimum %d tests).\n", minimum_tests > "/dev/stderr"
         exit 1
       }
     }
@@ -145,7 +145,7 @@ run_required_contention() {
   local other_cases="^${race} (?!same original\$|distinct originals\$)"
   local rounds=$1 round report passed=0
   for ((round = 1; round <= rounds; round++)); do
-    if ! report="$(run_required_tests bounded --test-name-pattern="^${race}$" \
+    if ! report="$(run_required_tests bounded 3 --test-name-pattern="^${race}$" \
       --test-skip-pattern="$other_cases" \
       test/service-credit-durable-execution-owner.test.js 2>&1 | cap_contention_report)" \
       || [[ $(grep -Fxc "ok 1 - ${race}" <<< "$report") != 1 ]] \
@@ -169,7 +169,11 @@ case ${1:-} in
   test)
     shift
     (( $# > 0 )) || usage
-    run_required_tests stream "$@"
+    run_required_tests stream 1 "$@"
+    ;;
+  sqlite-store)
+    [[ $# == 1 ]] || usage
+    run_required_tests stream 150 test/service-credit-sqlite-store.test.js
     ;;
   contention)
     [[ $# == 1 ]] || usage
