@@ -220,14 +220,17 @@ stages. Parent endpoint closure does not establish physical release.
 
 Only a zero exit, complete matching output, EOF and the existing clean CLI
 status allow the first fixed provider-ledger probe. That separate process
-uses `ServiceCreditSqliteStore.openExisting` and `getDurableLedgerSnapshot`.
+uses `ServiceCreditSqliteStore.openExistingReadOnly` and `getDurableLedgerSnapshot`.
 One deferred read transaction captures the provider ledger and execution
 history from the same committed revision. The verifier checks that both
 projections carry that revision. One original grant, 100 distinct successful
 request/execution cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
-The verifier derives the receipt code from each hydrated persisted execution
-identity and checks its cached body and result commitment. The digest of the
+The verifier compares the persisted execution generation with the generation
+derived from the selected provider ledger ID, policy and capacity. Every
+execution must retain the provider's selected duration. It then derives the
+receipt code from each hydrated execution identity and checks the cached body
+and result commitment. The digest of the
 ordered receipt codes must match the buyer transcript before a fresh recovery
 process can start. No claimed request count is substituted for persisted
 records.
@@ -568,8 +571,9 @@ preflight, journal initialization, provider lifetime, observer preparation, both
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider
 command/execution/start/close allowances do not renew this parent deadline.
-Immediately before each ledger probe launch, the parent wraps the seven selected
-text inputs with a remaining opening allowance in milliseconds. The negative
+Immediately before each ledger probe launch, the parent wraps the ten selected
+provider and buyer texts with a remaining opening allowance in milliseconds.
+Both probes rebuild the provider-bound selection used in preflight. The negative
 probe receives the eleven preflight texts and the same remaining-allowance form.
 The fixed ledger probe
 captures an observed local monotonic deadline before reading that envelope and

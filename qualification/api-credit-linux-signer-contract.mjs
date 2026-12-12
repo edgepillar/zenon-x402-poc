@@ -27,11 +27,11 @@ function state(token) { if (token === null || typeof token !== 'object' || types
 
 /** V4 adds one independently selected V3 signer profile. Independently selected
  * handoff checkpoint/commit pins are never learned from child output or a store. */
-export function captureApiCreditSignerAcceptanceSelection(input) {
-  if (arguments.length !== 1) fail(); let profile = null, stage = 'SELECTION_INPUT';
+export function captureApiCreditSignerAcceptanceSelection(input, providerExecution) {
+  if (arguments.length < 1 || arguments.length > 2) fail(); let profile = null, stage = 'SELECTION_INPUT';
   try {
     const c = record(input, INPUT), priorInput = {}; for (const k of INPUT.slice(0, -1)) priorInput[k] = c[k];
-    const budget = captureApiCreditBudgetAcceptanceSelection(priorInput), options = apiCreditBudgetProbeOptions(budget);
+    const budget = captureApiCreditBudgetAcceptanceSelection(priorInput, providerExecution), options = apiCreditBudgetProbeOptions(budget);
     const original = apiCreditBudgetExpectedOriginal(budget), run = JSON.parse(c.runProfile);
     stage = 'SELECTION_SIGNER'; profile = decodeApiCreditSignerInspectionProfile(c.signerProfile);
     if (profile.signerInspectionVersion !== 3 || profile.spendingStoreProfile !== 'GRANT_RECOVERY_V1') fail();

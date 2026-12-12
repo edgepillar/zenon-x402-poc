@@ -4,10 +4,11 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { TextDecoder } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { captureApiCreditSignerProbeEnvelope, apiCreditSignerAcceptanceLedgerOptions,
+import { apiCreditSignerAcceptanceLedgerOptions,
   readApiCreditSignerAcceptanceProviderLedger, readApiCreditSignerAcceptancePayerHistory,
   readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
 import { captureApiCreditHandoffRefusalLedgerProbeEnvelope, readApiCreditHandoffRefusalLedger } from './api-credit-linux-ledger-contract.mjs';
+import { captureApiCreditProviderLedgerProbeEnvelope } from './api-credit-linux-provider-contract.mjs';
 import { captureApiCreditOperatorUtcDay } from '../src/api-credit-operator-clock.js';
 
 async function run() {
@@ -22,7 +23,7 @@ async function run() {
     if (n === 0) break; total += n; if (total > 9437184) throw new TypeError('BOUND'); chunks.push(bytes.subarray(0, n));
   }
   const input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, total)));
-  const envelope = (handoffRefusal ? captureApiCreditHandoffRefusalLedgerProbeEnvelope : captureApiCreditSignerProbeEnvelope)(input);
+  const envelope = (handoffRefusal ? captureApiCreditHandoffRefusalLedgerProbeEnvelope : captureApiCreditProviderLedgerProbeEnvelope)(input);
   const selection = envelope.selection, deadline = started + BigInt(envelope.maximumOpenMs) * 1000000n;
   const requireOpening = Object.freeze(() => { if (process.hrtime.bigint() > deadline) throw new TypeError('OPENING_EXPIRED'); });
   requireOpening();

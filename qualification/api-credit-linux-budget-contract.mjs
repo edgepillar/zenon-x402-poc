@@ -30,11 +30,11 @@ function state(token) { if (token === null || typeof token !== 'object' || types
 /** V3 retains the SAME six independently selected inputs and V2 ledger
  * preflight. Only a new clean CREATE_NEW scenario is accepted. The later
  * opener uses that declared epoch-one owner, never an identity read from SQL. */
-export function captureApiCreditBudgetAcceptanceSelection(input) {
-  if (arguments.length !== 1) fail();
+export function captureApiCreditBudgetAcceptanceSelection(input, providerExecution) {
+  if (arguments.length < 1 || arguments.length > 2) fail();
   let stage = 'SELECTION_LEDGER';
   try {
-    const ledger = captureApiCreditLedgerAcceptanceSelection(input);
+    const ledger = captureApiCreditLedgerAcceptanceSelection(input, providerExecution);
     stage = 'SELECTION_SPENDING';
     const profile = JSON.parse(input.runProfile), file = captureOriginalFundingSpendingFileProfile(profile.spendingFile);
     if (file.storageProfile.mode !== 'CREATE_NEW') fail();

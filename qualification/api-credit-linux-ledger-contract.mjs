@@ -62,8 +62,8 @@ export function captureApiCreditHandoffRefusalLedgerProbeEnvelope(input) {
 /** Explicit V2 fixture: retain the complete existing 106-command preflight and
  * derive ledger expectations from the SAME independent purchase/originals.
  * expectedCostUnits is explicit; it cannot raise any request's signed ceiling. */
-export function captureApiCreditLedgerAcceptanceSelection(input) {
-  if (arguments.length !== 1) fail();
+export function captureApiCreditLedgerAcceptanceSelection(input, providerExecution) {
+  if (arguments.length < 1 || arguments.length > 2) fail();
   let stage = 'SELECTION_INPUT';
   try {
     const c = record(input, FIELDS), base = {};
@@ -82,10 +82,21 @@ export function captureApiCreditLedgerAcceptanceSelection(input) {
     stage = 'SELECTION_PURCHASE';
     const purchase = captureApiCreditPurchaseExpectation(profile.purchaseExpectationJson, profile.paymentRequiredHeader,
       profile.configuration.storeOptions.resourceUrl);
+    stage = 'SELECTION_EXECUTION_PROFILE';
+    let executionProfile = null;
+    if (providerExecution !== undefined) {
+      const { executionSetup, selectedDurationMs } = record(providerExecution, ['executionSetup', 'selectedDurationMs']);
+      const initial = createServiceCreditExecutionContract(executionSetup);
+      if (!Number.isSafeInteger(selectedDurationMs) || selectedDurationMs < 1
+          || selectedDurationMs > initial.policy.maxDurationMs || initial.capacity < 100
+          || initial.capacity > ledger.backendOptions.limits.maxRequests) fail();
+      executionProfile = F({ generationId: initial.generation.generationId, selectedDurationMs });
+    }
     // The existing wire codec already validated every original's fixed field order.
     // Parse its fields without imposing the unrelated sorted-key snapshot encoding.
     stage = 'SELECTION_REQUESTS';
     const expected = F({ grantId: commands[3].input.selectedGrantId, originalFunding: query.originalFunding, purchase,
+      ...(executionProfile === null ? {} : { executionProfile }),
       requests: F(commands.slice(4, 104).map((c, i) => F({ request: json(c.input.originalRequestJson, 4096, false),
         resultCode: replies[i + 4].result.resultCode, expectedCostUnits: ledger.expectedCostUnits }))) });
     for (const r of expected.requests) if (r.request.maxCostUnits < ledger.expectedCostUnits) fail();
@@ -132,6 +143,10 @@ function verifyLedgerSnapshot(token, ledgerText, executionText) {
     stage = 'EXECUTION_HYDRATION';
     const ledger = envelope.state, execution = hydrateServiceCreditExecutionContract(durable.executionState);
     same(execution, durable.executionState);
+    const executionProfile = s.expected.executionProfile;
+    stage = 'EXECUTION_PROFILE';
+    if (executionProfile !== undefined && (execution.generation.generationId !== executionProfile.generationId
+        || execution.executions.some(item => item.selectedDurationMs !== executionProfile.selectedDurationMs))) fail();
     stage = 'COUNTS';
     if (ledger.offers.length !== 1 || ledger.grants.length !== 1 || ledger.requests.length !== 100
         || execution.executions.length !== 100 || execution.generation.state !== 'OPEN') fail();

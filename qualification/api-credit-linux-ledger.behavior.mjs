@@ -195,6 +195,27 @@ check('one-original-grant-100-real-model-debits-and-execution-contract-results-m
   assert.deepEqual([observed.grants, observed.requests, observed.successfulExecutions, observed.consumedUnits, observed.heldUnits, observed.availableUnits], [1, 100, 100, 100, 0, 0]);
   assert.equal(observed.totalUnits, 100); assert.equal(observed.revision, 401); assert.equal(observed.atomicSnapshot, false);
 });
+check('provider-bound-ledger-requires-the-selected-generation-and-every-execution-duration', async () => {
+  const r = await fixture(), { executionState } = JSON.parse(r.execution);
+  const executionSetup = {
+    ledgerId: executionState.ledgerId, policy: executionState.policy, capacity: executionState.capacity,
+  };
+  const selectedDurationMs = executionState.executions[0].selectedDurationMs;
+  const selected = { executionSetup, selectedDurationMs };
+  const matching = ports(r);
+  assert.equal(read(select(r.input, selected), matching.value).successfulExecutions, 100);
+  assert.deepEqual(matching.trace, ['snapshot', 'close']);
+
+  for (const selection of [
+    { ...selected, executionSetup: { ...executionSetup, ledgerId: 'acceptance.other' } },
+    { ...selected, executionSetup: { ...executionSetup, policy: { ...executionSetup.policy, policyVersion: 2 } } },
+    { ...selected, selectedDurationMs: selectedDurationMs - 1 },
+  ]) {
+    const observed = ports(r);
+    assert.throws(() => read(select(r.input, selection), observed.value), { stage: 'EXECUTION_PROFILE' });
+    assert.deepEqual(observed.trace, ['snapshot', 'close']);
+  }
+});
 check('selection-retains-the-existing-106-command-and-independent-original-preflight', async () => {
   const r = await fixture(); const wire = JSON.parse(r.input.commands.split('\n')[4]).input.originalRequestJson;
   assert.notEqual(wire, canonicalJson(JSON.parse(wire))); assert.equal(r.token.summary.commandFrames, 106); assert.equal(r.token.summary.distinctRequests, 100);

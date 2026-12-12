@@ -20,7 +20,7 @@ import {
   captureLinuxFixtureProofInputs, predictLinuxFixtureGrant, predictLinuxFixtureObserver,
 } from './api-credit-linux-acceptance-preflight.mjs';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
-  apiCreditProviderAcceptanceSignerSelection as signer } from './api-credit-linux-provider-contract.mjs';
+  apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe } from './api-credit-linux-provider-contract.mjs';
 
 const F=Object.freeze,checks=[];let saved=null;
 function check(id,run){checks.push(F({id,run}));}
@@ -498,6 +498,22 @@ check('linux-provider-keeps-the-existing-signer-and-budget-observation-bindings'
   assert.equal(token.summary.signerSelectionDigest,signer(token).summary.selectionDigest);
   assert.equal(token.summary.budgetSelectionDigest,signer(token).summary.budgetSelectionDigest);
   assert.notEqual(token.summary.selectionDigest,token.summary.signerSelectionDigest);
+});
+check('linux-provider-ledger-probe-retains-the-exact-preflight-execution-selection', async () => {
+  const input = await fixture(), provider = capture(input);
+  const envelope = { version: 1, maximumOpenMs: 12000, selection: input };
+  assert.equal(ledgerProbe(envelope).selection.summary.selectionDigest, provider.summary.signerSelectionDigest);
+  assert.equal(ledgerProbe(envelope).maximumOpenMs, 12000);
+
+  const changed = { ...input };
+  edit(changed, 'providerProfile', profile => { profile.service.selectedDurationMs++; });
+  const different = ledgerProbe({ ...envelope, selection: changed }).selection.summary;
+  assert.notEqual(different.selectionDigest, provider.summary.signerSelectionDigest);
+  assert.notEqual(different.budgetSelectionDigest, provider.summary.budgetSelectionDigest);
+
+  const missing = { ...input };
+  delete missing.providerProfile;
+  assert.throws(() => ledgerProbe({ ...envelope, selection: missing }), /API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/u);
 });
 check('linux-provider-start-and-close-frames-match-the-existing-control-protocol',async()=>{
   const p=plan(capture(await fixture()));assert.deepEqual(JSON.parse(p.startupReply),{version:1,id:'startup',operation:'START',outcome:'RETURNED',result:{status:'LISTENING'}});

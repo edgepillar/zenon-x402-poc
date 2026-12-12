@@ -67,7 +67,8 @@ HANDOFF_REFUSAL_STATUS = "HANDOFF_PAYMENT_HASH_REFUSAL_OBSERVED"
 HANDOFF_REFUSAL_LEDGER_STAGE = "handoff-refusal-ledger"
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
-NEGATIVE_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation", "negativeProfile")
+PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation")
+NEGATIVE_INPUT = PROVIDER_INPUT + ("negativeProfile",)
 
 
 def canonical_line(value):
@@ -1557,8 +1558,8 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     databases = recovery_databases(data)
     recovery_files = tuple(databases.values())
     selected_files = recovery_file_identities(recovery_files)
-    base_payload = json.dumps({k: data[k].decode("utf-8") for k in BASE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
-    before = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-before",
+    ledger_payload = json.dumps({k: data[k].decode("utf-8") for k in PROVIDER_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
+    before = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
     receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
     require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
@@ -1571,7 +1572,7 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
     require(recovery_file_identities(recovery_files) == selected_files)
     attempt["stage"] = "ledger-after"
-    after = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-after",
+    after = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after)
     require(recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
