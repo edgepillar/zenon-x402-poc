@@ -1177,6 +1177,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
   #identity;
   #hooks;
   #closed = false;
+  #closeConfirmed = false;
   #quarantined = false;
   #active = false;
 
@@ -1920,13 +1921,20 @@ export class ZenonFundingPayerRecoverySqliteStore {
   }
 
   close() {
-    if (this.#closed) return;
+    if (this.#closed) {
+      if (!this.#closeConfirmed) fail(STORE_CLOSE_FAILED);
+      return;
+    }
     this.#closed = true;
-    try { this.#database.close(); }
+    try {
+      if (this.#database.close() !== undefined
+          || readOwnedSqliteOpenState(this.#database, DatabaseSync.prototype) !== false) fail(STORE_CLOSE_FAILED);
+    }
     catch {
       this.#quarantined = true;
       fail(STORE_CLOSE_FAILED);
     }
+    this.#closeConfirmed = true;
     OPEN_DATABASE_PATHS.delete(this.#configuration.databasePath);
   }
 }
