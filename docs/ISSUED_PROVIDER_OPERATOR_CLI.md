@@ -163,7 +163,7 @@ Previously this entry omitted initialization, although the real HTTP session
 requires it when admitting the grant. An initialization error or lost result is
 HELD; there is no retry, rollback, file replacement or implicit adoption.
 
-RECORDED/JOURNAL/WITNESSED only read the existing execution contract and compare
+RECORDED/JOURNAL/WITNESSED read the existing execution contract and compare
 ledger, policy, capacity and original generation identity. They never receive an
 initializer port, reset units/executions or reopen a sealed generation. This
 check provides no grant, dispatch or recovery authority. Actual store ownership,
@@ -253,10 +253,28 @@ All top-level fields are required:
 The source profile explicitly selects service.productId=`execution-receipt-v1`
 and offer.costPolicyId=`execution-receipt-unit-v1`; no arbitrary executor is loaded.
 The existing authenticated service route accepts POST metadata for routeId
-`execution-receipt.v1`, the empty-body SHA-256 commitment and application/json.
+`service-credit.execute.v1`, the empty-body SHA-256 commitment and application/json.
 The cost callback admits only the original selected offer/grant binding and
 charges one unit. The executor returns a domain-separated SHA-256 result code
 over the actual durable execution ID, refusing an already aborted signal.
+
+When reopening this product, use the original selected service duration.
+An existing generation can share a maximum duration with another profile
+while its requests used a different duration. The provider checks each
+execution's selected duration, request format and unit charge. For each
+success it derives the expected receipt from that execution ID and compares
+the commitment of the expected status, content type and result code with
+the stored commitment.
+The store independently checks that the cached result matches that commitment.
+The provider never invokes the executor to validate history. Pending requests,
+requests that expired before invocation and unknown outcomes retain their
+original classifications.
+
+A valid history that disagrees with the selected receipt product follows the
+offer refusal path before intake opens. A failed read, malformed execution
+contract or uncertain close remains HELD. Memory-backed tests cover a full
+100-request history and a mismatched receipt with a matching cache commitment.
+Native startup and release still require separate evidence.
 
 This is a deterministic receipt API source candidate, with no external business
 effect or provider signature. It is not evidence that a production API product

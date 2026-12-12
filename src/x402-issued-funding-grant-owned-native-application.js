@@ -51,8 +51,15 @@ export function createOwnedIssuedFundingGrantNativeApplication(configuration){
    brand(frame.service,SERVICE,'getDurableExecutionSnapshot',SNAPSHOT);brand(frame.service,SERVICE,'initializeDurableExecution',INITIALIZE);
    const read=F(()=>{brand(frame.service,SERVICE,'getDurableExecutionSnapshot',SNAPSHOT);return A(SNAPSHOT,frame.service,[]);});
    const initialize=F(input=>{brand(frame.service,SERVICE,'initializeDurableExecution',INITIALIZE);return A(INITIALIZE,frame.service,[input]);});
-   frame.executionSetup=createIssuedProviderExecutionSetupOwner(c.executionSetup,c.storageMode,F({read,...(c.storageMode==='CREATE_NEW'?{initialize}:{})}));
-   frame.executionSetup.run();return frame.service;
+   frame.executionSetup=createIssuedProviderExecutionSetupOwner(c.executionSetup,c.storageMode,
+    F({read,...(c.storageMode==='CREATE_NEW'?{initialize}:{})}),
+    F({costPolicyId:c.offer.costPolicyId,selectedDurationMs:c.service.selectedDurationMs}));
+   const setup=frame.executionSetup.run();
+   if(c.storageMode==='OPEN_EXISTING'&&setup.status==='OFFER_MISMATCH'){
+    return F({ [ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH]: frame.service });
+   }
+   if(setup.status!==(c.storageMode==='CREATE_NEW'?'INITIALIZED':'EXISTING'))fail();
+   return frame.service;
   }),
   openIntakeStore:F(()=>{if(!frame.claimed||frame.released||frame.service===null||frame.intake!==null)fail();
    frame.intake=(c.storageMode==='CREATE_NEW'?createZenonFundingIntakeOfficialCustodySqliteStore:openZenonFundingIntakeOfficialCustodySqliteStore)(c.intakeStore);

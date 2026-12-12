@@ -74,8 +74,10 @@ function configuration(name, inode) {
   return { allowedRoot: '/declared', databasePath, deriveCost };
 }
 
-function useDatabase({ failAt = [], onClose, readOnly = true, state = ledgerState, compoundWrites = false } = {}) {
-  const payload = { physicalVersion: 2, revision: 0, ledgerState: state, executionState: null };
+function useDatabase({
+  failAt = [], onClose, readOnly = true, state = ledgerState, compoundWrites = false, executionState = null, revision = 0,
+} = {}) {
+  const payload = { physicalVersion: 2, revision, ledgerState: state, executionState };
   const checksum = 'sha256:' + createHash('sha256')
     .update('zenon-x402:service-credit-sqlite-physical-v2\0')
     .update(canonicalJson(payload))
@@ -323,7 +325,7 @@ test('issued receipt pricing and execution charge 100 originals once and replay 
     null, null, Object.freeze(() => 0), null);
   // Only pricing, execution and replay use the product. The grant, clock
   // and storage are declared DATA. No authentication or transport runs.
-  const { store, runInput, calls, trace } =
+  const { store, runInput, calls, trace, config } =
     durableStore(t, 273n, {}, { issued, totalUnits: provider.funding.terms.totalUnits });
   const started = [];
   const owner = createOwner({
@@ -365,7 +367,35 @@ test('issued receipt pricing and execution charge 100 originals once and replay 
   assert.equal(started.length, 100);
   assert.equal(new Set(started).size, 100);
   assert.deepEqual(store.getDurableLedgerSnapshot(), before);
+  const { createIssuedProviderExecutionSetupOwner } = await import('../src/issued-provider-execution-setup.js');
+  function inspect(reader) {
+    const read = Object.freeze(() => reader.getDurableExecutionSnapshot());
+    return createIssuedProviderExecutionSetupOwner(issued.executionSetup, 'OPEN_EXISTING', { read }, {
+      costPolicyId: issued.offer.costPolicyId, selectedDurationMs: issued.service.selectedDurationMs,
+    }).run();
+  }
+  await owner.close();
+  store.close();
+  const reopened = Store.openExisting(config);
+  try { assert.equal(inspect(reopened).status, 'EXISTING'); }
+  finally { reopened.close(); }
   assert.deepEqual(trace.slice(offset).filter(sql => sql === 'BEGIN IMMEDIATE' || sql === 'update'), []);
+
+  // Both the stored response and the execution commitment refer to the
+  // first receipt. The ordinary store verifies their agreement on open.
+  const { ledger, execution } = structuredClone(before);
+  const history = execution.executionState.executions;
+  const requests = ledger.state.requests;
+  assert.equal(requests.at(-1).requestId, history.at(-1).request.requestId);
+  requests.at(-1).cachedResult = { ...requests[0].cachedResult };
+  history.at(-1).resultCommitment = history[0].resultCommitment;
+  const reads = useDatabase({ readOnly: false, state: ledger.state, ...execution });
+  const mismatched = Store.openExisting(config);
+  try { assert.equal(inspect(mismatched).status, 'OFFER_MISMATCH'); }
+  finally { mismatched.close(); }
+  assert.deepEqual(reads.filter(sql => sql === 'BEGIN IMMEDIATE' || sql === 'update'), []);
+  assert.deepEqual(calls, effects);
+  assert.equal(started.length, 100);
 });
 
 test('100 durable calls validate each read and each changed ledger once, including exact replay', t => {
