@@ -1205,7 +1205,7 @@ def unique_manifest_members(pairs):
     return value
 
 
-def retained_funding_spv_selection(original, observer_preparation, selected):
+def read_retained_funding_spv_fixture(selected):
     fixture = json.loads(selected, object_pairs_hook=unique_manifest_members)
     require(type(fixture) is dict and set(fixture) == {"selection", "configuration", "commitmentMomentumHash"})
     selection, configuration = fixture["selection"], fixture["configuration"]
@@ -1213,6 +1213,15 @@ def retained_funding_spv_selection(original, observer_preparation, selected):
     require(type(selection) is dict and type(configuration) is dict
             and type(commitment_hash) is str and re.fullmatch(r"[a-f0-9]{64}", commitment_hash) is not None
             and commitment_hash != "0" * 64)
+    child_timeout_ms = configuration["childTimeoutMs"]
+    require(type(child_timeout_ms) is int and 1 <= child_timeout_ms <= 60000)
+    return fixture, 2 * child_timeout_ms + 3000
+
+
+def retained_funding_spv_selection(original, observer_preparation, selected):
+    fixture, observer_budget_ms = read_retained_funding_spv_fixture(selected)
+    selection = fixture["selection"]
+    commitment_hash = fixture["commitmentMomentumHash"]
     attestation = json.loads(observer_preparation, object_pairs_hook=unique_manifest_members)["attestation"]
     evidence = attestation["request"]["unsignedFundingEvidence"]["inclusionEvidence"]
     height = selection["commitmentMomentumHeight"]
@@ -1221,11 +1230,9 @@ def retained_funding_spv_selection(original, observer_preparation, selected):
     require(type(height) is int and height > 0 and height == evidence["momentumHeight"]
             and commitment_hash == evidence["momentumHash"]
             and original["expectedPins"]["binding"]["paymentHash"] == evidence["transactionHash"])
-    child_timeout_ms = configuration["childTimeoutMs"]
-    require(type(child_timeout_ms) is int and 1 <= child_timeout_ms <= 60000)
     return {"input": {"serializedCheckpoint": original["serializedCheckpoint"],
                       "expectedPins": original["expectedPins"], "selection": selection},
-            "configuration": configuration, "commitmentMomentumHash": commitment_hash}, 2 * child_timeout_ms + 3000
+            "configuration": fixture["configuration"], "commitmentMomentumHash": commitment_hash}, observer_budget_ms
 
 
 def observe_retained_funding(node, repo, outdir, original, data, deadline, environment):
@@ -1356,14 +1363,23 @@ def main():
     require(check_only or sys.platform == "linux")
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
     manifest, manifest_pin = read_manifest(scratch, Path(args[1]), args[3])
-    retained_funding = args[0] == SPV_MODE
-    require(check_only or retained_funding == (SPV_FIXTURE in manifest["fixturePins"]))
+    retained_funding = SPV_FIXTURE in manifest["fixturePins"]
+    execution_mode = SPV_MODE if retained_funding else "--execute-candidate"
+    require(check_only or args[0] == execution_mode)
     node = Path(manifest["node"]["path"]); repo = Path(manifest["repository"])
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
     verify_sources(repo, manifest["sourcePins"])
     data, recovery_files = read_fixture_inputs(scratch, manifest["fixturePins"])
+    run_profile = json.loads(data["runProfile"])
+    funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
+    require(type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
+    retained_funding_reserved_ms = None
+    if retained_funding:
+        _, observer_budget_ms = read_retained_funding_spv_fixture(data[SPV_FIXTURE])
+        retained_funding_reserved_ms = observer_budget_ms + funding_budget_ms + BUYER_SERVICE_PAUSE_MS
+        require(manifest["totalMs"] > retained_funding_reserved_ms)
     preflight_inputs = {name: data[name] for name in CAPS}
     payload = encode_preflight_payload(preflight_inputs)
     source_rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
@@ -1371,6 +1387,8 @@ def main():
                        "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
     if check_only:
         print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
+                              "executionMode": execution_mode,
+                              "retainedFundingReservedMs": retained_funding_reserved_ms,
                               "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
                               "preflightPayloadBytes": len(payload),
                               "runtimeElfHeaderChecked": True,
@@ -1423,12 +1441,9 @@ def main():
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
-    run_profile = json.loads(data["runProfile"])
     purchase = json.loads(run_profile["purchaseExpectationJson"])
     funding_window = capture_funding_window(preflight["fundingWindow"])
-    funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
-    require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"]
-            and type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
+    require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"])
     # The real fixed CLI must reject the changed public offer before the
     # provider starts and before this parent reads TLS or credential material.
     rejected_profile = offer_refusal_plan(data)

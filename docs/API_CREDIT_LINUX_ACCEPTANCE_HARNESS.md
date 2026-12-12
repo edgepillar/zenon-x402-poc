@@ -394,6 +394,11 @@ for the selected SPV bundle and executables belong to the SPV bundle command.
 For an approved native run, select `--execute-retained-funding-candidate` in
 place of `--execute-candidate`. The ordinary execution mode refuses a
 manifest containing `fundingSpv`, and the retained funding mode requires it.
+The file check reports the manifest's native flag in `executionMode` and
+checks that `totalMs` exceeds the reservation for the observer, funding and
+the service admission pause. Its `retainedFundingReservedMs` field records
+that reservation. The running observer still has to fit in the time left
+after the earlier stages.
 After preflight matches the two buyer originals and the reconstructed
 attestation, the runner checks the proof selection against that attestation's
 transaction hash and commitment Momentum height and hash. It runs the fixed

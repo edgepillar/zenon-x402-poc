@@ -356,6 +356,7 @@ class ExchangeTests(unittest.TestCase):
         node = Path("/selected/node")
         files = scope["FILES"]
         text_inputs = {name: name.encode() for name in scope["CAPS"]}
+        text_inputs["runProfile"] = encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}})
         text_inputs["commands"] = 'quoted "text" and café\n'.encode("utf-8")
         preflight_bytes = json.dumps({name: raw.decode("utf-8") for name, raw in text_inputs.items()},
                                      ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -387,6 +388,8 @@ class ExchangeTests(unittest.TestCase):
             main()
             report = json.loads(stdout.getvalue())
             self.assertEqual(report["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
+            self.assertEqual(report["executionMode"], "--execute-candidate")
+            self.assertIsNone(report["retainedFundingReservedMs"])
             self.assertEqual(report["manifestPin"], pin(raw))
             self.assertEqual(report["sourcePinsSha256"], pin(encode(rows[::-1]))["sha256"])
             self.assertEqual(report["checkedTextFixtures"], len(text_inputs))
@@ -434,6 +437,49 @@ class ExchangeTests(unittest.TestCase):
             argv[-1] = pin(duplicate)["sha256"]
             with self.assertRaises(ValueError):
                 main()
+            for operation in (mkdir, save, launch):
+                operation.assert_not_called()
+
+    def test_retained_funding_budget_must_fit_before_writing_or_launching(self):
+        scope = runpy.run_path(str(HARNESS))
+        main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
+        mode, fixture = (scope[name] for name in ("SPV_MODE", "SPV_FIXTURE"))
+        runtime = pin(b"runtime")
+        data = {
+            **{name: b"fixture" for name in scope["CAPS"]},
+            "runProfile": encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}}),
+            fixture: encode({"selection": {"commitmentMomentumHeight": 42},
+                             "configuration": {"childTimeoutMs": 200},
+                             "commitmentMomentumHash": "b" * 64}),
+        }
+        # Two observer children, 3000 ms of observer overhead, 250 ms
+        # for funding and the existing 1050 ms admission pause.
+        reserved_ms = 2 * 200 + 3000 + 250 + 1050
+        manifest = {"version": 11, "node": {"path": "/selected/node", **runtime},
+                    "repository": str(HARNESS.resolve().parents[1]), "sourcePins": [],
+                    "fixturePins": {fixture: pin(data[fixture])}, "totalMs": reserved_ms}
+        argv = ["runner", "--check-candidate", "/owned/manifest.private.json", "--manifest-sha256", "0" * 64]
+        launch, save = Mock(), Mock()
+        with patch.dict(main.__globals__, {
+                "sys": SimpleNamespace(argv=argv, platform="linux"),
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": "/owned"}),
+                "read_manifest": Mock(return_value=(manifest, pin(b"manifest"))),
+                "binary_pin": Mock(return_value=runtime), "verify_sources": Mock(),
+                "read_fixture_inputs": Mock(return_value=(data, ())),
+                "bounded_stage": launch, "save": save,
+        }), patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", io.StringIO()) as stdout:
+            for flag in ("--check-candidate", mode, "--execute-candidate"):
+                argv[1] = flag
+                with self.subTest(flag=flag), self.assertRaises(ValueError):
+                    main()
+            self.assertEqual(stdout.getvalue(), "")
+            manifest["totalMs"] += 1
+            argv[1] = "--check-candidate"
+            main()
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report["executionMode"], mode)
+            self.assertEqual(report["retainedFundingReservedMs"], reserved_ms)
+            self.assertEqual(report["applicationProgramsExecuted"], 0)
             for operation in (mkdir, save, launch):
                 operation.assert_not_called()
 
