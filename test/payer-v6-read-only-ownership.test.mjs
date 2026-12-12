@@ -566,10 +566,10 @@ test('V6 owned clients read one linked result between independent funding reads 
 const custodyUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_CUSTODY_OUTCOME_UNKNOWN' };
 const childUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_SQLITE_HTTP_CLIENT_CHILD_OUTCOME_UNKNOWN' };
 
-async function submissionFixture({ count = 1, funding, observed = false } = {}) {
+async function submissionFixture({ count = 1, grants = 1, funding, observed = false } = {}) {
   const selection = { ...config, custodyPolicy: { ...policy, maxRequests: Math.max(policy.maxRequests, count) } };
   const { writer, controls, trace } = await fixture(selection);
-  const { rows, expected } = populateHistory(selection, count, 1, funding);
+  const { rows, expected } = populateHistory(selection, count, grants, funding);
   const { grantId, requestId, originalRequestJson, resultCode } = expected.requests.at(-1);
   const key = { grantId, requestId };
   const input = { ...key, originalRequestJson, originalBodyBase64: '', serviceResourceUrl: policy.serviceResourceUrl };
@@ -604,7 +604,8 @@ test('V6 dispatches the 100th original once and keeps its recorded result on rep
   const { owner, trace, rows, response, key, input, calls, submit, close } = await submissionFixture({ count: 100 });
   try {
     await submit();
-    assert.equal(owner.snapshot().counts.recoverySnapshotReads, 3);
+    assert.deepEqual(custodyScans(trace), Array.from({ length: 14 }, () => oneScan).flat());
+    assert.equal(owner.snapshot().counts.recoverySnapshotReads, 4);
     assert.deepEqual(rows.original_response_observations.at(-1), response);
     assert.equal(owner.readOriginalRecoveryState(key).responseObservation.resultCode, 'result.99');
     await assert.rejects(submit(), { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_RECOVERY_REQUIRED' });
@@ -617,6 +618,148 @@ test('V6 dispatches the 100th original once and keeps its recorded result on rep
     ]);
     assert.equal(owner.snapshot().uncertainty.custody, false);
   } finally { await close(); }
+});
+
+test('V6 checks a pending request on the same grant before retention and inside the write', async () => {
+  for (const stage of ['same key', 'different key', 'after admission']) {
+    const { owner, trace, rows, controls, calls, submit, close } =
+      await submissionFixture({ count: 2, observed: stage === 'same key' });
+    if (stage === 'after admission') {
+      let commits = 0;
+      controls.afterCommit = () => {
+        if (++commits === 3) rows.original_response_observations.shift();
+      };
+    } else rows.original_response_observations.pop();
+    try {
+      await assert.rejects(submit(), custodyUnknown);
+      assert.equal(owner.snapshot().counts.retainCalls, stage === 'after admission' ? 1 : 0);
+      assert.equal(owner.snapshot().counts.quarantineWrites, 1);
+      assert.equal(trace.includes('insert original_service_requests'), false);
+      assert.equal(boundaries(trace).includes('ROLLBACK'), stage === 'after admission');
+      assert.equal(calls.length, 0);
+    } finally { await close(); }
+  }
+});
+
+test('V6 binds the admission decision to both funding reads before retaining a new original', async () => {
+  for (const changeAfter of [1, 2]) {
+    const { owner, trace, controls, calls, submit, close } = await submissionFixture();
+    let commits = 0;
+    controls.afterCommit = () => {
+      if (++commits === changeAfter) populateHistory(config, 0, 1, { revision: 4 });
+    };
+    try {
+      await assert.rejects(submit(), custodyUnknown);
+      assert.equal(owner.snapshot().counts.retainCalls, 0);
+      assert.equal(trace.includes('insert original_service_requests'), false);
+      assert.equal(calls.length, 0);
+    } finally { await close(); }
+  }
+});
+
+test('V6 refuses a second intent when another response disappears before the fence transaction', async () => {
+  const { owner, trace, rows, controls, calls, submit, close } = await submissionFixture({ count: 2 });
+  controls.afterCommit = () => {
+    if (trace.includes('insert original_service_requests')) {
+      controls.afterCommit = null;
+      rows.original_response_observations.shift();
+    }
+  };
+  try {
+    await assert.rejects(submit(), custodyUnknown);
+    assert.equal(calls.length, 0);
+    assert.equal(owner.snapshot().counts.quarantineWrites, 1);
+    assert.equal(trace.includes('insert original_dispatch_intents'), false);
+    assert.equal(rows.original_dispatch_intents.length, 1);
+    assert.ok(boundaries(trace).includes('ROLLBACK'));
+  } finally { await close(); }
+});
+
+test('V6 withholds dispatch if a different request of this grant becomes pending after fencing', async () => {
+  const { owner, trace, rows, controls, calls, submit, close } = await submissionFixture({ count: 2 });
+  controls.afterCommit = () => {
+    if (trace.includes('insert original_dispatch_intents')) {
+      controls.afterCommit = null;
+      rows.original_response_observations.shift();
+    }
+  };
+  try {
+    await assert.rejects(submit(), custodyUnknown);
+    await assert.rejects(submit(), custodyUnknown);
+    assert.equal(calls.length, 0);
+    assert.equal(rows.original_dispatch_intents.length, 2);
+    assert.equal(owner.snapshot().counts.quarantineWrites, 1);
+    assert.equal(owner.snapshot().counts.responseWrites, 0);
+  } finally { await close(); }
+});
+
+test('V6 allows the same request ID under a different grant with a pending intent', async () => {
+  const { owner, rows, calls, submit, close } = await submissionFixture({ count: 2, grants: 2 });
+  rows.original_response_observations.pop();
+  try {
+    await submit();
+    assert.equal(calls.length, 1);
+    assert.equal(owner.snapshot().counts.quarantineWrites, 0);
+    assert.deepEqual(rows.original_dispatch_intents.map(row => row.request_id), ['item.000', 'item.000']);
+    assert.deepEqual(rows.original_response_observations.map(row => row.grant_id), ['grant.1']);
+  } finally { await close(); }
+});
+
+test('V6 refuses to adopt a matching original that appears between admission and retention', async () => {
+  const { owner, trace, controls, calls, submit, close } = await submissionFixture();
+  let commits = 0;
+  controls.afterCommit = () => {
+    if (++commits !== 3) return;
+    const { rows } = populateHistory(config, 1);
+    rows.original_dispatch_intents.pop();
+    rows.original_response_observations.pop();
+  };
+  try {
+    await assert.rejects(submit(), custodyUnknown);
+    assert.equal(calls.length, 0);
+    assert.equal(owner.snapshot().counts.intentWrites, 0);
+    assert.ok(boundaries(trace).includes('ROLLBACK'));
+    assert.equal(trace.includes('insert original_service_requests'), false);
+  } finally { await close(); }
+});
+
+test('V6 applies global capacity even when a pending intent belongs to a different grant', async () => {
+  const { owner, trace, rows, key, input, calls, submit, close } =
+    await submissionFixture({ count: 4, grants: 2, observed: true });
+  rows.original_response_observations.shift();
+  const extra = { ...input, requestId: 'new', originalRequestJson: JSON.stringify({
+    ...JSON.parse(input.originalRequestJson), requestId: 'new',
+  }) };
+  try {
+    await assert.rejects(submit(extra), { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_CAPACITY' });
+    assert.equal(calls.length, 0);
+    assert.equal(owner.snapshot().counts.retainCalls, 0);
+    assert.equal(owner.snapshot().uncertainty.custody, false);
+    assert.equal(owner.readOriginalRecoveryState(key).responseObservation.resultCode, 'result.3');
+    assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+  } finally { await close(); }
+});
+
+test('V6 submission reports only two additional flags from the selected transaction', async () => {
+  const { readOnly, trace } = await fixture();
+  const { rows } = populateHistory(config, 4, 2);
+  rows.original_response_observations.shift();
+  const reader = readOnly(config);
+  try {
+    const pending = reader.getOriginalRecoverySnapshotV6(serviceKey);
+    trace.length = 0;
+    const selected = reader.getOriginalSubmissionSnapshotV6(serviceKey);
+    assert.ok(Object.isFrozen(selected));
+    assert.deepEqual(selected, { ...pending, atCapacity: true, otherDispatchPending: false });
+    assert.deepEqual(custodyScans(trace), oneScan);
+    assert.deepEqual(boundaries(trace), ['BEGIN', 'COMMIT']);
+    const missing = { ...serviceKey, requestId: 'new' };
+    assert.equal(reader.getOriginalSubmissionSnapshotV6(missing).otherDispatchPending, true);
+    rows.original_dispatch_intents.shift();
+    assert.equal(reader.getOriginalSubmissionSnapshotV6(missing).otherDispatchPending, false);
+    rows.original_response_observations.at(-1).envelope += ' ';
+    assert.throws(() => reader.getOriginalSubmissionSnapshotV6(missing), corrupt);
+  } finally { reader.close(); }
 });
 
 test('V6 direct submission refuses a BOUND payment with historical uncertainty before any write', async () => {
@@ -736,9 +879,37 @@ test('V5 still confirms an original and response using the separate store reads'
 
 test('the recorded-result application replays the first of 100 V6 requests without a second submission', async () => {
   const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
-  const { clients, trace } = await fixture(selected);
+  const { clients, writer, readHistory, trace } = await fixture(selected);
   const { rows, expected } = populateHistory(selected, 100);
   const before = structuredClone(rows);
+  // Keep only the declared funding and checkpoint. All 100 originals,
+  // intents and observations below must come from the submission path.
+  rows.original_service_requests.length = 0;
+  rows.original_dispatch_intents.length = 0;
+  rows.original_response_observations.length = 0;
+  const store = writer(selected);
+  const owner = createServiceCreditCustodiedRequestOwnerV6({
+    store, fundingResourceUrl: resourceUrl, custodyPolicy: selected.custodyPolicy, selectedGrantId: serviceKey.grantId,
+  });
+  const dispatched = [];
+  try {
+    trace.length = 0;
+    for (const { grantId, requestId, originalRequestJson, resultCode } of expected.requests) {
+      await owner.submitOriginal({ grantId, requestId, originalRequestJson, originalBodyBase64: '',
+        serviceResourceUrl: policy.serviceResourceUrl }, async original => {
+        dispatched.push(original.originalRequestJson);
+        return JSON.stringify({ ok: true, resultCode });
+      });
+    }
+    assert.deepEqual(dispatched, expected.requests.map(request => request.originalRequestJson));
+    assert.equal(owner.snapshot().counts.responseReadbackConfirmations, 100);
+    assert.equal(owner.snapshot().counts.quarantineWrites, 0);
+    assert.equal(boundaries(trace).filter(sql => sql === 'BEGIN IMMEDIATE').length, 300);
+    assert.deepEqual(rows, before);
+  } finally {
+    try { await owner.close(); } finally { store.close(); }
+  }
+  assert.deepEqual(readHistory(selected), { ...expected, ownerEpoch: expected.ownerEpoch + 1 });
   const reader = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(selected));
   // Only the service phase is declared. No wallet, signature or transport runs.
   const hash = JSON.parse(rows.original_payment_checkpoint[0].envelope).binding.paymentHash;
@@ -1033,6 +1204,10 @@ test('V2 through V5 keep their existing read boundaries and reject duplicate dis
       trace.length = 0;
       const { originalRequestJson } = expected.requests[0];
       assert.throws(() => owner.getOriginalRecoverySnapshotV6(serviceKey),
+        { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_NOT_ENABLED' });
+      assert.throws(() => owner.getOriginalSubmissionSnapshotV6(serviceKey),
+        { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_NOT_ENABLED' });
+      assert.throws(() => owner.retainNewOriginalRequestV6(serviceKey),
         { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_NOT_ENABLED' });
       assert.equal(owner.getOriginalRequest(serviceKey).originalRequestJson, originalRequestJson);
       if (index > 0) {

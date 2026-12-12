@@ -234,20 +234,30 @@ The snapshot omits payment headers and checkpoint bytes. The two funding
 reads do not make the operation atomic across stores. V2 through V5 keep
 their existing read interfaces.
 
-V6 also checks direct submission. A previous funding ambiguity blocks a
-new request before retention. A missing original that this owner already
-observed triggers a custody hold. After writing the dispatch intent, the
-owner compares an independent funding read with one snapshot containing
-the original, intent, response and quarantine. The original and intent
-must match and no response or quarantine may be present. The owner repeats
-that check before recording the callback result. A final linked read must
-confirm the recorded response before the callback can complete. A mismatch
-after dispatch leaves the outcome unknown and prevents another submission.
+V6 direct submission uses `getOriginalSubmissionSnapshotV6` between two
+funding reads. It adds just two flags to the recovery data. Capacity covers
+the whole store. Pending work covers other requests on the selected grant.
+The submitted key's own intent and response are checked separately. A prior
+funding ambiguity blocks a fresh request. A previously observed original
+that disappears triggers a custody hold.
 
-The memory-backed tests submit the last of 100 requests after loading 99
-declared responses. They check exact repeat, changed content and changes
-between reads. They do not measure native SQLite performance or establish
-provider delivery, debit count or recovery after a process restart.
+Admission reserves nothing. The owner uses `retainNewOriginalRequestV6`
+to require a new row even when an identical original appears after admission.
+The existing `retainOriginalRequest` API remains idempotent. The retention
+and intent transactions each check for pending work on the grant under
+`BEGIN IMMEDIATE`. Before dispatch, a fresh linked read must confirm the
+same original and intent, no response, no quarantine and no other pending
+dispatch on this grant. After dispatch the owner checks the selected pair
+before recording the callback result and confirms its response on readback.
+A mismatch leaves the outcome unknown and prevents another submission.
+
+One memory-backed test starts with a declared funding row and checkpoint,
+submits 100 distinct requests to the V6 owner, closes the writer and checks
+the full history digest. A new reader returns the first result on exact
+replay without a second submission. A separate last-slot test checks the
+four-table scan sequence and changed-content refusal. These controls do
+not measure native SQLite performance or establish provider delivery,
+debit count or recovery after a process restart.
 
 The pending list uses the ordered pairs left after matching the responses.
 It includes only the selected grant's intents that lack a recorded response.
