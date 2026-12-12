@@ -160,7 +160,19 @@ run_required_contention() {
   for ((round = 1; round <= rounds; round++)); do
     if ! report="$(run_required_tests --test-name-pattern="^${race}$" \
       --test-skip-pattern="$other_cases" \
-      test/service-credit-durable-execution-owner.test.js 2>&1)" \
+      test/service-credit-durable-execution-owner.test.js 2>&1 | python3 -I -S -B -c '
+import sys
+
+limit = 64 * 1024
+stream = sys.stdin.buffer
+prefix = stream.read(limit + 1)
+sys.stdout.buffer.write(prefix[:limit])
+if len(prefix) > limit:
+    while stream.read(limit):
+        pass
+    sys.stdout.buffer.write(b"\nContention TAP output exceeded 65536 bytes.\n")
+    sys.exit(1)
+')" \
       || [[ $(grep -Fxc "ok 1 - ${race}" <<< "$report") != 1 ]] \
       || [[ $(grep -Ec '^[[:space:]]+ok 1 - same original$' <<< "$report") != 1 ]] \
       || [[ $(grep -Ec '^[[:space:]]+ok 2 - distinct originals$' <<< "$report") != 1 ]] \

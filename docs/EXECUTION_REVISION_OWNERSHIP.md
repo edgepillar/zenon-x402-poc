@@ -86,6 +86,9 @@ outside that hosted selection. No installation, SDK, socket, signature, nonce,
 actual PREPARE, payment, native reopening or process interruption is authorized
 by this source candidate.
 
+An oversized contention report fails the round. The launcher retains the
+first 64 KiB for diagnosis and consumes the rest without retaining it.
+
 The process-contention regression makes two owners observe the same revision
 before either starts preparation. It covers the same original and two
 distinct originals. Each case requires one callback, one durable debit and no
