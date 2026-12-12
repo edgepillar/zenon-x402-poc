@@ -838,14 +838,18 @@ class ExchangeTests(unittest.TestCase):
         scope = runpy.run_path(str(HARNESS))
         encode = scope["encode_probe_payload"]
         selection = {"commands": '"café" 🙂\n'}
+        selection_bytes = scope["encode_probe_selection"](selection)
         expected = r'{"version":1,"maximumOpenMs":120000,"selection":{"commands":"\"café\" 🙂\n"}}'.encode("utf-8")
         for stage in scope["PROBE_INPUT_CAPS"]:
             with self.subTest(stage=stage):
                 with patch.dict(scope["PROBE_INPUT_CAPS"], {stage: len(expected)}):
-                    self.assertEqual(encode(stage, selection, 120000), expected)
-                    self.assertEqual(json.loads(encode(stage, selection, 300))["selection"], selection)
+                    self.assertEqual(encode(stage, selection_bytes, 120000), expected)
+                    self.assertEqual(json.loads(encode(stage, selection_bytes, 300))["selection"], selection)
                 with patch.dict(scope["PROBE_INPUT_CAPS"], {stage: len(expected) - 1}), self.assertRaises(ValueError):
-                    encode(stage, selection, 120000)
+                    encode(stage, selection_bytes, 120000)
+        for invalid_budget in (True, 1.5, 0, 120001):
+            with self.subTest(invalid_budget=invalid_budget), self.assertRaises(ValueError):
+                encode("ledger-before", selection_bytes, invalid_budget)
 
     def test_buyer_transcript_requires_the_unanswered_close_and_deferred_receipts(self):
         scope = runpy.run_path(str(HARNESS))
@@ -1293,6 +1297,43 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(files[name + ".stderr.private.bin"], diagnostics)
                 self.assertEqual(files[name + ".stdout.private.json"], result)
                 child.wait.assert_called_once()
+
+    def test_probe_budget_counts_evidence_setup_and_peer_check_before_launch(self):
+        scope = runpy.run_path(str(HARNESS))
+        stage = scope["bounded_stage"]
+        for deadline, expected_ms in ((4, 2250), (1.7505, None)):
+            with self.subTest(deadline=deadline):
+                clock = SimpleNamespace(now=0)
+                files = {}
+                launch = Mock(side_effect=OSError("declared launch failure"))
+                encode = Mock(wraps=scope["encode_probe_payload"])
+                selector = SimpleNamespace(close=Mock())
+
+                def fresh(path):
+                    clock.now += 0.5
+                    return capture_file(files, path.name)
+
+                def check_peer():
+                    clock.now += 0.25
+
+                peer = SimpleNamespace(require_running=check_peer)
+                with patch.dict(stage.__globals__, {
+                    "fresh_file": fresh, "encode_probe_payload": encode,
+                    "time": SimpleNamespace(monotonic=lambda: clock.now),
+                    "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
+                    "selectors": SimpleNamespace(DefaultSelector=lambda: selector),
+                }), self.assertRaises(ValueError if expected_ms is None else OSError):
+                    stage("node", Path("/repo"), Path("/out"), {"declared": "selection"},
+                          deadline, {}, "service-negatives", peer)
+                if expected_ms is None:
+                    launch.assert_not_called()
+                else:
+                    launch.assert_called_once()
+                    self.assertEqual(encode.call_args.args[-1], expected_ms)
+                report = json.loads(files["service-negatives.process.private.json"])
+                self.assertEqual(report["launchEntered"], expected_ms is not None)
+                self.assertFalse(report["launchReturned"])
+                selector.close.assert_called_once()
 
     def test_provider_close_accepts_only_its_marker_and_one_matching_sqlite_warning(self):
         scope = runpy.run_path(str(HARNESS))

@@ -357,7 +357,9 @@ also encodes the observer preparation, service refusal and ledger envelopes
 with their maximum deadline field and checks the child input limits of
 2 MiB, 9 MiB and 9 MiB, respectively. The `maximumProbePayloadBytes` field
 records these upper bounds for the selected inputs. Both ledger observations
-use the same input and limit. The runner requires 106 buyer command frames,
+use the same input and limit. At launch the runner inserts the remaining
+opening budget after reserving the probe files and checking any provider peer.
+The runner requires 106 buyer command frames,
 105 reply frames and one recovery frame. Each frame is an LF-terminated UTF-8
 JSON object with unique member names. The buyer command count, line sizes and
 total command and reply bytes must fit the selected buyer limits. Line sizes

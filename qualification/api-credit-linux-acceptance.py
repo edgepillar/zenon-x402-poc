@@ -442,12 +442,15 @@ def fixture_paths(scratch, data):
     return databases
 
 
-def encode_probe_payload(stage, selection, maximum_open_ms):
-    require(1 <= maximum_open_ms <= 120000)
-    payload = json.dumps({"version": 1, "maximumOpenMs": maximum_open_ms, "selection": selection},
-                         ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    require(len(payload) <= PROBE_INPUT_CAPS[stage])
-    return payload
+def encode_probe_selection(selection):
+    return json.dumps(selection, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def encode_probe_payload(stage, selection_bytes, maximum_open_ms):
+    require(type(maximum_open_ms) is int and 1 <= maximum_open_ms <= 120000)
+    prefix = b'{"version":1,"maximumOpenMs":%d,"selection":' % maximum_open_ms
+    require(len(prefix) + len(selection_bytes) + 1 <= PROBE_INPUT_CAPS[stage])
+    return b"".join((prefix, selection_bytes, b"}"))
 
 
 def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None):
@@ -460,8 +463,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
     require((peer is not None) == (stage in ("service-negatives", "observer-preparation")))
     require(time.monotonic() < deadline)
     if stage in PROBE_INPUT_CAPS:
-        remaining = int((deadline - time.monotonic()) * 1000)
-        payload = encode_probe_payload(stage, payload, remaining)
+        payload = encode_probe_selection(payload)
     require(time.monotonic() < deadline)
     report = dict(status="UNKNOWN", pid=None, signalsSent=0, childExit=None, childObservedLive=None,
                   launchEntered=False, launchReturned=False, inputPipeClosedEarly=False, outputEOF=False)
@@ -479,6 +481,9 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             owned.callback(selector.close)
             if peer is not None:
                 peer.require_running()
+            if stage in PROBE_INPUT_CAPS:
+                remaining = int((deadline - time.monotonic()) * 1000)
+                payload = encode_probe_payload(stage, payload, remaining)
             require(time.monotonic() < deadline)
             report["launchEntered"] = True
             child = subprocess.Popen([str(node), *commands[stage]], cwd=repo, env=environment,
@@ -1515,7 +1520,7 @@ def main(mark_stage=lambda _stage: None):
     negative_selection = {**ledger_selection, "negativeProfile": data["negativeProfile"].decode("utf-8")}
     # The actual remaining time cannot lengthen the encoded deadline field.
     probe_payload_bytes = {
-        stage: len(encode_probe_payload(stage, selection, manifest["totalMs"]))
+        stage: len(encode_probe_payload(stage, encode_probe_selection(selection), manifest["totalMs"]))
         for stage, selection in (("observer-preparation", observer_selection),
                                  ("service-negatives", negative_selection), ("ledger-before", ledger_selection))
     }
