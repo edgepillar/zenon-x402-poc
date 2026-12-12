@@ -4,9 +4,13 @@ import {
 } from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { setTimeout as setTimer, clearTimeout as clearTimer } from 'node:timers';
+import { captureIssuedFundingGrantRequest, captureIssuedFundingGrantRoutes } from '../src/x402-issued-funding-grant-request-binding.js';
+import { captureOriginalFundingGrantRoute } from '../src/service-credit-original-grant-http-binding.js';
+import { createServiceCreditHttpAdmission } from '../src/service-credit-http.js';
+import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
+import { sha256Hex } from '../src/canonical.js';
 
-// Isolated injected-transport lifecycle entry. Existing helpers and all eight
-// scenarios are unchanged; the original server/client-DATA-pinned unit remains.
+// Isolated injected-transport lifecycle entry with no native transport.
 
 const selectorArguments = import.meta.main === false || process.execArgv.includes('--test')
   ? [] : process.argv.slice(2);
@@ -369,6 +373,28 @@ const scenarios = [
     q(f.request.endCalls, 1);
     same(f.request.endArguments, [[]]);
     q(f.request.writeCalls, 0);
+    const route = captureOriginalFundingGrantRoute(FUNDING, EMPTY);
+    const routes = captureIssuedFundingGrantRoutes(route);
+    const rawHeaders = ['Host', route.authority, 'Connection', 'close', ...Object.entries(call.options.headers).flat()];
+    const incoming = { method: call.options.method, url: new URL(call.url).pathname, httpVersion: '1.1',
+      socket: { encrypted: true }, rawHeaders };
+    const model = new InMemoryServiceCreditModel({ now: () => 1, deriveCost: () => 1 });
+    const envelope = { schemaVersion: 1, revision: 0, state: model.exportState() };
+    const snapshot = { ...envelope, checksum: 'sha256:' + sha256Hex(envelope) };
+    const admission = createServiceCreditHttpAdmission({ store: { load() { return snapshot; } } });
+    for (const framing of [rawHeaders, [...rawHeaders, 'Content-Length', '0']]) {
+      const request = { ...incoming, rawHeaders: framing };
+      same(captureIssuedFundingGrantRequest(request, routes),
+        { role: 'SERVICE', target: '/service-credit/v1/execute' });
+      // With no admitted grants the request reaches capability admission.
+      q(admission.admit(request).status, 'UNAUTHORIZED');
+    }
+    for (const header of [['Content-Length', '2'], ['Content-Type', 'application/json'],
+      ['Transfer-Encoding', 'chunked']]) {
+      const request = { ...incoming, rawHeaders: [...rawHeaders, ...header] };
+      throws(() => captureIssuedFundingGrantRequest(request, routes));
+      q(admission.admit(request).status, 'BAD_REQUEST');
+    }
 
     const response = f.makeResponse();
     f.respond(response);

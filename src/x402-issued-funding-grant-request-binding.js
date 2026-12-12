@@ -23,9 +23,11 @@ function serviceHeaders(raw,authority){
     total+=name.length+value.length+4;if(total>16384)fail();const lower=name.toLowerCase();
     if(O(out,lower)||['transfer-encoding','content-encoding','trailer','payment-signature','original-funding-query'].includes(lower))fail();out[lower]=value;
   }
-  if(out.host!==authority||out['content-type']!=='application/json'||typeof out.authorization!=='string'||!out.authorization.length||out.authorization.length>1024
-      ||typeof out['content-length']!=='string'||/^(?:0|[1-9][0-9]*)$/.exec(out['content-length'])?.[0]!==out['content-length']
-      ||Number(out['content-length'])>16384)fail();
+  // The buyer sends an empty POST. JSON is the selected response format.
+  // Match the durable service session's framing before forwarding to it.
+  if(out.host!==authority||O(out,'content-type')||typeof out.authorization!=='string'
+      ||!out.authorization.length||out.authorization.length>1024
+      ||O(out,'content-length')&&out['content-length']!=='0')fail();
 }
 export function captureIssuedFundingGrantRequest(request,routes){
   if(arguments.length!==2)fail();

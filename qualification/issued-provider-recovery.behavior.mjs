@@ -99,7 +99,7 @@ async function app(options={}){
  const root=await application(config,ports);
  function send(req,res=response()){const done=completion();s.transport.downstream.handle(req,res,F({declaredContext:true}),done.cap);return {res,done};}
  function serviceRequest(id='request.original'){return {method:'POST',url:'/service-credit/v1/execute',httpVersion:'1.1',socket:{encrypted:true},declaredRequestId:id,
-   rawHeaders:['Host',new URL(f.x.d.config.resourceUrl).host,'Content-Type','application/json','Content-Length','2','Authorization','ServiceCredit DECLARED']};}
+   rawHeaders:['Host',new URL(f.x.d.config.resourceUrl).host,'Content-Length','0','Authorization','ServiceCredit DECLARED']};}
  return {root,s,f,ledger,send,serviceRequest,config,ports};
 }
 
