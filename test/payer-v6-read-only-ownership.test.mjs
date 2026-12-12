@@ -697,6 +697,7 @@ test('V6 allows the same request ID under a different grant with a pending inten
   const { owner, rows, calls, submit, close } = await submissionFixture({ count: 2, grants: 2 });
   rows.original_response_observations.pop();
   try {
+    assert.deepEqual(owner.readOriginalRecoveryKeys().keys, []);
     await submit();
     assert.equal(calls.length, 1);
     assert.equal(owner.snapshot().counts.quarantineWrites, 0);
@@ -782,6 +783,120 @@ test('V6 direct submission cannot recreate an original previously seen through r
     removeLast();
     await assert.rejects(submit(), custodyUnknown);
     assert.equal(owner.snapshot().counts.retainCalls, 0);
+    assert.equal(owner.snapshot().counts.quarantineWrites, 1);
+    assert.equal(calls.length, 0);
+  } finally { await close(); }
+});
+
+test('V6 remembers an original seen only in the selected grant catalog before submission', async () => {
+  const { owner, key, removeLast, calls, submit, close } =
+    await submissionFixture({ count: 2, grants: 2, observed: true });
+  try {
+    assert.deepEqual(owner.readOriginalRecoveryKeys().keys, [key]);
+    removeLast(); // The other grant still has the same request ID.
+    await assert.rejects(submit(), custodyUnknown);
+    assert.equal(owner.snapshot().counts.retainCalls, 0);
+    assert.equal(owner.snapshot().counts.quarantineWrites, 1);
+    assert.equal(calls.length, 0);
+  } finally { await close(); }
+});
+
+test('V6 read-only history withholds a miss for a listed original without opening a writer', async () => {
+  const { clients, trace } = await fixture();
+  const { rows } = populateHistory(config, 2, 2);
+  const reader = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(config));
+  try {
+    trace.length = 0;
+    assert.deepEqual(reader.readOriginalRecoveryKeys().keys, [serviceKey]);
+    rows.original_service_requests.shift();
+    rows.original_dispatch_intents.shift();
+    rows.original_response_observations.shift();
+    assert.throws(() => reader.readOriginalRecoveryState(serviceKey), custodyUnknown);
+    assert.equal(reader.snapshot().client.owner.uncertainty.custody, true);
+    assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+    assert.deepEqual(rows.original_custody_quarantines, []);
+  } finally { await assert.rejects(reader.close(), childUnknown); }
+});
+
+test('V6 remembers a retained original seen on duplicate or conflicting submission', async () => {
+  for (const conflict of [false, true]) {
+    const { owner, key, input, removeLast, calls, submit, close } = await submissionFixture({ observed: true });
+    try {
+      const changed = JSON.stringify({ ...JSON.parse(input.originalRequestJson), maxCostUnits: 2 });
+      await assert.rejects(submit(conflict ? { ...input, originalRequestJson: changed } : input),
+        { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_' + (conflict ? 'CONFLICT' : 'RECOVERY_REQUIRED') });
+      assert.equal(owner.snapshot().uncertainty.custody, false);
+      removeLast();
+      assert.throws(() => owner.readOriginalRecoveryState(key), custodyUnknown);
+      await assert.rejects(submit(), custodyUnknown);
+      assert.equal(owner.snapshot().counts.retainCalls, 0);
+      assert.equal(owner.snapshot().counts.quarantineWrites, 1);
+      assert.equal(calls.length, 0);
+    } finally { await close(); }
+  }
+});
+
+test('V6 detects a missing original in a later catalog even when another key replaces it', async () => {
+  const { owner, rows, key, close } = await submissionFixture({ count: 2, observed: true });
+  try {
+    const tables = [rows.original_service_requests, rows.original_dispatch_intents, rows.original_response_observations];
+    const first = tables.map(table => table.shift());
+    assert.deepEqual(owner.readOriginalRecoveryKeys().keys, [key]);
+    for (const [i, table] of tables.entries()) table[0] = first[i];
+    assert.throws(() => owner.readOriginalRecoveryKeys(), custodyUnknown);
+    assert.equal(owner.snapshot().counts.quarantineWrites, 1);
+  } finally { await close(); }
+});
+
+test('V6 upgrades a catalog entry to an original at capacity and keeps it across later listings', async () => {
+  const { owner, rows, key, trace, close } = await submissionFixture({ count: 100, observed: true });
+  try {
+    rows.original_dispatch_intents.pop();
+    rows.original_response_observations.pop();
+    const keys = owner.readOriginalRecoveryKeys().keys;
+    assert.equal(keys.length, 100);
+    const original = owner.readOriginal(key);
+    assert.equal(owner.readOriginalRecoveryState(key).original.checksum, original.checksum);
+    assert.deepEqual(owner.readOriginalRecoveryKeys().keys, keys);
+    assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+    const { fundingResourceUrl, paymentHash, network, serviceResourceUrl } = original;
+    const changed = captureOriginalServiceRequestCustody({
+      originalRequestJson: JSON.stringify({ ...JSON.parse(original.originalRequestJson), maxCostUnits: 2 }),
+      originalBodyBase64: '', serviceResourceUrl,
+    }, { fundingResourceUrl, paymentHash, network });
+    rows.original_service_requests.at(-1).envelope = serializeOriginalServiceRequestCustody(changed);
+    assert.throws(() => owner.readOriginal(key), custodyUnknown);
+    assert.equal(owner.snapshot().counts.quarantineWrites, 1);
+  } finally { await close(); }
+});
+
+test('V6 detects lost intent and response observations after a refused duplicate', async () => {
+  for (const lost of ['intent', 'response']) {
+    const { owner, rows, key, calls, submit, close } = await submissionFixture({ observed: true });
+    try {
+      await assert.rejects(submit(), { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_RECOVERY_REQUIRED' });
+      rows.original_response_observations.pop();
+      if (lost === 'intent') rows.original_dispatch_intents.pop();
+      assert.throws(() => owner.readOriginalRecoveryState(key), custodyUnknown);
+      assert.equal(owner.snapshot().counts.quarantineWrites, 1);
+      assert.equal(calls.length, 0);
+    } finally { await close(); }
+  }
+});
+
+test('V6 refuses a newly free slot before retention when the selected grant filled the catalog', async () => {
+  const { owner, trace, input, removeLast, calls, submit, close } = await submissionFixture({ count: 4, observed: true });
+  const next = { ...input, requestId: 'new', originalRequestJson: JSON.stringify({
+    ...JSON.parse(input.originalRequestJson), requestId: 'new',
+  }) };
+  try {
+    assert.equal(owner.readOriginalRecoveryKeys().keys.length, 4);
+    await assert.rejects(submit(next), { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_CAPACITY' });
+    assert.equal(owner.snapshot().uncertainty.custody, false);
+    removeLast();
+    await assert.rejects(submit(next), custodyUnknown);
+    assert.equal(owner.snapshot().counts.retainCalls, 0);
+    assert.equal(trace.includes('insert original_service_requests'), false);
     assert.equal(owner.snapshot().counts.quarantineWrites, 1);
     assert.equal(calls.length, 0);
   } finally { await close(); }

@@ -241,6 +241,20 @@ The submitted key's own intent and response are checked separately. A prior
 funding ambiguity blocks a fresh request. A previously observed original
 that disappears triggers a custody hold.
 
+During the same V6 owner's lifetime, listing recovery keys records the
+presence of each selected-grant request ID in the existing bounded index.
+A later list must still contain each of those keys, even when the count is
+unchanged. A matching ID on a different grant cannot satisfy this check.
+Reading the original adds its checksum to the same entry. Listing keys
+again preserves any known original, intent and response checksums.
+
+When a duplicate or conflicting submission finds a stored original, V6
+checks the linked history and remembers the stored checksums before
+refusing the candidate. If the selected grant previously filled the store
+and a later admission reports space for a new key, the owner stops before
+retention. These checks use the existing reads. They retain no request or
+response bodies in the index and do not survive owner replacement.
+
 Admission reserves nothing. The owner uses `retainNewOriginalRequestV6`
 to require a new row even when an identical original appears after admission.
 The existing `retainOriginalRequest` API remains idempotent. The retention
@@ -275,8 +289,8 @@ two grants with repeated request IDs. They also cover read transaction
 failures and inconsistent epoch readback. SQLite latency, lock contention
 and durable recovery still require a native run.
 
-The recorded-result test starts with 100 preloaded records, rejects a changed
-cost limit and retrieves the original response without entering submission.
+After the 100 submissions above, the recorded-result test rejects a changed
+cost limit and retrieves the original response without another submission.
 It checks a single child close separately. When the Node test runner adds
 tracking symbols to the close promise, the wrapper must report
 `CLOSE_UNKNOWN`. An uninstrumented close must resolve without a hold.
@@ -457,7 +471,7 @@ Run the seven contract suites and the simulated exchange with
 runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
-state, 50 for payer ownership, 35 for ledger ownership, 18 for intake,
+state, 57 for payer ownership, 35 for ledger ownership, 18 for intake,
 5 for spending, 15 for V2 preparation and 71 for SPV commitments.
 The ledger suite runs the issued provider's pricing and receipt callbacks
 for 100 requests and checks replay after the last unit is consumed. It also

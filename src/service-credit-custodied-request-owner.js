@@ -198,7 +198,9 @@ export function createServiceCreditCustodiedRequestOwnerV5(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
   return createOwner(configuration, 5);
 }
-/** V6 requires linked recovery and admission reads plus insert-only submission. */
+/** V6 requires linked recovery and admission reads plus insert-only submission.
+ * A listed selected-grant key is evidence of presence until this owner closes.
+ * Only a full read can add original, intent or response checksums. */
 export function createServiceCreditCustodiedRequestOwnerV6(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
   return createOwner(configuration, 6);
@@ -609,7 +611,20 @@ function createOwner(configuration, version) {
         || (snapshot.dispatchIntent !== null && snapshot.responseObservation === null)) custodyChanged();
     const after = optionalFunding();
     if (after === null || !sameFunding(current, after)) custodyChanged();
-    return snapshot;
+    if (closed) throw failure('CLOSED');
+    if (snapshot.original === null) {
+      requireUnobservedAbsence(key);
+      // A full selected-grant history cannot gain a free slot in this
+      // insert-only store. Refuse before retaining even a different key.
+      if (!snapshot.atCapacity && APPLY(MAP_SIZE, knownRecords, []) >= policy.maxRequests) custodyChanged();
+      return { existing: null, atCapacity: snapshot.atCapacity };
+    }
+    // A refused submission still observed the existing V6 history. Record
+    // only stored values, independently of the incoming candidate.
+    const existing = recordForCurrent(snapshot.original, key, current);
+    const { dispatchIntent } = readDispatchHistory(key, current, existing.record, snapshot);
+    rememberRecord(key, existing.record, dispatchIntent);
+    return { existing, atCapacity: snapshot.atCapacity };
   }
 
   // End each V6 check with one linked read. A later quarantine-only read
@@ -692,17 +707,61 @@ function createOwner(configuration, version) {
     if (find(key) !== null || knownRecord(key) !== null) custodyChanged();
   }
 
+  // A V6 catalog proves only that these selected-grant keys were present.
+  // The keys are already strictly ordered and unique. Compare membership
+  // before adding new keys so a replacement cannot hide an earlier loss.
+  function rememberCatalogKeys(keys) {
+    let matched = 0;
+    for (let i = 0; i < keys.length; i++) {
+      if (knownRecord(keys[i]) !== null) matched++;
+    }
+    if (matched !== APPLY(MAP_SIZE, knownRecords, [])) custodyChanged();
+    if (matched === keys.length) return;
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (knownRecord(key) === null) {
+        APPLY(MAP_SET, knownRecords, [key.requestId, FREEZE({
+          grantId: key.grantId, requestId: key.requestId, originalChecksum: null, intentChecksum: null,
+        })]);
+      }
+    }
+  }
+
   function rememberRecord(key, original, intent = null) {
     const known = knownRecord(key);
-    if (known !== null && (known.originalChecksum !== original.checksum
-        || (intent !== null && known.intentChecksum !== null
-          && known.intentChecksum !== intent.checksum))) custodyChanged();
-    if (known !== null && (intent === null || known.intentChecksum === intent.checksum)) return;
+    if (known !== null && known.originalChecksum !== null) {
+      if (known.originalChecksum !== original.checksum
+          || (intent !== null && known.intentChecksum !== null
+            && known.intentChecksum !== intent.checksum)) custodyChanged();
+      if (intent === null || known.intentChecksum === intent.checksum) return;
+    }
     if (known === null && APPLY(MAP_SIZE, knownRecords, []) >= policy.maxRequests) custodyChanged();
     const next = FREEZE({ grantId: key.grantId, requestId: key.requestId,
       originalChecksum: original.checksum,
       intentChecksum: intent === null ? null : intent.checksum });
     APPLY(MAP_SET, knownRecords, [key.requestId, next]);
+  }
+
+  function readDispatchHistory(key, current, original, snapshot) {
+    let dispatchIntent = null;
+    if (dispatchIntentEnabled && original !== null) {
+      const intentRaw = snapshot === null
+        ? callStore('getOriginalDispatchIntent', [key], 'intentReads') : snapshot.dispatchIntent;
+      const known = knownRecord(key);
+      if (intentRaw === null && known !== null && known.intentChecksum !== null) custodyChanged();
+      if (intentRaw !== null) dispatchIntent = intentForCurrent(intentRaw, key, current, original).record;
+    }
+    let responseObservation = null;
+    if (responseObservationEnabled && original !== null) {
+      const responseRaw = snapshot === null
+        ? callStore('getOriginalResponseObservation', [key], 'responseReads') : snapshot.responseObservation;
+      if (responseRaw !== null) {
+        if (dispatchIntent === null) custodyChanged();
+        responseObservation = responseForCurrent(responseRaw, key, current, original, dispatchIntent);
+      }
+      rememberResponse(key, responseObservation);
+    }
+    return { dispatchIntent, responseObservation };
   }
 
   function submitOriginal(...args) {
@@ -779,10 +838,9 @@ function createOwner(configuration, version) {
       if (current.status !== 'BOUND') throw failure('FUNDING_NOT_BOUND');
       if (linkedRecovery && fundingAmbiguityObserved) throw failure('FUNDING_AMBIGUITY');
       const admission = linkedRecovery ? readSubmissionAdmission(key, current) : null;
-      const existingRaw = admission === null
-        ? callStore('getOriginalRequest', [key], 'recordReads') : admission.original;
+      const prior = linkedRecovery ? admission.existing : callStore('getOriginalRequest', [key], 'recordReads');
       if (closed) throw failure('CLOSED');
-      if (existingRaw === undefined) {
+      if (prior === undefined) {
         holdCustody();
         throw failure('CUSTODY_OUTCOME_UNKNOWN');
       }
@@ -799,15 +857,14 @@ function createOwner(configuration, version) {
         }
         candidateText = SERIALIZE(candidate);
       } catch {
-        throw failure(existingRaw === null ? 'INVALID_INPUT' : 'CONFLICT');
+        throw failure(prior === null ? 'INVALID_INPUT' : 'CONFLICT');
       }
-      if (existingRaw !== null) {
-        const existing = recordForCurrent(existingRaw, key, current);
+      if (prior !== null) {
+        const existing = linkedRecovery ? prior : recordForCurrent(prior, key, current);
         if (existing.text !== candidateText) throw failure('CONFLICT');
         throw failure('RECOVERY_REQUIRED');
       }
-      if (linkedRecovery) requireUnobservedAbsence(key);
-      else if (find(key) !== null) custodyChanged();
+      if (!linkedRecovery && find(key) !== null) custodyChanged();
       if (entries.length >= policy.maxRequests || admission?.atCapacity) throw failure('CAPACITY');
       if (!linkedRecovery && dispatchIntentEnabled && methods.listOriginalRequestKeys !== null) {
         // The complete global catalog can refuse before retention starts.
@@ -1011,25 +1068,7 @@ function createOwner(configuration, version) {
       }
       const original = raw === null
         ? null : recordForCurrent(raw, key, current).record;
-      let dispatchIntent = null;
-      if (dispatchIntentEnabled && original !== null) {
-        const intentRaw = snapshot === null
-          ? callStore('getOriginalDispatchIntent', [key], 'intentReads') : snapshot.dispatchIntent;
-        const known = knownRecord(key);
-        if (intentRaw === null && known !== null && known.intentChecksum !== null) custodyChanged();
-        if (intentRaw !== null) dispatchIntent = intentForCurrent(intentRaw, key, current, original).record;
-      }
-      let responseObservation = null;
-      if (responseObservationEnabled && original !== null) {
-        const responseRaw = snapshot === null
-          ? callStore('getOriginalResponseObservation', [key], 'responseReads') : snapshot.responseObservation;
-        if (responseRaw !== null) {
-          if (dispatchIntent === null) custodyChanged();
-          responseObservation = responseForCurrent(responseRaw, key, current, original,
-            dispatchIntent);
-        }
-        rememberResponse(key, responseObservation);
-      }
+      const { dispatchIntent, responseObservation } = readDispatchHistory(key, current, original, snapshot);
       let latest;
       try {
         latest = currentFunding();
@@ -1170,6 +1209,7 @@ function createOwner(configuration, version) {
       for (let index = 0; index < captured.length; index++) {
         if (captured[index].grantId === selectedGrantId) keys[keys.length] = captured[index];
       }
+      if (linkedRecovery) rememberCatalogKeys(keys);
       return FREEZE({
         grantId: selectedGrantId,
         keys: FREEZE(keys),
