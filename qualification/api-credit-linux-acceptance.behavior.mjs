@@ -162,6 +162,16 @@ check('funding ACK loss pins three original commands and only the prepare and co
     marker: pin('API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n'),
   });
 });
+check('service commit loss pins the first service command and only the four earlier replies', async () => {
+  const f = await fixture();
+  const commands = f.commands.split('\n').slice(0, 5);
+  const replies = f.runReplies.split('\n').slice(0, 4);
+  const pin = text => ({ bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
+  assert.deepEqual(capture(f).serviceCommitLossTranscriptPins, {
+    commands: pin(commands.join('\n') + '\n'), submitCommand: pin(commands[4] + '\n'),
+    replies: pin(replies.join('\n') + '\n'), marker: pin('API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n'),
+  });
+});
 check('ready-query-profile-must-pass-the-existing-original-byte-contract', async () => {
   await refused(f => { f.commands = editRows(f.commands, 1, c => { c.input.originalGrantQueryProfile = '{}'; }); });
 });

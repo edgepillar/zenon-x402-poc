@@ -133,7 +133,7 @@ class Transcript:
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL,
                  activate=False, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=125,
-                 funding_ack_loss_pins=None):
+                 funding_ack_loss_pins=None, service_commit_loss_pins=None):
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -153,7 +153,7 @@ class Transcript:
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer, funding_window,
                            funding_budget_ms if funding_window is not None else None,
-                           funding_ack_loss_pins=funding_ack_loss_pins)
+                           funding_ack_loss_pins=funding_ack_loss_pins, service_commit_loss_pins=service_commit_loss_pins)
 
 
 def closed_streams(marker=CLOSED):
@@ -1493,6 +1493,57 @@ class ExchangeTests(unittest.TestCase):
                 ports.exchange(self.harness, changed, expected, **{**config, "funding_ack_loss_pins": selected_pins})
             self.assertEqual(ports.files_created, 0)
 
+    def test_service_commit_loss_stops_after_the_first_service_frame_and_exact_buyer_exit(self):
+        scope = self.harness.__globals__
+        line = scope["canonical_line"]
+        commands = [line({"operation": op}) for op in ("prepare", "commit", "submitFunding", "handoff", "submitService")]
+        replies = [b"prepared\n", b"committed\n", b"bound\n", b"handed off\n"]
+        pins = scope["loss_transcript_pins"](commands, replies, scope["FIRST_SERVICE_REPLY"])
+        self.assertEqual(scope["service_commit_loss_plan"](commands + [CLOSE_COMMAND], replies + [b"service\n"], pins),
+                         (commands, replies))
+        window = dict(purchaseExpiresAtMs=6000, issuedAtSeconds=0, validUntilSeconds=6,
+                      maximumFutureSkewSeconds=0, maximumInitialAgeSeconds=6)
+        for variant in ("complete", "unexpected reply", "wrong exit", "wrong marker"):
+            with self.subTest(variant=variant):
+                steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
+                for index, reply in enumerate(replies):
+                    steps.extend((("command", commands[index]), ("output", reply)))
+                    if index == scope["FUNDING_SUBMIT_COMMAND"]:
+                        steps.append(("activate", b""))
+                steps.extend((("command", commands[-1][:3]), ("command", commands[-1][3:])))
+                if variant == "unexpected reply":
+                    steps.append(("output", b"unwanted success\n"))
+                marker = CLOSED if variant == "wrong marker" else scope["CLOSE_UNKNOWN_MARKER"]
+                ports = Transcript(steps + closed_streams(marker), exit_code=0 if variant == "wrong exit" else 4)
+                prepare = Mock(side_effect=lambda: self.assertEqual(ports.activations, 0))
+                config = dict(phase=scope["SERVICE_COMMIT_LOSS_PHASE"], activate=True, prepare_observer=prepare,
+                              funding_window=window, service_commit_loss_pins=pins)
+                if variant == "complete":
+                    report = ports.exchange(self.harness, commands, replies, **config)
+                    self.assertEqual(report["status"], scope["SERVICE_COMMIT_LOSS_BUYER_STATUS"])
+                    self.assertEqual(report["serviceCommitLossTranscriptPins"], pins)
+                    self.assertEqual(report["serviceSubmitBytesWritten"], len(commands[-1]))
+                    self.assertEqual((report["commandsWritten"], report["repliesMatched"], report["childExit"]), (5, 4, 4))
+                    self.assertTrue(report["providerObserverPreparedBeforeActivation"])
+                    self.assertTrue(report["providerActivationMatchedBeforeHandoff"])
+                else:
+                    with self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, replies, **config)
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                prepare.assert_called_once()
+                self.assertEqual(ports.activations, 1)
+
+        for changed, selected_pins, prepare in (
+                (commands + [CLOSE_COMMAND], pins, Mock()),
+                (commands, {**pins, "submitCommand": scope["pin"](b"foreign")}, Mock()),
+                (commands, pins, None),
+        ):
+            ports = Transcript([])
+            with self.assertRaises(ValueError):
+                ports.exchange(self.harness, changed, replies, phase=scope["SERVICE_COMMIT_LOSS_PHASE"], activate=True,
+                               prepare_observer=prepare, funding_window=window, service_commit_loss_pins=selected_pins)
+            self.assertEqual(ports.files_created, 0)
+
     def test_provider_requires_the_selected_activation_history_before_close(self):
         scope = self.harness.__globals__
         for activated in (False, True):
@@ -1658,6 +1709,7 @@ class ExchangeTests(unittest.TestCase):
             "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT", "OBSERVER_PREPARATION", "OBSERVATION_PRODUCER",
             "FUNDING_ACK_LOSS_GATE", "FUNDING_ACK_LOSS_DOWNSTREAM", "FUNDING_ACK_LOSS_PROVIDER_ENTRY",
+            "LOSS_RESPONSE_ADAPTER", "SERVICE_COMMIT_LOSS_DOWNSTREAM",
         )]
         names.extend(f"src/{owner}-native-package-admission.js" for owner in ("api-credit", "issued-provider"))
         supplements = ["src/api-credit-module-source-guard.js", "src/api-credit-service-command.js", "package-lock.json"]
@@ -1690,6 +1742,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(lookup.call_count, 2)
             for missing in (scope["ACCEPTANCE_ENTRY"], scope["FUNDING_ACK_LOSS_GATE"],
                             scope["FUNDING_ACK_LOSS_DOWNSTREAM"], scope["FUNDING_ACK_LOSS_PROVIDER_ENTRY"],
+                            scope["LOSS_RESPONSE_ADAPTER"], scope["SERVICE_COMMIT_LOSS_DOWNSTREAM"],
                             *supplements, package_path):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
                     scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])

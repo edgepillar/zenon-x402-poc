@@ -13,11 +13,12 @@ import { bindIssuedProviderOperatorBootstrap, decodeIssuedProviderOperatorBootst
 import { EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
 import { createApiCreditLinuxAcceptanceDataFixture } from './api-credit-linux-acceptance.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
+import { createApiCreditServiceCommitLossDownstream } from './api-credit-linux-service-loss-downstream.mjs';
 import { captureApiCreditLedgerAcceptanceSelection as select, apiCreditLedgerProbeOptions as options,
   verifyApiCreditAcceptanceLedger as verify, readApiCreditAcceptanceLedger as read,
   verifyApiCreditServiceCommitLossLedger as verifyServiceCommitLoss,
   readApiCreditServiceCommitLossLedger as readServiceCommitLoss,
-  apiCreditServiceCommitLossRecoveryReply as serviceCommitLossReply,
+  apiCreditServiceCommitLossRecoveryReply as serviceCommitLossReply, apiCreditServiceCommitLossWireSelection,
   captureApiCreditHandoffRefusalLedger as selectRefusal, readApiCreditHandoffRefusalLedger as readRefusal,
   readApiCreditFundingAckLossLedger as readAckLoss,
   readApiCreditAcceptancePayerHistory as readPayer } from './api-credit-linux-ledger-contract.mjs';
@@ -222,6 +223,92 @@ check('service-commit-loss-withholds-the-recovery-frame-when-the-read-only-close
     assert.throws(() => readServiceCommitLoss(r.token, value));
     assert.deepEqual(trace, ['snapshot']);
     r.token = (await serviceCommitLossFixture()).r.token;
+  }
+});
+
+function serviceLossDelivery(r, resultCode, options = {}) {
+  const command = JSON.parse(r.input.commands.split('\n')[4]);
+  const url = new URL(command.input.serviceResourceUrl);
+  const request = { method: 'POST', url: url.pathname, httpVersion: '1.1', socket: { encrypted: true },
+    rawHeaders: ['Host', url.host, 'Connection', 'close', 'Content-Length', '0', 'Authorization', command.input.authorizationHeader] };
+  const events = [];
+  const body = Buffer.from(JSON.stringify({ ok: true, resultCode }));
+  const response = {
+    setHeader(name, value) { events.push(['wire header', name, value]); },
+    end(value) { events.push(['wire body', value]); },
+  };
+  const sink = F({
+    handle: F((_request, output) => {
+      events.push('handle');
+      output.statusCode = options.status ?? 200;
+      output.setHeader('Content-Type', 'application/json');
+      output.end(options.body ?? body);
+    }),
+    close: F(done => done.success()),
+  });
+  const delivery = createApiCreditServiceCommitLossDownstream(r.token, F(() => {
+    events.push('read');
+    return options.snapshot ?? F({ ledger: r.before, execution: r.execution });
+  }), sink);
+  const transport = F({ abort: F(() => { events.push('abort'); return options.abort?.(); }) });
+  return { ...delivery, transport, events, request, response, body };
+}
+
+check('service-loss-downstream-reads-the-one-committed-result-before-withholding-all-success-bytes', async () => {
+  const { r, resultCode, providerExecution } = await serviceCommitLossFixture();
+  const delivery = serviceLossDelivery(r, resultCode);
+  const { request, response, transport, downstream, events, receipt, body } = delivery;
+  assert.throws(() => receipt());
+  downstream.handle(request, response, transport, undefined);
+  assert.deepEqual(events, ['handle', 'read', 'abort']);
+  assert.equal(response.statusCode, undefined);
+  const { storeCloseReturned, ...observed } = readServiceCommitLoss(select(r.input, providerExecution), ports(r).value);
+  assert.equal(storeCloseReturned, true);
+  const pin = bytes => ({ bytes: Buffer.byteLength(bytes), sha256: createHash('sha256').update(bytes).digest('hex') });
+  assert.deepEqual(receipt(), {
+    version: 1, status: 'SERVICE_COMMIT_STOP_REQUESTED',
+    cutpointPin: apiCreditServiceCommitLossWireSelection(r.token).cutpointPin,
+    ledgerObservationPin: pin(canonicalJson(observed)), responsePin: pin(body),
+    authority: 'NONE', nativeDeliveryLoss: 'NOT_ESTABLISHED', physicalResourceRelease: 'NOT_QUALIFIED',
+  });
+  assert.throws(() => serviceLossDelivery(r, resultCode));
+  assert.throws(() => downstream.handle(request, response, transport, undefined));
+  assert.deepEqual(events, ['handle', 'read', 'abort']);
+  assert.throws(() => receipt());
+});
+
+check('service-loss-downstream-holds-the-cutpoint-on-an-unmatched-store-or-response-and-never-repeats-abort', async () => {
+  const { r, resultCode, providerExecution } = await serviceCommitLossFixture();
+  const { r: foreign } = await serviceCommitLossFixture(1);
+  let accessorEntered = false;
+  for (const [options, expectedEvents] of [
+    [{ snapshot: F({ get ledger() { accessorEntered = true; return r.before; }, execution: r.execution }) }, ['handle', 'read']],
+    [{ snapshot: F({ ledger: foreign.before, execution: foreign.execution }) }, ['handle', 'read']],
+    [{ body: Buffer.from(JSON.stringify({ ok: true, resultCode: 'sha256:' + '0'.repeat(64) })) }, ['handle', 'read']],
+    [{ body: JSON.stringify({ ok: true, resultCode }) }, ['handle']],
+    [{ abort: () => false }, ['handle', 'read', 'abort']],
+  ]) {
+    r.token = select(r.input, providerExecution);
+    const { downstream, request, response, transport, events, receipt } = serviceLossDelivery(r, resultCode, options);
+    assert.throws(() => downstream.handle(request, response, transport, undefined));
+    assert.throws(() => receipt());
+    assert.throws(() => downstream.handle(request, response, transport, undefined));
+    assert.deepEqual(events, expectedEvents);
+  }
+  assert.equal(accessorEntered, false);
+});
+
+check('service-loss-downstream-passes-other-routes-or-refusals-without-reading-the-ledger', async () => {
+  const { r, resultCode, providerExecution } = await serviceCommitLossFixture();
+  for (const scenario of ['foreign proof', 'funding', 'normal refusal']) {
+    r.token = select(r.input, providerExecution);
+    const options = scenario === 'normal refusal' ? { status: 503, body: Buffer.from('declared refusal') } : {};
+    const { downstream, request, response, transport, events, receipt } = serviceLossDelivery(r, resultCode, options);
+    if (scenario === 'foreign proof') request.rawHeaders[request.rawHeaders.length - 1] = 'ServiceCredit DECLARED_OTHER';
+    if (scenario === 'funding') request.url = '/funding';
+    downstream.handle(request, response, transport, undefined);
+    assert.deepEqual(events.map(event => Array.isArray(event) ? event[0] : event), ['handle', 'wire header', 'wire body']);
+    assert.throws(() => receipt());
   }
 });
 

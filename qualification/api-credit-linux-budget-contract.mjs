@@ -9,7 +9,8 @@ import { inspectOriginalFundingSpendingState, createOriginalFundingSpendingReser
 import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zenon/dynamic-plasma-funding-post-preparation-input.js';
 import { captureApiCreditLedgerAcceptanceSelection, apiCreditLedgerProbeOptions,
   readApiCreditAcceptanceLedger, readApiCreditAcceptancePayerHistory,
-  readApiCreditServiceCommitLossLedger, apiCreditServiceCommitLossRecoveryReply } from './api-credit-linux-ledger-contract.mjs';
+  readApiCreditServiceCommitLossLedger, apiCreditServiceCommitLossRecoveryReply,
+  apiCreditServiceCommitLossWireSelection } from './api-credit-linux-ledger-contract.mjs';
 
 const F = Object.freeze, STATES = new WeakMap();
 const VIEW = ['spendingFileOwnerVersion', 'lifecycle', 'held', 'busy', 'backendClosed', 'databaseOpen',
@@ -75,6 +76,10 @@ export function readApiCreditBudgetServiceCommitLossLedger(token, ports) {
   const selected = state(token).ledger;
   const ledger = readApiCreditServiceCommitLossLedger(selected, ports);
   return F({ ledger, recoveryReply: apiCreditServiceCommitLossRecoveryReply(selected) });
+}
+export function apiCreditBudgetServiceCommitLossCutpointPin(token) {
+  if (arguments.length !== 1) fail();
+  return apiCreditServiceCommitLossWireSelection(state(token).ledger).cutpointPin;
 }
 export function readApiCreditBudgetAcceptancePayerHistory(token, readSnapshot) {
   if (arguments.length !== 2) fail(); return readApiCreditAcceptancePayerHistory(state(token).ledger, readSnapshot);

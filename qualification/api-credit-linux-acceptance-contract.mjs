@@ -92,6 +92,15 @@ function fundingAckLossPins(commandRows, replyRows) {
   });
 }
 
+function serviceCommitLossPins(commandRows, replyRows) {
+  return F({
+    commands: textPin(commandRows.slice(0, 5).join('\n') + '\n'),
+    submitCommand: textPin(commandRows[4] + '\n'),
+    replies: textPin(replyRows.slice(0, 4).join('\n') + '\n'),
+    marker: textPin('API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n'),
+  });
+}
+
 /** All expectations are supplied BEFORE launch. In particular, a prepare
  * response cannot become independent pins, a grant, a proof or a retry plan.
  * The returned digests are private fixture bindings, not authenticity proof. */
@@ -191,6 +200,7 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
       distinctRequests: 100, exactReplays: 1, freshReadProcesses: 1, credentialProcesses: 1,
       receiptCodesDeferred: receiptTemplates === service.length, handoffPaymentPinCheck: 'EXACT_ACCEPTED_CHANGED_REFUSED_DATA',
       handoffRefusalPins, fundingAckLossTranscriptPins,
+      serviceCommitLossTranscriptPins: serviceCommitLossPins(commandRows, replyRows),
       candidatePinsAutomaticallyAdopted: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   } catch { fail(); }
   finally {

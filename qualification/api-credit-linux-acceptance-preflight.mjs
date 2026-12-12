@@ -15,7 +15,8 @@ import {
 import { captureApiCreditOfferRefusalAcceptanceSelection,
   apiCreditOfferRefusalNegativeSelection } from './api-credit-linux-offer-refusal-contract.mjs';
 import { apiCreditNegativeAcceptanceProviderSelection } from './api-credit-linux-negative-contract.mjs';
-import { apiCreditFundingAckLossCutpointPin } from './api-credit-linux-provider-contract.mjs';
+import { apiCreditFundingAckLossCutpointPin, apiCreditProviderAcceptanceSignerSelection } from './api-credit-linux-provider-contract.mjs';
+import { apiCreditSignerServiceCommitLossCutpointPin } from './api-credit-linux-signer-contract.mjs';
 import {
   predictFixtureGrantIdentity, predictFixtureObserverIdentity, replayFixtureObserverCandidate,
   requireFixtureObserverCandidate, requireFixtureObserverIdentity, selectObserverPreparation,
@@ -97,7 +98,10 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     stage = 'FUNDING_ACK_LOSS_SELECTION';
     const provider = apiCreditNegativeAcceptanceProviderSelection(apiCreditOfferRefusalNegativeSelection(acceptance));
     const fundingAckLossCutpointPin = apiCreditFundingAckLossCutpointPin(provider);
+    stage = 'SERVICE_COMMIT_LOSS_SELECTION';
+    const serviceCommitLossCutpointPin = apiCreditSignerServiceCommitLossCutpointPin(apiCreditProviderAcceptanceSignerSelection(provider));
     return { ...summary, observerPreparationPin, fundingAckLossCutpointPin,
+      serviceCommitLossCutpointPin,
       fundingAckLossProviderSelectionDigest: provider.summary.selectionDigest, predictedGrantId: predicted.grantId,
       observerRecordIdentityMatched: true, observerCandidateMatched: observerSteps !== undefined,
       fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt },

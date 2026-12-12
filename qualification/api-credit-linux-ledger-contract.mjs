@@ -8,6 +8,8 @@ import { createServiceCreditExecutionContract, hydrateServiceCreditExecutionCont
   requireServiceCreditCommittedResult } from '../src/service-credit-execution-contract.js';
 import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
 import { captureApiCreditRecordedResultInspectionOutput } from '../src/api-credit-recorded-result-inspection.js';
+import { captureOriginalFundingGrantRoute } from '../src/service-credit-original-grant-http-binding.js';
+import { captureIssuedFundingGrantRoutes } from '../src/x402-issued-funding-grant-request-binding.js';
 import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
 import { captureApiCreditLinuxAcceptanceFixture } from './api-credit-linux-acceptance-contract.mjs';
 
@@ -106,6 +108,7 @@ export function captureApiCreditLedgerAcceptanceSelection(input, providerExecuti
     const token = F({ ledgerAcceptanceVersion: 1, summary });
     const payer = recovery.payerOptions;
     STATES.set(token, { expected, readEntered: false, providerObserved: false, payerReadEntered: false, serviceCommitLossObserved: null,
+      firstService: commands[4].input,
       options: F({ ...ledger.backendOptions.limits, databasePath: ledger.backendOptions.databasePath, allowedRoot: ledger.allowedRoot }),
       payer: F({ databasePath: payer.databasePath, allowedRoot: payer.allowedRoot, resourceUrl: payer.fundingResourceUrl,
         custodyPolicy: payer.custodyPolicy }),
@@ -131,6 +134,21 @@ export function verifyApiCreditAcceptanceLedger(token, beforeText, executionText
 export function verifyApiCreditServiceCommitLossLedger(token, ledgerText, executionText) {
   if (arguments.length !== 3) fail();
   return verifyLedgerSnapshot(token, ledgerText, executionText, true);
+}
+
+/** Keep the selected proof header private to the qualification adapter. */
+export function apiCreditServiceCommitLossWireSelection(token) {
+  if (arguments.length !== 1) fail();
+  const s = state(token);
+  if (s.expected.executionProfile === undefined || !token.summary.receiptCodesDeferred) fail('SERVICE_COMMIT_LOSS_SELECTION');
+  const routes = captureIssuedFundingGrantRoutes(captureOriginalFundingGrantRoute(s.payer.resourceUrl,
+    s.expected.originalFunding.paymentResourceDigest));
+  const { originalRequestJson, authorizationHeader, serviceResourceUrl } = s.firstService;
+  const cutpoint = canonicalJson({ ledgerSelectionDigest: token.summary.selectionDigest, serviceResourceUrl,
+    originalRequestSha256: createHash('sha256').update(originalRequestJson).digest('hex'),
+    authorizationSha256: createHash('sha256').update(authorizationHeader).digest('hex') });
+  const cutpointPin = F({ bytes: Buffer.byteLength(cutpoint), sha256: createHash('sha256').update(cutpoint).digest('hex') });
+  return F({ routes, authorizationHeader, cutpointPin });
 }
 
 function verifyLedgerSnapshot(token, ledgerText, executionText, serviceCommitLoss = false) {

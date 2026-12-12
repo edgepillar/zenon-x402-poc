@@ -48,6 +48,8 @@ OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.
 FUNDING_ACK_LOSS_GATE = "qualification/funding-bound-response-loss-gate.mjs"
 FUNDING_ACK_LOSS_DOWNSTREAM = "qualification/api-credit-linux-funding-loss-downstream.mjs"
 FUNDING_ACK_LOSS_PROVIDER_ENTRY = "qualification/api-credit-linux-funding-loss-provider.mjs"
+LOSS_RESPONSE_ADAPTER = "qualification/api-credit-linux-loss-response.mjs"
+SERVICE_COMMIT_LOSS_DOWNSTREAM = "qualification/api-credit-linux-service-loss-downstream.mjs"
 OBSERVER_PREPARATION = "qualification/api-credit-linux-observer-preparation.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
 NATIVE_CATALOG_ADMISSION = {
@@ -61,6 +63,7 @@ ACCEPTANCE_SOURCE_PINS = frozenset({
     LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
     LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
     FUNDING_ACK_LOSS_GATE, FUNDING_ACK_LOSS_DOWNSTREAM, FUNDING_ACK_LOSS_PROVIDER_ENTRY,
+    LOSS_RESPONSE_ADAPTER, SERVICE_COMMIT_LOSS_DOWNSTREAM,
     OBSERVER_PREPARATION, OBSERVATION_PRODUCER, *ADMISSION_PATHS, "src/api-credit-module-source-guard.js",
     "src/api-credit-service-command.js", *CATALOG_PATHS,
 })
@@ -80,6 +83,8 @@ FUNDING_ACK_LOSS_MODE = "--execute-" + FUNDING_ACK_LOSS_PHASE
 FUNDING_ACK_LOSS_BUYER_STATUS = "FUNDING_ACK_LOSS_BUYER_STOP_OBSERVED"
 FUNDING_ACK_LOSS_STATUS = "FUNDING_ACK_LOSS_OBSERVATIONS_MATCHED"
 FUNDING_ACK_LOSS_LEDGER_STAGE = "funding-ack-loss-ledger"
+SERVICE_COMMIT_LOSS_PHASE = "service-commit-loss"
+SERVICE_COMMIT_LOSS_BUYER_STATUS = "SERVICE_COMMIT_LOSS_BUYER_STOP_OBSERVED"
 CLOSE_UNKNOWN_MARKER = b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n"
 PRE_GRANT_LEDGER_ARGUMENTS = {
     HANDOFF_REFUSAL_LEDGER_STAGE: "--handoff-refusal",
@@ -162,7 +167,21 @@ def funding_ack_loss_plan(commands, expected, selected):
 
 
 def funding_ack_loss_transcript_pins(commands, replies):
-    return dict(commands=pin(b"".join(commands)), submitCommand=pin(commands[FUNDING_SUBMIT_COMMAND]),
+    return loss_transcript_pins(commands, replies, FUNDING_SUBMIT_COMMAND)
+
+
+def service_commit_loss_plan(commands, expected, selected):
+    prefix = commands[:5]
+    require(len(prefix) == 5 and len(expected) >= 4)
+    require([json.loads(command)["operation"] for command in prefix]
+            == ["prepare", "commit", "submitFunding", "handoff", "submitService"])
+    replies = expected[:4]
+    require(loss_transcript_pins(prefix, replies, FIRST_SERVICE_REPLY) == selected)
+    return prefix, replies
+
+
+def loss_transcript_pins(commands, replies, submit_index):
+    return dict(commands=pin(b"".join(commands)), submitCommand=pin(commands[submit_index]),
                 replies=pin(b"".join(replies)), marker=pin(CLOSE_UNKNOWN_MARKER))
 
 
@@ -1058,7 +1077,7 @@ def capture_funding_window(window):
 
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
              peer=None, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=None, *,
-             funding_ack_loss_pins=None):
+             funding_ack_loss_pins=None, service_commit_loss_pins=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
     socket-backed extra stdio. Only this call's child ends are inherited.
     Every next command waits for the complete, predeclared preceding reply.
@@ -1068,11 +1087,19 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     offer_refusal = name == "offer-refusal"
     handoff_refusal = name == HANDOFF_REFUSAL_PHASE
     acknowledgement_lost = name == FUNDING_ACK_LOSS_PHASE
+    service_lost = name == SERVICE_COMMIT_LOSS_PHASE
     stopped_before_grant = handoff_refusal or acknowledgement_lost
+    terminal_hold = stopped_before_grant or service_lost
     require(not journal or credential is None and not commands and peer is None)
     require(not offer_refusal or credential == b"" and not commands and not expected and peer is None)
     require(acknowledgement_lost == (funding_ack_loss_pins is not None))
-    if stopped_before_grant:
+    require(service_lost == (service_commit_loss_pins is not None))
+    if service_lost:
+        require(credential is not None and peer is not None and receipts is None and prepare_observer is not None
+                and funding_window is not None
+                and service_commit_loss_plan(commands, expected, service_commit_loss_pins) == (commands, expected))
+        peer.require_running()
+    elif stopped_before_grant:
         expected_operations = ["prepare", "commit", "submitFunding"]
         if handoff_refusal:
             expected_operations.append("handoff")
@@ -1092,10 +1119,10 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         require(name == "run" and credential is not None and not receipts
                 and len(expected) > FIRST_SERVICE_REPLY + 1
                 and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
-    require(prepare_observer is None or name == "run" and credential is not None and peer is not None)
+    require(prepare_observer is None or name in ("run", SERVICE_COMMIT_LOSS_PHASE) and credential is not None and peer is not None)
     require((funding_window is None) == (funding_budget_ms is None))
     if funding_window is not None:
-        require((name == "run" or stopped_before_grant) and credential is not None and len(commands) > FUNDING_SUBMIT_COMMAND
+        require((name == "run" or terminal_hold) and credential is not None and len(commands) > FUNDING_SUBMIT_COMMAND
                 and (acknowledgement_lost or len(expected) > FUNDING_SUBMIT_COMMAND)
                 and json.loads(commands[FUNDING_SUBMIT_COMMAND])["operation"] == "submitFunding")
         require(type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
@@ -1109,6 +1136,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     if funding_window is not None:
         report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
+    if service_lost:
+        report["serviceSubmitBytesWritten"] = 0
     owned = ExitStack()
     report_file = fresh_file(outdir / (name + ".process.private.json"))
     try:
@@ -1191,6 +1220,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                     require(count > 0); writer["offset"] += count
                     if funding_submit:
                         report["fundingSubmitBytesWritten"] = writer["offset"]
+                    if service_lost and writer["commands"] and command_index == FIRST_SERVICE_REPLY:
+                        report["serviceSubmitBytesWritten"] = writer["offset"]
                     if writer["offset"] == len(writer["data"]):
                         selector.unregister(fd)
                         if writer["commands"]:
@@ -1256,21 +1287,24 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         report["childExit"] = child.wait(timeout=remaining)
         require(time.monotonic() < deadline)
         marker = (b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if offer_refusal else
-                  CLOSE_UNKNOWN_MARKER if stopped_before_grant else
+                  CLOSE_UNKNOWN_MARKER if terminal_hold else
                   b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n")
-        require(report["childExit"] == (1 if offer_refusal else 4 if stopped_before_grant else 0)
+        require(report["childExit"] == (1 if offer_refusal else 4 if terminal_hold else 0)
                 and bytes(errors) in (marker, sqlite_warning(child.pid) + marker))
-        if acknowledgement_lost:
+        if acknowledgement_lost or service_lost:
             require(sizes["stdout"] == 0)
         if peer is not None:
             peer.require_running()
             require(report.get("providerActivationMatchedBeforeHandoff", False) is not stopped_before_grant)
         status = ("PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" if offer_refusal else
                   FUNDING_ACK_LOSS_BUYER_STATUS if acknowledgement_lost else
+                  SERVICE_COMMIT_LOSS_BUYER_STATUS if service_lost else
                   HANDOFF_REFUSAL_STATUS if handoff_refusal else "PROCESS_PROTOCOL_PASS")
         report.update(status=status, outputEOF=True, stdoutBytes=sizes["stdout"], stderrBytes=sizes["stderr"])
         if acknowledgement_lost:
             report["fundingAckLossTranscriptPins"] = funding_ack_loss_transcript_pins(commands, expected)
+        if service_lost:
+            report["serviceCommitLossTranscriptPins"] = loss_transcript_pins(commands, expected, FIRST_SERVICE_REPLY)
         if offer_refusal: report.update(credentialBytesProvided=0, commandFramesProvided=0, credentialEOFNotUsedAsRefusalEvidence=True)
         return report
     finally:

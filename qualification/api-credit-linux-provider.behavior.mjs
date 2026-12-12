@@ -16,6 +16,7 @@ import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavi
 import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnteredRecord, createOfficialFundingPostObservationRecord,
   createOfficialFundingPostOutcomeRecord } from '../src/official-funding-post-custody-record.js';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
+import { apiCreditSignerServiceCommitLossCutpointPin } from './api-credit-linux-signer-contract.mjs';
 import { createApiCreditFundingAckLossDownstream } from './api-credit-linux-funding-loss-downstream.mjs';
 import { createApiCreditFundingLossProviderPorts } from './api-credit-linux-funding-loss-provider.mjs';
 import {
@@ -65,6 +66,16 @@ async function fundingLossFixture() {
     rawHeaders: ['Host', new URL(resourceUrl).host, 'Content-Length', '0', 'Payment-Signature', paymentPayload] };
   return { token: capture(input), input, row, request, selectionKey };
 }
+
+check('service-loss-preflight-carries-only-the-cutpoint-pin-from-the-selected-provider', async () => {
+  const input = await fixture();
+  const readPin = () => apiCreditSignerServiceCommitLossCutpointPin(signer(capture(input)));
+  const observed = readPin();
+  assert.deepEqual(Object.keys(observed), ['bytes', 'sha256']);
+  assert.ok(observed.bytes > 0 && observed.bytes <= 8192);
+  assert.match(observed.sha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(readPin(), observed);
+});
 
 check('funding-loss-cutpoint-arms-only-the-selected-post-and-observes-bound-before-one-stop', async () => {
   const { token, input, row, request, selectionKey } = await fundingLossFixture();

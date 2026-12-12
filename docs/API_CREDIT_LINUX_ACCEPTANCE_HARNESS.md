@@ -568,8 +568,20 @@ committed execution identity. After the read-only provider store closes,
 the probe derives an expected keyless inspection reply with source
 `BACKEND_CACHE` and status `CLIENT_RECONCILIATION_REQUIRED`. Exact local
 response bytes remain absent. This covers the read-side contract in DATA
-controls. The service response interruption and fresh-process comparison
-remain open.
+controls.
+
+The qualification adapter selects the first service request by its reviewed
+route and exact Authorization bytes. Before withholding its 200 response,
+it checks one committed request, execution and debit through the existing
+compound-ledger verifier. It compares the exact response bytes against the
+result derived from that execution. The cutpoint receipt binds the
+corresponding ledger and response digests after one void return from the
+owned abort capability. A changed record, response or stop result withholds
+the receipt. The planned buyer transcript ends after five commands and four
+replies, one provider activation, EOF and exit 4 with the CLOSE_UNKNOWN
+marker. These checks have run with in-memory ports and simulated transcripts.
+Mounting the adapter in the provider process and running the fresh-process
+comparison on Linux remain open.
 
 No approved native invocation has occurred. The outer approved task-storage
 launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
