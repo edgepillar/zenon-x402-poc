@@ -138,12 +138,28 @@ test('official history never reads through the same connection while a write is 
 });
 
 const stoppedConfiguration = { ...configuration, maxChallenges: 1 };
+const officialTables = [
+  {
+    type: 'table', name: 'intake_challenges',
+    sql: 'CREATE TABLE intake_challenges(selection_key TEXT PRIMARY KEY, funding_commitment TEXT NOT NULL UNIQUE, intent_digest TEXT NOT NULL UNIQUE, status TEXT NOT NULL CHECK(status IN (\'ISSUED\',\'BOUND\')), transaction_hash TEXT UNIQUE, authorization_key TEXT UNIQUE, payload_digest TEXT, observer_record_key TEXT UNIQUE, observer_file_name TEXT UNIQUE, envelope TEXT NOT NULL, CHECK((status = \'ISSUED\' AND transaction_hash IS NULL AND authorization_key IS NULL AND payload_digest IS NULL AND observer_record_key IS NULL AND observer_file_name IS NULL) OR (status = \'BOUND\' AND transaction_hash IS NOT NULL AND authorization_key IS NOT NULL AND payload_digest IS NOT NULL AND observer_record_key IS NOT NULL AND observer_file_name IS NOT NULL))) STRICT',
+  },
+  {
+    type: 'table', name: 'intake_meta',
+    sql: 'CREATE TABLE intake_meta(singleton INTEGER PRIMARY KEY CHECK(singleton = 1), ledger_domain TEXT NOT NULL) STRICT',
+  },
+  {
+    type: 'table', name: 'intake_official_outcomes',
+    sql: 'CREATE TABLE intake_official_outcomes(selection_key TEXT PRIMARY KEY REFERENCES intake_challenges(selection_key), record_json TEXT NOT NULL CHECK(length(record_json) <= 65536)) STRICT',
+  },
+];
+
 function withStoppedDatabase(options, run) {
   const trace = [];
   const settings = {
     journal_mode: 'delete', busy_timeout: 5000, foreign_keys: 1, trusted_schema: 0,
     recursive_triggers: 0, query_only: options.queryOnly ?? 1,
-    page_size: 4096, page_count: options.pageCount ?? 1, user_version: 1, application_id: 0,
+    page_size: 4096, page_count: options.pageCount ?? 1, user_version: 1,
+    application_id: options.officialEmpty ? 0x5a464952 : 0, integrity_check: 'ok',
   };
   databasePort.open = (path, openOptions) => {
     trace.push(['open', path, openOptions.readOnly]);
@@ -160,6 +176,19 @@ function withStoppedDatabase(options, run) {
       },
       prepare(sql) {
         trace.push(sql);
+        if (options.officialEmpty) {
+          if (sql === 'SELECT ledger_domain FROM intake_meta WHERE singleton = 1') {
+            return { get: () => ({ ledger_domain: stoppedConfiguration.ledgerDomain }) };
+          }
+          if (sql === "SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name") {
+            return { all: () => officialTables };
+          }
+          if (sql === 'SELECT * FROM intake_challenges ORDER BY selection_key'
+              || sql === 'SELECT selection_key,record_json FROM intake_official_outcomes ORDER BY selection_key'
+              || /WHERE challenge\.status = 'BOUND'\s+LIMIT 2/u.test(sql)) {
+            return { all: () => [] };
+          }
+        }
         const setting = sql.slice('PRAGMA '.length);
         assert.ok(Object.hasOwn(settings, setting), sql);
         return { get: () => ({ [setting === 'busy_timeout' ? 'timeout' : setting]: settings[setting] }) };
@@ -205,6 +234,23 @@ test('a stopped inspection opens read-only and closes after refusing a foreign p
     ]);
     assert.ok(trace.includes('PRAGMA query_only = ON'));
     assert.ok(!trace.some(sql => typeof sql === 'string' && /^(BEGIN IMMEDIATE|PRAGMA (journal_mode|synchronous|fullfsync|max_page_count) = )/u.test(sql)));
+  });
+});
+
+test('empty stopped intake is reported only after closing and rechecking the original file', () => {
+  withStoppedDatabase({ officialEmpty: true }, trace => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_MISSING' });
+      assert.deepEqual(trace.slice(-3), ['ROLLBACK', 'close', 'isOpen']);
+    }
+    assert.equal(trace.filter(event => Array.isArray(event)).length, 2);
+    assert.equal(trace.filter(event => event === 'close').length, 2);
+  });
+  withStoppedDatabase({ officialEmpty: true, close() { file.mtime = 2n; } }, trace => {
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE' });
+    assert.deepEqual(trace.slice(-3), ['ROLLBACK', 'close', 'isOpen']);
   });
 });
 

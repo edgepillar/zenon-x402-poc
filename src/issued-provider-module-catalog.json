@@ -2859,8 +2859,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-intake-sqlite-store.js",
-      "bytes": 46290,
-      "sha256": "3435df8ed8be3659f8096cd04ed5c0c19dc940d0be8f0125864e2f6ebca2f1a1",
+      "bytes": 46357,
+      "sha256": "a7324e61337cfd707093b70ae6e2226436580ce6f320ddbb40e10887c4b066fe",
       "format": "module"
     },
     {
