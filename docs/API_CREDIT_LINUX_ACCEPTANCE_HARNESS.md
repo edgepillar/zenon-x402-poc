@@ -508,9 +508,13 @@ Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed
 root must remain beneath this task's own scratch. The four FRESH database paths and their SQLite sidecar names must
 be distinct and absent. Recovery must select the original payer and service
-files, and signer inspection must select the original spending file. The journal directory
-must be absent and the selected private observer root
-empty. Bootstrap is 1-60000 ms. One total deadline greater than 1,050 ms
+files, and signer inspection must select the original spending file. The four
+database parents, journal parent and observer root must already be owned
+directories with mode 0700. The spending parent is reserved for that store.
+The spending and observer roots must be empty. The journal directory must be
+absent and distinct from every database and SQLite sidecar path. The device
+recorded in the spending and journal profiles
+must match both prepared parents. Bootstrap is 1-60000 ms. One total deadline greater than 1,050 ms
 and at most 120,000 ms spans preflight, journal initialization, provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider

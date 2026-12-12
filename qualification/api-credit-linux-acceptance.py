@@ -387,38 +387,58 @@ def source_pin_plan(repo):
 def fixture_paths(scratch, data):
     # A future approved synthetic fixture may only select databases inside
     # this task's own scratch, never an existing operator/user data directory.
-    run = json.loads(data["runProfile"]); recovery = json.loads(data["recoveryProfile"])
-    paths = [run["configuration"]["storeOptions"][k] for k in ("databasePath", "allowedRoot")]
-    paths += [run["spendingFile"]["storageProfile"]["databasePath"], run["spendingFile"]["allowedRoot"]]
-    paths += [recovery["payerOptions"][k] for k in ("databasePath", "allowedRoot")]
-    paths += [recovery["backendOptions"]["databasePath"]]
+    run = json.loads(data["runProfile"])
+    recovery = json.loads(data["recoveryProfile"])
+    payer = run["configuration"]["storeOptions"]
+    spending = run["spendingFile"]
     signer = json.loads(data["signerProfile"])["spendingFile"]
-    paths += [signer["storageProfile"]["databasePath"], signer["allowedRoot"]]
     provider = json.loads(data["providerProfile"])
-    for store in (provider["serviceStore"], provider["intakeStore"]):
-        paths += [store["databasePath"], store["allowedRoot"]]
-    paths += [provider["funding"]["observerRoot"], provider["journal"]["directory"], provider["journal"]["allowedRoot"]]
-    for text in paths:
+    journal = json.loads(data["providerJournalProfile"])
+    service = provider["serviceStore"]
+    intake = provider["intakeStore"]
+    journal_directory = provider["journal"]["directory"]
+    selected = (
+        (payer["databasePath"], payer["allowedRoot"]),
+        (spending["storageProfile"]["databasePath"], spending["allowedRoot"]),
+        (service["databasePath"], service["allowedRoot"]),
+        (intake["databasePath"], intake["allowedRoot"]),
+        (journal_directory, provider["journal"]["allowedRoot"]),
+    )
+    for text, root in selected:
         path = Path(text)
         require(path.is_absolute() and path != scratch and scratch in path.parents
-                and ".." not in path.parts and str(path) == text)
-        for ancestor in (path, *path.parents):
-            info = optional_lstat(ancestor)
-            require(info is None or not stat.S_ISLNK(info.st_mode))
-    payer = run["configuration"]["storeOptions"]["databasePath"]
-    spending = run["spendingFile"]["storageProfile"]["databasePath"]
-    service = provider["serviceStore"]["databasePath"]
-    require(recovery["payerOptions"]["databasePath"] == payer and signer["storageProfile"]["databasePath"] == spending
-            and recovery["backendOptions"]["databasePath"] == service)
-    databases = tuple(Path(path) for path in (payer, spending, service, provider["intakeStore"]["databasePath"]))
+                and ".." not in path.parts and str(path) == text and str(path.parent) == root and path.parent != scratch)
+    require(recovery["payerOptions"]["databasePath"] == payer["databasePath"]
+            and recovery["payerOptions"]["allowedRoot"] == payer["allowedRoot"]
+            and signer["storageProfile"]["databasePath"] == spending["storageProfile"]["databasePath"]
+            and signer["allowedRoot"] == spending["allowedRoot"]
+            and recovery["backendOptions"]["databasePath"] == service["databasePath"]
+            and journal["journal"] == provider["journal"])
+    observer_text = provider["funding"]["observerRoot"]
+    observer_root = Path(observer_text)
+    require(observer_root.is_absolute() and scratch in observer_root.parents
+            and ".." not in observer_root.parts and str(observer_root) == observer_text)
+    roots = [Path(root) for _, root in selected]
+    spending_root = Path(spending["allowedRoot"])
+    journal_root = Path(provider["journal"]["allowedRoot"])
+    # The spending owner refuses any foreign entry, including a later store or journal.
+    require(roots.count(spending_root) == 1 and observer_root != spending_root)
+    directories = {}
+    for root in sorted(set(roots) | {observer_root}):
+        info = optional_lstat(root)
+        require(info is not None and stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                and info.st_mode & 0o7777 == 0o700)
+        for ancestor in root.parents:
+            require(stat.S_ISDIR(ancestor.lstat().st_mode))
+        directories[root] = info
+    require(str(directories[spending_root].st_dev) == spending["filePolicy"]["expectedDevice"]
+            == journal["expectedDevice"] == str(directories[journal_root].st_dev))
+    require(all(next(root.iterdir(), None) is None for root in (spending_root, observer_root)))
+    databases = tuple(Path(path) for path, _ in selected[:-1])
     storage_names = [path.with_name(path.name + suffix) for path in databases for suffix in ("", *SQLITE_SIDECARS)]
+    storage_names.append(Path(journal_directory))
     require(len(set(storage_names)) == len(storage_names)
             and all(optional_lstat(path) is None for path in storage_names))
-    require(optional_lstat(Path(provider["journal"]["directory"])) is None)
-    observer_root = Path(provider["funding"]["observerRoot"])
-    observer_info = observer_root.lstat()
-    require(stat.S_ISDIR(observer_info.st_mode) and observer_info.st_uid == os.getuid()
-            and observer_info.st_mode & 0o077 == 0 and next(observer_root.iterdir(), None) is None)
     return databases
 
 

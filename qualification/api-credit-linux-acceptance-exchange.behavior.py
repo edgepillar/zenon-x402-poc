@@ -205,19 +205,24 @@ class ExchangeTests(unittest.TestCase):
         select = runpy.run_path(str(HARNESS))["fixture_paths"]
         scratch = Path("/owned")
         store_root = scratch / "stores"
-        payer, spending, service, intake = (str(store_root / name) for name in
-                                             ("payer.sqlite", "spending.sqlite", "service.sqlite", "intake.sqlite"))
+        spending_root = scratch / "spending"
+        spending = str(spending_root / "spending.sqlite")
+        payer, service, intake = (str(store_root / name) for name in
+                                  ("payer.sqlite", "service.sqlite", "intake.sqlite"))
         observer = store_root / "observers"
-        private_directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=select.__globals__["os"].getuid())
+        private_directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700,
+                                            st_uid=select.__globals__["os"].getuid(), st_dev=7)
         provider = {"serviceStore": {"databasePath": service, "allowedRoot": str(store_root)},
                     "intakeStore": {"databasePath": intake, "allowedRoot": str(store_root)},
                     "funding": {"observerRoot": str(observer)},
                     "journal": {"directory": str(store_root / "journal"), "allowedRoot": str(store_root)}}
         run = {"configuration": {"storeOptions": {"databasePath": payer, "allowedRoot": str(store_root)}},
-               "spendingFile": {"storageProfile": {"databasePath": spending}, "allowedRoot": str(store_root)}}
+               "spendingFile": {"storageProfile": {"databasePath": spending}, "allowedRoot": str(spending_root),
+                                "filePolicy": {"expectedDevice": "7"}}}
         recovery = {"payerOptions": {"databasePath": payer, "allowedRoot": str(store_root)},
                     "backendOptions": {"databasePath": service}}
-        existing = {path: private_directory for path in (Path("/"), scratch, store_root, observer)}
+        existing = {path: private_directory for path in (Path("/"), scratch, store_root, spending_root, observer)}
+        children = {}
 
         def lstat(path):
             if path not in existing:
@@ -228,11 +233,38 @@ class ExchangeTests(unittest.TestCase):
             return {name: json.dumps(profile).encode() for name, profile in (
                 ("runProfile", run), ("providerProfile", provider), ("recoveryProfile", recovery),
                 ("signerProfile", {"spendingFile": run["spendingFile"]}),
+                ("providerJournalProfile", {"journal": provider["journal"], "expectedDevice": "7"}),
             )}
 
         with patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
-                patch.object(Path, "iterdir", return_value=iter(())):
+                patch.object(Path, "iterdir", autospec=True, side_effect=lambda path: iter(children.get(path, ()))):
             self.assertEqual(select(scratch, fixture()), tuple(map(Path, (payer, spending, service, intake))))
+            del existing[spending_root]
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            for attributes in ({"st_mode": stat.S_IFDIR | 0o750}, {"st_uid": private_directory.st_uid + 1}, {"st_dev": 8}):
+                existing[spending_root] = SimpleNamespace(**{**vars(private_directory), **attributes})
+                with self.subTest(attributes=attributes), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            existing[spending_root] = private_directory
+            children[spending_root] = (spending_root / "other-file",)
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            del children[spending_root]
+            original_journal = provider["journal"]
+            provider["journal"] = {"directory": str(spending_root / "journal"), "allowedRoot": str(spending_root)}
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            provider["journal"] = original_journal
+            for candidate in (service, service + "-journal"):
+                provider["journal"] = {**original_journal, "directory": candidate}
+                with self.subTest(candidate=candidate), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            provider["journal"] = original_journal
+            recovery["payerOptions"]["allowedRoot"] = str(spending_root)
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            recovery["payerOptions"]["allowedRoot"] = str(store_root)
             recovery["backendOptions"]["databasePath"] = str(scratch / "other.sqlite")
             with self.assertRaises(ValueError):
                 select(scratch, fixture())
