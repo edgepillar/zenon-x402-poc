@@ -87,6 +87,14 @@ parent waits for each complete exact predeclared reply before sending the next
 command. A mismatch, refusal, unknown result, extra output, broken frame or
 deadline ends advancement. No later command or automatic recovery is sent.
 
+The preflight reports the selected purchase expiry and initial-attestation
+window. Before journal initialization, before reading the buyer credential,
+and at each write of the funding-submit frame, the parent checks that the
+window is still open and that its monotonic deadline leaves the configured
+funding observation budget. If a check fails after a partial write, the
+private process report records the number of bytes sent and keeps the
+attempt UNKNOWN.
+
 After matching the third buyer reply (the original funding BOUND response),
 the parent pauses before handoff. A fixed prep process opens the observer
 provisioned for that original, applies the selected observations, and commits

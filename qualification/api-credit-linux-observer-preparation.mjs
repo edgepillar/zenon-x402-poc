@@ -96,6 +96,8 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
       bootstrapCheckpoint: authority.bootstrapCheckpoint }),
     observations: fixture.observations,
     attestation: { ...attestation, request },
+    attestationWindow: Object.freeze({ issuedAtSeconds: envelope.issuedAt, validUntilSeconds: envelope.validUntil,
+      maximumFutureSkewSeconds: authority.maximumFutureSkewSeconds, maximumInitialAgeSeconds: authority.maximumInitialAgeSeconds }),
   };
 }
 
