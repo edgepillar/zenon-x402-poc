@@ -118,6 +118,12 @@ run_required_tests() {
 
 run_required_recovery_contracts() {
   local suite transcript
+  python3 -I -S -B -c '
+import sys
+
+if sys.version_info < (3, 10):
+    sys.exit("The simulated transcript requires Python 3.10 or later.")
+'
   # Each suite gets its own process for its module hooks and mocked ports.
   for suite in \
     test/payer-v6-read-only-ownership.test.mjs \

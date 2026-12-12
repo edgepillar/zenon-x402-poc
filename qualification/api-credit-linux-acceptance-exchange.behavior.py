@@ -33,6 +33,14 @@ def buyer_transcript_data(template):
     }
 
 
+def run_transcript_suite(suite, stream=None):
+    selected = suite.countTestCases()
+    result = unittest.TextTestRunner(stream=stream, verbosity=2).run(suite)
+    passed = (selected > 0 and result.testsRun == selected and result.wasSuccessful()
+              and not result.skipped and not result.expectedFailures)
+    return {"scope": "SIMULATED_TRANSCRIPT", "cases": result.testsRun, "passed": passed, "nativeExecutions": 0}
+
+
 def capture_file(files, name, *, incomplete=None):
     class EvidenceFile(io.BytesIO):
         def write(self, data):
@@ -201,6 +209,31 @@ def dialogue(reply_count, activate=False, *, marker=CLOSED):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_transcript_receipt_requires_all_selected_cases_to_pass(self):
+        class DeclaredCase(unittest.TestCase):
+            def test_pass(self):
+                pass
+
+            @unittest.skip("declared skip")
+            def test_skip(self):
+                pass
+
+            @unittest.expectedFailure
+            def test_expected_failure(self):
+                self.fail("declared expected failure")
+
+        for names, passed in (
+            (("test_pass",), True),
+            (("test_pass", "test_skip"), False),
+            (("test_pass", "test_expected_failure"), False),
+            ((), False),
+        ):
+            with self.subTest(names=names):
+                suite = unittest.TestSuite(DeclaredCase(name) for name in names)
+                self.assertEqual(run_transcript_suite(suite, io.StringIO()), {
+                    "scope": "SIMULATED_TRANSCRIPT", "cases": len(names), "passed": passed, "nativeExecutions": 0,
+                })
+
     def test_selected_recovery_paths_bind_the_fresh_files_and_reserve_their_sidecar_names(self):
         select = runpy.run_path(str(HARNESS))["fixture_paths"]
         scratch = Path("/owned")
@@ -1774,7 +1807,6 @@ class ExchangeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ExchangeTests)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    print(json.dumps({"scope": "SIMULATED_TRANSCRIPT", "cases": result.testsRun,
-                      "passed": result.wasSuccessful(), "nativeExecutions": 0}))
-    raise SystemExit(0 if result.wasSuccessful() else 1)
+    receipt = run_transcript_suite(suite)
+    print(json.dumps(receipt))
+    raise SystemExit(0 if receipt["passed"] else 1)

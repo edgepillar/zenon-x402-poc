@@ -321,8 +321,10 @@ candidate file check and later execution.
 Run the six contract suites and the simulated exchange with
 `bash scripts/test-native-integration.sh recovery-contracts`. The launcher
 runs each Node suite in a separate process with SQLite disabled. The Python
-suite uses declared process and descriptor ports. Use the Node version
-specified by the selected workflow when reproducing hosted evidence.
+suite uses declared process and descriptor ports. Its receipt passes only
+when all selected cases run and pass, with zero skips or expected failures.
+The launcher checks that Python is at least 3.10 before starting any suite.
+Use the Node version specified by the selected workflow when reproducing hosted evidence.
 
 The optional `run-recovery-contracts` label selects the exact head of a
 same-repository PR to `main`. The job checks the source tree before and after
