@@ -410,6 +410,43 @@ class ExchangeTests(unittest.TestCase):
                 binary_pin(source)
             open_file.assert_not_called()
 
+    def test_cli_refusal_reports_the_last_stage_without_exception_details(self):
+        scope = runpy.run_path(str(HARNESS))
+        cli = scope["cli"]
+        scratch = Path("/owned")
+        runtime = {"bytes": 64, "sha256": "a" * 64}
+        manifest = {"node": {"path": "/selected/node", **runtime},
+                    "repository": str(HARNESS.resolve().parents[1]), "sourcePins": [], "fixturePins": {}}
+        args = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
+                "--manifest-sha256", "b" * 64]
+        for operation, expected in (
+            (None, "ARGUMENTS"),
+            ("source_pin_plan", "SOURCE_PLAN"),
+            ("read_manifest", "MANIFEST"),
+            ("binary_pin", "RUNTIME_PIN"),
+            ("verify_sources", "SOURCE_PINS"),
+            ("read_fixture_inputs", "FIXTURE_FILES"),
+        ):
+            with self.subTest(stage=expected):
+                selected_args = ["runner", "--source-pin-plan"] if operation == "source_pin_plan" else args
+                if operation is None:
+                    selected_args = ["runner", "--unknown"]
+                stderr = io.StringIO()
+                ports = {
+                    "sys": SimpleNamespace(argv=selected_args, platform="linux", stderr=stderr),
+                    "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+                    "read_manifest": Mock(return_value=(manifest, {})),
+                    "binary_pin": Mock(return_value=runtime),
+                    "verify_sources": Mock(),
+                    "bounded_stage": Mock(),
+                }
+                if operation is not None:
+                    ports[operation] = Mock(side_effect=RuntimeError("/private/value"))
+                with patch.dict(cli.__globals__, ports):
+                    self.assertEqual(cli(), 1)
+                self.assertEqual(stderr.getvalue(), f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={expected}\n")
+                ports["bounded_stage"].assert_not_called()
+
     def test_manifest_digest_precedes_source_fixture_and_process_admission(self):
         main = runpy.run_path(str(HARNESS))["main"]
         read = Mock(return_value=b'{"version":11}\n')

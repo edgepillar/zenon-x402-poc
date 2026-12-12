@@ -570,6 +570,12 @@ closes its input early, the runner keeps reading within the existing limits and
 records the observed exit and output EOF. Incomplete input leaves the stage
 UNKNOWN even if the child exits with code zero.
 
+On refusal or failure the parent exits nonzero. Its standard error carries
+the fixed `API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN` marker followed by a
+`stage=...` line naming the last selected phase. These two lines contain no
+exception text, private paths or fixture bytes. The per-process reports
+record which work was observed in that phase.
+
 No helper automatically kills or retries a process. A timeout does not establish
 termination: the report retains the actual PID/exit/live observation. A still-live
 child remains in the outer managed process group and keeps its task HELD; an
