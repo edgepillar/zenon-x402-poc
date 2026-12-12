@@ -96,10 +96,10 @@ stages. Parent endpoint closure does not establish physical release.
 
 Only a zero exit, complete matching output, EOF and the existing clean CLI
 status allow the first fixed provider-ledger probe. That separate process
-uses the actual existing `ServiceCreditSqliteStore.openExisting`, `load` and
-`getDurableExecutionSnapshot` methods. The snapshot pair is bracketed by a
-second ledger load; all three revisions and both complete ledger envelopes
-must match. One original grant, 100 distinct successful request/execution
+opens the existing service ledger through `ServiceCreditSqliteStore.openExistingReadOnly`.
+Its `getDurableLedgerSnapshot` method reads both histories in one deferred
+SQLite transaction and projects them from the same revision. One original
+grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
 No claimed request count is substituted for those persisted records.
@@ -168,14 +168,13 @@ does not establish OS/network isolation or native fixture acceptance. All routes
 and native resources still require separate review before a future native run;
 neither this preflight nor the Python source supplies a network sandbox.
 
-The probe's existing store opening and reads use real transactions, including
-BEGIN IMMEDIATE; they are not OS-readonly SQLite handles. The source adds no
-table, writer, grant activation or ledger migration. Matching bracketing
-revisions are conditional observations, not an atomic snapshot or anti-rollback
-guarantee. Store validation, pure state/execution hydration, original identity,
-unit counters and result commitments are checked; equality authenticates neither
-provider nor chain. A known void close precedes output, without claiming OS
-handle release. A throwing or opaque read retains uncertainty without another
+The service ledger observation covers one committed SQLite snapshot only.
+The surrounding spending and signer observations remain separate. The source
+adds no table, writer, grant activation or ledger migration. Store validation,
+pure state/execution hydration, original identity, unit counters and result
+commitments are checked. Matching records establish neither provider nor chain
+authenticity. The SQLite close check precedes output. Native physical release
+remains unqualified. A throwing or opaque read retains uncertainty without another
 read/close attempt. Known bounded semantic conflicts may close once and still
 withhold the result.
 
