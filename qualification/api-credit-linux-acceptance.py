@@ -894,7 +894,8 @@ def main():
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
             and preflight["inputPins"] == {k: pin(v) for k, v in data.items() if k != "observerPreparation"}
-            and preflight["observerPreparationPin"] == pin(data["observerPreparation"]))
+            and preflight["observerPreparationPin"] == pin(data["observerPreparation"])
+            and preflight["observerRecordIdentityMatched"] is True)
     commands = data["commands"].splitlines(keepends=True)
     expected = data["runReplies"].splitlines(keepends=True)
     max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]

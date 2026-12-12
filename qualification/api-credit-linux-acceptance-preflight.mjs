@@ -60,7 +60,7 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     sha256: createHash('sha256').update(observerPreparation).digest('hex'),
   };
   return { ...summary, observerPreparationPin, predictedGrantId, minimumProviderStateBytes,
-    originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
+    observerRecordIdentityMatched: true, originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
     fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt } };
 }
 

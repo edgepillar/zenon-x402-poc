@@ -10,10 +10,11 @@ import { commitServiceCreditExecutionResult, completeServiceCreditExecution, cre
   fenceServiceCreditExecution, prepareServiceCreditExecution } from '../src/service-credit-execution-contract.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { captureVerifiedZenonIssuedFunding, captureZenonFundingResourceConfiguration,
-  createZenonFundingEvidenceActivation } from '../src/service-credit-zenon-funding-evidence.js';
+  createZenonFundingEvidenceActivation, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
-import { projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
+import { createZenonFundingObserverState, deriveZenonFundingObserverStoreRecordKey,
+  projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
 import { EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
 
 const MAX_FIXTURE_BYTES = 256 * 1024;
@@ -103,7 +104,7 @@ function revision(value) {
 
 export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
   exact(selection, ['providerProfile', 'providerActivation', 'observerPreparation']);
-  const { funding, serviceStore } = JSON.parse(selection.providerProfile);
+  const { offer, funding, serviceStore } = JSON.parse(selection.providerProfile);
   const { argument } = JSON.parse(selection.providerActivation);
   const { observerFileName, recordKey } = argument;
   requireThat(typeof observerFileName === 'string' && /^funding-observer-[a-f0-9]{64}\.sqlite$/u.test(observerFileName)
@@ -134,9 +135,28 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
   exact(envelope, ['envelopeVersion', 'attestationId', 'issuedAt', 'keyId', 'signature', 'validUntil']);
   const authority = parseZenonFundingProviderAttestationAuthorityRecord(funding.authorityRecord);
   const request = parseZenonFundingProviderAttestationRequest({ authorityRecord: authority, request: attestation.request });
-  const transactionId = 'zenontx:' + observerFileName.slice('funding-observer-'.length, -'.sqlite'.length);
+  const transactionHash = observerFileName.slice('funding-observer-'.length, -'.sqlite'.length);
+  const transactionId = 'zenontx:' + transactionHash;
   requireThat(request.recordKey === recordKey && request.unsignedFundingEvidence.transactionId === transactionId
     && envelope.attestationId === request.attestationId);
+  // Recreate the initial observer that funding intake will provision.
+  const { selection: fundingSelection, terms, resourceUrl, observerCatchUp } = funding;
+  const { authorityProfile, observerPolicy, authorityGeneration, chainProfile, confirmationPolicy, bootstrapCheckpoint } = authority;
+  const deriveFundingTerms = createFixedZenonFundingPolicy({ offer, selection: fundingSelection, terms });
+  const { challenge } = captureZenonFundingResourceConfiguration({
+    offer, selection: fundingSelection, resourceUrl, authorityProfile, deriveFundingTerms,
+  });
+  const target = deriveZenonFundingObserverTarget({
+    offer, challenge, authorityProfile, transactionHash, payer: fundingSelection.holderId, resourceUrl,
+  });
+  const { observerRecordId, targetBindingDigest } = createZenonFundingObserverState({
+    observerPolicy, authorityGeneration, chainProfile, confirmationPolicy, target,
+    checkpoint: bootstrapCheckpoint, catchUp: observerCatchUp,
+  });
+  if (request.observerRecordId !== observerRecordId || request.targetBindingDigest !== targetBindingDigest
+      || recordKey !== deriveZenonFundingObserverStoreRecordKey(observerRecordId, targetBindingDigest, authority.authorityRecordDigest)) {
+    throw new TypeError('FIXTURE_OBSERVER_IDENTITY_MISMATCH');
+  }
   requireThat(envelope.envelopeVersion === 1 && typeof envelope.attestationId === 'string' && DIGEST.test(envelope.attestationId)
     && envelope.keyId === authority.keyId && revision(envelope.issuedAt) && revision(envelope.validUntil)
     && envelope.validUntil > envelope.issuedAt && typeof envelope.signature === 'string'
@@ -151,10 +171,9 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
       busyTimeoutMs: serviceStore.busyTimeoutMs,
       maxStateBytes: projectZenonFundingObserverStoreMaxStateBytes(serviceStore.maxStateBytes) },
     transactionId,
-    authorityProfile: authority.authorityProfile,
+    authorityProfile,
     sourceBinding: Object.freeze({ sourcePolicyCommitment: authority.sourcePolicyCommitment,
-      authorityGeneration: authority.authorityGeneration, chainProfile: authority.chainProfile,
-      bootstrapCheckpoint: authority.bootstrapCheckpoint }),
+      authorityGeneration, chainProfile, bootstrapCheckpoint }),
     observations: fixture.observations,
     attestation: { ...attestation, authorityRecord: authority, request },
     attestationWindow: Object.freeze({ issuedAtSeconds: envelope.issuedAt, validUntilSeconds: envelope.validUntil,

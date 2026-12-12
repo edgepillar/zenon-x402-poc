@@ -65,8 +65,11 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
     explicit different positive safe-integer `offerVersion`.
 14. A pinned `observerPreparation` fixture with at most four retained
     synthetic observations and an independently signed attestation for the
-    same original. The preflight verifies its public attestation before
-    funding, using the selected authority and purchase terms.
+    same original. Before funding, preflight derives the initial observer
+    state from the provider configuration and transaction, then compares the
+    record ID, target binding and SQLite record key with the attestation. It
+    verifies the public envelope against the selected authority. Preparation
+    repeats the identity check before opening the observer store.
 
 The pure preflight uses the real non-DP bootstrap, command, service-wire,
 ready-query, original-checkpoint and recorded-result codecs before any TLS
