@@ -53,8 +53,11 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
    to derive a minimum `maxStateBytes` for the selected store. It checks both
    the canonical ledger payload and the compound v2 envelope, using the widest
    valid encodings for execution clocks and the physical revision. This sizes
-   the selected successful workload before funding. Filesystem capacity and
-   native completion still require their own observations.
+   the selected successful workload before funding. Observer preparation and
+   provider activation project that setting into the observer store's own
+   4 KiB to 1 MiB state range. The service ledger keeps its configured
+   capacity. Filesystem capacity and native completion still require their
+   own observations.
 9. An explicit new-journal profile for that same provider journal and selected
    device. Initialization is a separate fixed CLI mode; no existing directory
    is adopted, reset or removed.

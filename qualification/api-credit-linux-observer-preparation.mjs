@@ -14,6 +14,7 @@ import {
   captureVerifiedZenonIssuedFunding, captureZenonFundingResourceConfiguration, createZenonFundingEvidenceActivation,
 } from '../src/service-credit-zenon-funding-evidence.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest } from '../src/service-credit-zenon-funding-provider-attestation.js';
+import { projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
@@ -156,7 +157,8 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
   return {
     database: { databasePath: join(observerRoot, observerFileName), allowedRoot: observerRoot,
       expectedRecordKey: recordKey, authorityRecord: funding.authorityRecord,
-      busyTimeoutMs: serviceStore.busyTimeoutMs, maxStateBytes: serviceStore.maxStateBytes },
+      busyTimeoutMs: serviceStore.busyTimeoutMs,
+      maxStateBytes: projectZenonFundingObserverStoreMaxStateBytes(serviceStore.maxStateBytes) },
     transactionId,
     authorityProfile: authority.authorityProfile,
     sourceBinding: Object.freeze({ sourcePolicyCommitment: authority.sourcePolicyCommitment,

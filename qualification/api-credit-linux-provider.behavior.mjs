@@ -123,6 +123,25 @@ check('observer-preparation-selects-one-task-local-original-and-one-bounded-atte
   assert.throws(() => selectObserverPreparation(input, scratch, 999_994));
 });
 
+check('observer-preparation-projects-valid-service-capacities-into-the-observer-store-range', async () => {
+  const { scratch, input } = await createLinuxObserverPreparationDataFixture();
+  const profile = JSON.parse(input.providerProfile);
+  for (const [serviceBytes, observerBytes] of [
+    [512, 4_096],
+    [4_096, 4_096],
+    [256 * 1024, 256 * 1024],
+    [1024 * 1024, 1024 * 1024],
+    [4 * 1024 * 1024, 1024 * 1024],
+    [16 * 1024 * 1024, 1024 * 1024],
+  ]) {
+    profile.serviceStore.maxStateBytes = serviceBytes;
+    const selected = selectObserverPreparation({ ...input, providerProfile: canonicalJson(profile) }, scratch, 1_000_005);
+    assert.equal(selected.database.maxStateBytes, observerBytes);
+    assert.equal(selected.database.busyTimeoutMs, profile.serviceStore.busyTimeoutMs);
+    assert.equal(profile.serviceStore.maxStateBytes, serviceBytes);
+  }
+});
+
 check('fixture-grant-prediction-binds-the-complete-selected-attestation-to-the-purchase', async () => {
   const { scratch, input, purchase, resourceUrl } = await createLinuxObserverPreparationDataFixture();
   const selected = selectObserverPreparation(input, scratch, 1_000_005);

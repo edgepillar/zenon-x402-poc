@@ -38,6 +38,18 @@ export const ZENON_FUNDING_OBSERVATION_CANDIDATE_TYPE =
   'zenon-funding-observation-candidate';
 export const ZENON_FUNDING_OBSERVER_TRUST_CLASSIFICATION =
   'injected-observation-only';
+export const ZENON_FUNDING_OBSERVER_STORE_STATE_LIMITS = OBJECT_FREEZE({
+  minimum: 4_096,
+  maximum: 1024 * 1024,
+});
+
+/** Project a service-store capacity into the retained observer's own range. */
+export function projectZenonFundingObserverStoreMaxStateBytes(serviceMaxStateBytes) {
+  assertPositiveInteger(serviceMaxStateBytes);
+  const { minimum, maximum } = ZENON_FUNDING_OBSERVER_STORE_STATE_LIMITS;
+  return Math.min(maximum, Math.max(minimum, serviceMaxStateBytes));
+}
+
 export const ZENON_FUNDING_OBSERVER_STATUS = OBJECT_FREEZE({
   AWAITING_INCLUSION: 'AWAITING_INCLUSION',
   INCLUDED_BELOW_THRESHOLD: 'INCLUDED_BELOW_THRESHOLD',
