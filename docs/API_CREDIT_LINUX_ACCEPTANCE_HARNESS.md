@@ -298,8 +298,23 @@ compares a private digest of the ordered original, intent, quarantine and
 response checksums before and after the epoch change. A stopped result
 reader compares each scan with its opening digest, even for a key it has
 never read. This catches loss of a complete request or a different valid
-result at the same key without another query. An active writer can still
-append records after opening. No history digest is persisted by this check.
+result at the same key without another query.
+
+An active writer allows additions in any key order. It remembers one
+table tag and checksum per validated row, up to four times the request
+limit per snapshot. It keeps no request or response bodies in this set.
+The first snapshot comes from the read after the owner change. Each
+subsequent scan must still contain every previously confirmed row across
+all grants. The same scan builds the next snapshot without extra queries.
+A write includes its verified row in that snapshot. The writer adopts
+the snapshot only after a successful transaction. A rollback leaves the
+previous snapshot intact.
+
+In the memory fixture, losing the entire 100th request before its first
+lookup prevents a second dispatch. If another grant loses a request during
+the callback or just after the response commit, the client reports an
+unknown outcome and refuses another submission. A committed response
+remains in the fixture even when the client cannot confirm it.
 
 An unexpected change stops the operation and quarantines that handle,
 even if the replacement checkpoint has valid checksums for the same
