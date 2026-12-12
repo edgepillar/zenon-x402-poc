@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { lstatSync, readdirSync, statfsSync, openSync, fstatSync, fsyncSync, closeSync, constants } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { getuid } from 'node:process';
+import { readOwnedSqliteOpenState } from './sqlite-database-open-state.js';
 import { captureOriginalFundingSpendingFileProfile, requireOriginalFundingSpendingFileCapacity } from './original-funding-spending-file-profile.js';
 import { openOriginalFundingSpendingSqliteStore, openOriginalFundingSpendingSignerCustodySqliteStore,
   openOriginalFundingSpendingSignerContextSqliteStore, openOriginalFundingSpendingGrantRecoverySqliteStore,
@@ -10,7 +11,6 @@ import { openOriginalFundingSpendingSqliteStore, openOriginalFundingSpendingSign
 
 const F = Object.freeze, APPLY = Reflect.apply, PROTO = DatabaseSync.prototype;
 const EXEC = PROTO.exec, PREPARE = PROTO.prepare, CLOSE = PROTO.close;
-const IS_OPEN = Object.getOwnPropertyDescriptor(PROTO, 'isOpen').get;
 const OWNERS = new Map();
 function fail(code) { const e = new TypeError('ORIGINAL_SPENDING_FILE_' + code); Object.defineProperty(e, 'stack', { value: e.message }); throw F(e); }
 function identity(s) { return [s.dev, s.ino, s.uid, s.gid, s.mode, s.nlink].map(String).join(':'); }
@@ -57,7 +57,7 @@ function openFile(configuration, signerCustodyEnabled, signerContextEnabled = fa
   const slot = { database: null, backend: null, phase: 'ADMITTING', fileCreated: false }; OWNERS.set(key, slot);
   let db = null, store = null, rootIdentity = null, fileIdentity = null, busy = false, held = false;
   let revoked = false, physicalCloseEntered = false, physicalCloseReturned = false;
-  const physicalOpen = () => db !== null && APPLY(IS_OPEN, db, []);
+  const physicalOpen = () => db !== null && readOwnedSqliteOpenState(db, PROTO);
   function privateRoot() {
     let at = c.allowedRoot;
     while (true) {
