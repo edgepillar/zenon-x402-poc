@@ -35,11 +35,17 @@ const fixturePortUrl = 'data:text/javascript,' + encodeURIComponent(`
     return buffer.length;
   }
   export function fchmodSync() {}
-  export function fsyncSync() {}
+  export function fsyncSync(path) { databasePort.fsync?.(path); }
   export function closeSync() {}
   export class DatabaseSync {
-    constructor(path, options) { return databasePort.open(path, options); }
-    get isOpen() { return this.observeOpen(); }
+    constructor(path, options) {
+      const database = databasePort.open(path, options);
+      Object.setPrototypeOf(database, DatabaseSync.prototype);
+      Object.defineProperty(database, 'isOpen', {
+        get() { return this.observeOpen(); }, enumerable: true, configurable: false,
+      });
+      return database;
+    }
   }
 `);
 const { files, databasePort } = await import(fixturePortUrl);
@@ -94,10 +100,9 @@ async function fixture() {
     file.tables ??= [];
     let open = true;
     let transaction = false;
-    const observeOpen = () => open;
+    const observeOpen = () => controls.observeOpen ? controls.observeOpen() : open;
     return {
       observeOpen,
-      get isOpen() { return observeOpen(); },
       get isTransaction() { return transaction; },
       exec(sql) {
         trace.push(sql);
@@ -152,6 +157,7 @@ async function fixture() {
   store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(config).close();
   trace.length = 0;
   return {
+    create: store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
     readOnly: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
     readFunding: store.readZenonFundingPayerFundingSnapshotV6,
     writer: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
@@ -163,6 +169,83 @@ function relocateFile() {
   files.set(relocated.databasePath, files.get(config.databasePath));
   files.delete(config.databasePath);
 }
+
+test('a writable V6 retains its path until the native close is confirmed', async () => {
+  const { writer, controls, trace } = await fixture();
+  const owner = writer(config);
+  controls.close = release => {
+    assert.throws(() => owner.close(), closeFailed);
+    assert.throws(() => writer(config), ownerBusy);
+    release();
+  };
+  assert.equal(owner.close(), undefined);
+  assert.equal(owner.close(), undefined);
+  assert.equal(owner.inspectFundingOriginalLifecycle().databaseOpen, false);
+  controls.close = null;
+  writer(config).close();
+  assert.equal(trace.filter(value => value === 'close').length, 2);
+});
+
+test('a writable V6 retains an uncertain close without calling SQLite again', async () => {
+  for (const hooks of [
+    { close() { throw new Error('declared close failure'); } },
+    { close(release) { release(); return { get then() { assert.fail('unexpected receipt inspection'); } }; } },
+    { close() {} },
+    { observeOpen() { throw new Error('declared state failure'); } },
+  ]) {
+    const { writer, controls, trace } = await fixture();
+    const owner = writer(config);
+    Object.assign(controls, hooks);
+    assert.throws(() => owner.close(), closeFailed);
+    assert.throws(() => owner.close(), closeFailed);
+    assert.equal(owner.inspectFundingOriginalLifecycle().quarantined, true);
+    assert.throws(() => writer(config), ownerBusy);
+    assert.deepEqual(trace.filter(Array.isArray), [['open', config.databasePath, false]]);
+    assert.equal(trace.filter(value => value === 'close').length, 1);
+  }
+});
+
+test('a failed writable V6 open releases its path only after verified cleanup', async () => {
+  for (const closed of [true, false]) {
+    const { writer, controls, trace } = await fixture();
+    controls.failAt = ['PRAGMA integrity_check'];
+    if (!closed) controls.close = () => {};
+    assert.throws(() => writer(config), closed ? ownerBusy : closeFailed);
+    assert.equal(trace.filter(value => value === 'ROLLBACK').length, 1);
+    assert.equal(trace.filter(value => value === 'close').length, 1);
+    controls.failAt = [];
+    controls.close = null;
+    if (closed) writer(config).close();
+    else assert.throws(() => writer(config), ownerBusy);
+    assert.equal(trace.filter(Array.isArray).length, closed ? 2 : 1);
+  }
+});
+
+test('a failed writable V6 directory sync releases its path only after verified cleanup', async () => {
+  const selected = { ...config, databasePath: `${root}/new-payer.sqlite` };
+  const syncFailed = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_DIRECTORY_SYNC_FAILED' };
+  for (const outcome of ['closed', 'open', 'state unavailable']) {
+    const { create, writer, controls, trace } = await fixture();
+    if (outcome === 'open') controls.close = () => {};
+    databasePort.fsync = path => {
+      if (path !== root) return;
+      if (outcome === 'state unavailable') {
+        controls.observeOpen = () => { throw new Error('declared state failure'); };
+      }
+      throw new Error('declared parent sync failure');
+    };
+    try {
+      assert.throws(() => create(selected), outcome === 'closed' ? syncFailed : closeFailed);
+    } finally {
+      delete databasePort.fsync;
+    }
+    assert.equal(trace.filter(value => value === 'close').length, outcome === 'state unavailable' ? 0 : 1);
+    controls.close = null;
+    if (outcome === 'closed') writer(selected).close();
+    else assert.throws(() => writer(selected), ownerBusy);
+    assert.equal(trace.filter(Array.isArray).length, outcome === 'closed' ? 2 : 1);
+  }
+});
 
 test('V6 releases the original file for a new owner after a verified close', async () => {
   const { readOnly, writer, trace } = await fixture();
