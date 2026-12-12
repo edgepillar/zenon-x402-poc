@@ -52,7 +52,9 @@ The recorded-only reader selects the original request and linked execution
 in one deferred read transaction. Opening an existing V2 store, loading its
 ledger for recovery admission, and reading revision metadata also use deferred
 transactions. A new connection can open and look up the committed original
-while a peer holds a writer reservation.
+while a peer holds a writer reservation. The native HTTP integration case
+requires the same committed response through a fresh session during that
+reservation, with one debit and no second callback.
 The original-funding lookup, offer lookup, activation lookup and request
 lookup use deferred transactions as well. Grant lookup can persist an expiry
 transition and takes a writer reservation.
@@ -101,12 +103,14 @@ on Node 24.19.0 and reports how many passed if an earlier round fails.
 The declared-memory suite checks 100 alternating winner schedules. Those
 checks do not execute SQLite or establish native contention behavior.
 
-The native execution-owner suite also selects two interruption points in an
-owned test process. A bounded pipe marker identifies callback entry or the
-return from SQLite COMMIT inside the completion hook. The parent waits for
-the selected child to stop before reopening. Callback interruption retains
-an unresolved execution for explicit restart recovery. Completion interruption
-requires the exact cached result, the original single debit and an unchanged
-ledger across replay in the reopening process. These tests cover local process
-loss in the candidate. Hardware power-loss and Linux product acceptance remain
-unqualified.
+The native execution-owner suite selects four interruption points in an owned
+test process. A bounded marker identifies a preparation COMMIT, an invocation
+fence COMMIT, callback entry, or a completion COMMIT. The parent observes the
+selected process stop before reopening. Recovery releases a reservation whose
+durable phase is `PREPARED`. From `MAY_HAVE_STARTED` it retains the reservation
+as `OUTCOME_UNKNOWN`, including a stop after the fence COMMIT with zero callback
+calls. A recovery request repeated with its prior revision returns `STALE`.
+At the new revision, the terminal state is unchanged. After completion,
+recovery and exact replay preserve the cached result and the single debit.
+These scenarios are prepared for native qualification. Hardware power-loss and
+Linux product acceptance remain open.

@@ -1833,6 +1833,7 @@ const EXECUTION_CUTPOINT_SOURCE = String.raw`
         afterCommit({ operation, changed }) {
           if (changed && (
             (message.cutpoint === 'prepare-committed' && operation === 'prepareDurableExecution')
+            || (message.cutpoint === 'fence-committed' && operation === 'persistDurableExecutionFence')
             || (message.cutpoint === 'completion-committed' && operation === 'completeDurableExecution')
           )) {
             stopAtCutpoint();
@@ -1859,7 +1860,7 @@ const EXECUTION_CUTPOINT_SOURCE = String.raw`
 `;
 
 function interruptOwnedExecution(config, input, cutpoint, signal) {
-  assert.ok(['prepare-committed', 'callback-started', 'completion-committed'].includes(cutpoint));
+  assert.ok(['prepare-committed', 'fence-committed', 'callback-started', 'completion-committed'].includes(cutpoint));
   signal.throwIfAborted();
   return new Promise((resolveCrash, rejectCrash) => {
     const child = spawn(process.execPath, [
@@ -1870,7 +1871,8 @@ function interruptOwnedExecution(config, input, cutpoint, signal) {
       cwd: new URL('..', import.meta.url),
       stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'ipc'],
     });
-    const expected = JSON.stringify({ cutpoint, callbackCalls: cutpoint === 'prepare-committed' ? 0 : 1 }) + '\n';
+    const callbackCalls = cutpoint === 'callback-started' || cutpoint === 'completion-committed' ? 1 : 0;
+    const expected = JSON.stringify({ cutpoint, callbackCalls }) + '\n';
     let received = '', stopped = false, failure = null;
     const timer = setTimeout(() => fail(new Error('execution cutpoint timeout')), 15_000);
     const onAbort = () => fail(new Error('execution cutpoint cancelled'));
@@ -1912,6 +1914,7 @@ function interruptOwnedExecution(config, input, cutpoint, signal) {
 
 for (const [cutpoint, phase, classification, requestState, available, held] of [
   ['prepare-committed', 'PREPARED', 'NOT_INVOKED', REQUEST_STATE.FAILED_RELEASED, 100, 0],
+  ['fence-committed', 'MAY_HAVE_STARTED', 'OUTCOME_UNKNOWN', REQUEST_STATE.OUTCOME_UNKNOWN, 98, 2],
   ['callback-started', 'MAY_HAVE_STARTED', 'OUTCOME_UNKNOWN', REQUEST_STATE.OUTCOME_UNKNOWN, 98, 2],
 ]) {
   test(`process death at ${cutpoint} preserves the original through restart recovery`, async t => {
@@ -1965,6 +1968,17 @@ for (const [cutpoint, phase, classification, requestState, available, held] of [
       const afterRecovery = reopened.load();
       const after = reopened.getDurableExecutionSnapshot();
       assert.equal(after.revision, before.revision + 1);
+      const repeated = reopened.recoverDurableExecutionsAfterRestart({ expectedRevision: before.revision });
+      assert.equal(repeated.disposition, 'STALE');
+      assert.equal(repeated.revision, after.revision);
+      assert.equal(repeated.noInvocationCount, 0);
+      assert.equal(repeated.outcomeUnknownCount, 0);
+      const current = reopened.recoverDurableExecutionsAfterRestart({ expectedRevision: after.revision });
+      assert.equal(current.disposition, 'UNCHANGED');
+      assert.equal(current.revision, after.revision);
+      assert.deepEqual(reopened.load(), afterRecovery);
+      assert.deepEqual(reopened.getDurableExecutionSnapshot(), after);
+
       assert.deepEqual(await reader.run(original), { status: classification, cachedResult: null });
       assert.equal(replayCalls, 0);
       assert.deepEqual(reopened.load(), afterRecovery);
@@ -1994,6 +2008,12 @@ test('process death after durable completion reopens the exact original without 
   assert.deepEqual(reopened.getRequest(key).cachedResult, expected);
   const grantView = reopened.getGrant(grantId);
   assert.deepEqual([grantView.availableUnits, grantView.heldUnits, grantView.consumedUnits], [98, 0, 2]);
+
+  const recovery = reopened.recoverDurableExecutionsAfterRestart({ expectedRevision: committed.revision });
+  assert.equal(recovery.disposition, 'UNCHANGED');
+  assert.equal(recovery.revision, committed.revision);
+  assert.deepEqual(reopened.load(), prior);
+  assert.deepEqual(reopened.getDurableExecutionSnapshot(), committed);
 
   let replayCalls = 0;
   const reader = createDurableServiceCreditExecutionOwner({
