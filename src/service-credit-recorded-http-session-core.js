@@ -87,7 +87,7 @@ export function createServiceCreditRecordedHttpSessionCore(options) {
   const methods = [c.readOriginal, c.closeReader, c.writeResponse];
   if (methods.some(fn => typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) || new Set(methods).size !== 3) fail();
   const grantId = c.admittedGrantId, READ = c.readOriginal, CLOSE = c.closeReader, WRITE = c.writeResponse;
-  let closed = false, held = false, activeHandles = 0, closing = null, closeDecided = false;
+  let closed = false, held = false, borrowing = false, closing = null, closeDecided = false;
   let readUnconfirmed = false, writeUnconfirmed = false;
   const opaque = [], retained = F(() => [READ, CLOSE, WRITE, opaque]);
   function hold(value) { held = true; HELD.add(retained); if (value !== undefined) { opaque.push(value); discard(value); } }
@@ -113,9 +113,12 @@ export function createServiceCreditRecordedHttpSessionCore(options) {
     hold(receipt);
   }
   const handle = F(async function handle(request, destination) {
-    const admitted = arguments.length === 2 && invariant() && !closed && !held && activeHandles === 0;
-    activeHandles++;
+    // A refusal would still borrow WRITE. Only the outer call may borrow
+    // either port while an existing callback is active.
+    if (borrowing) fail();
+    borrowing = true;
     try {
+      const admitted = arguments.length === 2 && invariant() && !closed && !held;
       let selected = UNAVAILABLE;
       if (!invariant()) hold();
       if (admitted) {
@@ -127,14 +130,15 @@ export function createServiceCreditRecordedHttpSessionCore(options) {
       }
       if (!writeUnconfirmed) writeReply(destination, selected);
     } catch { hold(); }
-    finally { activeHandles--; finishClose(); }
+    finally { borrowing = false; finishClose(); }
     if (held) fail();
   });
   function finishClose() {
     // A refusal still borrows the writer. Do not enter reader close while a
     // callback is on the stack or its completion remains unconfirmed.
-    if (closing === null || activeHandles !== 0 || closeDecided) return;
+    if (closing === null || borrowing || closeDecided) return;
     closeDecided = true;
+    borrowing = true;
     try {
       if (readUnconfirmed || writeUnconfirmed) fail();
       const value = A(CLOSE, undefined, []);
@@ -143,11 +147,12 @@ export function createServiceCreditRecordedHttpSessionCore(options) {
       if (result.status !== 'CLOSED' || [result.revision, result.originalRequest, result.execution, result.cachedResult].some(v => v !== null)) fail();
       if (held || !invariant()) fail(); closing.resolve(undefined);
     } catch { hold(); closing.reject(new TypeError('SERVICE_CREDIT_RECORDED_HTTP_SESSION_CLOSE_HELD')); }
+    finally { borrowing = false; }
   }
   const close = F(function close() {
     if (arguments.length !== 0) { const out = capability(); out.reject(new TypeError('SERVICE_CREDIT_RECORDED_HTTP_SESSION')); return out.promise; }
     if (closing !== null) return closing.promise;
-    closing = capability(); closed = true; if (activeHandles !== 0 || !invariant()) hold();
+    closing = capability(); closed = true; if (borrowing || !invariant()) hold();
     finishClose();
     return closing.promise;
   });

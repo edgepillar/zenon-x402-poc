@@ -347,8 +347,10 @@ returns 503 without replacing the reader or resetting its request budget.
 Authentication and framing refusals
 retain their ordinary 400/401/404/405 responses. No executor, reserve, prepare,
 clock or timer port is passed to the result-only controller. No new HTTP endpoint,
-grant, debit, execution, retry or payout is created. Reader close fences only
-that reader; the existing provider owner retains store and ingress close order.
+grant, debit, execution, retry or payout is created. A request that reenters
+the result-only session during a reader, response writer or reader-close
+callback is refused before entering either request port. The existing provider
+owner retains store and ingress close order.
 These reads still use the store's existing transaction machinery; this is not
 an OS-readonly database mode or a distributed atomicity claim.
 

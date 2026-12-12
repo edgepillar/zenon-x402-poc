@@ -265,6 +265,31 @@ check('recorded-http-never-evaluates-result-accessors-or-proxies', async () => {
 check('recorded-http-wrong-arity-returns-unavailable-before-reader-entry', async () => {
   const f = reader(); await f.root.handle(F({}), F({}), F({})); assert.equal(f.s.reads, 0); assert.equal(f.s.frames[0].statusCode, 503); await f.root.close();
 });
+check('recorded-http-only-the-original-operation-borrows-the-reader-or-writer', async () => {
+  for (const phase of ['read', 'write', 'close']) {
+    let nested = false, rejection;
+    const callbacks = {
+      read: () => result(),
+      write: () => undefined,
+      close: () => result('CLOSED'),
+    };
+    const original = callbacks[phase];
+    callbacks[phase] = (_state, root) => {
+      if (!nested) {
+        nested = true;
+        rejection = assert.rejects(root.handle(F({}), F({})), /SERVICE_CREDIT_RECORDED_HTTP_SESSION/u);
+      }
+      return original();
+    };
+    const f = reader(callbacks);
+    await f.root.handle(F({}), F({}));
+    await f.root.close();
+    assert.ok(rejection);
+    await rejection;
+    assert.deepEqual([f.s.reads, f.s.frames.length, f.s.closes], [1, 1, 1]);
+    assert.equal(f.s.frames[0].statusCode, 200);
+  }
+});
 check('recorded-http-close-is-cached-and-closes-only-the-reader-once', async () => {
   const f = reader(), first = f.root.close(), again = f.root.close(); assert.equal(first, again); await first;
   assert.equal(f.s.closes, 1); await f.root.handle(F({}), F({})); assert.equal(f.s.reads, 0); assert.equal(f.s.frames[0].statusCode, 503);
