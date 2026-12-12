@@ -1297,6 +1297,7 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)
+            and preflight["handoffPaymentPinCheck"] == "EXACT_ACCEPTED_CHANGED_REFUSED_DATA"
             and preflight["serviceProofsVerified"] == preflight["distinctRequests"] == 100
             and preflight["originalGrantQueryProofVerified"] is True
             and type(preflight["minimumProviderStateBytes"]) is int

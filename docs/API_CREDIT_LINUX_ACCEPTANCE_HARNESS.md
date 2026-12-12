@@ -143,6 +143,13 @@ It recomputes the observer record key, record ID, and target binding digest
 from the selected purchase, authority, and original transaction. All three must
 match the attestation request before funding can begin.
 
+The preflight runs the buyer's public handoff validator with the exact
+original, then with only the independently supplied payment hash changed.
+It requires acceptance and refusal respectively before returning
+`EXACT_ACCEPTED_CHANGED_REFUSED_DATA`. The altered input stays in memory.
+The native command session stops on a rejected handoff, so a separate
+native refusal observation is still required.
+
 After pure preflight, the parent first runs the selected public-offer refusal
 attempt described below. Its specific marker, exit and EOF barrier must match
 before the parent runs the existing fixed journal initializer

@@ -2,6 +2,8 @@
 // No SDK/core/SQL, socket, key/signature, nonce, native CLI or process owner.
 import assert from 'node:assert/strict';
 import { canonicalJson } from '../src/canonical.js';
+import { encodeBuyerApiCreditCommand } from '../src/buyer-original-funding-command.js';
+import { createBuyerApiCreditFundingCommandSession } from '../src/buyer-original-funding-command-session.js';
 import { purchasedGrantHandoffFixture, frozenData as frozen, copy } from './purchased-grant-handoff.fixture.mjs';
 
 const F=Object.freeze,cases=[],owned=[];
@@ -77,6 +79,35 @@ check('external-different-payment-input-is-refused-before-custody-without-poison
  const f=fixture();await f.fund();const before=counters(f),input=copy(f.h.handoff());input.originalPayment.expectedPins.binding.paymentHash='a'.repeat(64);
  await assert.rejects(f.handoff(frozen(input)));assert.deepEqual(counters(f),before);assert.equal(f.root.inspect().held,false);
  await f.handoff();assert.equal(f.queries,1);assert.equal(f.handoffs,1);await f.cleanup();
+});
+check('the command session holds on a refused original without reading a second handoff', async () => {
+  const f = fixture();
+  await f.fund();
+  const before = counters(f);
+  const different = copy(f.h.handoff());
+  const binding = different.originalPayment.expectedPins.binding;
+  binding.paymentHash = (binding.paymentHash[0] === '0' ? '1' : '0') + binding.paymentHash.slice(1);
+  const commands = [
+    encodeBuyerApiCreditCommand({ version: 1, id: 'different-original', operation: 'handoff', input: different }),
+    encodeBuyerApiCreditCommand({ version: 1, id: 'exact-original', operation: 'handoff', input: f.h.handoff() }),
+  ];
+  let reads = 0, writes = 0, closed = false;
+  const channel = F({
+    readCommand: F(async () => commands[reads++]?.slice(0, -1) ?? null),
+    writeResult: F(async () => { writes++; }),
+    inspect: F(() => F({ buyerCommandLineChannelVersion: 1, lifecycle: closed ? 'CLOSED' : 'OPEN',
+      held: false, reading: false, writing: false })),
+    close: F(async () => { closed = true; }),
+  });
+  const session = createBuyerApiCreditFundingCommandSession({ client: f.root, channel, limits: {} });
+  await assert.rejects(session.run(), /run_unknown/);
+  assert.equal(session.inspect().commands, 1);
+  assert.equal(session.inspect().lifecycle, 'HELD');
+  assert.equal(reads, 1);
+  assert.equal(writes, 0);
+  assert.equal(closed, true);
+  assert.deepEqual(counters(f), before);
+  await f.cleanup();
 });
 check('external-bad-grant-shape-does-not-claim-or-read-the-funded-original',async()=>{
  const f=fixture();await f.fund();const before=counters(f),input=copy(f.h.handoff());input.selectedGrantId='invalid';

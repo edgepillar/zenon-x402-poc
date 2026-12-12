@@ -63,6 +63,7 @@ async function refused(edit) { const f = await fixture(); edit(f); assert.throws
 check('real-106-command-grammar-validates-100-distinct-originals-one-replay-and-keyless-read', async () => {
   const f = await fixture(), result = capture(f); assert.equal(result.status, 'PREFLIGHT_PASS');
   assert.deepEqual([result.commandFrames, result.runReplyFrames, result.distinctRequests, result.exactReplays], [106, 105, 100, 1]);
+  assert.equal(result.handoffPaymentPinCheck, 'EXACT_ACCEPTED_CHANGED_REFUSED_DATA');
   assert.equal(result.freshReadProcesses, 1); assert.equal(result.credentialProcesses, 1); assert.equal(Object.isFrozen(result), true);
 });
 check('fixture-pins-bind-every-exact-private-input-without-echoing-it', async () => {
@@ -129,6 +130,14 @@ check('prepare-output-cannot-silently-select-new-independent-pins', async () => 
 });
 check('committed-pins-and-submit-pins-must-be-the-same-predeclared-original', async () => {
   await refused(f => { f.commands = editRows(f.commands, 2, c => { c.input.expectedPins = {}; }); });
+});
+check('the selected positive handoff cannot carry a different original payment hash', async () => {
+  await refused(f => {
+    f.commands = editRows(f.commands, 3, c => {
+      const binding = c.input.originalPayment.expectedPins.binding;
+      binding.paymentHash = (binding.paymentHash[0] === '0' ? '1' : '0') + binding.paymentHash.slice(1);
+    });
+  });
 });
 check('ready-query-profile-must-pass-the-existing-original-byte-contract', async () => {
   await refused(f => { f.commands = editRows(f.commands, 1, c => { c.input.originalGrantQueryProfile = '{}'; }); });

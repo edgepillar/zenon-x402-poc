@@ -10,6 +10,7 @@ import { decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspe
   releaseApiCreditRecoveryInspectionProfile } from '../src/api-credit-recovery-inspection-profile.js';
 import { captureApiCreditRecordedResultInspectionOutput } from '../src/api-credit-recorded-result-inspection.js';
 import { decodeApiCreditOriginalGrantQueryProfile, releaseApiCreditOriginalGrantQueryProfile } from '../src/api-credit-original-grant-query-profile.js';
+import { captureOriginalFundingServiceHandoffRequest } from '../src/zenon/dynamic-plasma-original-funding-service-handoff-request.js';
 
 const F = Object.freeze;
 const NAMES = ['runProfile', 'commands', 'runReplies', 'recoveryProfile', 'recoveryReply'];
@@ -46,6 +47,30 @@ function noAuthority(result) {
 function shape(value, names) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)
       || Object.keys(value).length !== names.length || names.some(name => !Object.hasOwn(value, name))) fail();
+}
+
+function requireHandoffPaymentPinCheck(handoff, prepared, resourceUrl) {
+  const retained = { resourceUrl, serializedCheckpoint: prepared.serializedCheckpoint,
+    paymentRequiredHeader: prepared.paymentRequiredHeader };
+  const accepted = captureOriginalFundingServiceHandoffRequest(handoff, retained);
+  same(accepted.originalPayment, handoff.originalPayment);
+  if (accepted.selectedGrantId !== handoff.selectedGrantId) fail();
+
+  // Keep the exact checkpoint, challenge, grant and remaining pins. Change
+  // only the externally supplied hash so the negative has one cause.
+  const { originalPayment } = accepted;
+  const { expectedPins } = originalPayment;
+  const hash = expectedPins.binding.paymentHash;
+  const differentHash = (hash[0] === '0' ? '1' : '0') + hash.slice(1);
+  const different = { ...handoff, originalPayment: { ...originalPayment,
+    expectedPins: { ...expectedPins, binding: { ...expectedPins.binding, paymentHash: differentHash } } } };
+  try {
+    captureOriginalFundingServiceHandoffRequest(different, retained);
+  } catch (error) {
+    if (error?.code === 'original_funding_service_handoff_request_rejected') return;
+    throw error;
+  }
+  fail();
 }
 
 /** All expectations are supplied BEFORE launch. In particular, a prepare
@@ -105,6 +130,7 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
     if (handoff.originalPayment.serializedCheckpoint !== prepared.serializedCheckpoint
         || handoff.originalPayment.resourceUrl !== payerStore.resourceUrl
         || handoff.paymentRequiredHeader !== profile.paymentRequiredHeader) fail();
+    requireHandoffPaymentPinCheck(handoff, prepared, payerStore.resourceUrl);
     const service = [], requestIds = new Set();
     for (let i = 4; i <= 104; i++) {
       const c = commands[i], captured = captureApiCreditServiceCommand({ id: c.id,
@@ -143,7 +169,7 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
     for (const name of NAMES) inputs[name] = F({ bytes: Buffer.byteLength(texts[name]), sha256: createHash('sha256').update(texts[name]).digest('hex') });
     return F({ version: 1, status: 'PREFLIGHT_PASS', inputPins: F(inputs), commandFrames: 106, runReplyFrames: 105,
       distinctRequests: 100, exactReplays: 1, freshReadProcesses: 1, credentialProcesses: 1,
-      receiptCodesDeferred: receiptTemplates === service.length,
+      receiptCodesDeferred: receiptTemplates === service.length, handoffPaymentPinCheck: 'EXACT_ACCEPTED_CHANGED_REFUSED_DATA',
       candidatePinsAutomaticallyAdopted: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   } catch { fail(); }
   finally {
