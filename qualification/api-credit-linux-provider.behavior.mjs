@@ -23,7 +23,8 @@ import {
 } from './api-credit-linux-acceptance-preflight.mjs';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
-  readApiCreditProviderAcceptanceIntake as readIntake } from './api-credit-linux-provider-contract.mjs';
+  readApiCreditProviderAcceptanceIntake as readIntake,
+  readApiCreditHandoffRefusalPayerFunding as readRefusedPayer } from './api-credit-linux-provider-contract.mjs';
 
 const F=Object.freeze,checks=[];let saved=null;
 function check(id,run){checks.push(F({id,run}));}
@@ -517,6 +518,52 @@ check('linux-provider-ledger-probe-retains-the-exact-preflight-execution-selecti
   const missing = { ...input };
   delete missing.providerProfile;
   assert.throws(() => ledgerProbe({ ...envelope, selection: missing }), /API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/u);
+});
+check('handoff-refusal keeps the exact stopped payer original without service records', async () => {
+  const input = await fixture();
+  const envelope = { version: 1, maximumOpenMs: 12000, selection: input };
+  const { originalPayment } = JSON.parse(input.commands.split('\n')[3]).input;
+  const { serializedCheckpoint, expectedPins, resourceUrl } = originalPayment;
+  const { originalBytes } = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
+  const payer = JSON.parse(input.recoveryProfile).payerOptions;
+  const receipt = F({ status: 'BOUND', revision: 3, ambiguityLatched: false, serializedCheckpoint,
+    challengeHeader: originalBytes.paymentRequirements, paymentHeader: originalBytes.paymentPayload, serviceRecordsAbsent: true });
+  const token = () => ledgerProbe(envelope, true).provider;
+  const refusal = ledgerProbe(envelope, true);
+  assert.equal(refusal.maximumOpenMs, 12000);
+  assert.throws(() => ledgerProbe({ ...envelope, maximumOpenMs: 0 }, true));
+  assert.throws(() => ledgerProbe({ ...envelope, selection: { providerProfile: input.providerProfile } }, true));
+  assert.equal(refusal.selection.options.databasePath, JSON.parse(input.providerProfile).serviceStore.databasePath);
+  let reads = 0, checks = 0;
+  const guard = F(() => { checks++; });
+  const reader = F(options => {
+    reads++;
+    assert.deepEqual(options, { databasePath: payer.databasePath, allowedRoot: payer.allowedRoot,
+      custodyPolicy: payer.custodyPolicy, resourceUrl });
+    return receipt;
+  });
+  assert.deepEqual(readRefusedPayer(refusal.provider, reader, guard), {
+    status: 'HANDOFF_REFUSAL_PAYER_FUNDING_MATCHED', localStatus: 'BOUND', revision: 3,
+    paymentHash: expectedPins.binding.paymentHash, fundingCheckpointSha256: sha256Hex(serializedCheckpoint),
+    serviceRecordsAbsent: true, ambiguityLatched: false, storeCloseObserved: true, authority: 'NONE',
+  });
+  assert.throws(() => readRefusedPayer(refusal.provider, reader, guard));
+  assert.deepEqual({ reads, checks }, { reads: 1, checks: 2 });
+  for (const changed of [
+    { status: 'OUTCOME_UNKNOWN', ambiguityLatched: true },
+    { ambiguityLatched: true },
+    { revision: 5 },
+    { serviceRecordsAbsent: false },
+    { serializedCheckpoint: 'different' },
+    { challengeHeader: 'different' },
+    { paymentHeader: 'different' },
+  ]) assert.throws(() => readRefusedPayer(token(), F(() => F({ ...receipt, ...changed })), guard));
+  assert.throws(() => readRefusedPayer(token(), F(() => { throw Error('declared close failure'); }), guard),
+    /declared close failure/u);
+  let deadlineChecks = 0;
+  assert.throws(() => readRefusedPayer(token(), reader, F(() => {
+    if (++deadlineChecks === 2) throw Error('expired before admitting receipt');
+  })), /expired before admitting receipt/u);
 });
 check('linux-provider-intake-probe-requires-the-same-original-and-settled-history', async () => {
   const input = await fixture(), provider = capture(input);

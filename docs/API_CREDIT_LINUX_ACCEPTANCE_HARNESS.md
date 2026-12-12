@@ -447,16 +447,22 @@ handoff with only the expected payment hash changed. It requires all four
 exact reply frames, EOF, the buyer's `CLOSE_UNKNOWN` marker and exit 4.
 The parent sends no provider activation and sends one provider CLOSE only
 after the terminal buyer observation matches. It requires the provider's
-exact CLOSE reply, EOF and exit 0. One subsequent probe opens only the
-selected provider ledger read-only. It compares one compound snapshot with
-the exact fresh ledger at revision 2, after one offer registration and
-execution initialization. The selected offer and execution configuration
-must match, with zero grants, requests and executions. A void store close
-and unchanged database and rollback-journal identities are required before
-the parent writes `handoff-refusal-result.private.json`. The result binds
-the process observations, ledger receipt, manifest and frame pins. No
-service or recovery command is selected. Physical release and the full
-G1 and G2 verdicts stay open.
+exact CLOSE reply, EOF and exit 0. One subsequent probe reads the provider
+ledger, provider funding intake and payer funding in that order, using separate
+read-only connections and observing each close. The compound provider ledger
+must match revision 2, with the selected offer and execution configuration
+and zero grants, requests and executions. The provider intake must retain the
+one independently selected BOUND original and its SETTLED history. The payer
+must retain the exact same BOUND checkpoint and payment headers at revision 3,
+after its first prepared and fenced attempt, with no service or quarantine records.
+
+The parent checks that all four selected database and rollback-journal
+identities match before and after the probe. This metadata check includes the
+spending file. The version-three `handoff-refusal-result.private.json` binds
+both funding observations, the ledger receipt, and the manifest and frame
+pins. This scenario exercises a refused handoff after an observed BOUND reply.
+Funding acknowledgement loss, physical release and the full G1/G2 verdicts
+stay open.
 
 No approved native invocation has occurred. The outer approved task-storage
 launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,

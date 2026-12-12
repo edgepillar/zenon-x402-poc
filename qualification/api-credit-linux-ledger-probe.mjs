@@ -7,8 +7,9 @@ import { canonicalJson } from '../src/canonical.js';
 import { apiCreditSignerAcceptanceLedgerOptions,
   readApiCreditSignerAcceptanceProviderLedger, readApiCreditSignerAcceptancePayerHistory,
   readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
-import { captureApiCreditHandoffRefusalLedgerProbeEnvelope, readApiCreditHandoffRefusalLedger } from './api-credit-linux-ledger-contract.mjs';
-import { captureApiCreditProviderLedgerProbeEnvelope, readApiCreditProviderAcceptanceIntake } from './api-credit-linux-provider-contract.mjs';
+import { readApiCreditHandoffRefusalLedger } from './api-credit-linux-ledger-contract.mjs';
+import { captureApiCreditProviderLedgerProbeEnvelope, readApiCreditHandoffRefusalPayerFunding,
+  readApiCreditProviderAcceptanceIntake } from './api-credit-linux-provider-contract.mjs';
 import { captureApiCreditOperatorUtcDay } from '../src/api-credit-operator-clock.js';
 
 async function run() {
@@ -23,7 +24,7 @@ async function run() {
     if (n === 0) break; total += n; if (total > 9437184) throw new TypeError('BOUND'); chunks.push(bytes.subarray(0, n));
   }
   const input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, total)));
-  const envelope = (handoffRefusal ? captureApiCreditHandoffRefusalLedgerProbeEnvelope : captureApiCreditProviderLedgerProbeEnvelope)(input);
+  const envelope = captureApiCreditProviderLedgerProbeEnvelope(input, handoffRefusal);
   const selection = envelope.selection, deadline = started + BigInt(envelope.maximumOpenMs) * 1000000n;
   const requireOpening = Object.freeze(() => { if (process.hrtime.bigint() > deadline) throw new TypeError('OPENING_EXPIRED'); });
   requireOpening();
@@ -40,13 +41,9 @@ async function run() {
     },
     close: () => store.close(),
   });
-  if (handoffRefusal) {
-    const ledger = readApiCreditHandoffRefusalLedger(selection, ports);
-    requireOpening();
-    process.stdout.write(canonicalJson(ledger) + '\n');
-    return;
-  }
-  const ledger = readApiCreditSignerAcceptanceProviderLedger(selection, ports);
+  const ledger = handoffRefusal
+    ? readApiCreditHandoffRefusalLedger(selection, ports)
+    : readApiCreditSignerAcceptanceProviderLedger(selection, ports);
   requireOpening();
   const { readExistingZenonFundingIntakeOfficialSnapshot } = await import('../src/service-credit-zenon-funding-intake-sqlite-store.js');
   const providerIntake = readApiCreditProviderAcceptanceIntake(envelope.provider, intakeOptions => {
@@ -55,6 +52,15 @@ async function run() {
     requireOpening();
     return snapshot;
   });
+  if (handoffRefusal) {
+    const { readZenonFundingPayerFundingSnapshotV6 } =
+      await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
+    const payerFunding = readApiCreditHandoffRefusalPayerFunding(envelope.provider,
+      Object.freeze(options => readZenonFundingPayerFundingSnapshotV6(options)), requireOpening);
+    requireOpening();
+    process.stdout.write(canonicalJson({ version: 2, ledger, providerIntake, payerFunding, snapshotAtomicAcrossStores: false }) + '\n');
+    return;
+  }
   const { readZenonFundingPayerOriginalServiceHistoryV6 } =
     await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
   const payerHistory = readApiCreditSignerAcceptancePayerHistory(selection, Object.freeze(payerOptions => {

@@ -533,39 +533,41 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
     return validate_ledger_observation(checked(outdir / (stage + ".stdout.private.json"), 4096, True), expectation)
 
 
-def handoff_refusal_ledger_stage(node, repo, outdir, provider_profile, deadline, environment, expected_node, source_pins):
-    database = Path(json.loads(provider_profile)["serviceStore"]["databasePath"])
+def handoff_refusal_ledger_stage(node, repo, outdir, data, deadline, environment, expected_node, source_pins, expectation):
+    provider_profile = data["providerProfile"]
+    paths = tuple(recovery_databases(data).values())
     verify_sources(repo, source_pins)
     require(binary_pin(node) == expected_node)
-    before = recovery_file_identities((database,))
-    payload = canonical_line({"providerProfile": provider_profile.decode("utf-8")})
+    before = recovery_file_identities(paths)
+    payload = canonical_line({name: data[name].decode("utf-8") for name in PROVIDER_INPUT})
     bounded_stage(node, repo, outdir, payload, deadline, environment, HANDOFF_REFUSAL_LEDGER_STAGE)
     raw = checked(outdir / (HANDOFF_REFUSAL_LEDGER_STAGE + ".stdout.private.json"), 4096, True)
     observed = json.loads(raw)
-    require(type(observed) is dict)
+    require(type(observed) is dict and canonical_line(observed) == raw
+            and set(observed) == {"version", "ledger", "providerIntake", "payerFunding", "snapshotAtomicAcrossStores"}
+            and type(observed["version"]) is int and observed["version"] == 2
+            and observed["snapshotAtomicAcrossStores"] is False)
     expected = dict(version=1, status="HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED", profilePin=pin(provider_profile),
                     revision=2, offers=1, grants=0, requests=0, executions=0, atomicSnapshot=True,
                     storeCloseReturned=True, authority="NONE", physicalRelease="NOT_ESTABLISHED")
+    ledger = observed["ledger"]
+    require(type(ledger) is dict)
     for name in ("ledgerDigest", "executionDigest"):
-        value = observed.get(name)
+        value = ledger.get(name)
         require(type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value) is not None)
         expected[name] = value
-    require(canonical_line(expected) == raw)
-    require(recovery_file_identities((database,)) == before and time.monotonic() < deadline)
+    require(canonical_line(expected) == canonical_line(ledger))
+    validate_intake_observation(observed["providerIntake"], expectation)
+    payer = observed["payerFunding"]
+    expected_payer = dict(status="HANDOFF_REFUSAL_PAYER_FUNDING_MATCHED", localStatus="BOUND", revision=3,
+                          paymentHash=expectation["transactionHash"], fundingCheckpointSha256=expectation["fundingCheckpointSha256"],
+                          serviceRecordsAbsent=True, ambiguityLatched=False, storeCloseObserved=True, authority="NONE")
+    require(canonical_line(expected_payer) == canonical_line(payer))
+    require(recovery_file_identities(paths) == before and time.monotonic() < deadline)
     return observed
 
 
-def validate_ledger_observation(raw, expectation):
-    observed = json.loads(raw)
-    require(type(observed) is dict and canonical_line(observed) == raw)
-    selection_digest = expectation["selectionDigest"]
-    total_units = expectation["totalUnits"]
-    require(observed["version"] == 7 and observed["status"] == "LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
-            and observed["selectionDigest"] == selection_digest and observed["snapshotAtomicAcrossStores"] is False
-            and observed["authority"] == "NONE"
-            and observed.get("G1Acceptance") == observed.get("G2Acceptance") == "NOT_ESTABLISHED")
-    ledger, payer, spending, signer = (observed[name] for name in ("ledger", "payerHistory", "spending", "signer"))
-    intake = observed.get("providerIntake")
+def validate_intake_observation(intake, expectation):
     require(type(intake) is dict and set(intake) == {"status", "originals", "transactionHash", "boundRowDigest",
             "officialRecordSha256", "officialPhase", "purchaseRequirementsSha256", "paymentPayloadSha256",
             "atomicSnapshot", "storeCloseReturned", "authority"})
@@ -578,6 +580,19 @@ def validate_ledger_observation(raw, expectation):
             and intake["authority"] == "NONE"
             and type(intake["boundRowDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", intake["boundRowDigest"])
             and type(intake["officialRecordSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", intake["officialRecordSha256"]))
+
+
+def validate_ledger_observation(raw, expectation):
+    observed = json.loads(raw)
+    require(type(observed) is dict and canonical_line(observed) == raw)
+    selection_digest = expectation["selectionDigest"]
+    total_units = expectation["totalUnits"]
+    require(observed["version"] == 7 and observed["status"] == "LEDGER_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
+            and observed["selectionDigest"] == selection_digest and observed["snapshotAtomicAcrossStores"] is False
+            and observed["authority"] == "NONE"
+            and observed.get("G1Acceptance") == observed.get("G2Acceptance") == "NOT_ESTABLISHED")
+    ledger, payer, spending, signer = (observed[name] for name in ("ledger", "payerHistory", "spending", "signer"))
+    validate_intake_observation(observed.get("providerIntake"), expectation)
     for section, fields in ((ledger, ("ledgerDigest", "executionDigest", "receiptCodesDigest")),
                             (spending, ("spendingDigest",)), (signer, ("historyDigest", "grantQueryRecordSha256"))):
         require(all(type(section.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", section[key]) for key in fields))
@@ -1564,14 +1579,16 @@ def execute_candidate(repo, node, scratch, outdir, manifest, data, spv, *, attem
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
     if refusal is not None:
         attempt["stage"] = HANDOFF_REFUSAL_LEDGER_STAGE
-        ledger = handoff_refusal_ledger_stage(node, repo, outdir, data["providerProfile"], deadline, environment,
-                                              expected_node, manifest["sourcePins"])
+        observation = handoff_refusal_ledger_stage(node, repo, outdir, data, deadline, environment,
+                                                    expected_node, manifest["sourcePins"], ledger_expectation)
         attempt["stage"] = "result"
         require(time.monotonic() < deadline)
         save(outdir / "handoff-refusal-result.private.json", {
-            "version": 2, "status": HANDOFF_REFUSAL_STATUS, "inputSelection": input_selection,
+            "version": 3, "status": HANDOFF_REFUSAL_STATUS, "inputSelection": input_selection,
             "handoffRefusalPins": preflight["handoffRefusalPins"], "buyer": refused, "provider": provider.report,
-            "providerLedger": ledger, "providerLedgerFileIdentitiesMatched": True,
+            "providerLedger": observation["ledger"], "providerIntake": observation["providerIntake"],
+            "payerFunding": observation["payerFunding"], "snapshotAtomicAcrossStores": False,
+            "recoveryFileIdentitiesMatched": True,
             "authority": "NONE", "physicalRelease": "NOT_ESTABLISHED", "automaticRetries": 0,
             "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED", **funding_spv,
         })

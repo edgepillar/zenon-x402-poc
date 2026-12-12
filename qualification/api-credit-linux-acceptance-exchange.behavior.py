@@ -615,35 +615,67 @@ class ExchangeTests(unittest.TestCase):
                 self.assertFalse(report["outputEOF"])
                 self.assertTrue(report["childObservedLive"])
 
-    def test_handoff_refusal_checks_the_pinned_provider_ledger_and_unchanged_file_identity(self):
+    def test_handoff_refusal_requires_both_originals_zero_service_and_unchanged_files(self):
         check = runpy.run_path(str(HARNESS))["handoff_refusal_ledger_stage"]
         scope = check.__globals__
-        outdir, database = Path("/fixture/out"), Path("/fixture/provider/ledger.sqlite")
-        profile = scope["canonical_line"]({"serviceStore": {"databasePath": str(database)}})[:-1]
+        outdir = Path("/fixture/out")
+        payer, database, spending, intake = (Path("/fixture") / name for name in
+                                              ("payer.sqlite", "ledger.sqlite", "spending.sqlite", "intake.sqlite"))
+        line = scope["canonical_line"]
+        profile = line({"serviceStore": {"databasePath": str(database)}, "intakeStore": {"databasePath": str(intake)}})[:-1]
+        data = {name: b"declared fixture" for name in scope["PROVIDER_INPUT"]}
+        data.update(providerProfile=profile,
+                    recoveryProfile=line({"payerOptions": {"databasePath": str(payer)},
+                                          "backendOptions": {"databasePath": str(database)}}),
+                    signerProfile=line({"spendingFile": {"storageProfile": {"databasePath": str(spending)}}}))
+        expectation = dict(transactionHash="1" * 64, fundingCheckpointSha256="2" * 64,
+                           purchaseRequirementsSha256="3" * 64, paymentPayloadSha256="4" * 64)
         runtime = scope["pin"](b"declared runtime")
         selection = [scope["pin"](b"declared source")]
         stage_name = scope["HANDOFF_REFUSAL_LEDGER_STAGE"]
-        receipt = dict(version=1, status="HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED", profilePin=scope["pin"](profile),
-                       revision=2, offers=1, grants=0, requests=0, executions=0, atomicSnapshot=True,
-                       storeCloseReturned=True, authority="NONE", physicalRelease="NOT_ESTABLISHED",
-                       ledgerDigest="a" * 64, executionDigest="b" * 64)
-        identity = (((1, 2, 3), None),)
-        for case in ("match", "foreign profile", "new grant", "write drift", "unknown close"):
+        receipt = dict(
+            version=2, snapshotAtomicAcrossStores=False,
+            ledger=dict(version=1, status="HANDOFF_REFUSAL_PROVIDER_LEDGER_MATCHED", profilePin=scope["pin"](profile),
+                        revision=2, offers=1, grants=0, requests=0, executions=0, atomicSnapshot=True,
+                        storeCloseReturned=True, authority="NONE", physicalRelease="NOT_ESTABLISHED",
+                        ledgerDigest="a" * 64, executionDigest="b" * 64),
+            providerIntake=dict(status="PROVIDER_ORIGINAL_INTAKE_MATCHED", originals=1, transactionHash="1" * 64,
+                                boundRowDigest="sha256:" + "c" * 64, officialRecordSha256="d" * 64,
+                                officialPhase="SETTLED", purchaseRequirementsSha256="3" * 64,
+                                paymentPayloadSha256="4" * 64, atomicSnapshot=True, storeCloseReturned=True, authority="NONE"),
+            payerFunding=dict(status="HANDOFF_REFUSAL_PAYER_FUNDING_MATCHED", localStatus="BOUND", revision=3,
+                              paymentHash="1" * 64, fundingCheckpointSha256="2" * 64, serviceRecordsAbsent=True,
+                              ambiguityLatched=False, storeCloseObserved=True, authority="NONE"),
+        )
+        identity = tuple(((1, index, 3), None) for index in range(4))
+        mutations = {
+            "match": (), "write drift": (), "legacy ledger only": (),
+            "foreign profile": ("ledger", "profilePin", scope["pin"](b"another profile")),
+            "new grant": ("ledger", "grants", 1),
+            "unknown ledger close": ("ledger", "storeCloseReturned", False),
+            "different provider transaction": ("providerIntake", "transactionHash", "f" * 64),
+            "different payer checkpoint": ("payerFunding", "fundingCheckpointSha256", "e" * 64),
+            "payer service records": ("payerFunding", "serviceRecordsAbsent", False),
+            "payer outcome unknown": ("payerFunding", "localStatus", "OUTCOME_UNKNOWN"),
+            "additional payer transition": ("payerFunding", "revision", 5),
+            "unknown payer close": ("payerFunding", "storeCloseObserved", False),
+        }
+        for case, mutation in mutations.items():
             with self.subTest(case=case):
-                selected = dict(receipt)
-                if case == "foreign profile":
-                    selected["profilePin"] = scope["pin"](b"another profile")
-                if case == "new grant":
-                    selected["grants"] = 1
-                if case == "unknown close":
-                    selected["storeCloseReturned"] = False
-                ident = Mock(side_effect=(identity, () if case == "write drift" else identity))
-                read = Mock(return_value=scope["canonical_line"](selected))
+                selected = json.loads(line(receipt))
+                if mutation:
+                    section, key, value = mutation
+                    selected[section][key] = value
+                if case == "legacy ledger only":
+                    selected = selected["ledger"]
+                changed = identity[:-1] + (((1, 9, 3), None),)
+                ident = Mock(side_effect=(identity, changed if case == "write drift" else identity))
+                read = Mock(return_value=line(selected))
                 run, verify = Mock(), Mock()
                 ports = {"bounded_stage": run, "checked": read, "verify_sources": verify,
                          "recovery_file_identities": ident, "binary_pin": Mock(return_value=runtime),
                          "time": SimpleNamespace(monotonic=lambda: 0)}
-                arguments = (Path("/node"), Path("/repo"), outdir, profile, 5, {}, runtime, selection)
+                arguments = (Path("/node"), Path("/repo"), outdir, data, 5, {}, runtime, selection, expectation)
                 with patch.dict(scope, ports):
                     if case == "match":
                         self.assertEqual(check(*arguments), receipt)
@@ -652,9 +684,9 @@ class ExchangeTests(unittest.TestCase):
                             check(*arguments)
                 verify.assert_called_once_with(Path("/repo"), selection)
                 run.assert_called_once_with(Path("/node"), Path("/repo"), outdir,
-                                            scope["canonical_line"]({"providerProfile": profile.decode()}), 5, {}, stage_name)
+                                            line({name: content.decode() for name, content in data.items()}), 5, {}, stage_name)
                 read.assert_called_once_with(outdir / (stage_name + ".stdout.private.json"), 4096, True)
-                self.assertTrue(all(call.args == ((database,),) for call in ident.call_args_list))
+                self.assertTrue(all(call.args == ((payer, database, spending, intake),) for call in ident.call_args_list))
 
     def test_ledger_observation_requires_complete_and_selected_recovery_evidence(self):
         scope = runpy.run_path(str(HARNESS))

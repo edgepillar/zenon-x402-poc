@@ -36,11 +36,8 @@ function json(value, cap = 1048576, canonical = true) {
 }
 function state(token) { if (token === null || typeof token !== 'object' || types.isProxy(token) || !STATES.has(token)) fail(); return STATES.get(token); }
 
-export function captureApiCreditHandoffRefusalLedgerProbeEnvelope(input) {
+export function captureApiCreditHandoffRefusalLedger(providerProfile) {
   if (arguments.length !== 1) fail();
-  const { version, maximumOpenMs, selection } = record(input, ['version', 'maximumOpenMs', 'selection']);
-  if (version !== 1 || !Number.isSafeInteger(maximumOpenMs) || maximumOpenMs < 1 || maximumOpenMs > 120000) fail();
-  const { providerProfile } = record(selection, ['providerProfile']);
   const provider = readIssuedProviderOperatorBootstrap(decodeIssuedProviderOperatorBootstrap(providerProfile));
   if (provider.providerBootstrapVersion !== 3 || provider.applicationMode !== 'FRESH'
       || provider.funding.pendingObservationMode !== 'JOURNAL_ONLY') fail();
@@ -56,7 +53,7 @@ export function captureApiCreditHandoffRefusalLedgerProbeEnvelope(input) {
   const profilePin = F({ bytes: Buffer.byteLength(providerProfile), sha256: createHash('sha256').update(providerProfile).digest('hex') });
   const token = F({ options: provider.serviceStore });
   REFUSAL_LEDGERS.set(token, { ledger, execution, revision, profilePin, readEntered: false });
-  return F({ selection: token, maximumOpenMs });
+  return token;
 }
 
 /** Explicit V2 fixture: retain the complete existing 106-command preflight and

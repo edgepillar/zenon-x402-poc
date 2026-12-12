@@ -15,7 +15,7 @@ import { createApiCreditLinuxAcceptanceDataFixture } from './api-credit-linux-ac
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { captureApiCreditLedgerAcceptanceSelection as select, apiCreditLedgerProbeOptions as options,
   verifyApiCreditAcceptanceLedger as verify, readApiCreditAcceptanceLedger as read,
-  captureApiCreditHandoffRefusalLedgerProbeEnvelope as selectRefusal, readApiCreditHandoffRefusalLedger as readRefusal,
+  captureApiCreditHandoffRefusalLedger as selectRefusal, readApiCreditHandoffRefusalLedger as readRefusal,
   readApiCreditAcceptancePayerHistory as readPayer } from './api-credit-linux-ledger-contract.mjs';
 
 const F = Object.freeze, checks = [], clone = v => JSON.parse(JSON.stringify(v));
@@ -279,9 +279,7 @@ check('handoff refusal requires the selected fresh ledger after offer and execut
   const state = model.exportState(), execution = createServiceCreditExecutionContract(provider.executionSetup);
   const ledger = canonicalJson(envelope(state, 2));
   const executions = canonicalJson({ revision: 2, executionState: execution });
-  const inputEnvelope = { version: 1, maximumOpenMs: 12000, selection: { providerProfile: input.providerProfile } };
-  const { selection, maximumOpenMs } = selectRefusal(inputEnvelope);
-  assert.equal(maximumOpenMs, 12000);
+  const selection = selectRefusal(input.providerProfile);
   assert.deepEqual(selection.options, provider.serviceStore);
 
   const observed = ports({ before: ledger, execution: executions });
@@ -305,11 +303,11 @@ check('handoff refusal requires the selected fresh ledger after offer and execut
   ];
   for (const [before, after] of differences) {
     const sample = ports({ before, execution: after });
-    assert.throws(() => readRefusal(selectRefusal(inputEnvelope).selection, sample.value));
+    assert.throws(() => readRefusal(selectRefusal(input.providerProfile), sample.value));
     assert.deepEqual(sample.trace, ['snapshot', 'close']);
   }
   const closeUnknown = ports({ before: ledger, execution: executions }, { close() { return false; } });
-  assert.throws(() => readRefusal(selectRefusal(inputEnvelope).selection, closeUnknown.value));
+  assert.throws(() => readRefusal(selectRefusal(input.providerProfile), closeUnknown.value));
 });
 check('copied-tokens-and-proxy-callbacks-cannot-acquire-a-store-read', async () => {
   const r = await fixture(), p = ports(r); assert.throws(() => options({ ...r.token })); assert.throws(() => read(F({ ...r.token }), p.value));

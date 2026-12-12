@@ -14,6 +14,10 @@ import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-or
 import { inspectOfficialFundingPostCustodyRecord } from '../src/official-funding-post-custody-record.js';
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
 import { decodeB64Json } from '../src/x402-wire.js';
+import { decodeApiCreditFundingInspectionProfile, consumeApiCreditFundingInspectionProfile,
+  releaseApiCreditFundingInspectionProfile } from '../src/api-credit-funding-inspection-profile.js';
+import { runApiCreditFundingSnapshotInspection } from '../src/api-credit-funding-inspection-owner.js';
+import { captureApiCreditHandoffRefusalLedger } from './api-credit-linux-ledger-contract.mjs';
 import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-signer-contract.mjs';
 
 const F=Object.freeze,STATES=new WeakMap();
@@ -137,19 +141,25 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       buyerReadRoutesIsolation:'NOT_ESTABLISHED',nativeFixtureAcceptance:'NOT_ESTABLISHED',
       selectedBuyerReadProfile:run.operatorBootstrapVersion===3?'LOOPBACK_QUALIFICATION_V1':'PUBLIC_PINNED_READS',
       buyerPublicReadFallback:false,publicReadRoutePolicyChanged:false});
-    const token=F({providerAcceptanceVersion:1,summary});STATES.set(token,{plan,signer,intake});return token;
+    const token=F({providerAcceptanceVersion:1,summary});
+    STATES.set(token,{plan,signer,intake,providerProfile:c.providerProfile,originalPayment:commands[3].input.originalPayment,
+      payerOptions:JSON.parse(c.recoveryProfile).payerOptions,payerReadEntered:false});
+    return token;
   }catch{fail(stage);}
 }
 export function apiCreditProviderAcceptancePlan(token){if(arguments.length!==1)fail();return state(token).plan;}
 export function apiCreditProviderAcceptanceSignerSelection(token){if(arguments.length!==1)fail();return state(token).signer;}
 
 /** Rebuild the same provider-bound selection before any ledger acquisition. */
-export function captureApiCreditProviderLedgerProbeEnvelope(input) {
-  if (arguments.length !== 1) fail();
+export function captureApiCreditProviderLedgerProbeEnvelope(input, handoffRefusal = false) {
+  if (arguments.length < 1 || arguments.length > 2 || typeof handoffRefusal !== 'boolean') fail();
   const { version, maximumOpenMs, selection } = fields(input, ['version', 'maximumOpenMs', 'selection']);
   if (version !== 1 || !Number.isSafeInteger(maximumOpenMs) || maximumOpenMs < 1 || maximumOpenMs > 120000) fail();
   const provider = captureApiCreditProviderAcceptanceSelection(selection);
-  return F({ maximumOpenMs, provider, selection: apiCreditProviderAcceptanceSignerSelection(provider) });
+  const ledgerSelection = handoffRefusal
+    ? captureApiCreditHandoffRefusalLedger(state(provider).providerProfile)
+    : apiCreditProviderAcceptanceSignerSelection(provider);
+  return F({ maximumOpenMs, provider, selection: ledgerSelection });
 }
 
 /** Project history after the selected intake reader has returned and closed. */
@@ -174,4 +184,42 @@ export function readApiCreditProviderAcceptanceIntake(token, readSnapshot) {
     purchaseRequirementsSha256: checkpoint.digests.paymentRequirements,
     paymentPayloadSha256: checkpoint.digests.paymentPayload,
     atomicSnapshot: true, storeCloseReturned: true, authority: 'NONE' });
+}
+
+/** The refused handoff must retain the exact BOUND original and no service history. */
+export function readApiCreditHandoffRefusalPayerFunding(token, readSnapshot, requireOpening) {
+  if (arguments.length !== 3 || typeof readSnapshot !== 'function' || types.isProxy(readSnapshot)
+      || !Object.isFrozen(readSnapshot)) fail('REFUSAL_PAYER');
+  const selected = state(token);
+  if (selected.payerReadEntered) fail('REFUSAL_PAYER');
+  selected.payerReadEntered = true;
+  const { databasePath, allowedRoot, custodyPolicy } = selected.payerOptions;
+  const profile = decodeApiCreditFundingInspectionProfile(canonicalJson({
+    fundingInspectionVersion: 1, originalPayment: selected.originalPayment,
+    payerOptions: { databasePath, allowedRoot, custodyPolicy },
+  }));
+  let serviceRecordsAbsent;
+  try {
+    const observed = runApiCreditFundingSnapshotInspection(F({
+      profile: consumeApiCreditFundingInspectionProfile(profile), requireOpening,
+      readSnapshot: F(options => {
+        const receipt = readSnapshot(F({ databasePath: options.databasePath, allowedRoot: options.allowedRoot,
+          resourceUrl: options.fundingResourceUrl, custodyPolicy: options.custodyPolicy }));
+        // Let the existing inspection owner validate and retain unsupported receipts.
+        if (receipt !== null && typeof receipt === 'object' && !types.isProxy(receipt)) {
+          serviceRecordsAbsent = Object.getOwnPropertyDescriptor(receipt, 'serviceRecordsAbsent')?.value;
+        }
+        return receipt;
+      }),
+    }));
+    // The selected fresh prefix writes PREPARED, ATTEMPT_FENCED and BOUND once.
+    if (observed.localStatus !== 'BOUND' || observed.revision !== 3
+        || observed.ambiguityLatched || serviceRecordsAbsent !== true) fail('REFUSAL_PAYER');
+    return F({ status: 'HANDOFF_REFUSAL_PAYER_FUNDING_MATCHED', localStatus: observed.localStatus,
+      revision: observed.revision, paymentHash: observed.paymentHash, fundingCheckpointSha256: profile.checkpointDigest,
+      serviceRecordsAbsent, ambiguityLatched: observed.ambiguityLatched, storeCloseObserved: observed.storeCloseObserved,
+      authority: observed.authority });
+  } finally {
+    releaseApiCreditFundingInspectionProfile(profile);
+  }
 }
