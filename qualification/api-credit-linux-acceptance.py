@@ -41,7 +41,8 @@ NEGATIVE_REPLY = "qualification/api-credit-linux-negative-reply.mjs"
 NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
-NEGATIVE_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation", "negativeProfile")
+PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation")
+NEGATIVE_INPUT = PROVIDER_INPUT + ("negativeProfile",)
 
 
 def canonical_line(value):
@@ -302,20 +303,35 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                 write_json(report_file, report)
 
 
-def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expected_node, source_pins, selection_digest, budget_selection_digest):
+def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expected_node, source_pins, expectation):
     verify_sources(repo, source_pins); require(binary_pin(node) == expected_node)
     bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
     observed = json.loads(checked(outdir / (stage + ".stdout.private.json"), 4096, True))
-    require(observed["version"] == 4 and observed["status"] == "LEDGER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
-            and observed["selectionDigest"] == selection_digest and observed["snapshotAtomicAcrossStores"] is False
-            and observed["authority"] == "NONE")
+    selection_digest = expectation["signerSelectionDigest"]
+    require(observed["version"] == 5 and observed["status"] == "LEDGER_INTAKE_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
+            and observed["selectionDigest"] == selection_digest
+            and observed["providerSelectionDigest"] == expectation["providerSelectionDigest"]
+            and observed["snapshotAtomicAcrossStores"] is False and observed["authority"] == "NONE")
+    intake = observed["providerIntake"]
+    require(type(intake) is dict and set(intake) == {"status", "originals", "transactionHash", "boundRowDigest",
+            "officialRecordSha256", "officialPhase", "purchaseRequirementsSha256", "paymentPayloadSha256",
+            "atomicSnapshot", "storeCloseReturned", "authority"})
+    require(intake["status"] == "PROVIDER_ORIGINAL_INTAKE_MATCHED" and type(intake["originals"]) is int
+            and intake["originals"] == 1 and intake["officialPhase"] == "SETTLED"
+            and intake["transactionHash"] == expectation["transactionHash"]
+            and intake["purchaseRequirementsSha256"] == expectation["purchaseRequirementsSha256"]
+            and intake["paymentPayloadSha256"] == expectation["paymentPayloadSha256"]
+            and intake["atomicSnapshot"] is True and intake["storeCloseReturned"] is True
+            and intake["authority"] == "NONE"
+            and type(intake["boundRowDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", intake["boundRowDigest"])
+            and type(intake["officialRecordSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", intake["officialRecordSha256"]))
     ledger = observed["ledger"]; spending = observed["spending"]
     require(ledger["status"] == "LEDGER_OBSERVATION_MATCHED" and ledger["storeCloseReturned"] is True
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
             and ledger["requests"] == ledger["successfulExecutions"] == 100
             and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True)
     require(spending["status"] == "SPENDING_OBSERVATION_MATCHED" and spending["selectionDigest"] == selection_digest
-            and spending["budgetSelectionDigest"] == budget_selection_digest
+            and spending["budgetSelectionDigest"] == expectation["budgetSelectionDigest"]
             and spending["storeCloseReturned"] is True and spending["authority"] == "NONE"
             and spending["records"] == spending["spent"] == 1 and spending["unresolved"] == 0
             and spending["physicalRelease"] == "NOT_ESTABLISHED" and spending["atomicSnapshot"] is False
@@ -750,24 +766,31 @@ def main():
         tls[:] = b"\0" * len(tls)
         provider.dispose()
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
-    base_payload = json.dumps({k: data[k].decode("utf-8") for k in BASE_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
-    before = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-before",
-                          expected_node, manifest["sourcePins"], preflight["signerSelectionDigest"], preflight["budgetSelectionDigest"])
+    ledger_payload = json.dumps({k: data[k].decode("utf-8") for k in PROVIDER_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
+    original_pins = json.loads(data["commands"].splitlines()[3])["input"]["originalPayment"]["expectedPins"]
+    ledger_expectation = dict(signerSelectionDigest=preflight["signerSelectionDigest"],
+                              providerSelectionDigest=preflight["providerSelectionDigest"],
+                              budgetSelectionDigest=preflight["budgetSelectionDigest"],
+                              transactionHash=original_pins["binding"]["paymentHash"],
+                              purchaseRequirementsSha256=original_pins["digests"]["paymentRequirements"],
+                              paymentPayloadSha256=original_pins["digests"]["paymentPayload"])
+    before = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-before",
+                          expected_node, manifest["sourcePins"], ledger_expectation)
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
     recovery = exchange(node, repo, outdir, "recovery", data["recoveryProfile"], None, [],
                         [data["recoveryReply"]], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
-    after = ledger_stage(node, repo, outdir, base_payload, deadline, environment, "ledger-after",
-                         expected_node, manifest["sourcePins"], preflight["signerSelectionDigest"], preflight["budgetSelectionDigest"])
+    after = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-after",
+                         expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after)
-    save(outdir / "result.private.json", {"version": 7, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
-         "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerSpendingAndSignerObservation": after,
+    save(outdir / "result.private.json", {"version": 8, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
+         "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakeSpendingAndSignerObservation": after,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,
          "changedOfferAcceptance": "NOT_ESTABLISHED", "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
          "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED"})
-    print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
+    print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
 
 
 if __name__ == "__main__":

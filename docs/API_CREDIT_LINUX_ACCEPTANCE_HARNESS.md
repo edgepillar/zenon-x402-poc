@@ -15,7 +15,7 @@ and the normal fresh-process original-result read. Full G1 additionally
 requires the actual accepted native run, changed-offer/different-payment and concurrency evidence. G2 still requires
 its specified interruption cutpoints, signer loss,
 stale-owner and physical release or controlled HELD observations. Both gates
-remain OPEN; a `PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED` report is insufficient
+remain OPEN; a `PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED` report is insufficient
 to close them by itself.
 
 ## Exact scenario
@@ -104,7 +104,17 @@ cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
 No claimed request count is substituted for those persisted records.
 
-The same probe process then opens the existing payer spending file using the
+After service ledger closure, the same probe opens the selected stopped
+provider intake read-only. Any SQLite sidecar or file generation change
+refuses the observation. One transaction reads the original BOUND row and its
+retained official outcome. Both are compared against the independently
+selected buyer checkpoint, including the purchase requirements, payment
+payload and transaction identity. The reader checks closure before returning.
+If rollback or close is uncertain, the process holds the handle and refuses
+another acquisition by path or file identity. The parent compares the two
+complete observations across fresh-process recovery.
+
+The probe subsequently opens the existing payer spending file using the
 actual four-table grant-recovery owner used by the product. It derives the
 OPEN_EXISTING profile from the independently declared CREATE_NEW selection:
 the same account, policy, store/owner identity, epoch one, device, private root
@@ -235,7 +245,7 @@ preflight, journal initialization, provider lifetime, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider
 command/execution/start/close allowances do not renew this parent deadline.
-Immediately before each ledger probe launch, the parent wraps the seven selected
+Immediately before each ledger probe launch, the parent wraps the ten selected
 text inputs with a remaining opening allowance in milliseconds. The negative
 probe receives the eleven preflight texts and the same remaining-allowance form.
 The fixed ledger probe
@@ -317,7 +327,7 @@ the sequence; the token cannot retry, resume or create a fourth request.
 
 The parent drains the same provider's control output while the probe runs. It
 then requires the existing explicit provider CLOSE/EOF/zero-exit barrier. Both
-existing ledger/spending/signer probes remain: one before fresh keyless recovery
+ledger/intake/spending/signer probes remain: one before fresh keyless recovery
 and one afterward. The existing whole-original ledger verifier still requires
 one grant, exactly 100 original successful requests/executions, 100 consumed
 units, no held units and the original remaining balance. Thus these negatives

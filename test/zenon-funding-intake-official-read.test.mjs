@@ -4,15 +4,16 @@ import { test } from 'node:test';
 
 const intakeUrl = new URL('../src/service-credit-zenon-funding-intake-sqlite-store.js', import.meta.url).href;
 const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
-  export const file = { inode: 2n };
+  export const file = { inode: 2n, mtime: 1n, sidecars: [] };
   export const constants = {};
   export const realpathSync = path => path;
-  export const readdirSync = () => ['intake.sqlite'];
+  export const readdirSync = () => ['intake.sqlite', ...file.sidecars];
   export function lstatSync(path) {
     const directory = path === '/declared';
     return {
       dev: 1n, ino: directory ? 1n : file.inode, uid: BigInt(process.getuid()),
       mode: directory ? 0o700n : 0o600n, nlink: 1n,
+      size: 4096n, mtimeNs: file.mtime, ctimeNs: 1n,
       isDirectory: () => directory, isFile: () => !directory, isSymbolicLink: () => false,
     };
   }
@@ -22,10 +23,17 @@ const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
     unavailable as fsyncSync, unavailable as openSync,
   };
 `);
+const databasePortUrl = 'data:text/javascript,' + encodeURIComponent(`
+  export const databasePort = {};
+  export class DatabaseSync {
+    constructor(path, options) { return databasePort.open(path, options); }
+    get isOpen() { return this.observeOpen(); }
+  }
+`);
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'node:sqlite') {
-      return { url: 'data:text/javascript,export class DatabaseSync {}', shortCircuit: true };
+      return { url: databasePortUrl, shortCircuit: true };
     }
     if (specifier === 'node:fs' && context.parentURL === intakeUrl) {
       return { url: filePortUrl, shortCircuit: true };
@@ -40,6 +48,7 @@ try {
   hooks.deregister();
 }
 const { file } = await import(filePortUrl);
+const { databasePort } = await import(databasePortUrl);
 const configuration = { databasePath: '/declared/intake.sqlite', allowedRoot: '/declared', ledgerDomain: 'synthetic.intake' };
 const selection = { offerId: 'offer.synthetic', offerVersion: 1, holderId: 'holder.synthetic', capabilityCommitment: 'sha256:' + 'a'.repeat(64) };
 
@@ -120,4 +129,163 @@ test('official history never reads through the same connection while a write is 
   assert.throws(custody.read, expected);
   assert.throws(() => store.readBoundOfficialSnapshot(), expected);
   assert.deepEqual(trace, []);
+});
+
+const stoppedConfiguration = { ...configuration, maxChallenges: 1 };
+function withStoppedDatabase(options, run) {
+  const trace = [];
+  const settings = {
+    journal_mode: 'delete', busy_timeout: 5000, foreign_keys: 1, trusted_schema: 0,
+    recursive_triggers: 0, query_only: options.queryOnly ?? 1,
+    page_size: 4096, page_count: options.pageCount ?? 1, user_version: 1, application_id: 0,
+  };
+  databasePort.open = (path, openOptions) => {
+    trace.push(['open', path, openOptions.readOnly]);
+    options.open?.();
+    let opened = true;
+    let transaction = false;
+    return {
+      get isTransaction() { return transaction; },
+      exec(sql) {
+        trace.push(sql);
+        if (sql === 'ROLLBACK' && options.rollbackFails) throw Error('declared rollback failure');
+        if (sql === 'BEGIN') transaction = true;
+        else if (sql === 'COMMIT' || sql === 'ROLLBACK') transaction = false;
+      },
+      prepare(sql) {
+        trace.push(sql);
+        const setting = sql.slice('PRAGMA '.length);
+        assert.ok(Object.hasOwn(settings, setting), sql);
+        return { get: () => ({ [setting === 'busy_timeout' ? 'timeout' : setting]: settings[setting] }) };
+      },
+      close() {
+        trace.push('close');
+        const receipt = options.close?.();
+        if (!options.remainsOpen) opened = false;
+        return receipt;
+      },
+      observeOpen() { trace.push('isOpen'); return options.observeOpen ? options.observeOpen() : opened; },
+    };
+  };
+  try {
+    run(trace);
+  } finally {
+    delete databasePort.open;
+    file.inode = 2n;
+    file.mtime = 1n;
+    file.sidecars = [];
+  }
+}
+
+test('a stopped inspection refuses any SQLite sidecar before it opens a connection', () => {
+  withStoppedDatabase({}, trace => {
+    for (const suffix of ['-journal', '-shm', '-other']) {
+      file.sidecars = ['intake.sqlite' + suffix];
+      assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_UNEXPECTED_SIDECAR' });
+    }
+    assert.deepEqual(trace, []);
+  });
+});
+
+test('a stopped inspection opens read-only and closes after refusing a foreign profile', () => {
+  withStoppedDatabase({}, trace => {
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED' });
+    assert.deepEqual(trace[0], ['open', stoppedConfiguration.databasePath, true]);
+    assert.deepEqual(trace.slice(trace.indexOf('PRAGMA query_only')), [
+      'PRAGMA query_only', 'BEGIN', 'PRAGMA page_size', 'PRAGMA page_count',
+      'PRAGMA user_version', 'PRAGMA application_id', 'ROLLBACK', 'close', 'isOpen',
+    ]);
+    assert.ok(trace.includes('PRAGMA query_only = ON'));
+    assert.ok(!trace.some(sql => typeof sql === 'string' && /^(BEGIN IMMEDIATE|PRAGMA (journal_mode|synchronous|fullfsync|max_page_count) = )/u.test(sql)));
+  });
+});
+
+test('a stopped inspection refuses missing read-only protection and an oversized file', () => {
+  withStoppedDatabase({ queryOnly: 0 }, trace => {
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED' });
+    assert.ok(!trace.includes('BEGIN'));
+    assert.deepEqual(trace.slice(-2), ['close', 'isOpen']);
+  });
+  withStoppedDatabase({ pageCount: 1025 }, trace => {
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED' });
+    assert.deepEqual(trace.slice(-4), ['PRAGMA page_count', 'ROLLBACK', 'close', 'isOpen']);
+  });
+});
+
+test('a stopped inspection closes on file generation drift before releasing its ownership', () => {
+  withStoppedDatabase({ open() { file.mtime = 2n; } }, trace => {
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE' });
+    assert.equal(trace.length, 3);
+    assert.deepEqual(trace.slice(-2), ['close', 'isOpen']);
+  });
+});
+
+test('an in-progress stopped inspection refuses another opener until its close is observed', () => {
+  withStoppedDatabase({
+    open() {
+      for (const open of [intake.readExistingZenonFundingIntakeOfficialSnapshot,
+        intake.openZenonFundingIntakeOfficialCustodySqliteStore]) {
+        assert.throws(() => open(stoppedConfiguration), { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' });
+      }
+    },
+  }, trace => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED' });
+    }
+    assert.equal(trace.filter(event => Array.isArray(event)).length, 2);
+    assert.equal(trace.filter(event => event === 'isOpen').length, 2);
+  });
+});
+
+test('uncertain stopped intake close quarantines the path and original file identity', () => {
+  const cases = [
+    ['throws', { close() { throw Error('declared close failure'); } }],
+    ['opaque', { close() { return { get then() { assert.fail('opaque close was inspected'); } }; } }],
+    ['open', { remainsOpen: true }],
+    ['inspection', { observeOpen() { throw Error('declared state failure'); } }],
+  ];
+  for (const [index, [name, options]] of cases.entries()) {
+    const selected = { ...stoppedConfiguration, databasePath: '/declared/held-' + name + '.sqlite' };
+    withStoppedDatabase(options, trace => {
+      file.inode = BigInt(index + 10);
+      assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(selected),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED' }, name);
+      const renamed = { ...selected, databasePath: '/declared/renamed.sqlite' };
+      assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(renamed),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' });
+      assert.throws(() => intake.openZenonFundingIntakeOfficialCustodySqliteStore(renamed),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' });
+      file.inode = 20n;
+      assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(selected),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' });
+      assert.throws(() => intake.createZenonFundingIntakeOfficialCustodySqliteStore(selected),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' });
+      assert.equal(trace.filter(event => Array.isArray(event)).length, 1);
+      assert.equal(trace.filter(event => event === 'close').length, 1);
+    });
+  }
+  withStoppedDatabase({}, trace => {
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED' });
+    assert.equal(trace.filter(event => event === 'close').length, 1);
+  });
+});
+
+test('failed rollback holds the read-only intake without closing or reopening it', () => {
+  const config = { ...stoppedConfiguration, databasePath: '/declared/active-rollback.sqlite' };
+  withStoppedDatabase({ rollbackFails: true }, trace => {
+    file.inode = 41n;
+    assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(config),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED' });
+    assert.throws(() => intake.openZenonFundingIntakeOfficialCustodySqliteStore(config),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' });
+    assert.equal(trace.filter(event => event === 'ROLLBACK').length, 1);
+    assert.equal(trace.includes('close'), false);
+  });
 });
