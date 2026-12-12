@@ -270,6 +270,8 @@ class ExchangeTests(unittest.TestCase):
         payer, service, intake = (str(store_root / name) for name in
                                   ("payer.sqlite", "service.sqlite", "intake.sqlite"))
         observer = store_root / "observers"
+        observer_name = "funding-observer-" + "a" * 64 + ".sqlite"
+        activation = {"argument": {"observerFileName": observer_name}}
         private_directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700,
                                             st_uid=select.__globals__["os"].getuid(), st_dev=7)
         provider = {"serviceStore": {"databasePath": service, "allowedRoot": str(store_root)},
@@ -292,13 +294,36 @@ class ExchangeTests(unittest.TestCase):
         def fixture():
             return {name: json.dumps(profile).encode() for name, profile in (
                 ("runProfile", run), ("providerProfile", provider), ("recoveryProfile", recovery),
+                ("providerActivation", activation),
                 ("signerProfile", {"spendingFile": run["spendingFile"]}),
                 ("providerJournalProfile", {"journal": provider["journal"], "expectedDevice": "7"}),
             )}
 
         with patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
                 patch.object(Path, "iterdir", autospec=True, side_effect=lambda path: iter(children.get(path, ()))):
-            self.assertEqual(select(scratch, fixture()), tuple(map(Path, (payer, spending, service, intake))))
+            expected = tuple(map(Path, (payer, spending, service, intake, observer / observer_name)))
+            self.assertEqual(select(scratch, fixture()), expected)
+            for name in ("other.sqlite", "../" + observer_name, observer_name + "-journal", observer_name.upper()):
+                with self.subTest(name=name), patch.dict(activation["argument"], observerFileName=name), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            for owner in (payer, intake):
+                children[store_root] = (Path(owner + "-history"),)
+                with self.subTest(owner=owner), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+                children[store_root] = (Path(owner + ".nearby"),)
+                self.assertEqual(select(scratch, fixture()), expected)
+                del children[store_root]
+                with patch.dict(provider["journal"], directory=owner + "-data"), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            with patch.dict(provider["intakeStore"], databasePath=payer + "-pending"), self.assertRaises(ValueError):
+                select(scratch, fixture())
+            with patch.dict(provider["intakeStore"], allowedRoot=str(observer)):
+                for name in (observer_name, observer_name + "-other", "funding", "funding-observer"):
+                    with self.subTest(name=name), patch.dict(provider["intakeStore"], databasePath=str(observer / name)), \
+                            self.assertRaises(ValueError):
+                        select(scratch, fixture())
+                with patch.dict(provider["intakeStore"], databasePath=str(observer / "intake.sqlite")):
+                    self.assertEqual(select(scratch, fixture())[-1], observer / observer_name)
             del existing[spending_root]
             with self.assertRaises(ValueError):
                 select(scratch, fixture())
@@ -343,7 +368,7 @@ class ExchangeTests(unittest.TestCase):
         observe = runpy.run_path(str(HARNESS))["recovery_file_identities"]
         os_port = observe.__globals__["os"]
         scratch = Path("/owned")
-        paths = tuple(scratch / name for name in ("payer", "spending", "service", "intake"))
+        paths = tuple(scratch / name for name in ("payer", "spending", "service", "intake", "observer"))
         directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)
         files = {path: SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=os_port.getuid(), st_nlink=1,
                                        st_dev=1, st_ino=index, st_mtime_ns=100, st_ctime_ns=200, st_size=4096)
@@ -357,9 +382,17 @@ class ExchangeTests(unittest.TestCase):
                 raise FileNotFoundError(path)
             return files[path]
 
-        with patch.object(Path, "lstat", autospec=True, side_effect=lstat), patch.object(os_port, "open") as opened:
+        with patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
+                patch.object(Path, "iterdir", autospec=True, side_effect=lambda path: iter(files)), \
+                patch.object(os_port, "open") as opened:
             baseline = observe(paths)
             self.assertEqual(observe(paths), baseline)
+            with self.assertRaises(ValueError):
+                observe(paths[:-1])
+            for database in (paths[0], paths[3], paths[4]):
+                reserved = database.with_name(database.name + "-backup")
+                with self.subTest(database=database), patch.dict(files, {reserved: directory}), self.assertRaises(ValueError):
+                    observe(paths)
             for path in paths:
                 with self.subTest(path=path), patch.object(files[path], "st_ino", 99):
                     self.assertNotEqual(observe(paths), baseline)

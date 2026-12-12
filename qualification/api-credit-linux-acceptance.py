@@ -174,7 +174,16 @@ def optional_lstat(path):
         return None
 
 
+def check_reserved_siblings(database, *, allow_journal):
+    # Payer, intake and observer stores inspect the entire hyphen prefix.
+    prefix = database.name + "-"
+    for entry in database.parent.iterdir():
+        if entry.name.startswith(prefix):
+            require(allow_journal and entry.name == prefix + "journal")
+
+
 def recovery_file_identities(paths):
+    payer, _, _, intake, observer = paths
     uid = os.getuid()
 
     def private_identity(info):
@@ -188,6 +197,8 @@ def recovery_file_identities(paths):
         for ancestor in reversed(path.parents):
             require(stat.S_ISDIR(ancestor.lstat().st_mode))
         database = private_identity(path.lstat())
+        if path in (payer, intake, observer):
+            check_reserved_siblings(path, allow_journal=True)
         journal_info = optional_lstat(path.with_name(path.name + "-journal"))
         journal = None if journal_info is None else private_identity(journal_info)
         require(journal is None or journal[0] == database[0])
@@ -419,6 +430,10 @@ def fixture_paths(scratch, data):
     observer_root = Path(observer_text)
     require(observer_root.is_absolute() and scratch in observer_root.parents
             and ".." not in observer_root.parts and str(observer_root) == observer_text)
+    activation = json.loads(data["providerActivation"], object_pairs_hook=unique_json_members)
+    observer_name = activation["argument"]["observerFileName"]
+    require(type(observer_name) is str and re.fullmatch(r"funding-observer-[a-f0-9]{64}\.sqlite", observer_name))
+    observer_database = observer_root / observer_name
     roots = [Path(root) for _, root in selected]
     spending_root = Path(spending["allowedRoot"])
     journal_root = Path(provider["journal"]["allowedRoot"])
@@ -435,7 +450,13 @@ def fixture_paths(scratch, data):
     require(str(directories[spending_root].st_dev) == spending["filePolicy"]["expectedDevice"]
             == journal["expectedDevice"] == str(directories[journal_root].st_dev))
     require(all(next(root.iterdir(), None) is None for root in (spending_root, observer_root)))
-    databases = tuple(Path(path) for path, _ in selected[:-1])
+    # Intake creates the selected observer during funding, after the other
+    # owners have started. Include it in both admission and stopped recovery.
+    databases = tuple(Path(path) for path, _ in selected[:-1]) + (observer_database,)
+    planned = (*databases, Path(journal_directory))
+    for database in (Path(payer["databasePath"]), Path(intake["databasePath"]), observer_database):
+        check_reserved_siblings(database, allow_journal=False)
+        require(not any(str(path).startswith(str(database) + "-") for path in planned))
     storage_names = [path.with_name(path.name + suffix) for path in databases for suffix in ("", *SQLITE_SIDECARS)]
     storage_names.append(Path(journal_directory))
     require(len(set(storage_names)) == len(storage_names)
@@ -1838,9 +1859,10 @@ def main(mark_stage=lambda _stage: None):
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after and recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
     mark_stage("RESULT")
-    save(outdir / "result.private.json", {"version": 17 if retained_funding else 16,
+    save(outdir / "result.private.json", {"version": 19 if retained_funding else 18,
          "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
+         "recoveryDatabaseCount": len(recovery_files),
          "recoveryFileIdentitiesMatched": True, "recoveryRollbackJournalMetadataMatched": True,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakePayerSpendingAndSignerObservation": after,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
