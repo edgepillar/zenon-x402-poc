@@ -252,13 +252,16 @@ payment. The comparison ends at close. Reopening still requires independent
 pins to read the checkpoint. The memory tests cover these decisions and
 do not establish rollback detection across restarts or SQLite durability.
 
-The V6 client reads one request in three transactions. Independent funding
+Both V6 client methods, `readOriginal` and `readOriginalRecoveryState`,
+read one request in three transactions. Independent funding
 reads bracket a single snapshot of the selected original, dispatch intent,
 response and grant quarantine. The client compares all three funding views,
 including for a missing key. A quarantined grant cannot report a clean miss.
 Previously observed funding ambiguity also prevents a clean miss, without
-writing a new custody quarantine. Existing records retain their uncertainty
-fields for inspection.
+writing a new custody quarantine. Both methods remember the same linked
+checksums, so alternating calls cannot hide a lost intent or response.
+`readOriginal` returns only the original record on a hit. Use
+`readOriginalRecoveryState` to inspect the uncertainty fields as well.
 The snapshot omits payment headers and checkpoint bytes. The two funding
 reads do not make the operation atomic across stores. V2 through V5 keep
 their existing read interfaces.

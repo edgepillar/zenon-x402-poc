@@ -1517,7 +1517,52 @@ test('the recorded-result application replays the first of 100 V6 requests witho
   }
 });
 
-test('V6 binds the middle snapshot to both funding reads even when the requested key is absent', async () => {
+test('V6 readOriginal returns only the original after checking the same linked history on hits and misses', async () => {
+  const { owner, key, input, trace, close } = await submissionFixture({ count: 100, observed: true });
+  try {
+    const before = owner.snapshot().counts;
+    assert.throws(() => owner.readOriginal(key, undefined), { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_INVALID_INPUT' });
+    assert.throws(() => owner.readOriginal({ ...key, grantId: 'other' }),
+      { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_FOREIGN_GRANT' });
+    assert.deepEqual(owner.snapshot().counts, before);
+    const original = owner.readOriginal(key);
+    assert.equal(original.originalRequestJson, input.originalRequestJson);
+    assert.equal(Object.isFrozen(original), true);
+    assert.deepEqual(custodyScans(trace), [...oneScan, ...oneScan, ...oneScan]);
+    trace.length = 0;
+    assert.equal(owner.readOriginal({ ...key, requestId: 'absent' }), null);
+    assert.deepEqual(custodyScans(trace), [...oneScan, ...oneScan, ...oneScan]);
+    const { counts } = owner.snapshot();
+    assert.equal(counts.recoverySnapshotReads - before.recoverySnapshotReads, 2);
+    assert.equal(counts.loadReads - before.loadReads, 4);
+    assert.equal(counts.recordReads, before.recordReads);
+    assert.equal(counts.quarantineReads, before.quarantineReads);
+    assert.equal(counts.dispatchCalls + counts.quarantineWrites, 0);
+    assert.deepEqual(owner.readOriginalRecoveryState(key).original, original);
+  } finally { await close(); }
+});
+
+test('V6 readOriginal and full recovery retain the same evidence of prior intent and response', async () => {
+  for (const [first, second] of [['readOriginal', 'readOriginalRecoveryState'],
+    ['readOriginalRecoveryState', 'readOriginal'], ['readOriginal', 'readOriginal']]) {
+    for (const loseIntent of [false, true]) {
+      const { owner, key, rows, calls, close } = await submissionFixture({ observed: true });
+      try {
+        // Observe the pending intent alone so the response witness cannot
+        // explain the refusal when that intent disappears.
+        if (loseIntent) rows.original_response_observations.pop();
+        assert.ok(owner[first](key));
+        if (loseIntent) rows.original_dispatch_intents.pop();
+        else rows.original_response_observations.pop();
+        assert.throws(() => owner[second](key), custodyUnknown);
+        assert.equal(owner.snapshot().counts.quarantineWrites, 1);
+        assert.equal(calls.length, 0);
+      } finally { await close(); }
+    }
+  }
+});
+
+async function checkFundingReads(method) {
   for (const key of [serviceKey, { ...serviceKey, requestId: 'absent' }]) {
     for (const changeAfter of [1, 2]) {
       const { clients, controls, trace } = await fixture();
@@ -1529,7 +1574,7 @@ test('V6 binds the middle snapshot to both funding reads even when the requested
       };
       trace.length = 0;
       try {
-        assert.throws(() => reader.readOriginalRecoveryState(key), custodyUnknown);
+        assert.throws(() => reader[method](key), custodyUnknown);
         // The first scan that sees the changed funding now rolls back
         // inside the store, before the owner can consume that snapshot.
         assert.equal(commits, changeAfter);
@@ -1541,7 +1586,13 @@ test('V6 binds the middle snapshot to both funding reads even when the requested
       } finally { await assert.rejects(reader.close(), childUnknown); }
     }
   }
-});
+}
+
+test('V6 binds the middle snapshot to both funding reads even when the requested key is absent',
+  () => checkFundingReads('readOriginalRecoveryState'));
+
+test('V6 readOriginal withholds both a hit and a miss when funding changes between reads',
+  () => checkFundingReads('readOriginal'));
 
 test('V6 withholds a previously observed response that disappears on the next read', async () => {
   const { clients } = await fixture();
@@ -1563,6 +1614,7 @@ test('V6 grant quarantine cannot return an ordinary miss for a new request', asy
   finally { owner.close(); }
   const reader = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(config));
   try {
+    assert.throws(() => reader.readOriginal({ ...serviceKey, requestId: 'absent' }), custodyUnknown);
     assert.equal(reader.readOriginalRecoveryState(serviceKey).uncertainty.custody, true);
     assert.throws(() => reader.readOriginalRecoveryState({ ...serviceKey, requestId: 'absent' }), custodyUnknown);
     assert.equal(reader.snapshot().client.owner.counts.dispatchCalls, 0);
@@ -1575,6 +1627,8 @@ test('V6 retains historical funding uncertainty on a miss without creating a cus
   const reader = clients.openServiceCreditCustodiedSqliteHttpClientV6(clientOptions(config));
   try {
     trace.length = 0;
+    assert.throws(() => reader.readOriginal({ ...serviceKey, requestId: 'absent' }),
+      { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_FUNDING_AMBIGUITY' });
     const state = reader.readOriginalRecoveryState(serviceKey);
     assert.equal(state.funding.status, 'BOUND');
     assert.equal(state.uncertainty.declaredFundingAmbiguitySeen, true);

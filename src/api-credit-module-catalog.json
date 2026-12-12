@@ -2787,8 +2787,8 @@
     },
     {
       "path": "src/service-credit-custodied-request-owner.js",
-      "bytes": 62404,
-      "sha256": "cd15367097c203d33a25ad08e4e83192f739dd12097c56a99783f64c728d1ada",
+      "bytes": 62715,
+      "sha256": "c1b9e4b48f903d6eb9d0d5ce5a8c0082a6914cc9021e027c59da443f5bab17ea",
       "format": "module"
     },
     {
