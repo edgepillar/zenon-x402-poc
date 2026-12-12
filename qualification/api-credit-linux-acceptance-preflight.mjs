@@ -5,7 +5,9 @@ import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../src/canonical.js';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
-import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
+import {
+  captureServiceCreditOriginalFundingGrantQuery, captureServiceCreditOriginalFundingIdentity,
+} from '../src/service-credit-original-funding-grant.js';
 import {
   parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest,
   verifyZenonFundingProviderAttestationEnvelope,
@@ -67,8 +69,10 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
 
 export async function predictLinuxFixtureGrant(input, nowMs) {
   const keys = ['version', 'authorityRecord', 'purchaseExpectationJson', 'resourceUrl', 'request'];
+  const matchOriginal = input?.version === 2;
+  if (matchOriginal) keys.push('originalFunding');
   if (input === null || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== keys.length
-      || !keys.every(key => Object.hasOwn(input, key)) || input.version !== 1
+      || !keys.every(key => Object.hasOwn(input, key)) || (input.version !== 1 && !matchOriginal)
       || typeof input.purchaseExpectationJson !== 'string' || Buffer.byteLength(input.purchaseExpectationJson) > 16384) {
     throw new TypeError('FIXTURE_GRANT_INPUT');
   }
@@ -78,11 +82,13 @@ export async function predictLinuxFixtureGrant(input, nowMs) {
   if (canonicalJson(purchase) !== input.purchaseExpectationJson || purchase.purchaseExpectationVersion !== 1) {
     throw new TypeError('FIXTURE_PURCHASE');
   }
+  const originalFunding = matchOriginal ? captureServiceCreditOriginalFundingIdentity(input.originalFunding) : undefined;
   const predicted = await predictFixtureGrantIdentity({
     transactionId: request.unsignedFundingEvidence.transactionId,
     authorityProfile: authority.authorityProfile, attestation: { request },
-  }, purchase, input.resourceUrl, nowMs);
-  return { version: 1, status: 'FIXTURE_GRANT_PREDICTED', ...predicted };
+  }, purchase, input.resourceUrl, nowMs, { originalFunding });
+  return { version: input.version,
+    status: matchOriginal ? 'FIXTURE_ORIGINAL_FUNDING_MATCHED' : 'FIXTURE_GRANT_PREDICTED', ...predicted };
 }
 
 async function readInput(maximumBytes) {

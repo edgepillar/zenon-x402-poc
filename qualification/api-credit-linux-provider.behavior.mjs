@@ -34,9 +34,9 @@ function refreshRequestDigests(request) {
   );
 }
 
-export async function createLinuxObserverPreparationDataFixture() {
+export async function createLinuxObserverPreparationDataFixture({ transactionHash = 'a'.repeat(64) } = {}) {
   const scratch = '/synthetic';
-  const hash = 'a'.repeat(64), recordKey = 'sha256:' + 'b'.repeat(64);
+  const hash = transactionHash, recordKey = 'sha256:' + 'b'.repeat(64);
   const run = JSON.parse((await fixture()).runProfile);
   const purchase = JSON.parse(run.purchaseExpectationJson);
   const resourceUrl = run.configuration.storeOptions.resourceUrl;
@@ -48,7 +48,7 @@ export async function createLinuxObserverPreparationDataFixture() {
     chainProfile: purchase.terms.requirement.extra.zenonChain,
     observerPolicy: { policyId: 'zenon.injected-observer', policyVersion: 1, verifierVersion: 1 },
     confirmationPolicy: purchase.authorityProfile.confirmationPolicy,
-    bootstrapCheckpoint: { height: 20, hash }, sourcePolicyCommitment: recordKey,
+    bootstrapCheckpoint: { height: 20, hash: 'a'.repeat(64) }, sourcePolicyCommitment: recordKey,
     maximumAttestationBytes: 4096, maximumCanonicalBytes: 524288, maximumInitialAgeSeconds: 300,
     maximumFutureSkewSeconds: 5, maximumValiditySeconds: 300,
   });
@@ -167,6 +167,41 @@ check('fixture-grant-prediction-works-before-signing-and-rejects-stale-or-foreig
   assert.equal(second.transactionId, first.transactionId);
   assert.notEqual(second.activationId, first.activationId);
   assert.notEqual(second.grantId, first.grantId);
+});
+
+check('unsigned-fixture-prediction-matches-the-independently-retained-buyer-original', async () => {
+  const now = 1_000_005_000;
+  const { purchase: seedPurchase } = await createLinuxObserverPreparationDataFixture();
+  const { input: buyer } = await createApiCreditLinuxProviderDataFixture({ authorityProfile: seedPurchase.authorityProfile });
+  const commit = JSON.parse(buyer.commands.split('\n')[1]);
+  const { originalFunding } = JSON.parse(commit.input.originalGrantQueryProfile);
+  const { input, resourceUrl } = await createLinuxObserverPreparationDataFixture({
+    transactionHash: commit.input.expectedPins.binding.paymentHash,
+  });
+  const { request } = JSON.parse(input.observerPreparation).attestation;
+  const { authorityRecord } = JSON.parse(input.providerProfile).funding;
+  const { purchaseExpectationJson } = JSON.parse(buyer.runProfile);
+  const planInput = { version: 2, authorityRecord, purchaseExpectationJson, resourceUrl, request, originalFunding };
+
+  const legacy = await predictLinuxFixtureGrant({ version: 1, authorityRecord, purchaseExpectationJson, resourceUrl, request }, now);
+  const matched = await predictLinuxFixtureGrant(planInput, now);
+  assert.deepEqual(matched, { ...legacy, version: 2, status: 'FIXTURE_ORIGINAL_FUNDING_MATCHED' });
+  assert.equal(matched.authority, 'NONE');
+  assert.equal(matched.transactionId, originalFunding.transactionId);
+  assert.equal(Object.hasOwn(matched, 'serviceProofsVerified'), false);
+
+  for (const mismatch of [
+    { transactionId: 'zenontx:' + 'f'.repeat(64) },
+    { amount: String(BigInt(originalFunding.amount) + 1n) },
+    { offerVersion: originalFunding.offerVersion + 1 },
+    { paymentIntentDigest: 'sha256:' + 'f'.repeat(64) },
+    { grantFundingCommitment: 'sha256:' + 'f'.repeat(64) },
+  ]) {
+    await assert.rejects(predictLinuxFixtureGrant({ ...planInput, originalFunding: { ...originalFunding, ...mismatch } }, now),
+      /FIXTURE_ORIGINAL_GRANT_MISMATCH/u);
+  }
+  await assert.rejects(predictLinuxFixtureGrant({ ...planInput, originalFunding: undefined }, now));
+  await assert.rejects(predictLinuxFixtureGrant({ ...planInput, version: 1 }, now), /FIXTURE_GRANT_INPUT/u);
 });
 
 check('fixture-proof-selection-binds-every-original-and-the-separate-grant-read', async () => {

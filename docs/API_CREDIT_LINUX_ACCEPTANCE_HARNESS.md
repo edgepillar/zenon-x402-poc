@@ -91,11 +91,20 @@ The bounded input object contains `version: 1`, `authorityRecord` (canonical
 JSON text), `purchaseExpectationJson` (canonical JSON text), `resourceUrl` and
 the parsed attestation `request`. The command uses the product's activation
 logic and a disposable memory ledger to derive `transactionId`, `activationId`
-and `grantId` from the declared evidence. Its result carries `authority: NONE`.
-It uses public data and returns only the fixture identities on standard output.
+and `grantId` from the declared evidence.
+
+Use `version: 2` and include the independent buyer's `originalFunding`
+object to check the exact original payment before preparing any proofs. Use
+the identity selected for the buyer's original-grant read, including its
+transaction, chain, purchase, and commitment fields. The memory ledger must
+resolve that identity to the predicted grant and activation. A match returns
+`FIXTURE_ORIGINAL_FUNDING_MATCHED`; version 1 returns `FIXTURE_GRANT_PREDICTED`.
+Both results carry `authority: NONE` and contain only fixture identities and
+status metadata. The prediction uses no signature or private key.
+
 Use the predicted grant ID in the independent handoff and service fixtures.
-The full preflight also requires the signed envelope, and the provider must
-still validate the committed observer before admitting service.
+The full preflight requires the signed envelope and proofs, and the provider
+must still validate the committed observer before admitting service.
 
 ## Process sequence
 
