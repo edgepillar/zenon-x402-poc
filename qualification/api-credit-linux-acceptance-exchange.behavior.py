@@ -924,10 +924,12 @@ class ExchangeTests(unittest.TestCase):
         supplements = ["src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
         names.extend(supplements)
         sources = {name: name.encode() for name in names}
+        package_path = "node_modules/example/package.json"
+        sources[package_path] = b'{"name":"example"}'
         read_counts = {}
         for owner in ("api-credit", "issued-provider"):
-            as_row = {"path": scope["ENTRY"], **scope["pin"](sources[scope["ENTRY"]])}
-            sources[f"src/{owner}-module-catalog.json"] = json.dumps({"version": 1, "rows": [as_row]}).encode()
+            rows = [{"path": name, **scope["pin"](sources[name])} for name in (scope["ENTRY"], package_path)]
+            sources[f"src/{owner}-module-catalog.json"] = json.dumps({"version": 1, "rows": rows}).encode()
         pins = [{"path": name, **scope["pin"](contents)} for name, contents in sources.items()]
 
         def read_source(path, cap):
@@ -940,9 +942,59 @@ class ExchangeTests(unittest.TestCase):
         with patch.dict(scope["verify_sources"].__globals__, {"checked": read_source}):
             scope["verify_sources"](Path("/repo"), pins)
             self.assertEqual(read_counts, dict.fromkeys(sources, 1))
-            for missing in (scope["ACCEPTANCE_ENTRY"], *supplements):
+            for missing in (scope["ACCEPTANCE_ENTRY"], *supplements, package_path):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
                     scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])
+            sources[package_path] += b" "
+            with self.assertRaises(ValueError):
+                scope["verify_sources"](Path("/repo"), pins)
+
+    def test_installation_check_shares_the_launch_pins_and_returns_before_fixture_or_process_access(self):
+        scope = runpy.run_path(str(HARNESS))
+        scratch = Path("/synthetic")
+        manifest_path = scratch / "manifest.private.json"
+        repo = HARNESS.resolve().parents[1]
+        binary = Path("/declared/bin/node")
+        runtime_pin = scope["pin"](b"declared runtime bytes")
+        rows = [
+            {"path": name, **scope["pin"](name.encode())}
+            for name in ("src/entry.js", "node_modules/example/package.json")
+        ]
+        manifest = dict(version=10, repository=str(repo), node=dict(runtime_pin, path=str(binary)),
+                        bootstrapMs=1000, totalMs=120000, sourcePins=rows, fixturePins={})
+        verify = Mock()
+        report = Mock()
+        checked = Mock(return_value=scope["canonical_line"](manifest))
+        launch = Mock(side_effect=AssertionError("a read-only check cannot enter a process"))
+        ports = {
+            "sys": SimpleNamespace(platform="darwin", argv=["runner", "--check-installation", str(manifest_path)]),
+            "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 123),
+            "checked": checked, "binary_pin": Mock(return_value=runtime_pin), "verify_sources": verify,
+            "print": report, "subprocess": SimpleNamespace(Popen=launch),
+        }
+        with patch.dict(scope["main"].__globals__, ports), \
+                patch.object(Path, "is_dir", return_value=True), \
+                patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=123, st_mode=0o700)), \
+                patch.object(Path, "mkdir", side_effect=AssertionError("installation check writes no files")):
+            scope["main"]()
+            checked.assert_called_once_with(manifest_path, 262144, True)
+            ports["binary_pin"].assert_called_once_with(binary)
+            verify.assert_called_once_with(repo, rows, scope["FUNDING_SPV_SOURCE_PINS"])
+            launch.assert_not_called()
+            self.assertEqual(json.loads(report.call_args.args[0]), {
+                "version": 1, "status": "PINNED_INSTALLATION_INPUTS_MATCH",
+                "sourcePinsSha256": scope["pin"](scope["canonical_line"](list(reversed(rows))))["sha256"],
+                "checkedFiles": 2, "checkedPackageFiles": 1, "runtimeBinaryPin": runtime_pin,
+                "installedNamespace": "NOT_ESTABLISHED", "applicationProgramsExecuted": 0, "authority": "NONE",
+            })
+            report.reset_mock()
+            verify.reset_mock()
+            ports["binary_pin"].return_value = scope["pin"](b"different runtime bytes")
+            with self.assertRaises(ValueError):
+                scope["main"]()
+            verify.assert_not_called()
+            report.assert_not_called()
+            launch.assert_not_called()
 
 if __name__ == "__main__":
     suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)

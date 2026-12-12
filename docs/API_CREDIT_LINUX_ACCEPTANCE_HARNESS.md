@@ -272,6 +272,22 @@ bounded semantic conflicts may close once and still withhold the result.
 
 ## Future managed invocation
 
+Use the prepared private manifest to check the installed package files, source
+files and selected Node binary by byte count and SHA-256 before preparing a
+launch. The check shares the runner's installation validation and can run on
+Linux or macOS.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --check-installation "$SPV_TASK_SCRATCH/manifest.private.json"
+```
+
+The receipt includes the selected source-pin digest, file counts and runtime
+binary pin. This command reads only the manifest and pinned files. It starts
+no application process, creates no output files and needs no fixture payloads.
+Ordinary module resolution, installed-namespace acceptance and the Linux
+application run still need separate observations.
+
 After separate native approval and source/dependency/runtime/resource review,
 an owned task may invoke the following source candidate:
 

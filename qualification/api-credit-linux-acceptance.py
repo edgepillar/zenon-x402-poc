@@ -883,15 +883,12 @@ def prepare_provider_observer(node, repo, outdir, data, deadline, environment, p
     require(checked(outdir / "observer-preparation.stdout.private.json", 4096, True) == canonical_line(expected))
 
 
-def main():
-    require(sys.platform == "linux" and len(sys.argv) == 3 and sys.argv[1] == "--execute-candidate")
-    scratch = Path(os.environ["SPV_TASK_SCRATCH"])
+def read_installation(scratch, manifest_path):
     require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid() and scratch.stat().st_mode & 0o077 == 0)
-    manifest_path = Path(sys.argv[2]); require(manifest_path.parent == scratch)
+    require(manifest_path.parent == scratch)
     manifest = json.loads(checked(manifest_path, 262144, True))
     require(set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
             and type(manifest["version"]) is int and manifest["version"] in (9, 10))
-    spv_selected = manifest["version"] == 10
     require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
     require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
     require(set(manifest["node"]) == {"path", "bytes", "sha256"})
@@ -899,7 +896,31 @@ def main():
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
-    verify_sources(repo, manifest["sourcePins"], FUNDING_SPV_SOURCE_PINS if spv_selected else ())
+    verify_sources(repo, manifest["sourcePins"], FUNDING_SPV_SOURCE_PINS if manifest["version"] == 10 else ())
+    return manifest, repo, node, expected_node
+
+
+def main():
+    require(len(sys.argv) == 3 and sys.argv[1] in ("--check-installation", "--execute-candidate"))
+    check_only = sys.argv[1] == "--check-installation"
+    require(check_only or sys.platform == "linux")
+    scratch = Path(os.environ["SPV_TASK_SCRATCH"])
+    manifest, repo, node, expected_node = read_installation(scratch, Path(sys.argv[2]))
+    if check_only:
+        rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
+        print(canonical_line({
+            "version": 1,
+            "status": "PINNED_INSTALLATION_INPUTS_MATCH",
+            "sourcePinsSha256": pin(canonical_line(rows))["sha256"],
+            "checkedFiles": len(rows),
+            "checkedPackageFiles": sum(row["path"].startswith("node_modules/") for row in rows),
+            "runtimeBinaryPin": expected_node,
+            "installedNamespace": "NOT_ESTABLISHED",
+            "applicationProgramsExecuted": 0,
+            "authority": "NONE",
+        }).decode("utf-8"), end="")
+        return
+    spv_selected = manifest["version"] == 10
     require(set(manifest["fixturePins"]) == set(FILES) | ({"fundingSpv"} if spv_selected else set()))
     data = {}
     for name in CAPS:
@@ -1057,4 +1078,7 @@ if __name__ == "__main__":
         main()
     except Exception:
         # Raw data, private paths, credentials, proofs and exception text stay private.
-        print("API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN", file=sys.stderr); sys.exit(1)
+        marker = ("API_CREDIT_INSTALLATION_CHECK_REFUSED" if sys.argv[1:2] == ["--check-installation"]
+                  else "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN")
+        print(marker, file=sys.stderr)
+        sys.exit(1)
