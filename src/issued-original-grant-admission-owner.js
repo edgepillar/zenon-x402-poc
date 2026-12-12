@@ -44,8 +44,8 @@ export function createIssuedOriginalGrantAdmissionOwner(options){
  const c=fields(options,['expectation','selection','resourceUrl','maximumPendingReconciliations','port']);
  const expected=captureIssuedFundingGrantRecoveryExpectation(c.expectation),selection=captureIssuedFundingPostServiceSelection(c.selection),url=captureOfficialFundingPostHttpsRoute(c.resourceUrl).resourceUrl;
  if(!Number.isSafeInteger(c.maximumPendingReconciliations)||Object.is(c.maximumPendingReconciliations,-0)||c.maximumPendingReconciliations<0||c.maximumPendingReconciliations>16)fail();
- const p=fields(c.port,['providerSnapshot','providerClose','loadBound','readOfficialOutcome','readOriginalFundingGrant','admitCommittedServiceGrant','admitCommittedServiceGrantResults']);
- for(const fn of Object.values(p))if(typeof fn!=='function'||types.isProxy(fn)||!Object.isFrozen(fn))fail();if(new Set(Object.values(p)).size!==7)fail();
+ const p=fields(c.port,['providerSnapshot','providerClose','readBoundOfficialSnapshot','readOriginalFundingGrant','admitCommittedServiceGrant','admitCommittedServiceGrantResults']);
+ for(const fn of Object.values(p))if(typeof fn!=='function'||types.isProxy(fn)||!Object.isFrozen(fn))fail();if(new Set(Object.values(p)).size!==6)fail();
  let closed=false,held=false,active=false,attempts=0,admissionEntered=false,admittedGrantId=null,serviceMode=null,original=null,history=null,providerClose=null,closing=null;
  let lookupCalls=0,inspectionCalls=0,admissionCalls=0,resultAdmissionCalls=0,closeCalls=0;const opaque=[];
  const retained=F(()=>[p,original,history,providerClose,closing,opaque]);
@@ -57,24 +57,26 @@ export function createIssuedOriginalGrantAdmissionOwner(options){
   &&own(v,'serviceOpening')===false&&own(v,'serviceAdmissionOpen')===false&&own(own(v,'binding'),'boundRetained')===true&&own(own(v,'binding'),'officialPhase')==='SETTLED'
   &&own(own(v,'funding'),'intakeBound')===true&&own(own(v,'funding'),'active')===false&&own(own(v,'funding'),'held')===false;}
  function current(){
-  live();const first=captureIssuedFundingGrantRecoveryRows(sync(p.loadBound),selection,url,expected),raw=sync(p.readOfficialOutcome);
+  live();
+  const {rows,outcome:raw}=fields(sync(p.readBoundOfficialSnapshot),['rows','outcome']);
+  const captured=captureIssuedFundingGrantRecoveryRows(rows,selection,url,expected);
   if(typeof raw!=='string')fail();projectOfficialFundingPostCustodyRecord(raw,expected.outcomeRecordDigest);
-  const record=requireOfficialFundingPostCustodyContext(raw,captureOfficialFundingPostCustodyContext({issuedFrame:first.row.issue.frame,resourceUrl:url,serviceSelection:selection,maximumPendingReconciliations:c.maximumPendingReconciliations}));
-  const b=first.row.binding;if(record.phase!=='SETTLED'||record.transactionHash!==b.transactionHash
+  const record=requireOfficialFundingPostCustodyContext(raw,captureOfficialFundingPostCustodyContext({issuedFrame:captured.row.issue.frame,resourceUrl:url,serviceSelection:selection,maximumPendingReconciliations:c.maximumPendingReconciliations}));
+  const b=captured.row.binding;if(record.phase!=='SETTLED'||record.transactionHash!==b.transactionHash
     ||record.boundJson!==canonicalJson({status:'BOUND',transactionHash:b.transactionHash,observerRecordKey:b.observerRecordKey,observerFileName:b.observerFileName})
     ||canonicalJson(JSON.parse(Buffer.from(record.originalHeader,'base64').toString('utf8')))!==canonicalJson(b.publication?.paymentPayload))fail();
   const originalIdentity=identity(record,selection);let expiredFundingHistory=null;
   if(JSON.parse(raw).version===2){
    // The digest above precedes parsing. A retained receipt also needs the
    // separately pinned original challenge; its own expiry is not a trust input.
-   const challenge=own(first.row.issue,'challenge'),intent=own(challenge,'activationIntent');
+   const challenge=own(captured.row.issue,'challenge'),intent=own(challenge,'activationIntent');
    if(own(challenge,'fundingCommitment')!==originalIdentity.grantFundingCommitment)fail();
    expiredFundingHistory=projectOfficialFundingPostExpiredReceipt(raw,expected.outcomeRecordDigest,F({
     transactionHash:record.transactionHash,fundingCommitment:originalIdentity.grantFundingCommitment,expiresAt:own(intent,'expiresAt')}));
    if(expiredFundingHistory===null)fail();
   }
-  const last=captureIssuedFundingGrantRecoveryRows(sync(p.loadBound),selection,url,expected);if(last.rowJson!==first.rowJson)fail();
-  const selected=F({rowJson:first.rowJson,recordJson:raw,identity:originalIdentity,expiredFundingHistory});if(original!==null&&(original.rowJson!==selected.rowJson||original.recordJson!==raw))fail();
+  const selected=F({rowJson:captured.rowJson,recordJson:raw,identity:originalIdentity,expiredFundingHistory});
+  if(original!==null&&(original.rowJson!==selected.rowJson||original.recordJson!==raw))fail();
   original=selected;return selected;
  }
  function requestClose(){if(providerClose!==null)return providerClose.promise;providerClose=capability();closeCalls++;

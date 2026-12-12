@@ -4,8 +4,9 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { TextDecoder } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { captureApiCreditSignerProbeEnvelope, apiCreditSignerAcceptanceLedgerOptions,
+import { apiCreditSignerAcceptanceLedgerOptions,
   readApiCreditSignerAcceptanceProviderLedger, readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
+import { captureApiCreditProviderLedgerProbeEnvelope, readApiCreditProviderAcceptanceIntake } from './api-credit-linux-provider-contract.mjs';
 import { captureApiCreditOperatorUtcDay } from '../src/api-credit-operator-clock.js';
 
 try {
@@ -16,7 +17,7 @@ try {
     const bytes = Buffer.alloc(Math.min(65536, 9437185 - total)), n = readSync(0, bytes);
     if (n === 0) break; total += n; if (total > 9437184) throw new TypeError('BOUND'); chunks.push(bytes.subarray(0, n));
   }
-  const envelope = captureApiCreditSignerProbeEnvelope(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, total))));
+  const envelope = captureApiCreditProviderLedgerProbeEnvelope(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, total))));
   const selection = envelope.selection, deadline = started + BigInt(envelope.maximumOpenMs) * 1000000n;
   const requireOpening = Object.freeze(() => { if (process.hrtime.bigint() > deadline) throw new TypeError('OPENING_EXPIRED'); });
   requireOpening();
@@ -34,7 +35,15 @@ try {
     },
     close: () => store.close(),
   }));
-  // The provider owner must close successfully before acquiring the spending
+  requireOpening();
+  const { readExistingZenonFundingIntakeOfficialSnapshot } = await import('../src/service-credit-zenon-funding-intake-sqlite-store.js');
+  const providerIntake = readApiCreditProviderAcceptanceIntake(envelope.provider, Object.freeze(intakeOptions => {
+    requireOpening();
+    const snapshot = readExistingZenonFundingIntakeOfficialSnapshot(intakeOptions);
+    requireOpening();
+    return snapshot;
+  }));
+  // The provider stores must close successfully before acquiring the spending
   // owner. Use the actual four-table grant-recovery profile used by the product;
   // do not downgrade to the three-table signer-only profile.
   const { openOriginalFundingSpendingGrantRecoveryFileOwner } = await import('../src/original-funding-spending-file-owner.js');
@@ -45,8 +54,9 @@ try {
     requireOpening, readDay: Object.freeze(() => captureApiCreditOperatorUtcDay(Date.now())),
   }));
   requireOpening();
-  const observed = Object.freeze({ version: 4, status: 'LEDGER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
-    selectionDigest: selection.summary.selectionDigest, ledger: { ...ledger, atomicSnapshot: true }, spending: retained.spending, signer: retained.signer,
+  const observed = Object.freeze({ version: 5, status: 'LEDGER_INTAKE_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
+    selectionDigest: selection.summary.selectionDigest, providerSelectionDigest: envelope.provider.summary.selectionDigest,
+    ledger: { ...ledger, atomicSnapshot: true }, providerIntake, spending: retained.spending, signer: retained.signer,
     snapshotAtomicAcrossStores: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   process.stdout.write(canonicalJson(observed) + '\n');
 } catch {

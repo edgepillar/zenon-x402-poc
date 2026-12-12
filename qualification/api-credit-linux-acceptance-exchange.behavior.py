@@ -157,17 +157,30 @@ def dialogue(count, activate=False, *, marker=CLOSED):
 
 
 class ExchangeTests(unittest.TestCase):
-    def test_ledger_stage_binds_the_nested_observation_to_preflight(self):
+    def test_ledger_stage_binds_ledger_and_intake_to_the_selected_original(self):
         stage = runpy.run_path(str(HARNESS))["ledger_stage"]
         preflight = {
             "signerSelectionDigest": "1" * 64,
             "budgetSelectionDigest": "2" * 64,
             "ledgerSelectionDigest": "3" * 64,
+            "providerSelectionDigest": "4" * 64,
+            "transactionHash": "5" * 64,
+            "purchaseRequirementsSha256": "6" * 64,
+            "paymentPayloadSha256": "7" * 64,
         }
         receipt = {
-            "version": 4, "status": "LEDGER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+            "version": 5, "status": "LEDGER_INTAKE_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
             "selectionDigest": preflight["signerSelectionDigest"],
+            "providerSelectionDigest": preflight["providerSelectionDigest"],
             "snapshotAtomicAcrossStores": False, "authority": "NONE",
+            "providerIntake": {
+                "status": "PROVIDER_ORIGINAL_INTAKE_MATCHED", "originals": 1,
+                "transactionHash": preflight["transactionHash"], "boundRowDigest": "sha256:" + "8" * 64,
+                "officialRecordSha256": "9" * 64, "officialPhase": "SETTLED",
+                "purchaseRequirementsSha256": preflight["purchaseRequirementsSha256"],
+                "paymentPayloadSha256": preflight["paymentPayloadSha256"],
+                "atomicSnapshot": True, "storeCloseReturned": True, "authority": "NONE",
+            },
             "ledger": {"status": "LEDGER_OBSERVATION_MATCHED",
                        "selectionDigest": preflight["ledgerSelectionDigest"], "storeCloseReturned": True,
                        "authority": "NONE", "grants": 1, "requests": 100, "successfulExecutions": 100,
@@ -190,9 +203,19 @@ class ExchangeTests(unittest.TestCase):
         with patch.dict(stage.__globals__, ports):
             inputs = (Path("/node"), Path("/repo"), Path("/out"), b"", 5, {}, "ledger-before", {}, [], preflight)
             self.assertEqual(stage(*inputs), receipt)
-            receipt["ledger"]["selectionDigest"] = "4" * 64
-            with self.assertRaises(ValueError):
-                stage(*inputs)
+            for record, field in (
+                ("ledger", "selectionDigest"),
+                ("providerIntake", "transactionHash"),
+                ("providerIntake", "purchaseRequirementsSha256"),
+                ("providerIntake", "paymentPayloadSha256"),
+                ("providerIntake", "storeCloseReturned"),
+            ):
+                with self.subTest(record=record, field=field):
+                    expected = receipt[record][field]
+                    receipt[record][field] = False if field == "storeCloseReturned" else "a" * 64
+                    with self.assertRaises(ValueError):
+                        stage(*inputs)
+                    receipt[record][field] = expected
 
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
