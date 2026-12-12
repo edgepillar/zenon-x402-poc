@@ -11,7 +11,8 @@ import { resultInspectionFixture } from './api-credit-recorded-result-inspection
 import { purchasedGrantRecoveryData } from './purchased-grant-recovery.fixture.mjs';
 import { retainedOriginalInputFixture } from './dynamic-plasma-retained-input.fixture.mjs';
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
-import { captureApiCreditLinuxAcceptanceFixture as capture } from './api-credit-linux-acceptance-contract.mjs';
+import { buildApiCreditLinuxBuyerTranscript, captureApiCreditLinuxAcceptanceFixture as capture,
+  EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
 
 const F = Object.freeze, checks = [], copy = v => JSON.parse(JSON.stringify(v));
 let original = null;
@@ -59,6 +60,82 @@ async function fixture() {
 }
 function editRows(text, index, change) { const rows = text.trimEnd().split('\n'), value = JSON.parse(rows[index]); change(value); rows[index] = canonicalJson(value); return rows.join('\n') + '\n'; }
 async function refused(edit) { const f = await fixture(); edit(f); assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/); }
+
+export function buyerTranscriptSelection(fixture) {
+  const commands = fixture.commands.trimEnd().split('\n');
+  const originals = commands.slice(4, 104).map(line => {
+    const { originalRequestJson, authorizationHeader } = JSON.parse(line).input;
+    return { originalRequestJson, authorizationHeader };
+  });
+  const recovery = JSON.parse(fixture.recoveryReply);
+  const resultCode = EXECUTION_RECEIPT_TEMPLATE;
+  recovery.cachedResult.resultCode = resultCode;
+  recovery.responseJson = canonicalJson({ ok: true, resultCode });
+  return {
+    runProfile: fixture.runProfile,
+    fundingCommands: commands.slice(0, 4).join('\n') + '\n',
+    fundingReplies: fixture.runReplies.split('\n', 4).join('\n') + '\n',
+    serviceOriginals: canonicalJson(originals),
+    recoveryProfile: fixture.recoveryProfile,
+    recoveryReply: canonicalJson(recovery) + '\n',
+  };
+}
+
+check('prepares the clean receipt transcript without changing any original request or proof', async () => {
+  const selected = buyerTranscriptSelection(await fixture());
+  const built = buildApiCreditLinuxBuyerTranscript(selected);
+  assert.ok(built.commands.startsWith(selected.fundingCommands));
+  assert.ok(built.runReplies.startsWith(selected.fundingReplies));
+  const commands = built.commands.trimEnd().split('\n').map(JSON.parse);
+  const replies = built.runReplies.trimEnd().split('\n').map(JSON.parse);
+  const originals = JSON.parse(selected.serviceOriginals);
+  for (let i = 0; i < originals.length; i++) {
+    assert.equal(commands[i + 4].input.originalRequestJson, originals[i].originalRequestJson);
+    assert.equal(commands[i + 4].input.authorizationHeader, originals[i].authorizationHeader);
+    assert.equal(replies[i + 4].result.resultCode, EXECUTION_RECEIPT_TEMPLATE);
+    assert.equal(replies[i + 4].result.newDispatchRequested, true);
+  }
+  assert.deepEqual(commands[104].input, commands[4].input);
+  assert.notEqual(commands[104].id, commands[4].id);
+  assert.equal(replies[104].result.newDispatchRequested, false);
+  assert.equal(replies[104].result.replayed, true);
+  assert.equal(commands[105].operation, 'close');
+  const { commands: builtCommands, runReplies: builtReplies, fixturePins } = built;
+  const preflight = capture({ commands: builtCommands, runReplies: builtReplies, runProfile: selected.runProfile,
+    recoveryProfile: selected.recoveryProfile, recoveryReply: selected.recoveryReply });
+  assert.deepEqual([preflight.commandFrames, preflight.runReplyFrames, preflight.distinctRequests, preflight.exactReplays],
+    [106, 105, 100, 1]);
+  assert.deepEqual(fixturePins, { commands: preflight.inputPins.commands, runReplies: preflight.inputPins.runReplies });
+  assert.deepEqual(buildApiCreditLinuxBuyerTranscript(selected), built);
+});
+check('buyer transcript preparation refuses missing, duplicate or unreviewed request inputs', async () => {
+  const selected = buyerTranscriptSelection(await fixture());
+  for (const change of [
+    originals => { originals.pop(); },
+    originals => { originals[1] = originals[0]; },
+    originals => { originals[0].authorizationHeader += '!'; },
+    originals => { originals[0].resultCode = 'unreviewed'; },
+  ]) {
+    const originals = JSON.parse(selected.serviceOriginals);
+    change(originals);
+    assert.throws(() => buildApiCreditLinuxBuyerTranscript({ ...selected, serviceOriginals: canonicalJson(originals) }));
+  }
+});
+check('buyer transcript preparation refuses undersized budgets and unrelated recovery', async () => {
+  const selected = buyerTranscriptSelection(await fixture());
+  const runProfile = JSON.parse(selected.runProfile);
+  runProfile.limits.maxCommands = 105;
+  assert.throws(() => buildApiCreditLinuxBuyerTranscript({ ...selected, runProfile: canonicalJson(runProfile) }));
+  const built = buildApiCreditLinuxBuyerTranscript(selected);
+  const maxLineBytes = Math.max(...built.runReplies.split('\n').map(line => Buffer.byteLength(line)),
+    ...built.commands.split('\n').map(line => Buffer.byteLength(line)), 256);
+  Object.assign(runProfile.limits, { maxCommands: 106, maxLineBytes,
+    maxOutputBytes: Buffer.byteLength(built.runReplies) - 1 });
+  assert.throws(() => buildApiCreditLinuxBuyerTranscript({ ...selected, runProfile: canonicalJson(runProfile) }));
+  const recovery = JSON.parse(selected.recoveryReply);
+  recovery.requestId = 'unrelated';
+  assert.throws(() => buildApiCreditLinuxBuyerTranscript({ ...selected, recoveryReply: canonicalJson(recovery) + '\n' }));
+});
 
 check('real-106-command-grammar-validates-100-distinct-originals-one-replay-and-keyless-read', async () => {
   const f = await fixture(), result = capture(f); assert.equal(result.status, 'PREFLIGHT_PASS');
