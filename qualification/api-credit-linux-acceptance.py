@@ -1001,6 +1001,11 @@ class ProviderProcess:
                         self.pump_read(key.fd)
                     else:
                         writer = self.writers[key.fd]
+                        if not closing and writer["label"] == "command":
+                            # Readiness can arrive after the observer has closed.
+                            # Recheck each fragment of the single ACTIVATE frame.
+                            require_service_window(writer["window"], self.deadline, writer["pauseMs"],
+                                                   self.report, "ACTIVATE", writer["offset"])
                         try:
                             count = os.write(key.fd, memoryview(writer["data"])[writer["offset"]:])
                         except BlockingIOError:
@@ -1022,12 +1027,13 @@ class ProviderProcess:
         finally:
             selector.close()
 
-    def activate(self):
+    def activate(self, window, pause_ms):
         self.require_running()
         require(self.report["repliesMatched"] == 1 and not self.report["activationEntered"] and self.waiting is None and not self.writers)
         self.report["activationEntered"] = True
         self.waiting = self.plan["activationReply"]
-        self.writers[self.control_fd] = dict(data=self.plan["activationCommand"], offset=0, label="command")
+        self.writers[self.control_fd] = dict(data=self.plan["activationCommand"], offset=0, label="command",
+                                             window=window, pauseMs=pause_ms)
         self.observe(False); self.require_running()
         require(self.report["repliesMatched"] == 2 and self.report["commandsWritten"] == 1)
         self.report["activationMatched"] = True
@@ -1188,6 +1194,18 @@ def require_funding_admission(window, funding_budget_ms, deadline, reserved_ms):
             and deadline - time.monotonic() > reserved_ms / 1000)
 
 
+def require_service_window(window, deadline, pause_ms, report, stage, offset):
+    # The initial attestation has already been committed. Only the purchase
+    # and overall deadline must still cover the unspent admission pause.
+    now_ms = time.time_ns() // 1000000
+    purchase_ok = 0 <= now_ms and now_ms + pause_ms < window["purchaseExpiresAtMs"]
+    budget_ok = time.monotonic() + pause_ms / 1000 < deadline
+    if not purchase_ok or not budget_ok:
+        report["serviceWindowRefusal"] = dict(stage=stage, frameBytesWritten=offset, requiredPauseMs=pause_ms,
+                                               purchaseTimeRefused=not purchase_ok, deadlineRefused=not budget_ok)
+    require(purchase_ok and budget_ok)
+
+
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
              peer=None, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
@@ -1310,9 +1328,11 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                             funding_window, now_ms, funding_budget_ms, extra_ms)
                         report["fundingBudgetRefused"] = deadline - time.monotonic() <= (funding_budget_ms + extra_ms) / 1000
                         require(not report["fundingWindowRefused"] and not report["fundingBudgetRefused"])
-                    if pause_before is not None and writer is command_writer and FIRST_SERVICE_REPLY <= command_index < len(expected):
-                        require(output_read in selector.get_map() and child.poll() is None
-                                and time.time_ns() // 1000000 < funding_window["purchaseExpiresAtMs"])
+                    if peer is not None and writer is command_writer and FUNDING_SUBMIT_INDEX < command_index < len(expected):
+                        require(output_read in selector.get_map() and child.poll() is None)
+                        remaining_pause = BUYER_SERVICE_PAUSE_MS if pause_before is not None and command_index < pause_before else 0
+                        stage = "HANDOFF" if command_index == FUNDING_SUBMIT_INDEX + 1 else "SERVICE"
+                        require_service_window(funding_window, deadline, remaining_pause, report, stage, writer["offset"])
                     try:
                         count = os.write(fd, memoryview(writer["data"])[writer["offset"]:])
                     except BlockingIOError:
@@ -1378,11 +1398,9 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                     prepare_observer()
                                     require(child.poll() is None and time.monotonic() < deadline)
                                     report["providerObserverPreparedBeforeActivation"] = True
-                                    if pause_before is not None:
-                                        require(time.monotonic() + BUYER_SERVICE_PAUSE_SECONDS < deadline
-                                                and time.time_ns() // 1000000 + BUYER_SERVICE_PAUSE_MS
-                                                < funding_window["purchaseExpiresAtMs"])
-                                    peer.activate()
+                                    reserved_pause = BUYER_SERVICE_PAUSE_MS if pause_before is not None else 0
+                                    require_service_window(funding_window, deadline, reserved_pause, report, "ACTIVATE", 0)
+                                    peer.activate(funding_window, reserved_pause)
                                     report["providerActivationMatchedBeforeHandoff"] = True
                                 command_index = at + 1; command_writer["data"] = commands[command_index]; command_writer["offset"] = 0
                                 if command_index == pause_before:
