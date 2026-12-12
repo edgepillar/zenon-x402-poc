@@ -18,6 +18,7 @@ PROFILE = b"synthetic profile"
 CREDENTIAL = b"synthetic input"
 CLOSED = b"API_CREDIT_OPERATOR_CLOSED\n"
 CLOSE_COMMAND = b'{"id":"close","input":{},"operation":"close","version":1}\n'
+SUBMIT_COMMAND = b'{"id":"submit","input":{},"operation":"submitFunding","version":1}\n'
 
 
 def capture_file(files, name, *, incomplete=None):
@@ -47,6 +48,7 @@ class Transcript:
         self.report = None
         self.activations = 0
         self.now = 0
+        self.wall_ms = 0
 
     def pipe(self):
         reader = 3 + 2 * len(self.pipe_writers)
@@ -123,7 +125,7 @@ class Transcript:
         self.activations += 1
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL,
-                 activate=False, receipts=None, prepare_observer=None):
+                 activate=False, receipts=None, prepare_observer=None, funding_window=None):
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -137,19 +139,21 @@ class Transcript:
         with patch.dict(harness.__globals__, {
             "os": os_port, "selectors": SimpleNamespace(DefaultSelector=lambda: selector,
                                                         EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
-            "subprocess": process, "time": SimpleNamespace(monotonic=lambda: self.now),
+            "subprocess": process, "time": SimpleNamespace(monotonic=lambda: self.now, time_ns=lambda: self.wall_ms * 1000000),
             "fresh_file": self.open_file, "save": self.save,
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
-                           commands, expected, 100, 5, {}, peer, receipts, prepare_observer)
+                           commands, expected, 100, 5, {}, peer, receipts, prepare_observer, funding_window)
 
 
 def closed_streams(marker=CLOSED):
     return [("output", b""), ("stdout", b""), ("stderr", marker), ("stderr", b"")]
 
 
-def dialogue(reply_count, activate=False, *, marker=CLOSED):
+def dialogue(reply_count, activate=False, *, marker=CLOSED, funding=False):
     commands = [f"command {index:03d}\n".encode() for index in range(reply_count)]
+    if funding:
+        commands[2] = SUBMIT_COMMAND
     expected = [f"reply {index:03d}\n".encode() for index in range(reply_count)]
     steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
     for index, (command, reply) in enumerate(zip(commands, expected, strict=True)):
@@ -689,6 +693,52 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(ports.steps[0], ("command", commands[0][:3]))
         self.assertEqual(ports.report["commandsWritten"], 0)
         self.assertEqual(ports.report["status"], "UNKNOWN")
+
+    def test_funding_window_applies_exact_offer_and_initial_attestation_boundaries(self):
+        capture = self.harness.__globals__["capture_funding_window"]
+        is_open = self.harness.__globals__["funding_window_is_open"]
+        window = capture(dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUntilSeconds=1006,
+                              maximumFutureSkewSeconds=2, maximumInitialAgeSeconds=3))
+        for now, expected in ((-1, False), (997999, False), (998000, True), (1003999, True), (1004000, False)):
+            with self.subTest(now=now):
+                self.assertEqual(is_open(window, now), expected)
+        self.assertTrue(is_open({**window, "maximumInitialAgeSeconds": 9}, 1005999))
+        self.assertFalse(is_open({**window, "maximumInitialAgeSeconds": 9}, 1006000))
+        self.assertTrue(is_open({**window, "purchaseExpiresAtMs": 1000225}, 1000224))
+        self.assertFalse(is_open({**window, "purchaseExpiresAtMs": 1000225}, 1000225))
+        with self.assertRaises(ValueError):
+            capture({**window, "issuedAtSeconds": True})
+
+    def test_funding_window_stops_the_first_or_remaining_submit_bytes_when_it_expires(self):
+        window = dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUntilSeconds=1006,
+                      maximumFutureSkewSeconds=2, maximumInitialAgeSeconds=3)
+        for stale_at, written in ((SUBMIT_COMMAND[:3], 0), (SUBMIT_COMMAND[3:], 3)):
+            with self.subTest(written=written):
+                ports, commands, expected = dialogue(4, funding=True)
+                ports.wall_ms = 1003999
+                select = ports.select
+
+                def select_with_expiry(timeout):
+                    ready = select(timeout)
+                    if ports.steps[0] == ("command", stale_at):
+                        ports.wall_ms = 1004000
+                    return ready
+
+                with patch.object(ports, "select", side_effect=select_with_expiry), self.assertRaises(ValueError):
+                    ports.exchange(self.harness, commands, expected, funding_window=window)
+                self.assertEqual(ports.steps[0], ("command", stale_at))
+                self.assertEqual(ports.report["fundingSubmitBytesWritten"], written)
+                self.assertTrue(ports.report["fundingWindowRefused"])
+                self.assertEqual(ports.report["commandsWritten"], 2)
+                self.assertEqual(ports.report["repliesMatched"], 2)
+                self.assertEqual(ports.report["status"], "UNKNOWN")
+
+        ports, commands, expected = dialogue(4, funding=True)
+        ports.wall_ms = 1003999
+        report = ports.exchange(self.harness, commands, expected, funding_window=window)
+        self.assertEqual(report["fundingSubmitBytesWritten"], len(SUBMIT_COMMAND))
+        self.assertFalse(report["fundingWindowRefused"])
+        self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
 
     def test_buyer_keeps_late_bound_reply_without_preparing_observer(self):
         ports, commands, expected = dialogue(4, activate=True)

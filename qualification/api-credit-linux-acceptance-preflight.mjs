@@ -76,6 +76,7 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   };
   return { ...summary, observerPreparationPin, predictedGrantId: predicted.grantId,
     observerRecordIdentityMatched: true, observerCandidateMatched: observerSteps !== undefined,
+    fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt },
     originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
     minimumProviderStateBytes: predicted.minimumProviderStateBytes };
 }

@@ -157,8 +157,14 @@ credential read or buyer process launch.
 
 The first buyer application process receives only the fixed RUN arguments.
 The parent compares the bytes of every reply and waits for the complete
-frame before sending the next command. In the two receipt fields of a service
-reply it permits one identical SHA-256 code in both fields. The replay must
+frame before sending the next command. It checks the selected purchase expiry,
+attestation validity, maximum initial age and future skew again after SPV
+preparation and before reading the buyer credential. Before each write of the
+funding submit frame, it samples the same bounds using the current wall clock.
+If the window closes, the parent stops writing that frame and retains the
+number of bytes written in its private process report. The existing provider
+and observer clock checks still apply after dispatch. The parent permits one
+identical SHA-256 code in both receipt fields of a service reply. The replay must
 carry the first request's original code. The parent records the observed
 codes in command order for an independent check after provider shutdown.
 A mismatch, refusal, unknown result, extra output, broken frame or deadline

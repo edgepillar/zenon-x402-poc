@@ -106,6 +106,10 @@ check('observer-preparation-selects-one-task-local-original-and-one-bounded-atte
   assert.equal(selected.transactionId, 'zenontx:' + hash);
   assert.equal(selected.database.databasePath, scratch + '/observers/funding-observer-' + hash + '.sqlite');
   assert.equal(selected.database.expectedRecordKey, recordKey);
+  assert.deepEqual(selected.attestationWindow, {
+    issuedAtSeconds: 1_000_000, validUntilSeconds: 1_000_030,
+    maximumFutureSkewSeconds: 5, maximumInitialAgeSeconds: 300,
+  });
   for (const alter of [
     data => { data.observations[0].expectedRevision = 1; },
     data => { data.observations[1].expectedRevision = 0; },
