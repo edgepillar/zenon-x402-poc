@@ -64,6 +64,34 @@ async function flush(){for(let i=0;i<32;i++)await Promise.resolve();}
 check('provider-cli-runtime-arguments-and-help-have-no-native-acquisition',()=>{assert.deepEqual(invocation(ARGV,'24.19.0','node','linux','x64',FLAGS),{mode:'RUN',profileFd:3,tlsFd:4,inputFd:5,outputFd:6,bootstrapMs:1000});assert.equal(invocation(['--help'],'1','other','unknown','unknown',{}).mode,'HELP');assert.equal(invocation(ARGV,'25.0.0','node','linux','x64',FLAGS).mode,'RUNTIME_REFUSED');});
 check('provider-cli-rejects-buyer-modes-aliases-secret-paths-and-loader-context',()=>{for(const args of [[],['--inspect-fd','3','--output-fd','6','--bootstrap-ms','1000'],ARGV.map(v=>v==='--tls-fd'?'--key-fd':v),ARGV.map(v=>v==='4'?'3':v),[...ARGV,'--module','arbitrary.js']])assert.throws(()=>invocation(args,'24.19.0','node','linux','x64',FLAGS));assert.equal(invocation(ARGV,'24.19.0','node','linux','x64',{...FLAGS,nodeOptions:''}).mode,'EXECUTION_CONTEXT_REFUSED');});
 check('provider-cli-public-bootstrap-is-keyless-frozen-and-canonical',()=>{const v=profile(),p=decode(canonicalJson(v));assert.equal(p.productId,'execution-receipt-v1');assert.equal(Object.isFrozen(read(p)),true);v.funding.terms.totalUnits=999;assert.equal(read(p).funding.terms.totalUnits,100);assert.throws(()=>decode(canonicalJson(profile())+'\n'));});
+check('provider-bootstrap-and-owned-admission-share-the-observer-catch-up-bounds', () => {
+  const limits = { maximumPageEntries: 64, maximumBackfillSpan: 4096, maximumMembersPerMomentum: 256 };
+  const raw = profile();
+  raw.funding.observerCatchUp = { ...limits };
+  const selected = read(decode(canonicalJson(raw))).funding.observerCatchUp;
+  assert.deepEqual(selected, limits);
+  assert.equal(Object.isFrozen(selected), true);
+
+  const { c } = configuration();
+  const withCatchUp = observerCatchUp => ({
+    ...c, funding: { ...c.funding, intake: { ...c.funding.intake, observerCatchUp } },
+  });
+  const captured = captureOwned(withCatchUp({ ...limits }));
+  assert.deepEqual(captured.configuration.funding.intake.observerCatchUp, limits);
+  captured.release();
+
+  for (const [field, maximum] of Object.entries(limits)) {
+    const invalid = { ...limits, [field]: maximum + 1 };
+    raw.funding.observerCatchUp = invalid;
+    assert.throws(() => decode(canonicalJson(raw)), /ISSUED_PROVIDER_OPERATOR_BOOTSTRAP/u);
+    assert.throws(() => captureOwned(withCatchUp(invalid)), /ISSUED_PROVIDER_OWNED_CONFIGURATION/u);
+  }
+
+  let getterCalls = 0;
+  const accessor = { ...limits, get maximumPageEntries() { getterCalls++; return 1; } };
+  assert.throws(() => captureOwned(withCatchUp(accessor)), /ISSUED_PROVIDER_OWNED_CONFIGURATION/u);
+  assert.equal(getterCalls, 0);
+});
 check('fresh-provider-admission-requires-the-four-fixed-funding-request-headers', () => {
   const raw = profile('FRESH');
   raw.transport.limits.maxHeaderCount = 3;
