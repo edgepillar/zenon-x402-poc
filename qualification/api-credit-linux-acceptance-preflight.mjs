@@ -18,6 +18,13 @@ import {
   requireFixtureObserverCandidate, requireFixtureObserverIdentity, selectObserverPreparation,
 } from './api-credit-linux-observer-preparation.mjs';
 
+const REFUSAL = 'API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT_REFUSED';
+class PreflightRefusal extends Error {
+  constructor(stage) {
+    super(REFUSAL + ' ' + stage);
+  }
+}
+
 // The acceptance contract already checked the canonical command transcript.
 // Replay and recovery reuse the first service request and its proof verbatim.
 export function captureLinuxFixtureProofInputs(commands, capabilityCommitment) {
@@ -39,46 +46,58 @@ export function captureLinuxFixtureProofInputs(commands, capabilityCommitment) {
 }
 
 export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
-  const nowEpochSeconds = Math.floor(nowMs / 1000);
-  const { observerPreparation, observerSteps, ...base } = input;
-  const { summary } = captureApiCreditOfferRefusalAcceptanceSelection(base);
-  const { providerProfile, providerActivation } = base;
-  const selected = selectObserverPreparation({ providerProfile, providerActivation, observerPreparation }, scratch, nowEpochSeconds);
-  const buyer = JSON.parse(base.runProfile);
-  const purchase = JSON.parse(buyer.purchaseExpectationJson);
-  const { request, envelope } = selected.attestation;
-  const { funding, serviceStore, executionSetup, service: serviceConfiguration } = JSON.parse(providerProfile);
-  const resourceUrl = buyer.configuration.storeOptions.resourceUrl;
-  const observer = {
-    authorityRecord: selected.database.authorityRecord, purchase, resourceUrl,
-    transactionHash: selected.transactionId.slice('zenontx:'.length), observerCatchUp: funding.observerCatchUp,
-  };
-  requireFixtureObserverIdentity(request, predictFixtureObserverIdentity(observer));
-  if (observerSteps !== undefined) {
-    requireFixtureObserverCandidate(request, replayFixtureObserverCandidate(observer, selected, observerSteps));
+  let stage = 'SCENARIO';
+  try {
+    const nowEpochSeconds = Math.floor(nowMs / 1000);
+    const { observerPreparation, observerSteps, ...base } = input;
+    const { summary } = captureApiCreditOfferRefusalAcceptanceSelection(base);
+    const { providerProfile, providerActivation } = base;
+
+    stage = 'OBSERVER';
+    const selected = selectObserverPreparation({ providerProfile, providerActivation, observerPreparation }, scratch, nowEpochSeconds);
+    const buyer = JSON.parse(base.runProfile);
+    const purchase = JSON.parse(buyer.purchaseExpectationJson);
+    const { request, envelope } = selected.attestation;
+    const { funding, serviceStore, executionSetup, service: serviceConfiguration } = JSON.parse(providerProfile);
+    const resourceUrl = buyer.configuration.storeOptions.resourceUrl;
+    const observer = {
+      authorityRecord: selected.database.authorityRecord, purchase, resourceUrl,
+      transactionHash: selected.transactionId.slice('zenontx:'.length), observerCatchUp: funding.observerCatchUp,
+    };
+    requireFixtureObserverIdentity(request, predictFixtureObserverIdentity(observer));
+    if (observerSteps !== undefined) {
+      requireFixtureObserverCandidate(request, replayFixtureObserverCandidate(observer, selected, observerSteps));
+    }
+
+    stage = 'ATTESTATION';
+    verifyZenonFundingProviderAttestationEnvelope({
+      authorityRecord: selected.database.authorityRecord, request, envelope, nowEpochSeconds, replayMode: 'INITIAL',
+    });
+
+    stage = 'GRANT_AND_CAPACITY';
+    const commands = base.commands.trimEnd().split('\n').map(JSON.parse);
+    const { originalFunding, originalGrantQuery, service } = captureLinuxFixtureProofInputs(commands, purchase.selection.capabilityCommitment);
+    const workload = { serviceStore, executionSetup, service: serviceConfiguration, requests: service.map(({ request }) => request) };
+    const predicted = await predictFixtureGrantIdentity(
+      selected, purchase, resourceUrl, nowMs, { originalFunding, workload },
+    );
+    if (predicted.grantId !== commands[3].input.selectedGrantId) throw new TypeError('SELECTED_GRANT_MISMATCH');
+
+    stage = 'CAPABILITY_PROOFS';
+    verifyServiceCreditCapability(originalGrantQuery);
+    for (const proofInput of service) verifyServiceCreditCapability(proofInput);
+    const observerPreparationPin = {
+      bytes: Buffer.byteLength(observerPreparation),
+      sha256: createHash('sha256').update(observerPreparation).digest('hex'),
+    };
+    return { ...summary, observerPreparationPin, predictedGrantId: predicted.grantId,
+      observerRecordIdentityMatched: true, observerCandidateMatched: observerSteps !== undefined,
+      fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt },
+      originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
+      minimumProviderStateBytes: predicted.minimumProviderStateBytes };
+  } catch {
+    throw new PreflightRefusal(stage);
   }
-  verifyZenonFundingProviderAttestationEnvelope({
-    authorityRecord: selected.database.authorityRecord, request, envelope, nowEpochSeconds, replayMode: 'INITIAL',
-  });
-  const commands = base.commands.trimEnd().split('\n').map(JSON.parse);
-  const { originalFunding, originalGrantQuery, service } = captureLinuxFixtureProofInputs(commands, purchase.selection.capabilityCommitment);
-  const workload = { serviceStore, executionSetup, service: serviceConfiguration, requests: service.map(({ request }) => request) };
-  const predicted = await predictFixtureGrantIdentity(
-    selected, purchase, resourceUrl, nowMs, { originalFunding, workload },
-  );
-  const handoff = commands[3];
-  if (predicted.grantId !== handoff.input.selectedGrantId) throw new TypeError('SELECTED_GRANT_MISMATCH');
-  verifyServiceCreditCapability(originalGrantQuery);
-  for (const proofInput of service) verifyServiceCreditCapability(proofInput);
-  const observerPreparationPin = {
-    bytes: Buffer.byteLength(observerPreparation),
-    sha256: createHash('sha256').update(observerPreparation).digest('hex'),
-  };
-  return { ...summary, observerPreparationPin, predictedGrantId: predicted.grantId,
-    observerRecordIdentityMatched: true, observerCandidateMatched: observerSteps !== undefined,
-    fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt },
-    originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
-    minimumProviderStateBytes: predicted.minimumProviderStateBytes };
 }
 
 function validPurchaseExpectationText(text) {
@@ -146,15 +165,24 @@ async function run() {
     process.stdout.write(JSON.stringify(prediction) + '\n');
     return;
   }
-  if (args.length !== 0 || process.versions.node !== '24.19.0' || process.platform !== 'linux') throw new TypeError('RUNTIME');
-  const summary = await summarizeLinuxAcceptancePreflight(await readInput(10 * 1024 * 1024), process.env.SPV_TASK_SCRATCH, Date.now());
+  if (args.length !== 0) throw new PreflightRefusal('ARGUMENTS');
+  if (process.versions.node !== '24.19.0' || process.release.name !== 'node' || process.platform !== 'linux'
+      || !['x64', 'arm64'].includes(process.arch)) throw new PreflightRefusal('RUNTIME');
+  let input;
+  try {
+    input = await readInput(10 * 1024 * 1024);
+  } catch {
+    throw new PreflightRefusal('INPUT');
+  }
+  const summary = await summarizeLinuxAcceptancePreflight(input, process.env.SPV_TASK_SCRATCH, Date.now());
   process.stdout.write(JSON.stringify(summary) + '\n');
 }
 
 if (import.meta.main) {
   try {
     await run();
-  } catch {
-    process.stderr.write('API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT_REFUSED\n'); process.exitCode = 1;
+  } catch (error) {
+    process.stderr.write((error instanceof PreflightRefusal ? error.message : REFUSAL) + '\n');
+    process.exitCode = 1;
   }
 }

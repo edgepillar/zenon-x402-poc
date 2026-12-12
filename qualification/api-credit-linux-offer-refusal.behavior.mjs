@@ -8,6 +8,7 @@ import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operato
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
+import { summarizeLinuxAcceptancePreflight } from './api-credit-linux-acceptance-preflight.mjs';
 import { captureApiCreditOfferRefusalAcceptanceSelection as capture,apiCreditOfferRefusalAcceptancePlan as plan,
  apiCreditOfferRefusalNegativeSelection as negative } from './api-credit-linux-offer-refusal-contract.mjs';
 
@@ -67,6 +68,20 @@ check('linux-offer-refusal-binds-preselected-mutation-and-preserves-the-original
 });
 check('linux-offer-refusal-summary-exposes-pins-and-no-private-profile-or-proof-bytes',async()=>{
  const input=await fixture(),t=capture(input),text=JSON.stringify(t.summary);assert.ok(Buffer.byteLength(text)<8192);assert.equal(text.includes(plan(t).profile),false);assert.equal(text.includes('/synthetic/'),false);assert.equal(text.includes('ServiceCredit '),false);
+});
+check('linux-preflight-reports-fixed-stage-codes-without-exposing-failed-fixture-inputs', async () => {
+ const fixtureInputs = await fixture();
+ const scratch = '/synthetic/private-fixture';
+ const privateText = 'private fixture text';
+ const marker = 'API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT_REFUSED ';
+ await assert.rejects(
+  summarizeLinuxAcceptancePreflight({ ...fixtureInputs, offerRefusalProfile: privateText }, scratch, 1000),
+  { message: marker + 'SCENARIO' },
+ );
+ await assert.rejects(
+  summarizeLinuxAcceptancePreflight({ ...fixtureInputs, observerPreparation: privateText }, scratch, 1000),
+  { message: marker + 'OBSERVER' },
+ );
 });
 check('linux-offer-refusal-token-copies-proxies-and-extra-arguments-do-not-select-a-plan',async()=>{
  const t=capture(await fixture());assert.throws(()=>plan(F({...t})));assert.throws(()=>negative(F({...t})));assert.throws(()=>plan(new Proxy(t,{})));assert.throws(()=>plan(t,{}));

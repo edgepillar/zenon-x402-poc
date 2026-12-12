@@ -611,6 +611,11 @@ parent unwinds, it records the same selection and the stage it had entered.
 An interrupted candidate is UNKNOWN. Stage names are fixed and carry no
 exception text, paths, credentials or command contents. Use the stage to
 locate the corresponding process report and check what was actually observed.
+When the preflight child can report a refusal, its bounded private stderr
+contains the refusal marker and a fixed stage code. The code distinguishes
+arguments, runtime, input framing, scenario selection, observer binding,
+attestation, grant and capacity checks, and capability proofs. Child startup
+and I/O failures can occur before a code is available.
 An empty or incomplete attempt record leaves the candidate UNKNOWN. The
 terminal success marker requires the final result and a complete attempt
 record with stage `complete`.
