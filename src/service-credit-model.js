@@ -582,8 +582,14 @@ function exportedGrant(record) {
   };
 }
 
-function exportedRequest(record) {
-  return {
+function hasUnresolvedExecution(state) {
+  return state === REQUEST_STATE.EXECUTING || state === REQUEST_STATE.OUTCOME_UNKNOWN;
+}
+
+// Every field except cachedResult is a validated scalar. Copy the one nested
+// record too so a snapshot never exposes a live row or shares a caller object.
+function requestSnapshot(record) {
+  return Object.freeze({
     modelVersion: record.modelVersion,
     grantId: record.grantId,
     requestId: record.requestId,
@@ -597,8 +603,8 @@ function exportedRequest(record) {
     maxCostUnits: record.maxCostUnits,
     costUnits: record.costUnits,
     state: record.state,
-    cachedResult: record.cachedResult,
-  };
+    cachedResult: record.cachedResult === null ? null : Object.freeze({ ...record.cachedResult }),
+  });
 }
 
 function normalizeExportedGrant(input) {
@@ -845,6 +851,10 @@ export class InMemoryServiceCreditModel {
   #activationByTransaction = new Map();
   #grantByCapability = new Map();
   #requests = new Map();
+  // Derived across all grants, never persisted. Terminal rows still count
+  // towards capacity. Legacy snapshots can contain several execution holds.
+  #requestCount = 0;
+  #unresolvedExecutionCount = 0;
 
   constructor(options) {
     const value = captureObjectShape(options, ['deriveCost'], ['now']);
@@ -872,18 +882,18 @@ export class InMemoryServiceCreditModel {
         .sort((left, right) => compareText(left.grantId, right.grantId));
       const requests = [];
       for (const records of this.#requests.values()) {
-        for (const record of records.values()) requests.push(exportedRequest(record));
+        for (const record of records.values()) requests.push(requestSnapshot(record));
       }
       requests.sort((left, right) => (
         compareText(left.grantId, right.grantId)
         || compareText(left.requestId, right.requestId)
       ));
-      return snapshot({
+      return Object.freeze({
         schemaVersion: SERVICE_CREDIT_STATE_SCHEMA_VERSION,
         modelVersion: SERVICE_CREDIT_MODEL_VERSION,
-        offers,
-        grants,
-        requests,
+        offers: snapshot(offers),
+        grants: snapshot(grants),
+        requests: Object.freeze(requests),
       });
     });
   }
@@ -1024,12 +1034,10 @@ export class InMemoryServiceCreditModel {
         const grantRequests = model.#requests.get(record.grantId);
         if (grantRequests.has(record.requestId)) failState();
         grantRequests.set(record.requestId, record);
+        const unresolved = hasUnresolvedExecution(record.state);
+        if (unresolved) model.#unresolvedExecutionCount += 1;
 
-        if ([
-          REQUEST_STATE.RESERVED,
-          REQUEST_STATE.EXECUTING,
-          REQUEST_STATE.OUTCOME_UNKNOWN,
-        ].includes(record.state)) {
+        if (record.state === REQUEST_STATE.RESERVED || unresolved) {
           const nextHeld = (heldByGrant.get(record.grantId) ?? 0) + record.costUnits;
           if (!Number.isSafeInteger(nextHeld)) failState();
           heldByGrant.set(record.grantId, nextHeld);
@@ -1054,6 +1062,7 @@ export class InMemoryServiceCreditModel {
           failState();
         }
       }
+      model.#requestCount = requests.length;
       return model;
     } catch {
       failState();
@@ -1226,16 +1235,15 @@ export class InMemoryServiceCreditModel {
 
       if (existing) {
         if (!sameRequestIdentity(existing, normalized)) fail('REQUEST_ID_CONFLICT');
-        return snapshot({
+        return Object.freeze({
           replayed: true,
           executionAuthorized: false,
-          request: this.#requestValue(existing),
+          request: requestSnapshot(existing),
         });
       }
 
-      const admission = this.#requestAdmissionState();
-      if (admission.hasUnresolvedExecution) fail('UNRESOLVED_EXECUTION');
-      if (admission.requestCount >= MAX_HYDRATED_REQUESTS) {
+      if (this.#unresolvedExecutionCount !== 0) fail('UNRESOLVED_EXECUTION');
+      if (this.#requestCount >= MAX_HYDRATED_REQUESTS) {
         fail('REQUEST_CAPACITY_EXCEEDED');
       }
 
@@ -1264,11 +1272,12 @@ export class InMemoryServiceCreditModel {
       grant.heldUnits += costUnits;
       this.#assertCounters(grant);
       requests.set(normalized.requestId, record);
+      this.#requestCount += 1;
 
-      return snapshot({
+      return Object.freeze({
         replayed: false,
         executionAuthorized: false,
-        request: this.#requestValue(record),
+        request: requestSnapshot(record),
       });
     });
   }
@@ -1279,7 +1288,7 @@ export class InMemoryServiceCreditModel {
       const grant = this.#grants.get(reference.grantId);
       if (!grant) return null;
       const record = this.#requests.get(reference.grantId)?.get(reference.requestId);
-      return record ? snapshot(this.#requestValue(record)) : null;
+      return record ? requestSnapshot(record) : null;
     });
   }
 
@@ -1287,15 +1296,15 @@ export class InMemoryServiceCreditModel {
     return this.#runPublicOperation(() => {
       const { grant, request } = this.#requireRequest(input);
       if (request.state !== REQUEST_STATE.RESERVED) {
-        return snapshot({ executionAuthorized: false, request: this.#requestValue(request) });
+        return Object.freeze({ executionAuthorized: false, request: requestSnapshot(request) });
       }
-      if (this.#requestAdmissionState().hasUnresolvedExecution) {
+      if (this.#unresolvedExecutionCount !== 0) {
         fail('UNRESOLVED_EXECUTION');
       }
       this.#refreshGrant(grant);
       if (grant.lifecycle !== GRANT_LIFECYCLE.ACTIVE) fail('GRANT_NOT_ACTIVE');
-      request.state = REQUEST_STATE.EXECUTING;
-      return snapshot({ executionAuthorized: true, request: this.#requestValue(request) });
+      this.#transitionRequest(request, REQUEST_STATE.EXECUTING);
+      return Object.freeze({ executionAuthorized: true, request: requestSnapshot(request) });
     });
   }
 
@@ -1303,15 +1312,15 @@ export class InMemoryServiceCreditModel {
     return this.#runPublicOperation(() => {
       const { grant, request } = this.#requireRequest(input);
       if (request.state === REQUEST_STATE.FAILED_RELEASED) {
-        return snapshot({ transitioned: false, request: this.#requestValue(request) });
+        return Object.freeze({ transitioned: false, request: requestSnapshot(request) });
       }
       if (request.state !== REQUEST_STATE.RESERVED) fail('INVALID_REQUEST_TRANSITION');
 
       grant.heldUnits -= request.costUnits;
       grant.availableUnits += request.costUnits;
-      request.state = REQUEST_STATE.FAILED_RELEASED;
+      this.#transitionRequest(request, REQUEST_STATE.FAILED_RELEASED);
       this.#assertCounters(grant);
-      return snapshot({ transitioned: true, request: this.#requestValue(request) });
+      return Object.freeze({ transitioned: true, request: requestSnapshot(request) });
     });
   }
 
@@ -1329,16 +1338,16 @@ export class InMemoryServiceCreditModel {
 
       if (request.state === REQUEST_STATE.SUCCEEDED) {
         if (!sameJson(request.cachedResult, cachedResult)) fail('RESULT_CONFLICT');
-        return snapshot({ transitioned: false, request: this.#requestValue(request) });
+        return Object.freeze({ transitioned: false, request: requestSnapshot(request) });
       }
       if (request.state !== REQUEST_STATE.EXECUTING) fail('INVALID_REQUEST_TRANSITION');
 
       grant.heldUnits -= request.costUnits;
       grant.consumedUnits += request.costUnits;
-      request.state = REQUEST_STATE.SUCCEEDED;
+      this.#transitionRequest(request, REQUEST_STATE.SUCCEEDED);
       request.cachedResult = cachedResult;
       this.#assertCounters(grant);
-      return snapshot({ transitioned: true, request: this.#requestValue(request) });
+      return Object.freeze({ transitioned: true, request: requestSnapshot(request) });
     });
   }
 
@@ -1346,11 +1355,11 @@ export class InMemoryServiceCreditModel {
     return this.#runPublicOperation(() => {
       const { request } = this.#requireRequest(input);
       if (request.state === REQUEST_STATE.OUTCOME_UNKNOWN) {
-        return snapshot({ transitioned: false, request: this.#requestValue(request) });
+        return Object.freeze({ transitioned: false, request: requestSnapshot(request) });
       }
       if (request.state !== REQUEST_STATE.EXECUTING) fail('INVALID_REQUEST_TRANSITION');
-      request.state = REQUEST_STATE.OUTCOME_UNKNOWN;
-      return snapshot({ transitioned: true, request: this.#requestValue(request) });
+      this.#transitionRequest(request, REQUEST_STATE.OUTCOME_UNKNOWN);
+      return Object.freeze({ transitioned: true, request: requestSnapshot(request) });
     });
   }
 
@@ -1398,7 +1407,7 @@ export class InMemoryServiceCreditModel {
         ) {
           fail('RECONCILIATION_CONFLICT');
         }
-        return snapshot({ transitioned: false, request: this.#requestValue(request) });
+        return Object.freeze({ transitioned: false, request: requestSnapshot(request) });
       }
       if (request.state !== REQUEST_STATE.OUTCOME_UNKNOWN) fail('RECONCILIATION_CONFLICT');
 
@@ -1409,9 +1418,9 @@ export class InMemoryServiceCreditModel {
       } else {
         grant.availableUnits += request.costUnits;
       }
-      request.state = value.outcome;
+      this.#transitionRequest(request, value.outcome);
       this.#assertCounters(grant);
-      return snapshot({ transitioned: true, request: this.#requestValue(request) });
+      return Object.freeze({ transitioned: true, request: requestSnapshot(request) });
     });
   }
 
@@ -1478,22 +1487,13 @@ export class InMemoryServiceCreditModel {
     return { grant, request };
   }
 
-  #requestAdmissionState() {
-    let requestCount = 0;
-    let hasUnresolvedExecution = false;
-    for (const requests of this.#requests.values()) {
-      for (const request of requests.values()) {
-        requestCount += 1;
-        if (requestCount > MAX_HYDRATED_REQUESTS) fail('INVARIANT_VIOLATION');
-        if (
-          request.state === REQUEST_STATE.EXECUTING
-          || request.state === REQUEST_STATE.OUTCOME_UNKNOWN
-        ) {
-          hasUnresolvedExecution = true;
-        }
-      }
+  #transitionRequest(request, nextState) {
+    const wasUnresolved = hasUnresolvedExecution(request.state);
+    const willBeUnresolved = hasUnresolvedExecution(nextState);
+    if (wasUnresolved !== willBeUnresolved) {
+      this.#unresolvedExecutionCount += willBeUnresolved ? 1 : -1;
     }
-    return { requestCount, hasUnresolvedExecution };
+    request.state = nextState;
   }
 
   #serverCost(offer, grant, request) {
@@ -1569,24 +1569,5 @@ export class InMemoryServiceCreditModel {
       consumedUnits: record.consumedUnits,
       exhausted: record.availableUnits === 0,
     });
-  }
-
-  #requestValue(record) {
-    return {
-      modelVersion: record.modelVersion,
-      grantId: record.grantId,
-      requestId: record.requestId,
-      requestDigest: record.requestDigest,
-      offerId: record.offerId,
-      offerVersion: record.offerVersion,
-      method: record.method,
-      routeId: record.routeId,
-      canonicalBodyDigest: record.canonicalBodyDigest,
-      selectedContentType: record.selectedContentType,
-      maxCostUnits: record.maxCostUnits,
-      costUnits: record.costUnits,
-      state: record.state,
-      cachedResult: record.cachedResult,
-    };
   }
 }

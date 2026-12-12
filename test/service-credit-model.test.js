@@ -356,6 +356,82 @@ test('hydrated schema-v2 blockers remain byte-compatible until every blocker is 
   );
 });
 
+test('recovery counts unresolved rows across grants even when request IDs coincide', () => {
+  const { model, activeGrant } = setup({ cost: 1 });
+  const other = model.activateGrantFromTrustedRecord(grant({
+    sourceSettlementId: 'settlement.public.other',
+    transactionId: 'transaction.public.other',
+    capabilityCommitment: digest('c'),
+  }));
+  const first = { grantId: activeGrant.grantId, requestId: 'shared' };
+  const second = { grantId: other.grantId, requestId: 'shared' };
+  const waiting = { grantId: other.grantId, requestId: 'waiting' };
+  const spare = { grantId: activeGrant.grantId, requestId: 'spare' };
+  for (const ref of [first, second, waiting, spare]) {
+    model.reserveRequest(request(ref.grantId, { requestId: ref.requestId }));
+  }
+  // Earlier snapshots can have multiple authorized rows. A reservation and
+  // an execution hold the same units, so the grant balances stay unchanged.
+  const legacy = structuredClone(model.exportState());
+  for (const row of legacy.requests) {
+    if (row.requestId === 'shared') row.state = REQUEST_STATE.EXECUTING;
+  }
+  const options = { now: () => NOW, deriveCost: () => 1 };
+  const recovered = InMemoryServiceCreditModel.fromState(options, legacy);
+  const reconciled = { ...first, outcome: REQUEST_STATE.SUCCEEDED, cachedResult: result() };
+  recovered.markOutcomeUnknown(first);
+  assert.equal(recovered.markOutcomeUnknown(first).transitioned, false);
+  assert.equal(recovered.reconcileRequest(reconciled).transitioned, true);
+  assert.equal(recovered.reconcileRequest(reconciled).transitioned, false);
+  recovered.releaseBeforeExecution(spare);
+  const fresh = request(first.grantId, { requestId: 'fresh' });
+  expectCode(() => recovered.reserveRequest(fresh), 'UNRESOLVED_EXECUTION');
+  expectCode(() => recovered.beginExecution(waiting), 'UNRESOLVED_EXECUTION');
+  const held = recovered.exportState();
+  for (const instance of [recovered, InMemoryServiceCreditModel.fromState(options, held)]) {
+    expectCode(() => instance.beginExecution(waiting), 'UNRESOLVED_EXECUTION');
+    instance.completeExecution({ ...second, cachedResult: result() });
+    assert.equal(instance.reserveRequest(fresh).replayed, false);
+    assert.equal(instance.beginExecution(waiting).executionAuthorized, true);
+    assert.equal(instance.getGrant(first.grantId).consumedUnits, 1);
+    assert.equal(instance.getGrant(second.grantId).consumedUnits, 1);
+  }
+});
+
+test('100 completed calls preserve schema-v2 bytes and detached results on exact replay', () => {
+  const { model, activeGrant: { grantId } } = setup({ totalUnits: 100, cost: 1 });
+  const history = createHash('sha256');
+  for (let i = 99; i >= 0; i -= 1) {
+    const requestId = 'request.' + String(i).padStart(5, '0');
+    const ref = { grantId, requestId };
+    model.reserveRequest(request(grantId, { requestId }));
+    model.beginExecution(ref);
+    const cachedResult = result();
+    model.completeExecution({ ...ref, cachedResult });
+    cachedResult.resultCode = 'later.edit';
+    history.update(JSON.stringify(model.exportState()));
+  }
+  const state = model.exportState();
+  const encoded = JSON.stringify(state);
+  const unexpected = () => assert.fail('exact replay consulted a policy callback');
+  const restored = InMemoryServiceCreditModel.fromState(
+    { now: unexpected, deriveCost: unexpected }, JSON.parse(encoded),
+  );
+  const replay = restored.reserveRequest(request(grantId, { requestId: 'request.00000' }));
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.executionAuthorized, false);
+  assert.equal(state.grants[0].consumedUnits, 100);
+  assert.deepEqual(replay.request.cachedResult, result());
+  const after = restored.exportState();
+  assert.equal(JSON.stringify(after), encoded);
+  assert.notEqual(after.requests[0].cachedResult, replay.request.cachedResult);
+  for (const item of [after.requests, after.requests[0], after.requests[0].cachedResult,
+    replay, replay.request, replay.request.cachedResult]) assert.ok(Object.isFrozen(item));
+  // Baseline includes all 100 sorted snapshots, the last state and the replay.
+  assert.equal(history.update(encoded).update(JSON.stringify(replay)).digest('hex'),
+    '0268b29bf22f1104eb275549eb9cba5d59332c157031020d846d0486b3990a75');
+});
+
 test('request capacity preserves replay precedence and admits no off-by-one reservation', () => {
   const { model, activeGrant } = setup({ totalUnits: 2, cost: 1 });
   const seedInput = request(activeGrant.grantId, { requestId: 'request.capacity.000000' });
