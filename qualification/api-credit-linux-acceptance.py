@@ -10,7 +10,7 @@ from contextlib import ExitStack
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import selectors
 import stat
@@ -245,9 +245,22 @@ def catalog_source_pins(catalogs):
         require(catalog["version"] == 1 and type(catalog["rows"]) is list and len(catalog["rows"]) <= 1024)
         for row in catalog["rows"]:
             name = row["path"]
+            require(type(name) is str and re.fullmatch(r"[A-Za-z0-9_@.+/-]{1,512}", name) is not None
+                    and all(part not in ("", ".", "..") for part in name.split("/")))
             expected = {key: row[key] for key in ("bytes", "sha256")}
             require(pins.setdefault(name, expected) == expected)
     return pins
+
+
+def unlisted_catalog_package_scopes(catalogs):
+    missing = set()
+    for catalog in catalogs.values():
+        files = {row["path"] for row in catalog["rows"]}
+        scopes = {str(parent / "package.json") for name in files for parent in PurePosixPath(name).parents}
+        # Each runtime admits its own catalog. A scope listed by the other
+        # runtime cannot satisfy this runtime's preflight.
+        missing.update(scopes - files)
+    return sorted(missing)
 
 
 def verify_native_catalog_bindings(pins, admissions):
@@ -287,6 +300,12 @@ def verify_sources(repo, rows, extra_sources=()):
     require(ACCEPTANCE_SOURCE_PINS.union(extra_sources).issubset(pins))
     require(all(pins.get(name) == expected for name, expected in catalog_source_pins(catalogs).items()))
     verify_native_catalog_bindings(pins, admissions)
+    for scope in unlisted_catalog_package_scopes(catalogs):
+        try:
+            (repo / scope).lstat()
+        except FileNotFoundError:
+            continue
+        require(False)
 
 
 def git_bytes(repo, args, input_bytes=b""):
@@ -340,11 +359,11 @@ def emit_source_pins(repo, manifest_version, revision):
             == revision.encode("ascii") + b"\n")
     first_pins, catalogs, _ = committed_sources(repo, revision, set(CATALOG_PATHS))
     selected = catalog_source_pins(catalogs)
-    for name, expected in selected.items():
-        require(type(name) is str and re.fullmatch(r"[A-Za-z0-9_@.+/-]{1,512}", name) is not None
-                and all(part not in ("", ".", "..") for part in name.split("/"))
-                and type(expected["bytes"]) is int and 0 <= expected["bytes"] <= 1048576
+    for expected in selected.values():
+        require(type(expected["bytes"]) is int and 0 <= expected["bytes"] <= 1048576
                 and type(expected["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", expected["sha256"]) is not None)
+    scopes = unlisted_catalog_package_scopes(catalogs)
+    require(set(scopes).isdisjoint(selected))
     tracked = ACCEPTANCE_SOURCE_PINS.union(name for name in selected if not name.startswith("node_modules/"))
     if manifest_version == "10":
         tracked = tracked.union(FUNDING_SPV_SOURCE_PINS)
@@ -352,6 +371,9 @@ def emit_source_pins(repo, manifest_version, revision):
     pins, _, admissions = committed_sources(repo, revision, tracked)
     require(all(pins[path] == first_pins[path] for path in CATALOG_PATHS))
     verify_native_catalog_bindings(pins, admissions)
+    for start in range(0, len(scopes), 128):
+        # Keep the argument vector bounded even for deeply nested catalogs.
+        require(git_bytes(repo, ["ls-tree", "-z", "--full-tree", revision, "--", *scopes[start:start + 128]]) == b"")
     for name, expected in selected.items():
         if name.startswith("node_modules/"):
             pins[name] = expected

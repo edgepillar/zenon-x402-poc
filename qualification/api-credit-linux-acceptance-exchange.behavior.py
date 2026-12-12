@@ -1461,7 +1461,8 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(cap, 262144)
             return sources[name]
 
-        with patch.dict(scope["verify_sources"].__globals__, {"checked": read_source}):
+        with patch.dict(scope["verify_sources"].__globals__, {"checked": read_source}), \
+                patch.object(Path, "lstat", side_effect=FileNotFoundError):
             scope["verify_sources"](Path("/repo"), pins)
             self.assertEqual(read_counts, dict.fromkeys(sources, 1))
             for missing in (scope["ACCEPTANCE_ENTRY"], *supplements, package_path):
@@ -1470,6 +1471,17 @@ class ExchangeTests(unittest.TestCase):
             sources[package_path] += b" "
             with self.assertRaises(ValueError):
                 scope["verify_sources"](Path("/repo"), pins)
+
+    def test_package_scope_is_selected_per_runtime_even_when_the_other_catalog_lists_it(self):
+        scope = runpy.run_path(str(HARNESS))
+        package = "node_modules/example/package.json"
+        app = "src/entry.js"
+        catalogs = {
+            "buyer": {"rows": [{"path": name} for name in (app, "package.json", "src/package.json", package)]},
+            "provider": {"rows": [{"path": name} for name in (app, "package.json", package)]},
+        }
+        self.assertEqual(scope["unlisted_catalog_package_scopes"](catalogs),
+                         ["node_modules/package.json", "src/package.json"])
 
     def test_emitted_pins_match_the_launch_selection_and_refuse_catalog_drift(self):
         scope = runpy.run_path(str(HARNESS))
@@ -1493,15 +1505,51 @@ class ExchangeTests(unittest.TestCase):
                     {name: json.loads(sources[name]) for name in paths if name in catalog_paths},
                     {name: sources[name] for name in paths if name in scope["ADMISSION_PATHS"]})
 
+        committed_scope = None
+        staged_scope = None
+
+        def git(selected_repo, args):
+            self.assertEqual(selected_repo, repo)
+            if args[0] == "rev-parse":
+                return (revision + "\n").encode()
+            self.assertEqual(args[:6], ["ls-tree", "-z", "--full-tree", revision, "--", "node_modules/package.json"])
+            self.assertEqual(args[6:], ["package.json", "src/package.json"])
+            return (committed_scope + "\0").encode() if committed_scope in args[5:] else b""
+
+        def lstat(path):
+            if str(path.relative_to(repo)) == staged_scope:
+                return SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)
+            raise FileNotFoundError
+
         with patch.dict(scope["emit_source_pins"].__globals__, {
-            "git_bytes": Mock(return_value=(revision + "\n").encode()),
+            "git_bytes": git,
             "committed_sources": read_commit,
             "checked": lambda path, cap: sources[str(path.relative_to(repo))],
-        }):
+        }), patch.object(Path, "lstat", autospec=True, side_effect=lstat):
             for version, extras in (("9", frozenset()), ("10", spv)):
                 rows = scope["emit_source_pins"](repo, version, revision)
                 self.assertEqual([row["path"] for row in rows], sorted(required | extras | {package}))
                 scope["verify_sources"](repo, rows, extras)
+            committed_scope = "src/package.json"
+            with self.assertRaises(ValueError):
+                scope["emit_source_pins"](repo, "10", revision)
+            committed_scope = None
+            staged_scope = "node_modules/package.json"
+            scope["emit_source_pins"](repo, "10", revision)
+            with self.assertRaises(ValueError):
+                scope["verify_sources"](repo, rows, spv)
+            staged_scope = None
+            buyer_catalog = catalog_paths[0]
+            buyer_admission = scope["NATIVE_CATALOG_ADMISSION"][buyer_catalog]
+            original_catalog, original_admission = sources[buyer_catalog], sources[buyer_admission]
+            extra_scope = "node_modules/package.json"
+            sources[buyer_catalog] = scope["canonical_line"]({
+                "version": 1, "rows": [*catalog_rows, {"path": extra_scope, **scope["pin"](b"{}")}],
+            })
+            sources[buyer_admission] = catalog_admission_source(buyer_catalog, scope["pin"](sources[buyer_catalog]))
+            with self.assertRaises(ValueError):
+                scope["emit_source_pins"](repo, "10", revision)
+            sources[buyer_catalog], sources[buyer_admission] = original_catalog, original_admission
             for catalog, admission in scope["NATIVE_CATALOG_ADMISSION"].items():
                 valid = sources[admission]
                 selected = scope["pin"](sources[catalog])
