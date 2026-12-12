@@ -22,6 +22,7 @@ CAPS = {"runProfile": 262144, "commands": 2097152, "runReplies": 2097152,
         "recoveryProfile": 65536, "recoveryReply": 4096, "ledgerProfile": 65536, "signerProfile": 16384,
         "providerProfile": 262144, "providerJournalProfile": 8192, "providerActivation": 1024,
         "negativeProfile": 8192, "offerRefusalProfile": 8192, "observerPreparation": 262144}
+PRIVATE_FIXTURE_SIZES = {"credential": (32, 32), "providerTls": (1, 131080)}
 FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
          "runReplies": "run-replies.jsonl", "recoveryProfile": "recovery-profile.json",
          "recoveryReply": "recovery-reply.jsonl", "ledgerProfile": "ledger-profile.json", "signerProfile": "signer-profile.json", "credential": "credential.bin",
@@ -99,7 +100,7 @@ def identity(s):
     return (s.st_dev, s.st_ino, s.st_uid, s.st_mode, s.st_size, s.st_mtime_ns)
 
 
-def checked(path, cap, private=False):
+def checked_stat(path, cap, private):
     path = Path(path)
     require(path.is_absolute())
     for parent in (path, *path.parents):
@@ -108,6 +109,12 @@ def checked(path, cap, private=False):
     require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_uid == os.getuid() and s.st_size <= cap)
     if private:
         require(s.st_mode & 0o077 == 0)
+    return s
+
+
+def checked(path, cap, private=False):
+    s = checked_stat(path, cap, private)
+    path = Path(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as stream:
         require(identity(os.fstat(stream.fileno())) == identity(s))
@@ -181,7 +188,7 @@ def verify_sources(repo, rows):
     require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
              PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
              OBSERVER_PREPARATION, OBSERVATION_PRODUCER,
-             "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
+             "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
              *CATALOG_PROFILES, *admission_paths}.issubset(pins))
     for path, catalog in catalogs.items():
         entry, admission_path = CATALOG_PROFILES[path]
@@ -808,29 +815,75 @@ def prepare_provider_observer(node, repo, outdir, data, deadline, environment, p
     require(checked(outdir / "observer-preparation.stdout.private.json", 4096, True) == expected)
 
 
-def main():
-    require(sys.platform == "linux" and len(sys.argv) == 3 and sys.argv[1] == "--execute-candidate")
-    scratch = Path(os.environ["SPV_TASK_SCRATCH"])
+def unique_manifest_members(pairs):
+    value = {}
+    for name, member in pairs:
+        require(name not in value)
+        value[name] = member
+    return value
+
+
+def read_manifest(scratch, manifest_path, expected_digest):
     require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid() and scratch.stat().st_mode & 0o077 == 0)
-    manifest_path = Path(sys.argv[2]); require(manifest_path.parent == scratch)
-    manifest = json.loads(checked(manifest_path, 262144, True))
-    require(set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
+    require(manifest_path.parent == scratch)
+    raw = checked(manifest_path, 262144, True)
+    manifest_pin = pin(raw)
+    require(manifest_pin["sha256"] == expected_digest)
+    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_manifest_members)
+    require(type(manifest) is dict
+            and set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
             and type(manifest["version"]) is int and manifest["version"] == 9)
     require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
     require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
-    require(set(manifest["node"]) == {"path", "bytes", "sha256"})
+    node = manifest["node"]
+    require(type(node) is dict and set(node) == {"path", "bytes", "sha256"}
+            and type(node["path"]) is str and type(node["bytes"]) is int and 0 < node["bytes"] <= 268435456
+            and type(node["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", node["sha256"]) is not None)
+    return manifest, manifest_pin
+
+
+def read_fixture_inputs(scratch, pins):
+    require(type(pins) is dict and set(pins) == set(FILES))
+    for name, (minimum, maximum) in PRIVATE_FIXTURE_SIZES.items():
+        row = pins[name]
+        require(type(row) is dict and set(row) == {"bytes", "sha256"}
+                and type(row["bytes"]) is int and minimum <= row["bytes"] <= maximum
+                and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
+        require(checked_stat(scratch / FILES[name], maximum, True).st_size == row["bytes"])
+    data = {}
+    for name, cap in CAPS.items():
+        value = checked(scratch / FILES[name], cap, True)
+        require(pin(value) == pins[name])
+        data[name] = value
+    fixture_paths(scratch, data)
+    return data
+
+
+def main():
+    args = sys.argv[1:]
+    require(len(args) == 4 and args[0] in ("--check-candidate", "--execute-candidate")
+            and args[2] == "--manifest-sha256" and re.fullmatch(r"[a-f0-9]{64}", args[3]) is not None)
+    check_only = args[0] == "--check-candidate"
+    require(check_only or sys.platform == "linux")
+    scratch = Path(os.environ["SPV_TASK_SCRATCH"])
+    manifest, manifest_pin = read_manifest(scratch, Path(args[1]), args[3])
     node = Path(manifest["node"]["path"]); repo = Path(manifest["repository"])
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
     verify_sources(repo, manifest["sourcePins"])
-    require(set(manifest["fixturePins"]) == set(FILES))
-    data = {}
-    for name in CAPS:
-        value = checked(scratch / FILES[name], CAPS[name], True)
-        require(pin(value) == manifest["fixturePins"][name]); data[name] = value
-    fixture_paths(scratch, data)
+    data = read_fixture_inputs(scratch, manifest["fixturePins"])
+    source_rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
+    input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
+                       "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
+    if check_only:
+        print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
+                              "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
+                              "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
+                              "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
+        return
     outdir = scratch / "linux-cli-acceptance"; outdir.mkdir(mode=0o700)
+    save(outdir / "inputs.private.json", input_selection)
     environment = {"PATH": str(node.parent), "LANG": "C", "TZ": "UTC", "TMPDIR": str(scratch),
                    "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": str(scratch)}
     deadline = time.monotonic() + manifest["totalMs"] / 1000
@@ -961,7 +1014,8 @@ def main():
     after = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after)
-    save(outdir / "result.private.json", {"version": 11, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED", "preflight": preflight,
+    save(outdir / "result.private.json", {"version": 12, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+         "inputSelection": input_selection, "preflight": preflight,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakePayerSpendingAndSignerObservation": after,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
          "observerPreparationProcesses": 1, "providerObserverPreparedBeforeActivation": True,

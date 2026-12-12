@@ -177,6 +177,90 @@ def dialogue(reply_count, activate=False, *, marker=CLOSED):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_manifest_digest_precedes_source_fixture_and_process_admission(self):
+        main = runpy.run_path(str(HARNESS))["main"]
+        read = Mock(return_value=b'{"version":9}\n')
+        check_runtime, check_sources, check_fixtures, launch = (Mock() for _ in range(4))
+        argv = ["runner", "--execute-candidate", "/owned/manifest.private.json"]
+        with patch.dict(main.__globals__, {
+                "sys": SimpleNamespace(argv=argv, platform="linux"),
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": "/owned"}, getuid=lambda: 12),
+                "checked": read, "binary_pin": check_runtime, "verify_sources": check_sources,
+                "read_fixture_inputs": check_fixtures, "bounded_stage": launch,
+        }), patch.object(Path, "is_dir", return_value=True), \
+                patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=12, st_mode=0o700)):
+            with self.assertRaises(ValueError):
+                main()
+            read.assert_not_called()
+            argv += ["--manifest-sha256", "0" * 64]
+            with self.assertRaises(ValueError):
+                main()
+            read.assert_called_once_with(Path("/owned/manifest.private.json"), 262144, True)
+            for operation in (check_runtime, check_sources, check_fixtures, launch):
+                operation.assert_not_called()
+
+    def test_check_candidate_reuses_execute_inputs_without_opening_secrets_or_writing(self):
+        scope = runpy.run_path(str(HARNESS))
+        main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
+        scratch = Path("/owned")
+        repo = HARNESS.resolve().parents[1]
+        node = Path("/selected/node")
+        files = scope["FILES"]
+        text_inputs = {name: name.encode() for name in scope["CAPS"]}
+        contents = {files[name]: value for name, value in text_inputs.items()}
+        private_sizes = {"credential.bin": 32, "provider-tls.bin": 55}
+        pins = {name: pin(value) for name, value in text_inputs.items()}
+        for name in ("credential", "providerTls"):
+            pins[name] = {"bytes": private_sizes[files[name]], "sha256": "b" * 64}
+        rows = [{"path": "z", **pin(b"z")}, {"path": "a", **pin(b"a")}]
+        runtime = pin(b"runtime")
+        raw = encode({"version": 9, "node": {"path": str(node), **runtime}, "repository": str(repo),
+                      "sourcePins": rows, "fixturePins": pins, "bootstrapMs": 1000, "totalMs": 5000})
+        contents["manifest.private.json"] = raw
+        argv = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
+                "--manifest-sha256", pin(raw)["sha256"]]
+        read = Mock(side_effect=lambda path, *_: contents[path.name])
+        stat_file = Mock(side_effect=lambda path, *_: SimpleNamespace(st_size=private_sizes[path.name]))
+        check_paths, check_sources, launch, save = (Mock() for _ in range(4))
+        stdout = io.StringIO()
+        with patch.dict(main.__globals__, {
+                "sys": SimpleNamespace(argv=argv, platform="darwin"),
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12),
+                "checked": read, "checked_stat": stat_file, "binary_pin": Mock(return_value=runtime),
+                "verify_sources": check_sources, "fixture_paths": check_paths, "bounded_stage": launch, "save": save,
+        }), patch.object(Path, "is_dir", return_value=True), \
+                patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=12, st_mode=0o700)), \
+                patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", stdout):
+            main()
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
+            self.assertEqual(report["manifestPin"], pin(raw))
+            self.assertEqual(report["sourcePinsSha256"], pin(encode(rows[::-1]))["sha256"])
+            self.assertEqual(report["checkedTextFixtures"], len(text_inputs))
+            self.assertEqual(report["applicationProgramsExecuted"], 0)
+            self.assertTrue(report["privateFixtureMetadataChecked"])
+            self.assertFalse(report["privateFixtureContentsChecked"])
+            self.assertEqual({call.args[0].name for call in stat_file.call_args_list}, set(private_sizes))
+            self.assertEqual({call.args[0].name for call in read.call_args_list}, set(contents))
+            check_sources.assert_called_once_with(repo, rows)
+            check_paths.assert_called_once_with(scratch, text_inputs)
+
+            contents[files["commands"]] = b"changed"
+            with self.assertRaises(ValueError):
+                main()
+            contents[files["commands"]] = text_inputs["commands"]
+            private_sizes["credential.bin"] -= 1
+            with self.assertRaises(ValueError):
+                main()
+            private_sizes["credential.bin"] += 1
+            duplicate = b'{"version":9,' + raw[1:]
+            contents["manifest.private.json"] = duplicate
+            argv[-1] = pin(duplicate)["sha256"]
+            with self.assertRaises(ValueError):
+                main()
+            for operation in (mkdir, save, launch):
+                operation.assert_not_called()
+
     def test_ledger_stage_binds_ledger_intake_and_payer_to_the_selected_original(self):
         stage = runpy.run_path(str(HARNESS))["ledger_stage"]
         preflight = {
@@ -652,7 +736,7 @@ class ExchangeTests(unittest.TestCase):
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
             "OBSERVER_PREPARATION", "OBSERVATION_PRODUCER",
         )]
-        supplements = ["src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
+        supplements = ["package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
         names.extend(supplements)
         sources = {name: name.encode() for name in names}
         sources["package.json"] = b'{"type":"module"}'

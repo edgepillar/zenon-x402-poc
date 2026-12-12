@@ -233,12 +233,25 @@ withhold the result.
 
 ## Future managed invocation
 
+The runner can check the selected manifest, runtime binary, source tree and
+text fixtures before native execution. Supply the manifest digest retained
+from the independent review. The check reads only file metadata for the buyer
+credential and provider TLS bundle. It launches no application and writes
+no evidence files.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --check-candidate "$SPV_TASK_SCRATCH/manifest.private.json" \
+  --manifest-sha256 "$REVIEWED_MANIFEST_SHA256"
+```
+
 After separate native approval and source/dependency/runtime/resource review,
 an owned task may invoke the following source candidate:
 
 ```sh
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \
-  --execute-candidate "$SPV_TASK_SCRATCH/manifest.private.json"
+  --execute-candidate "$SPV_TASK_SCRATCH/manifest.private.json" \
+  --manifest-sha256 "$REVIEWED_MANIFEST_SHA256"
 ```
 
 No approved native invocation has occurred. The outer approved task-storage
@@ -255,7 +268,7 @@ modules, the shared module source guard, and the service command codec. Pin
 the fixed preflight, provider, ledger, spending, and signer contracts and
 probes, the negative and offer-refusal modules, the observer preparation entry
 and observation producer, and every source and package
-row in both catalogs. The runner uses catalog rows from the bytes it just
+row in both catalogs, plus `package-lock.json`. The runner uses catalog rows from the bytes it just
 verified. Before launching Node it also checks each catalog's path, byte
 count and SHA-256 against its own CLI admission module. Each catalog must
 list its CLI, the root package manifest, and all existing ancestor package
@@ -263,7 +276,10 @@ scopes for its selected files, even when the other catalog lists the same
 scope. Paths within each catalog must be unique after case folding. The
 manifest cannot choose executable arguments, import conditions, a module or
 package resolver.
-Declared pins establish byte equality, not operator identity or authenticity.
+The runner verifies the entire manifest against the selected digest before
+opening the binary or fixture files and refuses duplicate JSON keys. It
+saves the manifest digest, source selection digest and runtime pin in `inputs.private.json`
+before launch and includes the same selection in the completed result.
 
 `fixturePins` binds the following fifteen fixed names in the owned scratch directory:
 
