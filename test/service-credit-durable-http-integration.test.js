@@ -6,6 +6,7 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import { canonicalJson } from '../src/canonical.js';
 import {
@@ -698,6 +699,8 @@ test('durable commit ambiguity at the HTTP boundary never returns false success 
   ]) {
     for (const boundary of ['beforeCommit', 'afterCommit']) {
       await t.test(`${target}-${boundary}`, async child => {
+      const completionCommitted = target === 'completeDurableExecution' && boundary === 'afterCommit';
+      const resultCode = `service.integration.ambiguity-${boundary}`;
       let armed = false;
       let targetAttempts = 0;
       const hook = ({ operation }) => {
@@ -718,7 +721,7 @@ test('durable commit ambiguity at the HTTP boundary never returns false success 
       let callbackCalls = 0;
       const session = createSession(ledger.store, () => {
         callbackCalls += 1;
-        return { resultCode: `service.integration.ambiguity-${boundary}` };
+        return { resultCode };
       });
 
       armed = true;
@@ -748,37 +751,31 @@ test('durable commit ambiguity at the HTTP boundary never returns false success 
       assert.equal(executionBeforeReplay.request.requestId, signed.request.requestId);
       assert.equal(
         executionBeforeReplay.terminalClassification,
-        target === 'completeDurableExecution' && boundary === 'afterCommit'
-          ? 'SUCCEEDED'
-          : 'NONE',
+        completionCommitted ? 'SUCCEEDED' : 'NONE',
       );
       assert.equal(
         reopened.getRequest({
           grantId: signed.request.grantId,
           requestId: signed.request.requestId,
         }).state,
-        target === 'completeDurableExecution' && boundary === 'afterCommit'
-          ? REQUEST_STATE.SUCCEEDED
-          : REQUEST_STATE.EXECUTING,
+        completionCommitted ? REQUEST_STATE.SUCCEEDED : REQUEST_STATE.EXECUTING,
       );
 
+      const accountingBeforeReplay = reopened.load();
       let replayCallbacks = 0;
       const replaySession = createSession(reopened, () => {
         replayCallbacks += 1;
         return { resultCode: 'unexpected' };
       });
       const replay = await startDirectExchange(replaySession.handle, signed.authorization).done;
-      assert.equal(
-        replay.statusCode,
-        target === 'completeDurableExecution' && boundary === 'afterCommit' ? 200 : 503,
+      assert.equal(replay.statusCode, completionCommitted ? 200 : 503);
+      assert.deepEqual(
+        parsed(replay),
+        completionCommitted ? { ok: true, resultCode } : { error: 'service_unavailable' },
       );
       assert.equal(replayCallbacks, 0);
-      const snapshotAfterReplay = reopened.getDurableExecutionSnapshot();
-      assert.equal(snapshotAfterReplay.revision, snapshotBeforeReplay.revision);
-      assert.equal(
-        snapshotAfterReplay.executionState.executions[0].executionId,
-        executionBeforeReplay.executionId,
-      );
+      assert.deepEqual(reopened.load(), accountingBeforeReplay);
+      assert.deepEqual(reopened.getDurableExecutionSnapshot(), snapshotBeforeReplay);
       await replaySession.close();
       reopened.close();
       });
@@ -944,6 +941,51 @@ test('two durable HTTP sessions converge an overlapping identical request throug
   await firstSession.close();
   await secondSession.close();
   secondStore.close();
+});
+
+test('a fresh durable HTTP session replays the committed response during a peer writer reservation', async t => {
+  const ledger = await fundedLedger(t, { label: 'replay-with-writer' });
+  const grantId = ledger.activated.grant.grantId;
+  const signed = signedRequest(ledger.capability, grantId, 'request.integration.replay-with-writer');
+  let executions = 0;
+  const execute = () => {
+    executions += 1;
+    return { resultCode: 'service.integration.replay-with-writer' };
+  };
+
+  const firstSession = createSession(ledger.store, execute);
+  t.after(() => firstSession.close());
+  const first = await startDirectExchange(firstSession.handle, signed.authorization).done;
+  assert.equal(first.statusCode, 200);
+  assert.deepEqual(parsed(first), { ok: true, resultCode: 'service.integration.replay-with-writer' });
+  await firstSession.close();
+  const accounting = assertAccounting(ledger.store, grantId, { availableUnits: 5, consumedUnits: 2 });
+  const execution = ledger.store.getDurableExecutionSnapshot();
+  ledger.store.close();
+
+  const blocker = new DatabaseSync(ledger.cleanConfiguration.databasePath);
+  try {
+    blocker.exec('BEGIN IMMEDIATE');
+    const reopened = ledger.open();
+    try {
+      const replaySession = createSession(reopened, execute);
+      try {
+        const replay = await startDirectExchange(replaySession.handle, signed.authorization).done;
+        assert.deepEqual(replay, first);
+        assert.equal(executions, 1);
+        assert.equal(blocker.isTransaction, true);
+        assert.deepEqual(reopened.load(), accounting.snapshot);
+        assert.deepEqual(reopened.getDurableExecutionSnapshot(), execution);
+      } finally {
+        await replaySession.close();
+      }
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    if (blocker.isTransaction) blocker.exec('ROLLBACK');
+    blocker.close();
+  }
 });
 
 test('callback-context close rejects before an already-pending external close can be reused', async t => {
