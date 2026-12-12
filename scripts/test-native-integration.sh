@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {test [NODE_OPTIONS] FILE...|contention-smoke|contention|demos}' >&2
+  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {test [NODE_OPTIONS] FILE...|contention-smoke|contention|recovery-contracts|demos}' >&2
   exit 2
 }
 
@@ -116,6 +116,35 @@ run_required_tests() {
   '
 }
 
+run_required_recovery_contracts() {
+  local suite transcript
+  # Each suite gets its own process for its module hooks and mocked ports.
+  for suite in \
+    test/payer-v6-read-only-ownership.test.mjs \
+    test/service-credit-sqlite-read-only-ownership.test.mjs \
+    test/zenon-funding-intake-official-read.test.mjs \
+    test/original-funding-spending-inspection-transaction.test.mjs \
+    test/service-credit-execution-preparation-owner.test.mjs \
+    test/funding-spv-commitment-expectations.test.js; do
+    printf 'Recovery contract suite %s\n' "$suite"
+    run_required_tests --no-experimental-sqlite --test-isolation=none "$suite"
+  done
+
+  transcript=$(python3 -I -S -B qualification/api-credit-linux-acceptance-exchange.behavior.py)
+  python3 -I -S -B -c '
+import json
+import sys
+
+receipt = json.load(sys.stdin)
+if (type(receipt) is not dict or set(receipt) != {"scope", "cases", "passed", "nativeExecutions"}
+    or receipt["scope"] != "SIMULATED_TRANSCRIPT" or receipt["passed"] is not True
+    or type(receipt["cases"]) is not int or receipt["cases"] <= 0
+    or type(receipt["nativeExecutions"]) is not int or receipt["nativeExecutions"] != 0):
+    sys.exit("The transcript suite did not report a complete passing receipt.")
+print(json.dumps(receipt))
+' <<< "$transcript"
+}
+
 run_required_contention() {
   local race='real-process SQLite contention admits exactly one fresh callback fence winner'
   # Node matches descendants when their parent name matches. Exclude any child
@@ -156,6 +185,10 @@ case ${1:-} in
   contention-smoke)
     [[ $# == 1 ]] || usage
     run_required_contention 1
+    ;;
+  recovery-contracts)
+    [[ $# == 1 ]] || usage
+    run_required_recovery_contracts
     ;;
   demos)
     [[ $# == 1 ]] || usage
