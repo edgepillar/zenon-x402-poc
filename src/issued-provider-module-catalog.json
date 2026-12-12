@@ -2949,8 +2949,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-request-binding.js",
-      "bytes": 3202,
-      "sha256": "63779ce5c838064892a5beaa578e11c0eda6ff956cf395f0cde2e61fd7919ba1",
+      "bytes": 3227,
+      "sha256": "e776e58889201d0b0d2e2277da51ce078914bda9cea957f690c42d11d9c7feae",
       "format": "module"
     },
     {

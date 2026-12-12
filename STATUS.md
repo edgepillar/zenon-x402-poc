@@ -7,12 +7,23 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `cf2b35d3215798142ed7c20e93ac78fc609aa678`.
+pins the buyer and provider catalog inputs at `9bced1435eab47a30bde0c3741a24d4ec598124f`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 9a9160e4d90e1327ffe5c7e1975128a8eca698b4358c920b3510093224972590
+  --source-only-sha256 e2d3db8f790463f2c11a764ade1cfc1868c53375660aa0116ebe090149d028f6
+```
+
+To verify the manifest in a committed revision against its named Git baseline,
+run the read-only Git check. It defaults to `HEAD` and also accepts a full
+observation commit ID. It checks both catalogs and every selected application
+source in the named baseline and then in the observation commit. Both checks
+must match for the command to succeed. The report gives a status for each
+revision. Both commits and their selected Git objects must be available locally.
+
+```sh
+node scripts/check-current-api-credit-baseline.mjs
 ```
 
 The source observation carries zero DATA controls. Its runtime selections are
