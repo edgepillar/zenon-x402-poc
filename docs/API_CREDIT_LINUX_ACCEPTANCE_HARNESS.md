@@ -234,6 +234,21 @@ The snapshot omits payment headers and checkpoint bytes. The two funding
 reads do not make the operation atomic across stores. V2 through V5 keep
 their existing read interfaces.
 
+V6 also checks direct submission. A previous funding ambiguity blocks a
+new request before retention. A missing original that this owner already
+observed triggers a custody hold. After writing the dispatch intent, the
+owner compares an independent funding read with one snapshot containing
+the original, intent, response and quarantine. The original and intent
+must match and no response or quarantine may be present. The owner repeats
+that check before recording the callback result. A final linked read must
+confirm the recorded response before the callback can complete. A mismatch
+after dispatch leaves the outcome unknown and prevents another submission.
+
+The memory-backed tests submit the last of 100 requests after loading 99
+declared responses. They check exact repeat, changed content and changes
+between reads. They do not measure native SQLite performance or establish
+provider delivery, debit count or recovery after a process restart.
+
 The pending list uses the ordered pairs left after matching the responses.
 It includes only the selected grant's intents that lack a recorded response.
 An original without an intent stays out of that list. No lookup result

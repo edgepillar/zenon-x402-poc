@@ -4,6 +4,9 @@ import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { canonicalJson } from '../src/canonical.js';
 import {
+  createServiceCreditCustodiedRequestOwnerV5, createServiceCreditCustodiedRequestOwnerV6,
+} from '../src/service-credit-custodied-request-owner.js';
+import {
   createApiCreditRecordedServiceResultApplication, validateApiCreditRecordedResponseBinding,
 } from '../src/api-credit-recorded-service-result.js';
 import {
@@ -562,6 +565,174 @@ test('V6 owned clients read one linked result between independent funding reads 
 
 const custodyUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_CUSTODY_OUTCOME_UNKNOWN' };
 const childUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_SQLITE_HTTP_CLIENT_CHILD_OUTCOME_UNKNOWN' };
+
+async function submissionFixture({ count = 1, funding, observed = false } = {}) {
+  const selection = { ...config, custodyPolicy: { ...policy, maxRequests: Math.max(policy.maxRequests, count) } };
+  const { writer, controls, trace } = await fixture(selection);
+  const { rows, expected } = populateHistory(selection, count, 1, funding);
+  const { grantId, requestId, originalRequestJson, resultCode } = expected.requests.at(-1);
+  const key = { grantId, requestId };
+  const input = { ...key, originalRequestJson, originalBodyBase64: '', serviceResourceUrl: policy.serviceResourceUrl };
+  function removeLast() {
+    rows.original_service_requests.pop();
+    rows.original_dispatch_intents.pop();
+    return rows.original_response_observations.pop();
+  }
+  const response = observed ? null : removeLast();
+  const store = writer(selection);
+  const owner = createServiceCreditCustodiedRequestOwnerV6({
+    store, fundingResourceUrl: resourceUrl, custodyPolicy: selection.custodyPolicy, selectedGrantId: grantId,
+  });
+  trace.length = 0;
+  const calls = [];
+  const submit = (request = input) => owner.submitOriginal(request, async original => {
+    calls.push(original.originalRequestJson);
+    return JSON.stringify({ ok: true, resultCode });
+  });
+  async function close() {
+    try {
+      const { custody, submission } = owner.snapshot().uncertainty;
+      if (custody || submission) {
+        await assert.rejects(owner.close(), { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_CLOSE_FAILED' });
+      } else await owner.close();
+    } finally { store.close(); }
+  }
+  return { owner, controls, trace, rows, response, key, input, calls, submit, removeLast, close };
+}
+
+test('V6 dispatches the 100th original once and keeps its recorded result on repeat and conflict', async () => {
+  const { owner, trace, rows, response, key, input, calls, submit, close } = await submissionFixture({ count: 100 });
+  try {
+    await submit();
+    assert.equal(owner.snapshot().counts.recoverySnapshotReads, 3);
+    assert.deepEqual(rows.original_response_observations.at(-1), response);
+    assert.equal(owner.readOriginalRecoveryState(key).responseObservation.resultCode, 'result.99');
+    await assert.rejects(submit(), { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_RECOVERY_REQUIRED' });
+    const changed = JSON.stringify({ ...JSON.parse(input.originalRequestJson), maxCostUnits: 2 });
+    await assert.rejects(submit({ ...input, originalRequestJson: changed }),
+      { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_CONFLICT' });
+    assert.deepEqual(calls, [input.originalRequestJson]);
+    assert.deepEqual(trace.filter(entry => typeof entry === 'string' && entry.startsWith('insert ')), [
+      'insert original_service_requests', 'insert original_dispatch_intents', 'insert original_response_observations',
+    ]);
+    assert.equal(owner.snapshot().uncertainty.custody, false);
+  } finally { await close(); }
+});
+
+test('V6 direct submission refuses a BOUND payment with historical uncertainty before any write', async () => {
+  const { owner, trace, calls, submit, close } = await submissionFixture({
+    funding: { revision: 5, ambiguityLatched: true },
+  });
+  try {
+    await assert.rejects(submit(), { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_FUNDING_AMBIGUITY' });
+    assert.equal(owner.snapshot().uncertainty.declaredFundingAmbiguitySeen, true);
+    assert.equal(owner.snapshot().uncertainty.custody, false);
+    assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+    assert.equal(calls.length, 0);
+  } finally { await close(); }
+});
+
+test('V6 direct submission cannot recreate an original previously seen through recovery', async () => {
+  const { owner, key, removeLast, calls, submit, close } = await submissionFixture({ observed: true });
+  try {
+    assert.equal(owner.readOriginalRecoveryState(key).responseObservation.resultCode, 'result.0');
+    removeLast();
+    await assert.rejects(submit(), custodyUnknown);
+    assert.equal(owner.snapshot().counts.retainCalls, 0);
+    assert.equal(owner.snapshot().counts.quarantineWrites, 1);
+    assert.equal(calls.length, 0);
+  } finally { await close(); }
+});
+
+test('V6 verifies the fenced original and absence of a response together just before dispatch', async () => {
+  for (const change of ['lost intent', 'observed response', 'new revision']) {
+    const { owner, rows, response, trace, controls, calls, submit, close } = await submissionFixture();
+    let commits = 0;
+    controls.afterCommit = () => {
+      // Change valid DATA after the fence commit and one independent read.
+      if (!trace.includes('insert original_dispatch_intents') || ++commits !== 2) return;
+      if (change === 'lost intent') rows.original_dispatch_intents.pop();
+      if (change === 'observed response') rows.original_response_observations.push(response);
+      if (change === 'new revision') {
+        populateHistory(config, 1, 1, { revision: 4 }).rows.original_response_observations.pop();
+      }
+    };
+    try {
+      await assert.rejects(submit(), custodyUnknown, change);
+      assert.ok(commits >= 2);
+      assert.equal(calls.length, 0, change);
+      const { counts, uncertainty } = owner.snapshot();
+      assert.equal(uncertainty.custody, true);
+      assert.equal(uncertainty.submission, false);
+      assert.equal(counts.dispatchCalls + counts.responseWrites, 0);
+      assert.equal(counts.quarantineWrites, 1);
+    } finally { await close(); }
+  }
+});
+
+test('V6 does not claim a response already recorded while the callback was pending', async () => {
+  const { owner, rows, response, calls, submit, close } = await submissionFixture();
+  try {
+    const pending = submit();
+    assert.equal(calls.length, 1);
+    rows.original_response_observations.push(response);
+    await assert.rejects(pending, { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_SUBMISSION_OUTCOME_UNKNOWN' });
+    assert.deepEqual(rows.original_response_observations, [response]);
+    const { counts, uncertainty } = owner.snapshot();
+    assert.equal(uncertainty.submission, true);
+    assert.equal(counts.responseWrites + counts.callbackCompletions, 0);
+    assert.equal(counts.quarantineWrites, 1);
+  } finally { await close(); }
+});
+
+test('V6 withholds callback completion when the response disappears during readback', async () => {
+  const { owner, rows, trace, controls, calls, submit, close } = await submissionFixture();
+  let commits = 0;
+  controls.afterCommit = () => {
+    if (trace.includes('insert original_response_observations') && ++commits === 2) {
+      rows.original_response_observations.pop();
+    }
+  };
+  try {
+    const unknown = { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_SUBMISSION_OUTCOME_UNKNOWN' };
+    await assert.rejects(submit(), unknown);
+    await assert.rejects(submit(), unknown);
+    assert.ok(commits >= 2);
+    assert.equal(calls.length, 1);
+    const { counts, uncertainty } = owner.snapshot();
+    assert.equal(uncertainty.submission, true);
+    assert.equal(counts.responseWrites, 1);
+    assert.equal(counts.responseReadbackConfirmations + counts.callbackCompletions, 0);
+    assert.equal(counts.quarantineWrites, 1);
+  } finally { await close(); }
+});
+
+test('V5 still confirms an original and response using the separate store reads', async () => {
+  const { legacy } = await fixture();
+  const selected = { ...config, databasePath: root + '/v5.sqlite' };
+  const store = legacy[3](selected);
+  const { rows, expected } = populateHistory(selected, 1);
+  delete rows.original_payment_checkpoint;
+  rows.original_service_requests.pop();
+  rows.original_dispatch_intents.pop();
+  const response = rows.original_response_observations.pop();
+  const { originalRequestJson, resultCode } = expected.requests[0];
+  const owner = createServiceCreditCustodiedRequestOwnerV5({
+    store, fundingResourceUrl: resourceUrl, custodyPolicy: policy, selectedGrantId: serviceKey.grantId,
+  });
+  try {
+    await owner.submitOriginal({ ...serviceKey, originalRequestJson, originalBodyBase64: '',
+      serviceResourceUrl: policy.serviceResourceUrl }, async () => JSON.stringify({ ok: true, resultCode }));
+    assert.deepEqual(rows.original_response_observations, [response]);
+    const { counts } = owner.snapshot();
+    assert.equal(Object.hasOwn(counts, 'recoverySnapshotReads'), false);
+    assert.equal(counts.intentReads, 2);
+    assert.equal(counts.responseReads, 1);
+    assert.equal(counts.callbackCompletions, 1);
+  } finally {
+    try { await owner.close(); } finally { store.close(); }
+  }
+});
 
 test('the recorded-result application replays the first of 100 V6 requests without a second submission', async () => {
   const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };

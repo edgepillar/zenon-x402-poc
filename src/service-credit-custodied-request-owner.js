@@ -596,8 +596,25 @@ function createOwner(configuration, version) {
     if (captured.length !== 0) custodyChanged();
   }
 
-  function retainResponse(value, key, context) {
-    responseSuccessCode(value);
+  // End each V6 check with one linked read. A later quarantine-only read
+  // could succeed even if the original, fence or response had disappeared.
+  function readLinkedDispatch(key, context) {
+    const { funding, original, intent } = context;
+    if (!sameFunding(funding, currentFunding())) custodyChanged();
+    const snapshot = readLinkedRecovery(key, funding);
+    refreshQuarantine(snapshot);
+    if (held()) throw failure('CUSTODY_OUTCOME_UNKNOWN');
+    const retained = recordForCurrent(snapshot.original, key, funding);
+    const confirmed = intentForCurrent(snapshot.dispatchIntent, key, funding, retained.record);
+    if (retained.text !== SERIALIZE(original) || confirmed.text !== SERIALIZE_INTENT(intent)) custodyChanged();
+    return snapshot.responseObservation;
+  }
+
+  function checkResponseContext(key, context) {
+    if (linkedRecovery) {
+      if (readLinkedDispatch(key, context) !== null) custodyChanged();
+      return;
+    }
     refreshQuarantine();
     if (held()) throw failure('CUSTODY_OUTCOME_UNKNOWN');
     const before = currentFunding();
@@ -609,16 +626,25 @@ function createOwner(configuration, version) {
     if (original.text !== SERIALIZE(context.original)
         || intent.text !== SERIALIZE_INTENT(context.intent)) custodyChanged();
     if (!sameFunding(before, currentFunding())) custodyChanged();
+  }
+
+  function retainResponse(value, key, context) {
+    responseSuccessCode(value);
+    checkResponseContext(key, context);
+    const { funding, original, intent } = context;
     const written = responseForCurrent(callStore('recordOriginalResponseObservation',
       [{ grantId: key.grantId, requestId: key.requestId, responseJson: value }],
-      'responseWrites'), key, before, original.record, intent.record);
+      'responseWrites'), key, funding, original, intent);
     const writtenText = responseText(written);
-    const readback = responseForCurrent(callStore('getOriginalResponseObservation',
-      [key], 'responseReads'), key, before, original.record, intent.record);
-    if (writtenText !== responseText(readback) || readback.responseJson !== value
-        || !sameFunding(before, currentFunding())) custodyChanged();
-    refreshQuarantine();
-    if (held()) throw failure('CUSTODY_OUTCOME_UNKNOWN');
+    const raw = linkedRecovery ? readLinkedDispatch(key, context)
+      : callStore('getOriginalResponseObservation', [key], 'responseReads');
+    const readback = responseForCurrent(raw, key, funding, original, intent);
+    if (writtenText !== responseText(readback) || readback.responseJson !== value) custodyChanged();
+    if (!linkedRecovery) {
+      if (!sameFunding(funding, currentFunding())) custodyChanged();
+      refreshQuarantine();
+      if (held()) throw failure('CUSTODY_OUTCOME_UNKNOWN');
+    }
     rememberResponse(key, readback);
     bump('responseReadbackConfirmations');
   }
@@ -734,7 +760,7 @@ function createOwner(configuration, version) {
       const current = currentFunding();
       if (closed) throw failure('CLOSED');
       if (current.status !== 'BOUND') throw failure('FUNDING_NOT_BOUND');
-      const prior = find(key);
+      if (linkedRecovery && fundingAmbiguityObserved) throw failure('FUNDING_AMBIGUITY');
       const existingRaw = callStore('getOriginalRequest', [key], 'recordReads');
       if (closed) throw failure('CLOSED');
       if (existingRaw === undefined) {
@@ -761,10 +787,8 @@ function createOwner(configuration, version) {
         if (existing.text !== candidateText) throw failure('CONFLICT');
         throw failure('RECOVERY_REQUIRED');
       }
-      if (prior !== null) {
-        holdCustody();
-        throw failure('CUSTODY_OUTCOME_UNKNOWN');
-      }
+      if (linkedRecovery) requireUnobservedAbsence(key);
+      else if (find(key) !== null) custodyChanged();
       if (entries.length >= policy.maxRequests) throw failure('CAPACITY');
       if (dispatchIntentEnabled && methods.listOriginalRequestKeys !== null) {
         // The complete global catalog can refuse before retention starts.
@@ -825,27 +849,22 @@ function createOwner(configuration, version) {
         phase = 'FENCING_DISPATCH_INTENT';
         const fenced = intentForCurrent(callStore('fenceOriginalDispatchIntent', [key],
           'intentWrites'), key, current, readback.record);
-        const confirmed = intentForCurrent(callStore('getOriginalDispatchIntent', [key],
-          'intentReads'), key, current, readback.record);
-        if (confirmed.text !== fenced.text) {
-          holdCustody();
-          throw failure('CUSTODY_OUTCOME_UNKNOWN');
-        }
-        const afterIntent = currentFunding();
-        if (!sameFunding(current, afterIntent)) {
-          holdCustody();
-          throw failure('CUSTODY_OUTCOME_UNKNOWN');
-        }
-        rememberRecord(key, readback.record, confirmed.record);
-        counts.intentReadbackConfirmations++;
         if (responseObservationEnabled) {
-          responseContext = FREEZE({ funding: current, original: readback.record,
-            intent: confirmed.record });
+          responseContext = FREEZE({ funding: current, original: readback.record, intent: fenced.record });
         }
+        if (linkedRecovery) {
+          if (readLinkedDispatch(key, responseContext) !== null) custodyChanged();
+        } else {
+          const confirmed = intentForCurrent(callStore('getOriginalDispatchIntent', [key],
+            'intentReads'), key, current, readback.record);
+          if (confirmed.text !== fenced.text || !sameFunding(current, currentFunding())) custodyChanged();
+        }
+        rememberRecord(key, readback.record, fenced.record);
+        counts.intentReadbackConfirmations++;
         if (closed) throw failure('RECOVERY_REQUIRED');
       }
 
-      if (persistentCustody) {
+      if (persistentCustody && !linkedRecovery) {
         refreshQuarantine();
         if (closed) throw failure('RECOVERY_REQUIRED');
         if (held()) throw failure('CUSTODY_OUTCOME_UNKNOWN');
