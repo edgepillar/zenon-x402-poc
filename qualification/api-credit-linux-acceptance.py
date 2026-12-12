@@ -29,6 +29,8 @@ FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
          "providerActivation": "provider-activation.json", "providerTls": "provider-tls.bin",
          "negativeProfile": "negative-profile.json", "offerRefusalProfile": "offer-refusal-profile.json",
          "observerPreparation": "observer-preparation.json"}
+MANIFEST_CAP = 262144
+PRIVATE_FIXTURE_SIZES = {"credential": (32, 32), "providerTls": (10, 131080)}
 ENTRY = "src/api-credit-cli.js"
 PROVIDER_ENTRY = "src/issued-provider-cli.js"
 SERVICE_LOSS_PROVIDER_ENTRY = "qualification/api-credit-linux-service-loss-provider.mjs"
@@ -198,7 +200,17 @@ def save(path, value):
 
 
 def source_cap(name):
-    return 262144 if name in CATALOG_PROFILES else 2097152
+    return MANIFEST_CAP if name in CATALOG_PROFILES else 2097152
+
+
+def is_sha256(value):
+    return type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
+def require_pin(row, minimum, maximum):
+    require(type(row) is dict and set(row) == {"bytes", "sha256"}
+            and type(row["bytes"]) is int and minimum <= row["bytes"] <= maximum
+            and is_sha256(row["sha256"]))
 
 
 def source_pin_details(row):
@@ -206,9 +218,9 @@ def source_pin_details(row):
     name = row["path"]
     require(type(name) is str and "\\" not in name and "\0" not in name
             and all(part not in ("", ".", "..") for part in name.split("/")))
-    require(type(row["bytes"]) is int and 0 <= row["bytes"] <= source_cap(name)
-            and type(row["sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", row["sha256"]) is not None)
-    return name, {"bytes": row["bytes"], "sha256": row["sha256"]}
+    details = {"bytes": row["bytes"], "sha256": row["sha256"]}
+    require_pin(details, 0, source_cap(name))
+    return name, details
 
 
 def unique_json_members(pairs):
@@ -294,7 +306,7 @@ def verify_sources(repo, rows, *, service_loss=False, funding_loss=False, check_
 
 
 def source_pin_plan(repo, execution_mode):
-    require(execution_mode in EXECUTION_MODES)
+    require(type(execution_mode) is str and execution_mode in EXECUTION_MODES)
     service_loss = execution_mode == SERVICE_COMMIT_LOSS_MODE
     funding_loss = execution_mode == FUNDING_ACK_LOSS_MODE
     pins = {}
@@ -310,6 +322,59 @@ def source_pin_plan(repo, execution_mode):
     rows = [dict(path=name, **pins[name]) for name in sorted(pins)]
     verify_sources(repo, rows, service_loss=service_loss, funding_loss=funding_loss, check_packages=False)
     return rows
+
+
+def validate_manifest(manifest, execution_mode):
+    version, scenario = EXECUTION_MODES[execution_mode]
+    fields = {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
+    if scenario is not None:
+        fields.add("scenario")
+    require(type(manifest) is dict and set(manifest) == fields and type(manifest["version"]) is int
+            and manifest["version"] == version and manifest.get("scenario") == scenario)
+    require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
+    require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
+    node = manifest["node"]
+    require(type(node) is dict and set(node) == {"path", "bytes", "sha256"}
+            and type(node["path"]) is str and "\0" not in node["path"] and Path(node["path"]).is_absolute())
+    require_pin({"bytes": node["bytes"], "sha256": node["sha256"]}, 1, 268435456)
+    fixtures = manifest["fixturePins"]
+    require(type(fixtures) is dict and set(fixtures) == set(FILES))
+    for name, cap in CAPS.items():
+        require_pin(fixtures[name], 1, cap)
+    for name, (minimum, maximum) in PRIVATE_FIXTURE_SIZES.items():
+        require_pin(fixtures[name], minimum, maximum)
+
+
+def prepare_candidate_manifest(repo, selection):
+    require(type(selection) is dict and set(selection) == {
+        "version", "executionMode", "node", "fixturePins", "sourcePinsSha256", "bootstrapMs", "totalMs",
+    } and type(selection["version"]) is int and selection["version"] == 1)
+    mode = selection["executionMode"]
+    require(type(mode) is str and mode in EXECUTION_MODES and is_sha256(selection["sourcePinsSha256"]))
+    version, scenario = EXECUTION_MODES[mode]
+    manifest = dict(version=version, repository=str(repo), sourcePins=[],
+                    **{key: selection[key] for key in ("node", "fixturePins", "bootstrapMs", "totalMs")})
+    if scenario is not None:
+        manifest["scenario"] = scenario
+    validate_manifest(manifest, mode)
+    rows = source_pin_plan(repo, mode)
+    require(pin(canonical_line(rows))["sha256"] == selection["sourcePinsSha256"])
+    manifest["sourcePins"] = rows
+    raw = canonical_line(manifest)
+    require(len(raw) <= MANIFEST_CAP)
+    return raw
+
+
+def read_candidate_manifest(scratch, manifest_path, execution_mode, expected_digest):
+    require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid()
+            and scratch.stat().st_mode & 0o077 == 0)
+    require(manifest_path.parent == scratch)
+    raw = checked(manifest_path, MANIFEST_CAP, True)
+    if expected_digest is not None:
+        require(pin(raw)["sha256"] == expected_digest)
+    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members)
+    validate_manifest(manifest, execution_mode)
+    return manifest
 
 
 def fixture_paths(scratch, data):
@@ -1302,6 +1367,14 @@ def prepare_provider_observer(node, repo, outdir, data, deadline, environment, p
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1:3] == ["--prepare-candidate-manifest", "--selection-sha256"]:
+        require(is_sha256(sys.argv[3]))
+        raw = sys.stdin.buffer.read(MANIFEST_CAP + 1)
+        require(0 < len(raw) <= MANIFEST_CAP and pin(raw)["sha256"] == sys.argv[3])
+        selection = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members)
+        manifest = prepare_candidate_manifest(Path(__file__).resolve().parents[1], selection)
+        require(sys.stdout.buffer.write(manifest) == len(manifest))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--source-pin-plan":
         mode = sys.argv[2]
         rows = source_pin_plan(Path(__file__).resolve().parents[1], mode)
@@ -1314,31 +1387,24 @@ def main():
                       packageFilesChecked=0, applicationProgramsExecuted=0)
         print(canonical_line(report).decode("utf-8"), end="")
         return
-    require(sys.platform == "linux" and len(sys.argv) == 3 and sys.argv[1] in EXECUTION_MODES)
-    version, scenario = EXECUTION_MODES[sys.argv[1]]
+    require(sys.platform == "linux" and len(sys.argv) in (3, 5) and sys.argv[1] in EXECUTION_MODES)
+    expected_manifest_digest = None
+    if len(sys.argv) == 5:
+        require(sys.argv[3] == "--manifest-sha256" and is_sha256(sys.argv[4]))
+        expected_manifest_digest = sys.argv[4]
+    _, scenario = EXECUTION_MODES[sys.argv[1]]
     service_loss = sys.argv[1] == SERVICE_COMMIT_LOSS_MODE
     funding_loss = sys.argv[1] == FUNDING_ACK_LOSS_MODE
     handoff_refusal = sys.argv[1] == HANDOFF_REFUSAL_MODE
     before_activation = funding_loss or handoff_refusal
     short_run = scenario is not None
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
-    require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid() and scratch.stat().st_mode & 0o077 == 0)
-    manifest_path = Path(sys.argv[2]); require(manifest_path.parent == scratch)
-    manifest = json.loads(checked(manifest_path, 262144, True))
-    manifest_fields = {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
-    if short_run:
-        manifest_fields.add("scenario")
-    require(type(manifest) is dict and set(manifest) == manifest_fields and type(manifest["version"]) is int
-            and manifest["version"] == version and manifest.get("scenario") == scenario)
-    require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
-    require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
-    require(set(manifest["node"]) == {"path", "bytes", "sha256"})
+    manifest = read_candidate_manifest(scratch, Path(sys.argv[2]), sys.argv[1], expected_manifest_digest)
     node = Path(manifest["node"]["path"]); repo = Path(manifest["repository"])
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
     verify_sources(repo, manifest["sourcePins"], service_loss=service_loss, funding_loss=funding_loss)
-    require(set(manifest["fixturePins"]) == set(FILES))
     data = {}
     for name in CAPS:
         value = checked(scratch / FILES[name], CAPS[name], True)

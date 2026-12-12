@@ -867,8 +867,11 @@ class ExchangeTests(unittest.TestCase):
         mode = scope["FUNDING_ACK_LOSS_MODE" if funding_loss else "SERVICE_COMMIT_LOSS_MODE"]
         provider_process = Mock(return_value=provider)
         sample_files = Mock(side_effect=lambda selected: selected)
+        argv = ["harness", mode, str(scratch / "candidate.json")]
+        if funding_loss:
+            argv.extend(["--manifest-sha256", pin(files[scratch / "candidate.json"])["sha256"]])
         with (patch.dict(main.__globals__, {
-            "sys": SimpleNamespace(platform="linux", argv=["harness", mode, str(scratch / "candidate.json")]),
+            "sys": SimpleNamespace(platform="linux", argv=argv),
             "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=os.getuid),
             "time": SimpleNamespace(monotonic=lambda: 0, time_ns=lambda: 1001000 * 1000000),
             "checked": lambda path, *_: files[path],
@@ -1521,6 +1524,90 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(report["status"], "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS")
         self.assertEqual(report["commandsWritten"], 0)
         self.assertEqual(report["repliesMatched"], 0)
+
+    def test_manifest_preparation_binds_reviewed_sources_and_the_selected_scenario(self):
+        scope = runpy.run_path(str(HARNESS))
+        main, line, pin = (scope[key] for key in ("main", "canonical_line", "pin"))
+        repo = HARNESS.resolve().parents[1]
+        rows = [dict(path=scope["ACCEPTANCE_ENTRY"], **pin(b"reviewed runner"))]
+        fixtures = {name: pin(b"fixture") for name in scope["CAPS"]}
+        fixtures.update(credential=pin(b"x" * 32), providerTls=pin(b"declared TLS"))
+        selection = dict(version=1, executionMode=scope["HANDOFF_REFUSAL_MODE"],
+                         node=dict(path="/declared/node", **pin(b"runtime")), fixturePins=fixtures,
+                         sourcePinsSha256=pin(line(rows))["sha256"], bootstrapMs=100, totalMs=5000)
+        plan = Mock(return_value=rows)
+        unopened = Mock(side_effect=AssertionError("manifest preparation opened a runtime input"))
+        output = io.BytesIO()
+        selected_sys = SimpleNamespace(platform="darwin", stdout=SimpleNamespace(buffer=output))
+
+        def prepare(raw, digest):
+            selected_sys.argv = ["runner", "--prepare-candidate-manifest", "--selection-sha256", digest]
+            selected_sys.stdin = SimpleNamespace(buffer=io.BytesIO(raw))
+            output.seek(0); output.truncate()
+            main()
+
+        with patch.dict(main.__globals__, {
+            "sys": selected_sys, "source_pin_plan": plan, "binary_pin": unopened,
+            "read_candidate_manifest": unopened, "bounded_stage": unopened, "save": unopened,
+        }):
+            raw = line(selection)
+            prepare(raw, pin(raw)["sha256"])
+            manifest = json.loads(output.getvalue())
+            self.assertEqual(manifest["version"], 12)
+            self.assertEqual(manifest["scenario"], "HANDOFF_PAYMENT_HASH_REFUSAL")
+            self.assertEqual(manifest["repository"], str(repo))
+            self.assertEqual(manifest["sourcePins"], rows)
+            self.assertEqual(manifest["fixturePins"], fixtures)
+            plan.assert_called_once_with(repo, scope["HANDOFF_REFUSAL_MODE"])
+
+            for mode, (version, scenario) in scope["EXECUTION_MODES"].items():
+                candidate = line({**selection, "executionMode": mode})
+                prepare(candidate, pin(candidate)["sha256"])
+                manifest = json.loads(output.getvalue())
+                self.assertEqual(manifest["version"], version)
+                self.assertEqual("scenario" in manifest, scenario is not None)
+                self.assertEqual(manifest.get("scenario"), scenario)
+
+            plan.reset_mock()
+            duplicate = b'{"version":1,' + raw[1:]
+            wrong_fixture = {**fixtures, "credential": pin(b"short")}
+            for invalid, digest in (
+                (raw, "0" * 64), (duplicate, pin(duplicate)["sha256"]),
+                (line({**selection, "fixturePins": wrong_fixture}), None),
+                (line({**selection, "executionMode": []}), None),
+            ):
+                with self.assertRaises(ValueError):
+                    prepare(invalid, digest or pin(invalid)["sha256"])
+                self.assertEqual(output.getvalue(), b"")
+            plan.assert_not_called()
+
+            plan.return_value = [dict(path=scope["ACCEPTANCE_ENTRY"], **pin(b"changed runner"))]
+            with self.assertRaises(ValueError):
+                prepare(raw, pin(raw)["sha256"])
+            self.assertEqual(output.getvalue(), b"")
+            unopened.assert_not_called()
+
+    def test_execution_refuses_a_changed_manifest_before_runtime_or_fixture_admission(self):
+        scope = runpy.run_path(str(HARNESS))
+        main = scope["main"]
+        scratch = Path("/declared/task")
+        manifest_path = scratch / "manifest.private.json"
+        digest = scope["pin"](b"reviewed manifest")["sha256"]
+        argv = ["runner", scope["HANDOFF_REFUSAL_MODE"], str(manifest_path), "--manifest-sha256", digest]
+        checked = Mock(return_value=b"changed manifest")
+        unopened = Mock(side_effect=AssertionError("unreviewed manifest reached runtime admission"))
+        uid = os.getuid()
+        with (patch.dict(main.__globals__, {
+            "sys": SimpleNamespace(platform="linux", argv=argv),
+            "os": SimpleNamespace(getuid=lambda: uid, environ={"SPV_TASK_SCRATCH": str(scratch)}),
+            "checked": checked, "binary_pin": unopened, "verify_sources": unopened, "bounded_stage": unopened,
+        }), patch.object(Path, "is_dir", return_value=True), patch.object(Path, "stat",
+                     return_value=SimpleNamespace(st_uid=uid, st_mode=0o700)), patch.object(Path, "mkdir") as mkdir):
+            with self.assertRaises(ValueError):
+                main()
+        checked.assert_called_once_with(manifest_path, scope["MANIFEST_CAP"], True)
+        mkdir.assert_not_called()
+        unopened.assert_not_called()
 
 
     def test_reviewed_sources_include_the_runner_and_dependencies_outside_both_catalogs(self):
