@@ -60,8 +60,25 @@ sys.exit(0 if valid else 1)
   fi
 }
 
+cap_contention_report() {
+  python3 -I -S -B -c '
+import sys
+
+limit = 64 * 1024
+stream = sys.stdin.buffer
+prefix = stream.read(limit + 1)
+sys.stdout.buffer.write(prefix[:limit])
+if len(prefix) > limit:
+    while stream.read(limit):
+        pass
+    sys.stderr.write("Contention TAP output exceeded 65536 bytes.\n")
+    sys.exit(1)
+'
+}
+
 run_required_tests() {
-  local argument selected=false
+  local report_mode=$1 argument selected=false
+  shift
   for argument in "$@"; do
     case $argument in
       test/*.test.js|test/*.test.mjs) selected=true ;;
@@ -70,7 +87,12 @@ run_required_tests() {
   "$selected" || usage
 
   local command=(node --test --test-concurrency=1 --test-reporter=tap "$@")
-  "${command[@]}" | TEST_ARGUMENTS="$(printf '%s\n' "$@")" TEST_ROOT="$PWD/" awk '
+  # Bound the contention stream before awk can buffer an oversized TAP line.
+  if [[ $report_mode == bounded ]]; then
+    "${command[@]}" | cap_contention_report
+  else
+    "${command[@]}"
+  fi | TEST_ARGUMENTS="$(printf '%s\n' "$@")" TEST_ROOT="$PWD/" awk '
     BEGIN {
       size = split(ENVIRON["TEST_ARGUMENTS"], arguments, "\n")
       for (i = 1; i <= size; i++) {
@@ -133,7 +155,7 @@ if sys.version_info < (3, 10):
     test/service-credit-execution-preparation-owner.test.mjs \
     test/funding-spv-commitment-expectations.test.js; do
     printf 'Recovery contract suite %s\n' "$suite"
-    run_required_tests --no-experimental-sqlite --test-isolation=none "$suite"
+    run_required_tests stream --no-experimental-sqlite --test-isolation=none "$suite"
   done
 
   transcript=$(python3 -I -S -B qualification/api-credit-linux-acceptance-exchange.behavior.py)
@@ -158,21 +180,9 @@ run_required_contention() {
   local other_cases="^${race} (?!same original\$|distinct originals\$)"
   local rounds=$1 round report passed=0
   for ((round = 1; round <= rounds; round++)); do
-    if ! report="$(run_required_tests --test-name-pattern="^${race}$" \
+    if ! report="$(run_required_tests bounded --test-name-pattern="^${race}$" \
       --test-skip-pattern="$other_cases" \
-      test/service-credit-durable-execution-owner.test.js 2>&1 | python3 -I -S -B -c '
-import sys
-
-limit = 64 * 1024
-stream = sys.stdin.buffer
-prefix = stream.read(limit + 1)
-sys.stdout.buffer.write(prefix[:limit])
-if len(prefix) > limit:
-    while stream.read(limit):
-        pass
-    sys.stdout.buffer.write(b"\nContention TAP output exceeded 65536 bytes.\n")
-    sys.exit(1)
-')" \
+      test/service-credit-durable-execution-owner.test.js 2>&1 | cap_contention_report)" \
       || [[ $(grep -Fxc "ok 1 - ${race}" <<< "$report") != 1 ]] \
       || [[ $(grep -Ec '^[[:space:]]+ok 1 - same original$' <<< "$report") != 1 ]] \
       || [[ $(grep -Ec '^[[:space:]]+ok 2 - distinct originals$' <<< "$report") != 1 ]] \
@@ -194,7 +204,7 @@ case ${1:-} in
   test)
     shift
     (( $# > 0 )) || usage
-    run_required_tests "$@"
+    run_required_tests stream "$@"
     ;;
   contention)
     [[ $# == 1 ]] || usage

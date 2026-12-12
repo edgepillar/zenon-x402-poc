@@ -86,8 +86,9 @@ outside that hosted selection. No installation, SDK, socket, signature, nonce,
 actual PREPARE, payment, native reopening or process interruption is authorized
 by this source candidate.
 
-An oversized contention report fails the round. The launcher retains the
-first 64 KiB for diagnosis and consumes the rest without retaining it.
+The launcher caps contention TAP stdout at 64 KiB before parsing and
+caps the combined diagnostic capture at 64 KiB. Either overflow fails
+the round. The launcher consumes excess bytes without retaining them.
 
 The process-contention regression makes two owners observe the same revision
 before either starts preparation. It covers the same original and two
