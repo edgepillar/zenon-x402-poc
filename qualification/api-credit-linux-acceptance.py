@@ -787,6 +787,54 @@ class RpcFixtureProcess:
                 self.owned.close()
 
 
+def observe_early_input_close(selector, child, deadline, report, writer, owned_fds, readers):
+    """Keep bounded failure evidence without interpreting any more replies."""
+    until = min(deadline, time.monotonic() + 1)
+    report.update(status="UNKNOWN", inputPipeClosedEarly=True, failedInput=writer["label"],
+                  failedInputBytesWritten=writer["offset"], outputEOF=False)
+    # Only anonymous pipe ends belong to owned_fds. Drop peer registrations
+    # from this selector without touching the peer's descriptors.
+    for fd in list(selector.get_map()):
+        if fd not in readers:
+            selector.unregister(fd)
+    for fd in owned_fds.difference(readers):
+        owned_fds.remove(fd)
+        os.close(fd)
+    for label, _, _, size in readers.values():
+        report[label + "Bytes"] = size
+    while selector.get_map():
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            return
+        for key, _ in selector.select(remaining):
+            if time.monotonic() >= until:
+                return
+            fd = key.fd
+            label, log, cap, _ = readers[fd]
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                selector.unregister(fd)
+                if fd in owned_fds:
+                    owned_fds.remove(fd)
+                    os.close(fd)
+                continue
+            field = label + "Bytes"
+            accepted = chunk[:max(0, cap - report[field])]
+            report[field] += len(chunk)
+            require(log.write(accepted) == len(accepted) and report[field] <= cap)
+    report["outputEOF"] = True
+    remaining = until - time.monotonic()
+    if remaining > 0:
+        try:
+            code = child.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            return
+        report.update(childExit=code, childObservedLive=False)
+
+
 class ProviderProcess:
     """One fixed provider child, selected frames and bounded parent endpoints.
 
@@ -921,6 +969,12 @@ class ProviderProcess:
                             count = os.write(key.fd, memoryview(writer["data"])[writer["offset"]:])
                         except BlockingIOError:
                             continue
+                        except BrokenPipeError:
+                            readers = {r["fd"]: (label, r["stream"], r["cap"], r["size"])
+                                       for label, r in self.readers.items() if r["fd"] is not None}
+                            observe_early_input_close(selector, self.child, self.deadline, self.report,
+                                                      writer, self.fds, readers)
+                            raise
                         require(count > 0); writer["offset"] += count
                         if writer["offset"] == len(writer["data"]):
                             del self.writers[key.fd]
@@ -1135,18 +1189,16 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         selector = selectors.DefaultSelector()
         owned.callback(selector.close)
 
-        def incoming(data):
+        def incoming(data, label):
             read_fd, write_fd = os.pipe()
             all_fds.update((read_fd, write_fd)); child_ends.append(read_fd)
-            writers.append({"fd": write_fd, "data": data, "offset": 0, "commands": False})
+            writers.append({"fd": write_fd, "data": data, "offset": 0, "label": label})
             return read_fd
 
-        profile_fd = incoming(profile)
+        profile_fd = incoming(profile, "profile")
         if credential is not None:
-            key_fd = incoming(credential)
-            command_read, command_write = os.pipe(); all_fds.update((command_read, command_write))
-            child_ends.append(command_read)
-            writers.append({"fd": command_write, "data": b"" if offer_refusal else commands[0], "offset": 0, "commands": not offer_refusal})
+            key_fd = incoming(credential, "credential")
+            command_read = incoming(b"" if offer_refusal else commands[0], "command")
         output_read, output_write = os.pipe(); all_fds.update((output_read, output_write)); child_ends.append(output_write)
         require(all(3 <= fd <= 1023 and stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in child_ends))
         args = [str(node), PROVIDER_ENTRY if journal else ENTRY]
@@ -1169,7 +1221,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
             if not writer["data"]:
                 # Only the pre-key refusal child gets empty EOFs. No credential
                 # file is read, and a later credential EOF cannot pass its marker.
-                require(offer_refusal and not writer["commands"])
+                require(offer_refusal and writer["label"] in ("credential", "command"))
                 os.close(writer["fd"]); all_fds.remove(writer["fd"])
             else:
                 os.set_blocking(writer["fd"], False); selector.register(writer["fd"], selectors.EVENT_WRITE, writer)
@@ -1179,7 +1231,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         errors = bytearray(); reply_buffer = bytearray(); command_index = 0
         for fd in streams:
             os.set_blocking(fd, False); selector.register(fd, selectors.EVENT_READ, None)
-        command_writer = next((w for w in writers if w["commands"]), None)
+        command_writer = next((w for w in writers if w["label"] == "command" and w["data"]), None)
         resume_service_at = None
         while any(key.data is not peer or peer is None for key in selector.get_map().values()):
             now = time.monotonic()
@@ -1206,7 +1258,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                     continue
                 if events & selectors.EVENT_WRITE:
                     writer = key.data
-                    funding_submit = peer is not None and writer["commands"] and command_index == FUNDING_SUBMIT_INDEX
+                    funding_submit = peer is not None and writer is command_writer and command_index == FUNDING_SUBMIT_INDEX
                     if funding_submit:
                         now_ms = time.time_ns() // 1000000
                         extra_ms = BUYER_SERVICE_PAUSE_MS if pause_before is not None else 0
@@ -1214,19 +1266,24 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                             funding_window, now_ms, funding_budget_ms, extra_ms)
                         report["fundingBudgetRefused"] = deadline - time.monotonic() <= (funding_budget_ms + extra_ms) / 1000
                         require(not report["fundingWindowRefused"] and not report["fundingBudgetRefused"])
-                    if pause_before is not None and writer["commands"] and FIRST_SERVICE_REPLY <= command_index < len(expected):
+                    if pause_before is not None and writer is command_writer and FIRST_SERVICE_REPLY <= command_index < len(expected):
                         require(output_read in selector.get_map() and child.poll() is None
                                 and time.time_ns() // 1000000 < funding_window["purchaseExpiresAtMs"])
                     try:
                         count = os.write(fd, memoryview(writer["data"])[writer["offset"]:])
                     except BlockingIOError:
                         continue
+                    except BrokenPipeError:
+                        readers = {stream_fd: (label, log, cap, sizes[label])
+                                   for stream_fd, (label, log, cap) in streams.items()}
+                        observe_early_input_close(selector, child, deadline, report, writer, all_fds, readers)
+                        raise
                     require(count > 0); writer["offset"] += count
                     if funding_submit:
                         report["fundingSubmitBytesWritten"] = writer["offset"]
                     if writer["offset"] == len(writer["data"]):
                         selector.unregister(fd)
-                        if writer["commands"]:
+                        if writer is command_writer:
                             report["commandsWritten"] += 1
                             if command_index == len(commands) - 1:
                                 os.close(fd); all_fds.remove(fd)

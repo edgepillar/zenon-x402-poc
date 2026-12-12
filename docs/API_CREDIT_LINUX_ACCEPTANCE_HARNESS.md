@@ -670,10 +670,18 @@ deleted, repackaged or reclassified, and no output or fixture is public by defau
 Before launching an exchange, the provider or a bounded probe, the runner
 reserves the private process report and output files. A file collision stops
 before launch. Exchanges and the provider retain the observed child state in
-their reserved reports when closing an owned log or pipe fails. If the child
-closes its input early, the runner keeps reading within the existing limits and
-records the observed exit and output EOF. Incomplete input leaves the stage
-UNKNOWN even if the child exits with code zero.
+their reserved reports when closing an owned log or pipe fails.
+
+If a buyer, provider, journal, recovery or offer-refusal input write reports
+a broken pipe, the runner stops all writes to that child. Its private report
+records the input channel and the number of bytes written from the interrupted
+frame. The runner uses at most one second of the remaining deadline to collect
+bounded output and observe exit. Earlier bytes count against the same limits.
+It does not interpret further replies or operate the peer during this step.
+An output EOF and a child exit are separate observations. Incomplete input
+leaves the stage UNKNOWN even when the child returns the expected exit code
+and marker. Single-input probes retain their existing bounded read through
+the stage deadline.
 
 On refusal or failure the parent exits nonzero. Its standard error carries
 the fixed `API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN` marker followed by a
