@@ -10,6 +10,7 @@ import { runApiCreditSignerInspectionWithUncertaintyAgeOwner,
   captureApiCreditSignerInspectionOutput } from '../src/original-funding-signer-inspection-owner.js';
 import { captureApiCreditBudgetAcceptanceSelection, apiCreditBudgetProbeOptions, apiCreditBudgetExpectedOriginal,
   readApiCreditAcceptanceProviderLedger, readApiCreditBudgetAcceptancePayerHistory,
+  readApiCreditBudgetServiceCommitLossLedger,
   verifyApiCreditAcceptanceSpending, verifyApiCreditFundingAckLossSpending } from './api-credit-linux-budget-contract.mjs';
 
 const F = Object.freeze, STATES = new WeakMap();
@@ -76,6 +77,10 @@ export function captureApiCreditSignerProbeEnvelope(value) {
 }
 export function readApiCreditSignerAcceptanceProviderLedger(token, ports) {
   if (arguments.length !== 2) fail(); return readApiCreditAcceptanceProviderLedger(state(token).budget, ports);
+}
+export function readApiCreditSignerServiceCommitLossLedger(token, ports) {
+  if (arguments.length !== 2) fail();
+  return readApiCreditBudgetServiceCommitLossLedger(state(token).budget, ports);
 }
 export function readApiCreditSignerAcceptancePayerHistory(token, readSnapshot) {
   if (arguments.length !== 2) fail(); return readApiCreditBudgetAcceptancePayerHistory(state(token).budget, readSnapshot);

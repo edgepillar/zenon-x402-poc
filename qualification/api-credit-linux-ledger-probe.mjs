@@ -6,7 +6,7 @@ import { TextDecoder } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { apiCreditSignerAcceptanceLedgerOptions, readApiCreditFundingAckLossSignerSpending,
   readApiCreditSignerAcceptanceProviderLedger, readApiCreditSignerAcceptancePayerHistory,
-  readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
+  readApiCreditAcceptanceSignerSpending, readApiCreditSignerServiceCommitLossLedger } from './api-credit-linux-signer-contract.mjs';
 import { readApiCreditHandoffRefusalLedger, readApiCreditFundingAckLossLedger } from './api-credit-linux-ledger-contract.mjs';
 import { captureApiCreditProviderLedgerProbeEnvelope, readApiCreditHandoffRefusalPayerFunding,
   readApiCreditProviderAcceptanceIntake, readApiCreditFundingAckLossPayerFunding,
@@ -19,8 +19,9 @@ async function run() {
   const args = process.argv.slice(2);
   const handoffRefusal = args.length === 1 && args[0] === '--handoff-refusal';
   const acknowledgementLost = args.length === 1 && args[0] === '--funding-ack-loss';
+  const serviceCommitLost = args.length === 1 && args[0] === '--service-commit-loss';
   const stoppedBeforeGrant = handoffRefusal || acknowledgementLost;
-  if (!stoppedBeforeGrant && args.length !== 0) throw new TypeError('MODE');
+  if (!stoppedBeforeGrant && !serviceCommitLost && args.length !== 0) throw new TypeError('MODE');
   const chunks = []; let total = 0;
   for (;;) {
     const bytes = Buffer.alloc(Math.min(65536, 9437185 - total)), n = readSync(0, bytes);
@@ -45,7 +46,8 @@ async function run() {
     close: () => store.close(),
   });
   const readLedger = acknowledgementLost ? readApiCreditFundingAckLossLedger
-    : handoffRefusal ? readApiCreditHandoffRefusalLedger : readApiCreditSignerAcceptanceProviderLedger;
+    : handoffRefusal ? readApiCreditHandoffRefusalLedger : serviceCommitLost ? readApiCreditSignerServiceCommitLossLedger
+    : readApiCreditSignerAcceptanceProviderLedger;
   const ledger = readLedger(selection, ports);
   requireOpening();
   const { readExistingZenonFundingIntakeOfficialSnapshot } = await import('../src/service-credit-zenon-funding-intake-sqlite-store.js');
@@ -55,6 +57,14 @@ async function run() {
     requireOpening();
     return snapshot;
   }, stoppedBeforeGrant);
+  if (serviceCommitLost) {
+    requireOpening();
+    const { ledger: providerLedger, recoveryReply } = ledger;
+    process.stdout.write(canonicalJson({ version: 1, status: 'SERVICE_COMMIT_LOSS_PROVIDER_SNAPSHOT_MATCHED',
+      ledger: { ...providerLedger, atomicSnapshot: true }, recoveryReply, providerIntake,
+      snapshotAtomicAcrossStores: false, authority: 'NONE', G2Acceptance: 'NOT_ESTABLISHED' }) + '\n');
+    return;
+  }
   if (stoppedBeforeGrant) {
     const { readZenonFundingPayerFundingSnapshotV6 } =
       await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');

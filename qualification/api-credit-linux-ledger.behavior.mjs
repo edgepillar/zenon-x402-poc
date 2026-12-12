@@ -15,6 +15,9 @@ import { createApiCreditLinuxAcceptanceDataFixture } from './api-credit-linux-ac
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { captureApiCreditLedgerAcceptanceSelection as select, apiCreditLedgerProbeOptions as options,
   verifyApiCreditAcceptanceLedger as verify, readApiCreditAcceptanceLedger as read,
+  verifyApiCreditServiceCommitLossLedger as verifyServiceCommitLoss,
+  readApiCreditServiceCommitLossLedger as readServiceCommitLoss,
+  apiCreditServiceCommitLossRecoveryReply as serviceCommitLossReply,
   captureApiCreditHandoffRefusalLedger as selectRefusal, readApiCreditHandoffRefusalLedger as readRefusal,
   readApiCreditFundingAckLossLedger as readAckLoss,
   readApiCreditAcceptancePayerHistory as readPayer } from './api-credit-linux-ledger-contract.mjs';
@@ -87,7 +90,7 @@ function payerHistory(r) {
     ownerEpoch: 2, requests: requests.reverse() };
 }
 
-check('deferred receipts must match the real product and both durable request histories', async () => {
+async function receiptFixture() {
   const r = await fixture();
   const { input } = await createApiCreditLinuxProviderDataFixture();
   const bootstrap = decodeIssuedProviderOperatorBootstrap(input.providerProfile);
@@ -119,6 +122,11 @@ check('deferred receipts must match the real product and both durable request hi
   r.before = r.after = canonicalJson(envelope(provider.state));
   r.execution = canonicalJson(execution);
   r.token = select(r.input);
+  return { r, codes, originalRequestIds };
+}
+
+check('deferred receipts must match the real product and both durable request histories', async () => {
+  const { r, codes, originalRequestIds } = await receiptFixture();
   assert.equal(read(r.token, ports(r).value).receiptCodesDigest,
     hash(originalRequestIds.map(id => codes.get(id))).slice('sha256:'.length));
 
@@ -132,6 +140,8 @@ check('deferred receipts must match the real product and both durable request hi
 
   // A different receipt still refuses if its matching commitment and full
   // provider checksum were recomputed consistently.
+  const provider = JSON.parse(r.before), execution = JSON.parse(r.execution);
+  const executions = new Map(execution.executionState.executions.map(row => [row.request.requestId, row]));
   const row = provider.state.requests[0];
   row.cachedResult.resultCode = codes.get(provider.state.requests[1].requestId);
   executions.get(row.requestId).resultCommitment = 'sha256:' + createHash('sha256')
@@ -139,6 +149,80 @@ check('deferred receipts must match the real product and both durable request hi
   const wrong = canonicalJson(envelope(provider.state));
   assert.throws(() => verify(select(r.input), wrong, canonicalJson(execution), wrong),
     { stage: 'REQUEST_EXECUTION_BINDING' });
+});
+
+async function serviceCommitLossFixture(index = 0) {
+  const { r, codes, originalRequestIds } = await receiptFixture();
+  const provider = JSON.parse(r.before), retained = JSON.parse(r.execution);
+  const requestId = originalRequestIds[index], request = provider.state.requests.find(row => row.requestId === requestId);
+  retained.executionState.executions = retained.executionState.executions.filter(row => row.request.requestId === requestId);
+  const { ledgerId, policy, capacity } = retained.executionState;
+  const selectedDurationMs = retained.executionState.executions[0].selectedDurationMs;
+  const providerExecution = { executionSetup: { ledgerId, policy, capacity }, selectedDurationMs };
+  const grant = provider.state.grants[0];
+  grant.consumedUnits = 1;
+  grant.availableUnits = grant.totalUnits - 1;
+  provider.state.requests = [request];
+  r.before = canonicalJson(envelope(provider.state, 6));
+  r.execution = canonicalJson({ ...retained, revision: 6 });
+  r.token = select(r.input, providerExecution);
+  return { r, requestId, resultCode: codes.get(requestId), providerExecution };
+}
+
+check('service-commit-loss-ledger-binds-one-debit-and-one-execution-to-the-backend-only-read', async () => {
+  const { r, requestId, resultCode, providerExecution } = await serviceCommitLossFixture();
+  const { value, trace } = ports(r);
+  assert.throws(() => serviceCommitLossReply(r.token));
+  const observed = readServiceCommitLoss(r.token, value);
+  assert.deepEqual(trace, ['snapshot', 'close']);
+  assert.equal(observed.requests, 1);
+  assert.equal(observed.successfulExecutions, 1);
+  assert.equal(observed.consumedUnits, 1);
+  assert.equal(observed.heldUnits, 0);
+  assert.equal(observed.availableUnits, observed.totalUnits - 1);
+  assert.equal(observed.resultCode, resultCode);
+  assert.equal(observed.G2Acceptance, 'NOT_ESTABLISHED');
+  const line = serviceCommitLossReply(r.token), reply = JSON.parse(line);
+  assert.equal(line, canonicalJson(reply) + '\n');
+  assert.equal(reply.requestId, requestId);
+  assert.deepEqual(reply.cachedResult, { statusCode: 200, contentType: 'application/json', resultCode });
+  assert.equal(reply.source, 'BACKEND_CACHE');
+  assert.equal(reply.responseJson, null);
+  assert.equal(reply.status, 'CLIENT_RECONCILIATION_REQUIRED');
+  assert.equal(reply.localReconciliationRequired, true);
+  assert.equal(reply.mayDispatchService, false);
+  assert.throws(() => readServiceCommitLoss(r.token, value));
+  assert.deepEqual(trace, ['snapshot', 'close']);
+  assert.throws(() => verify(select(r.input, providerExecution), r.before, r.execution, r.before), { stage: 'COUNTS' });
+});
+
+check('service-commit-loss-rejects-a-different-original-a-second-debit-or-a-changed-commitment', async () => {
+  const { r, providerExecution } = await serviceCommitLossFixture();
+  const foreign = (await serviceCommitLossFixture(1)).r;
+  assert.throws(() => verifyServiceCommitLoss(foreign.token, foreign.before, foreign.execution),
+    { stage: 'REQUEST_EXECUTION_BINDING' });
+  const overcharged = mutated(r.before, value => {
+    value.state.grants[0].consumedUnits++;
+    value.state.grants[0].availableUnits--;
+  });
+  assert.throws(() => verifyServiceCommitLoss(r.token, overcharged, r.execution));
+  const wrongResult = mutated(r.execution, value => { value.executionState.executions[0].resultCommitment = 'sha256:' + '0'.repeat(64); });
+  assert.throws(() => verifyServiceCommitLoss(r.token, r.before, wrongResult), { stage: 'REQUEST_EXECUTION_BINDING' });
+  const { r: full } = await receiptFixture();
+  assert.throws(() => verifyServiceCommitLoss(select(r.input, providerExecution), full.before, full.execution),
+    { stage: 'COUNTS' });
+});
+
+check('service-commit-loss-withholds-the-recovery-frame-when-the-read-only-close-is-uncertain', async () => {
+  const { r } = await serviceCommitLossFixture();
+  for (const close of [() => false, () => { throw new TypeError('declared unknown close'); }]) {
+    const { trace, value } = ports(r, { close });
+    assert.throws(() => readServiceCommitLoss(r.token, value));
+    assert.throws(() => serviceCommitLossReply(r.token));
+    assert.throws(() => readServiceCommitLoss(r.token, value));
+    assert.deepEqual(trace, ['snapshot']);
+    r.token = (await serviceCommitLossFixture()).r.token;
+  }
 });
 
 check('payer-history-matches-all-100-selected-originals-after-provider-close', async () => {

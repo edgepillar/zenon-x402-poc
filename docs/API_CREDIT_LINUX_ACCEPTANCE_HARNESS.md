@@ -143,6 +143,12 @@ It recomputes the observer record key, record ID, and target binding digest
 from the selected purchase, authority, and original transaction. All three must
 match the attestation request before funding can begin.
 
+The buyer sends a bodyless HTTPS POST to the service route. The provider
+accepts no Content-Type and either an absent Content-Length or the explicit
+value `0`. The JSON content type belongs to the successful response.
+Preflight budgets the explicit zero-length header as well as Host,
+Connection and the original Authorization header.
+
 The preflight runs the buyer's public handoff validator with the exact
 original, then with only the independently supplied payment hash changed.
 It requires acceptance and refusal respectively before returning
@@ -554,6 +560,16 @@ and requires the matching fresh read-only observations before publishing
 The adapter and process checks have been exercised with in-memory ports and
 simulated transcripts. The Linux scenario and physical release remain
 unqualified.
+
+For service commit loss, the `--service-commit-loss` ledger probe selects
+the first preflight service request. It matches the grant, exactly one
+successful execution, one consumed unit and the receipt derived from the
+committed execution identity. After the read-only provider store closes,
+the probe derives an expected keyless inspection reply with source
+`BACKEND_CACHE` and status `CLIENT_RECONCILIATION_REQUIRED`. Exact local
+response bytes remain absent. This covers the read-side contract in DATA
+controls. The service response interruption and fresh-process comparison
+remain open.
 
 No approved native invocation has occurred. The outer approved task-storage
 launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
