@@ -4,6 +4,7 @@ import { Buffer } from 'node:buffer';
 import { TextDecoder } from 'node:util';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
+import { checkCleanFundingRpcSelection } from './api-credit-linux-rpc-fixture.mjs';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-credit-zenon-funding-provider-attestation.js';
@@ -32,7 +33,7 @@ export function captureLinuxFixtureProofInputs(commands, capabilityCommitment) {
 
 export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   const nowEpochSeconds = Math.floor(nowMs / 1000);
-  const { observerPreparation, ...base } = input;
+  const { observerPreparation, rpcFixture, ...base } = input;
   const { summary } = captureApiCreditOfferRefusalAcceptanceSelection(base);
   const { providerProfile, providerActivation } = base;
   const selected = selectObserverPreparation({ providerProfile, providerActivation, observerPreparation }, scratch, nowEpochSeconds);
@@ -44,10 +45,13 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     authorityRecord, request, envelope, nowEpochSeconds, replayMode: 'INITIAL',
   });
   const commands = base.commands.trimEnd().split('\n').map(JSON.parse);
+  const provider = JSON.parse(providerProfile);
+  const rpcSelection = await checkCleanFundingRpcSelection(rpcFixture, buyer, provider, commands,
+    request.unsignedFundingEvidence.inclusionEvidence);
   const { originalFunding, originalGrantQuery, service } = captureLinuxFixtureProofInputs(
     commands, purchase.selection.capabilityCommitment,
   );
-  const { serviceStore, executionSetup, service: serviceConfiguration } = JSON.parse(providerProfile);
+  const { serviceStore, executionSetup, service: serviceConfiguration } = provider;
   const workload = { serviceStore, executionSetup, service: serviceConfiguration, requests: service.map(({ request }) => request) };
   const { grantId: predictedGrantId, minimumProviderStateBytes } = await predictFixtureGrantIdentity(
     selected, purchase, buyer.configuration.storeOptions.resourceUrl, nowMs, originalFunding,
@@ -60,7 +64,7 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     bytes: Buffer.byteLength(observerPreparation),
     sha256: createHash('sha256').update(observerPreparation).digest('hex'),
   };
-  return { ...summary, observerPreparationPin, predictedGrantId, minimumProviderStateBytes,
+  return { ...summary, observerPreparationPin, rpcSelection, predictedGrantId, minimumProviderStateBytes,
     observerRecordIdentityMatched: true, observerCandidateMatched: true,
     originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
     fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt } };
@@ -68,7 +72,7 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
 
 async function run() {
   if (process.versions.node !== '24.19.0' || process.platform !== 'linux') throw new TypeError('RUNTIME');
-  const maximumBytes = 10 * 1024 * 1024;
+  const maximumBytes = 16 * 1024 * 1024;
   const chunks = []; let total = 0;
   for (;;) {
     const chunk = Buffer.alloc(Math.min(65536, maximumBytes + 1 - total));

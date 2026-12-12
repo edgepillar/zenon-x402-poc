@@ -23,7 +23,7 @@ import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-si
 
 const F=Object.freeze,copy=v=>JSON.parse(JSON.stringify(v));
 function frozen(v){if(v&&typeof v==='object'){Object.values(v).forEach(frozen);F(v);}return v;}
-export async function createApiCreditLinuxProviderDataFixture(){
+export async function createApiCreditLinuxProviderDataFixture({ nonDpReads = false } = {}){
   const old=await createApiCreditLinuxAcceptanceDataFixture(),run=JSON.parse(old.runProfile),origin='https://127.0.0.1:4443',url=origin+'/funding';
   const expectation=JSON.parse(run.purchaseExpectationJson),chain=copy(OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE);
   expectation.offer.costPolicyId='execution-receipt-unit-v1';
@@ -36,6 +36,9 @@ export async function createApiCreditLinuxProviderDataFixture(){
   const purchaseText=canonicalJson(expectation),header=encodeB64Json(resource.challenge.paymentRequired);
   const purchase=captureApiCreditPurchaseExpectation(purchaseText,header,url);
   const f=retainedOriginalInputFixture({resourceUrl:url,paymentRequired:resource.challenge.paymentRequired});
+  if (nonDpReads) {
+    f.input.plannerContext.readInput.policy = { policyVersion: 1, maxFusedPlasma: 30000, maxMomentumAdvances: 2 };
+  }
   f.candidate.originalUnsignedBlock.chainIdentifier=Number(chain.chainIdentifier);
   // The actual custody fixture rehashes that unsigned DTO before retaining
   // its independently selected checkpoint. No signature is made or checked.

@@ -281,14 +281,14 @@ launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
 global reservations, ten-GiB floor and foreground process-group supervision.
 This harness neither creates/adopts a storage root nor supplies an OS sandbox.
 
-The private manifest has exactly `version: 9`, `node`, `repository`,
+The private manifest has exactly `version: 10`, `node`, `repository`,
 `sourcePins`, `fixturePins`, `bootstrapMs` and `totalMs`. `node` has an absolute
 path plus exact `bytes` and `sha256`; `repository` is the reviewed absolute
 ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
 `sha256` rows, including this runner, both CLIs, their catalogs and admission
 modules, the shared module source guard, and the service command codec. Pin
 the fixed preflight, provider, ledger, spending, and signer contracts and
-probes, the negative and offer-refusal modules, the observer preparation entry
+probes, the negative and offer-refusal modules, the RPC fixture contract, the observer preparation entry
 and observation producer and its shared core, and every source and package
 row in both catalogs, plus `package-lock.json`. The runner uses catalog rows from the bytes it just
 verified. Before launching Node it also checks each catalog's path, byte
@@ -303,7 +303,7 @@ opening the binary or fixture files and refuses duplicate JSON keys. It
 saves the manifest digest, source selection digest and runtime pin in `inputs.private.json`
 before launch and includes the same selection in the completed result.
 
-`fixturePins` binds the following fifteen fixed names in the owned scratch directory:
+`fixturePins` binds the following sixteen fixed names in the owned scratch directory:
 
 | Key | File | Maximum bytes |
 | --- | --- | ---: |
@@ -322,6 +322,7 @@ before launch and includes the same selection in the completed result.
 | `providerTls` | `provider-tls.bin` | 131080 |
 | `credential` | `credential.bin` | exactly 32 |
 | `observerPreparation` | `observer-preparation.json` | 262144 |
+| `rpcFixture` | `rpc-fixture.json` | 4194304 |
 
 The observer preparation fixture is canonical JSON plus LF with `version: 2`,
 an `observations` array of `expectedRevision` and recorded `reply` pairs, and
@@ -330,6 +331,21 @@ an `attestation` containing the `observerRevision`, `outboxRevision`, public
 the running buyer's output. Preparation and provider activation use the same
 observer storage capacity, derived from the selected service-store capacity
 within the observer store's supported range.
+
+The clean RPC fixture is canonical JSON without a trailing LF. Version 1
+binds `buyerPort`, `providerPort`, `originalTransactionHash` and `transcript`.
+The transcript specifies ordered JSON-RPC method, parameters and response
+records separately for `/rpc/first`, `/rpc/second`, `/rpc/account` and the
+provider WebSocket path `/`. Preflight replays the buyer's normal read codecs
+in memory through the pre-custody read. It also checks that the selected
+provider stream has exactly one publication of the retained original, an
+absent lookup before publication, and a confirmed lookup at the same inclusion
+position as the selected observer. The two RPC ports must differ from each
+other and from the provider's service port. The reviewed fixture pin is
+checked before the public-offer refusal process or either application launch.
+The fixture provides selected expectations. The native runner still requires
+a separately provisioned loopback RPC fixture and does not observe server-side
+transcript exhaustion.
 
 Files must be private, owned regular files with one link and no symlink
 ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed
