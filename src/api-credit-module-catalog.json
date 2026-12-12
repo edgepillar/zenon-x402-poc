@@ -2697,8 +2697,8 @@
     },
     {
       "path": "src/original-funding-spending-file-owner.js",
-      "bytes": 12632,
-      "sha256": "fdc574617484e870cfd87f9de8d8158c9b4b623a5e1fc2789313859f08b51b4f",
+      "bytes": 12651,
+      "sha256": "0c17507716a70f8d0346747e3db3d98bc12e705b76a1c347d28ad6bad24b7a38",
       "format": "module"
     },
     {
@@ -2931,8 +2931,8 @@
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 97531,
-      "sha256": "eb0877d01600ed17e9b4a41539b2aee3eb2b838bcfd79bbf3fcc8059e2c4ca71",
+      "bytes": 96809,
+      "sha256": "5eb1071ae7954fd217aa08490ea8942032024965e59dea2ef0c6bd8e049b632b",
       "format": "module"
     },
     {
@@ -2961,14 +2961,20 @@
     },
     {
       "path": "src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js",
-      "bytes": 95725,
-      "sha256": "66ddd72eb63a32fb8055765afeb02185cadf5e2f7b304ad1bbe61153aa2ee3f6",
+      "bytes": 95954,
+      "sha256": "989927ea4195829526d418cbd369e2d038468600e6f0d4e2154cb9b45d6249d4",
       "format": "module"
     },
     {
       "path": "src/settlement-journal.js",
       "bytes": 66619,
       "sha256": "29cce1c48105d9fc71fa9ff626b2cac4f8697dc3e3b29f3ba04c165c2ccb0cb5",
+      "format": "module"
+    },
+    {
+      "path": "src/sqlite-database-open-state.js",
+      "bytes": 957,
+      "sha256": "64c758c5d7e80a98bffcf33c7eda6366d1e496e42ed45e9710cc4dd7426fd3d4",
       "format": "module"
     },
     {
