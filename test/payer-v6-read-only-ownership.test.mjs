@@ -114,9 +114,14 @@ async function fixture(selection = config) {
       exec(sql) {
         trace.push(sql);
         if (controls.failAt.includes(sql)) throw new Error('declared statement failure');
-        if (sql === 'BEGIN' || sql === 'BEGIN IMMEDIATE') transaction = true;
-        else if (sql === 'COMMIT' || sql === 'ROLLBACK') transaction = false;
-        else if (sql.startsWith('CREATE TABLE ')) {
+        if (sql === 'BEGIN' || sql === 'BEGIN IMMEDIATE') {
+          assert.equal(transaction, false);
+          transaction = true;
+        } else if (sql === 'COMMIT' || sql === 'ROLLBACK') {
+          assert.equal(transaction, true);
+          transaction = false;
+          if (sql === 'COMMIT') controls.afterCommit?.();
+        } else if (sql.startsWith('CREATE TABLE ')) {
           assert.equal(readOnly, false);
           file.tables.push({ type: 'table', name: sql.split(/[ (]/u)[2], sql });
         } else if (sql.startsWith('PRAGMA application_id = ')) file.application = Number(sql.split(' = ')[1]);
@@ -147,19 +152,37 @@ async function fixture(selection = config) {
         if (sql.startsWith('SELECT singleton,policy_version,max_requests,service_resource_url')) {
           return { all: () => [file.policy] };
         }
+        const insert = /^INSERT INTO (original_service_requests|original_dispatch_intents|original_response_observations)\(/u.exec(sql);
+        if (insert) return { run(grant_id, request_id, ...values) {
+          assert.equal(readOnly, false);
+          assert.equal(transaction, true);
+          const table = insert[1];
+          const row = { grant_id, request_id, envelope: values.at(-1) };
+          if (table === 'original_service_requests') {
+            Object.assign(row, { funding_singleton: 1, payment_hash: values[0], network: values[1], service_resource_url: values[2] });
+          }
+          trace.push('insert ' + table);
+          file.rows[table].push(row);
+          return { changes: 1 };
+        } };
         const count = /^SELECT COUNT\(\*\) AS count FROM (original_\w+)$/u.exec(sql);
         if (count) return { get: () => ({ count: file.rows?.[count[1]]?.length ?? 0 }) };
         const select = /^SELECT (?:\*|singleton,envelope) FROM (original_\w+|payer_recovery_state)\b/u.exec(sql);
         if (select) {
           const rows = file.rows?.[select[1]] ?? [];
-          if (sql === 'SELECT * FROM payer_recovery_state') return { get: () => rows[0] };
+          if (sql === 'SELECT * FROM payer_recovery_state') return { get: () => rows[0], all: () => rows.slice() };
+          if (sql.endsWith(' WHERE singleton=1')) return { get: () => rows[0] };
+          if (sql.endsWith(' WHERE grant_id=?')) return { get: grant => rows.find(row => row.grant_id === grant) };
           if (sql.endsWith(' WHERE grant_id=? AND request_id=?')) return {
             get(grant, request) {
               trace.push(transaction ? 'snapshot lookup' : 'live lookup');
               return rows.find(row => row.grant_id === grant && row.request_id === request);
             },
           };
-          return { all: limit => rows.slice(0, limit) };
+          return { all(limit) {
+            if (sql.includes(' ORDER BY grant_id')) trace.push('scan ' + select[1]);
+            return rows.slice(0, limit);
+          } };
         }
         assert.fail(sql);
       },
@@ -179,6 +202,12 @@ async function fixture(selection = config) {
     readFunding: store.readZenonFundingPayerFundingSnapshotV6,
     readHistory: store.readZenonFundingPayerOriginalServiceHistoryV6,
     writer: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
+    legacy: [
+      store.createZenonFundingPayerRecoveryCustodySqliteStoreV2,
+      store.createZenonFundingPayerRecoveryDispatchIntentSqliteStoreV3,
+      store.createZenonFundingPayerRecoveryCustodyQuarantineSqliteStoreV4,
+      store.createZenonFundingPayerRecoveryResponseObservationSqliteStoreV5,
+    ],
     controls, trace,
   };
 }
@@ -298,13 +327,213 @@ test('V6 writer uses fresh records after committing its opening transaction', as
   const owner = writer(config);
   try {
     assert.equal(trace.includes('snapshot lookup'), false);
-    assert.ok(trace.includes('COMMIT'));
-    assert.ok(trace.indexOf('live lookup') > trace.indexOf('COMMIT'));
+    assert.equal(trace.includes('live lookup'), false);
+    assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', 'COMMIT', 'BEGIN', 'COMMIT']);
+    assert.deepEqual(custodyScans(trace), [...oneScan, ...oneScan]);
     const key = { grantId: 'grant.0', requestId: 'item.000' };
     assert.equal(owner.getOriginalRequest(key).grantId, key.grantId);
     rows.original_dispatch_intents[0].envelope = rows.original_dispatch_intents[2].envelope;
     assert.throws(() => owner.getOriginalRequest(key), corrupt);
   } finally { owner.close(); }
+});
+
+const serviceKey = { grantId: 'grant.0', requestId: 'item.000' };
+const boundaries = trace => trace.filter(sql => ['BEGIN', 'BEGIN IMMEDIATE', 'COMMIT', 'ROLLBACK'].includes(sql));
+const custodyScans = trace => trace.filter(entry => typeof entry === 'string' && entry.startsWith('scan '));
+const oneScan = [
+  'scan original_service_requests', 'scan original_dispatch_intents',
+  'scan original_custody_quarantines', 'scan original_response_observations',
+];
+
+test('V6 rechecks custody after advancing the epoch and closes on inconsistent readback', async () => {
+  const { writer, controls, trace } = await fixture();
+  const { rows } = populateHistory(config, 4, 2);
+  controls.afterCommit = () => { rows.original_dispatch_intents[3].envelope += ' '; };
+  assert.throws(() => writer(config), corrupt);
+  assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', 'COMMIT', 'BEGIN', 'ROLLBACK']);
+  assert.equal(trace.at(-1), 'close');
+});
+
+test('V6 opening requires exactly one committed epoch advance', async () => {
+  for (const change of [-1, 1]) {
+    const { writer, controls, trace } = await fixture();
+    controls.afterCommit = () => { files.get(config.databasePath).meta.owner_epoch += change; };
+    assert.throws(() => writer(config), corrupt);
+    assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', 'COMMIT', 'BEGIN', 'ROLLBACK']);
+    assert.equal(trace.at(-1), 'close');
+  }
+});
+
+test('V6 live reads validate 100 responses once per call on both kinds of owner', async () => {
+  const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
+  const { writer, readOnly, trace } = await fixture(selected);
+  const { expected } = populateHistory(selected, 100, 2);
+  for (const open of [writer, readOnly]) {
+    const owner = open(selected);
+    try {
+      for (const [lookupLimit, check] of [
+        [0, () => assert.equal(owner.load().status, 'BOUND')],
+        [0, () => assert.deepEqual(owner.listOriginalRequestKeys(),
+          expected.requests.map(({ grantId, requestId }) => ({ grantId, requestId })))],
+        [1, () => assert.equal(owner.getOriginalRequest(serviceKey).originalRequestJson,
+          expected.requests[0].originalRequestJson)],
+        [2, () => assert.equal(owner.getOriginalDispatchIntent(serviceKey).grantId, serviceKey.grantId)],
+        [4, () => assert.equal(owner.getOriginalResponseObservation(serviceKey).resultCode, 'result.0')],
+        [0, () => assert.equal(owner.getOriginalRequestCustodyQuarantine({ grantId: serviceKey.grantId }), null)],
+      ]) {
+        trace.length = 0;
+        check();
+        assert.equal(trace.filter(value => value === 'live lookup').length, 0);
+        assert.deepEqual(boundaries(trace), ['BEGIN', 'COMMIT']);
+        assert.deepEqual(custodyScans(trace), oneScan);
+        assert.ok(trace.filter(value => value === 'snapshot lookup').length <= lookupLimit);
+      }
+    } finally { owner.close(); }
+  }
+});
+
+test('V6 repeated custody writes validate once and keep the original outcomes', async () => {
+  const { writer, trace } = await fixture();
+  const { expected } = populateHistory(config, 4, 2);
+  const { originalRequestJson } = expected.requests[0];
+  const owner = writer(config);
+  try {
+    for (const [outcome, check] of [
+      ['COMMIT', () => assert.equal(owner.retainOriginalRequest({
+        ...serviceKey, originalRequestJson, originalBodyBase64: '', serviceResourceUrl: policy.serviceResourceUrl,
+      }).originalRequestJson, originalRequestJson)],
+      ['ROLLBACK', () => assert.throws(() => owner.fenceOriginalDispatchIntent(serviceKey),
+        { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_DISPATCH_INTENT_EXISTS' })],
+      ['COMMIT', () => assert.equal(owner.recordOriginalResponseObservation({
+        ...serviceKey, responseJson: JSON.stringify({ ok: true, resultCode: 'result.0' }),
+      }).resultCode, 'result.0')],
+    ]) {
+      trace.length = 0;
+      check();
+      assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', outcome]);
+      assert.deepEqual(custodyScans(trace), oneScan);
+    }
+  } finally { owner.close(); }
+});
+
+test('V6 reads back each new row and enforces the new count on the next write', async () => {
+  const { writer, readHistory, trace } = await fixture();
+  const { rows, expected } = populateHistory(config, 4, 2);
+  const { grantId, requestId, originalRequestJson, resultCode } = expected.requests.at(-1);
+  const key = { grantId, requestId };
+  const input = { ...key, originalRequestJson, originalBodyBase64: '', serviceResourceUrl: policy.serviceResourceUrl };
+  const finalRows = structuredClone(rows);
+  rows.original_service_requests.pop();
+  rows.original_dispatch_intents.pop();
+  rows.original_response_observations.pop();
+  const hooks = [];
+  const owner = writer({ ...config, testHooks: { beforeCommit: name => hooks.push(name) } });
+  try {
+    trace.length = 0;
+    assert.equal(owner.retainOriginalRequest(input).originalRequestJson, originalRequestJson);
+    assert.equal(owner.fenceOriginalDispatchIntent(key).requestId, requestId);
+    assert.equal(owner.recordOriginalResponseObservation({
+      ...key, responseJson: JSON.stringify({ ok: true, resultCode }),
+    }).resultCode, resultCode);
+    assert.deepEqual(custodyScans(trace), [...oneScan, ...oneScan, ...oneScan]);
+    assert.deepEqual(rows, finalRows);
+    for (const table of ['original_service_requests', 'original_dispatch_intents', 'original_response_observations']) {
+      const inserted = trace.indexOf('insert ' + table);
+      assert.ok(inserted >= 0);
+      assert.equal(trace[inserted + 1], 'snapshot lookup');
+    }
+    const extra = { ...input, requestId: 'extra', originalRequestJson: JSON.stringify({
+      ...JSON.parse(originalRequestJson), requestId: 'extra',
+    }) };
+    assert.throws(() => owner.retainOriginalRequest(extra), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CUSTODY_CAPACITY' });
+    assert.equal(owner.getOriginalResponseObservation(key).resultCode, resultCode);
+    assert.deepEqual(hooks, ['retainOriginalRequest', 'fenceOriginalDispatchIntent', 'recordOriginalResponseObservation']);
+  } finally { owner.close(); }
+  assert.deepEqual(readHistory(config), { ...expected, ownerEpoch: expected.ownerEpoch + 1 });
+});
+
+test('V6 writer keeps independent checkpoint pins mandatory and recovers from a caller mismatch', async () => {
+  const { writer, trace } = await fixture();
+  populateHistory(config, 4, 2);
+  const { expectedPins } = fundingPostPreparationInputFixture({ resourceUrl }).checkpoint();
+  const mismatch = fundingPostPreparationInputFixture({ resourceUrl, bodyBase64: 'YQ==' }).checkpoint().expectedPins;
+  const owner = writer(config);
+  try {
+    trace.length = 0;
+    assert.throws(() => owner.getOriginalPaymentCheckpoint(mismatch),
+      { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_MISMATCH' });
+    assert.deepEqual(owner.getOriginalPaymentCheckpoint(expectedPins).binding, expectedPins.binding);
+    assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK', 'BEGIN', 'COMMIT']);
+  } finally { owner.close(); }
+});
+
+test('V6 writer withholds results on read transaction failure and refuses further operations', async () => {
+  for (const [failAt, expected] of [
+    [['BEGIN'], ['BEGIN']],
+    [['COMMIT'], ['BEGIN', 'COMMIT', 'ROLLBACK']],
+    [['PRAGMA integrity_check', 'ROLLBACK'], ['BEGIN', 'ROLLBACK']],
+  ]) {
+    const { writer, controls, trace } = await fixture();
+    populateHistory(config, 4, 2);
+    const owner = writer(config);
+    try {
+      trace.length = 0;
+      controls.failAt = failAt;
+      assert.throws(() => owner.load(), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_TRANSACTION_FAILED' });
+      controls.failAt = [];
+      assert.throws(() => owner.fenceOriginalDispatchIntent(serviceKey),
+        { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_QUARANTINED' });
+      assert.deepEqual(boundaries(trace), expected);
+    } finally { owner.close(); }
+  }
+});
+
+test('V6 keys require the full ordered snapshot including other grants and the original owner epoch', async () => {
+  for (const mutate of [
+    rows => { rows.original_service_requests.reverse(); },
+    rows => { rows.original_response_observations[3].envelope += ' '; },
+    () => { files.get(config.databasePath).meta.owner_epoch++; },
+  ]) {
+    const { readOnly, trace } = await fixture();
+    const { rows } = populateHistory(config, 4, 2);
+    const owner = readOnly(config);
+    try {
+      const keys = owner.listOriginalRequestKeys();
+      assert.ok(Object.isFrozen(keys) && keys.every(Object.isFrozen));
+      trace.length = 0;
+      mutate(rows);
+      assert.throws(() => owner.listOriginalRequestKeys(), corrupt);
+      assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
+    } finally { owner.close(); }
+  }
+});
+
+test('V2 through V5 keep their existing read boundaries and reject duplicate dispatches where enabled', async () => {
+  const { legacy, trace } = await fixture();
+  for (const [index, create] of legacy.entries()) {
+    const selected = { ...config, databasePath: root + '/v' + (index + 2) + '.sqlite' };
+    const owner = create(selected);
+    try {
+      const { rows, expected } = populateHistory(selected, 4, 2);
+      delete rows.original_payment_checkpoint;
+      if (index < 3) delete rows.original_response_observations;
+      if (index === 0) delete rows.original_dispatch_intents;
+      trace.length = 0;
+      const { originalRequestJson } = expected.requests[0];
+      assert.equal(owner.getOriginalRequest(serviceKey).originalRequestJson, originalRequestJson);
+      if (index > 0) {
+        assert.deepEqual(owner.listOriginalRequestKeys()[0], serviceKey);
+        assert.equal(owner.getOriginalDispatchIntent(serviceKey).requestId, serviceKey.requestId);
+      }
+      assert.deepEqual(boundaries(trace), []);
+      assert.equal(owner.retainOriginalRequest({
+        ...serviceKey, originalRequestJson, originalBodyBase64: '', serviceResourceUrl: policy.serviceResourceUrl,
+      }).originalRequestJson, originalRequestJson);
+      assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', 'COMMIT']);
+      if (index > 0) assert.throws(() => owner.fenceOriginalDispatchIntent(serviceKey),
+        { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_DISPATCH_INTENT_EXISTS' });
+    } finally { owner.close(); }
+  }
 });
 
 function relocateFile() {
