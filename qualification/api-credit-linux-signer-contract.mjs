@@ -9,7 +9,8 @@ import { decodeApiCreditSignerInspectionProfile, consumeApiCreditSignerInspectio
 import { runApiCreditSignerInspectionWithUncertaintyAgeOwner,
   captureApiCreditSignerInspectionOutput } from '../src/original-funding-signer-inspection-owner.js';
 import { captureApiCreditBudgetAcceptanceSelection, apiCreditBudgetProbeOptions, apiCreditBudgetExpectedOriginal,
-  readApiCreditAcceptanceProviderLedger, readApiCreditBudgetAcceptancePayerHistory, verifyApiCreditAcceptanceSpending } from './api-credit-linux-budget-contract.mjs';
+  readApiCreditAcceptanceProviderLedger, readApiCreditBudgetAcceptancePayerHistory, verifyApiCreditAcceptanceSpending,
+  readApiCreditBudgetServiceCommitLossLedger } from './api-credit-linux-budget-contract.mjs';
 
 const F = Object.freeze, STATES = new WeakMap();
 const INPUT = ['runProfile', 'commands', 'runReplies', 'recoveryProfile', 'recoveryReply', 'ledgerProfile', 'signerProfile'];
@@ -27,11 +28,13 @@ function state(token) { if (token === null || typeof token !== 'object' || types
 
 /** V4 adds one independently selected V3 signer profile. Independently selected
  * handoff checkpoint/commit pins are never learned from child output or a store. */
-export function captureApiCreditSignerAcceptanceSelection(input) {
-  if (arguments.length !== 1) fail(); let profile = null, stage = 'SELECTION_INPUT';
+export function captureApiCreditSignerAcceptanceSelection(input, providerExecution) {
+  if (arguments.length < 1 || arguments.length > 2) fail();
+  let profile = null, stage = 'SELECTION_INPUT';
   try {
     const c = record(input, INPUT), priorInput = {}; for (const k of INPUT.slice(0, -1)) priorInput[k] = c[k];
-    const budget = captureApiCreditBudgetAcceptanceSelection(priorInput), options = apiCreditBudgetProbeOptions(budget);
+    const budget = captureApiCreditBudgetAcceptanceSelection(priorInput, providerExecution);
+    const options = apiCreditBudgetProbeOptions(budget);
     const original = apiCreditBudgetExpectedOriginal(budget), run = JSON.parse(c.runProfile);
     stage = 'SELECTION_SIGNER'; profile = decodeApiCreditSignerInspectionProfile(c.signerProfile);
     if (profile.signerInspectionVersion !== 3 || profile.spendingStoreProfile !== 'GRANT_RECOVERY_V1') fail();
@@ -75,6 +78,9 @@ export function captureApiCreditSignerProbeEnvelope(value) {
 }
 export function readApiCreditSignerAcceptanceProviderLedger(token, ports) {
   if (arguments.length !== 2) fail(); return readApiCreditAcceptanceProviderLedger(state(token).budget, ports);
+}
+export function readApiCreditSignerServiceCommitLossLedger(token, ports) {
+  if (arguments.length !== 2) fail(); return readApiCreditBudgetServiceCommitLossLedger(state(token).budget, ports);
 }
 export function readApiCreditSignerAcceptancePayerHistory(token, readSnapshot) {
   if (arguments.length !== 2) fail(); return readApiCreditBudgetAcceptancePayerHistory(state(token).budget, readSnapshot);

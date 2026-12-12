@@ -6,13 +6,16 @@ import { TextDecoder } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { apiCreditSignerAcceptanceLedgerOptions,
   readApiCreditSignerAcceptanceProviderLedger, readApiCreditSignerAcceptancePayerHistory,
-  readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
+  readApiCreditAcceptanceSignerSpending, readApiCreditSignerServiceCommitLossLedger } from './api-credit-linux-signer-contract.mjs';
 import { captureApiCreditProviderLedgerProbeEnvelope, readApiCreditProviderAcceptanceIntake } from './api-credit-linux-provider-contract.mjs';
 import { captureApiCreditOperatorUtcDay } from '../src/api-credit-operator-clock.js';
 
-try {
+async function probe() {
   const started = process.hrtime.bigint();
   if (process.versions.node !== '24.19.0' || process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)) throw new TypeError('RUNTIME');
+  const args = process.argv.slice(2);
+  const serviceCommitLoss = args.length === 1 && args[0] === '--service-commit-loss';
+  if (args.length !== 0 && !serviceCommitLoss) throw new TypeError('MODE');
   const chunks = []; let total = 0;
   for (;;) {
     const bytes = Buffer.alloc(Math.min(65536, 9437185 - total)), n = readSync(0, bytes);
@@ -28,7 +31,8 @@ try {
   const options = apiCreditSignerAcceptanceLedgerOptions(selection);
   requireOpening();
   const store = ServiceCreditSqliteStore.openExistingReadOnly({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
-  const ledger = readApiCreditSignerAcceptanceProviderLedger(selection, Object.freeze({
+  const readLedger = serviceCommitLoss ? readApiCreditSignerServiceCommitLossLedger : readApiCreditSignerAcceptanceProviderLedger;
+  const observation = readLedger(selection, Object.freeze({
     snapshot: () => {
       requireOpening();
       const { ledger, execution } = store.getDurableLedgerSnapshot();
@@ -44,6 +48,15 @@ try {
     requireOpening();
     return snapshot;
   }));
+  if (serviceCommitLoss) {
+    requireOpening();
+    const { ledger, recoveryReply } = observation;
+    const expected = Object.freeze({ version: 1, status: 'SERVICE_COMMIT_LOSS_PROVIDER_SNAPSHOT_MATCHED',
+      providerSelectionDigest: envelope.provider.summary.selectionDigest, ledger: { ...ledger, atomicSnapshot: true },
+      recoveryReply, providerIntake, snapshotAtomicAcrossStores: false, authority: 'NONE', G2Acceptance: 'NOT_ESTABLISHED' });
+    process.stdout.write(canonicalJson(expected) + '\n');
+    return;
+  }
   requireOpening();
   const { readZenonFundingPayerOriginalServiceHistoryV6 } =
     await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
@@ -66,9 +79,13 @@ try {
   requireOpening();
   const observed = Object.freeze({ version: 6, status: 'LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
     selectionDigest: selection.summary.selectionDigest, providerSelectionDigest: envelope.provider.summary.selectionDigest,
-    ledger: { ...ledger, atomicSnapshot: true }, providerIntake, payerHistory, spending: retained.spending, signer: retained.signer,
+    ledger: { ...observation, atomicSnapshot: true }, providerIntake, payerHistory, spending: retained.spending, signer: retained.signer,
     snapshotAtomicAcrossStores: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   process.stdout.write(canonicalJson(observed) + '\n');
+}
+
+try {
+  await probe();
 } catch {
   process.stderr.write('API_CREDIT_LINUX_LEDGER_UNKNOWN\n'); process.exitCode = 4;
 }

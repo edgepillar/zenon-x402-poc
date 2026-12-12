@@ -236,6 +236,21 @@ remains unqualified. A throwing or opaque read retains uncertainty without anoth
 read/close attempt. Known bounded semantic conflicts may close once and still
 withhold the result.
 
+### Service response-loss recovery
+
+The fixed ledger probe has a separately selected `--service-commit-loss`
+mode. It binds the first declared original to one committed provider
+execution, the configured execution generation and duration, and one consumed
+unit. After the provider ledger reader closes, it derives the exact expected
+credential-free recovery reply from the stored receipt. The reply exposes
+the backend cache with `CLIENT_RECONCILIATION_REQUIRED` and
+`responseJson: null`, and grants no dispatch authority.
+
+The current Python parent covers the clean and authorization-refusal flow.
+Service response suppression, buyer interruption and comparison with the
+subsequent application recovery reply remain to be integrated and run. G2
+acceptance remains `NOT_ESTABLISHED`.
+
 ## Future managed invocation
 
 After separate native approval and source/dependency/runtime/resource review,

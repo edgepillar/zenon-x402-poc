@@ -72,16 +72,17 @@ export function captureApiCreditProviderAcceptanceSelection(input){
   if(arguments.length!==1)fail();let stage='SELECTION_INPUT';
   try{
     const c=fields(input,[...BASE,...EXTRA]),base={};for(const name of BASE)base[name]=c[name];
-    const signer=captureApiCreditSignerAcceptanceSelection(base);
-    if (signer.summary.receiptCodesDeferred !== true) {
-      stage='PROVIDER_RECEIPT_TEMPLATE'; fail();
-    }
     for(const [name,cap]of [['providerProfile',262144],['providerJournalProfile',8192],['providerActivation',1024]])
       if(typeof c[name]!=='string'||Buffer.byteLength(c[name])>cap||Buffer.from(c[name]).toString('utf8')!==c[name])fail();
     stage='PROVIDER_PROFILE';
     const prepared = decodeIssuedProviderOperatorBootstrap(c.providerProfile);
     const provider = readIssuedProviderOperatorBootstrap(prepared);
     if(provider.providerBootstrapVersion!==3||provider.applicationMode!=='FRESH'||provider.funding.pendingObservationMode!=='JOURNAL_ONLY')fail();
+    stage='PROVIDER_BUYER_LEDGER';
+    const signer=captureApiCreditSignerAcceptanceSelection(base,F({
+      executionSetup:provider.executionSetup,selectedDurationMs:provider.service.selectedDurationMs,
+    }));
+    if(signer.summary.receiptCodesDeferred!==true){stage='PROVIDER_RECEIPT_TEMPLATE';fail();}
     const run=JSON.parse(c.runProfile),purchase=JSON.parse(run.purchaseExpectationJson),ledger=JSON.parse(c.ledgerProfile),signed=JSON.parse(c.signerProfile);
     stage='PROVIDER_PURCHASE';
     same(provider.offer,purchase.offer);same(provider.funding.selection,purchase.selection);same(provider.funding.terms,purchase.terms);

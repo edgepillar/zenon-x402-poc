@@ -4,8 +4,10 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
-import { hydrateServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
+import { commitServiceCreditExecutionResult, createServiceCreditExecutionContract,
+  hydrateServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
+import { captureApiCreditRecordedResultInspectionOutput } from '../src/api-credit-recorded-result-inspection.js';
 import { captureApiCreditLinuxAcceptanceFixture } from './api-credit-linux-acceptance-contract.mjs';
 
 const F = Object.freeze, STATES = new WeakMap();
@@ -38,8 +40,8 @@ function state(token) { if (token === null || typeof token !== 'object' || types
 /** Explicit V2 fixture: retain the complete existing 106-command preflight and
  * derive ledger expectations from the SAME independent purchase/originals.
  * expectedCostUnits is explicit; it cannot raise any request's signed ceiling. */
-export function captureApiCreditLedgerAcceptanceSelection(input) {
-  if (arguments.length !== 1) fail();
+export function captureApiCreditLedgerAcceptanceSelection(input, providerExecution) {
+  if (arguments.length < 1 || arguments.length > 2) fail();
   let stage = 'SELECTION_INPUT';
   try {
     const c = record(input, FIELDS), base = {};
@@ -58,10 +60,21 @@ export function captureApiCreditLedgerAcceptanceSelection(input) {
     stage = 'SELECTION_PURCHASE';
     const purchase = captureApiCreditPurchaseExpectation(profile.purchaseExpectationJson, profile.paymentRequiredHeader,
       profile.configuration.storeOptions.resourceUrl);
+    stage = 'SELECTION_EXECUTION_PROFILE';
+    let executionProfile;
+    if (providerExecution !== undefined) {
+      const { executionSetup, selectedDurationMs } = record(providerExecution, ['executionSetup', 'selectedDurationMs']);
+      const initial = createServiceCreditExecutionContract(executionSetup);
+      if (!Number.isSafeInteger(selectedDurationMs) || selectedDurationMs < 1
+          || selectedDurationMs > initial.policy.maxDurationMs || initial.capacity < 100
+          || initial.capacity > ledger.backendOptions.limits.maxRequests) fail();
+      executionProfile = F({ generationId: initial.generation.generationId, selectedDurationMs });
+    }
     // The existing wire codec already validated every original's fixed field order.
     // Parse its fields without imposing the unrelated sorted-key snapshot encoding.
     stage = 'SELECTION_REQUESTS';
     const expected = F({ grantId: commands[3].input.selectedGrantId, originalFunding: query.originalFunding, purchase,
+      ...(executionProfile === undefined ? {} : { executionProfile }),
       requests: F(commands.slice(4, 104).map((c, i) => F({ request: json(c.input.originalRequestJson, 4096, false),
         resultCode: replies[i + 4].result.resultCode, expectedCostUnits: ledger.expectedCostUnits }))) });
     for (const r of expected.requests) if (r.request.maxCostUnits < ledger.expectedCostUnits) fail();
@@ -92,7 +105,7 @@ export function verifyApiCreditAcceptanceLedger(token, beforeText, executionText
   return verifyLedgerSnapshot(token, beforeText, executionText);
 }
 
-function verifyLedgerSnapshot(token, ledgerText, executionText) {
+function verifyLedgerSnapshot(token, ledgerText, executionText, serviceCommitLoss = false) {
   let stage = 'SNAPSHOT_INPUT';
   try {
     const s = state(token), envelope = record(json(ledgerText), ['schemaVersion', 'revision', 'state', 'checksum']);
@@ -106,13 +119,20 @@ function verifyLedgerSnapshot(token, ledgerText, executionText) {
     stage = 'EXECUTION_HYDRATION';
     const ledger = envelope.state, execution = hydrateServiceCreditExecutionContract(durable.executionState);
     same(execution, durable.executionState);
+    stage = 'EXECUTION_PROFILE';
+    const expected = s.expected, profile = expected.executionProfile;
+    if (serviceCommitLoss && (profile === undefined || !token.summary.receiptCodesDeferred || envelope.revision < 1)) fail();
+    if (profile !== undefined && (execution.generation.generationId !== profile.generationId
+        || execution.executions.some(item => item.selectedDurationMs !== profile.selectedDurationMs))) fail();
+    const selectedRequests = serviceCommitLoss ? expected.requests.slice(0, 1) : expected.requests;
+    const count = selectedRequests.length;
     stage = 'COUNTS';
-    if (ledger.offers.length !== 1 || ledger.grants.length !== 1 || ledger.requests.length !== 100
-        || execution.executions.length !== 100 || execution.generation.state !== 'OPEN') fail();
+    if (ledger.offers.length !== 1 || ledger.grants.length !== 1 || ledger.requests.length !== count
+        || execution.executions.length !== count || execution.generation.state !== 'OPEN') fail();
     stage = 'GRANT_TERMS';
-    const grant = ledger.grants[0], expected = s.expected, p = expected.purchase;
+    const grant = ledger.grants[0], p = expected.purchase;
     if (grant.grantId !== expected.grantId || grant.totalUnits !== p.totalUnits || grant.expiresAt !== p.expiresAt
-        || grant.consumedUnits !== 100 || grant.heldUnits !== 0 || grant.availableUnits !== p.totalUnits - 100) fail();
+        || grant.consumedUnits !== count || grant.heldUnits !== 0 || grant.availableUnits !== p.totalUnits - count) fail();
     stage = 'GRANT_PURCHASE';
     for (const name of ['providerId', 'serviceId', 'resourceId', 'offerId', 'offerVersion', 'holderId', 'capabilityCommitment']) {
       if (grant[name] !== p[name] || grant.activation[name] !== p[name]) fail();
@@ -125,9 +145,9 @@ function verifyLedgerSnapshot(token, ledgerText, executionText) {
     if (grant.transactionId !== expected.originalFunding.transactionId) fail();
     stage = 'REQUEST_EXECUTION_BINDING';
     const requests = new Map(ledger.requests.map(r => [r.requestId, r])), executions = new Map(execution.executions.map(e => [e.request.requestId, e]));
-    if (requests.size !== 100 || executions.size !== 100) fail();
+    if (requests.size !== count || executions.size !== count) fail();
     const receiptCodes = [];
-    for (const selected of expected.requests) {
+    for (const selected of selectedRequests) {
       const r = requests.get(selected.request.requestId), e = executions.get(selected.request.requestId);
       if (!r || !e || r.state !== 'SUCCEEDED' || r.costUnits !== selected.expectedCostUnits || e.terminalClassification !== 'SUCCEEDED') fail();
       for (const name of REQUEST_FIELDS) if (r[name] !== selected.request[name] || e.request[name] !== selected.request[name]) fail();
@@ -138,13 +158,15 @@ function verifyLedgerSnapshot(token, ledgerText, executionText) {
         : selected.resultCode;
       same(r.cachedResult, { statusCode: 200, contentType: 'application/json', resultCode });
       receiptCodes.push(resultCode);
-      const committed = 'sha256:' + createHash('sha256').update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(r.cachedResult)).digest('hex');
-      if (e.resultCommitment !== committed) fail();
+      if (e.resultCommitment !== commitServiceCreditExecutionResult(r.cachedResult)) fail();
     }
-    return F({ ledgerAcceptanceVersion: 1, status: 'LEDGER_OBSERVATION_MATCHED', selectionDigest: token.summary.selectionDigest,
-      revision: envelope.revision, ledgerDigest: digest(envelope), executionDigest: digest(execution), grants: 1, requests: 100,
+    return F({ ledgerAcceptanceVersion: 1,
+      status: serviceCommitLoss ? 'SERVICE_COMMIT_LOSS_LEDGER_MATCHED' : 'LEDGER_OBSERVATION_MATCHED',
+      selectionDigest: token.summary.selectionDigest,
+      revision: envelope.revision, ledgerDigest: digest(envelope), executionDigest: digest(execution), grants: 1, requests: count,
       ...(token.summary.receiptCodesDeferred ? { receiptCodesDigest: digest(receiptCodes) } : {}),
-      successfulExecutions: 100, totalUnits: p.totalUnits, consumedUnits: 100, heldUnits: 0, availableUnits: p.totalUnits - 100,
+      ...(serviceCommitLoss ? { resultCode: receiptCodes[0] } : {}),
+      successfulExecutions: count, totalUnits: p.totalUnits, consumedUnits: count, heldUnits: 0, availableUnits: p.totalUnits - count,
       authority: 'NONE', mayDispatchService: false, serviceDelivery: 'NOT_ESTABLISHED', atomicSnapshot: false,
       physicalRelease: 'NOT_ESTABLISHED', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   } catch { fail(stage); }
@@ -155,17 +177,56 @@ function verifyLedgerSnapshot(token, ledgerText, executionText) {
  * bounded snapshots may close once even when semantic comparison refuses.
  * No unknown close is retried and no observation is published before close. */
 export function readApiCreditAcceptanceLedger(token, ports) {
-  if (arguments.length !== 2) fail(); const s = state(token); if (s.readEntered) fail();
+  if (arguments.length !== 2) fail();
+  const result = readLedger(token, ports, false);
+  state(token).providerObserved = result;
+  return result;
+}
+
+function readLedger(token, ports, serviceCommitLoss) {
+  const s = state(token);
+  if (s.readEntered) fail();
   const p = record(ports, ['snapshot', 'close']);
   if (Object.values(p).some(fn => typeof fn !== 'function' || types.isProxy(fn))) fail();
   s.readEntered = true;
   const snapshot = record(p.snapshot(), ['ledger', 'execution']);
   const ledger = text(snapshot.ledger, 1048576), execution = text(snapshot.execution, 1048576);
   let result;
-  try { result = verifyLedgerSnapshot(token, ledger, execution); }
+  try { result = verifyLedgerSnapshot(token, ledger, execution, serviceCommitLoss); }
   finally { if (p.close() !== undefined) fail(); }
-  s.providerObserved = result;
   return F({ ...result, storeCloseReturned: true });
+}
+
+/** Derive the exact expected recovery reply only after the selected committed
+ * result has been verified and the provider ledger reader has closed. */
+export function readApiCreditServiceCommitLossLedger(token, ports) {
+  if (arguments.length !== 2) fail();
+  const { expected } = state(token);
+  if (expected.executionProfile === undefined || !token.summary.receiptCodesDeferred) fail('EXECUTION_PROFILE');
+  const ledger = readLedger(token, ports, true);
+  const recoveryReply = canonicalJson(captureApiCreditRecordedResultInspectionOutput(F({
+    recordedResultInspectionVersion: 1,
+    grantId: expected.grantId,
+    requestId: expected.requests[0].request.requestId,
+    status: 'CLIENT_RECONCILIATION_REQUIRED',
+    backendStatus: 'CACHED_SUCCESS',
+    resultAvailable: true,
+    cachedResult: F({ statusCode: 200, contentType: 'application/json', resultCode: ledger.resultCode }),
+    responseJson: null,
+    source: 'BACKEND_CACHE',
+    originalCheckpointPinsMatched: true,
+    localReconciliationRequired: true,
+    authority: 'NONE',
+    mayStartPayment: false,
+    maySignPayment: false,
+    mayDispatchService: false,
+    deliveryConfirmed: false,
+    serviceDelivery: 'NOT_ESTABLISHED',
+    currentAuthority: 'NOT_ESTABLISHED',
+    sameProcessObservationOnly: true,
+    snapshotAtomicAcrossStores: false,
+  }))) + '\n';
+  return F({ ledger, recoveryReply });
 }
 
 /** Compare the stopped payer's read-only history with every selected original
