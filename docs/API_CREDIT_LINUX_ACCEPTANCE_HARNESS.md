@@ -620,11 +620,14 @@ An empty or incomplete attempt record leaves the candidate UNKNOWN. The
 terminal success marker requires the final result and a complete attempt
 record with stage `complete`.
 
-Before launching a bounded probe, the runner reserves both output files and
-its private process report. A file collision stops before launch. If the child
-closes its input early, the runner keeps reading within the existing limits and
-records the observed exit and output EOF. Incomplete input leaves the stage
-UNKNOWN even if the child exits with code zero.
+Before launching the buyer, provider or a bounded probe, the runner reserves
+its private process report and all capture files. A file collision stops that
+launch and preserves earlier files. A process report reserved before a capture
+failure records UNKNOWN with no launch entered. The runner writes the report
+through the original open file. If a bounded probe closes its input early, the
+runner keeps reading within the existing limits and records the observed exit
+and output EOF. Incomplete input leaves the stage UNKNOWN even if the child
+exits with code zero.
 
 No helper automatically kills or retries a process. A timeout does not establish
 termination: the report retains the actual PID/exit/live observation. A still-live

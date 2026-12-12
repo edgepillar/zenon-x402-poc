@@ -611,12 +611,17 @@ class ProviderProcess:
         self.bootstrap_ms, self.deadline, self.environment = bootstrap_ms, deadline, environment
         self.child = None; self.fds = set(); self.readers = {}; self.writers = {}; self.logs = []
         self.waiting = None; self.buffer = bytearray(); self.errors = bytearray(); self.control_fd = None
+        self.report_file = None
         self.report = dict(status="UNKNOWN", pid=None, repliesMatched=0, commandsWritten=0,
                            signalsSent=0, activationEntered=False, closeEntered=False, childExit=None,
                            launchEntered=False, launchReturned=False, childObservedLive=None)
 
     def start(self, profile, tls):
-        require(self.child is None and self.waiting is None and time.monotonic() < self.deadline)
+        require(self.report_file is None and self.child is None and self.waiting is None and time.monotonic() < self.deadline)
+        self.report_file = fresh_file(self.outdir / "provider.process.private.json")
+        for label, cap in (("output", sum(len(self.plan[k]) for k in ("startupReply", "activationReply", "closeReply"))), ("stdout", 0), ("stderr", 65536)):
+            stream = fresh_file(self.outdir / ("provider." + label + ".private.bin")); self.logs.append(stream)
+            self.readers[label] = dict(stream=stream, cap=cap, size=0, fd=None)
         child_ends = []
         def incoming(data, label):
             read_fd, write_fd = os.pipe(); self.fds.update((read_fd, write_fd)); child_ends.append(read_fd)
@@ -626,9 +631,6 @@ class ProviderProcess:
         control_read, self.control_fd = os.pipe(); self.fds.update((control_read, self.control_fd)); child_ends.append(control_read)
         output_read, output_write = os.pipe(); self.fds.update((output_read, output_write)); child_ends.append(output_write)
         require(all(3 <= fd <= 1023 and stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in child_ends))
-        for label, cap in (("output", sum(len(self.plan[k]) for k in ("startupReply", "activationReply", "closeReply"))), ("stdout", 0), ("stderr", 65536)):
-            stream = fresh_file(self.outdir / ("provider." + label + ".private.bin")); self.logs.append(stream)
-            self.readers[label] = dict(stream=stream, cap=cap, size=0, fd=None)
         require(time.monotonic() < self.deadline)
         self.waiting = self.plan["startupReply"]
         self.report["launchEntered"] = True
@@ -756,19 +758,31 @@ class ProviderProcess:
         self.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", outputEOF=True, closeMatched=True)
 
     def dispose(self):
-        if self.child is not None:
-            self.report["childExit"] = self.child.poll(); self.report["childObservedLive"] = self.report["childExit"] is None
-        for fd in self.fds:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        self.fds.clear()
-        for stream in self.logs:
-            stream.close()
-        if self.child is not None:
-            self.child.stdout.close(); self.child.stderr.close()
-        save(self.outdir / "provider.process.private.json", self.report)
+        try:
+            with ExitStack() as owned:
+                for stream in self.logs:
+                    owned.callback(stream.close)
+                if self.child is not None:
+                    owned.callback(self.child.stdout.close)
+                    owned.callback(self.child.stderr.close)
+                try:
+                    if self.child is not None:
+                        self.report["childExit"] = self.child.poll()
+                        self.report["childObservedLive"] = self.report["childExit"] is None
+                finally:
+                    for fd in self.fds:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                    self.fds.clear()
+        except BaseException:
+            self.report["status"] = "UNKNOWN"
+            raise
+        finally:
+            if self.report_file is not None:
+                with self.report_file:
+                    write_json(self.report_file, self.report)
 
 
 def sqlite_warning(pid):
@@ -847,11 +861,15 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     if funding_window is not None:
         report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
-    output = fresh_file(outdir / (name + ".output.private.bin"))
-    stdout = fresh_file(outdir / (name + ".stdout.private.bin"))
-    stderr = fresh_file(outdir / (name + ".stderr.private.bin"))
-    selector = selectors.DefaultSelector()
+    owned = ExitStack()
+    report_file = fresh_file(outdir / (name + ".process.private.json"))
     try:
+        output = owned.enter_context(fresh_file(outdir / (name + ".output.private.bin")))
+        stdout = owned.enter_context(fresh_file(outdir / (name + ".stdout.private.bin")))
+        stderr = owned.enter_context(fresh_file(outdir / (name + ".stderr.private.bin")))
+        selector = selectors.DefaultSelector()
+        owned.callback(selector.close)
+
         def incoming(data):
             read_fd, write_fd = os.pipe()
             all_fds.update((read_fd, write_fd)); child_ends.append(read_fd)
@@ -878,6 +896,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         child = subprocess.Popen(args, cwd=repo, env=environment, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
                                  pass_fds=tuple(child_ends), shell=False)
+        owned.callback(child.stdout.close)
+        owned.callback(child.stderr.close)
         report["pid"] = child.pid; report["launchReturned"] = True
         for fd in child_ends:
             os.close(fd); all_fds.remove(fd)
@@ -1001,21 +1021,25 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         if offer_refusal: report.update(credentialBytesProvided=0, commandFramesProvided=0, credentialEOFNotUsedAsRefusalEvidence=True)
         return report
     finally:
-        if child is not None:
-            report["childExit"] = child.poll(); report["childObservedLive"] = report["childExit"] is None
-        selector.close()
-        for fd in all_fds:
+        with report_file:
             try:
-                os.close(fd)
-            except OSError:
-                pass
-        for stream in (output, stdout, stderr):
-            stream.close()
-        if child is not None:
-            child.stdout.close(); child.stderr.close()
-        # Never kill, reopen or start recovery after an uncertain first process.
-        # A live child keeps the enclosing manager process group/owned task HELD.
-        save(outdir / (name + ".process.private.json"), report)
+                with owned:
+                    try:
+                        if child is not None:
+                            report["childExit"] = child.poll()
+                            report["childObservedLive"] = report["childExit"] is None
+                    finally:
+                        for fd in all_fds:
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
+            except BaseException:
+                report["status"] = "UNKNOWN"
+                raise
+            finally:
+                # A live child keeps the enclosing managed task HELD.
+                write_json(report_file, report)
 
 
 def require_selected_observer_pages(preparation, tip, limits, decode):

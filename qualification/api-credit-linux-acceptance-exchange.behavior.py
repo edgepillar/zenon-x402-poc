@@ -45,7 +45,7 @@ class Transcript:
         self.open_fds = set()
         self.registered = {}
         self.files_created = 0
-        self.report = None
+        self.files = {}
         self.activations = 0
         self.now = 0
         self.wall_ms = 0
@@ -85,12 +85,13 @@ class Transcript:
         self.child_exit = self.exit_code
         return self.exit_code
 
-    def open_file(self, _path):
+    def open_file(self, path):
         self.files_created += 1
-        return io.BytesIO()
+        return capture_file(self.files, path.name)
 
-    def save(self, _path, report):
-        self.report = dict(report)
+    @property
+    def report(self):
+        return next((json.loads(data) for name, data in self.files.items() if name.endswith(".process.private.json")), None)
 
     def register(self, fd, events, data):
         assert (fd, events) in self.channels.values()
@@ -140,7 +141,7 @@ class Transcript:
             "os": os_port, "selectors": SimpleNamespace(DefaultSelector=lambda: selector,
                                                         EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
             "subprocess": process, "time": SimpleNamespace(monotonic=lambda: self.now, time_ns=lambda: self.wall_ms * 1000000),
-            "fresh_file": self.open_file, "save": self.save,
+            "fresh_file": self.open_file,
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer, funding_window,
@@ -733,7 +734,7 @@ class ExchangeTests(unittest.TestCase):
 
         def fresh(path):
             stream = ports.open_file(path)
-            if ports.files_created == 3:
+            if ports.files_created == 4:
                 ports.now = 5
             return stream
 
@@ -741,14 +742,14 @@ class ExchangeTests(unittest.TestCase):
                                   close=ports.open_fds.remove)
         process = SimpleNamespace(Popen=spawn, DEVNULL=object(), PIPE=object())
         with patch.dict(provider.start.__globals__, {"os": os_port, "subprocess": process,
-                        "time": SimpleNamespace(monotonic=lambda: ports.now), "fresh_file": fresh, "save": ports.save}):
+                        "time": SimpleNamespace(monotonic=lambda: ports.now), "fresh_file": fresh}):
             try:
                 with self.assertRaises(ValueError):
                     provider.start(PROFILE, CREDENTIAL)
             finally:
                 provider.dispose()
         spawn.assert_not_called()
-        self.assertEqual(ports.files_created, 3)
+        self.assertEqual(ports.files_created, 4)
         self.assertEqual(ports.open_fds, set())
         self.assertFalse(ports.report["launchEntered"])
         self.assertEqual(ports.report["status"], "UNKNOWN")
@@ -783,10 +784,12 @@ class ExchangeTests(unittest.TestCase):
             with self.subTest(incomplete=incomplete):
                 ports, commands, expected = dialogue(1)
                 files = {}
+                open_file = ports.open_file
 
                 def fresh(path):
-                    failure = incomplete if path.name == "run.output.private.bin" else None
-                    return capture_file(files, path.name, incomplete=failure)
+                    if path.name == "run.output.private.bin":
+                        return capture_file(files, path.name, incomplete=incomplete)
+                    return open_file(path)
 
                 with patch.object(ports, "open_file", side_effect=fresh), \
                         self.assertRaises(BlockingIOError if incomplete == "blocked" else ValueError):
@@ -910,8 +913,10 @@ class ExchangeTests(unittest.TestCase):
                     files["output"] = self.getvalue()
                 super().close()
 
+        open_file = ports.open_file
+
         def fresh(path):
-            return Output() if path.name == "run.output.private.bin" else io.BytesIO()
+            return Output() if path.name == "run.output.private.bin" else open_file(path)
 
         with patch.object(ports, "open_file", side_effect=fresh), self.assertRaises(ValueError):
             ports.exchange(self.harness, commands, expected, activate=True, prepare_observer=prepare)
@@ -963,6 +968,70 @@ class ExchangeTests(unittest.TestCase):
                     self.assertFalse(report["launchEntered"])
                     self.assertFalse(report["launchReturned"])
                     self.assertIsNone(report["childExit"])
+
+    def test_buyer_and_provider_reserve_the_process_report_and_logs_before_launch(self):
+        plan = dict(startupReply=b"ready\n", activationReply=b"active\n", closeReply=b"closed\n")
+        for role in ("run", "provider"):
+            for output in ("process.private.json", "output.private.bin", "stdout.private.bin", "stderr.private.bin"):
+                with self.subTest(role=role, output=output):
+                    ports, commands, expected = dialogue(1)
+                    preserved = role + "." + output
+                    ports.files[preserved] = b"previous evidence"
+                    open_file = ports.open_file
+
+                    def fresh(path):
+                        if path.name == preserved:
+                            raise FileExistsError()
+                        return open_file(path)
+
+                    with patch.object(ports, "open_file", side_effect=fresh), \
+                            patch.object(ports, "spawn") as launch, self.assertRaises(FileExistsError):
+                        if role == "run":
+                            ports.exchange(self.harness, commands, expected)
+                        else:
+                            provider = self.harness.__globals__["ProviderProcess"](
+                                "node", Path("/repo"), Path("/out"), plan, 100, float("inf"), {})
+                            with patch.dict(self.harness.__globals__, {
+                                "fresh_file": fresh, "subprocess": SimpleNamespace(Popen=launch),
+                                "os": SimpleNamespace(pipe=ports.pipe),
+                            }):
+                                try:
+                                    provider.start(PROFILE, CREDENTIAL)
+                                finally:
+                                    provider.dispose()
+                    launch.assert_not_called()
+                    self.assertEqual(ports.pipe_writers, {})
+                    self.assertEqual(ports.files[preserved], b"previous evidence")
+                    if output == "process.private.json":
+                        self.assertEqual(len(ports.files), 1)
+                    else:
+                        self.assertEqual(ports.report["status"], "UNKNOWN")
+                        self.assertFalse(ports.report["launchEntered"])
+                        self.assertFalse(ports.report["launchReturned"])
+                        self.assertIsNone(ports.report["childExit"])
+
+    def test_buyer_keeps_the_exit_observation_when_capture_close_fails(self):
+        ports, commands, expected = dialogue(1)
+        open_file = ports.open_file
+        output = io.BytesIO()
+        close = output.close
+
+        def fail_close():
+            close()
+            raise OSError("declared capture close failure")
+
+        def fresh(path):
+            return output if path.name == "run.output.private.bin" else open_file(path)
+
+        output.close = fail_close
+        with patch.object(ports, "open_file", side_effect=fresh), self.assertRaises(OSError):
+            ports.exchange(self.harness, commands, expected)
+        self.assertTrue(output.closed)
+        self.assertEqual(ports.open_fds, set())
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+        self.assertTrue(ports.report["launchReturned"])
+        self.assertEqual(ports.report["childExit"], 0)
+        self.assertFalse(ports.report["childObservedLive"])
 
     def test_bounded_stage_keeps_diagnostics_after_partial_input_and_early_close(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
