@@ -147,8 +147,12 @@ The preflight runs the buyer's public handoff validator with the exact
 original, then with only the independently supplied payment hash changed.
 It requires acceptance and refusal respectively before returning
 `EXACT_ACCEPTED_CHANGED_REFUSED_DATA`. The altered input stays in memory.
-The native command session stops on a rejected handoff, so a separate
-native refusal observation is still required.
+For an isolated payment-hash mismatch, the purchased-grant owner now lets
+the command session emit a correlated `INPUT_REFUSED` frame with reason
+`PAYMENT_HASH_MISMATCH` before the existing terminal hold. The frame records
+refusal before the first handoff custody read or grant query. The session
+stops after that frame. A separate native refusal observation remains
+required, including the actual output and process result.
 
 After pure preflight, the parent first runs the selected public-offer refusal
 attempt described below. Its specific marker, exit and EOF barrier must match

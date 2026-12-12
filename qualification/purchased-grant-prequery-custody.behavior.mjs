@@ -2,8 +2,10 @@
 // No SDK/core/SQL, socket, key/signature, nonce, native CLI or process owner.
 import assert from 'node:assert/strict';
 import { canonicalJson } from '../src/canonical.js';
+import { isApiCreditHandoffPaymentHashRefusal } from '../src/api-credit-funding-grant-recovery-application.js';
 import { encodeBuyerApiCreditCommand } from '../src/buyer-original-funding-command.js';
 import { createBuyerApiCreditFundingCommandSession } from '../src/buyer-original-funding-command-session.js';
+import { bindSdk105ApiCreditProductLifecycle } from '../src/zenon/sdk105-api-credit-product-profile.js';
 import { purchasedGrantHandoffFixture, frozenData as frozen, copy } from './purchased-grant-handoff.fixture.mjs';
 
 const F=Object.freeze,cases=[],owned=[];
@@ -80,34 +82,84 @@ check('external-different-payment-input-is-refused-before-custody-without-poison
  await assert.rejects(f.handoff(frozen(input)));assert.deepEqual(counters(f),before);assert.equal(f.root.inspect().held,false);
  await f.handoff();assert.equal(f.queries,1);assert.equal(f.handoffs,1);await f.cleanup();
 });
-check('the command session holds on a refused original without reading a second handoff', async () => {
+async function runRefusedHandoffCommand({ mixedMismatch = false, unbranded = false, writeFails = false } = {}) {
   const f = fixture();
   await f.fund();
   const before = counters(f);
   const different = copy(f.h.handoff());
   const binding = different.originalPayment.expectedPins.binding;
   binding.paymentHash = (binding.paymentHash[0] === '0' ? '1' : '0') + binding.paymentHash.slice(1);
+  if (mixedMismatch) {
+    const digests = different.originalPayment.expectedPins.digests;
+    digests.context = (digests.context[0] === '0' ? '1' : '0') + digests.context.slice(1);
+  }
   const commands = [
     encodeBuyerApiCreditCommand({ version: 1, id: 'different-original', operation: 'handoff', input: different }),
     encodeBuyerApiCreditCommand({ version: 1, id: 'exact-original', operation: 'handoff', input: f.h.handoff() }),
   ];
-  let reads = 0, writes = 0, closed = false;
+  let reads = 0, closed = false;
+  const writes = [];
   const channel = F({
     readCommand: F(async () => commands[reads++]?.slice(0, -1) ?? null),
-    writeResult: F(async () => { writes++; }),
+    writeResult: F(async line => {
+      writes.push(line);
+      if (writeFails) throw new TypeError('DECLARED_WRITE_FAILURE');
+    }),
     inspect: F(() => F({ buyerCommandLineChannelVersion: 1, lifecycle: closed ? 'CLOSED' : 'OPEN',
       held: false, reading: false, writing: false })),
     close: F(async () => { closed = true; }),
   });
-  const session = createBuyerApiCreditFundingCommandSession({ client: f.root, channel, limits: {} });
+  const client = unbranded ? F({ ...f.root, handoffToService: F(async () => {
+    throw new TypeError('API_CREDIT_FUNDING_GRANT_RECOVERY_UNAVAILABLE');
+  }) }) : f.root;
+  const product = bindSdk105ApiCreditProductLifecycle(client, f.r.profile);
+  const session = createBuyerApiCreditFundingCommandSession({ client: product, channel, limits: {} });
   await assert.rejects(session.run(), /run_unknown/);
   assert.equal(session.inspect().commands, 1);
   assert.equal(session.inspect().lifecycle, 'HELD');
   assert.equal(reads, 1);
-  assert.equal(writes, 0);
   assert.equal(closed, true);
   assert.deepEqual(counters(f), before);
   await f.cleanup();
+  return { writes, state: session.inspect(), retained: session.retainedResult() };
+}
+check('the payment-hash refusal is bound to the exact input and preserves the funded application', async () => {
+  const f = fixture();
+  await f.fund();
+  const input = copy(f.h.handoff());
+  const binding = input.originalPayment.expectedPins.binding;
+  binding.paymentHash = (binding.paymentHash[0] === '0' ? '1' : '0') + binding.paymentHash.slice(1);
+  const selected = frozen(input);
+  await assert.rejects(f.handoff(selected), reason => {
+    assert.equal(isApiCreditHandoffPaymentHashRefusal(reason, selected), true);
+    assert.equal(isApiCreditHandoffPaymentHashRefusal(reason, frozen(copy(selected))), false);
+    return reason.message === 'API_CREDIT_FUNDING_GRANT_RECOVERY_UNAVAILABLE';
+  });
+  assert.equal(f.root.inspect().grantQueryRecovery.purchasedGrantHandoff.handoffClaimed, false);
+  await f.cleanup();
+});
+check('the command session writes one correlated payment-hash refusal and reads no next handoff', async () => {
+  const { writes, state, retained } = await runRefusedHandoffCommand();
+  const expected = { version: 1, id: 'different-original', operation: 'handoff', outcome: 'INPUT_REFUSED',
+    result: { reason: 'PAYMENT_HASH_MISMATCH', authority: 'NONE', serviceDelivery: 'NOT_ESTABLISHED' } };
+  assert.deepEqual(writes, [canonicalJson(expected) + '\n']);
+  assert.equal(state.outputOutcomeUnknown, false);
+  assert.equal(retained.writeCallbackCompleted, true);
+  assert.equal(retained.remoteReceipt, 'NOT_ESTABLISHED');
+});
+check('mixed mismatches and unbranded errors stay generic and write no refusal frame', async () => {
+  for (const options of [{ mixedMismatch: true }, { unbranded: true }]) {
+    const { writes, state, retained } = await runRefusedHandoffCommand(options);
+    assert.deepEqual(writes, []);
+    assert.equal(state.outputOutcomeUnknown, true);
+    assert.equal(retained, null);
+  }
+});
+check('a failed refusal write stays unknown and does not trigger a second write', async () => {
+  const { writes, state, retained } = await runRefusedHandoffCommand({ writeFails: true });
+  assert.equal(writes.length, 1);
+  assert.equal(state.outputOutcomeUnknown, true);
+  assert.equal(retained.writeCallbackCompleted, false);
 });
 check('external-bad-grant-shape-does-not-claim-or-read-the-funded-original',async()=>{
  const f=fixture();await f.fund();const before=counters(f),input=copy(f.h.handoff());input.selectedGrantId='invalid';
