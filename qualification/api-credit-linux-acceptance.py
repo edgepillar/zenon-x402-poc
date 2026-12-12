@@ -446,6 +446,8 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and spending["daySource"] == "RECORDED_HISTORY_ONLY" and spending["mayPrepareFunding"] is False
             and spending["mayDispatchService"] is False)
     signer = observed["signer"]
+    require(type(signer.get("grantQueryRecordSha256")) is str
+            and re.fullmatch(r"[a-f0-9]{64}", signer["grantQueryRecordSha256"]) is not None)
     require(signer["status"] == "SIGNED_HISTORY_OBSERVATION_MATCHED" and signer["sharedExistingFileOwner"] is True
             and signer["storeCloseReturned"] is True and signer["existingFileProfile"] == "GRANT_RECOVERY_V1"
             and signer["agePolicyCheckedByOwner"] is True and signer["authority"] == "NONE"

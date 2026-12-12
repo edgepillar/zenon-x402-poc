@@ -176,7 +176,8 @@ schema. The actual opener also validates its retained signer/grant-query rows;
 the probe has no signing, record-retention or grant-query-write operation.
 
 Four current-owner guards bracket two complete spending loads and one retained
-signer read through the actual same-owned signer/age protocol. Both spending strings
+signer read through the actual same-owned signer/age protocol. That read also
+observes the retained grant query through the same owner. Both spending strings
 must be identical and pass the actual spending-history decoder and journal
 arithmetic. Exactly one SPENT row must bind the same payment ID, accepted
 network/asset/recipient/amount and preparation digest used by the real spending
@@ -189,6 +190,12 @@ The selected signer record must contain SIGNED_DATA for that same original.
 Its transaction hash, complete serialized checkpoint and all independent pins
 must equal the independently selected handoff checkpoint and commit pins. No byte or expectation is learned from actual child output or the database. An intent-only, missing,
 foreign or different signed original cannot qualify the clean scenario.
+
+The grant query must match the original payment ID, original digest, checkpoint
+and full query profile selected by the buyer commit. After the same owner reports
+close, the observation emits a SHA-256 digest of that row. The parent compares
+the digest across recovery. A missing or changed query withholds success, and
+an unknown query read follows the existing owner uncertainty rules.
 
 The actual V3 selector and signer/age owner perform the existing read, UTC-day,
 current-owner, revoke and close protocol. A read-only facade records only its
