@@ -281,6 +281,17 @@ and their reviewed replies. `serviceOriginals` contains canonical JSON
 text with exactly 100 ordered request and proof pairs. Each pair contains
 `originalRequestJson` and `authorizationHeader` only.
 
+Both transcript preparation and acceptance preflight apply the buyer's
+non-DP preparation and purchased grant query checks. The prepare input must
+use the selected payer and exact payment challenge header. Its request and
+context IDs, request body and context bytes must match the independently
+pinned checkpoint. The commit query must match the selected purchase and
+carry the exact ASCII bytes of `publicCaPem` encoded as base64. The sum of
+`requestDeadlineMs` and `closeGraceMs` may equal the buyer's
+`configuration.serviceOptions.deadlineMs` but cannot exceed it. A mismatch
+rejects the transcript without rewriting any input. These comparisons do
+not establish certificate trust or grant issuance.
+
 Use the output's exact `commands` and `runReplies` strings for the
 manifest's buyer files. The returned `fixturePins` entries contain their
 byte lengths and SHA-256 digests. The tool reads the service URL from the

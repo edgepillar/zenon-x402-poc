@@ -19,16 +19,14 @@ import { captureApiCreditOfferRefusalAcceptanceSelection as capture,apiCreditOff
 
 const F=Object.freeze,checks=[];let saved=null;
 function check(id,fn){checks.push(F({id,fn}));}
-async function fixture({ nonDpReads = false } = {}){
- if(saved===null || nonDpReads){
-  const input=(await createApiCreditLinuxProviderDataFixture({ nonDpReads })).input,run=JSON.parse(input.runProfile),request=JSON.parse(JSON.parse(input.commands.split('\n')[4]).input.originalRequestJson);
+async function fixture(){
+ if(saved===null){
+  const input=(await createApiCreditLinuxProviderDataFixture()).input,run=JSON.parse(input.runProfile),request=JSON.parse(JSON.parse(input.commands.split('\n')[4]).input.originalRequestJson);
   run.operatorBootstrapVersion=3;run.productProfileVersion=3;run.loopbackRead={profile:'LOOPBACK_QUALIFICATION_V1',port:4444};
   const endpoint=path=>({route:{hostname:'localhost',ipv4Address:'127.0.0.1',path},timeoutMs:200,closeGraceMs:100});
   run.configuration.fundingOptions.readSessionOptions={endpoints:[endpoint('/rpc/first'),endpoint('/rpc/second')],accountEndpoint:endpoint('/rpc/account')};
-  const selected={...input,runProfile:canonicalJson(run),negativeProfile:canonicalJson({negativeAcceptanceVersion:1,foreignGrantId:'acceptance.foreign',changedRequestId:'acceptance.tampered',changedMaxCostUnits:request.maxCostUnits+1}),
+  saved={...input,runProfile:canonicalJson(run),negativeProfile:canonicalJson({negativeAcceptanceVersion:1,foreignGrantId:'acceptance.foreign',changedRequestId:'acceptance.tampered',changedMaxCostUnits:request.maxCostUnits+1}),
    offerRefusalProfile:canonicalJson({offerRefusalVersion:1,offerVersion:JSON.parse(run.purchaseExpectationJson).offer.offerVersion+1})};
-  if (nonDpReads) return selected;
-  saved = selected;
  }
  return {...saved};
 }
@@ -176,7 +174,7 @@ function buyerReadTranscript(input, cycles) {
 }
 
 async function rpcSelectionFixture() {
- const input = await fixture({ nonDpReads: true });
+ const input = await fixture();
  const selected = buyerReadTranscript(input, 5);
  const provider = JSON.parse(input.providerProfile);
  const buyer = JSON.parse(input.runProfile);
