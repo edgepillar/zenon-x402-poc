@@ -76,6 +76,7 @@ MANIFEST_VERSION = 11
 MANIFEST_CAP = 262144
 PREFLIGHT_INPUT_CAP = 16 * 1024 * 1024
 FIRST_SERVICE_REPLY = 4
+BUYER_REPLY_FRAMES = FIRST_SERVICE_REPLY + 101
 # The service accepts at most 64 starts per one-second window. The second
 # batch includes 50 originals, one replay and the three later refusal probes.
 BUYER_SERVICE_BATCH_SIZE = 50
@@ -940,6 +941,29 @@ def receipt_reply(template, code):
     return template.replace(EXECUTION_RECEIPT_TEMPLATE, code)
 
 
+def require_buyer_receipt_templates(replies):
+    require(len(replies) == BUYER_REPLY_FRAMES
+            and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in replies[FIRST_SERVICE_REPLY:]))
+
+
+def require_unanswered_buyer_close(commands, replies):
+    require(0 < len(replies) == len(commands) - 1)
+    command = json.loads(commands[-1])
+    require(type(command) is dict and command.get("operation") == "close")
+
+
+def capture_buyer_transcript(data):
+    for name in ("commands", "runReplies", "recoveryReply"):
+        require(data[name].endswith(b"\n"))
+    commands = data["commands"].splitlines(keepends=True)
+    replies = data["runReplies"].splitlines(keepends=True)
+    recovery = data["recoveryReply"]
+    require_unanswered_buyer_close(commands, replies)
+    require_buyer_receipt_templates(replies)
+    require(len(recovery.splitlines()) == 1 and recovery.count(EXECUTION_RECEIPT_TEMPLATE) == 2)
+    return commands, replies
+
+
 def capture_funding_window(window):
     require(type(window) is dict and set(window) == {
         "purchaseExpiresAtMs", "issuedAtSeconds", "validUntilSeconds", "maximumFutureSkewSeconds", "maximumInitialAgeSeconds",
@@ -971,14 +995,11 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     require(not journal or credential is None and not commands and peer is None)
     require(not offer_refusal or credential == b"" and not commands and not expected and peer is None)
     if credential is not None and not offer_refusal:
-        require(0 < len(expected) == len(commands) - 1)
-        close_command = json.loads(commands[-1])
-        require(type(close_command) is dict and close_command.get("operation") == "close")
+        require_unanswered_buyer_close(commands, expected)
     pause_before = None
     if receipts is not None:
-        require(name == "run" and credential is not None and peer is not None and not receipts
-                and len(expected) == FIRST_SERVICE_REPLY + 101
-                and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
+        require(name == "run" and credential is not None and peer is not None and not receipts)
+        require_buyer_receipt_templates(expected)
         pause_before = FIRST_SERVICE_REPLY + BUYER_SERVICE_BATCH_SIZE
     require((peer is not None) == (prepare_observer is not None))
     require((peer is not None) == (funding_window is not None) == (funding_budget_ms is not None))
@@ -1375,13 +1396,16 @@ def main():
     run_profile = json.loads(data["runProfile"])
     funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
     require(type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
+    reserved_ms = funding_budget_ms + BUYER_SERVICE_PAUSE_MS
     retained_funding_reserved_ms = None
     if retained_funding:
         _, observer_budget_ms = read_retained_funding_spv_fixture(data[SPV_FIXTURE])
-        retained_funding_reserved_ms = observer_budget_ms + funding_budget_ms + BUYER_SERVICE_PAUSE_MS
-        require(manifest["totalMs"] > retained_funding_reserved_ms)
+        reserved_ms += observer_budget_ms
+        retained_funding_reserved_ms = reserved_ms
+    require(manifest["totalMs"] > reserved_ms)
     preflight_inputs = {name: data[name] for name in CAPS}
     payload = encode_preflight_payload(preflight_inputs)
+    commands, expected = capture_buyer_transcript(data)
     source_rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
@@ -1411,8 +1435,6 @@ def main():
             and preflight["observerCandidateMatched"] is True
             and preflight["rpcSelection"]["status"] == "RPC_SELECTION_MATCHED"
             and preflight["rpcSelection"]["rpcFixturePin"] == manifest["fixturePins"]["rpcFixture"])
-    commands = data["commands"].splitlines(keepends=True)
-    expected = data["runReplies"].splitlines(keepends=True)
     max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)
@@ -1422,10 +1444,7 @@ def main():
             and type(preflight["serviceProofsVerified"]) is int
             and preflight["serviceProofsVerified"] == preflight["distinctRequests"] == 100
             and type(preflight["minimumProviderStateBytes"]) is int
-            and 0 < preflight["minimumProviderStateBytes"] <= max_provider_state
-            and len(expected) == len(commands) - 1
-            and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])
-            and data["recoveryReply"].count(EXECUTION_RECEIPT_TEMPLATE) == 2)
+            and 0 < preflight["minimumProviderStateBytes"] <= max_provider_state)
     for key in ("ledgerSelectionDigest", "budgetSelectionDigest", "signerSelectionDigest", "providerSelectionDigest"):
         require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
     original = json.loads(commands[3])["input"]["originalPayment"]

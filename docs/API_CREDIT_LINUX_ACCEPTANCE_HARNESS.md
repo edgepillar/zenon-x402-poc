@@ -347,11 +347,13 @@ runner checks the Node file's owner-execute bit, ELF header and full reviewed
 digest in one pass. On recognized Linux architectures it also matches the
 file's class, byte order and machine to the host. It also encodes the exact
 preflight request, rejects invalid UTF-8 or a request above the 16 MiB wire
-cap, and reports its encoded length as `preflightPayloadBytes`. This step
-covers transport bytes. Fixture semantics are checked later by the Node
-preflight. The loader, libraries and Node version still require runtime
-evidence. The file check reads metadata only for the buyer credential and
-both TLS bundles and emits its report to standard output.
+cap, and reports its encoded length as `preflightPayloadBytes`. It also
+checks the 106 buyer command frames, 105 reply frames and deferred receipt
+placeholders for service and recovery. The total deadline must leave time
+beyond the funding allowance and service admission pause. The Node preflight
+checks the fixture semantics. The loader, libraries and Node version still
+require runtime evidence. The file check reads metadata only for the buyer
+credential and both TLS bundles and emits its report to standard output.
 
 ```sh
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \

@@ -24,6 +24,15 @@ FUNDING_WINDOW = dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUn
                       maximumFutureSkewSeconds=2, maximumInitialAgeSeconds=3)
 
 
+def buyer_transcript_data(template):
+    receipt = b'{"response":"' + template + b'","code":"' + template + b'"}\n'
+    return {
+        "commands": 'quoted "text" and café\n'.encode("utf-8") * 105 + CLOSE_COMMAND,
+        "runReplies": b"funding\n" * 4 + receipt * 101,
+        "recoveryReply": receipt,
+    }
+
+
 def capture_file(files, name, *, incomplete=None):
     class EvidenceFile(io.BytesIO):
         def write(self, data):
@@ -357,7 +366,7 @@ class ExchangeTests(unittest.TestCase):
         files = scope["FILES"]
         text_inputs = {name: name.encode() for name in scope["CAPS"]}
         text_inputs["runProfile"] = encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}})
-        text_inputs["commands"] = 'quoted "text" and café\n'.encode("utf-8")
+        text_inputs.update(buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]))
         preflight_bytes = json.dumps({name: raw.decode("utf-8") for name, raw in text_inputs.items()},
                                      ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         contents = {files[name]: value for name, value in text_inputs.items()}
@@ -431,6 +440,14 @@ class ExchangeTests(unittest.TestCase):
                 contents[files["commands"]] = text_inputs["commands"]
                 contents["manifest.private.json"] = raw
                 argv[-1] = pin(raw)["sha256"]
+            short_manifest = json.loads(raw)
+            short_manifest["totalMs"] = 250 + scope["BUYER_SERVICE_PAUSE_MS"]
+            contents["manifest.private.json"] = encode(short_manifest)
+            argv[-1] = pin(contents["manifest.private.json"])["sha256"]
+            for mode in ("--check-candidate", "--execute-candidate"):
+                argv[1] = mode
+                with self.subTest(mode=mode, refusal="funding and pacing reservation"), self.assertRaises(ValueError):
+                    main()
             argv[1] = "--check-candidate"
             duplicate = b'{"version":11,' + raw[1:]
             contents["manifest.private.json"] = duplicate
@@ -447,6 +464,7 @@ class ExchangeTests(unittest.TestCase):
         runtime = pin(b"runtime")
         data = {
             **{name: b"fixture" for name in scope["CAPS"]},
+            **buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]),
             "runProfile": encode({"configuration": {"fundingOptions": {"deadlineMs": 250}}}),
             fixture: encode({"selection": {"commitmentMomentumHeight": 42},
                              "configuration": {"childTimeoutMs": 200},
@@ -492,6 +510,24 @@ class ExchangeTests(unittest.TestCase):
         with patch.dict(encode_payload.__globals__, {"PREFLIGHT_INPUT_CAP": len(expected) - 1}), \
                 self.assertRaises(ValueError):
             encode_payload(inputs)
+
+    def test_buyer_transcript_requires_the_unanswered_close_and_deferred_receipts(self):
+        scope = runpy.run_path(str(HARNESS))
+        capture = scope["capture_buyer_transcript"]
+        template = scope["EXECUTION_RECEIPT_TEMPLATE"]
+        data = buyer_transcript_data(template)
+        commands, replies = capture(data)
+        self.assertEqual((len(commands), len(replies)), (106, 105))
+        self.assertEqual(commands[-1], CLOSE_COMMAND)
+        for name, raw in (
+            ("commands", b"".join(commands[:-1])),
+            ("commands", b"".join(commands[:-1]) + SUBMIT_COMMAND),
+            ("runReplies", data["runReplies"].replace(template, b"sha256:" + b"b" * 64, 1)),
+            ("runReplies", data["runReplies"][:-1]),
+            ("recoveryReply", data["recoveryReply"] * 2),
+        ):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                capture({**data, name: raw})
 
     def test_acceptance_children_share_the_fixed_websocket_package_profile(self):
         environment = runpy.run_path(str(HARNESS))["acceptance_child_environment"]
