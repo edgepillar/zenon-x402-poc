@@ -139,6 +139,17 @@ async function fixture(selection = config, { countDigests = false } = {}) {
     file.tables ??= [];
     let open = true;
     let transaction = false;
+    // Only the two declared funding tables participate in this undo
+    // fixture. No file or SQLite connection backs these rows.
+    let priorFunding = null;
+    function fundingWrite() {
+      assert.equal(readOnly, false);
+      assert.equal(transaction, true);
+      priorFunding ??= structuredClone({
+        payer_recovery_state: file.rows.payer_recovery_state,
+        original_payment_checkpoint: file.rows.original_payment_checkpoint,
+      });
+    }
     const observeOpen = () => controls.observeOpen ? controls.observeOpen() : open;
     return {
       observeOpen,
@@ -151,6 +162,8 @@ async function fixture(selection = config, { countDigests = false } = {}) {
           transaction = true;
         } else if (sql === 'COMMIT' || sql === 'ROLLBACK') {
           assert.equal(transaction, true);
+          if (sql === 'ROLLBACK' && priorFunding) Object.assign(file.rows, priorFunding);
+          priorFunding = null;
           transaction = false;
           if (sql === 'COMMIT') controls.afterCommit?.();
         } else if (sql.startsWith('CREATE TABLE ')) {
@@ -184,6 +197,32 @@ async function fixture(selection = config, { countDigests = false } = {}) {
         if (sql.startsWith('SELECT singleton,policy_version,max_requests,service_resource_url')) {
           return { all: () => [file.policy] };
         }
+        if (sql.startsWith('INSERT INTO payer_recovery_state(')) return { run(
+          revision, status, ambiguity_latched, challenge_digest, payment_digest, envelope,
+        ) {
+          fundingWrite();
+          assert.equal(file.rows.payer_recovery_state.length, 0);
+          file.rows.payer_recovery_state.push({
+            singleton: 1, revision, status, ambiguity_latched, challenge_digest, payment_digest, envelope,
+          });
+          return { changes: 1 };
+        } };
+        if (sql.startsWith('INSERT INTO original_payment_checkpoint(')) return { run(envelope) {
+          fundingWrite();
+          assert.equal(file.rows.original_payment_checkpoint.length, 0);
+          file.rows.original_payment_checkpoint.push({ singleton: 1, envelope });
+          return { changes: 1 };
+        } };
+        if (sql.startsWith('UPDATE payer_recovery_state SET revision=')) return { run(...args) {
+          fundingWrite();
+          const row = file.rows.payer_recovery_state[0];
+          const [revision, status, ambiguity_latched, envelope, prior, expected = 'ATTEMPT_FENCED'] =
+            sql.includes("SET revision=?,status='OUTCOME_UNKNOWN'")
+              ? [args[0], 'OUTCOME_UNKNOWN', 1, args[1], args[2]] : args;
+          if (row.revision !== prior || row.status !== expected) return { changes: 0 };
+          if (!controls.keepPriorFunding) Object.assign(row, { revision, status, ambiguity_latched, envelope });
+          return { changes: 1 };
+        } };
         if (sql.startsWith('INSERT INTO original_custody_quarantines(')) return { run(grant_id, envelope) {
           assert.equal(readOnly, false);
           assert.equal(transaction, true);
@@ -491,6 +530,195 @@ test('V6 opening requires exactly one committed epoch advance', async () => {
     assert.throws(() => writer(config), corrupt);
     assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', 'COMMIT', 'BEGIN', 'ROLLBACK']);
     assert.equal(trace.at(-1), 'close');
+  }
+});
+
+const otherCheckpoint = () => fundingPostPreparationInputFixture({
+  resourceUrl, bodyBase64: 'YQ==',
+}).checkpoint();
+
+function declaredFunding() {
+  const data = fundingPostPreparationInputFixture({ resourceUrl });
+  const { serializedCheckpoint, expectedPins } = data.checkpoint();
+  const paymentSignatureHeader = JSON.parse(serializedCheckpoint).originalBytes.paymentPayload;
+  return { pair: { challenge: data.input.challenge, paymentSignatureHeader }, serializedCheckpoint, expectedPins };
+}
+
+test('V6 continuity follows only committed funding changes and keeps the same checkpoint on reopen', async () => {
+  for (const ending of ['BOUND', 'PAYMENT_REJECTED', 'PAYMENT_CONFLICT', 'interrupted']) {
+    const { writer, readOnly } = await fixture();
+    const { rows } = populateHistory(config, 0);
+    rows.payer_recovery_state.pop();
+    rows.original_payment_checkpoint.pop();
+    const funding = declaredFunding();
+    let owner = writer(config);
+    try {
+      assert.equal(owner.load(), null);
+      assert.equal(owner.recoverAfterRestart(), null);
+      const prepared = owner.prepareWithOriginalPaymentCheckpoint(funding);
+      assert.equal(prepared.status, 'PREPARED');
+      assert.deepEqual(owner.load(), prepared);
+      assert.equal(owner.fenceAttempt('PREPARED').status, 'ATTEMPT_FENCED');
+      assert.equal(owner.load().revision, 2);
+      if (ending === 'interrupted') {
+        owner.close();
+        owner = writer(config);
+        assert.equal(owner.recoverAfterRestart().status, 'OUTCOME_UNKNOWN');
+        assert.equal(owner.load().ambiguityLatched, true);
+        assert.equal(owner.fenceAttempt('OUTCOME_UNKNOWN').revision, 4);
+      }
+      const terminal = owner.finishAttempt(ending === 'interrupted' ? 'BOUND' : ending);
+      assert.equal(terminal.revision, ending === 'interrupted' ? 5 : 3);
+      assert.equal(terminal.ambiguityLatched, ending === 'interrupted');
+      assert.deepEqual(owner.load(), terminal);
+      assert.deepEqual(owner.prepareWithOriginalPaymentCheckpoint(funding), terminal);
+      assert.deepEqual(owner.recoverAfterRestart(), terminal);
+      owner.close();
+      owner = readOnly(config);
+      assert.deepEqual(owner.load(), terminal);
+      assert.deepEqual(owner.getOriginalPaymentCheckpoint(funding.expectedPins).digests, funding.expectedPins.digests);
+      assert.deepEqual(rows.original_payment_checkpoint, [{ singleton: 1, envelope: funding.serializedCheckpoint }]);
+    } finally { owner.close(); }
+  }
+});
+
+test('V6 continuity keeps the prior funding state after a write rolls back', async () => {
+  const { writer, trace } = await fixture();
+  const { rows } = populateHistory(config, 0);
+  rows.payer_recovery_state.pop();
+  rows.original_payment_checkpoint.pop();
+  let stop = null;
+  const owner = writer({ ...config, testHooks: { beforeCommit(name) {
+    if (name === stop) throw new Error('declared stop before commit');
+  } } });
+  try {
+    const funding = declaredFunding();
+    for (const [name, write] of [
+      ['prepareWithOriginalPaymentCheckpoint', () => owner.prepareWithOriginalPaymentCheckpoint(funding)],
+      ['fenceAttempt', () => owner.fenceAttempt('PREPARED')],
+      ['finishAttempt', () => owner.finishAttempt('BOUND')],
+    ]) {
+      const previous = owner.load();
+      stop = name;
+      trace.length = 0;
+      assert.throws(write, { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_TRANSACTION_FAILED' });
+      assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+      assert.deepEqual(owner.load(), previous);
+      stop = null;
+      const committed = write();
+      assert.deepEqual(owner.load(), committed);
+    }
+    assert.equal(owner.load().status, 'BOUND');
+  } finally { owner.close(); }
+});
+
+test('V6 continuity refuses a reported update if the funding readback still has the previous state', async () => {
+  const { writer, controls, trace } = await fixture();
+  const { rows } = populateHistory(config, 0);
+  rows.payer_recovery_state.pop();
+  rows.original_payment_checkpoint.pop();
+  const owner = writer(config);
+  try {
+    owner.prepareWithOriginalPaymentCheckpoint(declaredFunding());
+    owner.fenceAttempt('PREPARED');
+    controls.keepPriorFunding = true;
+    trace.length = 0;
+    assert.throws(() => owner.finishAttempt('BOUND'), corrupt);
+    assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+    assert.equal(owner.inspectFundingOriginalLifecycle().quarantined, true);
+    assert.equal(rows.payer_recovery_state[0].status, 'ATTEMPT_FENCED');
+  } finally { owner.close(); }
+});
+
+test('V6 continuity refuses unexpected funding on an empty connection until a fresh open', async () => {
+  for (const mode of ['writer', 'readOnly']) {
+    const ports = await fixture();
+    const owner = ports[mode](config);
+    try {
+      assert.equal(owner.load(), null);
+      populateHistory(config, 1);
+      ports.trace.length = 0;
+      assert.throws(() => owner.getOriginalRecoverySnapshotV6(serviceKey), corrupt);
+      assert.deepEqual(boundaries(ports.trace), ['BEGIN', 'ROLLBACK']);
+    } finally { owner.close(); }
+    // The in-memory comparison is local to the closed connection.
+    const fresh = ports.readOnly(config);
+    try {
+      const { expectedPins } = declaredFunding();
+      assert.deepEqual(fresh.getOriginalPaymentCheckpoint(expectedPins).binding, expectedPins.binding);
+    } finally { fresh.close(); }
+  }
+});
+
+test('V6 continuity rejects an epoch change before a writer reads or inserts', async () => {
+  for (const write of [false, true]) {
+    const { writer, trace } = await fixture();
+    const { rows, expected } = populateHistory(config, 1);
+    const { originalRequestJson } = expected.requests[0];
+    for (const table of [rows.original_service_requests, rows.original_dispatch_intents,
+      rows.original_response_observations]) table.pop();
+    const owner = writer(config);
+    try {
+      const epoch = files.get(config.databasePath).meta.owner_epoch;
+      files.get(config.databasePath).meta.owner_epoch = epoch + (write ? 1 : -1);
+      trace.length = 0;
+      const operation = write ? () => owner.retainNewOriginalRequestV6({
+        ...serviceKey, originalRequestJson, originalBodyBase64: '', serviceResourceUrl: policy.serviceResourceUrl,
+      }) : () => owner.getOriginalSubmissionSnapshotV6(serviceKey);
+      assert.throws(operation, corrupt);
+      assert.deepEqual(boundaries(trace), [write ? 'BEGIN IMMEDIATE' : 'BEGIN', 'ROLLBACK']);
+      assert.deepEqual(rows.original_service_requests, []);
+      files.get(config.databasePath).meta.owner_epoch = epoch;
+      assert.throws(() => owner.load(), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_QUARANTINED' });
+    } finally { owner.close(); }
+  }
+});
+
+test('V6 continuity keeps the same original checkpoint across the opening epoch commit', async () => {
+  const { writer, trace, controls } = await fixture();
+  const { rows } = populateHistory(config, 1);
+  controls.afterCommit = () => {
+    rows.original_payment_checkpoint[0].envelope = otherCheckpoint().serializedCheckpoint;
+  };
+  assert.throws(() => writer(config), corrupt);
+  assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', 'COMMIT', 'BEGIN', 'ROLLBACK']);
+  assert.equal(trace.at(-1), 'close');
+});
+
+test('V6 continuity checks the checkpoint even if the caller supplies matching replacement pins', async () => {
+  for (const mode of ['writer', 'readOnly']) {
+    const ports = await fixture();
+    const { rows } = populateHistory(config, 1);
+    const owner = ports[mode](config);
+    try {
+      const next = otherCheckpoint();
+      const prior = JSON.parse(rows.original_payment_checkpoint[0].envelope);
+      assert.equal(prior.binding.paymentHash, next.expectedPins.binding.paymentHash);
+      assert.notEqual(prior.digests.requestBody, next.expectedPins.digests.requestBody);
+      rows.original_payment_checkpoint[0].envelope = next.serializedCheckpoint;
+      ports.trace.length = 0;
+      assert.throws(() => owner.getOriginalPaymentCheckpoint(next.expectedPins), corrupt);
+      assert.deepEqual(boundaries(ports.trace), ['BEGIN', 'ROLLBACK']);
+      assert.equal(owner.inspectFundingOriginalLifecycle().quarantined, true);
+    } finally { owner.close(); }
+  }
+});
+
+test('V6 continuity rejects coherent funding changes between complete reads of different keys', async () => {
+  for (const mode of ['writer', 'readOnly']) {
+    for (const change of ['revision', 'ambiguity', 'absent']) {
+      const ports = await fixture();
+      populateHistory(config, 2);
+      const owner = ports[mode](config);
+      try {
+        assert.equal(owner.getOriginalRecoverySnapshotV6(serviceKey).responseObservation.resultCode, 'result.0');
+        if (change === 'absent') files.get(config.databasePath).rows = {};
+        else populateHistory(config, 2, 1, change === 'revision' ? { revision: 5 } : { ambiguityLatched: true });
+        ports.trace.length = 0;
+        assert.throws(() => owner.getOriginalRecoverySnapshotV6({ ...serviceKey, requestId: 'item.001' }), corrupt);
+        assert.deepEqual(boundaries(ports.trace), ['BEGIN', 'ROLLBACK']);
+      } finally { owner.close(); }
+    }
   }
 });
 
@@ -857,6 +1085,34 @@ test('V6 submission reports only two additional flags from the selected transact
   } finally { reader.close(); }
 });
 
+test('V6 continuity withholds submission and callback completion on a changed checkpoint', async () => {
+  for (const stage of ['before admission', 'before retention', 'during callback']) {
+    const { owner, trace, rows, controls, calls, submit, close } = await submissionFixture();
+    const duringCallback = stage === 'during callback';
+    try {
+      const pending = duringCallback ? submit() : null;
+      const replace = () => { rows.original_payment_checkpoint[0].envelope = otherCheckpoint().serializedCheckpoint; };
+      if (stage === 'before retention') {
+        let commits = 0;
+        controls.afterCommit = () => { if (++commits === 3) replace(); };
+      } else replace();
+      trace.length = 0;
+      const failure = duringCallback
+        ? { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_SUBMISSION_OUTCOME_UNKNOWN' } : custodyUnknown;
+      await assert.rejects(pending ?? submit(), failure);
+      await assert.rejects(submit(), failure);
+      assert.equal(calls.length, duringCallback ? 1 : 0);
+      assert.equal(owner.snapshot().counts.callbackCompletions, 0);
+      assert.equal(rows.original_service_requests.length, duringCallback ? 1 : 0);
+      assert.deepEqual(rows.original_response_observations, []);
+      assert.deepEqual(rows.original_custody_quarantines, []);
+      assert.deepEqual(boundaries(trace), stage === 'before retention'
+        ? ['BEGIN', 'COMMIT', 'BEGIN', 'COMMIT', 'BEGIN', 'COMMIT', 'BEGIN IMMEDIATE', 'ROLLBACK']
+        : ['BEGIN', 'ROLLBACK']);
+    } finally { await close(); }
+  }
+});
+
 test('V6 direct submission refuses a BOUND payment with historical uncertainty before any write', async () => {
   const { owner, trace, calls, submit, close } = await submissionFixture({
     funding: { revision: 5, ambiguityLatched: true },
@@ -1190,7 +1446,12 @@ test('V6 binds the middle snapshot to both funding reads even when the requested
       trace.length = 0;
       try {
         assert.throws(() => reader.readOriginalRecoveryState(key), custodyUnknown);
-        assert.equal(commits, changeAfter + 1);
+        // The first scan that sees the changed funding now rolls back
+        // inside the store, before the owner can consume that snapshot.
+        assert.equal(commits, changeAfter);
+        assert.deepEqual(boundaries(trace), [
+          ...Array.from({ length: changeAfter }, () => ['BEGIN', 'COMMIT']).flat(), 'BEGIN', 'ROLLBACK',
+        ]);
         assert.equal(reader.snapshot().client.owner.uncertainty.custody, true);
         assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
       } finally { await assert.rejects(reader.close(), childUnknown); }
