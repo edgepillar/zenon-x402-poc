@@ -199,6 +199,13 @@ are required. It opens only the existing backend and V6 no-dispatch payer. It
 never selects a key pipe, wallet, signer, nonce search, PREPARE, new payment or
 service transport. Existing `--inspect-fd` output remains redacted.
 
+Recorded-result inspection opens the service ledger through a read-only
+SQLite connection. A change in file identity or the presence of a rollback
+journal retires that connection. The inspection releases ownership only
+after close returns void and the connection reports closed. If closure is
+uncertain, the original handle stays held and the process refuses
+reacquisition by path or file identity.
+
 The new closed output includes a bounded backend cached result, if available.
 `responseJson` is the exact already-recorded local response only when it also
 matches the cache and original funding context. A backend-only cache leaves
