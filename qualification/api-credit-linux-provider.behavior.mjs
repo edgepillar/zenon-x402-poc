@@ -11,7 +11,7 @@ import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTar
 import { parseZenonFundingProviderAttestationAuthorityRecord } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
-import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnteredRecord,
+import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnteredRecord, createOfficialFundingPostObservationRecord,
   createOfficialFundingPostOutcomeRecord } from '../src/official-funding-post-custody-record.js';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import {
@@ -578,7 +578,7 @@ check('linux-provider-intake-probe-requires-the-same-original-and-settled-histor
   const { resourceUrl, selection } = profile.funding;
   const issuedFrame = { status: 402, paymentRequiredHeader: issuedHeader, body: 'Payment Required' };
   const context = captureOfficialFundingPostCustodyContext({
-    issuedFrame, resourceUrl, serviceSelection: selection, maximumPendingReconciliations: 0,
+    issuedFrame, resourceUrl, serviceSelection: selection, maximumPendingReconciliations: 2,
   });
   const bound = Object.freeze(Object.assign(Object.create(null), {
     status: 'BOUND', transactionHash, observerRecordKey: 'sha256:' + '2'.repeat(64),
@@ -592,16 +592,27 @@ check('linux-provider-intake-probe-requires-the-same-original-and-settled-histor
   });
   const outcome = settle(entered);
   const row = { status: 'BOUND', issue: { resourceUrl, selection, frame: issuedFrame }, binding: { transactionHash } };
-  const read = snapshot => readIntake(provider, options => {
+  const read = (snapshot, handoffRefusal = false) => readIntake(provider, options => {
     assert.deepEqual(options, profile.intakeStore);
     return snapshot;
-  });
+  }, handoffRefusal);
   const result = read({ rows: [row], outcome });
   assert.equal(result.originals, 1);
   assert.equal(result.purchaseRequirementsSha256, checkpoint.digests.paymentRequirements);
   assert.equal(result.paymentPayloadSha256, checkpoint.digests.paymentPayload);
   assert.equal(result.officialRecordSha256, sha256Hex(outcome));
   assert.equal(result.transactionHash, transactionHash);
+  assert.equal(read({ rows: [row], outcome }, true).officialPhase, 'SETTLED');
+  const pendingResult = { phase: 'INTAKE_BOUND_OFFICIAL_PENDING', intake: bound, transactionHash,
+    official: { type: 'payment-error', response: { status: 402, body: 'pending', headers: {} } },
+    acknowledgementDomainsIndependent: true, authority: 'NONE', grantActivation: 'NOT_ESTABLISHED', serviceDelivery: 'NOT_ESTABLISHED' };
+  const pending = createOfficialFundingPostOutcomeRecord(entered, pendingResult);
+  assert.equal(read({ rows: [row], outcome: pending }, true).officialPhase, 'PENDING');
+  assert.throws(() => read({ rows: [row], outcome: pending }));
+  const attemptedObservation = createOfficialFundingPostObservationRecord(pending);
+  assert.throws(() => read({ rows: [row], outcome: attemptedObservation }, true));
+  const settledAfterObservation = settle(attemptedObservation);
+  assert.throws(() => read({ rows: [row], outcome: settledAfterObservation }, true));
   assert.throws(() => readIntake(provider, () => { throw Error('declared close failed'); }), /declared close failed/u);
   const reencodedHeader = Buffer.from(canonicalJson(JSON.parse(Buffer.from(originalHeader, 'base64')))).toString('base64');
   assert.notEqual(reencodedHeader, originalHeader);

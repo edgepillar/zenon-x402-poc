@@ -650,6 +650,8 @@ class ExchangeTests(unittest.TestCase):
         identity = tuple(((1, index, 3), None) for index in range(4))
         mutations = {
             "match": (), "write drift": (), "legacy ledger only": (),
+            "first pending": ("providerIntake", "officialPhase", "PENDING"),
+            "incomplete official transition": ("providerIntake", "officialPhase", "FIRST_IN_FLIGHT"),
             "foreign profile": ("ledger", "profilePin", scope["pin"](b"another profile")),
             "new grant": ("ledger", "grants", 1),
             "unknown ledger close": ("ledger", "storeCloseReturned", False),
@@ -677,8 +679,8 @@ class ExchangeTests(unittest.TestCase):
                          "time": SimpleNamespace(monotonic=lambda: 0)}
                 arguments = (Path("/node"), Path("/repo"), outdir, data, 5, {}, runtime, selection, expectation)
                 with patch.dict(scope, ports):
-                    if case == "match":
-                        self.assertEqual(check(*arguments), receipt)
+                    if case in ("match", "first pending"):
+                        self.assertEqual(check(*arguments), selected)
                     else:
                         with self.assertRaises(ValueError):
                             check(*arguments)

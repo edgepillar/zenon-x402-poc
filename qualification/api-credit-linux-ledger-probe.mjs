@@ -51,7 +51,7 @@ async function run() {
     const snapshot = readExistingZenonFundingIntakeOfficialSnapshot(intakeOptions);
     requireOpening();
     return snapshot;
-  });
+  }, handoffRefusal);
   if (handoffRefusal) {
     const { readZenonFundingPayerFundingSnapshotV6 } =
       await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');

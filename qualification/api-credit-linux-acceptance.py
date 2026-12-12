@@ -557,7 +557,7 @@ def handoff_refusal_ledger_stage(node, repo, outdir, data, deadline, environment
         require(type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value) is not None)
         expected[name] = value
     require(canonical_line(expected) == canonical_line(ledger))
-    validate_intake_observation(observed["providerIntake"], expectation)
+    validate_intake_observation(observed["providerIntake"], expectation, handoff_refusal=True)
     payer = observed["payerFunding"]
     expected_payer = dict(status="HANDOFF_REFUSAL_PAYER_FUNDING_MATCHED", localStatus="BOUND", revision=3,
                           paymentHash=expectation["transactionHash"], fundingCheckpointSha256=expectation["fundingCheckpointSha256"],
@@ -567,12 +567,13 @@ def handoff_refusal_ledger_stage(node, repo, outdir, data, deadline, environment
     return observed
 
 
-def validate_intake_observation(intake, expectation):
+def validate_intake_observation(intake, expectation, *, handoff_refusal=False):
     require(type(intake) is dict and set(intake) == {"status", "originals", "transactionHash", "boundRowDigest",
             "officialRecordSha256", "officialPhase", "purchaseRequirementsSha256", "paymentPayloadSha256",
             "atomicSnapshot", "storeCloseReturned", "authority"})
+    accepted_phases = ("SETTLED", "PENDING") if handoff_refusal else ("SETTLED",)
     require(intake["status"] == "PROVIDER_ORIGINAL_INTAKE_MATCHED" and type(intake["originals"]) is int
-            and intake["originals"] == 1 and intake["officialPhase"] == "SETTLED"
+            and intake["originals"] == 1 and intake["officialPhase"] in accepted_phases
             and intake["transactionHash"] == expectation["transactionHash"]
             and intake["purchaseRequirementsSha256"] == expectation["purchaseRequirementsSha256"]
             and intake["paymentPayloadSha256"] == expectation["paymentPayloadSha256"]

@@ -452,7 +452,8 @@ ledger, provider funding intake and payer funding in that order, using separate
 read-only connections and observing each close. The compound provider ledger
 must match revision 2, with the selected offer and execution configuration
 and zero grants, requests and executions. The provider intake must retain the
-one independently selected BOUND original and its SETTLED history. The payer
+one independently selected BOUND original and its first PENDING or SETTLED
+outcome. The provider returns the same BOUND acknowledgement in either case. The payer
 must retain the exact same BOUND checkpoint and payment headers at revision 3,
 after its first prepared and fenced attempt, with no service or quarantine records.
 

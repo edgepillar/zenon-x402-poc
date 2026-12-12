@@ -163,14 +163,19 @@ export function captureApiCreditProviderLedgerProbeEnvelope(input, handoffRefusa
 }
 
 /** Project history after the selected intake reader has returned and closed. */
-export function readApiCreditProviderAcceptanceIntake(token, readSnapshot) {
-  if (arguments.length !== 2) fail('INTAKE');
+export function readApiCreditProviderAcceptanceIntake(token, readSnapshot, handoffRefusal = false) {
+  if (arguments.length < 2 || arguments.length > 3 || typeof handoffRefusal !== 'boolean') fail('INTAKE');
   const { intake } = state(token);
   const { rows, outcome } = readSnapshot(intake.options);
   const record = inspectOfficialFundingPostCustodyRecord(outcome);
   const [row] = rows;
   const { checkpoint } = intake;
-  if (rows.length !== 1 || row.status !== 'BOUND' || record.phase !== 'SETTLED'
+  // An intake BOUND reply also permits a first PENDING result. Only the
+  // completed service scenario requires a SETTLED result for activation.
+  const phaseMatches = handoffRefusal
+    ? record.observations === 0 && (record.phase === 'SETTLED' || record.phase === 'PENDING')
+    : record.phase === 'SETTLED';
+  if (rows.length !== 1 || row.status !== 'BOUND' || !phaseMatches
       || row.issue.resourceUrl !== intake.resourceUrl
       || canonicalJson(row.issue.selection) !== intake.selection
       || row.binding?.transactionHash !== checkpoint.binding.paymentHash
