@@ -3,9 +3,9 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { decodeBuyerApiCreditCommand } from '../src/buyer-original-funding-command.js';
+import { decodeBuyerApiCreditCommand, encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
-import { captureApiCreditServiceCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
+import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
 import { decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
   releaseApiCreditRecoveryInspectionProfile } from '../src/api-credit-recovery-inspection-profile.js';
 import { captureApiCreditRecordedResultInspectionOutput } from '../src/api-credit-recorded-result-inspection.js';
@@ -48,19 +48,68 @@ function shape(value, names) {
       || Object.keys(value).length !== names.length || names.some(name => !Object.hasOwn(value, name))) fail();
 }
 
+function captureTexts(input, names, caps) {
+  if (input === null || typeof input !== 'object' || types.isProxy(input)
+      || Object.getPrototypeOf(input) !== Object.prototype || Reflect.ownKeys(input).length !== names.length) fail();
+  const texts = {};
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i], d = Object.getOwnPropertyDescriptor(input, name);
+    if (!d?.enumerable || !Object.hasOwn(d, 'value') || typeof d.value !== 'string'
+        || Buffer.byteLength(d.value) > caps[i] || Buffer.from(d.value).toString('utf8') !== d.value) fail();
+    texts[name] = d.value;
+  }
+  return texts;
+}
+
+/** Assemble the clean G1 receipt transcript from independently supplied
+ * funding frames, recovery template and exactly 100 existing request/proof
+ * pairs. Receipt placeholders select the wire shape, never a result. */
+export function buildApiCreditLinuxBuyerTranscript(input) {
+  if (arguments.length !== 1) fail();
+  const { runProfile, fundingCommands, fundingReplies, serviceOriginals, recoveryProfile, recoveryReply } =
+    captureTexts(input, ['runProfile', 'fundingCommands', 'fundingReplies', 'serviceOriginals', 'recoveryProfile', 'recoveryReply'],
+      [CAPS[0], CAPS[1], CAPS[2], CAPS[1], CAPS[3], CAPS[4]]);
+  const bootstrap = decodeNonDpApiCreditOperatorBootstrap(runProfile);
+  try {
+    const { maxCommands, maxLineBytes, maxInputBytes, maxOutputBytes } = bootstrap.limits;
+    if (maxCommands < 106) fail();
+    lines(fundingCommands, maxInputBytes, 4, maxLineBytes);
+    lines(fundingReplies, maxOutputBytes, 4, maxLineBytes);
+    const originals = json(serviceOriginals, CAPS[1]);
+    if (!Array.isArray(originals) || originals.length !== 100) fail();
+    const service = originals.map((original, index) => {
+      shape(original, ['originalRequestJson', 'authorizationHeader']);
+      return captureApiCreditServiceCommand({
+        ...original, id: 'g1-service.' + (index + 1), serviceResourceUrl: bootstrap.product.serviceResourceUrl, maxLineBytes,
+      });
+    });
+    const replay = captureApiCreditServiceReplayCommand(service[0], 'g1-replay');
+    const ordered = [...service, replay];
+    const close = encodeBuyerApiCreditCommand({ version: 1, id: 'g1-close', operation: 'close', input: {} }, maxLineBytes);
+    const commands = fundingCommands + ordered.map(command => command.line).join('') + close;
+    const responseJson = canonicalJson({ ok: true, resultCode: EXECUTION_RECEIPT_TEMPLATE });
+    const runReplies = fundingReplies + ordered.map(({ command }) =>
+      encodeBuyerApiCreditCommandResult(command, F({
+        apiCreditServiceResultVersion: 1,
+        grantId: command.input.grantId, requestId: command.input.requestId,
+        responseJson, resultCode: EXECUTION_RECEIPT_TEMPLATE,
+        replayed: command === replay.command, newDispatchRequested: command !== replay.command,
+        source: 'LOCAL_RECORDED_RESPONSE', authority: 'NONE', serviceDelivery: 'NOT_ESTABLISHED',
+      }), maxLineBytes)).join('');
+    const summary = captureApiCreditLinuxAcceptanceFixture({ runProfile, commands, runReplies, recoveryProfile, recoveryReply });
+    const { commands: commandsPin, runReplies: runRepliesPin } = summary.inputPins;
+    return F({ commands, runReplies, fixturePins: F({ commands: commandsPin, runReplies: runRepliesPin }) });
+  } finally {
+    bootstrap.release();
+  }
+}
+
 /** All expectations are supplied BEFORE launch. In particular, a prepare
  * response cannot become independent pins, a grant, a proof or a retry plan.
  * The returned digests are private fixture bindings, not authenticity proof. */
 export function captureApiCreditLinuxAcceptanceFixture(input) {
-  if (arguments.length !== 1 || input === null || typeof input !== 'object' || types.isProxy(input)
-      || Object.getPrototypeOf(input) !== Object.prototype || Reflect.ownKeys(input).length !== NAMES.length) fail();
-  const texts = {};
-  for (let i = 0; i < NAMES.length; i++) {
-    const name = NAMES[i], d = Object.getOwnPropertyDescriptor(input, name);
-    if (!d?.enumerable || !Object.hasOwn(d, 'value') || typeof d.value !== 'string'
-        || Buffer.byteLength(d.value) > CAPS[i] || Buffer.from(d.value).toString('utf8') !== d.value) fail();
-    texts[name] = d.value;
-  }
+  if (arguments.length !== 1) fail();
+  const texts = captureTexts(input, NAMES, CAPS);
   let bootstrap = null, recovery = null, query = null;
   try {
     bootstrap = decodeNonDpApiCreditOperatorBootstrap(texts.runProfile);

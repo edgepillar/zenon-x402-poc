@@ -1,5 +1,4 @@
 // Unexecuted native-only acceptance stage. No application listener or signer.
-import { readSync } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { TextDecoder } from 'node:util';
@@ -14,9 +13,10 @@ try {
   const started = process.hrtime.bigint();
   if (process.versions.node !== '24.19.0' || process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)) throw new TypeError('RUNTIME');
   const chunks = []; let total = 0;
-  for (;;) {
-    const bytes = Buffer.alloc(Math.min(65536, 9437185 - total)), n = readSync(0, bytes);
-    if (n === 0) break; total += n; if (total > 9437184) throw new TypeError('BOUND'); chunks.push(bytes.subarray(0, n));
+  for await (const chunk of process.stdin) {
+    total += chunk.length;
+    if (total > 9437184) throw new TypeError('BOUND');
+    chunks.push(chunk);
   }
   const envelope = captureApiCreditProviderLedgerProbeEnvelope(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, total))));
   const selection = envelope.selection, deadline = started + BigInt(envelope.maximumOpenMs) * 1000000n;
