@@ -16,13 +16,15 @@ Digest generation produces a pin candidate, not authentication or authority.
 Do not obtain independent trust by copying a digest from the same untrusted row.
 
 The caller supplies the already opened, explicit official-custody intake store
-and service store. The native binding captures the actual prototype readers and
-passes only history reads to the restored backend. It captures no custody CAS,
-issuer, SDK, continuation or borrowed-store close capability. The complete BOUND
-row is checked before and after each outcome read. Both digests are fixed for
-the root's lifetime. Changed, missing, opaque or asynchronous replies retain
-HELD state, without a replacement opening or late repair. The controller checks
-the same history before HTTP processing and around committed-grant admission.
+and service store. The native binding captures the actual intake reader for the
+restored backend and local original-grant admission. One joined SELECT observes
+the complete BOUND row and official outcome from the same committed intake
+snapshot without taking a writer reservation. Both digests are fixed for the
+root's lifetime. The reader holds no custody CAS, issuer, SDK, continuation or
+borrowed-store close capability. Changed, missing, opaque or asynchronous
+replies retain HELD state without a replacement opening or late repair. The
+controller checks the same history before HTTP processing and around
+committed-grant admission.
 
 | Stored state | Restored behavior |
 | --- | --- |
