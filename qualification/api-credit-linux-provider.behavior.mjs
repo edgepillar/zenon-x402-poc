@@ -50,14 +50,14 @@ check('fixture-proof-selection-covers-the-exact-originals-and-the-grant-query-sc
     /FIXTURE_QUERY_COMMITMENT_MISMATCH/u);
 });
 
-check('fixture-grant-prediction-requires-the-exact-original-funding-query', async () => {
+check('fixture-grant-prediction-requires-the-exact-original-query-and-space-for-the-workload', async () => {
   const input = await fixture();
   const run = JSON.parse(input.runProfile);
   const purchase = JSON.parse(run.purchaseExpectationJson);
   const { offer, terms, selection, authorityProfile } = purchase;
   const { resourceUrl } = run.configuration.storeOptions;
   const commands = input.commands.trimEnd().split('\n').map(JSON.parse);
-  const { originalFunding } = captureLinuxFixtureProofInputs(commands, selection.capabilityCommitment);
+  const { originalFunding, service } = captureLinuxFixtureProofInputs(commands, selection.capabilityCommitment);
   const transactionHash = originalFunding.transactionId.slice('zenontx:'.length);
   const { challenge } = captureZenonFundingResourceConfiguration({ offer, selection, resourceUrl, authorityProfile,
     deriveFundingTerms: createFixedZenonFundingPolicy({ offer, selection, terms }) });
@@ -73,13 +73,68 @@ check('fixture-grant-prediction-requires-the-exact-original-funding-query', asyn
   const selected = { transactionId: originalFunding.transactionId, authorityProfile,
     attestation: { request: { unsignedFundingEvidence: evidence } } };
   const beforeExpiry = terms.expiresAt - 2000;
-  const grantId = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding);
+  const { grantId } = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding);
   assert.match(grantId, /^grant_[a-f0-9]{64}$/u);
-  assert.equal(await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry + 1000, originalFunding), grantId);
+  assert.deepEqual(await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry + 1000, originalFunding), { grantId });
   await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, terms.expiresAt, originalFunding));
   for (const field of ['paymentIntentDigest', 'capabilityCommitment', 'grantFundingCommitment']) {
     await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry,
       { ...originalFunding, [field]: 'sha256:' + '0'.repeat(64) }), /FIXTURE_ORIGINAL_GRANT_MISMATCH/u);
+  }
+  const { service: configuration, executionSetup, serviceStore } = JSON.parse(input.providerProfile);
+  const workload = { service: configuration, executionSetup, serviceStore,
+    requests: service.map(({ request }) => ({ ...request, grantId })) };
+  const measured = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding, workload);
+  assert.equal(measured.grantId, grantId);
+  assert.ok(measured.minimumProviderStateBytes > 65536);
+  assert.ok(measured.minimumProviderStateBytes <= serviceStore.maxStateBytes);
+  serviceStore.maxStateBytes = measured.minimumProviderStateBytes;
+  assert.deepEqual(await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding, workload), measured);
+  serviceStore.maxStateBytes -= 1;
+  await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding, workload),
+    /FIXTURE_PROVIDER_STATE_CAPACITY/u);
+});
+
+check('provider-ingress-limits-fit-the-original-funding-and-grant-lookup-frames', async () => {
+  const input = await fixture();
+  const { origin } = JSON.parse(input.providerProfile).transport;
+  const commit = JSON.parse(input.commands.split('\n')[1]).input;
+  const { serializedCheckpoint, expectedPins } = JSON.parse(commit.originalGrantQueryProfile).originalPayment;
+  const { originalBytes } = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
+  const fundingBytes = Buffer.byteLength(
+    `Host: ${new URL(origin).host}\r\nConnection: close\r\nContent-Length: 0\r\n`
+    + `PAYMENT-SIGNATURE: ${originalBytes.paymentPayload}\r\n\r\n`,
+  );
+  const withLimits = (maxHeaderCount, maxHeaderBytes) => {
+    const candidate = { ...input };
+    edit(candidate, 'providerProfile', profile => Object.assign(profile.transport.limits, { maxHeaderCount, maxHeaderBytes }));
+    return candidate;
+  };
+  assert.throws(() => capture(withLimits(4, 16384)), { stage: 'PROVIDER_WIRE_LIMITS' });
+  assert.throws(() => capture(withLimits(5, fundingBytes - 1)), { stage: 'PROVIDER_WIRE_LIMITS' });
+  assert.equal(capture(withLimits(5, fundingBytes)).summary.status, 'PREFLIGHT_PASS');
+});
+
+check('provider-control-limits-fit-the-complete-start-activate-close-transcript', async () => {
+  const input = await fixture();
+  const expected = plan(capture(input));
+  const { activationCommand, closeCommand, startupReply, activationReply, closeReply } = expected;
+  const frames = [activationCommand, closeCommand, startupReply, activationReply, closeReply];
+  const limits = {
+    maxCommands: 2,
+    maxInputBytes: Buffer.byteLength(activationCommand + closeCommand),
+    maxOutputBytes: Buffer.byteLength(startupReply + activationReply + closeReply),
+    maxLineBytes: Math.max(...frames.map(frame => Buffer.byteLength(frame) - 1)),
+  };
+  const withLimits = overrides => {
+    const candidate = { ...input };
+    edit(candidate, 'providerProfile', profile => Object.assign(profile.control, overrides));
+    return candidate;
+  };
+  assert.deepEqual(plan(capture(withLimits(limits))), expected);
+  for (const name of Object.keys(limits)) {
+    assert.throws(() => capture(withLimits({ ...limits, [name]: limits[name] - 1 })),
+      { stage: 'PROVIDER_CONTROL_LIMITS' }, name);
   }
 });
 

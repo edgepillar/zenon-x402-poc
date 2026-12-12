@@ -7,6 +7,7 @@ import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootst
 import { decodeIssuedProviderJournalSetup } from '../src/issued-provider-journal-setup.js';
 import { decodeIssuedProviderControlCommand } from '../src/issued-provider-operator-control.js';
 import { inspectOfficialFundingPostCustodyRecord } from '../src/official-funding-post-custody-record.js';
+import { captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest } from '../src/service-credit-original-grant-http-binding.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
 import { decodeB64Json } from '../src/x402-wire.js';
@@ -28,6 +29,42 @@ function reply(id,operation,result){return line({version:1,id,operation,outcome:
 function state(token){if(token===null||typeof token!=='object'||types.isProxy(token)||!STATES.has(token))fail();return STATES.get(token);}
 function loopbackOrigin(text){const u=new URL(text);if(u.protocol!=='https:'||u.origin!==text||u.hostname!=='127.0.0.1')fail();return u;}
 
+// Match the ingress owner's explicit raw header accounting. Its native
+// HTTP parser can apply additional limits.
+export function linuxProviderRequestHeadersFit(limits, authority, explicitHeaders) {
+  const headers = [['Host', authority], ['Connection', 'close'], ...Object.entries(explicitHeaders)];
+  const bytes = headers.reduce((total, [name, value]) =>
+    total + Buffer.byteLength(name) + Buffer.byteLength(value) + 4, 2);
+  return headers.length <= limits.maxHeaderCount && bytes <= limits.maxHeaderBytes;
+}
+
+function providerWireFits(commands, origin, limits) {
+  const ready = JSON.parse(commands[1].input.originalGrantQueryProfile);
+  const { resourceUrl, serializedCheckpoint, expectedPins } = ready.originalPayment;
+  const route = captureOriginalFundingGrantRoute(resourceUrl, ready.originalFunding.paymentResourceDigest);
+  const checkpoint = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
+  const grantRequest = createOriginalFundingGrantWireRequest(route, {
+    queryVersion: 1, requestId: ready.query.requestId, originalFunding: ready.originalFunding,
+  }, ready.query.proof);
+  const fundingHeaders = { 'Content-Length': '0', 'PAYMENT-SIGNATURE': checkpoint.originalBytes.paymentPayload };
+  // Allow for the larger of the two supported empty POST framings.
+  return linuxProviderRequestHeadersFit(limits, origin.host, fundingHeaders)
+    && linuxProviderRequestHeadersFit(limits, route.authority, grantRequest.headers)
+    && commands.slice(4, -2).every(({ input }) =>
+      linuxProviderRequestHeadersFit(limits, origin.host, { Authorization: input.authorizationHeader, 'Content-Length': '0' }));
+}
+
+function providerControlFits(plan, limits) {
+  const input = [plan.activationCommand, plan.closeCommand].map(frame => Buffer.byteLength(frame));
+  const output = [plan.startupReply, plan.activationReply, plan.closeReply].map(frame => Buffer.byteLength(frame));
+  // The line channel counts LF in stream totals and excludes it from the
+  // line limit. Journal initialization uses a separate channel.
+  return input.length <= limits.maxCommands
+    && input.reduce((sum, size) => sum + size, 0) <= limits.maxInputBytes
+    && output.reduce((sum, size) => sum + size, 0) <= limits.maxOutputBytes
+    && Math.max(...input, ...output) - 1 <= limits.maxLineBytes;
+}
+
 /** The same existing V4 scenario stays intact. The additional provider profile,
  * explicit empty-journal setup and one ACTIVATE command are independent inputs,
  * selected before any process or secret. No expectation is learned from output. */
@@ -42,7 +79,8 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     for(const [name,cap]of [['providerProfile',262144],['providerJournalProfile',8192],['providerActivation',1024]])
       if(typeof c[name]!=='string'||Buffer.byteLength(c[name])>cap||Buffer.from(c[name]).toString('utf8')!==c[name])fail();
     stage='PROVIDER_PROFILE';
-    const provider=readIssuedProviderOperatorBootstrap(decodeIssuedProviderOperatorBootstrap(c.providerProfile));
+    const prepared = decodeIssuedProviderOperatorBootstrap(c.providerProfile);
+    const provider = readIssuedProviderOperatorBootstrap(prepared);
     if(provider.providerBootstrapVersion!==3||provider.applicationMode!=='FRESH'||provider.funding.pendingObservationMode!=='JOURNAL_ONLY')fail();
     const run=JSON.parse(c.runProfile),purchase=JSON.parse(run.purchaseExpectationJson),ledger=JSON.parse(c.ledgerProfile),signed=JSON.parse(c.signerProfile);
     stage='PROVIDER_PURCHASE';
@@ -53,6 +91,9 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     if(provider.transport.bind.host!=='127.0.0.1'||provider.transport.bind.port!==Number(origin.port||443))fail();
     const rpc=new URL(provider.chain.rpcUrl);
     if(rpc.protocol!=='ws:'||rpc.hostname!=='127.0.0.1'||rpc.username||rpc.password||rpc.search||rpc.hash||rpc.pathname!=='/')fail();
+    stage='PROVIDER_WIRE_LIMITS';
+    const commands=c.commands.trimEnd().split('\n').map(JSON.parse);
+    if (!providerWireFits(commands, origin, provider.transport.limits)) fail();
     stage='PROVIDER_LEDGER';
     const limits={};for(const name of ['busyTimeoutMs','maxStateBytes','maxOffers','maxGrants','maxRequests'])limits[name]=provider.serviceStore[name];
     same({databasePath:provider.serviceStore.databasePath,limits},ledger.backendOptions);
@@ -64,7 +105,7 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     stage='PROVIDER_ACTIVATION';
     const activation=decodeIssuedProviderControlCommand(c.providerActivation,'FRESH',1024);
     if(activation.id!=='acceptance-activate'||activation.operation!=='ACTIVATE')fail();
-    const commands=c.commands.trimEnd().split('\n').map(JSON.parse),hashValue=commands[1].input.expectedPins.binding.paymentHash;
+    const hashValue=commands[1].input.expectedPins.binding.paymentHash;
     const grantId=commands[3].input.selectedGrantId;
     if(activation.argument.observerFileName!=='funding-observer-'+hashValue+'.sqlite')fail();
     const { serializedCheckpoint, expectedPins } = commands[3].input.originalPayment;
@@ -80,6 +121,8 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       closeCommand:line({version:1,id:'acceptance-close',operation:'CLOSE',argument:null}),
       closeReply:reply('acceptance-close','CLOSE',{status:'CLOSED'}),
     });
+    stage='PROVIDER_CONTROL_LIMITS';
+    if (!providerControlFits(plan, prepared.channelLimits)) fail();
     const replyPins={};for(const [name,text]of Object.entries(plan))replyPins[name]=pin(text);
     const inputPins=F({...signer.summary.inputPins,...Object.fromEntries(EXTRA.map(name=>[name,pin(c[name])]))});
     const selectionDigest=hash(canonicalJson({signerSelectionDigest:signer.summary.selectionDigest,inputPins,replyPins}));

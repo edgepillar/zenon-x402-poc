@@ -844,6 +844,7 @@ def main():
             and preflight["observerPreparationPin"] == pin(data["observerPreparation"]))
     commands = data["commands"].splitlines(keepends=True)
     expected = data["runReplies"].splitlines(keepends=True)
+    max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)
             and preflight["afterBuyerReply"] == FUNDING_SUBMIT_INDEX
@@ -851,6 +852,8 @@ def main():
             and preflight["originalGrantQueryProofVerified"] is True
             and type(preflight["serviceProofsVerified"]) is int
             and preflight["serviceProofsVerified"] == preflight["distinctRequests"] == 100
+            and type(preflight["minimumProviderStateBytes"]) is int
+            and 0 < preflight["minimumProviderStateBytes"] <= max_provider_state
             and len(expected) == len(commands) - 1
             and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])
             and data["recoveryReply"].count(EXECUTION_RECEIPT_TEMPLATE) == 2)

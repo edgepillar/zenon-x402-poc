@@ -79,6 +79,12 @@ the first proof. The preflight generates no proof, signature or payment and
 never adopts actual prepare output as an independent pin. The product performs
 its own checks at execution time.
 
+The fixture must fit the provider's configured header and control channel
+limits. Preflight projects the 100 successful executions in memory and checks
+the ledger and physical envelope byte limits using full-width execution clocks
+and revision. The projection checks the selected successful workload and
+does not measure SQLite allocations or establish runtime capacity.
+
 After pure preflight, the parent first runs the selected public-offer refusal
 attempt described below. Its specific marker, exit and EOF barrier must match
 before the parent runs the existing fixed journal initializer
