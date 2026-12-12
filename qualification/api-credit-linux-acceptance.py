@@ -205,7 +205,9 @@ def checked_stat(path, cap, private):
 def checked(path, cap, private=False):
     s = checked_stat(path, cap, private)
     path = Path(path)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    # Check the opened descriptor before reading without waiting for a
+    # replacement endpoint to become ready.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         require(identity(os.fstat(stream.fileno())) == identity(s))
         data = stream.read(cap + 1)
@@ -243,7 +245,7 @@ def binary_pin(path):
     require(path.is_absolute() and stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and s.st_mode & stat.S_IXUSR
             and s.st_nlink == 1 and s.st_size <= 268435456)
     digest = hashlib.sha256()
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         require(identity(os.fstat(stream.fileno())) == identity(s))
         header = stream.read(64)
         check_runtime_elf_header(header, s.st_size)

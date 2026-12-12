@@ -293,6 +293,30 @@ class ExchangeTests(unittest.TestCase):
                 observe(paths)
             opened.assert_not_called()
 
+    def test_selected_file_checks_the_opened_descriptor_before_reading(self):
+        checked = runpy.run_path(str(HARNESS))["checked"]
+        path = Path("/selected/input.json")
+        metadata = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_size=2, st_uid=12, st_nlink=1,
+                                   st_ino=3, st_dev=4, st_mtime_ns=5)
+        observed = SimpleNamespace(**vars(metadata))
+        opened = Mock(return_value=99)
+        stream = Mock()
+        stream.__enter__ = Mock(return_value=stream)
+        stream.__exit__ = Mock(return_value=False)
+        stream.fileno.return_value = 99
+        stream.read.return_value = b"{}"
+        os_port = SimpleNamespace(open=opened, fstat=lambda _fd: observed, fdopen=lambda _fd, _mode: stream,
+                                  O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)
+        with patch.dict(checked.__globals__, {"os": os_port, "checked_stat": Mock(return_value=metadata)}), \
+                patch.object(Path, "lstat", return_value=metadata):
+            self.assertEqual(checked(path, 16, True), b"{}")
+            opened.assert_called_once_with(path, os_port.O_NOFOLLOW | os_port.O_NONBLOCK)
+            stream.read.reset_mock()
+            observed.st_ino += 1
+            with self.assertRaises(ValueError):
+                checked(path, 16, True)
+            stream.read.assert_not_called()
+
     def test_runtime_file_pin_requires_the_selected_linux_executable_format(self):
         scope = runpy.run_path(str(HARNESS))
         binary_pin = scope["binary_pin"]
@@ -318,8 +342,9 @@ class ExchangeTests(unittest.TestCase):
         with patch.dict(binary_pin.__globals__, {"sys": platform,
                 "os": SimpleNamespace(getuid=lambda: 12, uname=lambda: host, open=open_file,
                                       fstat=lambda fd: metadata, fdopen=lambda *args: RuntimeFile(current),
-                                      O_RDONLY=0, O_NOFOLLOW=1)}), patch.object(Path, "lstat", return_value=metadata):
+                                      O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)}), patch.object(Path, "lstat", return_value=metadata):
             self.assertEqual(binary_pin(source), scope["pin"](data))
+            open_file.assert_called_once_with(source, 3)
             current = file_bytes(183)
             self.assertEqual(binary_pin(source), scope["pin"](current))
             platform.platform = "linux"
