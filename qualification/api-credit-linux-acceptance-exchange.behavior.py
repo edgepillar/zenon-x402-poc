@@ -177,6 +177,45 @@ def dialogue(reply_count, activate=False, *, marker=CLOSED):
     return Transcript(steps + closed_streams(marker)), commands, expected
 
 
+def provider_intake_fixture(expectation):
+    return dict(status="PROVIDER_ORIGINAL_INTAKE_MATCHED", originals=1, transactionHash=expectation["transactionHash"],
+                boundRowDigest="sha256:" + "8" * 64, officialRecordSha256="9" * 64, officialPhase="SETTLED",
+                purchaseRequirementsSha256=expectation["purchaseRequirementsSha256"],
+                paymentPayloadSha256=expectation["paymentPayloadSha256"], atomicSnapshot=True,
+                storeCloseReturned=True, authority="NONE")
+
+
+def service_loss_fixture(scope):
+    expectation = dict(providerSelectionDigest="2" * 64, ledgerSelectionDigest="3" * 64, totalUnits=120,
+                       grantId="declared-grant", requestId="declared-first-request", transactionHash="5" * 64,
+                       purchaseRequirementsSha256="6" * 64, paymentPayloadSha256="7" * 64)
+    code = "sha256:" + "a" * 64
+    encode = scope["canonical_line"]
+    reply = encode(dict(
+        recordedResultInspectionVersion=1, grantId=expectation["grantId"], requestId=expectation["requestId"],
+        status="CLIENT_RECONCILIATION_REQUIRED", backendStatus="CACHED_SUCCESS", resultAvailable=True,
+        cachedResult=dict(statusCode=200, contentType="application/json", resultCode=code),
+        responseJson=None, source="BACKEND_CACHE", originalCheckpointPinsMatched=True,
+        localReconciliationRequired=True, authority="NONE", mayStartPayment=False, maySignPayment=False,
+        mayDispatchService=False, deliveryConfirmed=False, serviceDelivery="NOT_ESTABLISHED",
+        currentAuthority="NOT_ESTABLISHED", sameProcessObservationOnly=True, snapshotAtomicAcrossStores=False,
+    ))
+    observed = dict(
+        version=1, status="SERVICE_COMMIT_LOSS_PROVIDER_SNAPSHOT_MATCHED",
+        providerSelectionDigest=expectation["providerSelectionDigest"], recoveryReply=reply.decode(),
+        snapshotAtomicAcrossStores=False, authority="NONE", G2Acceptance="NOT_ESTABLISHED",
+        providerIntake=provider_intake_fixture(expectation),
+        ledger=dict(ledgerAcceptanceVersion=1, status="SERVICE_COMMIT_LOSS_LEDGER_MATCHED", revision=5,
+                    selectionDigest=expectation["ledgerSelectionDigest"], ledgerDigest="b" * 64, executionDigest="c" * 64,
+                    receiptCodesDigest=scope["pin"](encode([code])[:-1])["sha256"], resultCode=code,
+                    grants=1, requests=1, successfulExecutions=1, totalUnits=120, consumedUnits=1, heldUnits=0,
+                    availableUnits=119, authority="NONE", mayDispatchService=False, serviceDelivery="NOT_ESTABLISHED",
+                    atomicSnapshot=True, physicalRelease="NOT_ESTABLISHED", storeCloseReturned=True,
+                    G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED"),
+    )
+    return expectation, observed, reply
+
+
 class ExchangeTests(unittest.TestCase):
     def test_recovery_checks_all_four_existing_file_identities_without_opening_them(self):
         sample = runpy.run_path(str(HARNESS))["recovery_file_identities"]
@@ -218,19 +257,16 @@ class ExchangeTests(unittest.TestCase):
     def test_ledger_observation_requires_complete_original_recovery_evidence(self):
         scope = runpy.run_path(str(HARNESS))
         validate, encode = scope["validate_ledger_observation"], scope["canonical_line"]
-        expectation = dict(signerSelectionDigest="1" * 64, providerSelectionDigest="2" * 64,
+        expectation = dict(signerSelectionDigest="1" * 64, providerSelectionDigest="2" * 64, ledgerSelectionDigest="0" * 64,
                            budgetSelectionDigest="3" * 64, totalUnits=120, fundingCheckpointSha256="4" * 64,
                            transactionHash="5" * 64, purchaseRequirementsSha256="6" * 64, paymentPayloadSha256="7" * 64)
         observed = dict(
             version=6, status="LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
             selectionDigest=expectation["signerSelectionDigest"], providerSelectionDigest=expectation["providerSelectionDigest"],
             snapshotAtomicAcrossStores=False, authority="NONE", G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED",
-            providerIntake=dict(status="PROVIDER_ORIGINAL_INTAKE_MATCHED", originals=1, transactionHash=expectation["transactionHash"],
-                                boundRowDigest="sha256:" + "8" * 64, officialRecordSha256="9" * 64, officialPhase="SETTLED",
-                                purchaseRequirementsSha256=expectation["purchaseRequirementsSha256"],
-                                paymentPayloadSha256=expectation["paymentPayloadSha256"], atomicSnapshot=True,
-                                storeCloseReturned=True, authority="NONE"),
+            providerIntake=provider_intake_fixture(expectation),
             ledger=dict(status="LEDGER_OBSERVATION_MATCHED", storeCloseReturned=True, authority="NONE",
+                        selectionDigest=expectation["ledgerSelectionDigest"],
                         atomicSnapshot=True, physicalRelease="NOT_ESTABLISHED", mayDispatchService=False,
                         grants=1, requests=100, successfulExecutions=100, revision=401,
                         totalUnits=120, availableUnits=20, consumedUnits=100, heldUnits=0,
@@ -254,6 +290,7 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(validate(raw, expectation), observed)
         for section, replacements in (
             ("ledger", {"totalUnits": 121, "availableUnits": 21}),
+            ("ledger", {"selectionDigest": "1" * 64}),
             ("ledger", {"heldUnits": False}),
             ("ledger", {"executionDigest": "unavailable"}),
             ("providerIntake", {"paymentPayloadSha256": "4" * 64}),
@@ -266,6 +303,128 @@ class ExchangeTests(unittest.TestCase):
                 validate(encode(changed), expectation)
         with self.assertRaises(ValueError):
             validate(b'{"version":6,' + raw[1:], expectation)
+
+    def test_service_loss_requires_a_single_committed_original_and_closed_provider_stores(self):
+        scope = runpy.run_path(str(HARNESS))
+        expectation, observed, _ = service_loss_fixture(scope)
+        encode, validate = scope["canonical_line"], scope["validate_service_loss_ledger_observation"]
+        raw = encode(observed)
+        self.assertEqual(validate(raw, expectation), observed)
+        for section, patch_data in (
+            ("ledger", {"consumedUnits": True}), ("ledger", {"requests": 2}),
+            ("ledger", {"revision": 0}), ("ledger", {"heldUnits": 1}),
+            ("ledger", {"selectionDigest": "4" * 64}), ("ledger", {"receiptCodesDigest": "4" * 64}),
+            ("ledger", {"storeCloseReturned": False}), ("providerIntake", {"officialPhase": "PENDING"}),
+            ("providerIntake", {"paymentPayloadSha256": "4" * 64}),
+        ):
+            with self.subTest(section=section, patch_data=patch_data), self.assertRaises(ValueError):
+                changed = json.loads(raw)
+                changed[section].update(patch_data)
+                validate(encode(changed), expectation)
+        with self.assertRaises(ValueError):
+            validate(b'{"version":1,' + raw[1:], expectation)
+
+    def test_service_loss_rejects_a_changed_reply_before_keyless_recovery(self):
+        scope = runpy.run_path(str(HARNESS))
+        expectation, observed, reply = service_loss_fixture(scope)
+        encode, validate = scope["canonical_line"], scope["validate_service_loss_ledger_observation"]
+        for changes in ({"grantId": "other"}, {"requestId": "second"},
+                        {"status": "CACHED_SUCCESS"}, {"responseJson": "{}"},
+                        {"cachedResult": {"statusCode": 200, "contentType": "application/json", "resultCode": "sha256:" + "4" * 64}},
+                        {"mayDispatchService": True}, {"deliveryConfirmed": True}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replacement = encode({**json.loads(reply), **changes}).decode()
+                validate(encode({**observed, "recoveryReply": replacement}), expectation)
+
+    def test_service_loss_brackets_the_exact_command_free_recovery_with_closed_snapshots(self):
+        scope = runpy.run_path(str(HARNESS))
+        expectation, observed, reply = service_loss_fixture(scope)
+        read = Mock(side_effect=lambda _: scope["validate_service_loss_ledger_observation"](
+            scope["canonical_line"](observed), expectation))
+        confirm = scope["confirm_keyless_recovery"]
+        for actual in (reply, reply.replace(b'"responseJson":null', b'"responseJson":"{}"')):
+            with self.subTest(reply_matches=actual == reply):
+                read.reset_mock()
+                ports = Transcript([("profile", PROFILE), ("output", actual), *closed_streams()])
+                recover = Mock(side_effect=lambda expected: ports.exchange(self.harness, [], [expected],
+                                                                           phase="recovery", credential=None))
+                with patch.dict(confirm.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0)}):
+                    if actual == reply:
+                        self.assertEqual(confirm(read, lambda: "selected files", recover, 5, loss=True), observed)
+                        self.assertEqual([call.args[0] for call in read.call_args_list], list(scope["SERVICE_LOSS_LEDGER_STAGES"]))
+                        self.assertEqual(ports.report["status"], "PROCESS_PROTOCOL_PASS")
+                    else:
+                        with self.assertRaises(ValueError):
+                            confirm(read, lambda: "selected files", recover, 5, loss=True)
+                        read.assert_called_once_with("service-loss-ledger-before")
+                        self.assertEqual(ports.report["status"], "UNKNOWN")
+                recover.assert_called_once_with(reply)
+                self.assertEqual(ports.report["commandsWritten"], 0)
+
+    def test_service_loss_stops_when_files_or_ledger_change_across_recovery(self):
+        scope = runpy.run_path(str(HARNESS))
+        _, observed, reply = service_loss_fixture(scope)
+        confirm = scope["confirm_keyless_recovery"]
+        changed = {**observed, "ledger": {**observed["ledger"], "revision": 6}}
+        for samples, observations, recoveries in (
+            (["first", "changed"], [observed], 0),
+            (["first", "first", "changed"], [observed], 1),
+            (["first"] * 4, [observed, changed], 1),
+            (["first", "first", "first", "changed"], [observed, observed], 1),
+        ):
+            with self.subTest(samples=samples, observations=len(observations)):
+                read, sample = Mock(side_effect=observations), Mock(side_effect=samples)
+                recover = Mock(return_value=dict(status="PROCESS_PROTOCOL_PASS", childObservedLive=False))
+                with patch.dict(confirm.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0)}), self.assertRaises(ValueError):
+                    confirm(read, sample, recover, 5, loss=True)
+                self.assertEqual(read.call_count, len(observations))
+                if recoveries:
+                    recover.assert_called_once_with(reply)
+                else:
+                    recover.assert_not_called()
+
+    def test_clean_keyless_recovery_preserves_the_preselected_receipt_and_stage(self):
+        confirm = runpy.run_path(str(HARNESS))["confirm_keyless_recovery"]
+        selected_digest = "3" * 64
+        observed = dict(ledger=dict(receiptCodesDigest=selected_digest))
+        for digest in (selected_digest, "4" * 64):
+            with self.subTest(receipt_matches=digest == selected_digest):
+                read = Mock(return_value=observed)
+                recover = Mock(return_value=dict(status="PROCESS_PROTOCOL_PASS", childObservedLive=False))
+                reply = b"selected clean replay\n"
+                with patch.dict(confirm.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0)}):
+                    if digest == selected_digest:
+                        self.assertEqual(confirm(read, lambda: "selected files", recover, 5,
+                                                 clean_reply=reply, clean_receipt_digest=digest), observed)
+                        recover.assert_called_once_with(reply)
+                        self.assertEqual([call.args[0] for call in read.call_args_list], ["ledger-before", "ledger-after"])
+                    else:
+                        with self.assertRaises(ValueError):
+                            confirm(read, lambda: "selected files", recover, 5,
+                                    clean_reply=reply, clean_receipt_digest=digest)
+                        recover.assert_not_called()
+                        read.assert_called_once_with("ledger-before")
+
+    def test_service_loss_probe_uses_only_the_fixed_read_only_mode(self):
+        scope = runpy.run_path(str(HARNESS))
+        stage = scope["bounded_stage"]
+        for phase in scope["SERVICE_LOSS_LEDGER_STAGES"]:
+            with self.subTest(phase=phase):
+                files = {}
+                launch = Mock(side_effect=ValueError("declared stop before acquisition"))
+                selector = SimpleNamespace(close=Mock())
+                with patch.dict(stage.__globals__, {
+                    "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
+                    "selectors": SimpleNamespace(DefaultSelector=lambda: selector),
+                    "time": SimpleNamespace(monotonic=lambda: 0),
+                    "fresh_file": lambda path: capture_file(files, path.name),
+                }), self.assertRaisesRegex(ValueError, "declared stop"):
+                    stage("node", Path("/repo"), Path("/out"), b"{}", 5, {}, phase)
+                self.assertEqual(launch.call_args.args[0], ["node", scope["LEDGER_PROBE"], "--service-commit-loss"])
+                self.assertFalse(launch.call_args.kwargs["shell"])
+                self.assertTrue(launch.call_args.kwargs["close_fds"])
+                self.assertEqual(json.loads(files[phase + ".process.private.json"])["status"], "UNKNOWN")
+                selector.close.assert_called_once()
 
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]

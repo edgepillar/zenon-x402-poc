@@ -246,10 +246,16 @@ credential-free recovery reply from the stored receipt. The reply exposes
 the backend cache with `CLIENT_RECONCILIATION_REQUIRED` and
 `responseJson: null`, and grants no dispatch authority.
 
-The current Python parent covers the clean and authorization-refusal flow.
-Service response suppression, buyer interruption and comparison with the
-subsequent application recovery reply remain to be integrated and run. G2
-acceptance remains `NOT_ESTABLISHED`.
+The Python recovery stage compares that reply byte for byte through the
+existing keyless application exchange. It checks the selected funding and
+request, ledger digests and file identities before and after the exchange.
+The clean run uses the same before/after comparison with its declared replay
+receipt. In-memory transcripts cover both paths.
+
+The top-level native invocation covers the clean and authorization-refusal
+flow. Service response suppression and the buyer's terminal observation
+still need to be connected to the loss recovery stage. Native G2 acceptance
+remains `NOT_ESTABLISHED`.
 
 ## Future managed invocation
 

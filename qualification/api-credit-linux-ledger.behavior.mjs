@@ -105,6 +105,7 @@ check('one committed original produces the exact keyless recovery expectation af
   const { state: { requests: [original] } } = JSON.parse(r.before);
   assert.deepEqual(p.trace, ['snapshot', 'close']);
   assert.equal(ledger.status, 'SERVICE_COMMIT_LOSS_LEDGER_MATCHED');
+  assert.equal(ledger.selectionDigest, r.token.summary.ledgerSelectionDigest);
   assert.equal(ledger.storeCloseReturned, true);
   assert.equal(ledger.mayDispatchService, false);
   assert.equal(ledger.G2Acceptance, 'NOT_ESTABLISHED');
