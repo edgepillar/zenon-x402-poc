@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {test [NODE_OPTIONS] FILE...|contention|demos}' >&2
+  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {test [NODE_OPTIONS] FILE...|contention-smoke|contention|demos}' >&2
   exit 2
 }
 
@@ -118,7 +118,7 @@ run_required_tests() {
 
 run_required_contention() {
   local race='real-process SQLite contention admits exactly one fresh callback fence winner'
-  local rounds=50 round report passed=0
+  local rounds=$1 round report passed=0
   for ((round = 1; round <= rounds; round++)); do
     if ! report="$(run_required_tests --test-name-pattern="^${race}$" \
       --test-name-pattern='^(same original|distinct originals)$' \
@@ -148,7 +148,11 @@ case ${1:-} in
     ;;
   contention)
     [[ $# == 1 ]] || usage
-    run_required_contention
+    run_required_contention 50
+    ;;
+  contention-smoke)
+    [[ $# == 1 ]] || usage
+    run_required_contention 1
     ;;
   demos)
     [[ $# == 1 ]] || usage
