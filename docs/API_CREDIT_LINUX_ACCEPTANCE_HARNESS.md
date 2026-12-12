@@ -390,6 +390,21 @@ both opens, identical retained history, nine read transactions per connection
 and both closes under a simulated writer reservation. Real SQLite locking
 and the Linux run remain unverified.
 
+Signer and grant-query records can change without advancing the spending
+revision. Each inspection validates the complete history at open and keeps
+a private SHA-256 digest of the journal text and the ordered payment IDs
+and record text in each selected table. The digest includes table counts
+and field lengths. Every read, including a missing payment lookup, checks
+the owner, policy, schema and budget again and rereads all selected rows.
+An exact digest match allows the reader to reuse the opening validation
+of the signer and grant-query data. It returns only freshly read values
+after commit. A change rolls back the read and holds the handle.
+
+Closing drops the digest. A new connection must validate the history
+independently. Comparisons across the two probes still require the buyer's
+independent pins and the parent checks below. Writers always validate the
+current records before changing the budget.
+
 The probe derives the OPEN_EXISTING profile from the independently declared
 CREATE_NEW selection. It retains the same account, policy, store/owner
 identity, epoch one, device, private root and file limits. It never adopts
@@ -559,7 +574,7 @@ runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
 state, 88 for payer ownership, 46 for ledger ownership, 18 for intake,
-5 for spending, 15 for V2 preparation and 71 for SPV commitments.
+9 for spending, 15 for V2 preparation and 71 for SPV commitments.
 The issued provider test starts with an empty memory ledger, registers the
 offer, initializes the execution policy and applies a synthetic activation
 record derived from the selected public terms. After 100 requests the same
@@ -577,12 +592,13 @@ Use the Node version specified by the selected workflow when reproducing hosted 
 Run the Linux behavior checks with
 `bash scripts/test-native-integration.sh linux-behavior`. They use declared
 data for CLI preflight (40 cases), ledger (32), spending (29), signer
-history (30), provider lifecycle (37), service refusal (36) and public
+history (32), provider lifecycle (37), service refusal (36) and public
 offer refusal (21). Each suite must exit successfully and report at least
 its listed count with distinct passing case IDs and zero native executions.
-The signer suite must include the read-only spending test for both ledger
-probes, even when other cases exceed the minimum. These checks do not
-start the Linux acceptance processes or establish G1.
+The signer suite must cover both read-only ledger probes, a change in
+retained records at the same budget revision and the writer's grant-query
+check before spending. Extra cases cannot replace these three checks.
+The suites do not start the Linux acceptance processes or establish G1.
 
 The automatic integration workflow selects one contention round, durable
 SQLite and loopback tests, and the recovery contract checks for PRs to

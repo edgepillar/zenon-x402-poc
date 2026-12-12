@@ -129,13 +129,13 @@ check('linux-signer-internal-envelope-bounds-the-parent-selected-opening-allowan
 check('linux-signer-same-owned-read-uses-the-actual-four-guard-close-protocol', async () => {
   const r = await fixture(); r.run(); assert.deepEqual(r.trace, ['open', 'current', 'load', 'current', 'signer', 'grant-query', 'current', 'load', 'current', 'revoke', 'close']);
 });
+function changedGrantQuery(r) {
+  const query = JSON.parse(r.grantQueryProfile);
+  query.transport.caBase64 = Buffer.from('different declared CA', 'ascii').toString('base64');
+  return createApiCreditFundingGrantRecoveryRecord(r.row, r.signedRecord, canonicalJson(query));
+}
 check('linux-signer-requires-the-original-grant-query-even-for-the-same-signed-payment', async () => {
-  const changed = r => {
-    const query = JSON.parse(r.grantQueryProfile);
-    query.transport.caBase64 = Buffer.from('different declared CA', 'ascii').toString('base64');
-    return createApiCreditFundingGrantRecoveryRecord(r.row, r.signedRecord, canonicalJson(query));
-  };
-  for (const grantQuery of [changed, () => null]) {
+  for (const grantQuery of [changedGrantQuery, () => null]) {
     const r = await fixture({ grantQuery });
     assert.throws(r.run, error => error.stage === 'GRANT_QUERY_ORIGINAL');
     assert.deepEqual([r.calls.open, r.calls.grantQuery, r.calls.revoke, r.calls.close], [1, 1, 1, 1]);
@@ -219,16 +219,75 @@ check('linux-signer-normal-history-does-not-become-a-signer-loss-or-release-proo
   assert.equal(v.signer.signerResponseLoss, 'NOT_ESTABLISHED'); assert.equal(v.spending.G1Acceptance, 'NOT_ESTABLISHED'); assert.equal(v.spending.G2Acceptance, 'NOT_ESTABLISHED');
 });
 
+function spendingRows(history) {
+  return {
+    creation: history.b.profile.spendingFile, existing: history.profile.spendingFile.storageProfile, raw: history.raw,
+    paymentId: history.row.paymentId, signedRecord: history.signedRecord, grantRecord: history.grantRecord,
+  };
+}
+check('linux-signer-stopped-history-refuses-changed-context-or-grant-at-the-same-budget-revision', async () => {
+  const history = await fixture();
+  const { spendingInspectionFixture, spendingStore } = await import('./original-funding-spending-inspection.fixture.mjs');
+  // Only the retained quote label changes. The transaction and its public data stay the same.
+  const otherContext = history.signedRecord.replaceAll('same-original-memory-data', 'next-original-memory-data');
+  assert.notEqual(otherContext, history.signedRecord);
+  for (const [field, replacement] of [['grantRecord', changedGrantQuery(history)], ['signedRecord', otherContext]]) {
+    const rows = spendingRows(history);
+    const f = spendingInspectionFixture(true, rows);
+    f.port.queryOnly = 1;
+    const open = () => spendingStore.openOriginalFundingSpendingInspectionSqliteStore(f.database, f.existing, 'GRANT_RECOVERY_V1');
+    const reader = open();
+    rows[field] = replacement;
+    try {
+      // The caller asks for a different table from the one that changed.
+      const read = field === 'grantRecord' ? reader.readSignerRecord : reader.readGrantQuery;
+      assert.throws(() => read(rows.paymentId), { message: 'ORIGINAL_SPENDING_SQLITE_STORE_UNAVAILABLE' });
+      assert.deepEqual(f.statements.slice(-2), ['BEGIN', 'ROLLBACK']);
+      assert.equal(reader.snapshot().held, true);
+    } finally { reader.close(); }
+    // Prove that the replacement rows are internally consistent on their own.
+    const other = open();
+    try {
+      assert.equal(other.load(f.existing.policy.accountId), history.raw);
+      assert.equal(other.readSignerRecord(rows.paymentId), rows.signedRecord);
+      assert.equal(other.readGrantQuery(rows.paymentId), rows.grantRecord);
+    } finally { other.close(); }
+  }
+});
+
+check('linux-signer-spending-writer-rechecks-the-query-before-marking-a-reservation-spent', async () => {
+  const history = await fixture();
+  const { spendingInspectionFixture } = await import('./original-funding-spending-inspection.fixture.mjs');
+  const reserved = history.b.reserved;
+  for (const keepQuery of [true, false]) {
+    const rows = { ...spendingRows(history), raw: reserved };
+    const f = spendingInspectionFixture(true, rows);
+    const writer = f.openWriter(f.database, f.existing);
+    const account = f.existing.policy.accountId;
+    const spend = () => writer.compareAndSwap(account, reserved, history.raw);
+    try {
+      assert.equal(writer.readGrantQuery(rows.paymentId), rows.grantRecord);
+      if (keepQuery) {
+        assert.equal(spend(), history.raw);
+        assert.equal(writer.load(account), history.raw);
+        assert.equal(spend(), null);
+      } else {
+        rows.grantRecord = null;
+        assert.throws(spend, { message: 'ORIGINAL_SPENDING_SQLITE_STORE_UNAVAILABLE' });
+        assert.deepEqual(f.statements.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+        assert.equal(writer.snapshot().held, true);
+      }
+    } finally { writer.close(); }
+  }
+});
+
 check('linux-signer-both-ledger-probes-read-spent-history-under-a-declared-writer-reservation', async () => {
   const history = await fixture();
   const { files, spendingInspectionFixture } = await import('./original-funding-spending-inspection.fixture.mjs');
   const { readLedgerSpendingHistory } = await import('./api-credit-linux-ledger-probe.mjs');
   const expected = history.run();
   const { storageProfile, filePolicy } = history.profile.spendingFile;
-  const { port, statements } = spendingInspectionFixture(true, {
-    creation: history.b.profile.spendingFile, existing: storageProfile, raw: history.raw,
-    paymentId: history.row.paymentId, signedRecord: history.signedRecord, grantRecord: history.grantRecord,
-  });
+  const { port, statements } = spendingInspectionFixture(true, spendingRows(history));
   const opens = [];
   files.set(storageProfile.databasePath, { opens, port, device: BigInt(filePolicy.expectedDevice) });
   try {
