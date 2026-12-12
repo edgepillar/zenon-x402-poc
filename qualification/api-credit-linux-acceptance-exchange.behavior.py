@@ -879,7 +879,8 @@ class ExchangeTests(unittest.TestCase):
         }), patch.object(Path, "is_dir", return_value=True), patch.object(Path, "mkdir"),
                 patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=os.getuid(), st_mode=0o700))):
             main()
-            main.__globals__["verify_sources"].assert_any_call(repo, [], service_loss=not funding_loss, funding_loss=funding_loss)
+            main.__globals__["verify_sources"].assert_any_call(
+                repo, [], service_loss=not funding_loss, funding_loss=funding_loss, funding_spv=False)
         self.assertEqual(provider_process.call_count, 1)
         self.assertEqual(provider_process.call_args.kwargs, {"funding_loss": funding_loss})
         if funding_loss:
@@ -894,6 +895,69 @@ class ExchangeTests(unittest.TestCase):
                                      "provider-close", "provider-dispose", "service-loss-ledger-before", "recovery", "service-loss-ledger-after"])
             self.assertEqual(save.call_args.args[1]["status"], "SERVICE_COMMIT_LOSS_REOPEN_OBSERVATIONS_MATCHED")
         self.assertEqual(save.call_args.args[1]["G2Acceptance"], "NOT_ESTABLISHED")
+
+    def test_retained_funding_requires_the_attested_commitment_before_observer_launch(self):
+        scope = self.harness.__globals__
+        observe = scope["observe_selected_funding_spv"]
+        line, pin = scope["canonical_line"], scope["pin"]
+        original = dict(serializedCheckpoint="selected", expectedPins=dict(binding=dict(paymentHash="a" * 64)))
+        commands = b"".join(map(line, (
+            dict(operation="prepare"),
+            dict(operation="commit", input=dict(expectedPins=original["expectedPins"],
+                 originalGrantQueryProfile=line(dict(originalPayment=original)).decode())),
+            dict(operation="submitFunding"),
+            dict(operation="handoff", input=dict(originalPayment=original)),
+        )))
+        evidence = dict(transactionHash="a" * 64, momentumHeight=22, momentumHash="b" * 64)
+        selected = dict(selection=dict(commitmentMomentumHeight=22), configuration=dict(childTimeoutMs=100),
+                        commitmentMomentumHash="b" * 64)
+        stage = Mock()
+        output = Path("/synthetic/out")
+        environment = {"SPV_TASK_SCRATCH": "/synthetic"}
+
+        def preparation(inclusion):
+            return line(dict(attestation=dict(request=dict(unsignedFundingEvidence=dict(inclusionEvidence=inclusion)))))
+
+        def receipt(path, cap, private):
+            self.assertEqual((path, cap, private), (output / "funding-spv-local.stdout.private.json", 1024, True))
+            return (json.dumps(dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE",
+                                    inputSha256=pin(stage.call_args.args[3])["sha256"]),
+                               separators=(",", ":")) + "\n").encode()
+
+        read = Mock(side_effect=receipt)
+        with patch.dict(scope, {"time": SimpleNamespace(monotonic=lambda: 0), "bounded_stage": stage, "checked": read}):
+            def run(fixture, inclusion=evidence, deadline=20):
+                return observe("node", Path("/repo"), output, commands, line(fixture), preparation(inclusion),
+                               deadline, environment)
+
+            observed = run(selected)
+            stage.assert_called_once()
+            input_line = stage.call_args.args[3]
+            self.assertEqual(json.loads(input_line), dict(input={**original, "selection": selected["selection"]},
+                             configuration=selected["configuration"], commitmentMomentumHash="b" * 64, maximumOpenMs=20000))
+            self.assertEqual(stage.call_args.args[5:], (environment, scope["FUNDING_SPV_STAGE"]))
+            self.assertEqual(observed["inputPin"], pin(input_line))
+            self.assertEqual(observed["selectionPin"], pin(line(selected)))
+            self.assertEqual(observed["observerPreparationPin"], pin(preparation(evidence)))
+
+            stage.reset_mock()
+            read.reset_mock()
+            for changes in ({"transactionHash": "c" * 64}, {"momentumHeight": 23}, {"momentumHash": "c" * 64}):
+                with self.subTest(changes=changes), self.assertRaises(ValueError):
+                    run(selected, {**evidence, **changes})
+            missing = {key: value for key, value in selected.items() if key != "commitmentMomentumHash"}
+            with self.assertRaises(ValueError):
+                run(missing)
+            with self.assertRaises(ValueError):
+                run(selected, deadline=2)
+            stage.assert_not_called()
+            read.assert_not_called()
+
+            read.side_effect = None
+            read.return_value = b'{"version":1,"status":"CONTENT_INCLUSION_OBSERVED","authority":"NONE"}\n'
+            with self.assertRaises(ValueError):
+                run(selected)
+            stage.assert_called_once()
 
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
