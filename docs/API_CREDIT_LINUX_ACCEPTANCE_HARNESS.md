@@ -326,11 +326,16 @@ under a newly created private `linux-cli-acceptance` directory. The first
 offending bounded prefix remains evidence. No historical output is overwritten,
 deleted, repackaged or reclassified, and no output or fixture is public by default.
 
-Before launching a bounded probe, the runner reserves both output files and
-its private process report. A file collision stops before launch. If the child
-closes its input early, the runner keeps reading within the existing limits and
-records the observed exit and output EOF. Incomplete input leaves the stage
-UNKNOWN even if the child exits with code zero.
+Before launching a buyer, provider or bounded probe, the runner reserves
+its private process report and output files. A collision stops before
+launch. If a bounded probe closes its input early, the runner keeps reading
+within the existing limits and records the observed exit and output EOF.
+Incomplete input leaves the stage UNKNOWN even if the child exits with code zero.
+
+The parent checks the same deadline at launch, after pipe readiness, and
+after waiting for exit. It retains reply bytes already acquired before a
+deadline refusal. A late reply leaves the next command unsent, and a late
+zero exit is recorded as an observation with the stage still UNKNOWN.
 
 No helper automatically kills or retries a process. A timeout does not establish
 termination: the report retains the actual PID/exit/live observation. A still-live

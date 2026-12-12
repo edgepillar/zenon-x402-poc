@@ -91,7 +91,7 @@ class Transcript:
         self.files_created += 1
         return io.BytesIO()
 
-    def save(self, _path, report):
+    def write_report(self, _stream, report):
         self.report = dict(report)
 
     def register(self, fd, events, data):
@@ -149,7 +149,7 @@ class Transcript:
                                                         EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
             "subprocess": process,
             "time": SimpleNamespace(monotonic=lambda: self.now, time_ns=lambda: self.wall_ms * 1000000),
-            "fresh_file": self.open_file, "save": self.save,
+            "fresh_file": self.open_file, "write_json": self.write_report,
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
@@ -412,6 +412,176 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(ports.report["status"], "UNKNOWN")
         self.assertNotIn("providerObserverPreparedBeforeActivation", ports.report)
         self.assertEqual(ports.steps[0], ("activate", b""))
+
+    def test_buyer_retains_late_bound_bytes_without_matching_or_advancing(self):
+        ports, commands, expected = dialogue(4, activate=True)
+        captured = {}
+        prepare = Mock()
+
+        class Output(io.BytesIO):
+            def write(self, data):
+                count = super().write(data)
+                if self.getvalue() == b"".join(expected[:3]):
+                    ports.now = 5
+                return count
+
+            def close(self):
+                if not self.closed:
+                    captured["output"] = self.getvalue()
+                super().close()
+
+        with patch.object(ports, "open_file", side_effect=lambda path:
+                          Output() if path.name == "run.output.private.bin" else io.BytesIO()), self.assertRaises(ValueError):
+            ports.exchange(self.harness, commands, expected, activate=True, prepare_observer=prepare)
+        prepare.assert_not_called()
+        self.assertEqual(captured["output"], b"".join(expected[:3]))
+        self.assertEqual(ports.report["repliesMatched"], 2)
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+        self.assertEqual(ports.activations, 0)
+
+    def test_late_zero_exit_does_not_pass_the_buyer_close(self):
+        ports, commands, expected = dialogue(1)
+        wait = ports.wait
+
+        def wait_at_deadline(*, timeout):
+            result = wait(timeout=timeout)
+            ports.now = 5
+            return result
+
+        with patch.object(ports, "wait", side_effect=wait_at_deadline), self.assertRaises(ValueError):
+            ports.exchange(self.harness, commands, expected)
+        self.assertEqual(ports.report["childExit"], 0)
+        self.assertFalse(ports.report["childObservedLive"])
+        self.assertTrue(ports.report["outputEOF"])
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+
+    def test_buyer_skips_a_command_write_that_becomes_ready_at_deadline(self):
+        ports, commands, expected = dialogue(1)
+        select = ports.select
+
+        def select_at_deadline(timeout):
+            ready = select(timeout)
+            if ports.steps[0][0] == "command":
+                ports.now = 5
+            return ready
+
+        with patch.object(ports, "select", side_effect=select_at_deadline), self.assertRaises(ValueError):
+            ports.exchange(self.harness, commands, expected)
+        self.assertEqual(ports.steps[0], ("command", commands[0][:3]))
+        self.assertEqual(ports.report["commandsWritten"], 0)
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+
+    def test_buyer_reserves_the_report_before_a_log_collision_and_before_launch(self):
+        ports, commands, expected = dialogue(1)
+        opened = {}
+
+        def open_file(path):
+            if path.name == "run.stderr.private.bin":
+                raise FileExistsError("declared log collision")
+            stream = io.BytesIO()
+            opened[path.name] = stream
+            return stream
+
+        with patch.object(ports, "open_file", side_effect=open_file), patch.object(ports, "spawn") as spawn:
+            with self.assertRaises(FileExistsError):
+                ports.exchange(self.harness, commands, expected)
+            spawn.assert_not_called()
+        self.assertEqual(list(opened), ["run.process.private.json", "run.output.private.bin", "run.stdout.private.bin"])
+        self.assertTrue(all(stream.closed for stream in opened.values()))
+        self.assertEqual(ports.pipe_writers, {})
+        self.assertFalse(ports.report["launchEntered"])
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+
+    def test_provider_reserves_evidence_before_launch_and_honors_deadline_after_setup(self):
+        provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
+        plan = dict(startupReply=b"ready\n", activationReply=b"active\n", closeReply=b"closed\n")
+        for stop in ("provider.process.private.json", "provider.stderr.private.bin", "deadline"):
+            with self.subTest(stop=stop):
+                provider = provider_type("node", Path("/repo"), Path("/out"), plan, 100, 5, {})
+                ports = Transcript([])
+                files = {}
+
+                def open_file(path):
+                    if path.name == stop:
+                        raise FileExistsError("declared evidence collision")
+                    if stop == "deadline" and path.name == "provider.stderr.private.bin":
+                        ports.now = 5
+                    return capture_file(files, path.name)
+
+                os_port = SimpleNamespace(pipe=ports.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
+                                          close=ports.open_fds.remove)
+                spawn = Mock()
+                with patch.dict(provider.start.__globals__, {
+                    "fresh_file": open_file, "time": SimpleNamespace(monotonic=lambda: ports.now),
+                    "os": os_port, "subprocess": SimpleNamespace(Popen=spawn, PIPE=object(), DEVNULL=object()),
+                }):
+                    try:
+                        with self.assertRaises(ValueError if stop == "deadline" else FileExistsError):
+                            provider.start(PROFILE, CREDENTIAL)
+                    finally:
+                        provider.dispose()
+                spawn.assert_not_called()
+                self.assertFalse(ports.open_fds)
+                if stop == "provider.process.private.json":
+                    self.assertEqual(files, {})
+                else:
+                    report = json.loads(files["provider.process.private.json"])
+                    self.assertFalse(report["launchEntered"])
+                    self.assertEqual(report["status"], "UNKNOWN")
+
+    def test_provider_skips_a_control_write_that_becomes_ready_at_deadline(self):
+        provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
+        provider = provider_type("node", Path("/repo"), Path("/out"), {}, 100, 5, {})
+        provider.writers[4] = dict(data=b"control\n", offset=0, label="command")
+        ports = Transcript([("command", b"control\n")])
+        ports.channels = {"command": (4, EVENT_WRITE)}
+        ports.open_fds.add(4)
+        write = Mock(side_effect=ports.write)
+
+        def select(timeout):
+            ready = ports.select(timeout)
+            ports.now = 5
+            return ready
+
+        selector = SimpleNamespace(register=lambda fd, events: ports.register(fd, events, None),
+                                   get_map=lambda: ports.registered, select=select, close=ports.registered.clear)
+        with patch.dict(provider.observe.__globals__, {
+            "os": SimpleNamespace(write=write),
+            "selectors": SimpleNamespace(DefaultSelector=lambda: selector, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
+            "time": SimpleNamespace(monotonic=lambda: ports.now),
+        }), self.assertRaises(ValueError):
+            provider.observe(False)
+        write.assert_not_called()
+        self.assertEqual(provider.report["commandsWritten"], 0)
+        self.assertEqual(provider.report["status"], "UNKNOWN")
+
+    def test_provider_keeps_a_late_zero_exit_without_passing_close(self):
+        provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
+        plan = dict(closeCommand=b"control\n", closeReply=b"closed\n")
+        provider = provider_type("node", Path("/repo"), Path("/out"), plan, 100, 5, {})
+        provider.control_fd = 4
+        provider.report["activationMatched"] = True
+        ports = Transcript([])
+
+        def wait_at_deadline(*, timeout):
+            self.assertEqual(timeout, 5)
+            ports.now = 5
+            return 0
+
+        def observe(closing):
+            self.assertTrue(closing)
+            provider.report.update(commandsWritten=2, repliesMatched=3)
+            provider.errors.extend(b"ISSUED_PROVIDER_CLOSED\n")
+
+        provider.child = SimpleNamespace(poll=lambda: None, wait=wait_at_deadline)
+        with patch.dict(provider.close.__globals__, {"time": SimpleNamespace(monotonic=lambda: ports.now)}), \
+                patch.object(provider, "observe", side_effect=observe), self.assertRaises(ValueError):
+            provider.close()
+        self.assertEqual(provider.report["childExit"], 0)
+        self.assertFalse(provider.report["childObservedLive"])
+        self.assertTrue(provider.report["outputEOF"])
+        self.assertEqual(provider.report["status"], "UNKNOWN")
+        self.assertNotIn("closeMatched", provider.report)
 
     def test_observer_preparation_requires_exact_receipt_and_only_selected_inputs(self):
         prepare = runpy.run_path(str(HARNESS))["prepare_provider_observer"]
