@@ -152,6 +152,20 @@ consumed, zero held units and the purchased balance minus 100 still available.
 For example, a 125-unit purchase must retain 25 units after replay and after
 the fresh read. A second debit fails even if the counters still add up.
 
+The stopped provider reader keeps the immutable ledger and execution history
+validated on open. Each projection still checks file identity, connection
+settings, schema and integrity and reads the full bounded row in a new
+transaction. The SHA-256 of the returned text must match the opening text,
+including the checksum field. A mismatch rolls back the read and quarantines
+the handle even if the revision number is unchanged. Closing the handle
+drops the view. Writable connections continue to read the current revision.
+
+In the memory test, opening a 100-request store and performing 105 projections
+still requires 106 row reads. Model reconstructions fell from 106 to one.
+Exact lookups check the original offer ID and numeric version before accepting
+an issued receipt. This measures work in the fixture. The native probe
+performs one compound projection per opening and its latency is unmeasured.
+
 The clean transcript uses two batches of 50 metered requests. After the
 50th metered reply is matched, the runner leaves the next buyer command
 unwritten for at least 1,050 ms. This crosses the provider's 1,000 ms
@@ -511,7 +525,7 @@ Run the seven contract suites and the simulated exchange with
 runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
-state, 88 for payer ownership, 35 for ledger ownership, 18 for intake,
+state, 88 for payer ownership, 39 for ledger ownership, 18 for intake,
 5 for spending, 15 for V2 preparation and 71 for SPV commitments.
 The ledger suite runs the issued provider's pricing and receipt callbacks
 for 100 requests and checks replay after the last unit is consumed. It also
