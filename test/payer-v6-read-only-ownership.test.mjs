@@ -607,6 +607,71 @@ test('V6 rechecks custody after advancing the epoch and closes on inconsistent r
   assert.equal(trace.at(-1), 'close');
 });
 
+// Keep the funding, epoch, file metadata and all remaining row links valid.
+// Each case changes just one table except for the loss of a complete request.
+async function changingHistory(change) {
+  const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
+  const ports = await fixture(selected);
+  const { rows } = populateHistory(selected, 100, 2);
+  const { original_service_requests: originals, original_dispatch_intents: intents,
+    original_response_observations: responses, original_custody_quarantines: quarantines } = rows;
+  if (change === 'original' || change === 'intent') responses.shift();
+  if (change === 'original') intents.shift();
+  if (change === 'quarantine') {
+    const owner = ports.writer(selected);
+    try { owner.latchOriginalRequestCustodyQuarantine({ grantId: serviceKey.grantId }); }
+    finally { owner.close(); }
+  }
+  ports.trace.length = 0;
+  function replace() {
+    if (change === 'complete request') {
+      originals.shift();
+      intents.shift();
+      responses.shift();
+    } else if (change === 'original') originals.shift();
+    else if (change === 'intent') intents.shift();
+    else if (change === 'response') responses.shift();
+    else if (change === 'quarantine') quarantines.shift();
+    else {
+      assert.equal(change, 'result');
+      const core = JSON.parse(responses[0].envelope);
+      delete core.checksum;
+      core.resultCode = 'result.changed';
+      core.responseJson = JSON.stringify({ ok: true, resultCode: core.resultCode });
+      responses[0].envelope = canonicalJson({ ...core, checksum: digest('original-response-observation', core) });
+    }
+  }
+  return { ...ports, selected, replace };
+}
+
+for (const change of ['complete request', 'original', 'intent', 'response', 'result', 'quarantine']) {
+  test('V6 ownership requires the same validated history across COMMIT: ' + change, async () => {
+    const { selected, writer, readFunding, controls, trace, replace } = await changingHistory(change);
+    controls.afterCommit = () => { controls.afterCommit = null; replace(); };
+    assert.throws(() => writer(selected), corrupt);
+    assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', 'COMMIT', 'BEGIN', 'ROLLBACK']);
+    assert.deepEqual(custodyScans(trace), [...oneScan, ...oneScan]);
+    assert.equal(trace.at(-1), 'close');
+    // The replacement alone passes every within-snapshot check on a new handle.
+    assert.equal(readFunding(selected).status, 'BOUND');
+  });
+
+  test('V6 stopped reader refuses a changed history before its first lookup: ' + change, async () => {
+    const { selected, readOnly, trace, replace } = await changingHistory(change);
+    const reader = readOnly(selected);
+    try {
+      trace.length = 0;
+      replace();
+      // First ask about the same request ID under the other, unchanged grant.
+      assert.throws(() => reader.getOriginalRecoverySnapshotV6({ ...serviceKey, grantId: 'grant.1' }), corrupt);
+      assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
+      assert.deepEqual(custodyScans(trace), oneScan);
+      assert.throws(() => reader.getOriginalRecoverySnapshotV6(serviceKey),
+        { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_QUARANTINED' });
+    } finally { reader.close(); }
+  });
+}
+
 test('V6 opening requires exactly one committed epoch advance', async () => {
   for (const change of [-1, 1]) {
     const { writer, controls, trace } = await fixture();
@@ -1151,7 +1216,8 @@ test('V6 submission reports only two additional flags from the selected transact
   const { readOnly, trace } = await fixture();
   const { rows } = populateHistory(config, 4, 2);
   rows.original_response_observations.shift();
-  const reader = readOnly(config);
+  const missing = { ...serviceKey, requestId: 'new' };
+  let reader = readOnly(config);
   try {
     const pending = reader.getOriginalRecoverySnapshotV6(serviceKey);
     trace.length = 0;
@@ -1160,9 +1226,13 @@ test('V6 submission reports only two additional flags from the selected transact
     assert.deepEqual(selected, { ...pending, atCapacity: true, otherDispatchPending: false });
     assert.deepEqual(custodyScans(trace), oneScan);
     assert.deepEqual(boundaries(trace), ['BEGIN', 'COMMIT']);
-    const missing = { ...serviceKey, requestId: 'new' };
     assert.equal(reader.getOriginalSubmissionSnapshotV6(missing).otherDispatchPending, true);
     rows.original_dispatch_intents.shift();
+    assert.throws(() => reader.getOriginalSubmissionSnapshotV6(missing), corrupt);
+  } finally { reader.close(); }
+  // Only a fresh reader can start at the new, retained-only state.
+  reader = readOnly(config);
+  try {
     assert.equal(reader.getOriginalSubmissionSnapshotV6(missing).otherDispatchPending, false);
     rows.original_response_observations.at(-1).envelope += ' ';
     assert.throws(() => reader.getOriginalSubmissionSnapshotV6(missing), corrupt);
@@ -1593,6 +1663,34 @@ test('V6 binds the middle snapshot to both funding reads even when the requested
 
 test('V6 readOriginal withholds both a hit and a miss when funding changes between reads',
   () => checkFundingReads('readOriginal'));
+
+test('V6 cannot report a missing or stale first result if custody changes between client reads', async () => {
+  for (const method of ['readOriginal', 'readOriginalRecoveryState']) {
+    for (const changeAfter of [1, 2]) {
+      const { selected, clients, controls, trace, replace } = await changingHistory('complete request');
+      const reader = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(selected));
+      let commits = 0;
+      controls.afterCommit = () => { if (++commits === changeAfter) replace(); };
+      trace.length = 0;
+      try {
+        assert.throws(() => reader[method](serviceKey), custodyUnknown);
+        assert.equal(commits, changeAfter);
+        assert.deepEqual(boundaries(trace), [
+          ...Array.from({ length: changeAfter }, () => ['BEGIN', 'COMMIT']).flat(), 'BEGIN', 'ROLLBACK',
+        ]);
+        const { counts, uncertainty, custodyQuarantine } = reader.snapshot().client.owner;
+        assert.equal(uncertainty.custody, true);
+        assert.equal(counts.dispatchCalls, 0);
+        // The counter tracks calls. The read-only store refuses the latch
+        // before any write transaction and cannot confirm persistence.
+        assert.equal(counts.quarantineWrites, 1);
+        assert.equal(counts.quarantineReadbackConfirmations, 0);
+        assert.equal(custodyQuarantine.status, 'PERSISTENCE_UNKNOWN');
+        assert.deepEqual(files.get(selected.databasePath).rows.original_custody_quarantines, []);
+      } finally { await assert.rejects(reader.close(), childUnknown); }
+    }
+  }
+});
 
 test('V6 withholds a previously observed response that disappears on the next read', async () => {
   const { clients } = await fixture();

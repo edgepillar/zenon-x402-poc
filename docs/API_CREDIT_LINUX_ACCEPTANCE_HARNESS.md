@@ -246,6 +246,14 @@ checkpoint. The writer compares the exact funding envelope with its
 readback before committing. Only a confirmed funding transition updates
 the comparison value. A rollback preserves the previous value.
 
+Taking ownership must also preserve every grant's request history. V6
+compares a private digest of the ordered original, intent, quarantine and
+response checksums before and after the epoch change. A stopped result
+reader compares each scan with its opening digest, even for a key it has
+never read. This catches loss of a complete request or a different valid
+result at the same key without another query. An active writer can still
+append records after opening. No history digest is persisted by this check.
+
 An unexpected change stops the operation and quarantines that handle,
 even if the replacement checkpoint has valid checksums for the same
 payment. The comparison ends at close. Reopening still requires independent
@@ -503,7 +511,7 @@ Run the seven contract suites and the simulated exchange with
 runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
-state, 75 for payer ownership, 35 for ledger ownership, 18 for intake,
+state, 88 for payer ownership, 35 for ledger ownership, 18 for intake,
 5 for spending, 15 for V2 preparation and 71 for SPV commitments.
 The ledger suite runs the issued provider's pricing and receipt callbacks
 for 100 requests and checks replay after the last unit is consumed. It also

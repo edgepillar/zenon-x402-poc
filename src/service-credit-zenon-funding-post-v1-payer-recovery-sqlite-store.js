@@ -302,8 +302,13 @@ function appendCustodyKey(keys, original) {
 
 function validateCustodyRows(database, config, current, {
   captureServiceHistory = false, requestKeys = null, selection = null, unobserved = null,
+  compareCustody = false,
 } = {}, headerDigests = null) {
   const policy = validateCustodyPolicy(database, config);
+  // Taking ownership changes only the epoch. A stopped reader expects no
+  // changes. Fold the ordered, validated, fixed-width checksums into one
+  // private digest for these comparisons, with one byte tagging each table.
+  const custodyHash = compareCustody ? createHash('sha256').update('zenon-x402:v6-payer-custody-v1\0') : null;
   const count = database.prepare(
     'SELECT COUNT(*) AS count FROM original_service_requests',
   ).get()?.count;
@@ -319,8 +324,10 @@ function validateCustodyRows(database, config, current, {
   // bounded links local to this validation, including for a writable owner.
   // Live reads outside a transaction still fetch each dependency afresh.
   const links = dispatchIntentEnabled(config) && database.isTransaction === true ? new Map() : null;
+  const scan = { links, headerDigests, custodyHash, selection, captureServiceHistory };
   for (const row of rows) {
     const original = custodyRecordFromRow(row, current, config);
+    custodyHash?.update('O' + original.checksum);
     if (requestKeys !== null) appendCustodyKey(requestKeys, original);
     if (links !== null) {
       const key = custodyLinkKey(original);
@@ -328,7 +335,7 @@ function validateCustodyRows(database, config, current, {
       links.set(key, { original, intent: null });
     }
   }
-  if (dispatchIntentEnabled(config)) validateDispatchIntentRows(database, config, current, policy, links, headerDigests);
+  if (dispatchIntentEnabled(config)) validateDispatchIntentRows(database, config, current, policy, scan);
   // Keep only the requested pair before the response scan consumes its link.
   // No selected record is released until the rest of the database validates.
   if (selection !== null) {
@@ -342,9 +349,9 @@ function validateCustodyRows(database, config, current, {
     }
   }
   const quarantineCount = custodyQuarantineEnabled(config)
-    ? validateCustodyQuarantines(database, config, current, policy, selection, headerDigests) : 0;
+    ? validateCustodyQuarantines(database, config, current, policy, scan) : 0;
   const responses = responseObservationEnabled(config)
-    ? validateResponseObservations(database, config, current, policy, captureServiceHistory, links, selection) : null;
+    ? validateResponseObservations(database, config, current, policy, scan) : null;
   if (unobserved !== null) {
     if (links === null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
     // Linked responses removed their pairs. The remaining entries retain
@@ -353,7 +360,7 @@ function validateCustodyRows(database, config, current, {
       if (intent !== null && original.grantId === unobserved.grantId) appendCustodyKey(unobserved.keys, original);
     }
   }
-  return { count, quarantineCount, responses };
+  return { count, quarantineCount, responses, custodyDigest: custodyHash?.digest('hex') };
 }
 
 
@@ -437,7 +444,9 @@ function responseObservationForRow(row, database, config, current, captureServic
   } catch { fail(code); }
 }
 
-function validateResponseObservations(database, config, current, policy, captureServiceHistory, links, selection) {
+function validateResponseObservations(database, config, current, policy, {
+  captureServiceHistory, links, selection, custodyHash,
+}) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   const count = database.prepare('SELECT COUNT(*) AS count FROM original_response_observations').get()?.count;
   if (!Number.isSafeInteger(count) || count < 0 || count > policy.maxRequests
@@ -449,6 +458,7 @@ function validateResponseObservations(database, config, current, policy, capture
   const history = captureServiceHistory ? [] : null;
   for (const row of rows) {
     const observed = responseObservationForRow(row, database, config, current, captureServiceHistory, links);
+    custodyHash?.update('R' + observed.checksum);
     if (captureServiceHistory) history.push(observed);
     else if (selection !== null && selection.key.grantId === observed.grantId
         && selection.key.requestId === observed.requestId) selection.response = observed;
@@ -495,7 +505,7 @@ function custodyQuarantineForRow(row, current, config, headerDigests) {
   } catch { fail(code); }
 }
 
-function validateCustodyQuarantines(database, config, current, policy, selection, headerDigests) {
+function validateCustodyQuarantines(database, config, current, policy, { selection, headerDigests, custodyHash }) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   const count = database.prepare('SELECT COUNT(*) AS count FROM original_custody_quarantines').get()?.count;
   if (!Number.isSafeInteger(count) || count < 0 || count > policy.maxRequests
@@ -506,6 +516,7 @@ function validateCustodyQuarantines(database, config, current, policy, selection
   if (rows.length !== count) fail(code);
   for (const row of rows) {
     const record = custodyQuarantineForRow(row, current, config, headerDigests);
+    custodyHash?.update('Q' + record.checksum);
     if (selection !== null && selection.key.grantId === record.grantId) selection.quarantine = record;
   }
   return count;
@@ -545,7 +556,7 @@ function dispatchIntentForRow(row, database, config, current, links = null, bind
     return expected;
   } catch { fail(code); }
 }
-function validateDispatchIntentRows(database, config, current, policy, links, headerDigests) {
+function validateDispatchIntentRows(database, config, current, policy, { links, headerDigests, custodyHash }) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   const count = database.prepare('SELECT COUNT(*) AS count FROM original_dispatch_intents').get()?.count;
   if (!Number.isSafeInteger(count) || count < 0 || count > policy.maxRequests
@@ -558,7 +569,10 @@ function validateDispatchIntentRows(database, config, current, policy, links, he
     // The policy was freshly read and checked against configuration in this
     // scan. Share only this scan's binding while rebuilding each intent.
     const binding = dispatchIntentBinding(current, policy, headerDigests);
-    for (const row of rows) dispatchIntentForRow(row, database, config, current, links, binding);
+    for (const row of rows) {
+      const intent = dispatchIntentForRow(row, database, config, current, links, binding);
+      custodyHash?.update('I' + intent.checksum);
+    }
   }
   return count;
 }
@@ -1194,7 +1208,8 @@ function validateDatabase(database, config, options = {}) {
       requests: Object.freeze(custody.responses.map(row => row.request)),
     });
   }
-  return { ownerEpoch: meta[0].owner_epoch, current, serializedCheckpoint, serviceRecordsAbsent, count: custody?.count };
+  return { ownerEpoch: meta[0].owner_epoch, current, serializedCheckpoint, serviceRecordsAbsent,
+    count: custody?.count, custodyDigest: custody?.custodyDigest };
 }
 
 function runV6ReadTransaction(database, read) {
@@ -1303,6 +1318,7 @@ function openDatabase(config, identity, creating, storeAdmission = null) {
     validateConnection(database);
     const v6 = originalPaymentCheckpointEnabled(config);
     let witness = v6 ? v6OwnerWitness(1, null, null) : null;
+    let openingCustody;
     if (creating) {
       database.exec(`PRAGMA application_id = ${APPLICATION_ID}`);
       database.exec(`PRAGMA user_version = ${databaseVersion(config)}`);
@@ -1327,7 +1343,8 @@ function openDatabase(config, identity, creating, storeAdmission = null) {
         );
       }
     } else {
-      const prior = validateDatabase(database, config);
+      const prior = validateDatabase(database, config, { compareCustody: v6 });
+      openingCustody = prior.custodyDigest;
       if (v6) witness = v6OwnerWitness(prior.ownerEpoch + 1, prior.current, prior.serializedCheckpoint);
     }
     apiCreditStoreStage(storeAdmission, 'EPOCH_ENTRY', config, database);
@@ -1344,8 +1361,9 @@ function openDatabase(config, identity, creating, storeAdmission = null) {
     // Read the committed owner and custody history in a fresh snapshot.
     if (v6) {
       runV6ReadTransaction(database, () => {
-        const committed = validateDatabase(database, config);
-        if (v6OwnerWitness(committed.ownerEpoch, committed.current, committed.serializedCheckpoint) !== witness) {
+        const committed = validateDatabase(database, config, { compareCustody: !creating });
+        if ((!creating && committed.custodyDigest !== openingCustody)
+            || v6OwnerWitness(committed.ownerEpoch, committed.current, committed.serializedCheckpoint) !== witness) {
           fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
         }
       });
@@ -1935,11 +1953,12 @@ export class ZenonFundingPayerRecoverySqliteStore {
 
   #validateDispatchProfile(options) {
     try {
-      const { ownerEpoch, current, count, serializedCheckpoint } = validateDatabase(
-        this.#database, this.#configuration, options,
+      const { ownerEpoch, current, count, serializedCheckpoint, custodyDigest } = validateDatabase(
+        this.#database, this.#configuration, this.#inspection === null ? options : { ...options, compareCustody: true },
       );
       if (originalPaymentCheckpointEnabled(this.#configuration)
-          && v6OwnerWitness(ownerEpoch, current, serializedCheckpoint) !== this.#v6Witness) {
+          && (v6OwnerWitness(ownerEpoch, current, serializedCheckpoint) !== this.#v6Witness
+            || (this.#inspection !== null && custodyDigest !== this.#inspection.custodyDigest))) {
         fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
       }
       // Only the current operation can use this pre-mutation observation.
@@ -2376,6 +2395,7 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
       database.exec('PRAGMA trusted_schema = OFF');
       const observation = runV6ReadTransaction(database, () => validateDatabase(database, config, {
         captureServiceHistory: inspection === 'SERVICE_HISTORY',
+        compareCustody: inspection === 'RECORDED_RESULT',
       }));
       requireV6ReadIdentity(config, identity, journal);
       if (inspection !== 'RECORDED_RESULT') {
@@ -2393,7 +2413,8 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
         });
       }
       return new ZenonFundingPayerRecoverySqliteStore(config, database, identity, hooks,
-        { journal }, v6OwnerWitness(observation.ownerEpoch, observation.current, observation.serializedCheckpoint));
+        { journal, custodyDigest: observation.custodyDigest },
+        v6OwnerWitness(observation.ownerEpoch, observation.current, observation.serializedCheckpoint));
     }
     const opened = openDatabase(config, identity, creating, storeAdmission);
     database = opened.database;
