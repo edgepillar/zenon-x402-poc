@@ -34,8 +34,8 @@ const backend = {
     sameProcessObservationOnly: true, currentAuthority: 'NOT_ESTABLISHED', authority: 'NONE' },
 };
 
-function declaredClient({ version, result }, seen) {
-  async function observe() { seen.operations++; return Object.freeze(result); }
+function declaredClient({ version, result, respond }, seen) {
+  function observe() { seen.operations++; return respond ? respond() : Promise.resolve(Object.freeze(result)); }
   function unexpected() { assert.fail('unexpected operation'); }
   return Object.freeze({
     prepareOriginalFunding: unexpected, commitOriginalFunding: unexpected, submitOriginalFunding: observe,
@@ -59,7 +59,7 @@ function exchange(selection, onWrite) {
       lifecycle: seen.channelStops ? 'CLOSED' : 'OPEN', held: false, reading: false, writing: false }),
     async close() { seen.channelStops++; },
   });
-  const session = create({ client, channel, limits: {} });
+  const session = create({ client, channel, limits: selection.limits ?? {} });
   return { session, seen, run: runBuyerOriginalCommandHost(session) };
 }
 
@@ -84,7 +84,82 @@ for (const [name, selection] of [
     assert.equal(runBuyerOriginalCommandHost(session), run);
     assert.deepEqual([seen.reads, seen.operations, seen.writes, seen.clientStops, seen.channelStops], [1, 1, 1, 1, 1]);
   });
+
+  test(name + ' reports missing operation evidence before any reply write', async () => {
+    for (const respond of [
+      () => { throw Error('declared refusal'); },
+      () => Promise.reject(Error('declared loss')),
+      () => selection.result,
+      () => Promise.resolve(Object.freeze({})),
+    ]) {
+      const { session, seen, run } = exchange({ ...selection, respond }, () => assert.fail('unexpected reply'));
+      const report = await run;
+      const submitted = selection.operation === 'submitFunding';
+      assert.equal(report.fundingOutcomeUnknown, submitted);
+      assert.equal(report.recoveryOutcomeUnknown, !submitted);
+      assert.equal(report.outputOutcomeUnknown, true);
+      assert.equal(report.status, 'OUTCOME_UNKNOWN');
+      assert.equal(report.exitCode, 3);
+      assert.equal(report.ownersClosedObserved, true);
+      assert.equal(report.sessionHeld, true);
+      assert.equal(report.localWriteCallbackCompleted, false);
+      assert.equal(session.retainedResult(), null);
+      assert.equal(runBuyerOriginalCommandHost(session), run);
+      assert.deepEqual([seen.reads, seen.operations, seen.writes, seen.clientStops, seen.channelStops], [1, 1, 0, 1, 1]);
+    }
+  });
 }
+
+test('closing a pending submission records uncertainty before a late BOUND reply', async () => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const { session, run, seen } = exchange({ ...funding, respond() { entered.resolve(); return release.promise; } },
+    () => assert.fail('late write'));
+  await entered.promise;
+  const stop = session.close();
+  const interrupted = session.inspect();
+  release.resolve(Object.freeze({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND' }));
+  await assert.rejects(stop);
+  const report = await run;
+  assert.equal(interrupted.fundingOutcomeUnknown, true);
+  assert.equal(interrupted.outputOutcomeUnknown, true);
+  assert.equal(report.fundingOutcomeUnknown, true);
+  assert.equal(report.recoveryOutcomeUnknown, false);
+  assert.equal(report.exitCode, 3);
+  assert.equal(session.retainedResult().writeCallbackCompleted, false);
+  assert.deepEqual([seen.operations, seen.writes, seen.clientStops, seen.channelStops], [1, 0, 1, 1]);
+});
+
+test('a recovery timeout stays unresolved when an observation arrives after shutdown', async () => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const { session, run, seen } = exchange({ ...recovery, limits: { closeWaitMs: 20 },
+    respond() { entered.resolve(); return release.promise; } }, () => assert.fail('late write'));
+  await entered.promise;
+  await assert.rejects(session.close());
+  const report = await run;
+  release.resolve(Object.freeze({ ...recovery.result, recordPresent: true, reconciliationRequired: false }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(report.exitCode, 4);
+  assert.equal(report.ownersClosedObserved, false);
+  assert.equal(report.recoveryOutcomeUnknown, true);
+  assert.equal(report.fundingOutcomeUnknown, false);
+  assert.equal(report.outputOutcomeUnknown, true);
+  assert.equal(report.retainedResult, false);
+  assert.equal(session.inspect().executionDone, true);
+  assert.equal(session.inspect().recoveryOutcomeUnknown, true);
+  assert.equal(session.retainedResult().writeCallbackCompleted, false);
+  assert.equal(await runBuyerOriginalCommandHost(session), report);
+  assert.deepEqual([seen.operations, seen.writes, seen.clientStops, seen.channelStops], [1, 0, 1, 1]);
+});
+
+test('a refused input cannot create funding or recovery uncertainty', async () => {
+  const { run, seen } = exchange({ ...funding, encode: () => '{bad}\n' }, () => assert.fail('unexpected write'));
+  const report = await run;
+  assert.equal(report.exitCode, 1);
+  assert.equal(report.fundingOutcomeUnknown, false);
+  assert.equal(report.recoveryOutcomeUnknown, false);
+  assert.equal(report.outputOutcomeUnknown, false);
+  assert.deepEqual([seen.operations, seen.writes], [0, 0]);
+});
 
 test('close during the funding reply keeps both uncertainties after a late write completion', async () => {
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
