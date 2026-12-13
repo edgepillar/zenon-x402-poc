@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `bb44d7cb25b4b3047f1a8fc6391141d8de1fdfb8`.
+pins the buyer and provider catalog inputs at `e9914255f809e2726d1cae133e8c67aa1056fbac`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 861c026905a313aea044fe4ca239a8caf69ddd1a32dd4f63563c2cf82ccbe21c
+  --source-only-sha256 f078387233e4f83505010cdd4491da8501cb002c87ac7705c9b0ea0c7a4b169a
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
