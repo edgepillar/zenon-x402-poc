@@ -148,6 +148,45 @@ for(const mode of ['readback','replay','rebound']){
   }finally{if(root!==r.root)await root.close().catch(()=>{});await r.cleanup();}
  });
 }
+check('response-provenance-full-grant-replays-every-original-after-rebind-without-new-work', async () => {
+  const r = fixture({ requestBudget: 100, nonDp: true });
+  let rebound;
+  try {
+    await r.start();
+    const originals = [];
+    for (let i = 0; i < 100; i++) {
+      const input = r.request('lookup.' + i);
+      const receipt = await r.root.submitOriginal(input);
+      assert.equal(receipt.replayed, false);
+      originals.push({ input, receipt });
+    }
+    const state = JSON.stringify(r.h.model.exportState()), payment = r.h.raw();
+    assert.equal(r.h.model.getGrant(r.h.grant.grantId).availableUnits, 0);
+    r.hydrate();
+    rebound = r.bind();
+    for (const { input, receipt } of originals.reverse()) {
+      const replay = await rebound.submitOriginal(input);
+      assert.deepEqual(replay, { ...receipt, replayed: true, newDispatchRequested: false });
+    }
+
+    // An already returned result must not hide a later gap in local history.
+    const { input } = originals[50];
+    const saved = r.records.get(input.requestId);
+    r.records.set(input.requestId, F({ ...saved, responseObservation: null, responseStatus: 'NOT_OBSERVED' }));
+    await assert.rejects(rebound.submitOriginal(input), { code: 'UNKNOWN' });
+    const view = rebound.inspect().recordedServiceResults;
+    assert.equal(view.held, true);
+    assert.equal(view.replaysReturned, 100);
+    assert.deepEqual([r.h.counts.funding, r.h.counts.grants, r.h.counts.handoffs], [1, 1, 1]);
+    assert.deepEqual([r.submissions, r.reserves, r.begins, r.completes], [100, 100, 100, 100]);
+    assert.equal(JSON.stringify(r.h.model.exportState()), state);
+    assert.equal(r.h.raw(), payment);
+  } finally {
+    if (rebound) await rebound.close().catch(() => {});
+    await r.cleanup();
+  }
+});
+
 check('response-provenance-owner-payment-change-during-empty-lookup-prevents-dispatch',async()=>{
  let changed=false;
  const r=fixture({onRead(value){changed=true;return value;},wrapDeclaredApplication(_s,app){
