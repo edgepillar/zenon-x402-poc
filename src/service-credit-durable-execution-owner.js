@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { types as utilTypes } from 'node:util';
-import { createServiceCreditExecutionRevisionOwner } from './service-credit-execution-revision-owner.js';
+import { createServiceCreditExecutionPreparationOwner } from './service-credit-execution-revision-owner.js';
 
 import {
   ServiceCreditSqliteStore,
@@ -138,7 +138,6 @@ const ABORT_REASON = 'SERVICE_CREDIT_DURABLE_EXECUTION_OUTCOME_UNKNOWN';
 
 const STORE_METHOD_NAMES = OBJECT_FREEZE([
   'getDurableExecutionSnapshot',
-  'claimDurableExecutionOwnership',
   'prepareDurableExecution',
   'persistDurableExecutionFence',
   'completeDurableExecution',
@@ -581,9 +580,8 @@ export function createDurableServiceCreditExecutionOwner(options) {
     return REFLECT_APPLY(STORE_METHODS[name], store, args);
   }
 
-  const revisionOwner = createServiceCreditExecutionRevisionOwner(OBJECT_FREEZE({
+  const revisionOwner = createServiceCreditExecutionPreparationOwner(OBJECT_FREEZE({
     readSnapshot: OBJECT_FREEZE(() => rawCallStore('getDurableExecutionSnapshot', [])),
-    claim: OBJECT_FREEZE(input => rawCallStore('claimDurableExecutionOwnership', [input])),
     invoke: OBJECT_FREEZE((name, args) => rawCallStore(name, args)),
     knownRefusal: OBJECT_FREEZE(error => {
       if (errorCode(error, ServiceCreditModelError.prototype) !== null) return true;
