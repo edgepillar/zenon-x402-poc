@@ -16,12 +16,13 @@ export async function inspectNativeApiCreditOriginalGrant(profile, requireOpenin
     requireOpening(); const selected = consumeApiCreditOriginalGrantQueryProfile(profile);
     let captured = selected, purchaseSelection = null;
     if (Object.hasOwn(selected, 'storedGrantQueryVersion')) {
-      requireOpening(); const { openOriginalFundingSpendingGrantRecoveryFileOwner } = await import('../original-funding-spending-file-owner.js');
+      requireOpening(); const { openOriginalFundingSpendingInspectionFileOwner } =
+        await import('../original-funding-spending-file-owner.js');
       requireOpening();
       const recovered = resolveApiCreditStoredGrantQueryOwner(F({ profile: selected, requireOpening,
         ports: F({ openFile: F(configuration => {
           requireOpening(); if (configuration.storageProfile.mode !== 'OPEN_EXISTING') throw new TypeError('API_CREDIT_NATIVE_ORIGINAL_GRANT_QUERY');
-          return openOriginalFundingSpendingGrantRecoveryFileOwner(configuration);
+          return openOriginalFundingSpendingInspectionFileOwner(configuration, 'GRANT_RECOVERY_V1');
         }) }) }));
       if(selected.storedGrantQueryVersion===3){captured=recovered.profile;purchaseSelection=recovered.purchaseSelection;}
       else captured=recovered;

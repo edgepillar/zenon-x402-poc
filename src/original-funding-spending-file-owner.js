@@ -5,7 +5,9 @@ import { basename, dirname, join } from 'node:path';
 import { getuid } from 'node:process';
 import { readOwnedSqliteOpenState } from './sqlite-database-open-state.js';
 import { captureOriginalFundingSpendingFileProfile, requireOriginalFundingSpendingFileCapacity } from './original-funding-spending-file-profile.js';
-import { openOriginalFundingSpendingSqliteStore, openOriginalFundingSpendingSignerCustodySqliteStore, openOriginalFundingSpendingSignerContextSqliteStore, openOriginalFundingSpendingGrantRecoverySqliteStore } from './original-funding-spending-sqlite-store.js';
+import { openOriginalFundingSpendingSqliteStore, openOriginalFundingSpendingSignerCustodySqliteStore,
+  openOriginalFundingSpendingSignerContextSqliteStore, openOriginalFundingSpendingGrantRecoverySqliteStore,
+  openOriginalFundingSpendingInspectionSqliteStore } from './original-funding-spending-sqlite-store.js';
 
 const F = Object.freeze, APPLY = Reflect.apply, PROTO = DatabaseSync.prototype;
 const EXEC = PROTO.exec, PREPARE = PROTO.prepare, CLOSE = PROTO.close;
@@ -32,8 +34,24 @@ export function openOriginalFundingSpendingSignerContextFileOwner(configuration)
 export function openOriginalFundingSpendingGrantRecoveryFileOwner(configuration) {
   if (arguments.length !== 1) fail('INPUT'); return openFile(configuration, true, true, true);
 }
-function openFile(configuration, signerCustodyEnabled, signerContextEnabled = false, grantRecoveryEnabled = false) {
+
+export function openOriginalFundingSpendingInspectionFileOwner(configuration, spendingStoreProfile) {
+  if (arguments.length !== 2
+      || (spendingStoreProfile !== 'SIGNER_CONTEXT_V1' && spendingStoreProfile !== 'GRANT_RECOVERY_V1')) fail('INPUT');
+  const grantRecovery = spendingStoreProfile === 'GRANT_RECOVERY_V1';
+  const { backend, signerCustody, grantQueryCustody, assertCurrent, revoke, close, inspect } =
+    openFile(configuration, true, true, grantRecovery, spendingStoreProfile);
+  return F({
+    backend: F({ load: backend.load }),
+    signerCustody: F({ requirePreparationContext: true, readSignerRecord: signerCustody.readSignerRecord }),
+    ...(grantRecovery ? { grantQueryCustody: F({ read: grantQueryCustody.read }) } : {}),
+    assertCurrent, revoke, close, inspect,
+  });
+}
+
+function openFile(configuration, signerCustodyEnabled, signerContextEnabled = false, grantRecoveryEnabled = false, inspectionProfile = null) {
   const c = captureOriginalFundingSpendingFileProfile(configuration), p = c.storageProfile, path = p.databasePath;
+  if (inspectionProfile !== null && p.mode !== 'OPEN_EXISTING') fail('INPUT');
   const key = path, file = basename(path), uid = BigInt(getuid());
   if (OWNERS.has(key) || OWNERS.size >= 16) fail('OWNER_UNAVAILABLE');
   const slot = { database: null, backend: null, phase: 'ADMITTING', fileCreated: false }; OWNERS.set(key, slot);
@@ -84,14 +102,26 @@ function openFile(configuration, signerCustodyEnabled, signerContextEnabled = fa
       finally { closeSync(fd); }
     } else fileIdentity = identity(checkedFile(file, c.filePolicy.maxDatabaseBytes, true));
     guard();
+    // Retained-history readers must also refuse automatic journal recovery.
     db = new DatabaseSync(path, { enableForeignKeyConstraints: true, enableDoubleQuotedStringLiterals: false,
-      allowExtension: false, timeout: 0, defensive: true }); slot.database = db;
+      allowExtension: false, timeout: 0, defensive: true, readOnly: inspectionProfile !== null }); slot.database = db;
     if (p.mode === 'CREATE_NEW') APPLY(EXEC, db, ['PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;']);
     APPLY(EXEC, db, ['PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA ignore_check_constraints=OFF; PRAGMA busy_timeout=0;']);
+    if (inspectionProfile !== null) APPLY(EXEC, db, ['PRAGMA query_only=ON']);
     if (query('PRAGMA page_size').page_size !== 4096) fail('PAGE_PROFILE');
     const cap = c.filePolicy.maxDatabaseBytes / 4096;
-    if (query('PRAGMA page_count').page_count > cap || query('PRAGMA max_page_count=' + cap).max_page_count !== cap) fail('PAGE_PROFILE');
-    store = (grantRecoveryEnabled ? openOriginalFundingSpendingGrantRecoverySqliteStore : signerContextEnabled ? openOriginalFundingSpendingSignerContextSqliteStore : signerCustodyEnabled ? openOriginalFundingSpendingSignerCustodySqliteStore : openOriginalFundingSpendingSqliteStore)(db, p); slot.backend = store;
+    if (query('PRAGMA page_count').page_count > cap
+        || (inspectionProfile === null && query('PRAGMA max_page_count=' + cap).max_page_count !== cap)) fail('PAGE_PROFILE');
+    if (inspectionProfile === null) {
+      const openStore = grantRecoveryEnabled ? openOriginalFundingSpendingGrantRecoverySqliteStore
+        : signerContextEnabled ? openOriginalFundingSpendingSignerContextSqliteStore
+          : signerCustodyEnabled ? openOriginalFundingSpendingSignerCustodySqliteStore
+            : openOriginalFundingSpendingSqliteStore;
+      store = openStore(db, p);
+    } else {
+      store = openOriginalFundingSpendingInspectionSqliteStore(db, p, inspectionProfile);
+    }
+    slot.backend = store;
     guard(); slot.phase = 'OPEN';
     if (p.mode === 'CREATE_NEW') {
       const fd = openSync(c.allowedRoot, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -114,8 +144,7 @@ function openFile(configuration, signerCustodyEnabled, signerContextEnabled = fa
     compareAndSwap(account, expected, proposed) { if (arguments.length !== 3) fail('INPUT'); return operation('compareAndSwap', [account, expected, proposed]); } });
   function assertCurrent() {
     if (arguments.length !== 0) fail('INPUT');
-    // The real store validates owner epoch/revision inside BEGIN IMMEDIATE.
-    // SPENT is not permission for a stale worker to keep dispatching services.
+    // Validate the selected owner epoch and revision before the caller acts.
     operation('load', [p.policy.accountId]);
   }
   function revoke() {

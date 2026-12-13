@@ -65,8 +65,9 @@ retry. A local close observation is not OS physical-release acceptance.
 The same flag accepts `originalGrantQueryVersion: 2`, an explicit existing
 `spendingFile` profile and eight `expectedOriginal` fields, including an
 independently retained SHA-256 of the complete ready-profile text. The record
-cannot select its own trusted CA, origin or budgets. One known custody owner
-must close before the unchanged one-query transport can open. An unobservable
+cannot select its own trusted CA, origin or budgets. The four-table inspection
+owner reads the stored query without taking a writer reservation. The same
+owner must close before the one-query transport can open. An unobservable
 file operation stays HELD without a competing closer or query. See the
 [stored-profile contract](STORED_GRANT_QUERY_RECOVERY.md) for the exact shape,
 limits, independent trust inputs and refusal semantics.
@@ -88,7 +89,7 @@ open. Prior native evidence keeps its original source/runtime binding.
 
 The same `--funding-grant-query-fd` entry accepts explicit `originalGrantQueryVersion: 3`. Its canonical envelope has `spendingFile`, `expectedOriginal`, `originalPayment` and `purchaseExpectationJson`. The original payment contains `resourceUrl`, `serializedCheckpoint` and independent `expectedPins`; retain these outside the row being read. Purchase JSON uses the existing fixed-product contract. The version-three envelope is at most 32768 UTF-8 bytes; generic stored version two keeps its existing 16384-byte bound and ready version one keeps its contract. No implicit upgrade or missing-field default exists.
 
-The decoder compares purchase terms with the exact original funding challenge, independently pinned payment/checkpoint digests and selected spending account before any opener. The same existing four-table spending owner is then selected with OPEN_EXISTING and its existing owner token, free-space floor and file policy. The selection is claimed before opening callbacks, so reentry cannot borrow it twice. The independently retained full ready-profile digest still binds CA, origin, proof and deadlines before row-supplied transport data is used. Purchase comparison cannot replace that digest.
+The decoder compares purchase terms with the exact original funding challenge, independently pinned payment/checkpoint digests and selected spending account before any opener. It uses the same four-table inspection owner with OPEN_EXISTING and its existing owner token, free-space floor and file policy. The selection is claimed before opening callbacks, so reentry cannot borrow it twice. The independently retained full ready-profile digest binds CA, origin, proof and deadlines before row-supplied transport data is used.
 
 The retained ready profile must match the same exact original bytes/pins, offer/version, holder, capability and funding commitment. The known original file must revoke and close under its existing protocol before the one existing query transport opens. The query must observe its existing close contract before output is compared with the independent purchase. A recorded grant must retain the exact purchased total units and absolute expiry. There is no clock default, expiry refresh, schema change, store migration, new signer/proof, payment or automatic retry.
 

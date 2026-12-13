@@ -31,9 +31,13 @@ not be learned from the custody row being checked. The four original record
 pins alone do not authenticate a replacement CA or new transport policy.
 
 `api-credit-stored-grant-query-profile.js` captures the closed input before file
-entry. `api-credit-stored-grant-query-owner.js` requests one named file owner,
-checks its current state, reads one original record and checks the current
-owner again. The actual record projection matches the four original pins.
+entry. Stored versions two and three use the four-table inspection owner.
+It validates the selected epoch and reads in deferred SQLite transactions
+on a read-only connection with `query_only` enabled. A journal requiring
+rollback recovery stops the read before the HTTPS transport can open.
+The grant-query owner checks the file owner
+before and after reading one original record. The record projection matches
+the four original pins.
 The independently supplied full-profile hash must then match before the
 retained ready profile can select transport configuration. The funding URL,
 transaction, request, checkpoint/query digests and holder/network/asset/payee
