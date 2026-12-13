@@ -66,6 +66,126 @@ for (const [index, phase] of ['prepared', 'fenced', 'unknown'].entries()) {
   });
 }
 
+for (const [index, [cut, status, requestState, balance]] of [
+  ['prepareDurableExecution', 'NOT_INVOKED', 'FAILED_RELEASED', [125, 0, 0]],
+  ['persistDurableExecutionFence', 'OUTCOME_UNKNOWN', 'OUTCOME_UNKNOWN', [124, 1, 0]],
+  ['completeDurableExecution', 'CACHED_SUCCESS', 'SUCCEEDED', [124, 0, 1]],
+].entries()) {
+  test('losing the receipt after ' + cut + ' preserves the committed original', async t => {
+    let lost = 0;
+    let starts = 0;
+    const { store, config, runInput, calls, trace } = durableStore(t, 275n + BigInt(index), {
+      afterCommit({ operation, changed }) {
+        if (operation === cut && changed) {
+          lost++;
+          throw new Error('simulated receipt loss');
+        }
+      },
+    });
+    const original = runInput(1);
+    const deadlineRuntime = { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} };
+    const execute = () => { starts++; return { resultCode: 'original' }; };
+    const first = createOwner({ store, deadlineRuntime, execute });
+    await assert.rejects(first.run(original), { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' });
+    await assert.rejects(first.run(original), { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' });
+    assert.equal(lost, 1);
+    const completed = status === 'CACHED_SUCCESS';
+    assert.equal(starts, completed ? 1 : 0);
+    await first.close();
+    store.close();
+
+    const reopened = Store.openExisting({ ...config, testHooks: {} });
+    t.after(() => reopened.close());
+    const reader = createOwner({ store: reopened, deadlineRuntime, execute });
+    t.after(() => reader.close());
+    const before = reopened.getDurableLedgerSnapshot();
+    const { revision } = before.ledger;
+    assert.equal(revision, 2 + index);
+    const [record] = before.execution.executionState.executions;
+    const { requestDigest, costUnits, ...input } = record.request;
+    assert.deepEqual(input, original.request);
+    assert.equal(costUnits, 1);
+    assert.equal(requestDigest, before.ledger.state.requests[0].requestDigest);
+    const cachedResult = completed
+      ? { statusCode: 200, contentType: 'application/json', resultCode: 'original' }
+      : null;
+    assert.deepEqual(await reader.run(original), {
+      status: completed ? 'CACHED_SUCCESS' : 'RECOVERY_REQUIRED', cachedResult,
+    });
+    assert.deepEqual(reopened.getDurableLedgerSnapshot(), before);
+
+    const recover = expectedRevision => reopened.recoverDurableExecutionsAfterRestart({ expectedRevision });
+    const recovered = recover(revision);
+    assert.equal(recovered.disposition, completed ? 'UNCHANGED' : 'APPLIED');
+    assert.equal(recovered.noInvocationCount, status === 'NOT_INVOKED' ? 1 : 0);
+    assert.equal(recovered.outcomeUnknownCount, status === 'OUTCOME_UNKNOWN' ? 1 : 0);
+    const after = reopened.getDurableLedgerSnapshot();
+    assert.equal(after.ledger.revision, completed ? revision : revision + 1);
+    assert.equal(after.ledger.state.requests.length, 1);
+    assert.equal(after.ledger.state.requests[0].state, requestState);
+    const [terminal] = after.execution.executionState.executions;
+    assert.equal(terminal.executionId, record.executionId);
+    assert.deepEqual(terminal.request, record.request);
+    const [grant] = after.ledger.state.grants;
+    assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], balance);
+    assert.equal(recover(revision).disposition, completed ? 'UNCHANGED' : 'STALE');
+    assert.equal(recover(after.ledger.revision).disposition, 'UNCHANGED');
+    assert.deepEqual(await reader.run(original), { status, cachedResult });
+    assert.deepEqual(reopened.getDurableLedgerSnapshot(), after);
+    assert.equal(starts, completed ? 1 : 0);
+    assert.equal(calls.price, 1);
+    assert.equal(trace.filter(event => event === 'update').length, after.ledger.revision);
+  });
+}
+
+test('a late callback cannot replace a held result after a peer recovers the fence', async t => {
+  const { store, config, runInput, calls, trace } = durableStore(t, 278n);
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  const pending = Promise.withResolvers();
+  const deadlineRuntime = { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} };
+  let starts = 0;
+  const first = createOwner({
+    store, deadlineRuntime,
+    execute() { starts++; return pending.promise; },
+  });
+  const original = runInput(1);
+  const running = first.run(original);
+  let held;
+  try {
+    assert.equal(starts, 1);
+    const before = peer.getDurableLedgerSnapshot();
+    assert.equal(before.execution.executionState.executions[0].fencePhase, 'MAY_HAVE_STARTED');
+    const recovery = peer.recoverDurableExecutionsAfterRestart({ expectedRevision: before.ledger.revision });
+    assert.equal(recovery.outcomeUnknownCount, 1);
+    held = peer.getDurableLedgerSnapshot();
+    assert.equal(held.ledger.revision, before.ledger.revision + 1);
+    assert.equal(held.ledger.state.requests[0].state, 'OUTCOME_UNKNOWN');
+  } finally {
+    pending.resolve({ resultCode: 'late' });
+  }
+  const unknown = { status: 'OUTCOME_UNKNOWN', cachedResult: null };
+  // A foreign revision retires the previous owner. Only the new reader
+  // can report the outcome recorded by recovery.
+  const retired = { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' };
+  await assert.rejects(running, retired);
+  await assert.rejects(first.run(original), retired);
+  assert.deepEqual(peer.getDurableLedgerSnapshot(), held);
+  await first.close();
+  const reader = createOwner({
+    store: peer, deadlineRuntime,
+    execute() { starts++; return { resultCode: 'unexpected' }; },
+  });
+  t.after(() => reader.close());
+  assert.deepEqual(await reader.run(original), unknown);
+  assert.deepEqual(peer.getDurableLedgerSnapshot(), held);
+  const [grant] = held.ledger.state.grants;
+  assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [124, 1, 0]);
+  assert.equal(starts, 1);
+  assert.equal(calls.price, 1);
+  assert.equal(trace.filter(event => event === 'update').length, 4);
+});
+
 const targetNs = 1_000_000_000n;
 for (const [index, [stage, sample]] of [
   ['schedule', targetNs],
