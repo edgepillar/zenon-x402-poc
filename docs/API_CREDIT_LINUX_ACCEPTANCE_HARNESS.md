@@ -301,6 +301,32 @@ cutpoint has been run, and no new signature is produced by either probe.
 The next application process uses only `--recorded-result-fd`
 and `--output-fd`; it receives no credential or service-command input. Its
 same-original cached response must match the selected first response exactly.
+For a cache hit, the owner checks the dispatch status against the presence
+of a retained intent. When present, it rebuilds that intent from the original
+request, funding revision, selected custody policy and the two encoded headers
+from the independently pinned checkpoint. This check also applies after a
+lost local response. A mismatch stops the funding lookup and withholds the
+result. A cache hit without an intent still requires reconciliation.
+
+Before returning the result, the owner reads the selected grant and offer
+from the same stopped provider handle. This additional deferred read checks
+the full row fingerprint and must match the receipt revision. It selects by
+both the independent payment hash and the original grant ID, then rebuilds
+the funding commitment against the payer's retained challenge. Changes to
+the offer, authority, holder, amount, units or expiry prevent output even
+when the provider receipt is internally consistent. The same check applies
+when the local response is missing. A revoked grant can still describe an
+earlier result. Service authority and chain inclusion remain unverified.
+The two stores still have separate read transactions.
+
+The standalone DATA check in
+`qualification/api-credit-recorded-funding.behavior.mjs` runs the receipt
+and funding reads on one provider handle with in-memory file and database
+ports. It checks a match, a missing local response, a different amount and
+a revision change between reads. Run this file directly with Node and
+SQLite disabled. The Node test runner adds fields to promises that the
+operator contract rejects. This check provides no native storage evidence.
+
 Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete
 provider, payer, spending and signer observations after recovery.
