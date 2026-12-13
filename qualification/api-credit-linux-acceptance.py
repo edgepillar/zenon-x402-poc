@@ -1824,7 +1824,18 @@ def main(mark_stage=lambda _stage: None):
                               "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
         return
     require(available_bytes >= required_bytes)
-    deadline = time.monotonic() + manifest["totalMs"] / 1000
+    started = time.monotonic()
+    deadline = started + manifest["totalMs"] / 1000
+    durations = {}
+    elapsed_us = 0
+
+    def finish_phase(name, now):
+        # Round cumulative offsets so the individual intervals sum to the total.
+        # Admission continues to use the original unrounded deadline.
+        nonlocal elapsed_us
+        offset = round((now - started) * 1_000_000)
+        durations[name] = offset - elapsed_us
+        elapsed_us = offset
 
     def require_funding_admission():
         mark_stage("FUNDING_WINDOW")
@@ -1972,6 +1983,7 @@ def main(mark_stage=lambda _stage: None):
         provider.require_running()
         rpc.require_running()
         admit_startup("BUYER_EXCHANGE")
+        finish_phase("startup", time.monotonic())
         run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
                        commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
                        receipts=receipts, prepare_observer=prepare_observer,
@@ -1980,6 +1992,7 @@ def main(mark_stage=lambda _stage: None):
                 and run["providerObserverPreparedBeforeActivation"] is True
                 and run["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_INDEX]))
         require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
+        finish_phase("buyerExchange", time.monotonic())
         mark_stage("SERVICE_REFUSALS")
         # No further buyer command, credential or economic operation. Three
         # preselected service proof mutations run while this provider is live.
@@ -1996,6 +2009,7 @@ def main(mark_stage=lambda _stage: None):
                 and negative["authority"] == "NONE" and negative["mayDispatchFunding"] is False
                 and negative["additionalGrant"] is False and negative["mayRetry"] is False
                 and negative["physicalRelease"] == "NOT_ESTABLISHED")
+        finish_phase("serviceRefusals", time.monotonic())
         mark_stage("PROVIDER_RPC_CLOSE")
         provider.close()
         rpc_observation = rpc.finish()
@@ -2008,11 +2022,13 @@ def main(mark_stage=lambda _stage: None):
             rpc.dispose()
     mark_stage("LEDGER_BEFORE")
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
+    finish_phase("providerAndRpcClose", time.monotonic())
     selected_files = recovery_file_identities(recovery_files)
     before = ledger_stage(node, repo, outdir, probes["ledger-before"], deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
     receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
     require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
+    finish_phase("ledgerBefore", time.monotonic())
     mark_stage("RECOVERY")
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
@@ -2021,12 +2037,17 @@ def main(mark_stage=lambda _stage: None):
                         [receipt_reply(data["recoveryReply"], receipts[0])], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
     require(recovery_file_identities(recovery_files) == selected_files)
+    finish_phase("recovery", time.monotonic())
     mark_stage("LEDGER_AFTER")
     after = ledger_stage(node, repo, outdir, probes["ledger-after"], deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
-    require(before == after and recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
+    require(before == after and recovery_file_identities(recovery_files) == selected_files)
+    matched = time.monotonic()
+    require(matched < deadline)
+    finish_phase("ledgerAfter", matched)
     mark_stage("RESULT")
-    save(outdir / "result.private.json", {"version": 19 if retained_funding else 15, **spv_observation,
+    save(outdir / "result.private.json", {"version": 21 if retained_funding else 20, **spv_observation,
+         "runTimingUs": {**durations, "total": elapsed_us, "remaining": manifest["totalMs"] * 1000 - elapsed_us},
          "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
          "recoveryDatabaseCount": len(recovery_files),
