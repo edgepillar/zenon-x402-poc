@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   createServiceCreditExecutionPreparationOwner,
+  selectServiceCreditExecutionOwnershipClaim,
   selectServiceCreditExecutionPreparation as select,
 } from '../src/service-credit-execution-revision-owner.js';
 import {
@@ -18,7 +19,7 @@ const now = 2_000_000_000_000;
 const digest = char => 'sha256:' + char.repeat(64);
 const policy = { policyId: 'deadline.reference.v1', policyVersion: 1, maxDurationMs: 1000 };
 
-function seed() {
+function seed(capacity = 2) {
   const model = new InMemoryServiceCreditModel({ now: () => now, deriveCost: () => 1 });
   const terms = {
     providerId: 'provider.alpha', serviceId: 'service.lookup', resourceId: 'resource.lookup',
@@ -46,14 +47,14 @@ function seed() {
     },
     envelope: {
       revision: 2, ledgerState: model.exportState(),
-      executionState: createServiceCreditExecutionContract({ ledgerId: 'ledger.mock', policy, capacity: 2 }),
+      executionState: createServiceCreditExecutionContract({ ledgerId: 'ledger.mock', policy, capacity }),
     },
   };
 }
 
 // Serialize two observed revisions in memory. No database or transport is opened.
-function competition() {
-  let { envelope, request } = seed();
+function competition(fixture = seed()) {
+  let { envelope, request } = fixture;
   const effects = { samples: 0, prices: 0, writes: 0 };
   const unresolved = new Error('UNRESOLVED_EXECUTION');
   function invoke(operation, [input]) {
@@ -145,7 +146,7 @@ for (const same of [true, false]) {
 }
 
 test('replay and conflicts precede capacity, including an inspection after a busy write', () => {
-  const { owner, current, input } = competition();
+  const { owner, current, input } = competition(seed(1));
   const writer = owner();
   observe(writer);
   const winner = writer.call('prepareDurableExecution', [input]);
@@ -160,7 +161,7 @@ test('replay and conflicts precede capacity, including an inspection after a bus
 });
 
 test('restoring a completed original returns its committed result without another charge', () => {
-  const { owner, current, input } = competition();
+  const { owner, current, input } = competition(seed(1));
   const writer = owner();
   observe(writer);
   const { execution } = writer.call('prepareDurableExecution', [input]);
@@ -189,13 +190,17 @@ test('restoring a completed original returns its committed result without anothe
   assert.equal(restored.ledgerState.grants[0].heldUnits, 0);
 });
 
-test('a pre-cutover request occupies a ledger slot even with an empty execution history', () => {
-  const { request, envelope } = seed();
+function withReleasedRequest(capacity) {
+  const { request, envelope } = seed(capacity);
   const options = { now: () => now, deriveCost: () => 1 };
   const model = InMemoryServiceCreditModel.fromState(options, envelope.ledgerState);
   model.reserveRequest(request);
   model.releaseBeforeExecution({ grantId: request.grantId, requestId: request.requestId });
-  const snapshot = { ...envelope, ledgerState: model.exportState() };
+  return { request, envelope: { ...envelope, ledgerState: model.exportState() } };
+}
+
+test('a pre-cutover request occupies a ledger slot even with an empty execution history', () => {
+  const { request, envelope: snapshot } = withReleasedRequest(1);
   const input = { expectedRevision: 2, request, selectedDurationMs: 10 };
   const fresh = { ...input, request: { ...request, requestId: 'new' } };
   assert.equal(snapshot.executionState.executions.length, 0);
@@ -205,4 +210,40 @@ test('a pre-cutover request occupies a ledger slot even with an empty execution 
   }
   assert.equal(select(snapshot, fresh, 2, true), null);
   assert.equal(select(snapshot, fresh, 2, false).disposition, 'FRESH');
+});
+
+test('a separate ownership claim cannot free a slot occupied before cutover', () => {
+  const { request, envelope } = withReleasedRequest(1);
+  const claim = selectServiceCreditExecutionOwnershipClaim(Object.freeze(envelope), envelope.revision);
+  assert.equal(claim.disposition, 'APPLIED');
+  const claimed = {
+    revision: claim.nextRevision, ledgerState: claim.ledgerState, executionState: claim.executionState,
+  };
+  const input = {
+    expectedRevision: envelope.revision, request: { ...request, requestId: 'later' }, selectedDurationMs: 10,
+  };
+  assert.equal(select(claimed, input, 1, false).disposition, 'STALE');
+  assert.deepEqual(select(claimed, { ...input, expectedRevision: claim.nextRevision }, 1, false), {
+    disposition: 'REFUSED', code: 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED',
+  });
+  assert.equal(claimed.ledgerState.grants[0].availableUnits, 1);
+  assert.equal(claimed.ledgerState.requests.length, 1);
+});
+
+test('a replay finds its execution at a different index from its ledger request', () => {
+  const fixture = withReleasedRequest(2);
+  const { owner, current, input } = competition(fixture);
+  const writer = owner();
+  observe(writer);
+  const next = { ...input, request: { ...input.request, requestId: 'second' } };
+  const winner = writer.call('prepareDurableExecution', [next]);
+  const snapshot = current();
+  assert.equal(snapshot.ledgerState.requests[1].requestId, 'second');
+  assert.equal(snapshot.executionState.executions[0].request.requestId, 'second');
+  for (const inspectOnly of [true, false]) {
+    const choose = request => select(snapshot, { ...input, request, expectedRevision: snapshot.revision }, 2, inspectOnly);
+    assert.deepEqual(choose(next.request), { ...winner, disposition: 'UNCHANGED' });
+    assert.equal(choose(input.request).code, 'SERVICE_CREDIT_STORE_EXECUTION_INVALID_TRANSITION');
+    assert.equal(choose({ ...input.request, requestId: 'third' }).code, 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
+  }
 });

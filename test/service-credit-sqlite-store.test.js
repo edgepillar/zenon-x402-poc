@@ -27,6 +27,7 @@ import {
 } from '../src/service-credit-sqlite-store.js';
 import {
   GRANT_LIFECYCLE,
+  InMemoryServiceCreditModel,
   REQUEST_STATE,
   SERVICE_CREDIT_ACTIVATION_VERSION,
   SERVICE_CREDIT_MODEL_VERSION,
@@ -2248,12 +2249,20 @@ test('durable prepare, fence, completion, replay, and public projection converge
     capacity: 8,
   });
   const input = request(activeGrant.grantId);
+  // Each transaction hydrates its input. Only a changed ledger needs
+  // a second hydration to verify that the new balances can be restored.
+  const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
+  function expectRestores(count) {
+    assert.equal(restores.callCount(), count);
+    restores.resetCalls();
+  }
   const callsBeforePrepare = clockCalls;
   const prepared = store.prepareDurableExecution({
     expectedRevision: initialized.revision,
     request: input,
     selectedDurationMs: 1_000,
   });
+  expectRestores(2);
   assert.equal(prepared.disposition, 'APPLIED');
   assert.equal(prepared.request.state, REQUEST_STATE.EXECUTING);
   assert.equal(prepared.execution.fencePhase, 'PREPARED');
@@ -2264,6 +2273,7 @@ test('durable prepare, fence, completion, replay, and public projection converge
     expectedRevision: prepared.revision,
     executionId: prepared.execution.executionId,
   });
+  expectRestores(1);
   assert.equal(fenced.disposition, 'APPLIED');
   assert.equal(fenced.execution.fencePhase, 'MAY_HAVE_STARTED');
   assert.equal(fenced.execution.terminalClassification, 'NONE');
@@ -2274,6 +2284,7 @@ test('durable prepare, fence, completion, replay, and public projection converge
     executionId: fenced.execution.executionId,
     cachedResult: result(),
   });
+  expectRestores(2);
   assert.equal(completed.disposition, 'APPLIED');
   assert.equal(completed.winner, 'SUCCEEDED');
   assert.equal(completed.completionWallClockNowMs, now);
@@ -2285,6 +2296,7 @@ test('durable prepare, fence, completion, replay, and public projection converge
     executionId: completed.execution.executionId,
     cachedResult: result(),
   });
+  expectRestores(1);
   assert.equal(replay.disposition, 'UNCHANGED');
   assert.equal(replay.winner, 'SUCCEEDED');
   assert.equal(replay.completionWallClockNowMs, null);
@@ -2294,6 +2306,7 @@ test('durable prepare, fence, completion, replay, and public projection converge
     request: input,
     selectedDurationMs: 1_000,
   });
+  expectRestores(1);
   assert.equal(requestReplay.disposition, 'UNCHANGED');
   assert.equal(requestReplay.execution.terminalClassification, 'SUCCEEDED');
   assert.equal(clockCalls, callsBeforePrepare + 3);
