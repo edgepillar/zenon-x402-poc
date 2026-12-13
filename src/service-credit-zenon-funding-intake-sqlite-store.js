@@ -13,6 +13,7 @@ import {
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { types as utilTypes } from 'node:util';
+import { readOwnedSqliteOpenState } from './sqlite-database-open-state.js';
 import { paymentIntentDigest } from './canonical.js';
 import {
   MAX_X402_HEADER_ENCODED_BYTES,
@@ -38,6 +39,7 @@ const INITIAL_DATABASE_USER_VERSION = 1;
 const RETAINED_PAYMENT_DATABASE_USER_VERSION = 2;
 const MAX_CHALLENGES = 16;
 const MAX_RECORD_BYTES = 64 * 1024;
+const INTAKE_FILE_HOLDS = new Set();
 const MAX_NODES = 4096;
 const MAX_DEPTH = 24;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -373,12 +375,48 @@ function sameFile(left, right) {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
-function inspectFile(configuration, expected, creating = false) {
+function requireNoIntakeFileHold(config, identity) {
+  for (const hold of INTAKE_FILE_HOLDS) {
+    if (hold.databasePath === config.databasePath || (identity && sameFile(identity, hold.identity))) {
+      fail('ZENON_FUNDING_INTAKE_STORE_QUARANTINED');
+    }
+  }
+}
+
+function confirmIntakeClose(database) {
+  return database.close() === undefined
+    && readOwnedSqliteOpenState(database, DatabaseSync.prototype) === false;
+}
+
+function closeStoppedIntakeInspection(database, inspection) {
+  try {
+    if (database.isTransaction === true) database.exec('ROLLBACK');
+    if (database.isTransaction === false && confirmIntakeClose(database)) return;
+  } catch {}
+  // Keep the acquired handle reachable. Another opener or close would lose
+  // the only known ownership record for this uncertain connection.
+  inspection.heldDatabase = database;
+  fail('ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED');
+}
+
+function closeWritableIntake(config, identity, database) {
+  const hold = { databasePath: config.databasePath, identity, heldDatabase: database };
+  INTAKE_FILE_HOLDS.add(hold);
+  try {
+    if (confirmIntakeClose(database)) {
+      INTAKE_FILE_HOLDS.delete(hold);
+      return;
+    }
+  } catch {}
+  fail('ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED');
+}
+
+function inspectFile(configuration, expected, rejectSidecars = false) {
   try {
     privateRoot(configuration.allowedRoot);
     for (const entry of readdirSync(configuration.allowedRoot)) {
       if (!entry.startsWith(`${basename(configuration.databasePath)}-`)) continue;
-      if (creating || entry !== `${basename(configuration.databasePath)}-journal`) {
+      if (rejectSidecars || entry !== `${basename(configuration.databasePath)}-journal`) {
         fail('ZENON_FUNDING_INTAKE_STORE_UNEXPECTED_SIDECAR');
       }
       if (!safeFile(lstatSync(join(configuration.allowedRoot, entry), { bigint: true }))) {
@@ -397,6 +435,15 @@ function inspectFile(configuration, expected, creating = false) {
       knownCode(error) ?? 'ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE',
     );
   }
+}
+
+function inspectStoppedFile(config, expected) {
+  const current = inspectFile(config, expected, true);
+  if (expected && (current.size !== expected.size || current.mtimeNs !== expected.mtimeNs
+      || current.ctimeNs !== expected.ctimeNs)) {
+    fail('ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE');
+  }
+  return current;
 }
 
 function configuration(options) {
@@ -469,35 +516,47 @@ function pragmaValue(database, sql, field) {
   return database.prepare(sql).get()?.[field];
 }
 
-function openDatabase(config, identity, creating, officialCustody = false) {
+function openDatabase(config, identity, { creating, officialCustody, inspection = null }) {
+  const readOnly = inspection !== null;
+  const inspect = readOnly ? inspectStoppedFile : inspectFile;
   let database;
   try {
     database = new DatabaseSync(config.databasePath, {
       allowExtension: false,
       enableDoubleQuotedStringLiterals: false,
       enableForeignKeyConstraints: true,
-      readOnly: false,
+      readOnly,
       timeout: 5000,
     });
-    inspectFile(config, identity);
+    inspect(config, identity);
     database.exec('PRAGMA busy_timeout = 5000');
     const journalMode = database.prepare(creating ? 'PRAGMA journal_mode = DELETE' : 'PRAGMA journal_mode').get()?.journal_mode;
     if (journalMode !== 'delete') fail('ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED');
-    database.exec('PRAGMA synchronous = FULL');
+    if (!readOnly) database.exec('PRAGMA synchronous = FULL');
     database.exec('PRAGMA foreign_keys = ON');
     database.exec('PRAGMA trusted_schema = OFF');
     database.exec('PRAGMA recursive_triggers = OFF');
-    if (process.platform === 'darwin') database.exec('PRAGMA fullfsync = ON');
+    if (!readOnly && process.platform === 'darwin') database.exec('PRAGMA fullfsync = ON');
+    if (readOnly) database.exec('PRAGMA query_only = ON');
     if (
       pragmaValue(database, 'PRAGMA journal_mode', 'journal_mode') !== 'delete'
       || pragmaValue(database, 'PRAGMA busy_timeout', 'timeout') !== 5000
-      || pragmaValue(database, 'PRAGMA synchronous', 'synchronous') !== 2
+      || (!readOnly && pragmaValue(database, 'PRAGMA synchronous', 'synchronous') !== 2)
       || pragmaValue(database, 'PRAGMA foreign_keys', 'foreign_keys') !== 1
       || pragmaValue(database, 'PRAGMA trusted_schema', 'trusted_schema') !== 0
       || pragmaValue(database, 'PRAGMA recursive_triggers', 'recursive_triggers') !== 0
-      || (process.platform === 'darwin'
+      || (readOnly && pragmaValue(database, 'PRAGMA query_only', 'query_only') !== 1)
+      || (!readOnly && process.platform === 'darwin'
         && pragmaValue(database, 'PRAGMA fullfsync', 'fullfsync') !== 1)
     ) fail('ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED');
+    if (readOnly) {
+      database.exec('BEGIN');
+      const pageSize = pragmaValue(database, 'PRAGMA page_size', 'page_size');
+      const pages = pragmaValue(database, 'PRAGMA page_count', 'page_count');
+      if (pageSize !== 4096 || !Number.isInteger(pages) || pages < 1 || pages > OFFICIAL_CUSTODY_MAX_PAGES) {
+        fail('ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED');
+      }
+    }
     if (officialCustody && creating) database.exec('PRAGMA page_size = 4096');
     const selectedApplicationId = officialCustody ? OFFICIAL_CUSTODY_APPLICATION_ID : APPLICATION_ID;
     if (creating) {
@@ -532,6 +591,7 @@ function openDatabase(config, identity, creating, officialCustody = false) {
     ) fail('ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED');
     let hasRetainedPayment = false;
     const rows = database.prepare('SELECT * FROM intake_challenges ORDER BY selection_key').all();
+    if (readOnly && rows.length > config.maxChallenges) fail('ZENON_FUNDING_INTAKE_STORE_CORRUPT');
     for (const row of rows) {
       parseRow(row, config.ledgerDomain);
       if (JSON.parse(row.envelope).schemaVersion
@@ -554,16 +614,21 @@ function openDatabase(config, identity, creating, officialCustody = false) {
       }
       // Establish the connection cap only AFTER identifying the selected
       // three-table profile. A refused legacy/foreign file is never rebound.
-      if (pragmaValue(database, 'PRAGMA page_size', 'page_size') !== 4096
+      if (!readOnly && (pragmaValue(database, 'PRAGMA page_size', 'page_size') !== 4096
           || pragmaValue(database, 'PRAGMA page_count', 'page_count') > OFFICIAL_CUSTODY_MAX_PAGES
-          || pragmaValue(database, `PRAGMA max_page_count = ${OFFICIAL_CUSTODY_MAX_PAGES}`, 'max_page_count') !== OFFICIAL_CUSTODY_MAX_PAGES) {
+          || pragmaValue(database, `PRAGMA max_page_count = ${OFFICIAL_CUSTODY_MAX_PAGES}`, 'max_page_count') !== OFFICIAL_CUSTODY_MAX_PAGES)) {
         fail('ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED');
       }
     }
-    inspectFile(config, identity);
+    inspect(config, identity);
     return database;
   } catch (error) {
-    try { database?.close(); } catch {}
+    if (readOnly && database !== undefined) {
+      closeStoppedIntakeInspection(database, inspection);
+      inspectStoppedFile(config, identity);
+    } else if (database !== undefined) {
+      closeWritableIntake(config, identity, database);
+    }
     throw new ZenonFundingIntakeSqliteStoreError(
       knownCode(error) ?? 'ZENON_FUNDING_INTAKE_STORE_OPEN_FAILED',
     );
@@ -630,11 +695,29 @@ function validateOfficialRecord(raw, source) {
   } catch { fail('ZENON_FUNDING_INTAKE_STORE_CORRUPT'); }
 }
 
+function readBoundOfficialRows(database, ledgerDomain) {
+  const rows = database.prepare(`
+    SELECT challenge.*, outcome.record_json AS official_record_json
+    FROM intake_challenges AS challenge
+    LEFT JOIN intake_official_outcomes AS outcome ON outcome.selection_key = challenge.selection_key
+    WHERE challenge.status = 'BOUND'
+    LIMIT 2
+  `).all();
+  if (rows.length === 0) fail('ZENON_FUNDING_INTAKE_STORE_MISSING');
+  if (rows.length !== 1) fail('ZENON_FUNDING_INTAKE_STORE_CONFLICT');
+  const source = rows[0];
+  const row = parseRow(source, ledgerDomain);
+  const outcome = source.official_record_json;
+  if (outcome !== null) validateOfficialRecord(outcome, row);
+  return Object.freeze({ rows: Object.freeze([row]), outcome });
+}
+
 export class ZenonFundingIntakeSqliteStore {
   #configuration;
   #database;
   #identity;
   #closed = false;
+  #closeConfirmed = false;
   #quarantined = false;
   #testHooks;
   #officialCustody;
@@ -661,6 +744,11 @@ export class ZenonFundingIntakeSqliteStore {
       this.#quarantined = true;
       fail('ZENON_FUNDING_INTAKE_STORE_QUARANTINED');
     }
+  }
+
+  #assertCommittedRead() {
+    this.#assertUsable();
+    if (this.#database.isTransaction !== false) fail('ZENON_FUNDING_INTAKE_STORE_REJECTED');
   }
 
   #readWhere(field, value) {
@@ -695,6 +783,21 @@ export class ZenonFundingIntakeSqliteStore {
     }
   }
 
+  /** Read one BOUND challenge with its official outcome in the same snapshot.
+   * This entry is for the fixed single-original recovery profile. */
+  readBoundOfficialSnapshot() {
+    if (arguments.length !== 0) fail('ZENON_FUNDING_INTAKE_STORE_INVALID_INPUT');
+    this.#assertCommittedRead();
+    if (!this.#officialCustody) fail('ZENON_FUNDING_INTAKE_STORE_OFFICIAL_PROFILE_REQUIRED');
+    try {
+      const observed = readBoundOfficialRows(this.#database, this.#configuration.ledgerDomain);
+      this.#assertCommittedRead();
+      return observed;
+    } catch (error) {
+      throw new ZenonFundingIntakeSqliteStoreError(knownCode(error) ?? 'ZENON_FUNDING_INTAKE_STORE_REJECTED');
+    }
+  }
+
   /** New explicit three-table profile only. The returned capabilities borrow
    * this same connection and never authenticate, enter SDK or close it. */
   officialOutcomeCustody(selection) {
@@ -705,13 +808,25 @@ export class ZenonFundingIntakeSqliteStore {
     return Object.freeze({
       read: Object.freeze(function read() {
         if (arguments.length !== 0) fail('ZENON_FUNDING_INTAKE_STORE_INVALID_INPUT');
-        return owner.#write(() => {
-          const source = owner.#database.prepare('SELECT * FROM intake_challenges WHERE selection_key = ?').get(key);
-          if (!source) fail('ZENON_FUNDING_INTAKE_STORE_MISSING');
-          const row = owner.#database.prepare('SELECT record_json FROM intake_official_outcomes WHERE selection_key = ?').get(key);
-          if (!row) return null;
-          validateOfficialRecord(row.record_json, parseRow(source, owner.#configuration.ledgerDomain)); return row.record_json;
-        });
+        owner.#assertCommittedRead();
+        try {
+          // A single SELECT sees the challenge and outcome together without
+          // reserving a writer or running the custody write hooks.
+          const row = owner.#database.prepare(`
+            SELECT challenge.*, outcome.selection_key AS official_selection_key, outcome.record_json AS official_record_json
+            FROM intake_challenges AS challenge
+            LEFT JOIN intake_official_outcomes AS outcome ON outcome.selection_key = challenge.selection_key
+            WHERE challenge.selection_key = ?
+          `).get(key);
+          if (!row) fail('ZENON_FUNDING_INTAKE_STORE_MISSING');
+          if (row.official_selection_key !== null) {
+            validateOfficialRecord(row.official_record_json, parseRow(row, owner.#configuration.ledgerDomain));
+          }
+          owner.#assertCommittedRead();
+          return row.official_record_json;
+        } catch (error) {
+          throw new ZenonFundingIntakeSqliteStoreError(knownCode(error) ?? 'ZENON_FUNDING_INTAKE_STORE_REJECTED');
+        }
       }),
       compareAndSwap: Object.freeze(function compareAndSwap(expected, proposed) {
         if (arguments.length !== 2) fail('ZENON_FUNDING_INTAKE_STORE_INVALID_INPUT');
@@ -848,9 +963,13 @@ export class ZenonFundingIntakeSqliteStore {
   }
 
   close() {
-    if (this.#closed) return;
+    if (this.#closed) {
+      if (!this.#closeConfirmed) fail('ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED');
+      return;
+    }
     this.#closed = true;
-    try { this.#database.close(); } catch { fail('ZENON_FUNDING_INTAKE_STORE_CLOSE_FAILED'); }
+    closeWritableIntake(this.#configuration, this.#identity, this.#database);
+    this.#closeConfirmed = true;
   }
 }
 
@@ -886,11 +1005,13 @@ function open(options, creating, officialCustody = false) {
     || (testHooks.afterCommit !== undefined && typeof testHooks.afterCommit !== 'function')
   )) fail('ZENON_FUNDING_INTAKE_STORE_INVALID_CONFIGURATION');
   const config = configuration(configurationInput);
+  requireNoIntakeFileHold(config);
   const identity = creating ? createFile(config) : inspectFile(config);
-  const database = openDatabase(config, identity, creating, officialCustody);
+  requireNoIntakeFileHold(config, identity);
+  const database = openDatabase(config, identity, { creating, officialCustody });
   if (creating) {
     try { syncParentDirectory(config.allowedRoot); } catch (error) {
-      try { database.close(); } catch {}
+      closeWritableIntake(config, identity, database);
       throw error;
     }
   }
@@ -911,4 +1032,34 @@ export function createZenonFundingIntakeOfficialCustodySqliteStore(options) {
 }
 export function openZenonFundingIntakeOfficialCustodySqliteStore(options) {
   return open(options, false, true);
+}
+
+/** Read one existing, stopped official intake in a single read transaction.
+ * The caller receives the snapshot only after the connection has closed. */
+export function readExistingZenonFundingIntakeOfficialSnapshot(options) {
+  if (arguments.length !== 1) fail('ZENON_FUNDING_INTAKE_STORE_INVALID_INPUT');
+  const config = configuration(options);
+  requireNoIntakeFileHold(config);
+  const identity = inspectStoppedFile(config);
+  requireNoIntakeFileHold(config, identity);
+  const inspection = { databasePath: config.databasePath, identity, heldDatabase: null };
+  INTAKE_FILE_HOLDS.add(inspection);
+  try {
+    const database = openDatabase(config, identity, { creating: false, officialCustody: true, inspection });
+    let observed;
+    let refusal;
+    try {
+      observed = readBoundOfficialRows(database, config.ledgerDomain);
+      database.exec('COMMIT');
+    } catch (error) {
+      refusal = new ZenonFundingIntakeSqliteStoreError(knownCode(error) ?? 'ZENON_FUNDING_INTAKE_STORE_REJECTED');
+    } finally {
+      closeStoppedIntakeInspection(database, inspection);
+    }
+    inspectStoppedFile(config, identity);
+    if (refusal !== undefined) throw refusal;
+    return observed;
+  } finally {
+    if (inspection.heldDatabase === null) INTAKE_FILE_HOLDS.delete(inspection);
+  }
 }
