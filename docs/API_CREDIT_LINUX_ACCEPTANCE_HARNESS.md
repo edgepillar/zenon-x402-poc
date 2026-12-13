@@ -234,7 +234,8 @@ schema. The actual opener also validates its retained signer/grant-query rows;
 the probe has no signing, record-retention or grant-query-write operation.
 
 Four current-owner guards bracket two complete spending loads and one retained
-signer read through the actual same-owned signer/age protocol. Both spending strings
+signer read through the actual same-owned signer/age protocol. That read also
+observes the retained grant query through the same owner. Both spending strings
 must be identical and pass the actual spending-history decoder and journal
 arithmetic. Exactly one SPENT row must bind the same payment ID, accepted
 network/asset/recipient/amount and preparation digest used by the real spending
@@ -248,11 +249,16 @@ Its transaction hash, complete serialized checkpoint and all independent pins
 must equal the independently selected handoff checkpoint and commit pins. No byte or expectation is learned from actual child output or the database. An intent-only, missing,
 foreign or different signed original cannot qualify the clean scenario.
 
-The actual V3 selector and signer/age owner perform the existing read, UTC-day,
-current-owner, revoke and close protocol. A read-only facade records only its
-two bounded journal loads; it forwards original method returns unchanged and
-exposes no CAS, signing or record-retention method. The existing budget verifier
-checks those same bytes after the same known close. Budget and signer share one spending connection.
+Before opening a store, preflight derives the expected grant query record
+and signer history digests from the original payment, checkpoint and full
+query profile in the buyer commit. Both ledger observations must match these
+expectations. Agreement between the two observations alone is insufficient.
+
+The V3 selector and signer owner keep the existing UTC day, current owner,
+revoke and close protocol. The read-only adapter observes the retained
+query after the signer read and before the second spending load. The budget
+and grant query checks use these bytes after a known close. All three
+histories share one spending connection and the adapter exposes no writes.
 The payer history reader uses its own connection and closes first. Throwing or opaque
 reads retain the original protocol's UNKNOWN behavior without a forced close
 or another acquisition.
