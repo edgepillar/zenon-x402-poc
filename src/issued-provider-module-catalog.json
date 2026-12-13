@@ -2511,8 +2511,8 @@
     },
     {
       "path": "src/issued-provider-chain-selection.js",
-      "bytes": 3561,
-      "sha256": "271435d2a6a58bb1d764e546a7ea0d51a902b07c8a42f55e6362594b05169450",
+      "bytes": 4138,
+      "sha256": "b965165e5e672c1c3025a9a78e863c87863699559d207406bd0b1c529be70b40",
       "format": "module"
     },
     {
@@ -2559,8 +2559,8 @@
     },
     {
       "path": "src/issued-provider-native-funding-roles.js",
-      "bytes": 5947,
-      "sha256": "6a7133c9fa8d5245e99321636cc891fef9c43b695d0e8561a0edf4da57d78e09",
+      "bytes": 5952,
+      "sha256": "9c3aa50aca51379822c27ec83d16da27f9e43ff8f1f715aa36ab7ecb0fb63ae5",
       "format": "module"
     },
     {

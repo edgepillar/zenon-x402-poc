@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
+import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
 import { createServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { decodeIssuedProviderJournalSetup } from '../src/issued-provider-journal-setup.js';
 import { decodeIssuedProviderControlCommand } from '../src/issued-provider-operator-control.js';
@@ -90,8 +91,8 @@ export function captureApiCreditProviderAcceptanceSelection(input){
         ||provider.funding.resourceUrl!==run.configuration.storeOptions.resourceUrl)fail();
     const origin=loopbackOrigin(provider.transport.origin);
     if(provider.transport.bind.host!=='127.0.0.1'||provider.transport.bind.port!==Number(origin.port||443))fail();
-    const rpc=new URL(provider.chain.rpcUrl);
-    if(rpc.protocol!=='ws:'||rpc.hostname!=='127.0.0.1'||rpc.username||rpc.password||rpc.search||rpc.hash||rpc.pathname!=='/')fail();
+    const selectedChain = captureIssuedProviderChainSelection(provider.chain, provider.funding.terms.requirement);
+    if (selectedChain.boundRpcUrl !== undefined || selectedChain.environment.ZENON_RPC_URL !== provider.chain.rpcUrl) fail();
     stage='PROVIDER_WIRE_LIMITS';
     const commands=c.commands.trimEnd().split('\n').map(JSON.parse);
     if (!providerWireFits(commands, origin, provider.transport.limits)) fail();

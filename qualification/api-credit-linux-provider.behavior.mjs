@@ -5,6 +5,10 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
+import { createIssuedProviderNativeFundingRoles } from '../src/issued-provider-native-funding-roles.js';
+import { SettlementJournal } from '../src/settlement-journal.js';
+import { ExactZenonFacilitator } from '../src/zenon-payment.js';
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
@@ -24,6 +28,48 @@ function check(id,run){checks.push(F({id,run}));}
 async function fixture(){if(saved===null)saved=await createApiCreditLinuxProviderDataFixture();return {...saved.input};}
 function edit(input,key,change){const value=JSON.parse(input[key]);change(value);input[key]=canonicalJson(value);}
 async function refused(key,change){const input=await fixture();edit(input,key,change);assert.throws(()=>capture(input),/API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/);}
+
+check('historical clean provider selects the reviewed loopback endpoint through its facilitator configuration', async () => {
+  const { providerProfile } = await fixture();
+  const provider = JSON.parse(providerProfile);
+  const requirement = provider.funding.terms.requirement;
+  const selected = captureIssuedProviderChainSelection(provider.chain, requirement);
+  const journal = new SettlementJournal({ ...provider.journal, existingOnly: true });
+  const roles = createIssuedProviderNativeFundingRoles({ chain: provider.chain, requirement,
+    serviceSelection: provider.funding.selection, journal,
+    maximumPendingReconciliations: provider.funding.maxPendingReconciliations,
+    pendingObservationMode: provider.funding.pendingObservationMode, currentGuard: F(() => {}) });
+  assert.equal(roles.official.localFacilitator.rpcUrl, undefined);
+  assert.equal(roles.official.localFacilitator.rpcTimeoutMs, provider.chain.rpcTimeoutMs);
+  assert.equal(roles.remoteChainAuthenticated, false);
+  assert.deepEqual(roles.chainProfile, requirement.extra.zenonChain);
+  roles.close();
+  assert.equal(selected.environment.ZENON_RPC_URL, provider.chain.rpcUrl);
+  assert.equal(selected.boundRpcUrl, undefined);
+  assert.throws(() => new ExactZenonFacilitator({ environment: selected.environment, rpcUrl: selected.rpcUrl,
+    operatorTrustedChainPolicy: selected.operatorTrustedChainPolicy, rpcTimeoutMs: selected.rpcTimeoutMs }),
+  { code: 'operator_trusted_local_devnet_rpc_policy_mismatch' });
+  assert.deepEqual(Object.keys(selected.environment).sort(), ['ZENON_LIVE_ACK', 'ZENON_NETWORK_ID', 'ZENON_RPC_URL']);
+  assert.equal(Object.isFrozen(selected.environment), true);
+});
+
+check('clean provider accepts only its explicit numeric loopback port range', async () => {
+  const provider = JSON.parse((await fixture()).providerProfile);
+  const requirement = provider.funding.terms.requirement;
+  for (const port of [1024, 65535]) {
+    const rpcUrl = 'ws://127.0.0.1:' + port + '/';
+    const other = captureIssuedProviderChainSelection({ ...provider.chain, rpcUrl }, requirement);
+    assert.equal(other.environment.ZENON_RPC_URL, rpcUrl);
+    assert.equal(other.boundRpcUrl, undefined);
+  }
+  for (const rpcUrl of ['wss://rpc.example.invalid/', 'ws://127.0.0.1:1023/', 'ws://127.0.0.1/',
+    'ws://[::1]:35997/', 'ws://127.0.0.1:35997/?', 'ws://127.0.0.1:35997/#']) {
+    await refused('providerProfile', value => { value.chain.rpcUrl = rpcUrl; });
+    const other = captureIssuedProviderChainSelection({ ...provider.chain, rpcUrl }, requirement);
+    assert.equal(other.boundRpcUrl, rpcUrl);
+    assert.equal(Object.hasOwn(other.environment, 'ZENON_RPC_URL'), false);
+  }
+});
 
 check('fixture-proof-selection-covers-the-exact-originals-and-the-grant-query-scope', async () => {
   const input = await fixture();
