@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
+import { canonicalJson } from '../src/canonical.js';
+import {
+  captureOriginalServiceDispatchIntent, captureOriginalServiceRequestCustody,
+  serializeOriginalServiceDispatchIntent, serializeOriginalServiceRequestCustody,
+} from '../src/service-credit-original-request-custody-contract.js';
+import { fundingPostPreparationInputFixture } from '../qualification/dynamic-plasma-funding-post-input.fixture.mjs';
 
 // The payer module receives only in-memory file and database ports.
 const storeLocation = new URL('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js', import.meta.url);
@@ -57,11 +64,13 @@ const policy = {
   serviceResourceUrl: 'https://payer.synthetic.invalid/service-credit/v1/execute',
 };
 const config = { databasePath: `${root}/payer.sqlite`, allowedRoot: root, resourceUrl, custodyPolicy: policy };
+const relocated = { ...config, databasePath: `${root}/relocated.sqlite` };
 const closeFailed = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CLOSE_FAILED' };
 const ownerBusy = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY' };
+const held = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_API_CREDIT_OWNER_HELD' };
 let fixtureNumber = 0;
 
-async function fixture() {
+async function fixture(selection = config) {
   files.clear();
   const storeUrl = new URL(storeLocation);
   storeUrl.searchParams.set('fixture', ++fixtureNumber);
@@ -105,6 +114,7 @@ async function fixture() {
       get isTransaction() { return transaction; },
       exec(sql) {
         trace.push(sql);
+        if (readOnly) assert.ok(['BEGIN', 'COMMIT', 'ROLLBACK', 'PRAGMA trusted_schema = OFF'].includes(sql), sql);
         if (controls.failAt.includes(sql)) throw new Error('declared statement failure');
         if (sql === 'BEGIN' || sql === 'BEGIN IMMEDIATE') transaction = true;
         else if (sql === 'COMMIT' || sql === 'ROLLBACK') transaction = false;
@@ -116,6 +126,7 @@ async function fixture() {
         else assert.ok(sql.startsWith('PRAGMA '), sql);
       },
       prepare(sql) {
+        if (readOnly) assert.match(sql, /^(?:SELECT |PRAGMA )/u);
         if (controls.failAt.includes(sql)) throw new Error('declared read failure');
         if (Object.hasOwn(settings, sql)) return { get: () => settings[sql] };
         if (sql === 'PRAGMA application_id') return { get: () => ({ application_id: file.application }) };
@@ -139,9 +150,31 @@ async function fixture() {
         if (sql.startsWith('SELECT singleton,policy_version,max_requests,service_resource_url')) {
           return { all: () => [file.policy] };
         }
-        if (/^SELECT COUNT\(\*\) AS count FROM original_/u.test(sql)) return { get: () => ({ count: 0 }) };
-        if (/^SELECT (?:\*|singleton,envelope) FROM (?:original_|payer_recovery_state)/u.test(sql)) {
-          return { all: () => [] };
+        const count = /^SELECT COUNT\(\*\) AS count FROM (original_\w+)$/u.exec(sql);
+        if (count) return { get: () => ({ count: file.rows?.[count[1]]?.length ?? 0 }) };
+        if (sql === 'SELECT i.grant_id,i.request_id FROM original_dispatch_intents AS i'
+            + ' LEFT JOIN original_response_observations AS r ON r.grant_id=i.grant_id AND r.request_id=i.request_id'
+            + ' WHERE i.grant_id=? AND r.grant_id IS NULL ORDER BY i.grant_id,i.request_id LIMIT ?') {
+          return { all(grant, limit) {
+            return file.rows.original_dispatch_intents.filter(row => row.grant_id === grant
+              && !file.rows.original_response_observations.some(response => response.grant_id === grant
+                && response.request_id === row.request_id)).slice(0, limit)
+              .map(({ grant_id, request_id }) => ({ grant_id, request_id }));
+          } };
+        }
+        const select = /^SELECT (?:\*|singleton,envelope) FROM (original_\w+|payer_recovery_state)\b/u.exec(sql);
+        if (select) {
+          const rows = file.rows?.[select[1]] ?? [];
+          if (sql === 'SELECT * FROM payer_recovery_state'
+              || sql === 'SELECT singleton,envelope FROM original_payment_checkpoint WHERE singleton=1') return { get: () => rows[0], all: () => rows.slice() };
+          if (sql.endsWith(' WHERE grant_id=?')) return { get: grant => rows.find(row => row.grant_id === grant) };
+          if (sql.endsWith(' WHERE grant_id=? AND request_id=?')) return {
+            get(grant, request) {
+              trace.push(transaction ? 'snapshot lookup' : 'live lookup');
+              return rows.find(row => row.grant_id === grant && row.request_id === request);
+            },
+          };
+          return { all: limit => rows.slice(0, limit) };
         }
         assert.fail(sql);
       },
@@ -153,14 +186,149 @@ async function fixture() {
       },
     };
   };
-  store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(config).close();
+  store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(selection).close();
   trace.length = 0;
   return {
-    store,
+    store, storeUrl,
     create: store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
+    readOnly: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
+    readFunding: store.readZenonFundingPayerFundingSnapshotV6,
+    readHistory: store.readZenonFundingPayerOriginalServiceHistoryV6,
     writer: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
     controls, trace,
   };
+}
+
+// Construct independent declared rows for the real reader. The payment bytes
+// are the unsigned DATA fixture and all statements use the memory port above.
+const sha = value => createHash('sha256').update(value).digest('hex');
+const digest = (domain, value) => 'sha256:' + sha('zenon-x402:' + domain + '-v1\0'
+  + (typeof value === 'string' ? value : canonicalJson(value)));
+function populateHistory(selection, count, grants = 1) {
+  const custodyPolicy = selection.custodyPolicy;
+  const { serviceResourceUrl } = custodyPolicy;
+  const { serializedCheckpoint } = fundingPostPreparationInputFixture({ resourceUrl }).checkpoint();
+  const { binding, originalBytes } = JSON.parse(serializedCheckpoint);
+  const { paymentPayload: paymentHeader, paymentRequirements: challengeHeader } = originalBytes;
+  const state = { schemaVersion: 1, revision: 3, status: 'BOUND', ambiguityLatched: false,
+    resourceUrl, challengeHeader, paymentHeader };
+  const envelope = canonicalJson({ ...state, checksum: digest('payer-recovery-envelope', state) });
+  const challengeDigest = digest('payer-recovery-challenge', challengeHeader);
+  const paymentDigest = digest('payer-recovery-payment', paymentHeader);
+  const funding = { fundingResourceUrl: resourceUrl, paymentHash: binding.paymentHash, network: 'zenon:testnet' };
+  const intentBinding = { fundingRevision: 3, challengeDigest, paymentDigest, custodyPolicy };
+  const rows = {
+    payer_recovery_state: [{ singleton: 1, revision: 3, status: 'BOUND', ambiguity_latched: 0,
+      challenge_digest: challengeDigest, payment_digest: paymentDigest, envelope }],
+    original_payment_checkpoint: [{ singleton: 1, envelope: serializedCheckpoint }],
+    original_service_requests: [], original_dispatch_intents: [], original_response_observations: [],
+  };
+  const requests = [], responses = [];
+  const perGrant = count / grants;
+  for (let i = 0; i < count; i++) {
+    // Each grant starts at the same request ID to exercise both parts of the key.
+    const grantId = 'grant.' + Math.floor(i / perGrant);
+    const requestId = 'item.' + String(i % perGrant).padStart(3, '0');
+    const key = { grant_id: grantId, request_id: requestId };
+    const originalRequestJson = JSON.stringify({ modelVersion: 1, grantId, requestId, method: 'POST',
+      routeId: 'service-credit.execute.v1', canonicalBodyDigest: 'sha256:' + sha(''),
+      selectedContentType: 'application/json', maxCostUnits: 1 });
+    const original = captureOriginalServiceRequestCustody({
+      originalRequestJson, originalBodyBase64: '', serviceResourceUrl,
+    }, funding);
+    const originalText = serializeOriginalServiceRequestCustody(original);
+    const intentText = serializeOriginalServiceDispatchIntent(captureOriginalServiceDispatchIntent(original, intentBinding));
+    const resultCode = 'result.' + i;
+    const response = { responseObservationVersion: 1, scope: 'LOCAL_DECLARED_HTTP_SUCCESS_RESPONSE',
+      grantId, requestId, ...funding, ...intentBinding,
+      originalDigest: digest('response-observation-original', originalText),
+      dispatchIntentDigest: digest('response-observation-intent', intentText),
+      responseJson: JSON.stringify({ ok: true, resultCode }), resultCode, status: 'DECLARED_SUCCESS_RESPONSE_OBSERVED',
+      authority: 'NONE', mayStartPayment: false, maySignPayment: false, mayDispatchService: false,
+      deliveryConfirmed: false, serviceDelivery: 'NOT_ESTABLISHED' };
+    const checksum = digest('original-response-observation', response);
+    rows.original_service_requests.push({ ...key, funding_singleton: 1, payment_hash: funding.paymentHash,
+      network: funding.network, service_resource_url: serviceResourceUrl, envelope: originalText });
+    rows.original_dispatch_intents.push({ ...key, envelope: intentText });
+    rows.original_response_observations.push({ ...key, envelope: canonicalJson({ ...response, checksum }) });
+    requests.push({ grantId, requestId, originalRequestJson, resultCode });
+    responses.push(checksum);
+  }
+  const file = files.get(selection.databasePath);
+  file.rows = rows;
+  return { rows, expected: { requests, ownerEpoch: file.meta.owner_epoch, fundingCheckpointSha256: sha(serializedCheckpoint),
+    historyDigest: digest('v6-original-service-history', { state: envelope, serializedCheckpoint, responses }) } };
+}
+
+test('V6 history verifies 100 linked responses in one snapshot without per-row lookups', async () => {
+  const selection = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
+  const { readHistory, trace } = await fixture(selection);
+  for (const grants of [1, 2]) {
+    trace.length = 0;
+    const { expected } = populateHistory(selection, 100, grants);
+    const before = structuredClone(files.get(selection.databasePath));
+    assert.deepEqual(readHistory(selection), expected);
+    assert.deepEqual(files.get(selection.databasePath), before);
+    assert.deepEqual(trace.filter(Array.isArray), [['open', selection.databasePath, true]]);
+    assert.equal(trace.filter(entry => entry === 'snapshot lookup' || entry === 'live lookup').length, 0);
+    assert.deepEqual(trace.filter(entry => ['BEGIN', 'COMMIT', 'close'].includes(entry)), ['BEGIN', 'COMMIT', 'close']);
+  }
+});
+
+const corrupt = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT' };
+
+test('V6 revalidates every link on a fresh snapshot and rolls back inconsistent rows', async () => {
+  const { readHistory, readFunding, trace } = await fixture();
+  for (const mutate of [
+    rows => { rows.original_service_requests[0].payment_hash = 'f'.repeat(64); },
+    rows => { rows.original_service_requests[1] = rows.original_service_requests[0]; },
+    rows => { rows.original_service_requests.shift(); },
+    rows => { rows.original_dispatch_intents.shift(); },
+    rows => { rows.original_dispatch_intents[1] = rows.original_dispatch_intents[0]; },
+    rows => { rows.original_dispatch_intents[0].envelope = rows.original_dispatch_intents[2].envelope; },
+    rows => { rows.original_response_observations[0].envelope = rows.original_response_observations[2].envelope; },
+    rows => { rows.original_response_observations[1] = rows.original_response_observations[0]; },
+    rows => { rows.original_response_observations[0].envelope += ' '; },
+  ]) {
+    const { rows, expected } = populateHistory(config, 4, 2);
+    assert.deepEqual(readHistory(config), expected);
+    mutate(rows);
+    for (const read of [readHistory, readFunding]) {
+      trace.length = 0;
+      assert.throws(() => read(config), corrupt, String(mutate));
+      assert.deepEqual(trace.filter(entry => ['BEGIN', 'COMMIT', 'ROLLBACK', 'close'].includes(entry)),
+        ['BEGIN', 'ROLLBACK', 'close']);
+    }
+  }
+});
+
+test('V6 permits pending requests in funding snapshots but withholds incomplete history', async () => {
+  const { readFunding, readHistory } = await fixture();
+  const { rows } = populateHistory(config, 4, 2);
+  rows.original_dispatch_intents.shift();
+  rows.original_response_observations.splice(0, 2);
+  assert.equal(readFunding(config).serviceRecordsAbsent, false);
+  assert.throws(() => readHistory(config), corrupt);
+});
+
+test('V6 writer uses fresh records after committing its opening transaction', async () => {
+  const { writer, trace } = await fixture();
+  const { rows } = populateHistory(config, 4, 2);
+  const owner = writer(config);
+  try {
+    assert.equal(trace.includes('snapshot lookup'), false);
+    assert.ok(trace.includes('COMMIT'));
+    assert.ok(trace.indexOf('live lookup') > trace.indexOf('COMMIT'));
+    const key = { grantId: 'grant.0', requestId: 'item.000' };
+    assert.equal(owner.getOriginalRequest(key).grantId, key.grantId);
+    rows.original_dispatch_intents[0].envelope = rows.original_dispatch_intents[2].envelope;
+    assert.throws(() => owner.getOriginalRequest(key), corrupt);
+  } finally { owner.close(); }
+});
+
+function relocateFile() {
+  files.set(relocated.databasePath, files.get(config.databasePath));
+  files.delete(config.databasePath);
 }
 
 test('a writable V6 retains its path until the native close is confirmed', async () => {
@@ -240,6 +408,138 @@ test('a failed writable V6 directory sync releases its path only after verified 
     if (outcome === 'closed') writer(selected).close();
     else assert.throws(() => writer(selected), ownerBusy);
     assert.equal(trace.filter(Array.isArray).length, outcome === 'closed' ? 2 : 1);
+  }
+});
+
+test('V6 releases the original file for a new owner after a verified close', async () => {
+  const { readOnly, writer, trace } = await fixture();
+  const reader = readOnly(config);
+  relocateFile();
+  assert.throws(() => writer(relocated), ownerBusy);
+  assert.throws(() => readOnly(relocated), ownerBusy);
+  assert.equal(reader.close(), undefined);
+  assert.equal(reader.close(), undefined);
+  assert.equal(trace.filter(value => value === 'close').length, 1);
+  writer(relocated).close();
+  assert.deepEqual(trace.filter(Array.isArray), [
+    ['open', config.databasePath, true],
+    ['open', relocated.databasePath, false],
+  ]);
+});
+
+for (const [name, onClose] of [
+  ['throws', () => { throw new Error('declared close failure'); }],
+  ['returns a value', release => { release(); return false; }],
+  ['leaves the connection open', () => {}],
+]) {
+  test(`V6 close that ${name} holds the path and inode without another native call`, async () => {
+    const { readOnly, writer, controls, trace } = await fixture();
+    const reader = readOnly(config);
+    controls.close = onClose;
+    assert.throws(() => reader.close(), closeFailed);
+    assert.throws(() => reader.close(), closeFailed);
+    assert.equal(reader.inspectFundingOriginalLifecycle().quarantined, true);
+    assert.throws(() => readOnly(config), ownerBusy);
+    relocateFile();
+    assert.throws(() => writer(relocated), ownerBusy);
+    assert.deepEqual(trace.filter(Array.isArray), [['open', config.databasePath, true]]);
+    assert.equal(trace.filter(value => value === 'close').length, 1);
+  });
+}
+
+test('a reentrant close cannot report success while the native receipt is pending', async () => {
+  const { readOnly, controls, trace } = await fixture();
+  const reader = readOnly(config);
+  let reentrantError;
+  controls.close = release => {
+    try { reader.close(); } catch (error) { reentrantError = error.code; }
+    release();
+  };
+  assert.equal(reader.close(), undefined);
+  assert.equal(reentrantError, closeFailed.code);
+  assert.equal(trace.filter(value => value === 'close').length, 1);
+});
+
+test('funding inspection holds the original when rollback leaves its transaction active', async () => {
+  const { readFunding, writer, controls, trace } = await fixture();
+  controls.failAt = ['PRAGMA integrity_check', 'ROLLBACK'];
+  assert.throws(() => readFunding(config), closeFailed);
+  relocateFile();
+  assert.throws(() => writer(relocated), ownerBusy);
+  assert.throws(() => readFunding(relocated), held);
+  assert.equal(trace.filter(value => value === 'ROLLBACK').length, 1);
+  assert.equal(trace.includes('close'), false);
+});
+
+test('known funding snapshot closure releases the path for a later inspection', async () => {
+  const { readFunding, trace } = await fixture();
+  const first = readFunding(config);
+  assert.equal(first.status, 'ABSENT');
+  assert.deepEqual(readFunding(config), first);
+  assert.equal(trace.filter(value => value === 'close').length, 2);
+  assert.deepEqual(trace.filter(Array.isArray), [
+    ['open', config.databasePath, true],
+    ['open', config.databasePath, true],
+  ]);
+});
+
+test('the recorded payer client can read the original checkpoint without advancing the epoch or dispatching', async () => {
+  const { storeUrl, readFunding, trace } = await fixture();
+  populateHistory(config, 2);
+  const checkpoint = fundingPostPreparationInputFixture({ resourceUrl }).checkpoint();
+  const before = structuredClone(files.get(config.databasePath));
+  const clientUrl = new URL('../src/service-credit-custodied-sqlite-http-client.js', import.meta.url);
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL === clientUrl.href && specifier === './service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js') {
+        return { url: storeUrl.href, shortCircuit: true };
+      }
+      return next(specifier, context);
+    },
+  });
+  let open;
+  try {
+    ({ openServiceCreditCustodiedSqliteHistoryV6: open } = await import(clientUrl.href));
+  } finally {
+    hook.deregister();
+  }
+  const client = open({
+    databasePath: config.databasePath, allowedRoot: root, fundingResourceUrl: resourceUrl, custodyPolicy: policy,
+    selectedGrantId: 'grant.0', deadlineMs: 1000, requestImpl: () => assert.fail('unexpected dispatch'),
+  });
+  try {
+    assert.equal(Object.hasOwn(client, 'submitOriginal'), false);
+    assert.deepEqual(client.readOriginalPaymentCheckpoint(checkpoint.expectedPins), JSON.parse(checkpoint.serializedCheckpoint));
+    const key = { grantId: 'grant.0', requestId: 'item.001' };
+    const state = client.readOriginalRecoveryState(key);
+    assert.equal(state.responseObservation.resultCode, 'result.1');
+    assert.equal(state.authority, 'NONE');
+    assert.throws(() => client.readOriginalRecoveryState({ ...key, grantId: 'grant.1' }),
+      { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_FOREIGN_GRANT' });
+    assert.deepEqual(client.readOriginalPaymentCheckpoint(checkpoint.expectedPins), JSON.parse(checkpoint.serializedCheckpoint));
+  } finally {
+    await client.close();
+  }
+  assert.equal(client.snapshot().resource.storeCloseOutcome, 'RETURNED');
+  assert.equal(readFunding(config).serializedCheckpoint, checkpoint.serializedCheckpoint);
+  assert.deepEqual(files.get(config.databasePath), before);
+  assert.deepEqual(trace.filter(Array.isArray), Array(2).fill(['open', config.databasePath, true]));
+  assert.equal(trace.filter(event => event === 'close').length, 2);
+});
+
+test('recorded payer inspection refuses a write and a changed owner epoch', async () => {
+  const { readOnly, trace } = await fixture();
+  populateHistory(config, 2);
+  const reader = readOnly(config);
+  try {
+    assert.throws(() => reader.recoverAfterRestart(), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_READ_ONLY' });
+    assert.equal(reader.load().status, 'BOUND');
+    files.get(config.databasePath).meta.owner_epoch++;
+    assert.throws(() => reader.load(), corrupt);
+    assert.equal(reader.inspectFundingOriginalLifecycle().quarantined, true);
+    assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+  } finally {
+    reader.close();
   }
 });
 
