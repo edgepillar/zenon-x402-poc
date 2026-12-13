@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
 import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { captureApiCreditOfferRefusalAcceptanceSelection } from './api-credit-linux-offer-refusal-contract.mjs';
-import { captureLinuxFixtureProofInputs, predictFixtureGrantIdentity, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
+import { captureLinuxFixtureProofInputs, predictFixtureGrantIdentity, replaySelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
 
 export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   const nowEpochSeconds = Math.floor(nowMs / 1000);
@@ -15,6 +15,7 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   const { summary } = captureApiCreditOfferRefusalAcceptanceSelection(base);
   const { providerProfile, providerActivation } = base;
   const selected = selectObserverPreparation({ providerProfile, providerActivation, observerPreparation }, scratch, nowEpochSeconds);
+  replaySelectedObserver(selected);
   const buyer = JSON.parse(base.runProfile);
   const purchase = JSON.parse(buyer.purchaseExpectationJson);
   const { authorityRecord, request, envelope } = selected.attestation;
@@ -39,7 +40,8 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     sha256: createHash('sha256').update(observerPreparation).digest('hex'),
   };
   return { ...summary, observerPreparationPin, predictedGrantId, minimumProviderStateBytes,
-    observerRecordIdentityMatched: true, originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
+    observerRecordIdentityMatched: true, observerCandidateMatched: true,
+    originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
     fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt } };
 }
 
