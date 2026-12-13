@@ -1855,16 +1855,38 @@ test('captured exercised intrinsics and inherited setters survive bounded poison
   await secondOwner.close();
 });
 
-const CALLBACK_CRASH_SOURCE = String.raw`
+const EXECUTION_CUTPOINT_SOURCE = String.raw`
+  import { writeSync } from 'node:fs';
   import { ServiceCreditSqliteStore } from './src/service-credit-sqlite-store.js';
   import { createDurableServiceCreditExecutionOwner } from './src/service-credit-durable-execution-owner.js';
-  process.on('message', message => {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  process.once('message', message => {
+    let callbackCalls = 0;
+    function stopAtCutpoint() {
+      const marker = JSON.stringify({ cutpoint: message.cutpoint, callbackCalls }) + '\n';
+      if (writeSync(3, marker) !== Buffer.byteLength(marker)) process.exit(2);
+      // Stay inside the selected callback or post-COMMIT hook until the parent
+      // has observed the marker and stopped this owned execution process.
+      Atomics.wait(pause, 0, 0, 10000);
+      process.exit(3);
+    }
     const store = ServiceCreditSqliteStore.openExisting({
       databasePath: message.databasePath,
       allowedRoot: message.allowedRoot,
       busyTimeoutMs: 10000,
       now: () => message.now,
       deriveCost: () => message.cost,
+      testHooks: {
+        afterCommit({ operation, changed }) {
+          if (changed && (
+            (message.cutpoint === 'prepare-committed' && operation === 'prepareDurableExecution')
+            || (message.cutpoint === 'fence-committed' && operation === 'persistDurableExecutionFence')
+            || (message.cutpoint === 'completion-committed' && operation === 'completeDurableExecution')
+          )) {
+            stopAtCutpoint();
+          }
+        },
+      },
     });
     const owner = createDurableServiceCreditExecutionOwner({
       store,
@@ -1874,74 +1896,185 @@ const CALLBACK_CRASH_SOURCE = String.raw`
         cancel: () => undefined,
       },
       execute: () => {
-        process.send({ type: 'callback-started' });
-        return new Promise(() => {});
+        callbackCalls++;
+        if (message.cutpoint === 'callback-started') stopAtCutpoint();
+        return { resultCode: 'owner.committed-before-stop' };
       },
     });
-    void owner.run(message.input);
+    // Completing normally or refusing without the expected boundary is a test failure.
+    owner.run(message.input).then(() => process.exit(4), () => process.exit(4));
   });
 `;
 
-function crashDuringCallback(config, input) {
+function interruptOwnedExecution(config, input, cutpoint, signal) {
+  assert.ok(['prepare-committed', 'fence-committed', 'callback-started', 'completion-committed'].includes(cutpoint));
+  signal.throwIfAborted();
   return new Promise((resolveCrash, rejectCrash) => {
     const child = spawn(process.execPath, [
       '--input-type=module',
       '--eval',
-      CALLBACK_CRASH_SOURCE,
+      EXECUTION_CUTPOINT_SOURCE,
     ], {
-      cwd: process.cwd(),
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      cwd: new URL('..', import.meta.url),
+      stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'ipc'],
     });
-    let started = false;
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      rejectCrash(new Error('callback crash timeout'));
-    }, 15_000);
-    child.on('error', error => {
+    const callbackCalls = cutpoint === 'callback-started' || cutpoint === 'completion-committed' ? 1 : 0;
+    const expected = JSON.stringify({ cutpoint, callbackCalls }) + '\n';
+    let received = '', stopped = false, failure = null;
+    const timer = setTimeout(() => fail(new Error('execution cutpoint timeout')), 15_000);
+    const onAbort = () => fail(new Error('execution cutpoint cancelled'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    function stop() {
+      if (stopped || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+      stopped = true;
+      if (!child.kill('SIGKILL')) fail(new Error('execution cutpoint stop refused'));
+    }
+    function fail(error) {
+      if (failure === null) failure = error;
+      stop();
+    }
+    child.on('error', fail);
+    child.stdio[3].on('error', fail);
+    child.stdio[3].on('data', chunk => {
+      if (failure !== null) return;
+      if (received.length + chunk.length > expected.length) return fail(new Error('oversized execution cutpoint marker'));
+      received += chunk.toString('utf8');
+      if (!expected.startsWith(received)) return fail(new Error('wrong execution cutpoint marker'));
+      if (received === expected) stop();
+    });
+    child.once('close', (code, exitSignal) => {
       clearTimeout(timer);
-      rejectCrash(error);
-    });
-    child.on('message', message => {
-      if (message?.type !== 'callback-started') return;
-      started = true;
-      child.kill('SIGKILL');
-    });
-    child.on('exit', (code, signal) => {
-      clearTimeout(timer);
-      if (started && code === null && signal === 'SIGKILL') resolveCrash();
-      else rejectCrash(new Error('callback child did not reach crash boundary'));
+      signal.removeEventListener('abort', onAbort);
+      if (failure !== null) rejectCrash(failure);
+      else if (received === expected && stopped && code === null && exitSignal === 'SIGKILL') resolveCrash();
+      else rejectCrash(new Error('execution child did not stop at the selected cutpoint'));
     });
     child.send({
       databasePath: config.databasePath,
       allowedRoot: config.allowedRoot,
       now: NOW,
       cost: 2,
-      input,
-    });
+      input, cutpoint,
+    }, error => { if (error) fail(error); });
   });
 }
 
-test('process death during callback leaves explicit restart recovery outside the owner', async t => {
+for (const [cutpoint, phase, classification, requestState, available, held] of [
+  ['prepare-committed', 'PREPARED', 'NOT_INVOKED', REQUEST_STATE.FAILED_RELEASED, 100, 0],
+  ['fence-committed', 'MAY_HAVE_STARTED', 'OUTCOME_UNKNOWN', REQUEST_STATE.OUTCOME_UNKNOWN, 98, 2],
+  ['callback-started', 'MAY_HAVE_STARTED', 'OUTCOME_UNKNOWN', REQUEST_STATE.OUTCOME_UNKNOWN, 98, 2],
+]) {
+  test(`process death at ${cutpoint} preserves the original through restart recovery`, async t => {
+    const ledger = initializedLedger(t);
+    ledger.store.close();
+    const grantId = ledger.activeGrant.grantId;
+    const original = { request: request(grantId), selectedDurationMs: 1_000 };
+    const key = { grantId, requestId: original.request.requestId };
+    await interruptOwnedExecution(ledger.config, original, cutpoint, t.signal);
+
+    const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
+    t.after(() => safeClose(reopened));
+    const before = reopened.getDurableExecutionSnapshot();
+    assert.equal(before.executionState.executions.length, 1);
+    const interrupted = before.executionState.executions[0];
+    assert.equal(interrupted.fencePhase, phase);
+    assert.equal(interrupted.terminalClassification, 'NONE');
+    const { requestDigest, costUnits, ...retainedInput } = interrupted.request;
+    assert.deepEqual(retainedInput, original.request);
+    const reserved = reopened.getRequest(key);
+    assert.equal(reserved.state, REQUEST_STATE.EXECUTING);
+    assert.equal(reserved.requestDigest, requestDigest);
+    assert.equal(costUnits, 2);
+    const priorGrant = reopened.getGrant(grantId);
+    assert.deepEqual([priorGrant.availableUnits, priorGrant.heldUnits, priorGrant.consumedUnits], [98, 2, 0]);
+
+    let replayCalls = 0;
+    const reader = createDurableServiceCreditExecutionOwner({
+      store: reopened,
+      execute: () => { replayCalls += 1; return callbackResult('unexpected.repeat'); },
+    });
+    try {
+      const beforeRecovery = reopened.load();
+      assert.deepEqual(await reader.run(original), { status: 'RECOVERY_REQUIRED', cachedResult: null });
+      assert.deepEqual(reopened.load(), beforeRecovery);
+      assert.deepEqual(reopened.getDurableExecutionSnapshot(), before);
+
+      const recovered = reopened.recoverDurableExecutionsAfterRestart({ expectedRevision: before.revision });
+      assert.equal(recovered.disposition, 'APPLIED');
+      assert.equal(recovered.noInvocationCount, phase === 'PREPARED' ? 1 : 0);
+      assert.equal(recovered.outcomeUnknownCount, phase === 'MAY_HAVE_STARTED' ? 1 : 0);
+      assert.equal(recovered.executionState.executions.length, 1);
+      const terminal = recovered.executionState.executions[0];
+      assert.equal(terminal.executionId, interrupted.executionId);
+      assert.deepEqual(terminal.request, interrupted.request);
+      assert.equal(terminal.terminalClassification, classification);
+      assert.equal(reopened.getRequest(key).state, requestState);
+      const grant = reopened.getGrant(grantId);
+      assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [available, held, 0]);
+
+      const afterRecovery = reopened.load();
+      const after = reopened.getDurableExecutionSnapshot();
+      assert.equal(after.revision, before.revision + 1);
+      const repeated = reopened.recoverDurableExecutionsAfterRestart({ expectedRevision: before.revision });
+      assert.equal(repeated.disposition, 'STALE');
+      assert.equal(repeated.revision, after.revision);
+      assert.equal(repeated.noInvocationCount, 0);
+      assert.equal(repeated.outcomeUnknownCount, 0);
+      const current = reopened.recoverDurableExecutionsAfterRestart({ expectedRevision: after.revision });
+      assert.equal(current.disposition, 'UNCHANGED');
+      assert.equal(current.revision, after.revision);
+      assert.deepEqual(reopened.load(), afterRecovery);
+      assert.deepEqual(reopened.getDurableExecutionSnapshot(), after);
+
+      assert.deepEqual(await reader.run(original), { status: classification, cachedResult: null });
+      assert.equal(replayCalls, 0);
+      assert.deepEqual(reopened.load(), afterRecovery);
+      assert.deepEqual(reopened.getDurableExecutionSnapshot(), after);
+    } finally {
+      await reader.close();
+    }
+  });
+}
+
+test('process death after durable completion reopens the exact original without a second debit', async t => {
   const ledger = initializedLedger(t);
   ledger.store.close();
-  await crashDuringCallback(ledger.config, {
-    request: request(ledger.activeGrant.grantId),
-    selectedDurationMs: 1_000,
-  });
+  const grantId = ledger.activeGrant.grantId;
+  const original = { request: request(grantId), selectedDurationMs: 1_000 };
+  const key = { grantId, requestId: original.request.requestId };
+  await interruptOwnedExecution(ledger.config, original, 'completion-committed', t.signal);
+
   const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
   t.after(() => safeClose(reopened));
-  const before = reopened.getDurableExecutionSnapshot();
-  assert.equal(before.executionState.executions[0].fencePhase, 'MAY_HAVE_STARTED');
-  assert.equal(before.executionState.executions[0].terminalClassification, 'NONE');
-  const recovered = reopened.recoverDurableExecutionsAfterRestart({
-    expectedRevision: before.revision,
+  const prior = reopened.load(), committed = reopened.getDurableExecutionSnapshot();
+  const expected = { statusCode: 200, contentType: 'application/json', resultCode: 'owner.committed-before-stop' };
+  assert.equal(committed.revision, ledger.initialized.revision + 3);
+  assert.equal(committed.executionState.executions.length, 1);
+  assert.equal(committed.executionState.executions[0].terminalClassification, 'SUCCEEDED');
+  assert.equal(reopened.getRequest(key).state, REQUEST_STATE.SUCCEEDED);
+  assert.deepEqual(reopened.getRequest(key).cachedResult, expected);
+  const grantView = reopened.getGrant(grantId);
+  assert.deepEqual([grantView.availableUnits, grantView.heldUnits, grantView.consumedUnits], [98, 0, 2]);
+
+  const recovery = reopened.recoverDurableExecutionsAfterRestart({ expectedRevision: committed.revision });
+  assert.equal(recovery.disposition, 'UNCHANGED');
+  assert.equal(recovery.revision, committed.revision);
+  assert.deepEqual(reopened.load(), prior);
+  assert.deepEqual(reopened.getDurableExecutionSnapshot(), committed);
+
+  let replayCalls = 0;
+  const reader = createDurableServiceCreditExecutionOwner({
+    store: reopened,
+    execute: () => { replayCalls++; return callbackResult('unexpected.repeat'); },
   });
-  assert.equal(recovered.disposition, 'APPLIED');
-  assert.equal(recovered.outcomeUnknownCount, 1);
-  assert.equal(reopened.getRequest({
-    grantId: ledger.activeGrant.grantId,
-    requestId: 'request.owner.1',
-  }).state, REQUEST_STATE.OUTCOME_UNKNOWN);
+  try {
+    assert.deepEqual(await reader.run(original), { status: 'CACHED_SUCCESS', cachedResult: expected });
+    assert.equal(replayCalls, 0);
+    assert.deepEqual(reopened.load(), prior);
+    assert.deepEqual(reopened.getDurableExecutionSnapshot(), committed);
+  } finally {
+    await reader.close();
+  }
 });
 
 const PROCESS_RACE_SOURCE = String.raw`
