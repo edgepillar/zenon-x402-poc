@@ -1078,6 +1078,44 @@ The ordinary version 29 result records the database count, comparison outcomes,
 RPC checkpoint and final transcript counts.
 Metadata at these boundaries cannot prove continuous file identity or crash durability.
 
+### Model restoration during execution fencing
+
+A normal fence records that execution may have started. It leaves the
+request and held units unchanged. Under the same immediate transaction the
+writer rereads the full row and checks its fingerprint against the last
+committed view. If the canonical ledger range is known and the fingerprint
+matches, the writer reads the ledger from those bytes and checks every
+execution link and result commitment before consulting the clock. It can
+then change the execution phase without rebuilding the service model.
+
+A changed row or missing range requires the normal full validation. A clock
+regression or elapsed deadline requires a model to release the reservation.
+The writer restores it from that transaction's ledger and validates the
+changed result. The conditional update still compares the prior envelope.
+An update miss or rollback leaves the last committed view in place.
+
+The [100-call memory test](../test/service-credit-ledger-writes.test.mjs)
+uses one grant and 100 different result codes. A separate counter on Node
+24.22.3 measured calls to `InMemoryServiceCreditModel.fromState` and the
+number of request rows passed to it across those calls. The measurement
+excludes initialization, replay and reopen.
+
+| Phase | Model restores before / after | Request rows before / after |
+| --- | ---: | ---: |
+| Preparation | 200 / 200 | 10,000 / 10,000 |
+| Execution fence | 100 / 0 | 5,050 / 0 |
+| Completion | 200 / 200 | 10,100 / 10,100 |
+
+[The previous code](https://github.com/edgepillar/zenon-x402-poc/commit/6d4d417d8b6342f535c760670d79c93f3cd29279)
+and the revised code produced the same 300 envelope writes. The SHA-256 of
+the concatenated binary SHA-256 digests of those envelopes, in write order,
+was `7cab0c0b1cb06d9d3cb3a1e77f9d648308594f02f155244868f31acba267447d`.
+Both reached revision 301 with 15,050 result hashes, 300 clock calls and
+100 pricing calls. Both returned an unchanged replay of request 1 and
+reopened the same snapshot through memory ports. The store still parses
+the ledger and rewrites the whole row. These counts do not measure SQLite
+latency, physical I/O or process restart.
+
 ### Compare process costs and file sizes
 
 The private clean and retained funding results (versions 29 and 30)
