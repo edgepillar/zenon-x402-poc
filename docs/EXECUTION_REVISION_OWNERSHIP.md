@@ -95,6 +95,21 @@ between transactions. A changed row or a fresh connection requires full
 validation. A rollback discards the proposed view. All write transactions,
 including preparation under a write reservation, still rebuild the ledger.
 
+On a matching full-row digest the writer can reuse the frozen execution
+state during an update. It keeps one private index of canonical execution
+record strings for the confirmed view. Entries follow object identity,
+so moving a record in sort order preserves the encoding and a new fence
+or outcome under the same execution ID gets a fresh encoding. A proposed
+write builds its own index from just the records it includes. Only a
+successful commit and acknowledgement replace the confirmed view.
+A new handle starts empty.
+
+Execution records contain result commitments. The result bodies and
+their verification remain local to each transaction. The writer rechecks
+the request links and results, rebuilds the canonical envelope and checksum,
+and compares the full previous text in the conditional update. This changes
+the encoding work without changing the durable format or the write volume.
+
 Normal writes reuse that atomic CAS and do not add full snapshot reads before
 and after every write. Read-only request lookup is checked on both sides. The
 owner verifies its revision and then reads the monotonic clock immediately
