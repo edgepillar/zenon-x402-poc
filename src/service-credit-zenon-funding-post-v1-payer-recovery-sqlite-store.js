@@ -292,6 +292,10 @@ function custodyLinkKey({ grantId, requestId }) {
   return grantId + '\0' + requestId;
 }
 
+function custodySelection(key) {
+  return { key, original: null, intent: null, response: null, quarantine: null, current: null };
+}
+
 function appendCustodyKey(keys, original) {
   const key = CUSTODY_KEY({ grantId: original.grantId, requestId: original.requestId });
   const prior = keys.at(-1);
@@ -1567,12 +1571,17 @@ export class ZenonFundingPayerRecoverySqliteStore {
 
   // Include the verified readback in the committing transaction. Waiting
   // for the next lookup would miss a loss immediately after this write.
-  #writeCustody(tag, name, operation, validationOptions) {
+  #writeCustody(tag, name, operation, { key = null, unobserved = null } = {}) {
+    // V3+ request writes select the pair during the full BEGIN IMMEDIATE
+    // scan. The selection expires here and never substitutes for readback.
+    const selection = key !== null && dispatchIntentEnabled(this.#configuration)
+      ? custodySelection(key) : null;
     return this.#write(name, snapshot => {
-      const record = operation(snapshot);
+      if (selection !== null && snapshot === null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
+      const record = operation(snapshot, selection);
       this.#pendingHistory?.add(tag + record.checksum);
       return record;
-    }, validationOptions);
+    }, { selection, unobserved });
   }
 
   // Only a funding operation can advance the witness. Compute it from the
@@ -1653,17 +1662,15 @@ export class ZenonFundingPayerRecoverySqliteStore {
   #retainOriginal(input, fresh) {
     const captured = custodyRetainInput(input);
     const unobserved = fresh ? { grantId: captured.key.grantId, keys: [] } : null;
-    return this.#writeCustody('O', 'retainOriginalRequest', snapshot => {
+    return this.#writeCustody('O', 'retainOriginalRequest', (snapshot, selection) => {
       const { current, count } = snapshot ?? this.#custodyState();
       if (current === null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_TRANSITION');
       if (fresh && (current.status !== 'BOUND' || current.ambiguityLatched || unobserved.keys.length !== 0)) {
         fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CUSTODY_OUTCOME_UNKNOWN');
       }
-      this.#rejectCustodyQuarantine(captured.key.grantId, current);
-      const row = this.#database.prepare(
-        'SELECT * FROM original_service_requests WHERE grant_id=? AND request_id=?',
-      ).get(captured.key.grantId, captured.key.requestId);
-      if (fresh && row !== undefined) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CONFLICT');
+      this.#rejectCustodyQuarantine(selection);
+      const existing = selection === null ? this.#originalForKey(captured.key, current) : selection.original;
+      if (fresh && existing !== null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CONFLICT');
       let candidate;
       let serialized;
       try {
@@ -1676,13 +1683,12 @@ export class ZenonFundingPayerRecoverySqliteStore {
         }
         serialized = CUSTODY_SERIALIZE(candidate);
       } catch {
-        fail(row === undefined
+        fail(existing === null
           ? 'ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT'
           : 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CONFLICT');
       }
-      if (row !== undefined) {
-        const existing = this.#checkedCustodyRow(row, current);
-        if (row.envelope !== serialized) {
+      if (existing !== null) {
+        if (CUSTODY_SERIALIZE(existing) !== serialized) {
           fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CONFLICT');
         }
         return existing;
@@ -1711,7 +1717,14 @@ export class ZenonFundingPayerRecoverySqliteStore {
         fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
       }
       return this.#checkedCustodyRow(stored, current);
-    }, { unobserved });
+    }, { key: captured.key, unobserved });
+  }
+
+  #originalForKey(key, current) {
+    const row = this.#database.prepare(
+      'SELECT * FROM original_service_requests WHERE grant_id=? AND request_id=?',
+    ).get(key.grantId, key.requestId);
+    return row === undefined ? null : this.#checkedCustodyRow(row, current);
   }
 
   getOriginalRequest(input) {
@@ -1724,11 +1737,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
       if (originalPaymentCheckpointEnabled(this.#configuration)) return this.#readV6Custody(key).original;
       try {
         const { current } = this.#custodyState();
-        const row = this.#database.prepare(
-          'SELECT * FROM original_service_requests WHERE grant_id=? AND request_id=?',
-        ).get(key.grantId, key.requestId);
-        if (row === undefined) return null;
-        return this.#checkedCustodyRow(row, current);
+        return this.#originalForKey(key, current);
       } catch (error) {
         this.#quarantined = true;
         throw failure(
@@ -1751,13 +1760,10 @@ export class ZenonFundingPayerRecoverySqliteStore {
     }
   }
 
-  #rejectCustodyQuarantine(grantId, current) {
+  #rejectCustodyQuarantine(selection) {
     if (!custodyQuarantineEnabled(this.#configuration)) return;
-    const row = this.#database.prepare(
-      'SELECT * FROM original_custody_quarantines WHERE grant_id=?',
-    ).get(grantId);
-    if (row !== undefined) {
-      custodyQuarantineForRow(row, current, this.#configuration);
+    if (selection === null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
+    if (selection.quarantine !== null) {
       fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CUSTODY_OUTCOME_UNKNOWN');
     }
   }
@@ -1847,33 +1853,24 @@ export class ZenonFundingPayerRecoverySqliteStore {
     try { key = CUSTODY_KEY({ grantId: value.grantId, requestId: value.requestId }); }
     catch { fail(code); }
     responseObservationText(value.responseJson, code);
-    return this.#writeCustody('R', 'recordOriginalResponseObservation', snapshot => {
-      const { current } = snapshot ?? this.#custodyState();
+    return this.#writeCustody('R', 'recordOriginalResponseObservation', ({ current }, selection) => {
       if (current === null || current.status !== 'BOUND') {
         fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_TRANSITION');
       }
-      this.#rejectCustodyQuarantine(key.grantId, current);
-      const originalRow = this.#database.prepare(
-        'SELECT * FROM original_service_requests WHERE grant_id=? AND request_id=?',
-      ).get(key.grantId, key.requestId);
-      const intentRow = this.#database.prepare(
-        'SELECT * FROM original_dispatch_intents WHERE grant_id=? AND request_id=?',
-      ).get(key.grantId, key.requestId);
-      if (originalRow === undefined || intentRow === undefined) {
+      this.#rejectCustodyQuarantine(selection);
+      const { original, intent, response } = selection;
+      if (original === null || intent === null) {
         fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_TRANSITION');
       }
-      const original = this.#checkedCustodyRow(originalRow, current);
-      const intent = dispatchIntentForRow(intentRow, this.#database, this.#configuration, current);
       const candidate = responseObservationRecord(
         key, current, this.#configuration, original, intent, value.responseJson,
       );
       const text = canonicalJson(candidate);
-      const prior = this.#database.prepare(
-        'SELECT * FROM original_response_observations WHERE grant_id=? AND request_id=?',
-      ).get(key.grantId, key.requestId);
-      if (prior !== undefined) {
-        if (prior.envelope !== text) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_RESPONSE_OBSERVATION_CONFLICT');
-        return responseObservationForRow(prior, this.#database, this.#configuration, current);
+      if (response !== null) {
+        if (canonicalJson(response) !== text) {
+          fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_RESPONSE_OBSERVATION_CONFLICT');
+        }
+        return response;
       }
       const inserted = this.#database.prepare(
         'INSERT INTO original_response_observations(grant_id,request_id,envelope) VALUES(?,?,?)',
@@ -1886,7 +1883,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
         fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
       }
       return responseObservationForRow(stored, this.#database, this.#configuration, current);
-    });
+    }, { key });
   }
 
   /** V5 DATA only; null is absence of an observation, never a failed-send proof. */
@@ -1981,7 +1978,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
   }
 
   #readV6Custody(key, options) {
-    const selection = { key, original: null, intent: null, response: null, quarantine: null, current: null };
+    const selection = custodySelection(key);
     const snapshot = this.#validateDispatchProfile({ ...options, selection });
     if (snapshot === null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
     selection.current = snapshot.current;
@@ -2027,24 +2024,14 @@ export class ZenonFundingPayerRecoverySqliteStore {
     catch { fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT'); }
     const unobserved = originalPaymentCheckpointEnabled(this.#configuration)
       ? { grantId: key.grantId, keys: [] } : null;
-    return this.#writeCustody('I', 'fenceOriginalDispatchIntent', snapshot => {
-      const { current } = snapshot ?? this.#custodyState();
+    return this.#writeCustody('I', 'fenceOriginalDispatchIntent', ({ current }, selection) => {
       if (current === null || current.status !== 'BOUND') {
         fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_TRANSITION');
       }
-      this.#rejectCustodyQuarantine(key.grantId, current);
-      const originalRow = this.#database.prepare(
-        'SELECT * FROM original_service_requests WHERE grant_id=? AND request_id=?',
-      ).get(key.grantId, key.requestId);
-      if (originalRow === undefined) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_TRANSITION');
-      const original = this.#checkedCustodyRow(originalRow, current);
-      const prior = this.#database.prepare(
-        'SELECT * FROM original_dispatch_intents WHERE grant_id=? AND request_id=?',
-      ).get(key.grantId, key.requestId);
-      if (prior !== undefined) {
-        dispatchIntentForRow(prior, this.#database, this.#configuration, current);
-        fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_DISPATCH_INTENT_EXISTS');
-      }
+      this.#rejectCustodyQuarantine(selection);
+      const { original } = selection;
+      if (original === null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_TRANSITION');
+      if (selection.intent !== null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_DISPATCH_INTENT_EXISTS');
       // Recheck the grant under BEGIN IMMEDIATE. Admission reserved nothing.
       if (unobserved !== null && unobserved.keys.length !== 0) {
         fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CUSTODY_OUTCOME_UNKNOWN');
@@ -2063,7 +2050,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
         fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_DISPATCH_INTENT_CONFLICT');
       }
       return dispatchIntentForRow(stored, this.#database, this.#configuration, current);
-    }, { unobserved });
+    }, { key, unobserved });
   }
 
   /**
