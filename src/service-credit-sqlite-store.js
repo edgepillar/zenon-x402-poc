@@ -912,9 +912,16 @@ export function findDurableExecutionByRequest(executionState, grantId, requestId
   return findRequestRecord(executionState.executions, { grantId, requestId }, execution => execution.request);
 }
 
-function freshPreparationBlocker(state) {
+// A terminal request from before durable cutover takes a ledger slot without
+// an execution row. Keep this routing hint on the exact frozen snapshot only.
+// The preparation transaction checks its own ledger after matching revision.
+const FULL_REQUEST_LEDGERS = new WeakSet();
+const WEAK_SET_ADD = WeakSet.prototype.add;
+const WEAK_SET_HAS = WeakSet.prototype.has;
+
+function freshPreparationBlocker(state, ledgerFull) {
   if (state.generation.state === 'SEALED') return 'SERVICE_CREDIT_STORE_EXECUTION_GENERATION_SEALED';
-  if (state.executions.length >= state.capacity) return 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED';
+  if (ledgerFull || state.executions.length >= state.capacity) return 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED';
   return hasNonterminalExecution(state) ? 'UNRESOLVED_EXECUTION' : null;
 }
 
@@ -922,7 +929,7 @@ function freshPreparationBlocker(state) {
  * can classify the request, after checking the revision and original terms. */
 export function canReadDurableExecutionPreparation(state, request) {
   return findDurableExecutionByRequest(state, request.grantId, request.requestId) !== null
-    || freshPreparationBlocker(state) !== null;
+    || freshPreparationBlocker(state, REFLECT_APPLY(WEAK_SET_HAS, FULL_REQUEST_LEDGERS, [state])) !== null;
 }
 
 function findDurableExecution(executionState, executionId) {
@@ -1341,6 +1348,9 @@ export class ServiceCreditSqliteStore {
         this.#validateDatabase();
         const { executionState, physicalEnvelope } = this.#readLedger();
         // Hydration already detached and froze the execution state.
+        if (executionState !== null && physicalEnvelope.ledgerState.requests.length >= this.#configuration.maxRequests) {
+          REFLECT_APPLY(WEAK_SET_ADD, FULL_REQUEST_LEDGERS, [executionState]);
+        }
         return OBJECT_FREEZE({
           revision: physicalEnvelope.revision,
           executionState,
@@ -1554,7 +1564,10 @@ export class ServiceCreditSqliteStore {
             }),
           };
         }
-        const blocker = freshPreparationBlocker(executionState);
+        const blocker = freshPreparationBlocker(
+          executionState,
+          physicalEnvelope.ledgerState.requests.length >= this.#configuration.maxRequests,
+        );
         if (inspectOnly && blocker === null) return null;
         if (input.selectedDurationMs > executionState.policy.maxDurationMs) {
           failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
