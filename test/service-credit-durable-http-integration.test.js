@@ -698,6 +698,8 @@ test('durable commit ambiguity at the HTTP boundary never returns false success 
   ]) {
     for (const boundary of ['beforeCommit', 'afterCommit']) {
       await t.test(`${target}-${boundary}`, async child => {
+      const completionCommitted = target === 'completeDurableExecution' && boundary === 'afterCommit';
+      const resultCode = `service.integration.ambiguity-${boundary}`;
       let armed = false;
       let targetAttempts = 0;
       const hook = ({ operation }) => {
@@ -718,7 +720,7 @@ test('durable commit ambiguity at the HTTP boundary never returns false success 
       let callbackCalls = 0;
       const session = createSession(ledger.store, () => {
         callbackCalls += 1;
-        return { resultCode: `service.integration.ambiguity-${boundary}` };
+        return { resultCode };
       });
 
       armed = true;
@@ -748,37 +750,31 @@ test('durable commit ambiguity at the HTTP boundary never returns false success 
       assert.equal(executionBeforeReplay.request.requestId, signed.request.requestId);
       assert.equal(
         executionBeforeReplay.terminalClassification,
-        target === 'completeDurableExecution' && boundary === 'afterCommit'
-          ? 'SUCCEEDED'
-          : 'NONE',
+        completionCommitted ? 'SUCCEEDED' : 'NONE',
       );
       assert.equal(
         reopened.getRequest({
           grantId: signed.request.grantId,
           requestId: signed.request.requestId,
         }).state,
-        target === 'completeDurableExecution' && boundary === 'afterCommit'
-          ? REQUEST_STATE.SUCCEEDED
-          : REQUEST_STATE.EXECUTING,
+        completionCommitted ? REQUEST_STATE.SUCCEEDED : REQUEST_STATE.EXECUTING,
       );
 
+      const accountingBeforeReplay = reopened.load();
       let replayCallbacks = 0;
       const replaySession = createSession(reopened, () => {
         replayCallbacks += 1;
         return { resultCode: 'unexpected' };
       });
       const replay = await startDirectExchange(replaySession.handle, signed.authorization).done;
-      assert.equal(
-        replay.statusCode,
-        target === 'completeDurableExecution' && boundary === 'afterCommit' ? 200 : 503,
+      assert.equal(replay.statusCode, completionCommitted ? 200 : 503);
+      assert.deepEqual(
+        parsed(replay),
+        completionCommitted ? { ok: true, resultCode } : { error: 'service_unavailable' },
       );
       assert.equal(replayCallbacks, 0);
-      const snapshotAfterReplay = reopened.getDurableExecutionSnapshot();
-      assert.equal(snapshotAfterReplay.revision, snapshotBeforeReplay.revision);
-      assert.equal(
-        snapshotAfterReplay.executionState.executions[0].executionId,
-        executionBeforeReplay.executionId,
-      );
+      assert.deepEqual(reopened.load(), accountingBeforeReplay);
+      assert.deepEqual(reopened.getDurableExecutionSnapshot(), snapshotBeforeReplay);
       await replaySession.close();
       reopened.close();
       });
