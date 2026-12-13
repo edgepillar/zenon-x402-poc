@@ -481,6 +481,56 @@ test('grant capacity preserves replay and conflicts across users and restore', (
   }
 });
 
+test('one grant covers 100 calls across a held outcome and a price change without charging replays', () => {
+  let prices = 0;
+  let price = 1;
+  const options = { now: () => NOW, deriveCost: () => { prices += 1; return price; } };
+  let model = new InMemoryServiceCreditModel(options);
+  model.registerOffer(offer());
+  const { grantId } = model.activateGrantFromTrustedRecord(grant({ totalUnits: 150 }));
+  const restart = () => InMemoryServiceCreditModel.fromState(options, JSON.parse(JSON.stringify(model.exportState())));
+  const calls = Array.from({ length: 100 }, (_, i) => request(grantId, { requestId: 'lookup.' + i }));
+  const receipts = [];
+  for (const [i, input] of calls.entries()) {
+    const ref = { grantId, requestId: input.requestId };
+    const cachedResult = result({ resultCode: 'result.' + i });
+    assert.equal(model.reserveRequest(input).replayed, false);
+    assert.equal(model.beginExecution(ref).executionAuthorized, true);
+    if (i === 49) {
+      model.markOutcomeUnknown(ref);
+      price = 2;
+      model = restart();
+      expectCode(() => model.reserveRequest(calls[i + 1]), 'UNRESOLVED_EXECUTION');
+      assert.equal(model.reserveRequest(input).request.state, REQUEST_STATE.OUTCOME_UNKNOWN);
+      assert.equal(model.beginExecution(ref).executionAuthorized, false);
+      assert.equal(model.getGrant(grantId).heldUnits, 1);
+      assert.equal(prices, 50);
+      const decision = { ...ref, outcome: REQUEST_STATE.SUCCEEDED, cachedResult };
+      assert.equal(model.reconcileRequest(decision).transitioned, true);
+      assert.equal(model.reconcileRequest(decision).transitioned, false);
+    } else {
+      model.completeExecution({ ...ref, cachedResult });
+    }
+    const receipt = model.getRequest(ref);
+    assert.equal(receipt.costUnits, i < 50 ? 1 : 2);
+    assert.deepEqual(receipt.cachedResult, cachedResult);
+    receipts.push(receipt);
+  }
+  const state = model.exportState();
+  assert.equal(state.grants.length, 1);
+  assert.equal(state.requests.length, 100);
+  assertConserved(state.grants[0]);
+  assert.equal(state.grants[0].consumedUnits, 150);
+  model = restart();
+  for (const [i, input] of calls.entries()) {
+    assert.deepEqual(model.reserveRequest(input), {
+      replayed: true, executionAuthorized: false, request: receipts[i],
+    });
+  }
+  assert.equal(prices, 100);
+  assert.deepEqual(model.exportState(), state);
+});
+
 test('request capacity preserves replay precedence and admits no off-by-one reservation', () => {
   const { model, activeGrant } = setup({ totalUnits: 2, cost: 1 });
   const seedInput = request(activeGrant.grantId, { requestId: 'request.capacity.000000' });
