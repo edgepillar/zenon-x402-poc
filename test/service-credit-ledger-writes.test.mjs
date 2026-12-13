@@ -723,6 +723,45 @@ test('sorted inserts preserve the two results for the same request ID on differe
   }
 });
 
+test('original lookups follow a peer insertion around a released pre-cutover request', t => {
+  const row = {};
+  const { store, config, runInput, calls, trace } = durableStore(t, 656n, {}, {
+    row, capacity: 3, maxRequests: 3, legacyRelease: true,
+  });
+  const last = runInput('z');
+  const first = runInput('a');
+  const legacy = runInput('legacy');
+  const before = completeLive(store, 1, last, 'last');
+  const retained = store.getOriginalRequestExecutionSnapshot(last.request);
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  const revision = completeLive(peer, before, first, 'longer.first.result');
+  const committed = row.envelope;
+  const effects = { ...calls };
+  trace.length = 0;
+  const inspect = (input, expectedRevision = revision) =>
+    store.readDurableExecutionPreparation({ ...input, expectedRevision });
+  // The stale read must validate the newer row before its ranges can be reused.
+  assert.deepEqual(inspect(last, before), { disposition: 'STALE', revision, request: null, execution: null });
+  assert.deepEqual(store.getOriginalRequestExecutionSnapshot(last.request), { ...retained, revision });
+  const released = store.getOriginalRequestExecutionSnapshot(legacy.request);
+  assert.equal(released.request.state, 'FAILED_RELEASED');
+  assert.equal(released.execution, null);
+  assert.equal(inspect(first).request.cachedResult.resultCode, 'longer.first.result');
+  const { grantId, requestId } = last.request;
+  assert.deepEqual(store.getRequest({ grantId, requestId }), retained.request);
+  assert.throws(() => inspect(legacy), { code: 'SERVICE_CREDIT_STORE_EXECUTION_INVALID_TRANSITION' });
+  const missing = runInput('middle');
+  assert.deepEqual(store.getOriginalRequestExecutionSnapshot(missing.request),
+    { revision, request: null, execution: null });
+  // There are only two executions, but all three ledger slots are occupied.
+  assert.throws(() => inspect(missing), { code: 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED' });
+  assert.equal(trace.filter(event => event === 'BEGIN').length, 8);
+  assert.ok(!trace.includes('BEGIN IMMEDIATE') && !trace.includes('update'));
+  assert.deepEqual(calls, effects);
+  assert.equal(row.envelope, committed);
+});
+
 test('two writers preserve 100 results across matching request IDs and one grant closure', t => {
   const { store, config, runInput, otherGrant, calls } = durableStore(t, 808n, {}, { twoHolders: true });
   const peer = Store.openExisting(config);

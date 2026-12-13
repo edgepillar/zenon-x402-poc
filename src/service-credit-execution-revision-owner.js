@@ -44,31 +44,37 @@ export function reservationMatchesLedger(request, input) {
     && request.maxCostUnits === input.maxCostUnits;
 }
 
-function findRequestRecord(records, key, requestOf) {
+function findRequestIndex(records, key, requestOf) {
   let first = 0;
   let last = records.length;
   while (first < last) {
     const middle = (first + last) >>> 1;
     const record = records[middle];
     const request = requestOf(record);
-    if (request.grantId === key.grantId && request.requestId === key.requestId) return record;
+    if (request.grantId === key.grantId && request.requestId === key.requestId) return middle;
     if (requestSortsBefore(request, key)) {
       first = middle + 1;
     } else {
       last = middle;
     }
   }
-  return null;
+  return -1;
+}
+
+export function findLedgerRequestIndex(ledgerState, key) {
+  return findRequestIndex(ledgerState.requests, key, request => request);
 }
 
 export function findLedgerRequest(ledgerState, grantId, requestId) {
-  return findRequestRecord(ledgerState.requests, { grantId, requestId }, request => request);
+  const index = findLedgerRequestIndex(ledgerState, { grantId, requestId });
+  return index < 0 ? null : ledgerState.requests[index];
 }
 
 /** Finds the request in a validated execution snapshot. The caller must
  * still match the request and expected revision in its own transaction. */
 export function findDurableExecutionByRequest(executionState, grantId, requestId) {
-  return findRequestRecord(executionState.executions, { grantId, requestId }, execution => execution.request);
+  const index = findRequestIndex(executionState.executions, { grantId, requestId }, execution => execution.request);
+  return index < 0 ? null : executionState.executions[index];
 }
 
 export function freshPreparationBlocker(state, ledgerFull) {
@@ -80,19 +86,33 @@ export function freshPreparationBlocker(state, ledgerFull) {
 // The store supplies the validated envelope and captured inputs from one
 // transaction. A read may return a receipt or a refusal, never a reservation.
 // A null result leaves the unsuccessful writer's original busy error intact.
-export function selectServiceCreditExecutionPreparation(
-  { revision, ledgerState, executionState },
+export function selectServiceCreditExecutionPreparation(envelope, input, maxRequests, inspectOnly) {
+  return selectPreparation(envelope, input, maxRequests, inspectOnly, null);
+}
+
+// The confirmed view counts legacy records too. Its lookup is read-only
+// and can never select a fresh write, even when there is spare capacity.
+export function inspectServiceCreditExecutionPreparation(view, input, maxRequests, lookup) {
+  return selectPreparation(view, input, maxRequests, true, lookup);
+}
+
+function selectPreparation(
+  view,
   { expectedRevision, request, selectedDurationMs },
   maxRequests,
   inspectOnly,
+  lookup,
 ) {
+  const { revision, executionState } = view;
   if (revision !== expectedRevision) {
     return F({ disposition: 'STALE', revision, request: null, execution: null });
   }
   if (executionState === null) {
     return F({ disposition: 'REFUSED', code: 'SERVICE_CREDIT_STORE_DURABLE_EXECUTION_DISABLED' });
   }
-  const original = findLedgerRequest(ledgerState, request.grantId, request.requestId);
+  const original = lookup === null
+    ? findLedgerRequest(view.ledgerState, request.grantId, request.requestId)
+    : lookup(request);
   if (original !== null && !reservationMatchesLedger(original, request)) {
     return F({ disposition: 'REFUSED', code: 'REQUEST_ID_CONFLICT' });
   }
@@ -104,7 +124,8 @@ export function selectServiceCreditExecutionPreparation(
     return F({ disposition: 'UNCHANGED', revision, request: original, execution });
   }
 
-  const blocker = freshPreparationBlocker(executionState, ledgerState.requests.length >= maxRequests);
+  const count = lookup === null ? view.ledgerState.requests.length : view.requestCount;
+  const blocker = freshPreparationBlocker(executionState, count >= maxRequests);
   if (inspectOnly && blocker === null) return null;
   if (selectedDurationMs > executionState.policy.maxDurationMs) {
     return F({ disposition: 'REFUSED', code: 'SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT' });

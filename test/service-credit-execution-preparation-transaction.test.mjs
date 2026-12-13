@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   createServiceCreditExecutionPreparationOwner,
+  inspectServiceCreditExecutionPreparation as inspect,
   selectServiceCreditExecutionOwnershipClaim,
   selectServiceCreditExecutionPreparation as select,
 } from '../src/service-credit-execution-revision-owner.js';
@@ -110,6 +111,28 @@ test('a lost comparison takes precedence over disabled execution and a busy read
   assert.equal(select(envelope, tooLong, 2, false).code, 'SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
   assert.equal(select(envelope, input, 2, true), null);
   assert.equal(select(envelope, input, 2, false).disposition, 'FRESH');
+});
+
+test('an indexed inspection checks the revision first and never selects fresh work', () => {
+  const { request, envelope } = seed();
+  const { revision, executionState } = envelope;
+  const view = { revision, executionState, requestCount: 0 };
+  const input = { expectedRevision: revision, request, selectedDurationMs: 10 };
+  let reads = 0;
+  const lookup = key => {
+    assert.equal(key, request);
+    reads++;
+    return null;
+  };
+  assert.equal(inspect(view, { ...input, expectedRevision: revision - 1 }, 2, lookup).disposition, 'STALE');
+  assert.equal(inspect({ ...view, executionState: null }, input, 2, lookup).code,
+    'SERVICE_CREDIT_STORE_DURABLE_EXECUTION_DISABLED');
+  assert.equal(reads, 0);
+  assert.equal(inspect(view, input, 2, lookup), null);
+  assert.equal(reads, 1);
+  assert.equal(inspect({ ...view, requestCount: 2 }, input, 2, lookup).code,
+    'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
+  assert.equal(reads, 2);
 });
 
 for (const same of [true, false]) {
