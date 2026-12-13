@@ -519,13 +519,24 @@ The provider and journal setup must agree on the journal path and device
 selection must match the spending profile.
 
 Bootstrap is 1-60000 ms. One total deadline greater than 1,050 ms
-and at most 120,000 ms spans preflight, journal initialization, provider lifetime, observer preparation, both buyer application
+and at most 120,000 ms spans preflight, the RPC fixture lifetime, journal initialization,
+provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider
 command/execution/start/close allowances do not renew this parent deadline.
-Immediately before each ledger probe launch, the parent wraps the ten selected
-text inputs with a remaining opening allowance in milliseconds. The negative
-probe receives the eleven preflight texts and the same remaining-allowance form.
+Both candidate modes encode the selected UTF-8 inputs once. The two
+ledger probes reuse the same ten input strings. The service-negative probe
+adds the negative profile. Observer preparation receives only the provider
+profile, activation and observer preparation. The file check reports
+`maximumProbePayloadBytes` for each stage, including JSON escaping and the
+longest possible opening allowance. Observer preparation permits 2 MiB.
+Each ledger probe and the service-negative probe permit 9 MiB.
+
+The parent computes the remaining opening allowance after reserving
+the evidence files and checking any live peer. It adds the allowance
+to the pre-encoded selection and checks the final byte count before launch.
+The service-negative probe counts input reading and selection processing
+against the same local opening allowance.
 The fixed ledger probe
 captures an observed local monotonic deadline before reading that envelope and
 checks it before acquisition and subsequent admission. Neither allowance is a
