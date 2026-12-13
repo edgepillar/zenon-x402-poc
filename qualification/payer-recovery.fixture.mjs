@@ -29,7 +29,7 @@ const fixturePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   export function openSync(path, flags) {
     if (flags & constants.O_CREAT) {
       if (files.has(path)) throw new Error('file already exists');
-      files.set(path, { inode: 2n });
+      files.set(path, { inode: 2n, rows: { payer_recovery_state: [], original_payment_checkpoint: [] } });
     }
     lstatSync(path);
     return path;
@@ -78,7 +78,7 @@ const countingHashUrl = 'data:text/javascript,' + encodeURIComponent(`
 `);
 let fixtureNumber = 0;
 
-export async function payerRecoveryFixture(selection, { countDigests = false, withClients = false } = {}) {
+export async function payerRecoveryFixture(selection, { countDigests = false, withClients = false, initialize = true } = {}) {
   files.clear();
   databasePort.root = selection.allowedRoot;
   const storeUrl = new URL(storeLocation);
@@ -295,7 +295,7 @@ export async function payerRecoveryFixture(selection, { countDigests = false, wi
       },
     };
   };
-  store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(selection).close();
+  if (initialize) store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(selection).close();
   trace.length = 0;
   return {
     store, storeUrl, clients,
