@@ -96,6 +96,8 @@ const REFLECT_OWN_KEYS = Reflect.ownKeys;
 const REFLECT_APPLY = Reflect.apply;
 const REGEXP_TEST = RegExp.prototype.test;
 const STRING_INCLUDES = String.prototype.includes;
+const STRING_SLICE = String.prototype.slice;
+const UINT32_ARRAY = Uint32Array;
 const ARRAY_INCLUDES = Array.prototype.includes;
 const ARRAY_SORT = Array.prototype.sort;
 const STRING_FROM = String;
@@ -839,7 +841,7 @@ function publicEnvelopeFor(revision, state, stateJson = canonicalJson(state)) {
 
 // Keep the same canonical object and array order when a transaction
 // can reuse individual rows. Other fields always use the full encoder.
-function encodeStateRows(state, field, encodeRow) {
+function encodeStateRows(state, field, encodeRow, offsets = null) {
   const names = OBJECT_KEYS(state);
   REFLECT_APPLY(ARRAY_SORT, names, []);
   let text = '{';
@@ -855,7 +857,9 @@ function encodeStateRows(state, field, encodeRow) {
     text += '[';
     for (let i = 0; i < rows.length; i += 1) {
       if (i > 0) text += ',';
-      text += encodeRow(rows[i], i);
+      if (offsets !== null) offsets[2 * i] = text.length;
+      text += encodeRow(rows[i]);
+      if (offsets !== null) offsets[2 * i + 1] = text.length;
     }
     text += ']';
   }
@@ -874,23 +878,35 @@ function encodeExecutionState(state, prior, current) {
   });
 }
 
-// An insertion can move earlier rows. Reuse bytes only for the same frozen
-// request from this transaction, including its immutable result.
+// Store string offsets only. The envelope limit is well below 2^32
+// UTF-16 code units. Validate the count before allocating for a cold read.
+function requestOffsetsFor(state) {
+  const rows = state?.requests;
+  if (!ARRAY_IS_ARRAY(rows) || rows.length > HARD_MAX_RECORDS) return null;
+  return new UINT32_ARRAY(2 * rows.length);
+}
+
+// The source text comes from this transaction's validated read. An insertion
+// can move earlier rows, so match the frozen object before taking its slice.
 function encodeLedgerUpdate(state, previous) {
-  if (previous.requestJson === null) return canonicalJson(state);
+  const offsets = previous.executionState === null ? null : requestOffsetsFor(state);
+  if (offsets === null) return { text: canonicalJson(state), offsets };
   const prior = previous.physicalEnvelope.ledgerState.requests;
+  const ranges = previous.requestOffsets;
   let index = 0;
-  return encodeStateRows(state, 'requests', request => {
+  const text = encodeStateRows(state, 'requests', request => {
     while (index < prior.length && requestSortsBefore(prior[index], request)) index++;
-    if (index < prior.length && prior[index] === request) {
-      return previous.requestJson[index++];
+    if (ranges !== null && index < prior.length && prior[index] === request) {
+      const start = 2 * index++;
+      return REFLECT_APPLY(STRING_SLICE, previous.ledgerStateJson, [ranges[start], ranges[start + 1]]);
     }
     return canonicalJson(request);
-  });
+  }, offsets);
+  return { text, offsets };
 }
 
 function physicalEnvelopeFor(revision, ledgerState, ledgerStateJson, executionState,
-  { prior = null, collect = false } = {}) {
+  { prior = null, collect = false, offsets = null } = {}) {
   const content = {
     physicalVersion: SERVICE_CREDIT_SQLITE_SCHEMA_VERSION,
     revision,
@@ -913,7 +929,9 @@ function physicalEnvelopeFor(revision, ledgerState, ledgerStateJson, executionSt
     .digest('hex')}`;
   // The checksum sorts before every content key in the canonical envelope.
   const text = `{"checksum":${JSON_STRINGIFY(checksum)},${executionKey}${executionStateJson}${ledgerKey}${ledgerStateJson}${tail}`;
-  return { envelope: OBJECT_FREEZE({ ...content, checksum }), text, recordJson: collected ?? prior };
+  const end = text.length - tail.length;
+  const layout = offsets === null ? null : { start: end - ledgerStateJson.length, end, offsets };
+  return { envelope: OBJECT_FREEZE({ ...content, checksum }), text, recordJson: collected ?? prior, layout };
 }
 
 function preservesRequest(previous, next, grantClosed) {
@@ -977,7 +995,8 @@ function advanceGrantHistory(previous, grants) {
 // Each input has already passed hydration and the execution link checks.
 // A peer can advance several revisions and insert keys anywhere in sort
 // order. Merge the two histories without retaining models or result bodies.
-function advanceWriterHistory(previous, envelope, text, recordJson) {
+function advanceWriterHistory(previous, encoded, text) {
+  const { envelope, recordJson, layout } = encoded;
   const { revision, checksum, ledgerState, executionState } = envelope;
   const generationId = executionState?.generation.generationId ?? null;
   if (previous !== null) {
@@ -1035,6 +1054,7 @@ function advanceWriterHistory(previous, envelope, text, recordJson) {
     fingerprint: reusable ? envelopeFingerprint(text) : null,
     view: reusable ? executionView(envelope) : null,
     recordJson: reusable ? recordJson : null,
+    layout: reusable && encoded.text === text ? layout : null,
   };
 }
 
@@ -1283,7 +1303,7 @@ function receipt(value) {
   return frozenSnapshot(value);
 }
 
-function serializeLedgerState(configuration, state, stateJson, requestJson = null) {
+function serializeLedgerState(configuration, state, stateJson, offsets = null) {
   if (
     !exactKeys(state, ['schemaVersion', 'modelVersion', 'offers', 'grants', 'requests'])
     || !Array.isArray(state.offers)
@@ -1299,14 +1319,8 @@ function serializeLedgerState(configuration, state, stateJson, requestJson = nul
   ) {
     failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
   }
-  // Record the exact strings used for this read. They become eligible for
-  // reuse only after hydration and the complete envelope check succeed.
-  const text = stateJson ?? (requestJson === null ? canonicalJson(state)
-    : encodeStateRows(state, 'requests', (request, index) => {
-      const encoded = canonicalJson(request);
-      requestJson[index] = encoded;
-      return encoded;
-    }));
+  const text = stateJson ?? (offsets === null ? canonicalJson(state)
+    : encodeStateRows(state, 'requests', canonicalJson, offsets));
   if (Buffer.byteLength(text) > configuration.maxStateBytes) {
     failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
   }
@@ -2308,8 +2322,8 @@ export class ServiceCreditSqliteStore {
     return released.request;
   }
 
-  #stageWriterHistory(envelope, persisted, text, recordJson) {
-    const next = advanceWriterHistory(this.#pendingHistory ?? this.#writerHistory, envelope, text, recordJson);
+  #stageWriterHistory(encoded, persisted, text = encoded.text) {
+    const next = advanceWriterHistory(this.#pendingHistory ?? this.#writerHistory, encoded, text);
     if (next === null) {
       if (persisted) this.#quarantined = true;
       failStore('SERVICE_CREDIT_STORE_CORRUPT');
@@ -2317,14 +2331,16 @@ export class ServiceCreditSqliteStore {
     this.#pendingHistory = next;
   }
 
-  #persistCompound(previous, ledgerState, executionState, candidateLedgerJson) {
+  #persistCompound(previous, ledgerState, executionState, candidate = null) {
     const { physicalEnvelope, physicalEnvelopeJson } = previous;
     // The frozen ledger from this transaction's read can survive a fence
     // change. Recheck the links whenever either side changes.
     const sameLedger = ledgerState === physicalEnvelope.ledgerState;
-    let ledgerStateJson = previous.ledgerStateJson;
+    let { ledgerStateJson, requestOffsets } = previous;
     if (!sameLedger) {
-      ledgerStateJson = this.#persistableStateJson(ledgerState, candidateLedgerJson, previous);
+      const encoded = this.#persistableLedger(ledgerState, candidate, previous);
+      ledgerStateJson = encoded.text;
+      requestOffsets = encoded.offsets;
       serializeLedgerState(this.#configuration, ledgerState, ledgerStateJson);
     }
     if (!sameLedger || executionState !== physicalEnvelope.executionState) {
@@ -2334,15 +2350,16 @@ export class ServiceCreditSqliteStore {
       failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
     }
     // Stage an independent index. A rollback cannot mutate the confirmed one.
-    const { envelope: next, text, recordJson } = physicalEnvelopeFor(
+    const encoded = physicalEnvelopeFor(
       physicalEnvelope.revision + 1,
       ledgerState,
       ledgerStateJson,
       executionState,
-      { prior: previous.recordJson, collect: true },
+      { prior: previous.recordJson, collect: true, offsets: requestOffsets },
     );
+    const { envelope: next, text } = encoded;
     assertPhysicalEnvelopeSize(this.#configuration, text);
-    this.#stageWriterHistory(next, false, text, recordJson);
+    this.#stageWriterHistory(encoded, false);
     const updated = this.#database.prepare(
       `UPDATE ${TABLE_NAME} SET envelope = ? WHERE singleton = 1 AND envelope = ?`,
     ).run(text, physicalEnvelopeJson);
@@ -2426,14 +2443,14 @@ export class ServiceCreditSqliteStore {
           return { changed: false, deferredDomainError, result };
         }
         const afterState = model.exportState();
-        const afterStateJson = canonicalJson(afterState);
-        const changed = ledgerStateJson !== afterStateJson;
+        const candidate = encodeLedgerUpdate(afterState, previous);
+        const changed = ledgerStateJson !== candidate.text;
         if (changed) {
           // A history lookup must never upgrade its deferred read into a write.
           if (readOnly) failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
           // Grant and offer updates must match the same prior envelope
           // used to validate the ledger and its retained executions.
-          this.#persistCompound(previous, afterState, executionState, afterStateJson);
+          this.#persistCompound(previous, afterState, executionState, candidate);
         }
         return { changed, deferredDomainError, result };
       }, readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE');
@@ -2488,8 +2505,17 @@ export class ServiceCreditSqliteStore {
       ) {
         failStore('SERVICE_CREDIT_STORE_CORRUPT');
       }
-      const requestJson = mode === 'update' && envelope.executionState !== null ? OBJECT_CREATE(null) : null;
-      const { model, normalizedState, ledgerStateJson } = this.#hydrateLedgerState(envelope.ledgerState, now, requestJson);
+      // Only a full fingerprint match can locate the ledger in the live
+      // row. A cold read or a peer change builds new ranges from scratch.
+      const collect = !this.#readOnly && !confirmed && (mode === 'update' || history?.revision !== envelope.revision);
+      const layout = confirmed ? history.layout : null;
+      const confirmedLedgerJson = layout === null ? undefined
+        : REFLECT_APPLY(STRING_SLICE, text, [layout.start, layout.end]);
+      const requestOffsets = layout?.offsets ?? (collect && envelope.executionState !== null
+        ? requestOffsetsFor(envelope.ledgerState) : null);
+      const { model, normalizedState, ledgerStateJson } = this.#hydrateLedgerState(
+        envelope.ledgerState, now, requestOffsets, confirmedLedgerJson,
+      );
       let normalizedExecutionState = null;
       if (confirmed) {
         // Writes still hydrate the ledger, validate every link and rebuild
@@ -2514,16 +2540,14 @@ export class ServiceCreditSqliteStore {
       if (!sameLedgerState(envelope.ledgerState, normalizedState, ledgerStateJson)) {
         failStore('SERVICE_CREDIT_STORE_CORRUPT');
       }
-      // Index a newly observed revision once. A confirmed update can read
-      // its existing index without copying or changing it before the write.
-      const collect = !this.#readOnly && !confirmed && (mode === 'update' || history?.revision !== envelope.revision);
-      const { envelope: normalizedEnvelope, text: physicalEnvelopeJson, recordJson } = physicalEnvelopeFor(
+      const encoded = physicalEnvelopeFor(
         envelope.revision,
         normalizedState,
         ledgerStateJson,
         normalizedExecutionState,
-        { prior: confirmed ? history.recordJson : null, collect },
+        { prior: confirmed ? history.recordJson : null, collect, offsets: requestOffsets },
       );
+      const { envelope: normalizedEnvelope, text: physicalEnvelopeJson, recordJson } = encoded;
       if (
         normalizedEnvelope.checksum !== envelope.checksum
         // Exact bytes from the canonical builder already prove the layout.
@@ -2533,7 +2557,7 @@ export class ServiceCreditSqliteStore {
       }
       assertPhysicalEnvelopeSize(this.#configuration, physicalEnvelopeJson);
       if (!this.#readOnly) {
-        this.#stageWriterHistory(normalizedEnvelope, true, text, recordJson);
+        this.#stageWriterHistory(encoded, true, text);
       } else if (this.#stoppedView === null) {
         // Retain only immutable data. Operations requiring a model still
         // hydrate it afresh. Writers never use this view.
@@ -2551,7 +2575,7 @@ export class ServiceCreditSqliteStore {
         executionState: normalizedExecutionState,
         verifiedResults,
         recordJson,
-        requestJson,
+        requestOffsets,
         physicalEnvelope: normalizedEnvelope,
         physicalEnvelopeJson,
         model,
@@ -2624,7 +2648,8 @@ export class ServiceCreditSqliteStore {
     return text;
   }
 
-  #hydrateLedgerState(state, now = () => this.#invokeTrustedCallback(this.#configuration.now, []), requestJson = null) {
+  #hydrateLedgerState(state, now = () => this.#invokeTrustedCallback(this.#configuration.now, []),
+    offsets = null, confirmedLedgerJson = undefined) {
     if (
       !isPlainObject(state)
       || !Object.hasOwn(state, 'schemaVersion')
@@ -2647,7 +2672,7 @@ export class ServiceCreditSqliteStore {
     ) {
       failStore('SERVICE_CREDIT_STORE_CORRUPT');
     }
-    const ledgerStateJson = serializeLedgerState(this.#configuration, state, undefined, requestJson);
+    const ledgerStateJson = serializeLedgerState(this.#configuration, state, confirmedLedgerJson, offsets);
     let model;
     try {
       model = InMemoryServiceCreditModel.fromState({
@@ -2805,17 +2830,17 @@ export class ServiceCreditSqliteStore {
     }
   }
 
-  #persistableStateJson(state, stateJson, previous) {
+  #persistableLedger(state, candidate, previous) {
     try {
       const recovered = InMemoryServiceCreditModel.fromState({
         deriveCost: this.#configuration.deriveCost,
         now: this.#configuration.now,
       }, state);
-      const text = stateJson ?? encodeLedgerUpdate(state, previous);
-      if (!sameLedgerState(state, recovered.exportState(), text)) {
+      const encoded = candidate ?? encodeLedgerUpdate(state, previous);
+      if (!sameLedgerState(state, recovered.exportState(), encoded.text)) {
         failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
       }
-      return text;
+      return encoded;
     } catch (error) {
       const code = storeErrorCode(error);
       throw storeFailure(code ?? 'SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');

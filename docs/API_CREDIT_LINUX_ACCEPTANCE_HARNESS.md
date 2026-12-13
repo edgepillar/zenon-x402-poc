@@ -120,21 +120,28 @@ excludes ledger fields, hashing and transactions without a change.
 It does not measure elapsed time.
 
 The separate `requestEncodings` count covers the ledger's request records.
-The model replaces a frozen request row on each transition. Exports of
-that model can share unchanged rows, including their frozen results.
-Operation receipts remain separate copies. Each restore rebuilds and
-validates every row independently from the supplied data.
-Within a single update the writer compares each exported request against
-the validated read in grant and request order. Only the same immutable
-row can reuse the earlier JSON. An insertion can move a row without
-changing it. A copy with identical fields is encoded independently.
-Each new write transaction encodes the current rows again.
+The writer keeps two 32-bit offsets per request in its confirmed view.
+It reads the row again on every transaction and checks the full digest
+before using those offsets. It rebuilds the model and validates the
+results on each update. Only an unchanged frozen request from that
+update's read can supply text to a changed ledger. A new connection
+or a change by another writer requires a fresh encoding of the history.
 
-For original *k*, preparation encodes *k - 1* prior requests and one
-insertion. A normal fence reads *k* requests and retains the ledger.
-Completion reads *k* requests and encodes one changed result. The 100
-originals required 15,250 request encodings, down from 25,150. This saves
-9,900 encodings without reducing the replacement sizes above.
+| Originals | Request encodings at `f2c5f0e4` | With confirmed ranges |
+| ---: | ---: | ---: |
+| 1 | 4 | 2 |
+| 10 | 175 | 20 |
+| 25 | 1,000 | 50 |
+| 50 | 3,875 | 100 |
+| 75 | 8,625 | 150 |
+| 100 | 15,250 | 200 |
+
+For this single writer, preparation encodes one new request, the fence
+keeps the ledger unchanged and completion encodes one result-bearing
+request. The fixture checks the SHA-256 digest of all 303 complete
+replacement envelopes in commit order, each followed by LF, against
+the digest measured at `f2c5f0e4`. The replacement sizes above stayed
+the same.
 
 At 100 originals the current value was 1.96 times as large as at 50,
 and the cumulative total was 3.80 times as large. These are logical bytes for one
