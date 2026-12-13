@@ -1,0 +1,162 @@
+// File identities and transaction effects are declared in memory.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { registerHooks } from 'node:module';
+import { canonicalJson } from '../src/canonical.js';
+import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
+
+const storeUrl = new URL('../src/service-credit-sqlite-store.js', import.meta.url).href;
+const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
+  export const files = new Map();
+  export const constants = {};
+  export const realpathSync = path => path;
+  export function lstatSync(path) {
+    const directory = path === '/declared';
+    const inode = directory ? 1n : files.get(path);
+    if (inode === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    return {
+      dev: 1n, ino: inode, uid: BigInt(process.getuid()), gid: 1n, nlink: 1n,
+      mode: directory ? 0o700n : 0o600n, size: 4096n, mtimeNs: 1n, ctimeNs: 1n,
+      isDirectory: () => directory, isFile: () => !directory, isSymbolicLink: () => false,
+    };
+  }
+  function unavailable() { throw new Error('unexpected file operation'); }
+  export {
+    unavailable as closeSync, unavailable as fchmodSync, unavailable as fstatSync,
+    unavailable as fsyncSync, unavailable as openSync,
+  };
+`);
+const databasePortUrl = 'data:text/javascript,' + encodeURIComponent(`
+  export const databasePort = {};
+  export class DatabaseSync {
+    constructor(path, options) {
+      const database = databasePort.open(path, options);
+      Object.setPrototypeOf(database, DatabaseSync.prototype);
+      Object.defineProperty(database, 'isOpen', {
+        get() { return this.observeOpen(); }, enumerable: true, configurable: false,
+      });
+      return database;
+    }
+  }
+`);
+const intercepted = new Set();
+const hooks = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (context.parentURL === storeUrl) {
+      if (specifier === 'node:sqlite' || specifier === 'node:fs') intercepted.add(specifier);
+      if (specifier === 'node:sqlite') return { url: databasePortUrl, shortCircuit: true };
+      if (specifier === 'node:fs') return { url: filePortUrl, shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+let Store;
+try {
+  ({ ServiceCreditSqliteStore: Store } = await import(storeUrl));
+} finally {
+  hooks.deregister();
+}
+assert.equal(intercepted.size, 2, 'store must use both memory ports');
+const { files } = await import(filePortUrl);
+const { databasePort } = await import(databasePortUrl);
+const deriveCost = () => 1;
+const ledgerState = new InMemoryServiceCreditModel({ deriveCost }).exportState();
+const table = 'service_credit_ledger';
+const schema = `CREATE TABLE ${table}(singleton INTEGER PRIMARY KEY CHECK(singleton = 1), envelope TEXT NOT NULL) STRICT`;
+
+function configuration(name, inode) {
+  const databasePath = `/declared/${name}.sqlite`;
+  files.set(databasePath, inode);
+  return { allowedRoot: '/declared', databasePath, deriveCost };
+}
+
+function storedEnvelope(state, executionState, revision) {
+  const payload = { physicalVersion: 2, revision, ledgerState: state, executionState };
+  const checksum = 'sha256:' + createHash('sha256')
+    .update('zenon-x402:service-credit-sqlite-physical-v2\0')
+    .update(canonicalJson(payload))
+    .digest('hex');
+  return canonicalJson({ ...payload, checksum });
+}
+
+function useDatabase({
+  failAt = [], onClose, readOnly = true, state = ledgerState, compoundWrites = false, executionState = null, revision = 0,
+  observe, onRead, row = {},
+} = {}) {
+  row.envelope = storedEnvelope(state, executionState, revision);
+  const selected = () => observe ? observe(row.envelope) : row.envelope;
+  const trace = [];
+  const rows = new Map([
+    ['PRAGMA journal_mode', { journal_mode: 'delete' }],
+    ['PRAGMA busy_timeout', { timeout: 5000 }],
+    ['PRAGMA synchronous', { synchronous: 2 }],
+    ['PRAGMA foreign_keys', { foreign_keys: 1 }],
+    ['PRAGMA trusted_schema', { trusted_schema: 0 }],
+    ['PRAGMA recursive_triggers', { recursive_triggers: 0 }],
+    ['PRAGMA query_only', { query_only: 1 }],
+    ['PRAGMA fullfsync', { fullfsync: 1 }],
+    ['PRAGMA application_id', { application_id: 0x53435244 }],
+    ['PRAGMA user_version', { user_version: 2 }],
+    ['PRAGMA integrity_check', [{ integrity_check: 'ok' }]],
+    [`PRAGMA table_xinfo(${table})`, [
+      { cid: 0, name: 'singleton', type: 'INTEGER', notnull: 0, dflt_value: null, pk: 1, hidden: 0 },
+      { cid: 1, name: 'envelope', type: 'TEXT', notnull: 1, dflt_value: null, pk: 0, hidden: 0 },
+    ]],
+    ['PRAGMA foreign_key_check', []],
+    ['PRAGMA table_list', [{ schema: 'main', name: table, type: 'table', ncol: 2, wr: 0, strict: 1 }]],
+    [`SELECT count(*) AS entries FROM ${table}`, { entries: 1 }],
+    [`SELECT singleton, typeof(envelope) AS kind, length(CAST(envelope AS BLOB)) AS bytes FROM ${table}`,
+      { singleton: 1, kind: 'text', get bytes() { return Buffer.byteLength(selected()); } }],
+    [`SELECT envelope FROM ${table} WHERE singleton = 1`, { get envelope() { onRead?.(); return selected(); } }],
+  ]);
+  databasePort.open = (path, options) => {
+    trace.push(['open', path]);
+    assert.equal(options.readOnly, readOnly);
+    let opened = true;
+    let transaction = null;
+    let pending = null;
+    const observeOpen = () => opened;
+    return {
+      observeOpen,
+      get isTransaction() { return transaction !== null; },
+      exec(sql) {
+        trace.push(sql);
+        if (sql === 'BEGIN' || sql === 'BEGIN IMMEDIATE') transaction = sql;
+        if (failAt.includes(sql)) throw new Error('declared statement failure');
+        if (sql === 'COMMIT' && pending !== null) row.envelope = pending;
+        if (sql === 'COMMIT' || sql === 'ROLLBACK') {
+          transaction = null;
+          pending = null;
+        }
+      },
+      prepare(sql) {
+        if (failAt.includes(sql)) throw new Error('declared read failure');
+        if (compoundWrites && sql === `UPDATE ${table} SET envelope = ? WHERE singleton = 1 AND envelope = ?`) {
+          return { run(next, previous) {
+            assert.equal(readOnly, false);
+            assert.equal(transaction, 'BEGIN IMMEDIATE');
+            assert.equal(pending, null);
+            if (previous !== row.envelope) return { changes: 0 };
+            trace.push('update');
+            pending = next;
+            return { changes: 1 };
+          } };
+        }
+        const value = sql.includes('FROM sqlite_schema')
+          ? [{ type: 'table', name: table, tbl_name: table, sql: schema }]
+          : rows.get(sql);
+        assert.notEqual(value, undefined, sql);
+        return { get: () => value, all: () => value };
+      },
+      close() {
+        trace.push('close');
+        const release = () => { opened = false; };
+        if (onClose) return onClose(release);
+        release();
+      },
+    };
+  };
+  return trace;
+}
+
+export { Store, files, deriveCost, ledgerState, configuration, storedEnvelope, useDatabase };

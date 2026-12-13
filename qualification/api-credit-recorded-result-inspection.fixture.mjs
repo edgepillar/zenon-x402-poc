@@ -6,7 +6,7 @@ import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs'
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract, prepareServiceCreditExecution, fenceServiceCreditExecution,
  completeServiceCreditExecution } from '../src/service-credit-execution-contract.js';
-import { canonicalJson } from '../src/canonical.js';
+import { canonicalJson, paymentIntentDigest } from '../src/canonical.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { createServiceCreditCustodiedBackendRecoveryCore } from '../src/service-credit-custodied-backend-recovery-core.js';
 import { decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
@@ -16,10 +16,39 @@ import { runApiCreditRecordedResultInspectionCoordinator } from '../src/api-cred
 
 const F=Object.freeze,NOW=2_000_000_000_000;
 export function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};}
+// Declare the provider's V2 terms independently of the recovery reader.
+// Only the model validates this record. No inclusion or signature is proven.
+function providerHistory(purchase, packet) {
+ const { offer, selection, terms, authorityProfile: authority } = purchase.expectation;
+ const required = purchase.paymentRequired, accepted = required.accepts[0];
+ const digest = (domain, value) => 'sha256:' + createHash('sha256').update(domain + '\0').update(canonicalJson(value)).digest('hex');
+ return { offer, activation: {
+  activationVersion: 2, evidenceVersion: 1, inclusionAuthorizationDigest: 'sha256:' + 'e'.repeat(64),
+  authorityProfileId: authority.profileId, authorityProfileVersion: authority.profileVersion,
+  verifierVersion: authority.verifierVersion, authorityRecordDigest: authority.recordDigest,
+  confirmationPolicy: authority.confirmationPolicy, chainProfile: authority.chainProfile,
+  fundingPolicyId: offer.fundingPolicyId, fundingPolicyVersion: offer.fundingPolicyVersion,
+  providerId: offer.providerId, serviceId: offer.serviceId, resourceId: offer.resourceId, resourceBinding: offer.resourceBinding,
+  ...selection, totalUnits: terms.totalUnits, expiresAt: terms.expiresAt, payer: selection.holderId,
+  scheme: accepted.scheme, paymentFlow: accepted.extra.paymentFlow, network: accepted.network,
+  asset: accepted.asset, amount: accepted.amount, payee: accepted.payTo,
+  paymentResourceDigest: digest('zenon-x402-service-credit-payment-resource-v1', required.resource),
+  paymentRequirementDigest: digest('zenon-x402-service-credit-payment-requirement-v1', accepted),
+  paymentIntentDigest: 'sha256:' + paymentIntentDigest(required, accepted), grantFundingCommitment: purchase.fundingCommitment,
+  sourceSettlementId: 'settlement.synthetic', transactionId: 'zenontx:' + packet.transactionHash, evidenceState: 'MOMENTUM_INCLUDED',
+ } };
+}
 export async function resultInspectionFixture(options={}){
- const setup=recordedResultFixture({requestBudget:100});await setup.start();const input=setup.request();await setup.root.submitOriginal(input);
+ const setup=recordedResultFixture({requestBudget:100,providerHistory(purchase,packet){
+  const history=providerHistory(purchase,packet);
+  if(options.editProvider)options.editProvider(history);
+  return history;
+ }});await setup.start();const input=setup.request();await setup.root.submitOriginal(input);
  if(options.fullGrant)for(let i=1;i<100;i++)await setup.root.submitOriginal(setup.request('item.'+i));
- const packet=setup.h.packet,key=F({grantId:input.grantId,requestId:input.requestId}),saved=setup.records.get(input.requestId);
+ const packet=setup.h.packet,key=F({grantId:input.grantId,requestId:input.requestId});
+ const saved=options.dispatch
+  ? setup.recordForPayment(input,packet.expectedPins.binding.paymentHash,options.dispatch)
+  : setup.records.get(input.requestId);
  const model=InMemoryServiceCreditModel.fromState({now:()=>NOW,deriveCost:()=>{throw Error('inspection cannot price');}},JSON.parse(JSON.stringify(setup.h.model.exportState())));
  const originalCounts=F({...setup.h.counts});await setup.cleanup();
  let local=options.missingResponse?F({...saved,responseObservation:null,responseStatus:'NOT_OBSERVED',uncertainty:F({...saved.uncertainty,submission:true})}):saved;
@@ -43,6 +72,7 @@ export async function resultInspectionFixture(options={}){
  const resultCommitment='sha256:'+createHash('sha256').update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(ledgerRequest.cachedResult)).digest('hex');
  const completed=completeServiceCreditExecution({state:fenced.state,executionId:fenced.execution.executionId,resultCommitment,wallClockNowMs:2});
  assert.equal(completed.winner,'SUCCEEDED');r.execution=completed.execution;
+ r.executionState=completed.state;
  r.outcome=()=>{
   const request=model.getRequest(key),status=options.backendStatus??'CACHED_SUCCESS';
   return F({status,revision:7,originalRequest:request,execution:r.execution,cachedResult:status==='CACHED_SUCCESS'?request.cachedResult:null,
@@ -80,17 +110,27 @@ export async function resultInspectionFixture(options={}){
   closeBackend:F(handle=>{assert.equal(handle,r.backendHandle);r.backendCloseCalls++;r.trace.push('backend-close');
    if(options.backendCloseThrow)throw Error('declared backend close refused');r.backendClosed=true;return undefined;})
  });
+ r.fundingReads=0;
+ r.recordedPorts=F({...r.ports,readFunding:F((handle,grantId,paymentHash)=>{
+  assert.equal(handle,r.backendHandle);assert.equal(grantId,key.grantId);assert.equal(paymentHash,packet.expectedPins.binding.paymentHash);
+  r.fundingReads++;
+  if(options.readFunding)return options.readFunding(r,grantId,paymentHash);
+  const state=model.exportState(),grant=state.grants.find(g=>g.grantId===grantId&&g.transactionId==='zenontx:'+paymentHash);
+  if(!grant)return null;
+  const offer=state.offers.find(o=>o.offerId===grant.offerId&&o.offerVersion===grant.offerVersion);
+  return F({revision:7,grant,offer});
+ })});
  r.guard=F(()=>{if(r.expired)throw Error('declared expired read');});
  r.run=async()=>{
   const p=decodeApiCreditRecoveryInspectionProfile(r.text),c=consumeApiCreditRecoveryInspectionProfile(p);
-  try{return await runServiceCreditRecordedResultInspectionOwner({manifest:c.manifest,authorizationHeader:c.authorizationHeader,serializedCheckpoint:c.serializedCheckpoint,ports:r.ports,requireOpening:r.guard});}
+  try{return await runServiceCreditRecordedResultInspectionOwner({manifest:c.manifest,authorizationHeader:c.authorizationHeader,serializedCheckpoint:c.serializedCheckpoint,ports:r.recordedPorts,requireOpening:r.guard});}
   finally{releaseApiCreditRecoveryInspectionProfile(p);}
  };
  r.coordinatorPorts=F({
   readProfile:F(g=>{g();return options.readProfile?options.readProfile(r):Promise.resolve(r.text);}),
   inspectOriginal:F(async(profile,g)=>{g();r.ownerReads++;if(options.inspect)return options.inspect(profile,r,g);
    const c=consumeApiCreditRecoveryInspectionProfile(profile);
-   try{return await runServiceCreditRecordedResultInspectionOwner({manifest:c.manifest,authorizationHeader:c.authorizationHeader,serializedCheckpoint:c.serializedCheckpoint,ports:r.ports,requireOpening:g});}
+   try{return await runServiceCreditRecordedResultInspectionOwner({manifest:c.manifest,authorizationHeader:c.authorizationHeader,serializedCheckpoint:c.serializedCheckpoint,ports:r.recordedPorts,requireOpening:g});}
    finally{releaseApiCreditRecoveryInspectionProfile(profile);}
   }),
   writeResult:F((line,g)=>{g();r.writes.push(line);return options.write?options.write(r):Promise.resolve(undefined);}),
