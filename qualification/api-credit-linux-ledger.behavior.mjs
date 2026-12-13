@@ -314,7 +314,7 @@ async function freshLedger() {
     assert.equal(final.writes, ledger.revision);
     assert.equal(final.envelopeBytes, Buffer.byteLength(row.envelope));
     assert.equal(final.cumulativeBytes, cumulativeBytes);
-    assert.equal(final.recordEncodings, 15_350);
+    for (const point of samples) assert.equal(point.recordEncodings, point.originals * 3);
     assert.equal(final.requestEncodings, 15_250);
     return { input, expectedExecution, codes, samples, payer, before: canonicalJson(ledger), execution: canonicalJson(execution) };
   } finally { store.close(); }

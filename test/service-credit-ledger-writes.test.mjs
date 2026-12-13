@@ -105,9 +105,9 @@ test('100 durable calls validate each read and each changed ledger once, includi
     const earlier = id - 1;
     const prepared = prepare(revision, id);
     assert.equal(hashes.resultHashes - start, earlier);
-    // Read every prior record once, then encode only the new one. The
-    // insertion of request.10 moves the earlier request.2 and its peers.
-    assert.equal(encodings.records - encodedBefore, earlier + 1);
+    // The row is reread and all results rechecked. Only the new execution
+    // needs encoding, even when request.10 moves request.2 and its peers.
+    assert.equal(encodings.records - encodedBefore, 1);
     assert.equal(encodings.requests - requestsBefore, earlier + 1);
     counts.prepare += countRestores();
     const { executionId } = prepared.execution;
@@ -115,7 +115,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
     assert.equal(hashes.resultHashes - start, 2 * earlier);
     // Fence and completion each read the full current history and
     // replace one record with a different object under the same ID.
-    assert.equal(encodings.records - encodedBefore, id + (id + 1));
+    assert.equal(encodings.records - encodedBefore, 2);
     // A normal fence keeps the entire prior ledger, including the new request.
     assert.equal(encodings.requests - requestsBefore, 2 * id);
     counts.fence += countRestores();
@@ -123,7 +123,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
       expectedRevision: fenced.revision, executionId,
       cachedResult: { statusCode: 200, contentType: 'application/json', resultCode: `completed.${id}` },
     });
-    assert.equal(encodings.records - encodedBefore, id + 2 * (id + 1));
+    assert.equal(encodings.records - encodedBefore, 3);
     assert.equal(encodings.requests - requestsBefore, 3 * id + 1);
     counts.complete += countRestores();
     assert.equal(hashes.resultHashes - start, 3 * earlier + 2);
@@ -145,7 +145,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
   assert.equal(repeated.disposition, 'UNCHANGED');
   assert.equal(repeated.revision, revision);
   assert.equal(repeated.request.cachedResult.resultCode, 'completed.1');
-  assert.equal(encodings.records - beforeReplay, 200);
+  assert.equal(encodings.records - beforeReplay, 0);
   assert.equal(encodings.requests - requestsBeforeReplay, 200);
   const replays = countRestores();
   assert.throws(() => store.completeDurableExecution({
@@ -166,8 +166,13 @@ test('100 durable calls validate each read and each changed ledger once, includi
   assert.deepEqual({ ...counts, replays }, { prepare: 200, fence: 100, complete: 200, replays: 2 });
   store.close();
   countRestores();
+  const beforeReopen = encodings.records;
   const reopened = Store.openExisting(config);
   t.after(() => reopened.close());
+  assert.equal(countRestores(), 1);
+  assert.equal(encodings.records - beforeReopen, 100);
+  assert.equal(reopened.prepareDurableExecution({ expectedRevision: revision, ...runInput(1) }).disposition, 'UNCHANGED');
+  assert.equal(encodings.records - beforeReopen, 100);
   assert.equal(countRestores(), 1);
   const beforeInspection = [hashes.resultHashes, encodings.records, encodings.requests];
   const readStart = trace.length;
@@ -488,9 +493,13 @@ test('live execution snapshots reread the entire row but reuse only a committed 
   const committed = text;
   const { checksum } = JSON.parse(committed);
   const changed = checksum.slice(0, -1) + (checksum.endsWith('0') ? '1' : '0');
-  for (const altered of [committed.replace('result.a', 'result.b'), committed.replace(checksum, changed)]) {
+  const changedExecution = committed.replace('"selectedDurationMs":1000', '"selectedDurationMs":1001');
+  for (const altered of [committed.replace('result.a', 'result.b'), committed.replace(checksum, changed), changedExecution]) {
     row.envelope = altered;
     assert.notEqual(text, committed);
+    const replay = () => store.prepareDurableExecution({ expectedRevision: revision, ...original });
+    assert.throws(replay, { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
     assert.throws(() => store.getDurableExecutionSnapshot(), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
     assert.deepEqual(trace.slice(-2), ['BEGIN', 'ROLLBACK']);
   }
@@ -613,12 +622,19 @@ test('a preparation rollback retains the previous committed execution view', t =
   });
   const revision = completeLive(store, 1, runInput('first'), 'first');
   const before = store.getDurableExecutionSnapshot();
+  const encoded = encodings.records;
   refuse = true;
   assert.throws(() => prepare(revision, 'next'), { code: 'SERVICE_CREDIT_STORE_CALLBACK_FAILED' });
   assert.deepEqual(trace.slice(-2), ['update', 'ROLLBACK']);
   const start = hashes.resultHashes;
   assert.deepEqual(store.getDurableExecutionSnapshot(), before);
   assert.equal(hashes.resultHashes, start);
+  assert.equal(encodings.records - encoded, 1);
+  refuse = false;
+  // Only a new explicit operation can prepare this key. Its aborted bytes
+  // cannot replace the committed row or supply the next execution.
+  assert.equal(prepare(revision, 'next').disposition, 'APPLIED');
+  assert.equal(encodings.records - encoded, 2);
 });
 
 test('live execution snapshots report the stored zero for a negative zero clock sample', t => {
@@ -630,6 +646,12 @@ test('live execution snapshots report the stored zero for a negative zero clock 
   assert.equal(prepared.execution.wallClockStartMs, -0);
   assert.equal(writer.getOriginalRequestExecutionSnapshot(runInput('epoch').request).execution.wallClockStartMs, 0);
   assert.equal(writer.getDurableExecutionSnapshot().executionState.executions[0].wallClockStartMs, 0);
+  const encoded = encodings.records;
+  const fence = writer.persistDurableExecutionFence({
+    expectedRevision: prepared.revision, executionId: prepared.execution.executionId,
+  });
+  assert.equal(fence.execution.wallClockStartMs, 0);
+  assert.equal(encodings.records - encoded, 2);
 });
 
 test('sorted inserts preserve the two results for the same request ID on different grants', t => {
@@ -645,7 +667,9 @@ test('sorted inserts preserve the two results for the same request ID on differe
     input.request.grantId = grantId;
     const resultCode = 'result.' + originals.length;
     const start = encodings.requests;
+    const executionStart = encodings.records;
     revision = completeLive(store, revision, input, resultCode);
+    assert.equal(encodings.records - executionStart, 3);
     originals.push({ grantId, requestId: input.request.requestId, resultCode });
     assert.equal(encodings.requests - start, 3 * originals.length + 1);
     const saved = JSON.parse(row.envelope).ledgerState.requests;
@@ -665,16 +689,25 @@ test('two writers preserve 100 results across matching request IDs and one grant
   const grants = [runInput(0).request.grantId, otherGrant.grantId];
   const originals = [];
   let revision = 1;
+  let lastWriter = null;
   for (let id = 0; id < 50; id++) {
     for (let user = 0; user < 2; user++) {
       const input = runInput(id);
       input.request.grantId = grants[user];
       const resultCode = 'result.' + user + '.' + id;
+      const encoded = encodings.records;
       revision = completeLive(writers[user], revision, input, resultCode);
+      // Changing writers requires a fresh encoding of all prior executions.
+      const historyCost = writers[user] === lastWriter ? 0 : originals.length;
+      assert.equal(encodings.records - encoded, historyCost + 3);
+      lastWriter = writers[user];
       originals.push({ user, request: input.request, resultCode });
       if (user === 0 && id === 49) {
-        // The other user still has one original left to submit.
+        // Revocation observes the peer commit before the last request.
+        const beforeRevoke = encodings.records;
         peer.revokeGrant({ grantId: grants[0] });
+        assert.equal(encodings.records - beforeRevoke, 99);
+        lastWriter = peer;
         revision++;
         assert.equal(store.getGrant(grants[0]).lifecycle, 'REVOKED');
       }

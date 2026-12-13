@@ -94,17 +94,30 @@ For the fixed DATA fixture on Node 24.22.3 the measurements were as follows.
 | 75 | 228 | 130,412 | 15,263,771 |
 | 100 | 303 | 172,612 | 26,679,842 |
 
-Each sample also reports `recordEncodings`, the cumulative count of execution
+Each sample reports `recordEncodings`, the cumulative number of execution
 records passed to the store's canonical encoder during changed transactions.
-For original number *k*, preparation reads *k - 1* prior records and encodes
-one new record. Fencing and completion each read *k* records and encode one
-replacement. Each transaction starts from a fresh read. Only an identical
-immutable record within that transaction can reuse its encoding.
+With a single writer, each new original adds three encodings. Preparation
+adds a record, fencing replaces it and completion replaces it again. Each
+update still reads the whole row and verifies all ledger links. An unchanged
+row lets the writer carry forward the encodings of identical frozen records
+from its confirmed revision. A peer change or a reopen requires fresh
+validation and encoding of the observed history.
 
-For the 100 originals this reduced the count from 30,200 to 15,350. The
-memory fixture independently rebuilds the canonical envelope and checksum
-for each replacement. The count excludes ledger fields, hashing and
-transactions without a change. It does not measure elapsed time.
+| Originals | Transaction-local reuse | Confirmed revision reuse |
+| ---: | ---: | ---: |
+| 1 | 5 | 3 |
+| 10 | 185 | 30 |
+| 25 | 1,025 | 75 |
+| 50 | 3,925 | 150 |
+| 75 | 8,700 | 225 |
+| 100 | 15,350 | 300 |
+
+The first column of counts uses the same DATA fixture at revision
+`39cb4c5679336d7e3df91ddcc777ab9b81c3e2bd`. The memory fixture
+independently rebuilds the canonical envelope and checksum for every
+replacement. The byte totals above stayed the same. The encoding count
+excludes ledger fields, hashing and transactions without a change.
+It does not measure elapsed time.
 
 The separate `requestEncodings` count covers the ledger's request records.
 The model replaces a frozen request row on each transition. Exports of
