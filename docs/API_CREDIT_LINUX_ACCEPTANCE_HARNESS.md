@@ -69,10 +69,10 @@ can also read its selected test file and the summary reporter.
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
-| Payer history and recovery | 5 | 112 |
-| Service ledger, provider admission and execution recovery | 4 | 67 |
+| Payer history and recovery | 5 | 114 |
+| Service ledger, provider admission and execution recovery | 4 | 68 |
 | Execution preparation and ownership | 2 | 23 |
-| Funding intake, spending and buyer outcomes | 3 | 54 |
+| Funding intake, spending and buyer outcomes | 3 | 56 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
 
 The command checks the file name and minimum count for each Node test
@@ -88,6 +88,19 @@ client and direct recovery access. DATA compares the in-memory image after
 each close. The [Linux adapter](../qualification/api-credit-recorded-payer-readonly.behavior.draft.mjs)
 would compare file hashes. It is outside this command and awaits separate
 native qualification.
+
+The [reopen checks](../qualification/sqlite-reopen.fixture.mjs) open each
+store twice. In DATA, the spending and payer cases use separate writable
+and read-only selections. Only a writable payer advances the owner epoch.
+The ledger must return the same state, and an empty intake must release
+its reader before reporting a missing record.
+
+The [file adapter](../qualification/sqlite-open-state-native-smoke.mjs)
+is pending native qualification on Linux with Node 24.19.0. Its default
+selection compares file identity, size and timestamps after each read.
+The separate P0 selection allows spending and payer writers to advance
+the same file. Both selections require the spending capacity floor plus
+196,608 bytes for this synthetic configuration with zero reserved bytes. Neither runs in the DATA command.
 
 ## Exact scenario
 

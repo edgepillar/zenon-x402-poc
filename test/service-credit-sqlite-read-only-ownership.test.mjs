@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkLedgerReopens } from '../qualification/sqlite-reopen.fixture.mjs';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { canonicalJson } from '../src/canonical.js';
@@ -15,6 +16,23 @@ function assertBlocked(config) {
     assert.throws(() => open(config), quarantined);
   }
 }
+
+test('two fresh ledger readers see the same closed writer state', () => {
+  const config = configuration('twice', 501n);
+  const row = {};
+  useDatabase({ readOnly: false, row });
+  const owner = Store.openExisting(config);
+  let expected;
+  try {
+    expected = owner.load();
+  } finally {
+    owner.close();
+  }
+  const trace = useDatabase({ observe: () => row.envelope });
+  checkLedgerReopens(Store, config, expected, () => [files.get(config.databasePath), row.envelope]);
+  assert.deepEqual(trace.filter(entry => Array.isArray(entry) || entry === 'close'),
+    [['open', config.databasePath], 'close', ['open', config.databasePath], 'close']);
+});
 
 test('read-only inspection projects both histories through one committed transaction', () => {
   const config = configuration('snapshot', 11n);

@@ -1,9 +1,40 @@
 import assert from 'node:assert/strict';
+import { checkSpendingReopens, spendingOptions } from '../qualification/sqlite-reopen.fixture.mjs';
 import { test } from 'node:test';
+import { requireOriginalFundingSpendingFileCapacity } from '../src/original-funding-spending-file-profile.js';
 import { createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
 import {
   spendingInspectionFixture as fixture, files, spendingStore, spendingFileOwner,
 } from '../qualification/original-funding-spending-inspection.fixture.mjs';
+
+for (const writable of [false, true]) {
+  test('grant recovery opens and closes the same spending store twice with writable=' + writable, () => {
+    const f = fixture(true);
+    const { databasePath } = f.existing;
+    const { createOptions, existing, profile } = spendingOptions({ databasePath, allowedRoot: '/declared' }, 1n);
+    assert.deepEqual(createOptions.storageProfile, f.create);
+    assert.deepEqual(existing.storageProfile, f.existing);
+    const minimum = 10n * 1024n ** 3n + 3n * 65536n;
+    assert.equal(profile.requiredFreeBytes, String(minimum));
+    assert.throws(() => requireOriginalFundingSpendingFileCapacity(profile, String(minimum - 1n)),
+      { message: 'ORIGINAL_SPENDING_FILE_PROFILE' });
+    assert.deepEqual(requireOriginalFundingSpendingFileCapacity(profile, String(minimum)),
+      { requiredFreeBytes: String(minimum), authority: 'NONE' });
+    const opens = [];
+    const start = f.port.closes;
+    files.set(databasePath, { opens, port: f.port });
+    try {
+      checkSpendingReopens(spendingFileOwner, existing, writable, () => {
+        assert.equal(files.get(databasePath).port, f.port);
+        return structuredClone(f.port.prepare('SELECT * FROM main.original_spending_state_v1').all());
+      });
+      assert.deepEqual(opens.map(options => options.readOnly), [!writable, !writable]);
+      assert.equal(f.port.closes - start, 2);
+    } finally {
+      files.delete(databasePath);
+    }
+  });
+}
 
 function journal(policy, id, initial = null) {
   let raw = initial;
