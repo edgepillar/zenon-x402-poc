@@ -135,11 +135,12 @@ If rollback or close is uncertain, the process holds the handle and refuses
 another acquisition by path or file identity. The parent compares the two
 complete observations across fresh-process recovery.
 
-The probe subsequently opens the existing payer spending file using the
-actual four-table grant-recovery owner used by the product. It derives the
-OPEN_EXISTING profile from the independently declared CREATE_NEW selection:
-the same account, policy, store/owner identity, epoch one, device, private root
-and file limits are retained. It never adopts metadata from a database,
+Both probes open the existing payer spending file read-only under the
+four-table grant-recovery profile. Each transaction checks SQLite query_only
+and reads the committed history without requesting a writer reservation.
+The OPEN_EXISTING profile comes from the independently declared CREATE_NEW selection.
+It retains the same account, policy, store and owner identity, epoch one, device,
+private root and file limits. It never adopts metadata from a database,
 transfers ownership, creates a missing file or falls back to a signer-only
 schema. The actual opener also validates its retained signer/grant-query rows;
 the probe has no signing, record-retention or grant-query-write operation.
