@@ -167,7 +167,7 @@ class ReceiptTests(unittest.TestCase):
             tests=n, passed=n, failed=0, cancelled=0, skipped=0, todo=0)) for path, n in CHECKS["RECOVERY"].items()]
         for args, results, cases, simulated in (
                 (["--recovery-contracts", "--with-exchange"], [*recovery, transcript()], 341, 87),
-                (["--javascript-only"], [data(name) for name in CHECKS["SUITES"]], 329, None)):
+                (["--javascript-only"], [data(name) for name in CHECKS["SUITES"]], 331, None)):
             run = Mock(side_effect=[plan(), *results])
             with self.subTest(args=args), patch.object(sys, "argv", ["check", *args]), \
                     patch.object(sys, "stdout", io.StringIO()) as out, patch.dict(main.__globals__, {"receipt": run}):
@@ -228,7 +228,7 @@ class ReceiptTests(unittest.TestCase):
                          observationSha256="c" * 64, sourceSetSha256="b" * 64, matchedInputs=252))
         self.assertEqual(result["recovery"]["dataCases"], 341)
         self.assertEqual(result["recovery"]["simulatedCases"], 87)
-        self.assertEqual(result["linux"]["dataCases"], 329)
+        self.assertEqual(result["linux"]["dataCases"], 331)
         self.assertNotIn("simulatedCases", result["linux"])
         self.assertEqual(result["nativeExecutions"], 0)
         self.assertEqual(result["productAcceptance"], "NOT_ESTABLISHED")
@@ -300,7 +300,7 @@ class ReceiptTests(unittest.TestCase):
             with patch.dict(main.__globals__, {"receipt": Mock(side_effect=results)}):
                 main()
                 report = json.loads(stdout.getvalue())
-                self.assertEqual(report["dataCases"], 329)
+                self.assertEqual(report["dataCases"], 331)
                 self.assertEqual(report["simulatedCases"], 87)
                 self.assertEqual(report["productAcceptance"], "NOT_ESTABLISHED")
 

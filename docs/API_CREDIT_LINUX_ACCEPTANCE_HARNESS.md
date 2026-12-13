@@ -37,7 +37,7 @@ the target flow. The summary reports the actual platform and runtimes.
 
 | Suite | Minimum passing cases |
 | --- | ---: |
-| Acceptance | 44 |
+| Acceptance | 46 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
 | Buyer response provenance | 40 |
@@ -959,6 +959,31 @@ zeroes. Use that same placeholder in the reviewed recovery reply so
 preflight can require the two expectations to agree. The separate native
 preflight must still check proof signatures, provider, RPC, observer,
 spending and ledger selections together.
+
+## Plan a different-payment handoff
+
+The separate offline mode `--plan-handoff-refusal` on the same preparation
+entry point accepts just the V3 loopback `runProfile`, `fundingCommands` and
+`fundingReplies` strings from the positive selection above. The planner checks
+the four original pairs before deriving an alternative fourth frame. Only
+the first hex digit of the handoff's expected payment hash changes. The
+checkpoint, committed pins, challenge, selected grant and correlation ID
+stay fixed. No service proofs or recovery inputs are needed.
+
+Keep the returned `handoffCommand` private. It contains the original checkpoint.
+`expectedRefusal` is the exact correlated `INPUT_REFUSED` reply with reason
+`PAYMENT_HASH_MISMATCH`. Both frames include their final LF. The pins cover
+the unchanged profile and the two four-frame transcripts formed by
+replacing the last command and reply. Never append these frames to the
+clean transcript or repeat its funding submission.
+
+The offline acceptance suite compares the two transcripts with separate
+non-DP buyer sessions using declared memory ports. The positive control
+opens one grant query, completes handoff and reads close. The alternative
+stops after four reads in the held state with no grant lookup or handoff.
+The mock funding callback populates a reference grant in both cases. This
+cannot establish native refusal before activation, provider state or exit. The
+clean manifest and native runner do not select this alternative.
 
 ## Prepare the clean RPC fixture
 

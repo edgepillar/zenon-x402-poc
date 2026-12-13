@@ -18,7 +18,7 @@ const F=Object.freeze,NOW=2_000_000_000_000;
 export function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};}
 // Declare the provider's V2 terms independently of the recovery reader.
 // Only the model validates this record. No inclusion or signature is proven.
-function providerHistory(purchase, packet) {
+export function providerHistory(purchase, packet) {
  const { offer, selection, terms, authorityProfile: authority } = purchase.expectation;
  const required = purchase.paymentRequired, accepted = required.accepts[0];
  const digest = (domain, value) => 'sha256:' + createHash('sha256').update(domain + '\0').update(canonicalJson(value)).digest('hex');
