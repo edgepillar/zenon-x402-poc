@@ -107,7 +107,7 @@ export async function prepareLinuxRpcFixture(input) {
     throw new TypeError('RPC_CYCLE');
   }
   return { rpcFixture, fixturePins: { rpcFixture: rpcSelection.rpcFixturePin },
-    expectedRpcCalls: rpcSelection.expectedRpcCalls };
+    expectedRpcCalls: rpcSelection.expectedRpcCalls, minimumProviderJournalBytes: rpcSelection.minimumProviderJournalBytes };
 }
 
 // Match the runner's strict purchase expiry boundary. Attestation age
@@ -174,6 +174,7 @@ export async function prepareLinuxCleanFixtures(input) {
   if (grantId !== frames[3].input.selectedGrantId) throw new TypeError('SELECTED_GRANT_MISMATCH');
   return {
     commands, runReplies, rpcFixture: rpc.rpcFixture, expectedRpcCalls: rpc.expectedRpcCalls,
+    minimumProviderJournalBytes: rpc.minimumProviderJournalBytes,
     fixturePins: { ...summary.inputPins, ...rpc.fixturePins },
   };
 }

@@ -329,6 +329,22 @@ the ledger and physical envelope byte limits using full-width execution clocks
 and revision. The projection checks the selected successful workload and
 does not measure SQLite allocations or establish runtime capacity.
 
+The settlement journal has a separate file limit. RPC preparation and
+full preflight measure the first included record using the retained payment,
+the normalized confirmation from the last lookup and the journal writer's
+serializer. The measurement includes the record key, checksum, indentation
+and trailing LF. The clean path starts empty, uses a single record and
+reaches inclusion before delivery. Its earlier validation and acknowledgement
+records are smaller. Timestamps have fixed width.
+
+The DATA fixture needs 141 bytes for initialization and 2,777 bytes at
+inclusion. A 1,024-byte journal can therefore pass initialization but cannot
+hold the selected settlement. A longer confirmation field changes the size.
+Full preflight returns `rpcSelection.minimumProviderJournalBytes`. The parent
+checks the reported count against `journal.maxFileBytes` before the first
+application process. This checks a single file, excluding temporary copies,
+filesystem overhead and later delivery records.
+
 The prepare input must use a non-DP policy, the selected payer and the exact
 payment challenge header. Its request and context IDs, request body and
 context bytes must match the independently pinned checkpoint. The ready
@@ -1201,7 +1217,8 @@ with different replies, continue to supply a full reviewed transcript.
 
 Use the exact `rpcFixture` string without a trailing LF in
 `rpc-fixture.json`. Compare `fixturePins.rpcFixture` and `expectedRpcCalls`
-with the independent review. The outer result is a preparation receipt.
+with the independent review. Check `minimumProviderJournalBytes` against
+the selected journal limit. The outer result is a preparation receipt.
 Full preflight must still check the profiles, proofs and observer together.
 The preparation command never starts the buyer, provider or RPC server.
 
@@ -1233,7 +1250,8 @@ Supply one canonical JSON object with fifteen string fields.
   `providerActivation`, `negativeProfile` and `offerRefusalProfile` strings.
 
 A `CLEAN_FIXTURES_PREPARED` result contains the three generated strings
-`commands`, `runReplies` and `rpcFixture` and the expected RPC counts.
+`commands`, `runReplies` and `rpcFixture`, the expected RPC counts and
+`minimumProviderJournalBytes`.
 Preserve the exact strings, including the LF endings of both buyer files.
 Compare all thirteen `fixturePins` with the selected inputs and generated
 files. The ordinary manifest also needs independent pins for

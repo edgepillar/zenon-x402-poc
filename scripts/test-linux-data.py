@@ -47,7 +47,7 @@ SUITES = {
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (39, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
-    "offer-refusal": (27, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
+    "offer-refusal": (28, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
     "recorded-result": "qualification/api-credit-recorded-result-inspection.behavior.mjs",
@@ -57,6 +57,7 @@ ZERO = ("failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures",
         "sockets", "nonceSearches", "nodeChildren", "actualPrepare")
 REQUIRED = {
     "offer-refusal": {
+        "linux-clean-rpc-requires-room-for-the-included-settlement-journal",
         "linux-handoff-selection-binds-four-frames-and-the-same-stopped-provider",
         "linux-handoff-selection-requires-the-complete-unchanged-reference-before-slicing",
     },
