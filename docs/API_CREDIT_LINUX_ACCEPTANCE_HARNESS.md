@@ -121,6 +121,14 @@ checks the provider ledger's selection digest against preflight in both
 probes. One original grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
+
+Before opening the ledger, each probe derives the expected execution
+generation from the selected provider's ledger ID, policy and capacity.
+The stored generation must match, and all 100 executions must use the
+provider's selected duration. The policy maximum alone cannot determine
+that duration. A mismatch withholds the observation and stops the probe
+before it opens the payer history.
+
 The provider ledger re-derives each receipt from the durable execution ID
 after validating its link to the original request. The ordered digest must
 match the 100 distinct receipts from the buyer transcript. The exact replay
