@@ -23,7 +23,10 @@ before applying that connection limit. Old two-table files and foreign files
 are refused without migration, rebinding or fallback. No operator is cut over.
 
 The same borrowed intake connection supplies strict compare-and-swap and
-readback. One selected challenge has at most one outcome row. The row retains
+readback. A joined read observes the selected challenge and its outcome without
+reserving a writer and refuses a transaction already active on the same
+connection. Compare-and-swap retains its immediate write transaction. One
+selected challenge has at most one outcome row. The row retains
 the original header bytes, issued frame, selected service, BOUND tuple,
 transaction hash, fixed observation policy, consumed observation count and
 complete official outcome. The record is canonical and at most 65536 UTF-8
