@@ -417,6 +417,7 @@ test('standard buyer, server and demo entry points do not mount the opt-in servi
     'service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js',
     'service-credit-zenon-funding-post-v1-payer-recovery-owner.js',
     'service-credit-zenon-funding-observation-producer.js',
+    'service-credit-zenon-funding-observation-producer-core.js',
     'service-credit-zenon-funding-observation-source-owner.js',
     'service-credit-zenon-funding-json-rpc-read-transport.js',
     'service-credit-zenon-funding-https-read-transport-owner.js',
@@ -481,22 +482,29 @@ test('standard buyer, server and demo entry points do not mount the opt-in servi
 
 test('funding observation producer keeps Dynamic Plasma DTO parsing offline and non-authorizing', () => {
   const producerName = 'service-credit-zenon-funding-observation-producer.js';
+  const coreName = 'service-credit-zenon-funding-observation-producer-core.js';
+  const core = readFileSync(new URL('../src/' + coreName, import.meta.url), 'utf8');
   const source = readFileSync(new URL(`../src/${producerName}`, import.meta.url), 'utf8');
   const packageText = readFileSync(new URL('../package.json', import.meta.url), 'utf8');
   assert.deepEqual(
     [...source.matchAll(/from '([^']+)';/g)].map(match => match[1]),
     [
       'node:util',
+      './service-credit-zenon-funding-observation-producer-core.js',
       './service-credit-zenon-funding-observer-sqlite-store.js',
       './service-credit-zenon-funding-provider-attestation.js',
     ],
   );
+  assert.deepEqual([...core.matchAll(/from '([^']+)';/g)].map(match => match[1]), ['node:util']);
   assert.equal(packageText.includes(producerName), false);
-  assert.doesNotMatch(source, /node:(?:https?|http2|net|tls|dns)|\.listen\s*\(|\bfetch\s*\(|WebSocket|process\.env/);
-  assert.doesNotMatch(source, /dynamic-plasma-(?:json-rpc|https|observation-collector)/);
-  assert.match(source, /\['nextFusionPrice', 'nextWorkPrice'\]/);
-  assert.match(source, /if \(result\.data !== ''\) fail\('INVALID_INPUT'\)/);
-  assert.match(source, /function validateMomentumVersionLineage\(items\)/);
+  assert.equal(packageText.includes(coreName), false);
+  const both = source + '\n' + core;
+  assert.doesNotMatch(both, /node:(?:https?|http2|net|tls|dns)|\.listen\s*\(|\bfetch\s*\(|WebSocket|process\.env/);
+  assert.doesNotMatch(both, /dynamic-plasma-(?:json-rpc|https|observation-collector)/);
+  assert.match(core, /\['nextFusionPrice', 'nextWorkPrice'\]/);
+  assert.match(core, /if \(result\.data !== ''\) fail\('INVALID_INPUT'\)/);
+  assert.doesNotMatch(both, /node:(?:child_process|async_hooks|v8)|promiseHooks|commitAuthenticatedEnvelope|facilitator\.settle|setTimeout/);
+  assert.match(core, /function validateMomentumVersionLineage\(items\)/);
   assert.match(source, /const VERSION_LINEAGE = STORE_PROTOTYPE\.admitMomentumVersionLineage/);
 });
 

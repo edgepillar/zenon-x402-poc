@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { replaySelectedObserver } from '../qualification/api-credit-linux-observer-preparation.mjs';
 
 import {
   applyZenonFundingMomentumVersionLineage,
@@ -257,6 +258,68 @@ test('observer import is inert and its dependency closure stays pure and inactiv
   );
   const imported = await import('../src/service-credit-zenon-funding-observer-state.js');
   assert.equal(typeof imported.createZenonFundingObserverState, 'function');
+});
+
+test('retained DATA must reconstruct the attested observer revision and first threshold before funding', () => {
+  const initialState = createZenonFundingObserverState(configuration());
+  const { target, observerPolicy, authorityGeneration, chainProfile, confirmationPolicy, checkpoint } = initialState;
+  const sourceBinding = Object.freeze({ sourcePolicyCommitment: digest('8'), authorityGeneration, chainProfile,
+    bootstrapCheckpoint: checkpoint });
+  const authorityRecord = Object.freeze({ ...sourceBinding, observerPolicy, confirmationPolicy, authorityRecordDigest: digest('9') });
+  const expectedRecordKey = deriveZenonFundingObserverStoreRecordKey(initialState.observerRecordId,
+    initialState.targetBindingDigest, authorityRecord.authorityRecordDigest);
+
+  // Build the expected first threshold independently through the state API.
+  const { state: lineage } = applyZenonFundingMomentumVersionLineage({
+    state: initialState, expectedRevision: 0, maxV1Height: 13, minV2Height: null,
+  });
+  const planned = plan(lineage, 13);
+  const page = pageFor(lineage, planned, { memberHeight: 11 });
+  const { state: paged } = applyPage(lineage, planned, page);
+  const { state: included } = observe(paged, foundObservation(paged));
+  const candidate = projectZenonFundingObservationCandidate(included);
+  const commit = (kind, value) => 'sha256:' + createHash('sha256')
+    .update('zenon-x402:funding-provider-attestation-' + kind + '-v1\0' + canonicalForTest(value)).digest('hex');
+  const inclusionEvidence = { momentumHeight: 11, momentumHash: momentumHash(11), observedConfirmations: 3 };
+  const request = {
+    authorityRecordDigest: authorityRecord.authorityRecordDigest, audienceDigest: commit('audience', target),
+    candidateDigest: commit('candidate', candidate), inclusionAuthorizationId: candidate.inclusionAuthorizationId,
+    unsignedFundingEvidence: { inclusionEvidence },
+  };
+  const chainIdentifier = Number(chainProfile.chainIdentifier);
+  const zero = '0'.repeat(64);
+  const raw = ({ height, hash, previousHash = zero, members = [] }) => ({
+    version: 1, chainIdentifier, height, hash, previousHash, timestamp: height, data: '',
+    changesHash: zero, producer: 'producer.fixture', publicKey: '', signature: '',
+    content: members.map(() => ({ address: target.payer, hash: TRANSACTION_HASH, height: 1 })),
+  });
+  const list = page.entries.map(raw);
+  const accountBlock = {
+    version: 1, chainIdentifier, blockType: 2, hash: TRANSACTION_HASH, previousHash: zero, height: 1,
+    momentumAcknowledged: checkpoint, address: target.payer, toAddress: target.payee,
+    amount: target.amount, tokenStandard: target.asset, fromBlockHash: zero, fusedPlasma: 0, difficulty: 0,
+    data: Buffer.from(target.paymentIntentDigest.slice(7), 'hex').toString('base64'), nonce: '', publicKey: [], signature: [],
+    confirmationDetail: { numConfirmations: 3, momentumHeight: 11, momentumHash: momentumHash(11), momentumTimestamp: 11 },
+  };
+  const reply = { checkpoint: raw(checkpoint), frontier: list.at(-1), momentums: { count: list.length, list },
+    inclusionMomentum: list[0], accountBlock };
+  function replay(overrides = {}, bundle = reply) {
+    return replaySelectedObserver({ initialState, sourceBinding, database: { expectedRecordKey },
+      observations: [{ expectedRevision: 0, reply: JSON.stringify(bundle) }],
+      attestation: { authorityRecord, observerRevision: 3, outboxRevision: 1, request, ...overrides } });
+  }
+  assert.equal(replay(), undefined);
+  for (const field of ['candidateDigest', 'audienceDigest', 'inclusionAuthorizationId']) {
+    assert.throws(() => replay({ request: { ...request, [field]: digest('b') } }), /FIXTURE_OBSERVER_CANDIDATE_MISMATCH/);
+  }
+  assert.throws(() => replay({ request: { ...request, unsignedFundingEvidence: {
+    inclusionEvidence: { ...inclusionEvidence, observedConfirmations: 4 },
+  } } }), /FIXTURE_OBSERVER_CANDIDATE_MISMATCH/);
+  assert.throws(() => replay({ observerRevision: 4 }), /OBSERVER_PREPARATION_UNKNOWN/);
+  assert.throws(() => replay({ outboxRevision: 2 }), /OBSERVER_PREPARATION_UNKNOWN/);
+  assert.throws(() => replay({}, { ...reply, accountBlock: { ...accountBlock, amount: '8' } }),
+    /OBSERVATION_PRODUCER_TARGET_MISMATCH/);
+  assert.equal(initialState.revision, 0);
 });
 
 test('the v3 store key preserves the original format and binds all three identity fields', () => {

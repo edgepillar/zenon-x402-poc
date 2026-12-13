@@ -728,6 +728,14 @@ export function deriveZenonFundingObserverStoreRecordKey(observerRecordId, targe
   });
 }
 
+/** Commit a normalized observer target and first threshold candidate as DATA. */
+export function deriveZenonFundingObserverCandidateDigests(target, candidate) {
+  return deepFreeze({
+    audienceDigest: commitment('zenon-x402:funding-provider-attestation-audience-v1', target),
+    candidateDigest: commitment('zenon-x402:funding-provider-attestation-candidate-v1', candidate),
+  });
+}
+
 function observerRecordId(observerPolicy, authorityGeneration, chainProfile, confirmationPolicy, transactionId) {
   return commitment(OBSERVER_RECORD_DOMAIN, {
     schemaVersion: ZENON_FUNDING_OBSERVER_STATE_SCHEMA_VERSION,
