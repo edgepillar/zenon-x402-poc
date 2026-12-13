@@ -133,6 +133,17 @@ export async function payerRecoveryFixture(selection, { countDigests = false, wi
     file.tables ??= [];
     let open = true;
     let transaction = false;
+    // Only the two declared funding tables participate in this undo
+    // fixture. No file or SQLite connection backs these rows.
+    let priorFunding = null;
+    function fundingWrite() {
+      assert.equal(readOnly, false);
+      assert.equal(transaction, true);
+      priorFunding ??= structuredClone({
+        payer_recovery_state: file.rows.payer_recovery_state,
+        original_payment_checkpoint: file.rows.original_payment_checkpoint,
+      });
+    }
     const observeOpen = () => controls.observeOpen ? controls.observeOpen() : open;
     return {
       observeOpen,
@@ -146,6 +157,8 @@ export async function payerRecoveryFixture(selection, { countDigests = false, wi
           transaction = true;
         } else if (sql === 'COMMIT' || sql === 'ROLLBACK') {
           assert.equal(transaction, true);
+          if (sql === 'ROLLBACK' && priorFunding) Object.assign(file.rows, priorFunding);
+          priorFunding = null;
           transaction = false;
           if (sql === 'COMMIT') controls.afterCommit?.();
         } else if (sql.startsWith('CREATE TABLE ')) {
@@ -180,6 +193,32 @@ export async function payerRecoveryFixture(selection, { countDigests = false, wi
         if (sql.startsWith('SELECT singleton,policy_version,max_requests,service_resource_url')) {
           return { all: () => [file.policy] };
         }
+        if (sql.startsWith('INSERT INTO payer_recovery_state(')) return { run(
+          revision, status, ambiguity_latched, challenge_digest, payment_digest, envelope,
+        ) {
+          fundingWrite();
+          assert.equal(file.rows.payer_recovery_state.length, 0);
+          file.rows.payer_recovery_state.push({
+            singleton: 1, revision, status, ambiguity_latched, challenge_digest, payment_digest, envelope,
+          });
+          return { changes: 1 };
+        } };
+        if (sql.startsWith('INSERT INTO original_payment_checkpoint(')) return { run(envelope) {
+          fundingWrite();
+          assert.equal(file.rows.original_payment_checkpoint.length, 0);
+          file.rows.original_payment_checkpoint.push({ singleton: 1, envelope });
+          return { changes: 1 };
+        } };
+        if (sql.startsWith('UPDATE payer_recovery_state SET revision=')) return { run(...args) {
+          fundingWrite();
+          const row = file.rows.payer_recovery_state[0];
+          const [revision, status, ambiguity_latched, envelope, prior, expected = 'ATTEMPT_FENCED'] =
+            sql.includes("SET revision=?,status='OUTCOME_UNKNOWN'")
+              ? [args[0], 'OUTCOME_UNKNOWN', 1, args[1], args[2]] : args;
+          if (row.revision !== prior || row.status !== expected) return { changes: 0 };
+          if (!controls.keepPriorFunding) Object.assign(row, { revision, status, ambiguity_latched, envelope });
+          return { changes: 1 };
+        } };
         if (sql.startsWith('INSERT INTO original_custody_quarantines(')) return { run(grant_id, envelope) {
           assert.equal(readOnly, false);
           assert.equal(transaction, true);

@@ -6,6 +6,7 @@ import {
 import {
   captureOriginalServiceRequestCustody, serializeOriginalServiceRequestCustody,
 } from '../src/service-credit-original-request-custody-contract.js';
+import { fundingPostPreparationInputFixture } from '../qualification/dynamic-plasma-funding-post-input.fixture.mjs';
 import { payerRecoveryFixture, populateHistory } from '../qualification/payer-recovery.fixture.mjs';
 
 const root = '/declared';
@@ -50,6 +51,7 @@ async function submissionFixture({ count = 1, grants = 1, funding, observed = fa
     rows.original_dispatch_intents.pop();
     return rows.original_response_observations.pop();
   }
+  rows.original_custody_quarantines = [];
   const response = observed ? null : removeLast();
   const store = writer(selection);
   const owner = createServiceCreditCustodiedRequestOwnerV6({
@@ -233,6 +235,38 @@ test('V6 submission reports only two additional flags from the selected transact
     rows.original_response_observations.at(-1).envelope += ' ';
     assert.throws(() => reader.getOriginalSubmissionSnapshotV6(missing), corrupt);
   } finally { reader.close(); }
+});
+
+const otherCheckpoint = () => fundingPostPreparationInputFixture({
+  resourceUrl, bodyBase64: 'YQ==',
+}).checkpoint();
+
+test('V6 continuity withholds submission and callback completion on a changed checkpoint', async () => {
+  for (const stage of ['before admission', 'before retention', 'during callback']) {
+    const { owner, trace, rows, controls, calls, submit, close } = await submissionFixture();
+    const duringCallback = stage === 'during callback';
+    try {
+      const pending = duringCallback ? submit() : null;
+      const replace = () => { rows.original_payment_checkpoint[0].envelope = otherCheckpoint().serializedCheckpoint; };
+      if (stage === 'before retention') {
+        let commits = 0;
+        controls.afterCommit = () => { if (++commits === 3) replace(); };
+      } else replace();
+      trace.length = 0;
+      const failure = duringCallback
+        ? { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_SUBMISSION_OUTCOME_UNKNOWN' } : custodyUnknown;
+      await assert.rejects(pending ?? submit(), failure);
+      await assert.rejects(submit(), failure);
+      assert.equal(calls.length, duringCallback ? 1 : 0);
+      assert.equal(owner.snapshot().counts.callbackCompletions, 0);
+      assert.equal(rows.original_service_requests.length, duringCallback ? 1 : 0);
+      assert.deepEqual(rows.original_response_observations, []);
+      assert.deepEqual(rows.original_custody_quarantines, []);
+      assert.deepEqual(boundaries(trace), stage === 'before retention'
+        ? ['BEGIN', 'COMMIT', 'BEGIN', 'COMMIT', 'BEGIN', 'COMMIT', 'BEGIN IMMEDIATE', 'ROLLBACK']
+        : ['BEGIN', 'ROLLBACK']);
+    } finally { await close(); }
+  }
 });
 
 test('V6 direct submission refuses a BOUND payment with historical uncertainty before any write', async () => {
