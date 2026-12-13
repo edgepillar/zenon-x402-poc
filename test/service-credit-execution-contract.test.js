@@ -492,6 +492,52 @@ test('100 requests and their replays preserve the original serialized transition
   assert.equal(history.digest('hex'), 'f060f586aed5430b7d2981496bac453cf3c4d74b9d30728e1e61dca6e84c24c2');
 });
 
+test('recovery at capacity preserves the original outcome for each grant sharing a request ID', () => {
+  // Reference bytes from the contract before immutable history reuse.
+  const history = createHash('sha256');
+  let state = create({ capacity: 100 });
+  function capture(result) {
+    history.update(JSON.stringify(result));
+    state = result.state;
+  }
+  const items = Array.from({ length: 100 }, (_, i) => {
+    const id = String((Math.floor(i / 4) * 37) % 100).padStart(3, '0');
+    return request(`request.contract.${id}`, { grantId: `grant.${i % 4}` });
+  });
+  for (const [index, item] of items.entries()) {
+    const prepared = prepare(state, item);
+    capture(prepared);
+    if (index === 98) continue; // Interrupted before the fence.
+    const { executionId } = prepared.execution;
+    capture(fenceServiceCreditExecution({ state, executionId, wallClockNowMs: 10_001 }).fenceTransitionCandidate);
+    if (index === 99) continue; // Interrupted after the fence.
+    capture(completeServiceCreditExecution({
+      state, executionId, resultCommitment: SHA_C, wallClockNowMs: 10_002,
+    }));
+  }
+
+  const restored = hydrateServiceCreditExecutionContract(JSON.parse(JSON.stringify(state)));
+  const recovered = recoverServiceCreditExecutions({ state: restored, wallClockNowMs: 10_500 });
+  assert.equal(recovered.noInvocationCount, 1);
+  assert.equal(recovered.outcomeUnknownCount, 1);
+  assert.equal(recovered.state.generation.state, 'SEALED');
+  capture(recovered);
+  for (const [index, item] of items.entries()) {
+    const replay = prepare(state, item);
+    const expected = index === 98 ? 'NOT_INVOKED' : index === 99 ? 'OUTCOME_UNKNOWN' : 'SUCCEEDED';
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.state, recovered.state);
+    assert.deepEqual(replay.execution.request, item);
+    assert.equal(replay.execution.terminalClassification, expected);
+    capture(replay);
+  }
+  const idle = recoverServiceCreditExecutions({ state, wallClockNowMs: 11_000 });
+  assert.equal(idle.transitioned, false);
+  capture(idle);
+  history.update(JSON.stringify(hydrateServiceCreditExecutionContract(state)));
+  assert.equal(history.digest('hex'), 'de5a2fd14983b01c073ce993160241a7a3b4c78d987841d8ce3df5faf0a28330');
+});
+
 test('prepare binds the complete request, policy, duration, deadline, and never authorizes invocation', () => {
   const initial = create();
   const outcome = prepare(initial);
