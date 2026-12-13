@@ -2513,6 +2513,56 @@ test('maxCostUnits accepts only positive safe integers before pricing', () => {
   assert.equal(model.getGrant(activeGrant.grantId).availableUnits, 10);
 });
 
+test('hydration captures each stored request once and detaches its cached result', t => {
+  const { model, activeGrant: { grantId } } = setup();
+  const original = request(grantId);
+  const key = { grantId, requestId: original.requestId };
+  model.reserveRequest(original);
+  model.beginExecution(key);
+  model.completeExecution({ ...key, cachedResult: result() });
+  model.reserveRequest(request(grantId, { requestId: 'request.2' }));
+  const baseline = model.exportState();
+  const state = structuredClone(baseline);
+
+  // Count request shape inspections, including any temporary projections.
+  const keys = t.mock.method(Reflect, 'ownKeys').mock;
+  let restored;
+  try {
+    restored = InMemoryServiceCreditModel.fromState({ now: assert.fail, deriveCost: assert.fail }, state);
+  } finally {
+    keys.restore();
+  }
+  const inspected = keys.calls.filter(({ result }) => result.includes('canonicalBodyDigest'));
+  assert.equal(inspected.length, state.requests.length);
+  inspected.forEach((call, index) => assert.equal(call.arguments[0], state.requests[index]));
+  state.requests[0].cachedResult.resultCode = 'edited';
+  state.requests[1].routeId = 'edited';
+  assert.deepEqual(restored.exportState(), baseline);
+  assert.deepEqual(restored.reserveRequest(original).request, baseline.requests[0]);
+});
+
+test('hydration validates the request fields even when the recorded digest matches', () => {
+  const { model, activeGrant: { grantId } } = setup();
+  model.reserveRequest(request(grantId));
+  const baseline = model.exportState();
+  const hydrate = state => InMemoryServiceCreditModel.fromState({ now: assert.fail, deriveCost: assert.fail }, state);
+  for (const edit of [
+    { modelVersion: 2 }, { requestId: '' }, { method: 'post' }, { routeId: 'bad route' },
+    { canonicalBodyDigest: 'invalid' }, { selectedContentType: 'json' }, { maxCostUnits: 3.5 },
+    { extra: true },
+  ]) {
+    const state = structuredClone(baseline);
+    const row = Object.assign(state.requests[0], edit);
+    row.requestDigest = deterministicRequestDigest(row);
+    expectCode(() => hydrate(state), 'INVALID_STATE');
+  }
+  const state = structuredClone(baseline);
+  let reads = 0;
+  Object.defineProperty(state.requests[0], 'method', { get() { reads++; return 'POST'; } });
+  expectCode(() => hydrate(state), 'INVALID_STATE');
+  assert.equal(reads, 0);
+});
+
 test('fromState rejects missing, digest-mismatched, and under-ceiling request state', async t => {
   const { model, activeGrant } = setup({ cost: 3 });
   model.reserveRequest(request(activeGrant.grantId, { maxCostUnits: 3 }));
