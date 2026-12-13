@@ -102,6 +102,33 @@ The separate P0 selection allows spending and payer writers to advance
 the same file. Both selections require the spending capacity floor plus
 196,608 bytes for this synthetic configuration with zero reserved bytes. Neither runs in the DATA command.
 
+### Check an integration revision offline
+
+Use a clean checkout with no ignored files. Set `SOURCE_REVISION` to the
+full commit ID selected for review. For a PR merge set `VERIFY_PR_PARENTS`
+to `true` and supply the event's `PR_BASE_REVISION` and `PR_HEAD_REVISION`.
+The source check reads both parents in order from the commit object, even
+in a shallow checkout. For a single revision, use the following commands
+after setting `SOURCE_REVISION`.
+
+```sh
+export SOURCE_REVISION
+export VERIFY_PR_PARENTS=false
+bash scripts/test-native-integration.sh source-tree
+bash scripts/test-native-integration.sh recovery-contracts
+bash scripts/test-native-integration.sh linux-behavior
+```
+
+The first command prints the selected Git tree ID. Each DATA command
+checks the checkout before and after its run and releases one summary on
+success. The integration selection runs the simulated exchange with
+recovery. The Linux behavior selection covers the eight JavaScript suites.
+This runs the exchange once across both groups. The direct Python commands
+above keep their original grouping.
+
+Only these three modes are available. The integration script does not
+start a native suite, run demos, install packages or activate a workflow.
+
 ## Exact scenario
 
 An independently reviewed synthetic fixture supplies all bytes before launch:

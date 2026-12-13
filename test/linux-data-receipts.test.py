@@ -130,6 +130,34 @@ class ReceiptTests(unittest.TestCase):
             self.assertNotIn("simulatedCases", report)
             self.assertEqual(report["productAcceptance"], "NOT_ESTABLISHED")
 
+    def test_integration_groups_share_one_simulated_exchange(self):
+        main = CHECKS["main"]
+        recovery = [dict(file=path, success=True, counts=dict(
+            tests=n, passed=n, failed=0, cancelled=0, skipped=0, todo=0)) for path, n in CHECKS["RECOVERY"].items()]
+        for args, results, cases, simulated in (
+                (["--recovery-contracts", "--with-exchange"], [*recovery, transcript()], 335, 87),
+                (["--javascript-only"], [data(name) for name in CHECKS["SUITES"]], 285, None)):
+            run = Mock(side_effect=[plan(), *results])
+            with self.subTest(args=args), patch.object(sys, "argv", ["check", *args]), \
+                    patch.object(sys, "stdout", io.StringIO()) as out, patch.dict(main.__globals__, {"receipt": run}):
+                main()
+                report = json.loads(out.getvalue())
+                self.assertEqual(report["dataCases"], cases)
+                self.assertEqual(report.get("simulatedCases"), simulated)
+                self.assertEqual(run.call_count, len(results) + 1)
+                self.assertEqual(report["nativeExecutions"], 0)
+
+    def test_invalid_combinations_stop_before_any_suite(self):
+        main = CHECKS["main"]
+        for args in (["--with-exchange"], ["--javascript-only", "--recovery-contracts"],
+                     ["--recovery-contracts", "--with-exchange", "extra"]):
+            run = Mock()
+            with self.subTest(args=args), patch.object(sys, "argv", ["check", *args]), \
+                    patch.dict(main.__globals__, {"receipt": run}):
+                with self.assertRaises(SystemExit):
+                    main()
+                run.assert_not_called()
+
     def test_exchange_is_separate_from_javascript_data(self):
         self.assertEqual(CHECKS["validate_exchange"](transcript()), 87)
         for change in (dict(cases=86), dict(passed=1), dict(nativeExecutions=False),

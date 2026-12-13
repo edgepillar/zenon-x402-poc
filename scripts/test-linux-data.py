@@ -157,15 +157,19 @@ def validate_exchange(result):
 
 
 def main():
-    if sys.argv[1:] not in ([], ["--recovery-contracts"]) or sys.version_info < (3, 10):
-        sys.exit("Usage for Python 3.10 or later: python3 -I -S -B scripts/test-linux-data.py [--recovery-contracts]")
+    args = sys.argv[1:]
+    if args not in ([], ["--javascript-only"], ["--recovery-contracts"],
+                    ["--recovery-contracts", "--with-exchange"]) or sys.version_info < (3, 10):
+        sys.exit("Usage for Python 3.10 or later: python3 -I -S -B scripts/test-linux-data.py "
+                 "[--javascript-only | --recovery-contracts [--with-exchange]]")
+    recovery = "--recovery-contracts" in args
+    exchange = not args or "--with-exchange" in args
     stage = "capacity-plan"
     try:
         plan = receipt(("sh", "scripts/test-current.sh", "--plan"))
         validate_plan(plan)
         results = {}
         extra = {}
-        recovery = sys.argv[1:] == ["--recovery-contracts"]
         if recovery:
             for stage in RECOVERY:
                 command = (*NODE, f"--allow-fs-read={stage}", f"--allow-fs-read={REPORTER}",
@@ -176,6 +180,7 @@ def main():
                 path = ("qualification/api-credit-recorded-result-inspection.behavior.mjs"
                         if stage == "recorded-result" else f"qualification/api-credit-linux-{stage}.behavior.mjs")
                 results[stage] = validate_data(stage, receipt((*NODE, path)))
+        if exchange:
             stage = "exchange"
             extra["simulatedCases"] = validate_exchange(receipt((
                 sys.executable, "-I", "-S", "-B", "qualification/api-credit-linux-acceptance-exchange.behavior.py")))
