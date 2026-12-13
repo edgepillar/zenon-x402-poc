@@ -2951,21 +2951,45 @@ class ExchangeTests(unittest.TestCase):
         # The simulated selector waits until absolute time 1.8 s. The first
         # batch began at 0.25 s and ended at 0.75 s.
         ports, received = exchange_with(replies, [("service-pause", 1.8)])
-        select = ports.select
+        # The first service write blocks once and then transfers two fragments.
+        # Its reply also arrives in pieces. The replay has the same reply bytes.
+        start = ports.steps.index(("command", commands[4]))
+        ports.steps = deque([*list(ports.steps)[:start], ("command", b""),
+                             ("command", commands[4][:3]), ("command", commands[4][3:]),
+                             ("output", replies[4][:-1]), ("output", replies[4][-1:]),
+                             *list(ports.steps)[start + 2:]])
+        instants = {
+            ("command", commands[0]): 0.01, ("output", replies[0]): 0.06,
+            ("output", replies[1]): 0.08, ("output", replies[2]): 0.22,
+            ("command", commands[3]): 0.225, ("output", replies[3]): 0.25,
+            ("command", b""): 0.275, ("command", commands[4][:3]): 0.30,
+            ("command", commands[4][3:]): 0.32, ("output", replies[4][:-1]): 0.347,
+            ("output", replies[4][-1:]): 0.35, ("output", replies[53]): 0.75,
+            ("command", commands[54]): 1.9, ("output", replies[54]): 2.0,
+            ("output", replies[103]): 2.8, ("command", commands[104]): 2.825,
+            ("output", replies[104]): 2.925, ("command", CLOSE_COMMAND): 3.5,
+        }
+        select, write = ports.select, ports.write
 
         def timed_select(timeout):
             event = ports.steps[0]
             ready = select(timeout)
-            for index, instant in ((3, 0.25), (53, 0.75), (103, 2.8), (104, 2.925)):
-                if event == ("output", replies[index]):
-                    ports.now = instant
-            if event == ("command", CLOSE_COMMAND):
-                ports.now = 3.5
+            ports.now = instants.get(event, ports.now)
             return ready
 
-        with patch.object(ports, "select", side_effect=timed_select):
+        def write_fragment(fd, data):
+            if ports.steps[0] == ("command", b""):
+                ports.transfer(fd, EVENT_WRITE)
+                raise BlockingIOError()
+            return write(fd, data)
+
+        with patch.object(ports, "select", side_effect=timed_select), \
+                patch.object(ports, "write", side_effect=write_fragment):
             report = ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
         observed = json.loads(ports.files["run.process.private.json"])
+        self.assertEqual(observed["commandTimingUs"], dict(
+            launchToPrepared=60000, prepare=50000, commit=20000, submitFunding=140000, handoff=25000,
+            originals=[50000, *([0] * 48), 400000, 100000, *([0] * 48), 800000], exactReplay=100000))
         self.assertEqual(observed["serviceTimingUs"], dict(
             firstBatch=500000, admissionPause=1050000, secondBatch=1000000,
             exactReplay=125000, remainingAtReplay=2075000))
@@ -2984,7 +3008,8 @@ class ExchangeTests(unittest.TestCase):
     def test_unfinished_service_intervals_stay_absent(self):
         commands, expected, replies, _, exchange_with = self.receipt_dialogue()
         completed = dict(firstBatch=0, admissionPause=1050000, secondBatch=0)
-        for index, intervals in ((53, {}), (103, dict(firstBatch=0, admissionPause=1050000)), (104, completed)):
+        for index, intervals in ((0, {}), (2, {}), (53, {}),
+                                 (103, dict(firstBatch=0, admissionPause=1050000)), (104, completed)):
             with self.subTest(reply=index):
                 partial = replies.copy()
                 partial[index] = partial[index][:-1]
@@ -2996,6 +3021,11 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(ports.report["status"], "UNKNOWN")
                 self.assertEqual(ports.report["repliesMatched"], index)
                 self.assertEqual(ports.report["serviceTimingUs"], intervals)
+                matched = ports.report["commandTimingUs"]
+                self.assertEqual(matched["originals"], [0] * max(0, index - 4))
+                self.assertEqual("launchToPrepared" in matched, index > 0)
+                self.assertEqual("submitFunding" in matched, index > 2)
+                self.assertNotIn("exactReplay", matched)
 
     def test_receipt_template_preserves_all_other_bytes_and_exact_replay(self):
         commands, expected, replies, codes, exchange_with = self.receipt_dialogue()
@@ -3096,6 +3126,7 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
         self.assertEqual(report["repliesMatched"], 1)
         self.assertNotIn("serviceTimingUs", report)
+        self.assertNotIn("commandTimingUs", report)
 
     def test_offer_refusal_has_no_command_or_reply(self):
         marker = b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"

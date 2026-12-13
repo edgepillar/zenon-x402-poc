@@ -85,7 +85,8 @@ PROBE_INPUT_CAPS = {
     "ledger-before": LEDGER_PROBE_INPUT_CAP,
     "ledger-after": LEDGER_PROBE_INPUT_CAP,
 }
-FIRST_SERVICE_REPLY = 4
+BUYER_INITIAL_COMMANDS = ("prepare", "commit", "submitFunding", "handoff")
+FIRST_SERVICE_REPLY = len(BUYER_INITIAL_COMMANDS)
 DISTINCT_SERVICE_REQUESTS = 100
 BUYER_REPLY_FRAMES = FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS + 1  # exact replay
 MAX_ZENON_AMOUNT = (1 << 255) - 1  # src/x402-wire.js
@@ -1276,6 +1277,19 @@ def require_service_window(window, deadline, pause_ms, report, stage, offset):
     require(purchase_ok and budget_ok)
 
 
+def record_buyer_timing(timings, index, launched, started, matched):
+    """Keep only elapsed times from the fixed transcript, in reply order."""
+    elapsed = round((matched - started) * 1_000_000)
+    if index == 0:
+        timings["launchToPrepared"] = round((matched - launched) * 1_000_000)
+    if index < FIRST_SERVICE_REPLY:
+        timings[BUYER_INITIAL_COMMANDS[index]] = elapsed
+    elif index == BUYER_REPLY_FRAMES - 1:
+        timings["exactReplay"] = elapsed
+    else:
+        timings["originals"].append(elapsed)
+
+
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
              peer=None, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
@@ -1308,7 +1322,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
               "commandsWritten": 0, "repliesMatched": 0, "signalsSent": 0, "retries": 0,
               "launchEntered": False, "launchReturned": False}
     if pause_before is not None:
-        report.update(serviceAdmissionPauseEntered=False, serviceAdmissionPauseMatched=False, serviceTimingUs={})
+        report.update(serviceAdmissionPauseEntered=False, serviceAdmissionPauseMatched=False,
+                      serviceTimingUs={}, commandTimingUs={"originals": []})
     if peer is not None:
         report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
@@ -1343,6 +1358,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
             args += ["--profile-fd", str(profile_fd), "--key-fd", str(key_fd),
                      "--input-fd", str(command_read), "--output-fd", str(output_write)]
         args += ["--bootstrap-ms", str(remaining_bootstrap_ms(bootstrap_ms, deadline))]
+        launch_start = time.monotonic() if receipts is not None else None
         report["launchEntered"] = True
         child = subprocess.Popen(args, cwd=repo, env=environment, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
@@ -1369,6 +1385,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         command_writer = next((w for w in writers if w["label"] == "command" and w["data"]), None)
         resume_service_at = None
         service_start = None
+        command_start = None
 
         def finish_interval(label, now):
             # These observations never grant time or advance the command stream.
@@ -1393,7 +1410,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                 else:
                     timeout = min(timeout, resume_service_at - now)
             for key, events in reads_before_writes(selector.select(timeout), peer):
-                require(time.monotonic() < deadline)
+                event_time = time.monotonic()
+                require(event_time < deadline)
                 fd = key.fd
                 if peer is not None and key.data is peer:
                     peer.pump_read(fd)
@@ -1424,7 +1442,13 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                    for stream_fd, (label, log, cap) in streams.items()}
                         observe_early_input_close(selector, child, deadline, report, writer, all_fds, readers)
                         raise
-                    require(count > 0); writer["offset"] += count
+                    require(count > 0)
+                    # Count from the first writable event that transferred bytes.
+                    # A blocked attempt and subsequent fragments cannot reset it.
+                    if (receipts is not None and writer is command_writer
+                            and command_index < len(expected) and writer["offset"] == 0):
+                        command_start = event_time
+                    writer["offset"] += count
                     if funding_submit:
                         report["fundingSubmitBytesWritten"] = writer["offset"]
                     if writer["offset"] == len(writer["data"]):
@@ -1477,12 +1501,14 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                 receipts.append(code)
                             report["repliesMatched"] += 1
                             if receipts is not None:
+                                matched = time.monotonic()
+                                record_buyer_timing(report["commandTimingUs"], at, launch_start, command_start, matched)
+                                command_start = None
                                 if at == FIRST_SERVICE_REPLY - 1:
-                                    service_start = time.monotonic()
+                                    service_start = matched
                                 elif at + 1 == FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS:
-                                    finish_interval("secondBatch", time.monotonic())
+                                    finish_interval("secondBatch", matched)
                                 elif at == len(expected) - 1:
-                                    matched = time.monotonic()
                                     finish_interval("exactReplay", matched)
                                     report["serviceTimingUs"]["remainingAtReplay"] = max(
                                         0, round((deadline - matched) * 1_000_000))
