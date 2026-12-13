@@ -1052,7 +1052,10 @@ function advanceWriterHistory(previous, encoded, text) {
   }
   if (oldIndex !== prior.length || executionIndex !== executions.length) return null;
   return {
-    revision, checksum, generationId, offers, lifecycles, grantCount: grants.length, requests,
+    revision, checksum, generationId, lifecycles, grantCount: grants.length, requests,
+    // The fence may use transaction-local JSON. Keep only the immutable
+    // offer set already compared above when no new version was added.
+    offers: previous?.offers.length === offers.length ? previous.offers : offers,
     fingerprint: reusable ? envelopeFingerprint(text) : null,
     view: reusable ? executionView(envelope) : null,
     recordJson: reusable ? recordJson : null,
@@ -1956,7 +1959,7 @@ export class ServiceCreditSqliteStore {
       }
       const outcome = this.#runTransaction('persistDurableExecutionFence', () => {
         this.#validateDatabase();
-        const previous = this.#readLedger('update');
+        const previous = this.#readLedger('fence');
         const { executionState, physicalEnvelope } = previous;
         if (physicalEnvelope.revision !== expectedRevision) {
           return {
@@ -1999,8 +2002,13 @@ export class ServiceCreditSqliteStore {
         })).fenceTransitionCandidate;
         let ledgerState = physicalEnvelope.ledgerState;
         if (fenced.execution.terminalClassification === 'NOT_INVOKED') {
-          this.#releaseExecutingWithoutDurableUnknown(previous.model, fenced.execution.request);
-          ledgerState = previous.model.exportState();
+          // A missed deadline or regressing clock changes the ledger. Restore
+          // from this same transaction before releasing the held units.
+          const model = previous.model ?? this.#hydrateLedgerState(
+            ledgerState, undefined, null, previous.ledgerStateJson,
+          ).model;
+          this.#releaseExecutingWithoutDurableUnknown(model, fenced.execution.request);
+          ledgerState = model.exportState();
         } else if (fenced.execution.fencePhase !== 'MAY_HAVE_STARTED') {
           failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
         }
@@ -2362,8 +2370,8 @@ export class ServiceCreditSqliteStore {
 
   #persistCompound(previous, ledgerState, executionState, candidate = null) {
     const { physicalEnvelope, physicalEnvelopeJson } = previous;
-    // The frozen ledger from this transaction's read can survive a fence
-    // change. Recheck the links whenever either side changes.
+    // A fence can reuse the ledger verified in this transaction.
+    // Recheck the links whenever either side changes.
     const sameLedger = ledgerState === physicalEnvelope.ledgerState;
     let { ledgerStateJson, requestOffsets } = previous;
     if (!sameLedger) {
@@ -2497,7 +2505,8 @@ export class ServiceCreditSqliteStore {
       const text = this.#readEnvelopeText();
       // Always reread the row. A peer change goes through full validation.
       const history = this.#writerHistory;
-      const confirmed = (mode === 'execution' || mode === 'request' || mode === 'update')
+      const updating = mode === 'update' || mode === 'fence';
+      const confirmed = (mode === 'execution' || mode === 'request' || updating)
         && history?.view && envelopeFingerprint(text) === history.fingerprint;
       if (confirmed && mode === 'execution') return history.view;
       const fingerprint = this.#readOnly ? envelopeFingerprint(text) : null;
@@ -2546,15 +2555,28 @@ export class ServiceCreditSqliteStore {
         failStore('SERVICE_CREDIT_STORE_CORRUPT');
       }
       // A cold read or a peer change builds new ranges from scratch.
-      const collect = !this.#readOnly && !confirmed && (mode === 'update' || history?.revision !== envelope.revision);
+      const collect = !this.#readOnly && !confirmed && (updating || history?.revision !== envelope.revision);
       const requestOffsets = layout?.offsets ?? (collect && envelope.executionState !== null
         ? requestOffsetsFor(envelope.ledgerState) : null);
+      if (mode === 'fence' && layout !== null) {
+        // Only a committed canonical row with an identical full fingerprint
+        // reaches this path. A normal fence changes just the execution. Check
+        // every link against the fresh ledger before the clock callback and
+        // retain these checks only for this transaction's conditional write.
+        const verifiedResults = new WEAK_MAP_CONSTRUCTOR();
+        assertDurableCrossLinks(this.#configuration, envelope.ledgerState, envelope.executionState, verifiedResults);
+        return {
+          physicalEnvelope: envelope, physicalEnvelopeJson: text, ledgerStateJson: confirmedLedgerJson,
+          executionState: envelope.executionState, recordJson: history.recordJson,
+          verifiedResults, requestOffsets, model: null,
+        };
+      }
       const { model, normalizedState, ledgerStateJson } = this.#hydrateLedgerState(
         envelope.ledgerState, now, requestOffsets, confirmedLedgerJson,
       );
       let normalizedExecutionState = null;
       if (confirmed) {
-        // Writes still hydrate the ledger, validate every link and rebuild
+        // Model updates hydrate the ledger, validate every link and rebuild
         // the canonical envelope for the checksum and SQL comparison.
         normalizedExecutionState = history.view.executionState;
       } else if (envelope.executionState !== null) {
@@ -2565,7 +2587,7 @@ export class ServiceCreditSqliteStore {
       }
       // Keep links local to this read and its proposed write. A new
       // transaction always starts with an independent history check.
-      const updatingHistory = mode === 'update' && normalizedExecutionState?.executions.length;
+      const updatingHistory = updating && normalizedExecutionState?.executions.length;
       const verifiedResults = updatingHistory ? new WEAK_MAP_CONSTRUCTOR() : null;
       assertDurableCrossLinks(
         this.#configuration,

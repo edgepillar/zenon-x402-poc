@@ -1,6 +1,7 @@
 // Real store code with declared in-memory file and database ports.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
 import { captureOriginalServiceRequestCustody } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditRecordedResultInspection } from '../src/api-credit-recorded-result-inspection.js';
@@ -87,8 +88,11 @@ test('a configured grant limit preserves the original grant and conflict result'
   }
 });
 
-test('100 durable calls validate each read and each changed ledger once, including exact replay', t => {
-  const { store, calls, prepare, runInput, trace, config } = durableStore(t, 251n);
+test('100 durable calls validate execution links without restoring the model for unchanged fences', t => {
+  const row = {};
+  const { store, calls, prepare, runInput, trace, config } = durableStore(t, 251n, {}, { row });
+  const writes = createHash('sha256');
+  const recordWrite = () => writes.update(createHash('sha256').update(row.envelope).digest());
   const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
   function countRestores() {
     const count = restores.callCount();
@@ -110,6 +114,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
     assert.equal(encodings.records - encodedBefore, 1);
     assert.equal(encodings.requests - requestsBefore, 1);
     counts.prepare += countRestores();
+    recordWrite();
     const { executionId } = prepared.execution;
     const fenced = store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
     assert.equal(hashes.resultHashes - start, 2 * earlier);
@@ -119,6 +124,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
     // A normal fence keeps the entire prior ledger, including the new request.
     assert.equal(encodings.requests - requestsBefore, 1);
     counts.fence += countRestores();
+    recordWrite();
     const completed = store.completeDurableExecution({
       expectedRevision: fenced.revision, executionId,
       cachedResult: { statusCode: 200, contentType: 'application/json', resultCode: `completed.${id}` },
@@ -126,11 +132,14 @@ test('100 durable calls validate each read and each changed ledger once, includi
     assert.equal(encodings.records - encodedBefore, 3);
     assert.equal(encodings.requests - requestsBefore, 2);
     counts.complete += countRestores();
+    recordWrite();
     assert.equal(hashes.resultHashes - start, 3 * earlier + 2);
     assert.equal(completed.winner, 'SUCCEEDED');
     revision = completed.revision;
   }
   assert.equal(revision, 301);
+  // All 300 envelopes in order, measured before the fence change at 6d4d417d.
+  assert.equal(writes.digest('hex'), '7cab0c0b1cb06d9d3cb3a1e77f9d648308594f02f155244868f31acba267447d');
   // Three fresh reads per original. Each validates every earlier success.
   // Completion also hashes its input and the new linked result independently.
   assert.equal(hashes.resultHashes - initialHashes, 3 * 100 * 99 / 2 + 2 * 100);
@@ -163,7 +172,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
   assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [25, 0, 100]);
   assert.deepEqual(calls, { now: 300, price: 100 });
   assert.equal(trace.filter(event => event === 'update').length, 301);
-  assert.deepEqual({ ...counts, replays }, { prepare: 200, fence: 100, complete: 200, replays: 2 });
+  assert.deepEqual({ ...counts, replays }, { prepare: 200, fence: 0, complete: 200, replays: 2 });
   store.close();
   countRestores();
   const beforeReopen = encodings.records;
@@ -463,6 +472,152 @@ function completeLive(store, expectedRevision, input, resultCode) {
   assert.equal(done.winner, 'SUCCEEDED');
   return done.revision;
 }
+
+test('a confirmed fence changes only execution state and revision, including replay after reopen', t => {
+  const row = {};
+  const { store, config, prepare, runInput, calls, trace } = durableStore(t, 851n, {}, { row, legacyRelease: true });
+  const revision = completeLive(store, 1, runInput('last'), 'done');
+  const prepared = prepare(revision, 'ahead');
+  const before = JSON.parse(row.envelope);
+  const { executionId } = prepared.execution;
+  const fence = (writer, expectedRevision) => writer.persistDurableExecutionFence({ expectedRevision, executionId });
+  const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
+  const start = trace.length;
+  const now = calls.now;
+  assert.equal(fence(store, revision).disposition, 'STALE');
+  const next = fence(store, prepared.revision);
+  assert.equal(next.disposition, 'APPLIED');
+  assert.equal(next.execution.fencePhase, 'MAY_HAVE_STARTED');
+  const expected = before.executionState;
+  expected.executions.find(entry => entry.executionId === executionId).fencePhase = 'MAY_HAVE_STARTED';
+  assert.equal(row.envelope, storedEnvelope(before.ledgerState, expected, before.revision + 1));
+  assert.equal(fence(store, next.revision).disposition, 'UNCHANGED');
+  assert.equal(restores.callCount(), 0);
+  assert.equal(trace.slice(start).filter(event => event === 'update').length, 1);
+  assert.equal(calls.now, now + 1);
+  store.close();
+  const reader = Store.openExisting(config);
+  t.after(() => reader.close());
+  assert.equal(restores.callCount(), 1);
+  assert.equal(fence(reader, next.revision).disposition, 'UNCHANGED');
+  assert.equal(restores.callCount(), 1);
+  assert.equal(calls.now, now + 1);
+  assert.equal(reader.getOriginalRequestExecutionSnapshot(runInput('last').request).request.cachedResult.resultCode, 'done');
+});
+
+for (const [delta, reason] of [[1000, 'DEADLINE_REACHED'], [-1, 'CLOCK_REGRESSION']]) {
+  test('a confirmed fence rebuilds the model to release its own hold on ' + reason, t => {
+    const row = {};
+    const { store, prepare, runInput, advance, calls } = durableStore(t, delta > 0 ? 852n : 853n, {}, { row });
+    const revision = completeLive(store, 1, runInput('first'), 'kept');
+    const prepared = prepare(revision, 'second');
+    advance(delta);
+    const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
+    const next = store.persistDurableExecutionFence({
+      expectedRevision: prepared.revision, executionId: prepared.execution.executionId,
+    });
+    assert.equal(next.execution.terminalClassification, 'NOT_INVOKED');
+    assert.equal(next.execution.terminalReason, reason);
+    assert.equal(restores.callCount(), 2);
+    const { grants: [grant], requests } = JSON.parse(row.envelope).ledgerState;
+    assert.deepEqual([grant.heldUnits, grant.consumedUnits, grant.availableUnits], [0, 1, 124]);
+    assert.equal(requests[0].cachedResult.resultCode, 'kept');
+    assert.equal(requests[1].state, 'FAILED_RELEASED');
+    assert.equal(calls.price, 2);
+  });
+}
+
+test('a confirmed fence never publishes a rolled back execution or its new layout', t => {
+  const row = {};
+  let refuse = true;
+  const { store, prepare, trace, runInput } = durableStore(t, 854n, {
+    beforeCommit({ operation }) {
+      if (refuse && operation === 'persistDurableExecutionFence') throw Error('declared rollback');
+    },
+  }, { row });
+  const prepared = prepare(1, 'one');
+  const committed = row.envelope;
+  const fence = () => store.persistDurableExecutionFence({
+    expectedRevision: prepared.revision, executionId: prepared.execution.executionId,
+  });
+  const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
+  assert.throws(fence, { code: 'SERVICE_CREDIT_STORE_CALLBACK_FAILED' });
+  assert.deepEqual(trace.slice(-2), ['update', 'ROLLBACK']);
+  assert.equal(row.envelope, committed);
+  const read = () => store.getOriginalRequestExecutionSnapshot(runInput('one').request).execution.fencePhase;
+  assert.equal(read(), 'PREPARED');
+  refuse = false;
+  assert.equal(fence().disposition, 'APPLIED');
+  assert.equal(read(), 'MAY_HAVE_STARTED');
+  assert.equal(restores.callCount(), 0);
+});
+
+test('a confirmed fence cannot advance its view if the conditional update misses', t => {
+  const { store, config, prepare, runInput } = durableStore(t, 857n);
+  const prepared = prepare(1, 'held');
+  const { ledger, execution } = store.getDurableLedgerSnapshot();
+  store.close();
+  const row = {};
+  const trace = useDatabase({
+    row, readOnly: false, compoundWrites: true, state: ledger.state, ...execution, missUpdate: true,
+  });
+  const original = row.envelope;
+  const writer = Store.openExisting(config);
+  t.after(() => writer.close());
+  const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
+  assert.throws(() => writer.persistDurableExecutionFence({
+    expectedRevision: prepared.revision, executionId: prepared.execution.executionId,
+  }), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+  assert.equal(row.envelope, original);
+  const stillHeld = writer.getOriginalRequestExecutionSnapshot(runInput('held').request);
+  assert.equal(stillHeld.revision, prepared.revision);
+  assert.equal(stillHeld.execution.fencePhase, 'PREPARED');
+  assert.equal(restores.callCount(), 0);
+});
+
+test('the fence validates a peer commit before using the new execution phase', t => {
+  const { store, config, prepare, calls, trace } = durableStore(t, 855n);
+  const prepared = prepare(1, 'peer');
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  const { executionId } = prepared.execution;
+  const next = peer.persistDurableExecutionFence({ executionId, expectedRevision: prepared.revision });
+  const now = calls.now;
+  const start = trace.length;
+  const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
+  const stale = store.persistDurableExecutionFence({ executionId, expectedRevision: prepared.revision });
+  assert.equal(stale.disposition, 'STALE');
+  assert.equal(stale.revision, next.revision);
+  assert.equal(restores.callCount(), 1);
+  assert.equal(store.persistDurableExecutionFence({ executionId, expectedRevision: next.revision }).disposition, 'UNCHANGED');
+  assert.equal(restores.callCount(), 1);
+  assert.equal(calls.now, now);
+  assert.ok(!trace.slice(start).includes('update'));
+});
+
+test('a fence refuses a different prior result before clock or write even with a rebuilt checksum', t => {
+  const row = {};
+  const { store, prepare, runInput, trace, calls } = durableStore(t, 856n, {}, { row });
+  const revision = completeLive(store, 1, runInput('first'), 'kept');
+  const prepared = prepare(revision, 'second');
+  const { ledgerState, executionState } = JSON.parse(row.envelope);
+  const now = calls.now;
+  const committed = row.envelope;
+  ledgerState.requests[0].cachedResult.resultCode = 'edit';
+  const fence = () => store.persistDurableExecutionFence({
+    expectedRevision: prepared.revision, executionId: prepared.execution.executionId,
+  });
+  for (const changed of [committed.replace('kept', 'edit'), storedEnvelope(ledgerState, executionState, prepared.revision)]) {
+    row.envelope = changed;
+    assert.notEqual(changed, committed);
+    assert.throws(fence, { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+    assert.equal(calls.now, now);
+  }
+  row.envelope = committed;
+  assert.equal(fence().disposition, 'APPLIED');
+});
 
 test('live execution snapshots reread the entire row but reuse only a committed execution history', t => {
   let text;
