@@ -182,7 +182,9 @@ function useDatabase({
   return trace;
 }
 
-function durableStore(t, inode, testHooks = {}, { capacity = 100, row, receipt = false } = {}) {
+function durableStore(t, inode, testHooks = {}, {
+  capacity = 100, row, receipt = false, twoHolders = false, legacyRelease = false, maxRequests,
+} = {}) {
   const start = 2_000_000_000_000;
   const digest = value => 'sha256:' + value.repeat(64);
   const offer = {
@@ -209,12 +211,21 @@ function durableStore(t, inode, testHooks = {}, { capacity = 100, row, receipt =
   };
   const expectedGrant = model.activateGrantFromTrustedRecord(activation);
   const { grantId } = expectedGrant;
-
+  const otherGrant = twoHolders ? model.activateGrantFromTrustedRecord({
+    ...activation, holderId: 'other.holder', payer: 'other.holder', capabilityCommitment: digest('b'),
+    sourceSettlementId: 'other.settlement', transactionId: 'mocktx:' + '2'.repeat(64),
+  }) : null;
+  if (legacyRelease) {
+    const { request } = runInput('legacy');
+    model.reserveRequest(request);
+    model.releaseBeforeExecution({ grantId, requestId: request.requestId });
+  }
   const trace = useDatabase({ readOnly: false, state: model.exportState(), compoundWrites: true, row });
   const calls = { now: 0, price: 0 };
   let time = start;
   const config = {
     ...configuration('durable-' + inode, inode),
+    ...(maxRequests === undefined ? {} : { maxRequests }),
     testHooks,
     now() { calls.now++; return time; },
     deriveCost(context) { calls.price++; return deriveCost(context); },
@@ -235,7 +246,7 @@ function durableStore(t, inode, testHooks = {}, { capacity = 100, row, receipt =
     return { request, selectedDurationMs: 1_000 };
   }
   const prepare = (expectedRevision, id) => store.prepareDurableExecution({ expectedRevision, ...runInput(id) });
-  return { store, trace, calls, prepare, runInput, config, activation, advance(ms) { time += ms; } };
+  return { store, trace, calls, prepare, runInput, config, activation, otherGrant, advance(ms) { time += ms; } };
 }
 
 export { Store, hashes, files, deriveCost, durableStore, ledgerState, configuration, storedEnvelope, useDatabase };

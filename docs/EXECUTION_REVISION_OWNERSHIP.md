@@ -90,6 +90,25 @@ Native cross-process and full OWNER_FENCING acceptance remain OPEN.
 The retained DATA entry exercises the legacy revision controller and its
 claim selector. The [preparation controller tests](../test/service-credit-execution-preparation-owner.test.mjs)
 and [transaction tests](../test/service-credit-execution-preparation-transaction.test.mjs)
-use synchronous in-memory ports. SQLite contention, process restart and
-both CLI programs require separate verification. The hosted 108-control
+use synchronous in-memory ports.
+
+The [execution recovery tests](../test/service-credit-execution-recovery.test.mjs)
+run the execution owner and store against an in-memory ledger. When the
+first owner's callback is paused, the second owner must defer work on the
+same ledger. After completion, an exact retry must return the original
+outcome without another debit. Two grants may reuse the same request ID
+independently. A full or sealed ledger must still return the original
+outcome after reopening without a write transaction.
+
+Run this file in its own Node.js 24 process so the fixture binds the store
+before the owner loads.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission \
+  --allow-fs-read=src --allow-fs-read=qualification \
+  --allow-fs-read=test/service-credit-execution-recovery.test.mjs \
+  test/service-credit-execution-recovery.test.mjs
+```
+
+SQLite contention, process restart and both CLI programs require separate verification. The hosted 108-control
 capacity profile does not exercise the durable owner.
