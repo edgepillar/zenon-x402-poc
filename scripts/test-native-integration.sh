@@ -192,7 +192,7 @@ if sys.version_info < (3, 10):
   # Isolate module hooks and require each suite to meet its own minimum.
   run_recovery_suite 3 test/sqlite-database-open-state.test.mjs
   run_recovery_suite 102 test/payer-v6-read-only-ownership.test.mjs
-  run_recovery_suite 59 test/service-credit-sqlite-read-only-ownership.test.mjs
+  run_recovery_suite 62 test/service-credit-sqlite-read-only-ownership.test.mjs
   run_recovery_suite 18 test/zenon-funding-intake-official-read.test.mjs
   run_recovery_suite 14 test/original-funding-spending-inspection-transaction.test.mjs
   run_recovery_suite 15 test/service-credit-execution-preparation-owner.test.mjs
@@ -261,20 +261,35 @@ if suite == "signer" and not {
     "linux-signer-a-later-budget-cannot-reopen-a-spent-original-or-move-its-spend-day",
 }.issubset(seen):
     sys.exit("The signer suite is missing a required spending history case.")
+if suite == "recorded-result" and not {
+    "recorded-inspection-refuses-a-consistent-receipt-for-different-payment",
+    "recorded-inspection-refuses-a-consistent-receipt-for-different-offer-version",
+    "recorded-inspection-refuses-a-consistent-receipt-for-different-cost-policy",
+    "recorded-inspection-requires-the-same-provider-revision-for-the-receipt-and-funding",
+    "recorded-inspection-coordinator-withholds-output-on-funding-mismatch",
+    "recorded-inspection-holds-an-unconfirmed-funding-read-without-closing-its-store",
+    "recorded-inspection-exhausted-100-request-reference-reconstruction-returns-one-cache-with-no-new-debit",
+}.issubset(seen):
+    sys.exit("The recorded result suite is missing a required funding or replay case.")
 print(f"{suite} passed {len(seen)} DATA cases.")
 ' "$@"
 }
 
 run_linux_behavior_suite() {
   local suite=$1
+  local entry="qualification/api-credit-linux-$suite.behavior.mjs"
+  if [[ $suite == recorded-result ]]; then
+    entry=qualification/api-credit-recorded-result-inspection.behavior.mjs
+  fi
   printf 'Linux behavior suite %s\n' "$suite"
   node --no-experimental-sqlite --permission --allow-fs-read="$PWD/src" --allow-fs-read="$PWD/qualification" \
-    "qualification/api-credit-linux-$suite.behavior.mjs" | check_behavior_receipt "$@"
+    "$entry" | check_behavior_receipt "$@"
 }
 
 run_required_linux_behavior() {
   run_linux_behavior_suite acceptance 40 G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA
   run_linux_behavior_suite ledger 32 G1_LINUX_LEDGER_ACCEPTANCE_DATA
+  run_linux_behavior_suite recorded-result 42 G1_G2_RECORDED_RESULT_INSPECTION_DATA
   run_linux_behavior_suite budget 29 G1_LINUX_SPENDING_ACCEPTANCE_DATA
   run_linux_behavior_suite signer 37 G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA
   run_linux_behavior_suite provider 37 G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA

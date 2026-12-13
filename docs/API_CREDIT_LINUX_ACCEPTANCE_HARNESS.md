@@ -171,7 +171,7 @@ the handle even if the revision number is unchanged. Closing the handle
 drops the view. Writable connections continue to read the current revision.
 
 The stopped reader indexes grants by transaction and activations by ID.
-It compares the full original funding identity before returning a grant.
+The original funding query compares the full identity before returning a grant.
 It searches sorted offers by ID and numeric version and requests by grant
 and request ID. On both read-only and writable handles, a successful
 request linked to an issued receipt must pass the same receipt check
@@ -519,8 +519,18 @@ not a SIGNER-RESPONSE-LOSS result. No signer-response-loss or interruption
 cutpoint has been run, and no new signature is produced by either probe.
 
 The next application process uses only `--recorded-result-fd`
-and `--output-fd`; it receives no credential or service-command input. Its
+and `--output-fd`. It receives no credential or service-command input. Its
 same-original cached response must match the selected first response exactly.
+Before returning a cache hit, the owner reads the selected grant and offer
+from the same stopped provider handle. This additional deferred read checks
+the full row fingerprint and must match the receipt revision. It selects by
+both the independent payment hash and the original grant ID, then rebuilds
+the funding commitment against the payer's retained challenge. Changes to
+the offer, authority, holder, amount, units or expiry prevent output even
+when the provider receipt is internally consistent. The same check applies
+when the local response is missing. A revoked grant can still describe an
+earlier result. This comparison neither grants service authority nor verifies
+chain inclusion. The two stores still have separate read transactions.
 Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete
 provider-and-spending observation after recovery. After both application
@@ -627,7 +637,7 @@ Run the seven contract suites and the simulated exchange with
 runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
-state, 102 for payer ownership, 59 for ledger ownership, 18 for intake,
+state, 102 for payer ownership, 62 for ledger ownership, 18 for intake,
 14 for spending, 15 for V2 preparation and 71 for SPV commitments.
 The issued provider test starts with an empty memory ledger, registers the
 offer, initializes the execution policy and applies a synthetic activation
@@ -645,10 +655,16 @@ Use the Node version specified by the selected workflow when reproducing hosted 
 
 Run the Linux behavior checks with
 `bash scripts/test-native-integration.sh linux-behavior`. They use declared
-data for CLI preflight (40 cases), ledger (32), spending (29), signer
+data for CLI preflight (40 cases), ledger (32), recorded result recovery
+(42), spending (29), signer
 history (37), provider lifecycle (37), service refusal (36) and public
 offer refusal (21). Each suite must exit successfully and report at least
 its listed count with distinct passing case IDs and zero native executions.
+The recorded result suite uses the application promise contract in a separate
+Node process. It requires payment, offer version, pricing and revision mismatch
+cases, refusal before output, retention after an unconfirmed read and a cache
+hit after 100 calls. The ledger suite tests the stopped store separately with
+memory file and database ports.
 The signer suite must cover both read-only ledger probes, a change in
 retained records at the same budget revision and the writer's grant-query
 check before spending. It also requires each custody write, completion
@@ -669,7 +685,7 @@ Only that job fetches full history, so the catalog verifier can read the
 observation's pinned baseline. Before the contracts, it runs
 `node scripts/check-current-api-credit-baseline.mjs --check-candidate "$SOURCE_REVISION"`.
 Its tree receipt requires the candidate check and the contracts to pass.
-The automatic profile also requires all seven Linux behavior suites before
+The automatic profile also requires all eight Linux behavior suites before
 issuing that receipt. The recovery-only label keeps its existing selection.
 The candidate check parses static relative imports separately for each role.
 It does not evaluate the application or refresh the published observation.

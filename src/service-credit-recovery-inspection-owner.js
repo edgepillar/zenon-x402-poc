@@ -4,7 +4,11 @@ import {
 } from './service-credit-custodied-backend-recovery-core.js';
 import { captureApiCreditRecordedResultInspection, recoveryInspectionStatusMatchesBackend } from './api-credit-recorded-result-inspection.js';
 import { types } from 'node:util';
-import { encodeOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
+import { encodeOriginalPaymentCheckpoint, restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
+import { Buffer } from 'node:buffer';
+import { decodeB64Json } from './x402-wire.js';
+import { SERVICE_CREDIT_ACTIVATION_VERSION } from './service-credit-model.js';
+import { deriveZenonFundingObserverTarget } from './service-credit-zenon-funding-evidence.js';
 
 const F = Object.freeze, DESC = Object.getOwnPropertyDescriptor, OWN = Object.hasOwn, NATIVE_PROMISE = Promise;
 const KEYS = Reflect.ownKeys, APPLY = Reflect.apply;
@@ -98,6 +102,48 @@ export function captureServiceCreditRecoveryInspectionOutput(value) {
   for (const k of ['mayDispatchService', 'mayStartPayment', 'maySignPayment', 'deliveryConfirmed']) if (c[k] !== false) fail('REDACTED_RESULT');
   return F(c);
 }
+// The grant ID selects a service record. It cannot establish which purchase
+// the payer retained. Rebuild the funding commitment with the stored terms
+// and the independently pinned challenge, without pricing or renewing credit.
+function requireRecordedFunding(snapshot, observed, manifest, checkpoint) {
+  const backend = data(observed, 'backend'), request = data(backend, 'originalRequest');
+  const revision = data(snapshot, 'revision'), grant = data(snapshot, 'grant'), offer = data(snapshot, 'offer');
+  if (!Number.isSafeInteger(revision) || revision < 0 || revision !== data(backend, 'revision')
+      || data(grant, 'grantId') !== data(request, 'grantId')
+      || data(grant, 'offerId') !== data(request, 'offerId')
+      || data(grant, 'offerVersion') !== data(request, 'offerVersion')) fail('RECORDED_FUNDING');
+
+  const a = data(grant, 'activation');
+  const authorityProfile = {
+    profileId: data(a, 'authorityProfileId'), profileVersion: data(a, 'authorityProfileVersion'),
+    verifierVersion: data(a, 'verifierVersion'), recordDigest: data(a, 'authorityRecordDigest'),
+    network: data(a, 'network'), chainProfile: data(a, 'chainProfile'), confirmationPolicy: data(a, 'confirmationPolicy'),
+  };
+  const activationIntent = { modelVersion: data(grant, 'modelVersion'), activationVersion: SERVICE_CREDIT_ACTIVATION_VERSION };
+  for (const key of ['providerId', 'serviceId', 'resourceId', 'offerId', 'offerVersion',
+    'holderId', 'capabilityCommitment', 'totalUnits', 'expiresAt']) activationIntent[key] = data(grant, key);
+  const limits = { maxEncodedBytes: 5464, maxDecodedBytes: 4096 };
+  const paymentRequired = decodeB64Json(checkpoint.originalBytes.paymentRequirements, limits);
+  const { payload } = decodeB64Json(checkpoint.originalBytes.paymentPayload, limits), tx = payload.transaction;
+  const target = deriveZenonFundingObserverTarget({
+    offer, authorityProfile, resourceUrl: data(manifest, 'fundingResourceUrl'),
+    challenge: { activationIntent, paymentRequired, fundingCommitment: data(a, 'grantFundingCommitment') },
+    transactionHash: checkpoint.binding.paymentHash, payer: tx.address,
+  });
+  // Settlement belongs to the requirement only. The model's activation
+  // carries all other target fields and the corresponding chain profile.
+  for (const key of Object.keys(target)) {
+    if (key !== 'settlement' && data(a, key) !== target[key]) fail('RECORDED_FUNDING');
+  }
+  if (data(grant, 'transactionId') !== target.transactionId || data(a, 'holderId') !== tx.address
+      || data(data(data(observed, 'local'), 'funding'), 'network') !== target.network
+      || tx.hash !== checkpoint.binding.paymentHash || !Number.isSafeInteger(tx.chainIdentifier)
+      || String(tx.chainIdentifier) !== data(authorityProfile.chainProfile, 'chainIdentifier')
+      || tx.toAddress !== target.payee || tx.tokenStandard !== target.asset || tx.amount !== target.amount
+      || payload.intentDigest !== target.paymentIntentDigest.slice(7)
+      || tx.data !== Buffer.from(payload.intentDigest, 'hex').toString('base64')) fail('RECORDED_FUNDING');
+}
+
 /** Fixed native ports own the real existing stores. DATA controls declare
  * them. An unreturned/unknown payer may already hold a borrowed backend reader:
  * only a returned payer's void stop AND fresh RELEASED view permit backend stop.
@@ -111,7 +157,7 @@ export async function runServiceCreditRecordedResultInspectionOwner(configuratio
 async function runInspection(configuration, recorded) {
   if (ACTIVE.size + HELD.size >= 16) fail('INPUT');
   const c = fields(configuration, ['manifest', 'authorizationHeader', 'serializedCheckpoint', 'ports', 'requireOpening']);
-  const p = fields(c.ports, ['openBackend', 'openPayer', 'closeBackend']);
+  const p = fields(c.ports, ['openBackend', 'openPayer', 'closeBackend', ...(recorded ? ['readFunding'] : [])]);
   for (const fn of [...Object.values(p), c.requireOpening]) if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail('INPUT');
   if (typeof c.authorizationHeader !== 'string' || !c.authorizationHeader.startsWith('ServiceCredit ') || c.authorizationHeader.length > 1024
       || /[\r\n\0]/.test(c.authorizationHeader) || c.serializedCheckpoint !== null && typeof c.serializedCheckpoint !== 'string') fail('INPUT');
@@ -156,6 +202,22 @@ async function runInspection(configuration, recorded) {
         [c.manifest.requestKey, c.authorizationHeader, c.manifest.expectedCheckpointPins]);
     requireOpening(); if (!useExactQuery) checkpoint(); frame.stage = recorded ? 'RECORDED_RESULT' : 'REDACTED_RESULT';
     result = recorded ? captureApiCreditRecordedResultInspection(observed, c.manifest) : captureServiceCreditRecoveryInspectionResult(observed);
+    if (recorded && result.resultAvailable) {
+      frame.stage = 'RECORDED_FUNDING';
+      const checkpoint = restoreOriginalPaymentCheckpoint(c.serializedCheckpoint, c.manifest.expectedCheckpointPins);
+      requireOpening();
+      const snapshot = p.readFunding(frame.backend, result.grantId, checkpoint.binding.paymentHash);
+      // A null lookup is a completed miss. An asynchronous or opaque
+      // receipt can still borrow the store, even after the caller times out.
+      if (snapshot !== null && (typeof snapshot !== 'object' || types.isProxy(snapshot) || types.isPromise(snapshot)
+          || Object.getPrototypeOf(snapshot) !== Object.prototype || DESC(snapshot, 'then') || DESC(Object.prototype, 'then'))) {
+        retainOpeningReceipt(snapshot);
+        try { observe(snapshot, () => {}, () => {}); } catch {}
+        fail(frame.stage);
+      }
+      requireRecordedFunding(snapshot, observed, c.manifest, checkpoint);
+      requireOpening();
+    }
   } catch { bad = true; reason = frame.stage; }
   finally {
     let payerClean = !frame.payerEntered && !frame.openingUnknown;

@@ -60,6 +60,8 @@ const DEFAULT_MAX_GRANTS = 1_024;
 const DEFAULT_MAX_REQUESTS = 4_096;
 const HARD_MAX_RECORDS = 10_000;
 const CHECKSUM = /^sha256:[0-9a-f]{64}$/;
+const RECORDED_GRANT_ID = /^grant_[0-9a-f]{64}$/;
+const RECORDED_PAYMENT_HASH = /^[0-9a-f]{64}$/;
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const METHOD = /^[A-Z][A-Z0-9_-]{0,15}$/;
 const CONTENT_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/;
@@ -1440,6 +1442,29 @@ export class ServiceCreditSqliteStore {
   readOriginalFundingGrant(input) {
     if (arguments.length !== 1) failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
     return this.#modelOperation('readOriginalFundingGrant', input);
+  }
+
+  /** Historical terms for an already selected recorded result. Use the
+   * stopped index without running a clock or exporting unrelated requests.
+   * The caller must still match the original challenge and receipt revision. */
+  getStoppedFundingSnapshot(grantId, paymentHash) {
+    if (arguments.length !== 2 || typeof grantId !== 'string' || grantId.length !== 70
+        || !REFLECT_APPLY(REGEXP_TEST, RECORDED_GRANT_ID, [grantId])
+        || typeof paymentHash !== 'string' || paymentHash.length !== 64
+        || !REFLECT_APPLY(REGEXP_TEST, RECORDED_PAYMENT_HASH, [paymentHash])) {
+      failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+    }
+    return this.#runPublicOperation(() => {
+      if (!this.#readOnly) failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+      return this.#runTransaction('getStoppedFundingSnapshot', () => {
+        this.#validateDatabase();
+        const { physicalEnvelope, grantIndex } = this.#readProjection();
+        const grant = grantIndex.byTransaction['zenontx:' + paymentHash];
+        if (!grant || grant.grantId !== grantId) return null;
+        const offer = findLedgerOffer(physicalEnvelope.ledgerState, grant);
+        return receipt({ revision: physicalEnvelope.revision, grant, offer });
+      }, 'BEGIN');
+    });
   }
 
   revokeGrant(input) {

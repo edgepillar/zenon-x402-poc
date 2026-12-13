@@ -29,11 +29,13 @@ check('recorded-inspection-actual-combined-read-core-checks-pins-around-one-quer
  assert.equal(v.grantId,r.key.grantId);assert.equal(v.requestId,r.key.requestId);assert.equal(v.responseJson,r.local.responseObservation.responseJson);
  assert.equal(v.cachedResult.resultCode,r.model.getRequest(r.key).cachedResult.resultCode);assert.equal(v.source,'LOCAL_RESPONSE_AND_BACKEND_CACHE');
  assert.deepEqual(r.trace,['backend-open','payer-open','backend-read','payer-close','backend-close']);assert.equal(r.backendReads,1);assert.equal(r.localReads,2);assert.equal(r.checkpointReads,2);
+ assert.equal(r.fundingReads,1);
  assert.equal(r.payerCloseCalls,1);assert.equal(r.backendCloseCalls,1);assert.equal(r.readerClosed,true);unchanged(r,before);
 });
 check('recorded-inspection-exhausted-100-request-reference-reconstruction-returns-one-cache-with-no-new-debit',async()=>{
  const r=await fixture({fullGrant:true}),before=JSON.stringify(r.model.exportState()),v=await r.run(),grant=r.model.getGrant(r.key.grantId);
  assert.equal(v.resultAvailable,true);assert.deepEqual([grant.availableUnits,grant.heldUnits,grant.consumedUnits],[0,0,100]);
+ assert.equal(r.fundingReads,1);
  assert.equal(r.originalCounts.executions,100);assert.equal(r.backendReads,1);unchanged(r,before);powerless(v);
 });
 check('recorded-inspection-lost-local-response-returns-only-backend-cache-and-keeps-client-reconciliation',async()=>{
@@ -62,6 +64,7 @@ check('recorded-inspection-backend-cache-requires-reconciliation-without-local-i
 });
 check('recorded-inspection-unauthorized-backend-never-releases-even-an-existing-local-response',async()=>{
  const r=await fixture({backendStatus:'UNAUTHORIZED'}),v=await r.run();assert.equal(v.backendStatus,'UNAUTHORIZED');assert.equal(v.resultAvailable,false);
+ assert.equal(r.fundingReads,0);
  assert.equal(v.cachedResult,null);assert.equal(v.responseJson,null);assert.equal(v.source,'NONE');powerless(v);
 });
 check('recorded-inspection-unknown-and-unrecorded-backend-outcomes-return-no-cache-or-new-authority',async()=>{
@@ -70,7 +73,60 @@ check('recorded-inspection-unknown-and-unrecorded-backend-outcomes-return-no-cac
 });
 check('recorded-inspection-absent-client-original-does-not-query-the-backend-or-create-one',async()=>{
  const r=await fixture({absentOriginal:true}),before=JSON.stringify(r.model.exportState()),v=await r.run();assert.equal(v.status,'CLIENT_ORIGINAL_NOT_RECORDED');
+ assert.equal(r.fundingReads,0);
  assert.equal(v.backendStatus,null);assert.equal(v.resultAvailable,false);assert.equal(r.backendReads,0);assert.equal(r.backendCloseCalls,1);unchanged(r,before);
+});
+// Each changed record is admitted to, and rehydrated from, its own model.
+// Its request, receipt, execution and local selection all use the new grant ID.
+for (const [name, editProvider] of [
+ ['payment', ({ activation }) => { activation.transactionId = 'zenontx:' + '8'.repeat(64); }],
+ ['cost-policy', ({ offer }) => { offer.costPolicyId = 'other.cost'; }],
+ ['offer-version', ({ offer, activation }) => { offer.offerVersion = activation.offerVersion = 2; }],
+ ['units', ({ activation }) => { activation.totalUnits++; }],
+ ['expiry', ({ activation }) => { activation.expiresAt++; }],
+ ['capability', ({ activation }) => { activation.capabilityCommitment = 'sha256:' + '3'.repeat(64); }],
+ ['intent', ({ activation }) => { activation.paymentIntentDigest = 'sha256:' + '7'.repeat(64); }],
+ ['authority', ({ activation }) => { activation.authorityRecordDigest = 'sha256:' + '6'.repeat(64); }],
+ ['chain', ({ activation }) => { activation.chainProfile = { ...activation.chainProfile, chainIdentifier: '73405' }; }],
+ ['holder', ({ activation }) => { activation.holderId = activation.payer = 'other.holder'; }],
+ ['amount', ({ activation }) => { activation.amount = '6'; }],
+]) {
+ check('recorded-inspection-refuses-a-consistent-receipt-for-different-' + name, async () => {
+  for (const missingResponse of [false, true]) {
+   const r = await fixture({ editProvider, missingResponse }), before = JSON.stringify(r.model.exportState());
+   await assert.rejects(r.run(), { stage: 'RECORDED_FUNDING' });
+   assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls], [1, 1, 1, 1]);
+   unchanged(r, before);
+  }
+ });
+}
+check('recorded-inspection-revoked-grant-keeps-its-matching-history-without-renewal', async () => {
+ const r = await fixture();
+ r.model.revokeGrant({ grantId: r.key.grantId });
+ const before = JSON.stringify(r.model.exportState()), result = await r.run();
+ assert.equal(r.model.getGrant(r.key.grantId).lifecycle, 'REVOKED');
+ assert.equal(result.resultAvailable, true);
+ assert.equal(r.fundingReads, 1);
+ powerless(result);
+ unchanged(r, before);
+});
+check('recorded-inspection-coordinator-withholds-output-on-funding-mismatch', async () => {
+ const r = await fixture({ editProvider: ({ activation }) => { activation.totalUnits++; } });
+ assert.equal((await r.coordinate()).status, 'CLOSE_UNKNOWN');
+ assert.equal(r.writes.length, 0);
+ assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls], [1, 1, 1, 1]);
+});
+check('recorded-inspection-requires-the-same-provider-revision-for-the-receipt-and-funding', async () => {
+ const r = await fixture({ outcome: value => F({ ...value, revision: value.revision + 1 }) });
+ await assert.rejects(r.run(), { stage: 'RECORDED_FUNDING' });
+ assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls], [1, 1, 1, 1]);
+});
+check('recorded-inspection-holds-an-unconfirmed-funding-read-without-closing-its-store', async () => {
+ const wait = deferred(), r = await fixture({ readFunding: () => wait.promise });
+ await assert.rejects(r.run(), { stage: 'RECORDED_FUNDING' });
+ wait.resolve(null);
+ await flush();
+ assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls], [1, 1, 0, 0]);
 });
 check('recorded-inspection-checkpoint-drift-refuses-output-and-never-repeats-the-query',async()=>{
  const r=await fixture({changedCheckpoint:true});await assert.rejects(r.run());assert.equal(r.backendReads,1);assert.equal(r.payerCloseCalls,1);assert.equal(r.backendCloseCalls,1);
