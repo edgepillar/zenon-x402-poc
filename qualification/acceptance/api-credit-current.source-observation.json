@@ -18,7 +18,7 @@
       "packageRows": 404,
       "path": "src/api-credit-module-catalog.json",
       "role": "buyer",
-      "sha256": "db137f40435b872ed449ff88393824b5ecab49f6e8604aa4e3bf2a2db9f67d96",
+      "sha256": "6893c64d34e11da77840bd930f494d2875e9f81e5cc4870fbe2e12ed8bc42a2c",
       "sourceRows": 180
     },
     {
@@ -27,7 +27,7 @@
       "packageRows": 404,
       "path": "src/issued-provider-module-catalog.json",
       "role": "provider",
-      "sha256": "310b9bacd035b209b0a994fb09007ad061ef6e70ee72caa6ee8bcfc731727041",
+      "sha256": "c3b8235452a5b8462489fa05f3527dfceb7ee030d60bd5db6c2ec3d9b6c1857f",
       "sourceRows": 106
     }
   ],
@@ -39,19 +39,19 @@
     "sdkVersion": "1.0.5",
     "x402CoreVersion": "2.23.0"
   },
-  "sourceBaseline": "0c1ad7766bdce146eed4de317419836c5434bccd",
+  "sourceBaseline": "0742b97cc0c8ca1be5d10fd998d52a95396240e0",
   "supplementalSources": [
     {
       "bytes": 6414,
       "format": "module",
       "path": "src/api-credit-native-package-admission.js",
-      "sha256": "7f2373129f65f99928f1cf12b76be956a1012d2b4e25c397cb6bcb0ff04a6148"
+      "sha256": "deea38eec4caba657520bf68a78e71c075b028962b9c249dc9ed7782bf1e7dee"
     },
     {
       "bytes": 6429,
       "format": "module",
       "path": "src/issued-provider-native-package-admission.js",
-      "sha256": "33321c012b5f0d3b90ee9db205b7a018e8f4d7775cb768f8f44fb01476aeb227"
+      "sha256": "61c9cfd03dc4608813ddcc331d119265943091f75f70ed3ae81486ecfd734bf0"
     },
     {
       "bytes": 9649,
