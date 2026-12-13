@@ -5,6 +5,7 @@ import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { decodeBuyerApiCreditCommand, encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
+import { snapshotOriginalServiceRequestCustodyKey } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
 import { decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
   releaseApiCreditRecoveryInspectionProfile } from '../src/api-credit-recovery-inspection-profile.js';
@@ -69,11 +70,14 @@ function captureInclusion(text) {
   return position;
 }
 
+const GRANT_FIELDS = ['runProfile', 'providerProfile', 'originalFunding', 'inclusion'];
+const GRANT_CAPS = [CAPS[0], 256 * 1024, 65536, 4096];
+const REQUEST_PLAN_CAP = 32768;
+
 // The original funding identity is available before handoff or service proofs.
 export function captureApiCreditLinuxGrantInputs(input) {
   if (arguments.length !== 1) fail();
-  const { runProfile, providerProfile, originalFunding, inclusion } = captureTexts(input,
-    ['runProfile', 'providerProfile', 'originalFunding', 'inclusion'], [CAPS[0], 256 * 1024, 65536, 4096]);
+  const { runProfile, providerProfile, originalFunding, inclusion } = captureTexts(input, GRANT_FIELDS, GRANT_CAPS);
   const bootstrap = decodeNonDpApiCreditOperatorBootstrap(runProfile);
   try {
     if (bootstrap.operatorBootstrapVersion !== 3) fail();
@@ -82,6 +86,29 @@ export function captureApiCreditLinuxGrantInputs(input) {
   } finally {
     bootstrap.release();
   }
+}
+
+// Original request text has a fixed wire field order. Keep the reviewed
+// grant and each explicit cost ceiling intact before any proof is supplied.
+export function captureLinuxRequestPlan(input) {
+  if (arguments.length !== 1) fail();
+  const { requestPlan, ...selection } = captureTexts(input, [...GRANT_FIELDS, 'requestPlan'], [...GRANT_CAPS, REQUEST_PLAN_CAP]);
+  const plan = json(requestPlan, REQUEST_PLAN_CAP);
+  shape(plan, ['selectedGrantId', 'originals']);
+  if (!Array.isArray(plan.originals) || plan.originals.length !== 100) fail();
+  const seen = new Set();
+  const canonicalBodyDigest = 'sha256:' + createHash('sha256').digest('hex');
+  const requests = plan.originals.map(item => {
+    shape(item, ['requestId', 'maxCostUnits']);
+    const { grantId, requestId } = snapshotOriginalServiceRequestCustodyKey({
+      grantId: plan.selectedGrantId, requestId: item.requestId,
+    });
+    if (seen.has(requestId) || !Number.isSafeInteger(item.maxCostUnits) || item.maxCostUnits < 1) fail();
+    seen.add(requestId);
+    return F({ modelVersion: 1, grantId, requestId, method: 'POST', routeId: 'service-credit.execute.v1',
+      canonicalBodyDigest, selectedContentType: 'application/json', maxCostUnits: item.maxCostUnits });
+  });
+  return F({ selection: F(selection), requests: F(requests) });
 }
 
 // Use the same funding frames as the buyer transcript. The service proofs
