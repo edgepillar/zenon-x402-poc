@@ -135,9 +135,14 @@ export async function payerRecoveryFixture(selection, { countDigests = false } =
         trace.push(sql);
         if (readOnly) assert.ok(['BEGIN', 'COMMIT', 'ROLLBACK', 'PRAGMA trusted_schema = OFF'].includes(sql), sql);
         if (controls.failAt.includes(sql)) throw new Error('declared statement failure');
-        if (sql === 'BEGIN' || sql === 'BEGIN IMMEDIATE') transaction = true;
-        else if (sql === 'COMMIT' || sql === 'ROLLBACK') transaction = false;
-        else if (sql.startsWith('CREATE TABLE ')) {
+        if (sql === 'BEGIN' || sql === 'BEGIN IMMEDIATE') {
+          assert.equal(transaction, false);
+          transaction = true;
+        } else if (sql === 'COMMIT' || sql === 'ROLLBACK') {
+          assert.equal(transaction, true);
+          transaction = false;
+          if (sql === 'COMMIT') controls.afterCommit?.();
+        } else if (sql.startsWith('CREATE TABLE ')) {
           assert.equal(readOnly, false);
           file.tables.push({ type: 'table', name: sql.split(/[ (]/u)[2], sql });
         } else if (sql.startsWith('PRAGMA application_id = ')) file.application = Number(sql.split(' = ')[1]);
@@ -169,6 +174,25 @@ export async function payerRecoveryFixture(selection, { countDigests = false } =
         if (sql.startsWith('SELECT singleton,policy_version,max_requests,service_resource_url')) {
           return { all: () => [file.policy] };
         }
+        if (sql.startsWith('INSERT INTO original_custody_quarantines(')) return { run(grant_id, envelope) {
+          assert.equal(readOnly, false);
+          assert.equal(transaction, true);
+          (file.rows.original_custody_quarantines ??= []).push({ grant_id, funding_singleton: 1, envelope });
+          return { changes: 1 };
+        } };
+        const insert = /^INSERT INTO (original_service_requests|original_dispatch_intents|original_response_observations)\(/u.exec(sql);
+        if (insert) return { run(grant_id, request_id, ...values) {
+          assert.equal(readOnly, false);
+          assert.equal(transaction, true);
+          const table = insert[1];
+          const row = { grant_id, request_id, envelope: values.at(-1) };
+          if (table === 'original_service_requests') {
+            Object.assign(row, { funding_singleton: 1, payment_hash: values[0], network: values[1], service_resource_url: values[2] });
+          }
+          trace.push('insert ' + table);
+          file.rows[table].push(row);
+          return { changes: 1 };
+        } };
         const count = /^SELECT COUNT\(\*\) AS count FROM (original_\w+)$/u.exec(sql);
         if (count) return { get: () => ({ count: file.rows?.[count[1]]?.length ?? 0 }) };
         if (sql === 'SELECT i.grant_id,i.request_id FROM original_dispatch_intents AS i'
@@ -184,16 +208,27 @@ export async function payerRecoveryFixture(selection, { countDigests = false } =
         const select = /^SELECT (?:\*|singleton,envelope) FROM (original_\w+|payer_recovery_state)\b/u.exec(sql);
         if (select) {
           const rows = file.rows?.[select[1]] ?? [];
-          if (sql === 'SELECT * FROM payer_recovery_state'
-              || sql === 'SELECT singleton,envelope FROM original_payment_checkpoint WHERE singleton=1') return { get: () => rows[0], all: () => rows.slice() };
-          if (sql.endsWith(' WHERE grant_id=?')) return { get: grant => rows.find(row => row.grant_id === grant) };
+          if (sql === 'SELECT * FROM payer_recovery_state') return {
+            get() { trace.push('funding lookup'); return rows[0]; }, all: () => rows.slice(),
+          };
+          if (sql.endsWith(' WHERE singleton=1')) return { get() {
+            trace.push('singleton lookup');
+            return rows[0];
+          } };
+          if (sql.endsWith(' WHERE grant_id=?')) return { get(grant) {
+            trace.push('grant lookup');
+            return rows.find(row => row.grant_id === grant);
+          } };
           if (sql.endsWith(' WHERE grant_id=? AND request_id=?')) return {
             get(grant, request) {
               trace.push(transaction ? 'snapshot lookup' : 'live lookup');
               return rows.find(row => row.grant_id === grant && row.request_id === request);
             },
           };
-          return { all: limit => rows.slice(0, limit) };
+          return { all(limit) {
+            if (sql.includes(' ORDER BY grant_id')) trace.push('scan ' + select[1]);
+            return rows.slice(0, limit);
+          } };
         }
         assert.fail(sql);
       },
@@ -215,6 +250,12 @@ export async function payerRecoveryFixture(selection, { countDigests = false } =
     readFunding: store.readZenonFundingPayerFundingSnapshotV6,
     readHistory: store.readZenonFundingPayerOriginalServiceHistoryV6,
     writer: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
+    legacy: [
+      store.createZenonFundingPayerRecoveryCustodySqliteStoreV2,
+      store.createZenonFundingPayerRecoveryDispatchIntentSqliteStoreV3,
+      store.createZenonFundingPayerRecoveryCustodyQuarantineSqliteStoreV4,
+      store.createZenonFundingPayerRecoveryResponseObservationSqliteStoreV5,
+    ],
     controls, trace,
   };
 }
