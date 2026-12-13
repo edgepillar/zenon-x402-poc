@@ -205,12 +205,19 @@ export function createServiceCreditCustodiedRequestOwnerV6(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
   return createOwner(configuration, 6);
 }
-function createOwner(configuration, version) {
+/** Read-only V6 history can report a missing response without acquiring
+ * submission rights or attempting to write a grant quarantine. */
+export function createServiceCreditCustodiedHistoryOwnerV6(configuration) {
+  if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
+  return createOwner(configuration, 6, true);
+}
+function createOwner(configuration, version, inspectionOnly = false) {
   const dispatchIntentEnabled = version >= 3;
   const persistentCustody = version >= 4;
   const responseObservationEnabled = version >= 5;
   const linkedRecovery = version === 6;
   let config, policy, methods, selectedKey;
+  const pendingHistory = inspectionOnly ? new NativeMap() : null;
   try {
     config = exact(configuration, CONFIG_FIELDS);
     policy = POLICY(config.custodyPolicy, config.fundingResourceUrl);
@@ -224,6 +231,7 @@ function createOwner(configuration, version) {
       const keys = captureRecoveryKeys(probe, false);
       for (const key of keys) {
         if (key.grantId !== selectedKey.grantId) throw failure('INVALID_DATA');
+        if (inspectionOnly) APPLY(MAP_SET, pendingHistory, [key.requestId, true]);
       }
     }
   } catch {
@@ -354,6 +362,12 @@ function createOwner(configuration, version) {
 
   function persistQuarantine() {
     if (quarantineWriteAttempted || quarantineStatus !== 'NOT_RECORDED') return;
+    if (inspectionOnly) {
+      // A read failure cannot confirm persistence. Preserve the hold
+      // without calling a write method on the read-only store.
+      quarantineStatus = 'PERSISTENCE_UNKNOWN';
+      return;
+    }
     // Latch before the call: throwing, reentrancy and ambiguous commit never
     // permit a second automatic write from this owner.
     quarantineWriteAttempted = true;
@@ -599,7 +613,21 @@ function createOwner(configuration, version) {
     for (const key of captured) {
       if (key.grantId !== selectedGrantId) custodyChanged();
     }
-    if (captured.length !== 0) custodyChanged();
+    if (!inspectionOnly) {
+      if (captured.length !== 0) custodyChanged();
+      return;
+    }
+    // Both lists are unique and grant-scoped. Keep their membership as
+    // presence evidence and require every linked read to agree with it.
+    if (captured.length !== APPLY(MAP_SIZE, pendingHistory, [])) custodyChanged();
+    for (const key of captured) {
+      if (!APPLY(MAP_GET, pendingHistory, [key.requestId])) custodyChanged();
+    }
+    rememberCatalogKeys(captured);
+  }
+
+  function hasPendingHistory() {
+    return inspectionOnly && APPLY(MAP_SIZE, pendingHistory, []) !== 0;
   }
 
   function readSubmissionAdmission(key, current) {
@@ -1075,6 +1103,10 @@ function createOwner(configuration, version) {
       const original = raw === null
         ? null : recordForCurrent(raw, key, current).record;
       const { dispatchIntent, responseObservation } = readDispatchHistory(key, current, original, snapshot);
+      if (inspectionOnly) {
+        const listed = APPLY(MAP_GET, pendingHistory, [key.requestId]) === true;
+        if (listed !== (dispatchIntent !== null && responseObservation === null)) custodyChanged();
+      }
       let latest;
       try {
         latest = currentFunding();
@@ -1091,7 +1123,7 @@ function createOwner(configuration, version) {
         requireUnobservedAbsence(key);
         // A null result carries no uncertainty fields. The recorded-result
         // caller would treat it as a fresh request and enter submission.
-        if (linkedRecovery && held()) throw failure('CUSTODY_OUTCOME_UNKNOWN');
+        if (linkedRecovery && (held() || hasPendingHistory())) throw failure('CUSTODY_OUTCOME_UNKNOWN');
         if (linkedRecovery && fundingAmbiguityObserved) throw failure('FUNDING_AMBIGUITY');
         return null;
       }
@@ -1101,7 +1133,7 @@ function createOwner(configuration, version) {
         funding: latest,
         uncertainty: FREEZE({
           custody: custodyUncertainty,
-          submission: submissionUncertainty,
+          submission: submissionUncertainty || hasPendingHistory(),
           undrained: unknownUndrained,
           declaredFundingAmbiguitySeen: fundingAmbiguityObserved,
         }),
@@ -1222,7 +1254,7 @@ function createOwner(configuration, version) {
         funding: latest,
         uncertainty: FREEZE({
           custody: custodyUncertainty,
-          submission: submissionUncertainty,
+          submission: submissionUncertainty || hasPendingHistory(),
           undrained: unknownUndrained,
           declaredFundingAmbiguitySeen: fundingAmbiguityObserved,
         }),
@@ -1296,7 +1328,7 @@ function createOwner(configuration, version) {
     catch { holdCustody(); }
   }
   return FREEZE({
-    submitOriginal: FREEZE(submitOriginal),
+    ...(inspectionOnly ? {} : { submitOriginal: FREEZE(submitOriginal) }),
     readOriginal: FREEZE(readOriginal),
     readOriginalRecoveryState: FREEZE(readOriginalRecoveryState),
     ...(dispatchIntentEnabled ? { readOriginalRecoveryKeys: FREEZE(readOriginalRecoveryKeys) } : {}),

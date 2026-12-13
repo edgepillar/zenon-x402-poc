@@ -20,6 +20,8 @@ def data(name):
     row = dict.fromkeys(CHECKS["ZERO"], 0)
     if name == "provider":
         row.update(pythonHarnessExecutions=0, installedSDKOrCoreEvaluation=0)
+    if name == "recorded-funding":
+        row.update(pairedStoresWithMemoryPortsOnly=True, nativeReopenAcceptance="NOT_ESTABLISHED")
     if name == "response-provenance":
         row.update(actualProductLifecycleAndOriginalIntentByteContracts=True,
                    declaredMemoryHistoryFileFundingAndNativePortsOnly=True, nativeAdaptersExecuted=False,
@@ -94,6 +96,15 @@ class ReceiptTests(unittest.TestCase):
                 result["cases"][index]["id"] = "unrelated"
                 with self.subTest(name=name, index=index), self.assertRaises(ValueError):
                     CHECKS["validate_data"](name, result)
+
+    def test_recorded_funding_requires_paired_memory_stores_and_no_native_claim(self):
+        name = "recorded-funding"
+        for field, wrong in (("pairedStoresWithMemoryPortsOnly", 1), ("nativeReopenAcceptance", "PASS")):
+            result = data(name)
+            del result[field]
+            for change in ({}, {field: wrong}):
+                with self.subTest(field=field, change=change), self.assertRaises(ValueError):
+                    CHECKS["validate_data"](name, {**result, **change})
 
     def test_response_provenance_requires_explicit_memory_only_scope(self):
         name = "response-provenance"
@@ -207,6 +218,7 @@ class ReceiptTests(unittest.TestCase):
                     paths = [call.args[0][-1] for call in run.call_args_list]
                     self.assertEqual(paths.count("qualification/recorded-response-provenance.behavior.mjs"), 1)
                     self.assertEqual(paths.count("qualification/api-credit-recorded-result-inspection.behavior.mjs"), 1)
+                    self.assertEqual(paths.count("qualification/api-credit-recorded-funding.behavior.mjs"), 1)
                 self.assertEqual(run.call_count, len(results) + 1)
                 self.assertEqual(report["nativeExecutions"], 0)
 

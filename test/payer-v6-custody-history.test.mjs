@@ -135,9 +135,9 @@ test('V6 cannot report a missing or stale first result if custody changes betwee
         const { counts, uncertainty, custodyQuarantine } = reader.snapshot().client.owner;
         assert.equal(uncertainty.custody, true);
         assert.equal(counts.dispatchCalls, 0);
-        // The counter tracks calls. The read-only store refuses the latch
-        // before any write transaction and cannot confirm persistence.
-        assert.equal(counts.quarantineWrites, 1);
+        // A failed inspection must hold the result without trying a latch.
+        assert.equal(custodyQuarantine.writeAttempted, false);
+        assert.equal(counts.quarantineWrites, 0);
         assert.equal(counts.quarantineReadbackConfirmations, 0);
         assert.equal(custodyQuarantine.status, 'PERSISTENCE_UNKNOWN');
         assert.deepEqual(files.get(selected.databasePath).rows.original_custody_quarantines, []);
