@@ -103,6 +103,32 @@ test('V6 original reads refuse changed checkpoints, owner epochs and unrelated i
   }
 });
 
+test('V6 frames each custody row once and detects moving text across funding fields', async () => {
+  for (const stopped of [false, true]) {
+    const { writer, readOnly, rowUpdates, trace } = await payerRecoveryFixture(config, { countDigests: true });
+    const { rows } = populateHistory(config, 4, 2);
+    const initial = writer(config);
+    try { initial.latchOriginalRequestCustodyQuarantine({ grantId: 'grant.2' }); }
+    finally { initial.close(); }
+    const owner = stopped ? readOnly(config) : writer(config);
+    try {
+      rowUpdates.writer = rowUpdates.stopped = 0;
+      assert.equal(owner.getOriginalResponseObservation(serviceKey).resultCode, 'result.0');
+      // Four triples. Only stopped readers include the quarantine in their table digest.
+      assert.deepEqual(rowUpdates, stopped ? { writer: 0, stopped: 13 } : { writer: 12, stopped: 0 });
+      const other = rows.original_service_requests.at(-1);
+      const joined = other.network + other.service_resource_url;
+      other.network += other.service_resource_url[0];
+      other.service_resource_url = other.service_resource_url.slice(1);
+      assert.equal(other.network + other.service_resource_url, joined);
+      trace.length = 0;
+      assert.throws(() => owner.getOriginalResponseObservation(serviceKey), corrupt);
+      assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
+      assert.throws(() => owner.load(), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_QUARANTINED' });
+    } finally { owner.close(); }
+  }
+});
+
 test('V6 stopped reads bind unselected columns, field boundaries and row order even on a miss', async () => {
   for (const mutate of [
     rows => { rows.original_service_requests.at(-1).funding_singleton = '1'; },
@@ -277,7 +303,7 @@ const childUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_SQLITE_HTTP_CLIENT_CHILD_
 
 test('the recorded-result application replays the first of 100 V6 requests without a second submission', async () => {
   const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
-  const { clients, writer, readHistory, trace, counts } = await payerRecoveryFixture(selected,
+  const { clients, writer, readHistory, trace, counts, rowUpdates } = await payerRecoveryFixture(selected,
     { withClients: true, countDigests: true });
   const { rows, expected } = populateHistory(selected, 100);
   const before = structuredClone(rows);
@@ -294,6 +320,7 @@ test('the recorded-result application replays the first of 100 V6 requests witho
   const rebuilt = () => [counts.original, counts.intent, counts.response];
   try {
     trace.length = 0;
+    rowUpdates.writer = 0;
     counts.original = counts.intent = counts.response = 0;
     for (const { grantId, requestId, originalRequestJson, resultCode } of expected.requests) {
       await owner.submitOriginal({ grantId, requestId, originalRequestJson, originalBodyBase64: '',
@@ -312,6 +339,10 @@ test('the recorded-result application replays the first of 100 V6 requests witho
     // and response with both dependencies and the intent's original (4).
     assert.deepEqual(pointReads(trace), Array(700).fill('snapshot lookup'));
     assert.equal(custodyScans(trace).length, 5600);
+    // Each submission sees all earlier triples in 14 scans. During those
+    // scans its own original, intent and response appear 10, 7 and 2 times.
+    assert.equal(rowUpdates.writer, 14 * 3 * 4950 + 100 * (10 + 7 + 2));
+    rowUpdates.writer = 0;
     // Read every result on the live writer, including the most recent one.
     trace.length = 0;
     counts.original = counts.intent = counts.response = 0;
@@ -321,6 +352,7 @@ test('the recorded-result application replays the first of 100 V6 requests witho
     }
     assert.deepEqual(rebuilt(), [100, 100, 100]);
     assert.equal(custodyScans(trace).length, 400);
+    assert.equal(rowUpdates.writer, 100 * 100 * 3);
     assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
     assert.deepEqual(rows, before);
   } finally {

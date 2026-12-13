@@ -308,23 +308,21 @@ function appendCustodyKey(keys, original) {
 
 // Compare every column, including the keys and funding fields outside
 // the envelopes. Lengths count UTF-16 code units so field boundaries
-// and distinct JS strings survive encoding.
+// and distinct JS strings survive encoding. Both digests are local to
+// the handle. Frame one bounded row per update, never the whole table.
 function hashCustodyRow(hash, tag, row) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   function field(value) {
     if (typeof value !== 'string' || value.length > MAX_RECORD_BYTES) fail(code);
-    hash.update(String(value.length) + ':').update(value, 'utf16le');
+    return value.length + ':' + value;
   }
-  hash.update(tag);
   if ((tag === 'O' || tag === 'Q') && row.funding_singleton !== 1) fail(code);
-  field(row.grant_id);
-  if (tag !== 'Q') field(row.request_id);
+  let frame = tag + field(row.grant_id);
+  if (tag !== 'Q') frame += field(row.request_id);
   if (tag === 'O') {
-    field(row.payment_hash);
-    field(row.network);
-    field(row.service_resource_url);
+    frame += field(row.payment_hash) + field(row.network) + field(row.service_resource_url);
   }
-  field(row.envelope);
+  hash.update(frame + field(row.envelope), 'utf16le');
 }
 
 function newWriterHistory() {
@@ -347,7 +345,7 @@ function writerCustodyScan(previous, next, selection, requestKeys, remember) {
     const id = custodyLinkKey(key);
     if (tag === 'O') {
       if (pairs.has(id)) fail(code);
-      const hash = createHash('sha256').update('zenon-x402:v6-writer-result-v1\0');
+      const hash = createHash('sha256').update('zenon-x402:v6-writer-result-v2\0');
       hashCustodyRow(hash, tag, row);
       const index = hash.copy().digest('hex');
       const selected = selection !== null && selection.key.grantId === key.grantId
@@ -401,7 +399,7 @@ function validateCustodyRows(database, config, current, {
   const writer = writerHistory === null ? null
     : writerCustodyScan(previousCompleted, writerHistory.completed, selection, requestKeys, remember);
   const stoppedHash = inspection === null ? null
-    : createHash('sha256').update('zenon-x402:v6-stopped-custody-rows-v1\0');
+    : createHash('sha256').update('zenon-x402:v6-stopped-custody-rows-v2\0');
   // Lists need all links. Single reads need only the selected pair and its
   // grant quarantine. The caller checks the complete digest and owner witness
   // before releasing any result, including an empty selection or a miss.
