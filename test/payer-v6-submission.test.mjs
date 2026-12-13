@@ -39,7 +39,7 @@ function clientOptions(selection, grantId = serviceKey.grantId) {
 const custodyUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_CUSTODY_OUTCOME_UNKNOWN' };
 const childUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_SQLITE_HTTP_CLIENT_CHILD_OUTCOME_UNKNOWN' };
 
-async function submissionFixture({ count = 1, grants = 1, funding, observed = false } = {}) {
+async function submissionFixture({ count = 1, grants = 1, funding, observed = false, beforeOpen } = {}) {
   const selection = { ...config, custodyPolicy: { ...policy, maxRequests: Math.max(policy.maxRequests, count) } };
   const { writer, controls, trace } = await fixture(selection);
   const { rows, expected } = populateHistory(selection, count, grants, null, funding);
@@ -53,6 +53,9 @@ async function submissionFixture({ count = 1, grants = 1, funding, observed = fa
   }
   rows.original_custody_quarantines = [];
   const response = observed ? null : removeLast();
+  // A pending request at open is distinct from a previously committed
+  // response disappearing on this live handle.
+  beforeOpen?.(rows);
   const store = writer(selection);
   const owner = createServiceCreditCustodiedRequestOwnerV6({
     store, fundingResourceUrl: resourceUrl, custodyPolicy: selection.custodyPolicy, selectedGrantId: grantId,
@@ -95,21 +98,30 @@ test('V6 dispatches the 100th original once and keeps its recorded result on rep
 });
 
 test('V6 checks a pending request on the same grant before retention and inside the write', async () => {
-  for (const stage of ['same key', 'different key', 'after admission']) {
-    const { owner, trace, rows, controls, calls, submit, close } =
-      await submissionFixture({ count: 2, observed: stage === 'same key' });
-    if (stage === 'after admission') {
+  for (const stage of ['same key', 'different key', 'late intent', 'lost response']) {
+    let intent;
+    const { owner, trace, rows, controls, calls, submit, close } = await submissionFixture({
+      count: 2, observed: stage === 'same key',
+      beforeOpen(data) {
+        if (stage !== 'lost response') data.original_response_observations.pop();
+        if (stage === 'late intent') intent = data.original_dispatch_intents.pop();
+      },
+    });
+    const afterAdmission = stage === 'late intent' || stage === 'lost response';
+    if (afterAdmission) {
       let commits = 0;
       controls.afterCommit = () => {
-        if (++commits === 3) rows.original_response_observations.shift();
+        if (++commits !== 3) return;
+        if (stage === 'late intent') rows.original_dispatch_intents.push(intent);
+        else rows.original_response_observations.shift();
       };
-    } else rows.original_response_observations.pop();
+    }
     try {
       await assert.rejects(submit(), custodyUnknown);
-      assert.equal(owner.snapshot().counts.retainCalls, stage === 'after admission' ? 1 : 0);
+      assert.equal(owner.snapshot().counts.retainCalls, afterAdmission ? 1 : 0);
       assert.equal(owner.snapshot().counts.quarantineWrites, 1);
       assert.equal(trace.includes('insert original_service_requests'), false);
-      assert.equal(boundaries(trace).includes('ROLLBACK'), stage === 'after admission');
+      assert.equal(boundaries(trace).includes('ROLLBACK'), afterAdmission);
       assert.equal(calls.length, 0);
     } finally { await close(); }
   }
@@ -168,8 +180,9 @@ test('V6 withholds dispatch if a different request of this grant becomes pending
 });
 
 test('V6 allows the same request ID under a different grant with a pending intent', async () => {
-  const { owner, rows, calls, submit, close } = await submissionFixture({ count: 2, grants: 2 });
-  rows.original_response_observations.pop();
+  const { owner, rows, calls, submit, close } = await submissionFixture({
+    count: 2, grants: 2, beforeOpen(data) { data.original_response_observations.pop(); },
+  });
   try {
     assert.deepEqual(owner.readOriginalRecoveryKeys().keys, []);
     await submit();
@@ -199,9 +212,9 @@ test('V6 refuses to adopt a matching original that appears between admission and
 });
 
 test('V6 applies global capacity even when a pending intent belongs to a different grant', async () => {
-  const { owner, trace, rows, key, input, calls, submit, close } =
-    await submissionFixture({ count: 4, grants: 2, observed: true });
-  rows.original_response_observations.shift();
+  const { owner, trace, key, input, calls, submit, close } = await submissionFixture({
+    count: 4, grants: 2, observed: true, beforeOpen(data) { data.original_response_observations.shift(); },
+  });
   const extra = { ...input, requestId: 'new', originalRequestJson: JSON.stringify({
     ...JSON.parse(input.originalRequestJson), requestId: 'new',
   }) };
@@ -219,7 +232,8 @@ test('V6 submission reports only two additional flags from the selected transact
   const { readOnly, trace } = await fixture();
   const { rows } = populateHistory(config, 4, 2);
   rows.original_response_observations.shift();
-  const reader = readOnly(config);
+  const missing = { ...serviceKey, requestId: 'new' };
+  let reader = readOnly(config);
   try {
     const pending = reader.getOriginalRecoverySnapshotV6(serviceKey);
     trace.length = 0;
@@ -228,9 +242,13 @@ test('V6 submission reports only two additional flags from the selected transact
     assert.deepEqual(selected, { ...pending, atCapacity: true, otherDispatchPending: false });
     assert.deepEqual(custodyScans(trace), oneScan);
     assert.deepEqual(boundaries(trace), ['BEGIN', 'COMMIT']);
-    const missing = { ...serviceKey, requestId: 'new' };
     assert.equal(reader.getOriginalSubmissionSnapshotV6(missing).otherDispatchPending, true);
     rows.original_dispatch_intents.shift();
+    assert.throws(() => reader.getOriginalSubmissionSnapshotV6(missing), corrupt);
+  } finally { reader.close(); }
+  // Only a fresh reader can start at the new, retained-only state.
+  reader = readOnly(config);
+  try {
     assert.equal(reader.getOriginalSubmissionSnapshotV6(missing).otherDispatchPending, false);
     rows.original_response_observations.at(-1).envelope += ' ';
     assert.throws(() => reader.getOriginalSubmissionSnapshotV6(missing), corrupt);
@@ -269,6 +287,43 @@ test('V6 continuity withholds submission and callback completion on a changed ch
   }
 });
 
+for (const stage of ['during callback', 'after response commit']) {
+  test('V6 withholds completion if another grant loses its request ' + stage, async () => {
+    const { owner, rows, controls, calls, submit, trace, close } =
+      await submissionFixture({ count: 2, grants: 2 });
+    const unknown = { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_SUBMISSION_OUTCOME_UNKNOWN' };
+    const committed = stage === 'after response commit';
+    function loseEarlierRequest() {
+      controls.afterCommit = null;
+      rows.original_service_requests.shift();
+      rows.original_dispatch_intents.shift();
+      rows.original_response_observations.shift();
+    }
+    try {
+      const pending = submit();
+      assert.equal(calls.length, 1);
+      if (committed) {
+        controls.afterCommit = () => {
+          if (rows.original_response_observations.length === 2) loseEarlierRequest();
+        };
+      } else loseEarlierRequest();
+      await assert.rejects(pending, unknown);
+      const { counts, uncertainty } = owner.snapshot();
+      assert.equal(uncertainty.submission, true);
+      assert.equal(counts.callbackCompletions, 0);
+      assert.equal(counts.responseWrites, committed ? 1 : 0);
+      assert.equal(counts.responseReadbackConfirmations, 0);
+      assert.deepEqual(rows.original_dispatch_intents.map(row => row.grant_id), ['grant.1']);
+      assert.deepEqual(rows.original_response_observations.map(row => row.grant_id), committed ? ['grant.1'] : []);
+      assert.deepEqual(boundaries(trace).slice(-2), ['BEGIN', 'ROLLBACK']);
+      trace.length = 0;
+      await assert.rejects(submit(), unknown);
+      assert.equal(calls.length, 1);
+      assert.deepEqual(trace, []);
+    } finally { await close(); }
+  });
+}
+
 test('V6 direct submission refuses a BOUND payment with historical uncertainty before any write', async () => {
   const { owner, trace, calls, submit, close } = await submissionFixture({
     funding: { revision: 5, ambiguityLatched: true },
@@ -291,6 +346,21 @@ test('V6 direct submission cannot recreate an original previously seen through r
     assert.equal(owner.snapshot().counts.retainCalls, 0);
     assert.equal(owner.snapshot().counts.quarantineWrites, 1);
     assert.equal(calls.length, 0);
+  } finally { await close(); }
+});
+
+test('V6 refuses fresh submission when a complete original vanished before its first client lookup', async () => {
+  const { owner, removeLast, calls, submit, trace, close } = await submissionFixture({ count: 100, observed: true });
+  try {
+    removeLast();
+    const outcome = await submit().then(() => null, error => error.code);
+    assert.equal(calls.length, 0);
+    assert.equal(outcome, custodyUnknown.code);
+    const { counts, uncertainty } = owner.snapshot();
+    assert.equal(uncertainty.custody, true);
+    assert.equal(counts.retainCalls + counts.intentWrites + counts.dispatchCalls + counts.responseWrites, 0);
+    assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+    assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
   } finally { await close(); }
 });
 
@@ -344,22 +414,41 @@ test('V6 remembers a retained original seen on duplicate or conflicting submissi
 });
 
 test('V6 detects a missing original in a later catalog even when another key replaces it', async () => {
-  const { owner, rows, key, close } = await submissionFixture({ count: 2, observed: true });
-  try {
-    const tables = [rows.original_service_requests, rows.original_dispatch_intents, rows.original_response_observations];
-    const first = tables.map(table => table.shift());
-    assert.deepEqual(owner.readOriginalRecoveryKeys().keys, [key]);
-    for (const [i, table] of tables.entries()) table[0] = first[i];
-    assert.throws(() => owner.readOriginalRecoveryKeys(), custodyUnknown);
-    assert.equal(owner.snapshot().counts.quarantineWrites, 1);
-  } finally { await close(); }
+  const tables = ['original_service_requests', 'original_dispatch_intents', 'original_response_observations'];
+  for (const beforeQuarantineRead of [true, false]) {
+    let first;
+    const { owner, rows, key, close, controls, trace } = await submissionFixture({
+      count: 2, observed: true, beforeOpen(data) { first = tables.map(name => data[name].shift()); },
+    });
+    try {
+      assert.deepEqual(owner.readOriginalRecoveryKeys().keys, [key]);
+      function replace() {
+        controls.afterCommit = null;
+        for (const [i, table] of tables.entries()) rows[table][0] = first[i];
+      }
+      if (beforeQuarantineRead) replace();
+      else controls.afterCommit = replace;
+      assert.throws(() => owner.readOriginalRecoveryKeys(), custodyUnknown);
+      // An unconfirmed quarantine read prevents even an attempted latch.
+      const { counts, custodyQuarantine, uncertainty } = owner.snapshot();
+      assert.equal(counts.quarantineWrites, beforeQuarantineRead ? 0 : 1);
+      assert.equal(counts.quarantineReadbackConfirmations, 0);
+      assert.equal(uncertainty.custody, true);
+      assert.equal(custodyQuarantine.status, 'PERSISTENCE_UNKNOWN');
+      assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+    } finally { await close(); }
+  }
 });
 
 test('V6 upgrades a catalog entry to an original at capacity and keeps it across later listings', async () => {
-  const { owner, rows, key, trace, close } = await submissionFixture({ count: 100, observed: true });
+  const { owner, rows, key, trace, close } = await submissionFixture({
+    count: 100, observed: true,
+    beforeOpen(data) {
+      data.original_dispatch_intents.pop();
+      data.original_response_observations.pop();
+    },
+  });
   try {
-    rows.original_dispatch_intents.pop();
-    rows.original_response_observations.pop();
     const keys = owner.readOriginalRecoveryKeys().keys;
     assert.equal(keys.length, 100);
     const original = owner.readOriginal(key);
@@ -528,11 +617,11 @@ test('V6 readOriginal and full recovery retain the same evidence of prior intent
   for (const [first, second] of [['readOriginal', 'readOriginalRecoveryState'],
     ['readOriginalRecoveryState', 'readOriginal'], ['readOriginal', 'readOriginal']]) {
     for (const loseIntent of [false, true]) {
-      const { owner, key, rows, calls, close } = await submissionFixture({ observed: true });
+      const { owner, key, rows, calls, close } = await submissionFixture({
+        observed: true,
+        beforeOpen(data) { if (loseIntent) data.original_response_observations.pop(); },
+      });
       try {
-        // Observe the pending intent alone so the response witness cannot
-        // explain the refusal when that intent disappears.
-        if (loseIntent) rows.original_response_observations.pop();
         assert.ok(owner[first](key));
         if (loseIntent) rows.original_dispatch_intents.pop();
         else rows.original_response_observations.pop();
