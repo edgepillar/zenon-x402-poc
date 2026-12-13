@@ -28,6 +28,30 @@ It demonstrates three unique requests and exact replay against a mock grant.
 
 ## Develop and test
 
+### Offline checks
+
+Start from a Git checkout with Node.js 24, npm and Python 3.10 or later
+available as `python3`. These commands work without installing dependencies.
+
+```sh
+npm run check:baseline
+npm run test:recovery
+npm run test:linux-data
+```
+
+| Command | What it checks |
+| --- | --- |
+| `check:baseline` | Compares committed source at HEAD with the recorded baseline. Keep the pinned ancestor in local Git history. |
+| `test:recovery` | Runs the recovery suites with in-memory storage and the simulated exchange. |
+| `test:linux-data` | Checks the Linux acceptance logic with declared data. The simulated exchange runs only in `test:recovery`. |
+
+The two test commands read the working tree. They do not start the product,
+open SQLite databases or establish Linux acceptance. For a clean checkout
+bound to an exact revision, use the [offline integration driver](scripts/test-offline-integration.sh)
+as described in the [Linux acceptance guide](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md).
+
+### Capacity checks and runtime dependencies
+
 Use `npm ci --ignore-scripts` when working on code that needs the locked runtime
 dependencies. The mock quick start can run directly from the checkout.
 
