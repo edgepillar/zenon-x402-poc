@@ -3006,8 +3006,20 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(observed["serviceTimingUs"], dict(
             firstBatch=500000, admissionPause=1050000, secondBatch=1000000,
             exactReplay=125000, remainingAtReplay=2075000))
+        self.assertEqual(observed["originalTimingSummary"], dict(
+            firstBatch=dict(count=50, p50Us=0, p95Us=0, maxUs=400000, slowestOrdinal=50),
+            secondBatch=dict(count=50, p50Us=0, p95Us=0, maxUs=800000, slowestOrdinal=100),
+            allOriginals=dict(count=100, p50Us=0, p95Us=0, maxUs=800000, slowestOrdinal=100)))
         self.assertEqual(observed, report)
         self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
+
+        # Distinguish nearest rank from interpolation and preserve the original order.
+        durations = [*range(50, 0, -1), *range(51, 101)]
+        self.assertEqual(self.harness.__globals__["summarize_original_timings"](durations), dict(
+            firstBatch=dict(count=50, p50Us=25, p95Us=48, maxUs=50, slowestOrdinal=1),
+            secondBatch=dict(count=50, p50Us=75, p95Us=98, maxUs=100, slowestOrdinal=100),
+            allOriginals=dict(count=100, p50Us=50, p95Us=95, maxUs=100, slowestOrdinal=100)))
+        self.assertEqual(durations, [*range(50, 0, -1), *range(51, 101)])
 
         # A failed exit after replay retains the observations without declaring success.
         ports, received = exchange_with(replies)
@@ -3017,6 +3029,10 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(ports.report["status"], "UNKNOWN")
         self.assertEqual(ports.report["serviceTimingUs"], dict(
             firstBatch=0, admissionPause=1050000, secondBatch=0, exactReplay=0, remainingAtReplay=3950000))
+        # Every duration ties at zero. Keep the first ordinal in each group.
+        summary = ports.report["originalTimingSummary"]
+        self.assertEqual([summary[key]["slowestOrdinal"] for key in ("firstBatch", "secondBatch", "allOriginals")],
+                         [1, 51, 1])
 
     def test_unfinished_service_intervals_stay_absent(self):
         commands, expected, replies, _, exchange_with = self.receipt_dialogue()
@@ -3034,6 +3050,7 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(ports.report["status"], "UNKNOWN")
                 self.assertEqual(ports.report["repliesMatched"], index)
                 self.assertEqual(ports.report["serviceTimingUs"], intervals)
+                self.assertEqual("originalTimingSummary" in ports.report, index == 104)
                 matched = ports.report["commandTimingUs"]
                 self.assertEqual(matched["originals"], [0] * max(0, index - 4))
                 self.assertEqual("launchToPrepared" in matched, index > 0)
@@ -3140,6 +3157,7 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(report["repliesMatched"], 1)
         self.assertNotIn("serviceTimingUs", report)
         self.assertNotIn("commandTimingUs", report)
+        self.assertNotIn("originalTimingSummary", report)
 
     def test_offer_refusal_has_no_command_or_reply(self):
         marker = b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"
