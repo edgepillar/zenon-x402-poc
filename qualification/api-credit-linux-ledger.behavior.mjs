@@ -12,7 +12,7 @@ import { createServiceCreditExecutionContract, hydrateServiceCreditExecutionCont
 import { bindIssuedProviderOperatorBootstrap, decodeIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
 import { providerLedgerPorts } from './api-credit-linux-ledger-probe.mjs';
 import { createServiceCreditOriginalFundingGrantResult } from '../src/service-credit-original-funding-grant.js';
-import { EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
+import { createIssuedProviderExecutionSetupOwner } from '../src/issued-provider-execution-setup.js';
 import { createApiCreditLinuxAcceptanceDataFixture } from './api-credit-linux-acceptance.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe } from './api-credit-linux-provider-contract.mjs';
@@ -23,32 +23,48 @@ import { captureApiCreditLedgerAcceptanceSelection as select, apiCreditLedgerPro
 const F = Object.freeze, checks = [], clone = v => JSON.parse(JSON.stringify(v));
 let saved = null;
 const hash = v => 'sha256:' + createHash('sha256').update(canonicalJson(v)).digest('hex');
-function envelope(state, revision = 401) { const v = { schemaVersion: 1, revision, state }; return { ...v, checksum: hash(v) }; }
+function envelope(state, revision = 303) { const v = { schemaVersion: 1, revision, state }; return { ...v, checksum: hash(v) }; }
 function check(id, run) { checks.push(F({ id, run })); }
+function bindGrant(input, model) {
+  const profile = JSON.parse(input.runProfile);
+  const purchase = JSON.parse(profile.purchaseExpectationJson), commands = input.commands.trimEnd().split('\n').map(JSON.parse);
+  const replies = input.runReplies.trimEnd().split('\n').map(JSON.parse), funding = JSON.parse(commands[1].input.originalGrantQueryProfile).originalFunding;
+  const a = purchase.authorityProfile, offer = purchase.offer;
+  const grant = model.activateGrantFromTrustedRecord({ activationVersion: 2, evidenceVersion: 1, inclusionAuthorizationDigest: 'sha256:' + 'e'.repeat(64), authorityProfileId: a.profileId, authorityProfileVersion: a.profileVersion,
+    verifierVersion: a.verifierVersion, authorityRecordDigest: a.recordDigest, fundingPolicyId: offer.fundingPolicyId, fundingPolicyVersion: offer.fundingPolicyVersion,
+    sourceSettlementId: 'acceptance.synthetic', ...funding, providerId: offer.providerId, serviceId: offer.serviceId, resourceId: offer.resourceId,
+    resourceBinding: offer.resourceBinding, totalUnits: purchase.terms.totalUnits, expiresAt: purchase.terms.expiresAt,
+    scheme: 'exact', paymentFlow: 'upfront', payer: funding.holderId, evidenceState: 'MOMENTUM_INCLUDED', confirmationPolicy: a.confirmationPolicy });
+  commands[3].input.selectedGrantId = grant.grantId;
+  for (let i = 4; i < 105; i++) {
+    const c = commands[i], request = { ...JSON.parse(c.input.originalRequestJson), grantId: grant.grantId };
+    const proof = JSON.parse(Buffer.from(c.input.authorizationHeader.slice('ServiceCredit '.length), 'base64url'));
+    c.input.grantId = grant.grantId; c.input.originalRequestJson = JSON.stringify(request);
+    c.input.authorizationHeader = 'ServiceCredit ' + Buffer.from(JSON.stringify({ ...proof, grantId: grant.grantId })).toString('base64url');
+    replies[i].result.grantId = grant.grantId;
+  }
+  const recovery = JSON.parse(input.recoveryProfile); recovery.selection.selectedGrantId = grant.grantId; recovery.payerOptions.selectedGrantId = grant.grantId;
+  recovery.requestKey.grantId = grant.grantId; recovery.authorizationHeader = commands[4].input.authorizationHeader;
+  const recovered = JSON.parse(input.recoveryReply); recovered.grantId = grant.grantId;
+  input.commands = commands.map(c => canonicalJson(c) + '\n').join(''); input.runReplies = replies.map(r => canonicalJson(r) + '\n').join('');
+  input.recoveryProfile = canonicalJson(recovery); input.recoveryReply = canonicalJson(recovered) + '\n';
+  input.ledgerProfile = canonicalJson({ ledgerAcceptanceVersion: 1, backendOptions: recovery.backendOptions,
+    allowedRoot: recovery.payerOptions.allowedRoot, expectedCostUnits: 1 });
+  return { commands, replies };
+}
+
 async function fixture() {
   if (saved === null) {
-    const input = await createApiCreditLinuxAcceptanceDataFixture(), profile = JSON.parse(input.runProfile);
-    const purchase = JSON.parse(profile.purchaseExpectationJson), commands = input.commands.trimEnd().split('\n').map(JSON.parse);
-    const replies = input.runReplies.trimEnd().split('\n').map(JSON.parse), funding = JSON.parse(commands[1].input.originalGrantQueryProfile).originalFunding;
-    const a = purchase.authorityProfile, offer = purchase.offer;
-    const model = new InMemoryServiceCreditModel({ now: () => 2_000_000_000_000, deriveCost: () => 1 }); model.registerOffer(offer);
-    const grant = model.activateGrantFromTrustedRecord({ activationVersion: 2, evidenceVersion: 1, inclusionAuthorizationDigest: 'sha256:' + 'e'.repeat(64), authorityProfileId: a.profileId, authorityProfileVersion: a.profileVersion,
-      verifierVersion: a.verifierVersion, authorityRecordDigest: a.recordDigest, fundingPolicyId: offer.fundingPolicyId, fundingPolicyVersion: offer.fundingPolicyVersion,
-      sourceSettlementId: 'acceptance.synthetic', ...funding, providerId: offer.providerId, serviceId: offer.serviceId, resourceId: offer.resourceId,
-      resourceBinding: offer.resourceBinding, totalUnits: purchase.terms.totalUnits, expiresAt: purchase.terms.expiresAt,
-      scheme: 'exact', paymentFlow: 'upfront', payer: funding.holderId, evidenceState: 'MOMENTUM_INCLUDED', confirmationPolicy: a.confirmationPolicy });
-    commands[3].input.selectedGrantId = grant.grantId;
+    const input = await createApiCreditLinuxAcceptanceDataFixture();
+    const model = new InMemoryServiceCreditModel({ now: () => 2_000_000_000_000, deriveCost: () => 1 });
+    model.registerOffer(JSON.parse(JSON.parse(input.runProfile).purchaseExpectationJson).offer);
+    const { commands, replies } = bindGrant(input, model);
     const { input: selection, provider } = await createApiCreditLinuxProviderDataFixture();
     const { expectedExecution } = ledgerProbe({ version: 1, maximumOpenMs: 8000, selection });
     const { policy } = provider.executionSetup;
     let execution = createServiceCreditExecutionContract(provider.executionSetup);
-    for (let i = 4; i < 105; i++) {
-      const c = commands[i], request = { ...JSON.parse(c.input.originalRequestJson), grantId: grant.grantId };
-      const proof = JSON.parse(Buffer.from(c.input.authorizationHeader.slice('ServiceCredit '.length), 'base64url'));
-      c.input.grantId = grant.grantId; c.input.originalRequestJson = JSON.stringify(request);
-      c.input.authorizationHeader = 'ServiceCredit ' + Buffer.from(JSON.stringify({ ...proof, grantId: grant.grantId })).toString('base64url');
-      replies[i].result.grantId = grant.grantId;
-      if (i === 104) continue;
+    for (let i = 4; i < 104; i++) {
+      const request = JSON.parse(commands[i].input.originalRequestJson);
       const r = model.reserveRequest(request).request;
       const projected = {}; for (const k of ['modelVersion', 'grantId', 'requestId', 'requestDigest', 'method', 'routeId', 'canonicalBodyDigest', 'selectedContentType', 'maxCostUnits', 'costUnits']) projected[k] = r[k];
       const prepared = prepareServiceCreditExecution({ state: execution, request: projected, policy,
@@ -60,14 +76,7 @@ async function fixture() {
       const commitment = 'sha256:' + createHash('sha256').update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(cachedResult)).digest('hex');
       execution = completeServiceCreditExecution({ state: fenced.state, executionId: fenced.execution.executionId, resultCommitment: commitment, wallClockNowMs: i * 10 + 2 }).state;
     }
-    const recovery = JSON.parse(input.recoveryProfile); recovery.selection.selectedGrantId = grant.grantId; recovery.payerOptions.selectedGrantId = grant.grantId;
-    recovery.requestKey.grantId = grant.grantId; recovery.authorizationHeader = commands[4].input.authorizationHeader;
-    const recovered = JSON.parse(input.recoveryReply); recovered.grantId = grant.grantId;
-    input.commands = commands.map(c => canonicalJson(c) + '\n').join(''); input.runReplies = replies.map(r => canonicalJson(r) + '\n').join('');
-    input.recoveryProfile = canonicalJson(recovery); input.recoveryReply = canonicalJson(recovered) + '\n';
-    input.ledgerProfile = canonicalJson({ ledgerAcceptanceVersion: 1, backendOptions: recovery.backendOptions,
-      allowedRoot: recovery.payerOptions.allowedRoot, expectedCostUnits: 1 });
-    saved = F({ input: F(input), expectedExecution, before: canonicalJson(envelope(model.exportState())), execution: canonicalJson({ revision: 401, executionState: execution }) });
+    saved = F({ input: F(input), expectedExecution, before: canonicalJson(envelope(model.exportState())), execution: canonicalJson({ revision: 303, executionState: execution }) });
   }
   const input = { ...saved.input };
   return { input, token: select(input), expectedExecution: saved.expectedExecution, before: saved.before, execution: saved.execution, after: saved.before };
@@ -155,40 +164,83 @@ async function checkStoppedLookups(r, provider, execution) {
   assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
 }
 
+// Drive the store's actual write path on declared memory ports. Start at
+// the empty row, before the offer or execution generation exists.
+async function freshLedger() {
+  const { Store, configuration, useDatabase } = await import('./service-credit-ledger-memory.fixture.mjs');
+  // Import the owner only after the store has been bound to memory ports.
+  const { createDurableServiceCreditExecutionOwner } = await import('../src/service-credit-durable-execution-owner.js');
+  const { input: selection } = await createApiCreditLinuxProviderDataFixture();
+  const { runProfile, commands, runReplies, recoveryProfile, recoveryReply } = selection;
+  const input = { runProfile, commands, runReplies, recoveryProfile, recoveryReply };
+  const bootstrap = decodeIssuedProviderOperatorBootstrap(selection.providerProfile);
+  const { serviceStore, offer, service: { execute, selectedDurationMs }, executionSetup } =
+    bindIssuedProviderOperatorBootstrap(bootstrap, null, null, F(() => 2_000_000_000_000), null);
+  const writes = [];
+  const trace = useDatabase({ readOnly: false, compoundWrites: true });
+  const store = Store.openExisting({ ...configuration('linux-fresh', 646n), now: serviceStore.now,
+    deriveCost: serviceStore.deriveCost, maxRequests: serviceStore.maxRequests,
+    testHooks: { afterCommit({ operation, changed }) { if (changed) writes.push(operation); } } });
+  try {
+    assert.equal(store.getDurableLedgerSnapshot().ledger.revision, 0);
+    store.registerOffer(offer);
+    const owner = createIssuedProviderExecutionSetupOwner(executionSetup, 'CREATE_NEW', {
+      read: F(() => store.getDurableExecutionSnapshot()),
+      initialize: F(options => store.initializeDurableExecution(options)),
+    }, { costPolicyId: offer.costPolicyId, selectedDurationMs });
+    assert.equal(owner.run().revision, 2);
+    const bound = bindGrant(input, store);
+    const requests = bound.commands.slice(4, 105).map(c => JSON.parse(c.input.originalRequestJson));
+    const { expectedExecution } = ledgerProbe({ version: 1, maximumOpenMs: 8000, selection: { ...selection, ...input } });
+    assert.equal(store.getDurableLedgerSnapshot().ledger.revision, 3);
+    assert.deepEqual(writes, ['registerOffer', 'initializeDurableExecution', 'activateGrantFromTrustedRecord']);
+    const codes = new Map();
+    let calls = 0;
+    const runner = createDurableServiceCreditExecutionOwner({
+      store, execute(identity) { calls++; return execute(identity); },
+      deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
+    });
+    try {
+      for (const request of requests.slice(0, -1)) {
+        const start = writes.length;
+        const result = await runner.run({ request, selectedDurationMs });
+        assert.equal(result.status, 'SUCCEEDED');
+        assert.deepEqual(writes.slice(start), ['prepareDurableExecution', 'persistDurableExecutionFence', 'completeDurableExecution']);
+        codes.set(request.requestId, result.cachedResult.resultCode);
+      }
+      const replay = await runner.run({ request: requests.at(-1), selectedDurationMs });
+      assert.equal(replay.status, 'CACHED_SUCCESS');
+      assert.equal(replay.cachedResult.resultCode, codes.get(requests[0].requestId));
+      assert.equal(calls, 100);
+    } finally { await runner.close(); }
+    const { ledger, execution } = store.getDurableLedgerSnapshot();
+    assert.equal(ledger.revision, 303);
+    assert.equal(trace.filter(step => step === 'update').length, 303);
+    return { input, expectedExecution, codes, before: canonicalJson(ledger), execution: canonicalJson(execution) };
+  } finally { store.close(); }
+}
+
 check('deferred receipts must match the real product and both durable request histories', async () => {
-  const r = await fixture();
-  const { input } = await createApiCreditLinuxProviderDataFixture();
-  const bootstrap = decodeIssuedProviderOperatorBootstrap(input.providerProfile);
-  const { service: { execute } } = bindIssuedProviderOperatorBootstrap(bootstrap, null, null, F(() => 0), null);
-  const signal = new AbortController().signal;
-  const provider = JSON.parse(r.before);
-  const execution = JSON.parse(r.execution);
+  const r = await freshLedger();
+  const provider = JSON.parse(r.before), execution = JSON.parse(r.execution);
   const executions = new Map(execution.executionState.executions.map(row => [row.request.requestId, row]));
-  const codes = new Map();
+  const { codes } = r;
   const replies = r.input.runReplies.trimEnd().split('\n').map(JSON.parse);
   const originalRequestIds = replies.slice(4, 104).map(row => row.result.requestId);
-  for (const row of provider.state.requests) {
-    const completed = executions.get(row.requestId);
-    const { resultCode } = execute({ executionId: completed.executionId, signal });
-    codes.set(row.requestId, resultCode);
-    row.cachedResult.resultCode = resultCode;
-    completed.resultCommitment = 'sha256:' + createHash('sha256')
-      .update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(row.cachedResult)).digest('hex');
-  }
-  const responseJson = JSON.stringify({ ok: true, resultCode: EXECUTION_RECEIPT_TEMPLATE });
-  for (const reply of replies.slice(4)) {
-    Object.assign(reply.result, { resultCode: EXECUTION_RECEIPT_TEMPLATE, responseJson });
-  }
-  const recovery = JSON.parse(r.input.recoveryReply);
-  recovery.cachedResult.resultCode = EXECUTION_RECEIPT_TEMPLATE;
-  recovery.responseJson = responseJson;
-  r.input.runReplies = replies.map(row => canonicalJson(row) + '\n').join('');
-  r.input.recoveryReply = canonicalJson(recovery) + '\n';
-  r.before = r.after = canonicalJson(envelope(provider.state));
-  r.execution = canonicalJson(execution);
   r.token = select(r.input);
   assert.equal(read(r.token, ports(r).value).receiptCodesDigest,
     hash(originalRequestIds.map(id => codes.get(id))).slice('sha256:'.length));
+
+  // Both halves agree and the ledger checksum is valid, but the revision
+  // cannot come from the selected clean trace.
+  for (const revision of [302, 304, 401]) {
+    const shifted = { ...r, before: canonicalJson(envelope(provider.state, revision)),
+      execution: canonicalJson({ ...execution, revision }) };
+    const token = select(r.input), p = ports(shifted);
+    assert.throws(() => read(token, p.value), { stage: 'CLEAN_LEDGER_REVISION' });
+    assert.deepEqual(p.trace, ['snapshot', 'close']);
+    assert.throws(() => readPayer(token, F(() => payerHistory(r))), { stage: 'PAYER_HISTORY' });
+  }
 
   await checkStoppedLookups(r, provider, execution);
   const payer = payerHistory(r);
@@ -273,7 +325,7 @@ check('payer-history-refuses-uncertain-close-without-another-read', async () => 
 check('one-original-grant-100-real-model-debits-and-execution-contract-results-match', async () => {
   const r = await fixture(), observed = verify(r.token, r.before, r.execution, r.after, r.expectedExecution);
   assert.deepEqual([observed.grants, observed.requests, observed.successfulExecutions, observed.consumedUnits, observed.heldUnits, observed.availableUnits], [1, 100, 100, 100, 0, 0]);
-  assert.equal(observed.totalUnits, 100); assert.equal(observed.revision, 401); assert.equal(observed.atomicSnapshot, false);
+  assert.equal(observed.totalUnits, 100); assert.equal(observed.revision, 303); assert.equal(observed.atomicSnapshot, false);
 });
 check('a different provider ledger, policy or duration cannot explain the same 100 successes', async () => {
   const { input } = await createApiCreditLinuxProviderDataFixture();

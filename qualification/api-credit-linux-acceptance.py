@@ -90,6 +90,8 @@ PROBE_INPUT_CAPS = {
 BUYER_INITIAL_COMMANDS = ("prepare", "commit", "submitFunding", "handoff")
 FIRST_SERVICE_REPLY = len(BUYER_INITIAL_COMMANDS)
 DISTINCT_SERVICE_REQUESTS = 100
+# Offer, execution setup, grant, then prepare/fence/complete per original.
+CLEAN_LEDGER_REVISION = 3 + 3 * DISTINCT_SERVICE_REQUESTS
 BUYER_REPLY_FRAMES = FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS + 1  # exact replay
 MAX_ZENON_AMOUNT = (1 << 255) - 1  # src/x402-wire.js
 # The service accepts at most 64 starts per one-second window. The second
@@ -710,7 +712,7 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
     # the independently selected purchase, including any unused balance.
     require(all(type(ledger.get(key)) is int for key in (
         "revision", "grants", "requests", "successfulExecutions", "totalUnits", "consumedUnits", "heldUnits", "availableUnits")))
-    require(0 <= ledger["revision"] <= 9007199254740991
+    require(ledger["revision"] == CLEAN_LEDGER_REVISION
             and ledger["totalUnits"] == expectation["totalUnits"] and ledger["heldUnits"] == 0
             and ledger["consumedUnits"] == DISTINCT_SERVICE_REQUESTS
             and ledger["availableUnits"] == expectation["totalUnits"] - DISTINCT_SERVICE_REQUESTS)

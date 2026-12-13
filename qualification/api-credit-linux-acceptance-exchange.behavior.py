@@ -1479,7 +1479,7 @@ class ExchangeTests(unittest.TestCase):
                        "selectionDigest": preflight["ledgerSelectionDigest"], "storeCloseReturned": True,
                        "authority": "NONE", "grants": 1, "requests": 100, "successfulExecutions": 100,
                        "totalUnits": 125, "consumedUnits": 100, "availableUnits": 25, "heldUnits": 0,
-                       "revision": 401, "ledgerDigest": "d" * 64, "executionDigest": "e" * 64,
+                       "revision": 303, "ledgerDigest": "d" * 64, "executionDigest": "e" * 64,
                        "physicalRelease": "NOT_ESTABLISHED", "atomicSnapshot": True,
                        "receiptCodesDigest": "c" * 64},
             "payerHistory": {
@@ -1546,6 +1546,13 @@ class ExchangeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     probe("ledger-after")
                 del record["unselected"]
+            # Both stopped observations must independently match the clean write count.
+            for revision in (302, 304, 401, 303.0):
+                receipt["ledger"]["revision"] = revision
+                for name in ("ledger-before", "ledger-after"):
+                    with self.subTest(name=name, revision=revision), self.assertRaises(ValueError):
+                        probe(name)
+            receipt["ledger"]["revision"] = 303
             # A second debit for the replay must fail even if the balance still adds up.
             receipt["ledger"].update(consumedUnits=101, availableUnits=24)
             with self.assertRaises(ValueError):
