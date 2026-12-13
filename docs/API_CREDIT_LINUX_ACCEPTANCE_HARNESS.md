@@ -751,11 +751,20 @@ The result is available only after commit. A pending key requires an
 intent without a response on the selected grant. A retained request
 without an intent does not qualify.
 
-Custody writes use the validated count and funding state from their own
-write transaction and still read back inserted rows. The next operation
-starts a new scan. The [transaction tests](../test/payer-transaction-reads.test.mjs)
-use memory ports to check these boundaries, including commit failures,
-caller pin mismatches and the unchanged legacy read paths.
+For request writes in V3 and later, the full scan under `BEGIN IMMEDIATE`
+selects the original and intent by both IDs. Where the profile supports
+them, it also selects the response for that pair and the quarantine for
+that grant. Each insert still reads back the stored row and verifies its
+dependencies independently. The next operation starts a new scan.
+
+The [transaction tests](../test/payer-transaction-reads.test.mjs) submit
+100 V6 requests through memory ports. Across 300 write transactions, the
+number of point reads by grant or request fell from 1,700 to 700. Each
+submission keeps one read for the original, two for the intent and four
+for the response, all after insertion. The counts exclude full scans and
+funding reads. They measure neither SQLite latency nor disk traffic.
+The tests also cover missing dependencies, duplicate IDs across grants,
+conflicting records, commit failures and caller pin mismatches.
 
 The V6 client reads a request in three transactions. Two funding reads
 surround a single snapshot of the original, intent, response and grant

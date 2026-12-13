@@ -24,6 +24,8 @@ const corrupt = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT' };
 const serviceKey = { grantId: 'grant.0', requestId: 'item.000' };
 const boundaries = trace => trace.filter(sql => ['BEGIN', 'BEGIN IMMEDIATE', 'COMMIT', 'ROLLBACK'].includes(sql));
 const custodyScans = trace => trace.filter(entry => typeof entry === 'string' && entry.startsWith('scan '));
+const pointReads = trace => trace.filter(entry =>
+  entry === 'snapshot lookup' || entry === 'live lookup' || entry === 'grant lookup');
 const oneScan = [
   'scan original_service_requests', 'scan original_dispatch_intents',
   'scan original_custody_quarantines', 'scan original_response_observations',
@@ -266,6 +268,9 @@ test('the recorded-result application replays the first of 100 V6 requests witho
     assert.equal(owner.snapshot().counts.responseReadbackConfirmations, 100);
     assert.equal(owner.snapshot().counts.quarantineWrites, 0);
     assert.equal(boundaries(trace).filter(sql => sql === 'BEGIN IMMEDIATE').length, 300);
+    // Per request, read back the original (1), intent with original (2),
+    // and response with both dependencies and the intent's original (4).
+    assert.deepEqual(pointReads(trace), Array(700).fill('snapshot lookup'));
     assert.deepEqual(rows, before);
   } finally {
     try { await owner.close(); } finally { store.close(); }
@@ -432,20 +437,33 @@ test('V6 repeated custody writes validate once and keep the original outcomes', 
   const { originalRequestJson } = expected.requests[0];
   const owner = writer(config);
   try {
+    const original = { ...serviceKey, originalRequestJson, originalBodyBase64: '',
+      serviceResourceUrl: policy.serviceResourceUrl };
+    const response = { ...serviceKey, responseJson: JSON.stringify({ ok: true, resultCode: 'result.0' }) };
+    // The sibling grant has the same request ID. Only its writes are held.
+    owner.latchOriginalRequestCustodyQuarantine({ grantId: 'grant.1' });
     for (const [outcome, check] of [
-      ['COMMIT', () => assert.equal(owner.retainOriginalRequest({
-        ...serviceKey, originalRequestJson, originalBodyBase64: '', serviceResourceUrl: policy.serviceResourceUrl,
-      }).originalRequestJson, originalRequestJson)],
+      ['COMMIT', () => assert.equal(owner.retainOriginalRequest(original).originalRequestJson, originalRequestJson)],
+      ['ROLLBACK', () => assert.throws(() => owner.retainNewOriginalRequestV6(original),
+        { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CONFLICT' })],
+      ['ROLLBACK', () => assert.throws(() => owner.retainOriginalRequest({
+        ...original, originalRequestJson: JSON.stringify({ ...JSON.parse(originalRequestJson), maxCostUnits: 2 }),
+      }), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CONFLICT' })],
       ['ROLLBACK', () => assert.throws(() => owner.fenceOriginalDispatchIntent(serviceKey),
         { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_DISPATCH_INTENT_EXISTS' })],
-      ['COMMIT', () => assert.equal(owner.recordOriginalResponseObservation({
-        ...serviceKey, responseJson: JSON.stringify({ ok: true, resultCode: 'result.0' }),
-      }).resultCode, 'result.0')],
+      ['COMMIT', () => assert.equal(owner.recordOriginalResponseObservation(response).resultCode, 'result.0')],
+      ['ROLLBACK', () => assert.throws(() => owner.recordOriginalResponseObservation({
+        ...serviceKey, responseJson: JSON.stringify({ ok: true, resultCode: 'changed' }),
+      }), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_RESPONSE_OBSERVATION_CONFLICT' })],
+      ['ROLLBACK', () => assert.throws(() => owner.recordOriginalResponseObservation({
+        ...response, grantId: 'grant.1',
+      }), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CUSTODY_OUTCOME_UNKNOWN' })],
     ]) {
       trace.length = 0;
       check();
       assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', outcome]);
       assert.deepEqual(custodyScans(trace), oneScan);
+      assert.deepEqual(pointReads(trace), []);
     }
   } finally { owner.close(); }
 });
@@ -463,18 +481,33 @@ test('V6 reads back each new row and enforces the new count on the next write', 
   const hooks = [];
   const owner = writer({ ...config, testHooks: { beforeCommit: name => hooks.push(name) } });
   try {
+    // The other grant already has this request ID, including its response.
+    const observation = { ...key, responseJson: JSON.stringify({ ok: true, resultCode }) };
+    const invalid = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_TRANSITION' };
+    assert.throws(() => owner.fenceOriginalDispatchIntent(key), invalid);
+    assert.throws(() => owner.recordOriginalResponseObservation(observation), invalid);
     trace.length = 0;
     assert.equal(owner.retainOriginalRequest(input).originalRequestJson, originalRequestJson);
+    assert.throws(() => owner.recordOriginalResponseObservation(observation), invalid);
     assert.equal(owner.fenceOriginalDispatchIntent(key).requestId, requestId);
-    assert.equal(owner.recordOriginalResponseObservation({
-      ...key, responseJson: JSON.stringify({ ok: true, resultCode }),
-    }).resultCode, resultCode);
-    assert.deepEqual(custodyScans(trace), [...oneScan, ...oneScan, ...oneScan]);
+    assert.equal(owner.recordOriginalResponseObservation(observation).resultCode, resultCode);
+    assert.deepEqual(custodyScans(trace), [...oneScan, ...oneScan, ...oneScan, ...oneScan]);
+    assert.deepEqual(boundaries(trace), [
+      'BEGIN IMMEDIATE', 'COMMIT', 'BEGIN IMMEDIATE', 'ROLLBACK',
+      'BEGIN IMMEDIATE', 'COMMIT', 'BEGIN IMMEDIATE', 'COMMIT',
+    ]);
     assert.deepEqual(rows, finalRows);
-    for (const table of ['original_service_requests', 'original_dispatch_intents', 'original_response_observations']) {
-      const inserted = trace.indexOf('insert ' + table);
-      assert.ok(inserted >= 0);
+    let offset = 0;
+    for (const [table, reads] of [
+      ['original_service_requests', 1], ['original_dispatch_intents', 2], ['original_response_observations', 4],
+    ]) {
+      const inserted = trace.indexOf('insert ' + table, offset);
+      const committed = trace.indexOf('COMMIT', offset);
+      assert.ok(inserted >= offset && committed > inserted);
+      assert.deepEqual(pointReads(trace.slice(offset, inserted)), []);
       assert.equal(trace[inserted + 1], 'snapshot lookup');
+      assert.deepEqual(pointReads(trace.slice(inserted, committed)), Array(reads).fill('snapshot lookup'));
+      offset = committed + 1;
     }
     const extra = { ...input, requestId: 'extra', originalRequestJson: JSON.stringify({
       ...JSON.parse(originalRequestJson), requestId: 'extra',
