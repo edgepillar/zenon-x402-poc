@@ -1454,6 +1454,52 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(provider.report["repliesMatched"], 0)
                 self.assertEqual(provider.report["status"], "UNKNOWN")
 
+    def test_provider_console_selection_uses_the_same_explicit_loopback_port_range(self):
+        select = self.harness.__globals__["provider_sdk_stdout_lines"]
+        terms = {"requirement": {"extra": {"zenonChain": {"chainIdentifier": "3"}}}}
+        for port in ("1023", "1024", "65535", "65536", "01024"):
+            url = f"ws://127.0.0.1:{port}/"
+            profile = json.dumps({"chain": {"rpcUrl": url}, "funding": {"terms": terms}})
+            with self.subTest(port=port):
+                if port in ("1024", "65535"):
+                    lines = select(profile, "a" * 64)
+                    self.assertIn(f"Initializing websocket connection to:{url} on chainIdentifier 3\n".encode(), lines)
+                else:
+                    with self.assertRaises(ValueError):
+                        select(profile, "a" * 64)
+
+    def test_provider_sdk_console_is_bounded_and_cannot_substitute_for_a_control_reply(self):
+        scope = runpy.run_path(str(HARNESS))
+        profile = {"chain": {"rpcUrl": "ws://127.0.0.1:35997/"},
+                   "funding": {"terms": {"requirement": {"extra": {"zenonChain": {"chainIdentifier": "3"}}}}}}
+        selected = scope["provider_sdk_stdout_lines"](json.dumps(profile), "a" * 64)
+        initialize = b"Initializing websocket connection to:ws://127.0.0.1:35997/ on chainIdentifier 1\n"
+        established = b"Websocket connection successfully established\n"
+        for chunks, accepted in (
+            ([initialize[:13], initialize[13:] + established, b""], True),
+            ([initialize.replace(b":35997/", b":35998/")], False),
+            ([b"Published account-block: hash=" + b"b" * 64 + b"\n"], False),
+            ([b"ISSUED_PROVIDER_CLOSED\n"], False),
+            ([initialize[:-1], b""], False),
+            ([established * 100], False),
+        ):
+            with self.subTest(accepted=accepted, size=sum(map(len, chunks))):
+                provider = scope["ProviderProcess"]("node", Path("."), Path("."), {}, 100, 5, {},
+                                                     sdk_stdout_lines=selected)
+                provider.report["closeEntered"] = True
+                provider.waiting = b"declared control reply\n"
+                log = io.BytesIO()
+                cap = scope["PROVIDER_STDOUT_CAP"]
+                provider.readers["stdout"] = {"fd": 4, "stream": log, "cap": cap, "size": 0}
+                with patch.dict(provider.pump_read.__globals__, {"os": SimpleNamespace(read=Mock(side_effect=chunks))}), \
+                        contextlib.nullcontext() if accepted else self.assertRaises(ValueError):
+                    for _ in chunks:
+                        provider.pump_read(4)
+                self.assertEqual(log.getvalue(), b"".join(chunks)[:cap])
+                self.assertEqual(provider.report["repliesMatched"], 0)
+                self.assertEqual(provider.report["stdoutBytes"], sum(map(len, chunks)))
+                self.assertEqual(provider.waiting, b"declared control reply\n")
+
     def test_buyer_refuses_a_reply_that_was_only_partly_logged(self):
         for incomplete in ("short", "blocked"):
             with self.subTest(incomplete=incomplete):

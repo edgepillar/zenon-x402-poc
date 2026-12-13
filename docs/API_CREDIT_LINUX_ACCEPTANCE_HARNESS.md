@@ -566,9 +566,13 @@ is used. Application children have no Node flags or loader environment. Binary
 and full selected source/package pins are rechecked before each application
 entry. Binary hashing streams 64-KiB chunks without copying the runtime.
 
-Each exact reply has its existing aggregate cap. Unexpected stdout is refused
-and application stderr is capped at 64 KiB. The provider's clean exit requires
-its exact close marker, with an optional single SQLite warning tied to its PID.
+Each exact reply has its existing aggregate cap. The provider's SDK console
+lines have a separate 4-KiB cap and match its selected loopback endpoint, chain
+IDs and original payment hash where present. An incomplete line at EOF
+leaves the outcome unknown. Only the control FIFO can
+advance the command exchange. Application stderr is capped at 64 KiB.
+The provider's clean exit requires its exact close marker, with an optional
+single SQLite warning tied to its PID.
 Successful observer and ledger probes may emit only that PID's SQLite warning.
 Preflight and service-negative probes require empty stderr on success.
 Preflight stdout/stderr are capped at 8192/128 bytes. The observer prep and each ledger or service-negative probe have a 4096-byte output and 64-KiB stderr
