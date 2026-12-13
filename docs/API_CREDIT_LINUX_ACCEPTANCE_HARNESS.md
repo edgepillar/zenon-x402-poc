@@ -452,6 +452,15 @@ the fixture digest before the offer refusal or either application.
 This validates the selected expectations. It does not establish that
 an external RPC server served those rows during a Linux run.
 
+The separate server entry in `qualification/api-credit-linux-rpc-server.mjs`
+is an unexecuted candidate for the managed Linux run. Its HTTPS buyer and
+WebSocket provider transports share the same pinned transcript. It emits
+readiness after both loopback listeners start. It reports funding only
+after every route is exhausted and all reply callbacks have succeeded.
+An early control EOF or a failed write leaves the exchange UNKNOWN even
+if every requested row was read. The in-memory checks exercise the shared
+state transitions without listening on any port.
+
 The observer preparation fixture is canonical JSON plus LF with `version: 2`,
 an `observations` array of `expectedRevision` and recorded `reply` pairs, and
 an `attestation` containing the `observerRevision`, `outboxRevision`, public
