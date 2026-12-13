@@ -1,9 +1,14 @@
 // Actual V7 selection and product bootstrap decoder over declared DATA only.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
+import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x402-wire.js';
+import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
+import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
+import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture } from './api-credit-linux-rpc-fixture.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
@@ -83,6 +88,213 @@ check('linux-offer-refusal-selection-refuses-accessors-and-proxies-without-hooks
 check('linux-offer-refusal-keeps-native-payment-concurrency-and-product-gates-open',async()=>{
  const t=capture(await fixture());assert.equal(t.summary.publicOfferRefusalAcceptance,'NOT_EXECUTED');assert.equal(t.summary.differentPaymentIdentityAcceptance,'NOT_ESTABLISHED');assert.equal(t.summary.authority,'NONE');assert.equal(t.summary.G1Acceptance,'NOT_ESTABLISHED');assert.equal(t.summary.G2Acceptance,'NOT_ESTABLISHED');
 });
+function buyerReadTranscript(input, cycles) {
+ const read = JSON.parse(input.commands.split('\n', 1)[0]).input.plannerContext.readInput;
+
+ const { quoteRequest, expectedChainProfile } = createZenonUserSendObservationInput({
+  observationIntentVersion: 1, phase: read.phase, paymentRequired: read.paymentRequired, accepted: read.accepted,
+  payerAddress: read.payerAddress, compiledSporkIds: read.compiledSporkIds,
+ });
+ const chainIdentifier = Number(expectedChainProfile.chainIdentifier), zero = '0'.repeat(64);
+ const momentum = {
+  version: 1, chainIdentifier, hash: '33'.repeat(32), previousHash: '34'.repeat(32),
+  height: 100, timestamp: 1000, data: '', content: [], changesHash: zero,
+  publicKey: Buffer.alloc(32).toString('base64'), signature: Buffer.alloc(64).toString('base64'),
+  nextFusionPrice: 0, nextWorkPrice: 0, producer: read.payerAddress,
+ };
+ const sporks = [{ id: read.compiledSporkIds.libp2pId, name: 'libp2p', description: '', activated: true, enforcementHeight: 1 },
+  { id: read.compiledSporkIds.dynamicPlasmaId, name: 'Dynamic Plasma', description: '', activated: false, enforcementHeight: 0 }];
+ const account = {
+  version: 1, chainIdentifier, blockType: 2, hash: '66'.repeat(32), previousHash: zero, height: 6,
+  momentumAcknowledged: { height: 99, hash: '32'.repeat(32) }, address: read.payerAddress, toAddress: read.accepted.payTo,
+  amount: '5', tokenStandard: read.accepted.asset, fromBlockHash: zero, descendantBlocks: [], data: '',
+  fusedPlasma: 21000, difficulty: 0, nonce: '0'.repeat(16), basePlasma: 21000, usedPlasma: 21000,
+  changesHash: zero, publicKey: '', signature: '', token: null, confirmationDetail: null, pairedAccountBlock: null,
+ };
+ const buyerEndpointCycle = [
+  { method: 'ledger.getFrontierMomentum', params: [], result: momentum },
+  { method: 'ledger.getMomentumsByHeight', params: [2, 1],
+   result: { count: 100, list: [{ ...momentum, height: 2, hash: '22'.repeat(32), previousHash: expectedChainProfile.genesisMomentumHash }] } },
+  { method: 'embedded.spork.getAll', params: [0, 128], result: { count: sporks.length, list: sporks } },
+  { method: 'embedded.plasma.getRequiredPoWForAccountBlock', params: [quoteRequest],
+   result: { availablePlasma: 30000, basePlasma: 21000, requiredDifficulty: 0 } },
+  { method: 'ledger.getFrontierMomentum', params: [], result: momentum },
+ ];
+ const frontier = { method: 'ledger.getFrontierAccountBlock', params: [read.payerAddress], result: account };
+ const buyerAccountCycle = [frontier, { method: 'ledger.getAccountInfoByAddress', params: [read.payerAddress],
+  result: { address: read.payerAddress, accountHeight: 6,
+   balanceInfoMap: { [read.accepted.asset]: { balance: '50000', token: { tokenStandard: read.accepted.asset } } } } }, frontier];
+ const commit = JSON.parse(input.commands.split('\n', 2)[1]).input;
+ const { originalPayment } = JSON.parse(commit.originalGrantQueryProfile);
+ const { originalBytes } = JSON.parse(originalPayment.serializedCheckpoint);
+ const payload = decodeB64Json(originalBytes.paymentPayload, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
+ const block = payload.payload.transaction;
+ const ready = [
+  { method: 'stats.networkInfo', params: [], result: { numPeers: 1,
+   self: { ip: '127.0.0.1', publicKey: 'declared.self' }, peers: [{ ip: '127.0.0.1', publicKey: 'declared.peer' }] } },
+  { method: 'stats.syncInfo', params: [], result: { state: 2, currentHeight: 100, targetHeight: 100 } },
+  { method: 'ledger.getFrontierMomentum', params: [], result: momentum },
+  { method: 'ledger.getMomentumsByHeight', params: [2, 1], result: { count: 100, list: [{
+   ...buyerEndpointCycle[1].result.list[0], hash: OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE.observationHash,
+  }] } },
+ ];
+ const providerFrontier = [frontier, ...Array.from({ length: 2 }, () => ({
+  method: 'ledger.getUnconfirmedBlocksByAddress', params: [block.address, 0, 50], result: { count: 0, list: [], more: false },
+ }))];
+ const balance = {
+  address: block.address, accountHeight: block.height - 1,
+  balanceInfoMap: { [block.tokenStandard]: {
+   balance: '50000',
+   token: {
+    tokenStandard: block.tokenStandard, name: 'Synthetic', symbol: 'DATA', domain: '',
+    owner: block.toAddress, totalSupply: '100000', maxSupply: '100000', decimals: 8,
+    isBurnable: false, isMintable: false, isUtility: false,
+   },
+  } },
+ };
+ const missing = { method: 'ledger.getAccountBlockByHash', params: [block.hash], result: null };
+ const selected = { version: 1, buyerPort: 4444, providerPort: 35997, originalTransactionHash: block.hash,
+  transcript: { '/': [
+   ...ready, ...providerFrontier, ...structuredClone(ready),
+   missing, { method: 'ledger.getAccountInfoByAddress', params: [block.address], result: balance }, structuredClone(missing),
+   ...structuredClone(providerFrontier),
+   { method: 'ledger.subscribe', params: ['accountBlocksByAddress', block.address], error: 'METHOD_UNAVAILABLE' },
+   { method: 'ledger.publishRawTransaction', params: [block], result: null },
+   { method: 'ledger.getAccountBlockByHash', params: [block.hash], result: { ...block,
+    basePlasma: block.fusedPlasma, descendantBlocks: [], confirmationDetail: {
+     numConfirmations: effectiveMinimumMomentumConfirmations(payload.accepted),
+     momentumHeight: 104, momentumHash: '38'.repeat(32), momentumTimestamp: 1200 } } },
+  ] } };
+ selected.transcript['/rpc/first'] = Array.from({ length: cycles }).flatMap(() => structuredClone(buyerEndpointCycle));
+ selected.transcript['/rpc/second'] = structuredClone(selected.transcript['/rpc/first']);
+ selected.transcript['/rpc/account'] = Array.from({ length: cycles }).flatMap(() => structuredClone(buyerAccountCycle));
+ return selected;
+}
+
+async function rpcSelectionFixture() {
+ const input = await fixture();
+ const selected = buyerReadTranscript(input, 5);
+ const provider = JSON.parse(input.providerProfile);
+ const buyer = JSON.parse(input.runProfile);
+ const commands = input.commands.trimEnd().split('\n').map(JSON.parse);
+ const { momentumHeight, momentumHash } = selected.transcript['/'].at(-1).result.confirmationDetail;
+ const inclusion = { transactionHash: selected.originalTransactionHash, momentumHeight, momentumHash };
+ return { selected, provider, buyer, commands, inclusion };
+}
+
+check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-retained-original', async () => {
+ const { selected, provider, buyer, commands, inclusion } = await rpcSelectionFixture();
+ const rpc = canonicalJson(selected);
+ const observed = await checkCleanFundingRpcSelection(rpc, buyer, provider, commands, inclusion);
+ assert.deepEqual(observed, {
+  status: 'RPC_SELECTION_MATCHED', rpcFixturePin: { bytes: Buffer.byteLength(rpc),
+   sha256: createHash('sha256').update(rpc).digest('hex') }, buyerReadCycles: 5,
+  providerReadinessSessions: 2, providerLookupCalls: 3, providerConfirmedLookups: 1,
+  expectedRpcCalls: { '/rpc/first': 25, '/rpc/second': 25, '/rpc/account': 15, '/': 20 },
+ });
+ assert.equal(JSON.stringify(observed).includes(inclusion.transactionHash), false);
+});
+
+check('linux-clean-rpc-selection-refuses-wrong-ports-and-unused-or-reordered-reads', async () => {
+ const { selected, provider, buyer, commands, inclusion } = await rpcSelectionFixture();
+ for (const mutate of [
+  fixture => fixture.buyerPort++,
+  fixture => fixture.providerPort++,
+  fixture => fixture.providerPort = fixture.buyerPort,
+  fixture => fixture.transcript['/rpc/first'][0].params.push(1),
+  fixture => fixture.transcript['/rpc/account'].push(fixture.transcript['/rpc/account'][0]),
+  fixture => fixture.transcript['/rpc/second'].reverse(),
+ ]) {
+  const changed = structuredClone(selected);
+  mutate(changed);
+  await assert.rejects(checkCleanFundingRpcSelection(canonicalJson(changed), buyer, provider, commands, inclusion));
+ }
+});
+
+check('linux-clean-rpc-selection-refuses-published-bytes-drift-and-another-observer-position', async () => {
+ const { selected, provider, buyer, commands, inclusion } = await rpcSelectionFixture();
+ for (const mutate of [
+  rows => rows.find(row => row.method === 'ledger.publishRawTransaction').params[0].amount = '0',
+  rows => rows.find(row => row.method === 'ledger.getAccountBlockByHash').result = { ...rows.at(-1).result },
+  rows => rows.at(-1).result.confirmationDetail.momentumHeight++,
+  rows => rows.at(-1).result.confirmationDetail.momentumHash = '0'.repeat(64),
+  rows => rows.push(rows.find(row => row.method === 'ledger.publishRawTransaction')),
+ ]) {
+  const changed = structuredClone(selected);
+  mutate(changed.transcript['/']);
+  await assert.rejects(checkCleanFundingRpcSelection(canonicalJson(changed), buyer, provider, commands, inclusion));
+ }
+});
+
+check('linux-clean-provider-reads-require-both-ready-sessions-and-the-second-hash-lookup', async () => {
+ const { selected, provider, buyer, commands, inclusion } = await rpcSelectionFixture();
+ for (const mutate of [
+  rows => rows.splice(0, 7),
+  rows => rows.filter(row => row.method === 'stats.syncInfo').at(-1).result.state = 1,
+  rows => rows.filter(row => row.method === 'ledger.getMomentumsByHeight').at(-1).result.list[0].hash = '6'.repeat(64),
+  rows => rows.splice(rows.findIndex(row => row.method === 'ledger.getAccountInfoByAddress') + 1, 1),
+  rows => rows.find(row => row.method === 'ledger.getAccountInfoByAddress').result.accountHeight--,
+  rows => Object.values(rows.find(row => row.method === 'ledger.getAccountInfoByAddress').result.balanceInfoMap)[0].balance = '0',
+  rows => rows.splice(rows.findIndex(row => row.method === 'ledger.subscribe'), 1),
+  rows => rows.push(structuredClone(rows.at(-1))),
+ ]) {
+  const changed = structuredClone(selected);
+  mutate(changed.transcript['/']);
+  await assert.rejects(checkCleanFundingRpcSelection(canonicalJson(changed), buyer, provider, commands, inclusion));
+ }
+});
+
+check('linux-clean-provider-keeps-polling-the-selected-hash-until-inclusion', async () => {
+ const { selected, provider, buyer, commands, inclusion } = await rpcSelectionFixture();
+ const rows = selected.transcript['/'];
+ const last = rows.at(-1);
+ rows.splice(rows.length - 1, 0, { ...last, result: null }, { ...last, result: { ...last.result, confirmationDetail: null } });
+ const observation = await checkCleanFundingRpcSelection(canonicalJson(selected), buyer, provider, commands, inclusion);
+ assert.equal(observation.providerLookupCalls, 5);
+ assert.equal(observation.providerConfirmedLookups, 1);
+ assert.equal(observation.expectedRpcCalls['/'], 22);
+});
+
+check('linux-owned-rpc-keeps-the-transcript-closed-after-its-last-declared-reply', async () => {
+ const { selected } = await rpcSelectionFixture();
+ const tokenStandard = 'zts1synthetic';
+ selected.transcript['/'].push({ method: 'embedded.token.getByZts', params: [tokenStandard],
+  result: { tokenStandard } });
+ const text = canonicalJson(selected);
+ const rpc = createApiCreditLinuxRpcFixture(text, createHash('sha256').update(text).digest('hex'));
+ for (const [route, steps] of Object.entries(selected.transcript)) {
+  for (const [id, step] of steps.entries()) {
+   const reply = JSON.parse(rpc.reply(route, canonicalJson({
+    jsonrpc: '2.0', id, method: step.method, params: step.params,
+   })));
+   if (Object.hasOwn(step, 'error')) {
+    assert.deepEqual(reply, { jsonrpc: '2.0', id, error: { code: -32601, message: 'Fixture method unavailable' } });
+   } else {
+    assert.deepEqual(reply, { jsonrpc: '2.0', id, result: step.result });
+   }
+  }
+ }
+ assert.equal(rpc.inspect().complete, true);
+ assert.throws(() => rpc.reply('/rpc/first', canonicalJson({
+  jsonrpc: '2.0', id: 'extra', method: 'ledger.getFrontierMomentum', params: [],
+ })));
+ assert.equal(rpc.inspect().complete, false);
+ assert.equal(rpc.inspect().refused, true);
+});
+
+check('linux-clean-rpc-selection-requires-a-separate-service-port-and-the-original-checkpoint', async () => {
+ const { selected, provider, buyer, commands, inclusion } = await rpcSelectionFixture();
+ const text = canonicalJson(selected);
+ for (const port of [selected.buyerPort, selected.providerPort]) {
+  const changed = structuredClone(provider);
+  changed.transport.bind.port = port;
+  await assert.rejects(checkCleanFundingRpcSelection(text, buyer, changed, commands, inclusion));
+ }
+ await assert.rejects(checkCleanFundingRpcSelection(text, buyer, provider, commands,
+  { ...inclusion, transactionHash: '0'.repeat(64) }));
+ assert.throws(() => createApiCreditLinuxRpcFixture(text, '0'.repeat(64)));
+});
+
 export async function runLinuxOfferRefusalBehavior(){
  const cases=[];try{for(const {id,fn}of checks){try{await fn();cases.push({id,status:'PASS'});}catch{cases.push({id,status:'FAIL'});}}}
  finally{await closeApiCreditOperatorDataFixtures();}

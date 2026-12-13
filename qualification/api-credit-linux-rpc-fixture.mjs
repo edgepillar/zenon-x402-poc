@@ -1,0 +1,302 @@
+// Closed transcript for the synthetic Linux RPC fixture. This module has no
+// listener, SDK, key, signature, funding or chain operation.
+import { Buffer } from 'node:buffer';
+import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
+import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x402-wire.js';
+import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
+import { assertAssetExists, assertNoConflictingUnconfirmedBlocks, assertZenonNodeReady,
+  normalizeConfirmationDetail, validateAccountBlockJson } from '../src/zenon-payment.js';
+import { createDynamicPlasmaJsonRpcReadTransport } from '../src/zenon/dynamic-plasma-json-rpc-read-transport.js';
+import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zenon/dynamic-plasma-funding-post-preparation-input.js';
+import { createNonDpObservedOriginalReadAdapter } from '../src/zenon/non-dp-observed-user-send-read-adapter.js';
+
+export const RPC_FIXTURE_MAX_BYTES = 4 * 1024 * 1024;
+export const RPC_REQUEST_MAX_BYTES = 64 * 1024;
+const RPC_REPLY_MAX_BYTES = 1024 * 1024;
+const MOMENTUM = [
+  'ledger.getFrontierMomentum', 'ledger.getMomentumsByHeight',
+  'embedded.spork.getAll', 'embedded.plasma.getRequiredPoWForAccountBlock',
+];
+const ACCOUNT = ['ledger.getFrontierAccountBlock', 'ledger.getAccountInfoByAddress'];
+const ROUTES = Object.freeze({
+  '/rpc/first': { maximum: 78, methods: MOMENTUM },
+  '/rpc/second': { maximum: 78, methods: MOMENTUM },
+  '/rpc/account': { maximum: 18, methods: ACCOUNT },
+  '/': { maximum: 128, methods: [
+    ...MOMENTUM, ...ACCOUNT, 'stats.networkInfo', 'stats.syncInfo', 'embedded.token.getByZts',
+    'ledger.getAccountBlockByHash', 'ledger.getUnconfirmedBlocksByAddress',
+    'ledger.publishRawTransaction', 'ledger.subscribe', 'ledger.unsubscribe',
+  ] },
+});
+
+function refuse() {
+  throw new TypeError('API_CREDIT_LINUX_RPC_FIXTURE_REFUSED');
+}
+
+function fields(value, names) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)
+      || Object.keys(value).length !== names.length || names.some(name => !Object.hasOwn(value, name))) refuse();
+  return value;
+}
+
+function parse(text, maximumBytes) {
+  if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > maximumBytes) refuse();
+  const value = JSON.parse(text);
+  let nodes = 0;
+  function check(item, depth) {
+    if (++nodes > 100000 || depth > 24) refuse();
+    if (typeof item === 'number' && (!Number.isSafeInteger(item) || Object.is(item, -0))) refuse();
+    if (item === null || typeof item !== 'object') return;
+    for (const [key, child] of Object.entries(item)) {
+      if (key === '__proto__' || key === 'prototype' || key === 'constructor') refuse();
+      check(child, depth + 1);
+    }
+  }
+  check(value, 0);
+  return value;
+}
+
+function port(value) {
+  if (!Number.isSafeInteger(value) || value < 1024 || value > 65535) refuse();
+  return value;
+}
+
+function response(entry, provider) {
+  if (Object.hasOwn(entry, 'result')) {
+    const text = '"result":' + canonicalJson(entry.result);
+    if (Buffer.byteLength(text) + 256 > RPC_REPLY_MAX_BYTES) refuse();
+    return text;
+  }
+  if (!provider || entry.method === 'ledger.publishRawTransaction' || entry.error !== 'METHOD_UNAVAILABLE') refuse();
+  return '"error":{"code":-32601,"message":"Fixture method unavailable"}';
+}
+
+/** Capture the exact reviewed text and one independent sequence per route.
+ * Any unselected request latches refusal across all routes. */
+export function createApiCreditLinuxRpcFixture(text, expectedSha256) {
+  if (typeof expectedSha256 !== 'string' || /^[a-f0-9]{64}$/u.exec(expectedSha256)?.[0] !== expectedSha256) refuse();
+  const selected = fields(parse(text, RPC_FIXTURE_MAX_BYTES), ['version', 'buyerPort', 'providerPort', 'originalTransactionHash', 'transcript']);
+  const { originalTransactionHash } = selected;
+  if (selected.version !== 1 || typeof originalTransactionHash !== 'string'
+      || /^[a-f0-9]{64}$/u.exec(originalTransactionHash)?.[0] !== originalTransactionHash || canonicalJson(selected) !== text
+      || sha256Hex(text) !== expectedSha256) refuse();
+  const buyerPort = port(selected.buyerPort), providerPort = port(selected.providerPort);
+  if (buyerPort === providerPort) refuse();
+  const names = Object.keys(ROUTES), transcript = fields(selected.transcript, names);
+  const routes = new Map();
+  for (const name of names) {
+    const { maximum, methods } = ROUTES[name], records = transcript[name];
+    if (!Array.isArray(records) || records.length > maximum) refuse();
+    let publications = 0;
+    const steps = records.map(entry => {
+      fields(entry, Object.hasOwn(entry ?? {}, 'result') ? ['method', 'params', 'result'] : ['method', 'params', 'error']);
+      if (!methods.includes(entry.method) || !Array.isArray(entry.params)) refuse();
+      if (entry.method === 'ledger.publishRawTransaction' && (++publications > 1 || entry.result !== null
+          || entry.params.length !== 1 || entry.params[0]?.hash !== originalTransactionHash)) refuse();
+      if (entry.method === 'ledger.getAccountBlockByHash' && (entry.params.length !== 1
+          || entry.params[0] !== originalTransactionHash
+          || entry.result !== null && entry.result?.hash !== originalTransactionHash)) refuse();
+      return { method: entry.method, params: canonicalJson(entry.params), response: response(entry, name === '/') };
+    });
+    routes.set(name, { steps, position: 0 });
+  }
+  if ([...routes.values()].every(route => route.steps.length === 0)) refuse();
+  let refused = false;
+
+  function reply(route, requestText) {
+    if (refused) refuse();
+    try {
+      const routeState = routes.get(route), step = routeState?.steps[routeState.position];
+      if (!step) refuse();
+      const request = parse(requestText, RPC_REQUEST_MAX_BYTES);
+      fields(request, Object.hasOwn(request ?? {}, 'params') ? ['jsonrpc', 'id', 'method', 'params'] : ['jsonrpc', 'id', 'method']);
+      const id = request.id;
+      const validId = Number.isSafeInteger(id) && id >= 0
+        || typeof id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/u.exec(id)?.[0] === id;
+      const params = Object.hasOwn(request, 'params') ? request.params : [];
+      if (request.jsonrpc !== '2.0' || !validId || request.method !== step.method
+          || !Array.isArray(params) || canonicalJson(params) !== step.params) refuse();
+      routeState.position++;
+      return '{"jsonrpc":"2.0","id":' + JSON.stringify(id) + ',' + step.response + '}';
+    } catch {
+      refused = true;
+      refuse();
+    }
+  }
+
+  function inspect() {
+    const counts = Object.fromEntries([...routes].map(([name, { position, steps }]) =>
+      [name, { matched: position, expected: steps.length }]));
+    return { fixtureSha256: expectedSha256, counts,
+      complete: !refused && Object.values(counts).every(({ matched, expected }) => matched === expected), refused };
+  }
+  return Object.freeze({ buyerPort, providerPort, originalTransactionHash, reply, inspect });
+}
+
+const BUYER_ROUTES = ['/rpc/first', '/rpc/second', '/rpc/account'];
+
+async function observeBuyerReads(fixture, funding, preparation) {
+  const captured = captureZenonDynamicPlasmaFundingPostPreparationInput(preparation,
+    funding.fundingTransportOptions.resourceUrl);
+  const source = captured.plannerContext.readInput;
+  if (source.payerAddress !== funding.expectedAddress) refuse();
+  const readInput = {
+    nonDpReadInputVersion: 1, phase: 'UNSIGNED',
+    paymentRequired: source.paymentRequired, accepted: source.accepted, payerAddress: source.payerAddress,
+    compiledSporkIds: source.compiledSporkIds, policy: source.policy,
+    runtimeContextDigest: source.runtimeContextDigest, publicKey: funding.expectedPublicKey,
+  };
+  const [first, second, account] = BUYER_ROUTES.map(route => async body => fixture.reply(route, body));
+  const reader = createNonDpObservedOriginalReadAdapter(Object.freeze({
+    transports: Object.freeze([first, second].map(exchange => createDynamicPlasmaJsonRpcReadTransport({ exchange }))),
+    accountExchange: Object.freeze(account),
+    requireCurrent() {},
+  }));
+  const plan = await reader.quote(readInput);
+  const { accountBlock } = await reader.assemble(readInput, plan);
+  if (accountBlock.hash !== fixture.originalTransactionHash) refuse();
+  await reader.validateUnsigned(readInput, plan, accountBlock);
+  await reader.readOriginalAfterSigning(readInput, plan, accountBlock);
+  await reader.readOriginalBeforeCustody(readInput, plan, accountBlock);
+  const { counts, refused } = fixture.inspect();
+  if (refused || BUYER_ROUTES.some(route => counts[route].matched !== counts[route].expected)) refuse();
+  return reader.inspect().cycles;
+}
+
+// These scalar values are from the package bytes selected by the provider
+// catalog. The preflight uses them without loading an SDK or opening a client.
+const SDK_READINESS_VALUES = Object.freeze({
+  SyncState: Object.freeze({ SyncDone: 2 }),
+  ZNN_ZTS: 'zts1znnxxxxxxxxxxxxx9z4ulx',
+  QSR_ZTS: 'zts1qsrxxxxxxxxxxxxxmrhjll',
+});
+
+function requireProviderBalance(account, original) {
+  const entry = account?.balanceInfoMap?.[original.tokenStandard];
+  const token = entry?.token;
+  if (account?.address !== original.address || account.accountHeight !== original.height - 1
+      || account.accountHeight <= 0 || token?.tokenStandard !== original.tokenStandard
+      || typeof token.owner !== 'string' || !/^z1[0-9a-z]{38}$/u.test(token.owner)) refuse();
+  for (const amount of [entry.balance, token.totalSupply, token.maxSupply]) {
+    if ((typeof amount !== 'string' && !Number.isSafeInteger(amount))
+        || !/^(?:0|[1-9][0-9]{0,77})$/u.test(String(amount))) refuse();
+  }
+  if (BigInt(entry.balance) < BigInt(original.amount)) refuse();
+}
+
+async function observeProviderReads(fixture, { chainProfile, operatorTrustedChainPolicy }, { payload, accepted }, inclusion) {
+  const original = payload.transaction;
+  validateAccountBlockJson(original);
+  const signedText = canonicalJson(original);
+  let id = 0;
+  function exchange(method, params) {
+    return JSON.parse(fixture.reply('/', canonicalJson({ jsonrpc: '2.0', id: ++id, method, params })));
+  }
+  function read(method, params = []) {
+    const response = exchange(method, params);
+    if (!Object.hasOwn(response, 'result')) refuse();
+    return response.result;
+  }
+  const zenon = {
+    stats: {
+      networkInfo: () => read('stats.networkInfo'),
+      syncInfo: () => read('stats.syncInfo'),
+    },
+    ledger: {
+      getFrontierMomentum() {
+        // The real policy expects either the SDK instance or its closed plain
+        // projection. Preserve only the observed fields used by that policy.
+        const { chainIdentifier, hash, height } = read('ledger.getFrontierMomentum');
+        return { chainIdentifier, hash, height };
+      },
+      getMomentumsByHeight(height, count) {
+        const raw = read('ledger.getMomentumsByHeight', [height, count]);
+        if (!Array.isArray(raw?.list) || raw.list.length !== 1) refuse();
+        const { chainIdentifier, hash, height: observedHeight, previousHash, version } = raw.list[0];
+        return { count: raw.count, list: [{ chainIdentifier, hash, height: observedHeight, previousHash, version }] };
+      },
+      getUnconfirmedBlocksByAddress: (address, page, limit) => read('ledger.getUnconfirmedBlocksByAddress', [address, page, limit]),
+    },
+    embedded: { token: { getByZts: asset => read('embedded.token.getByZts', [asset]) } },
+  };
+  async function readiness() {
+    await assertZenonNodeReady(zenon, SDK_READINESS_VALUES, undefined, chainProfile, { operatorTrustedChainPolicy });
+    await assertAssetExists(zenon, SDK_READINESS_VALUES, original.tokenStandard);
+  }
+  async function frontier() {
+    const block = read('ledger.getFrontierAccountBlock', [original.address]);
+    const matches = block === null
+      ? original.height === 1 && original.previousHash === '0'.repeat(64)
+      : Number.isSafeInteger(block.height) && block.height >= 1
+        && block.height + 1 === original.height && block.hash === original.previousHash;
+    if (!matches) refuse();
+    await assertNoConflictingUnconfirmedBlocks({
+      ledger: zenon.ledger, address: original.address, transactionHash: original.hash,
+    });
+  }
+  let lookupCalls = 0;
+  function lookup() {
+    lookupCalls++;
+    const block = read('ledger.getAccountBlockByHash', [original.hash]);
+    if (block !== null && canonicalJson(Object.fromEntries(Object.keys(original).map(name => [name, block[name]]))) !== signedText) {
+      refuse();
+    }
+    return block;
+  }
+
+  // Fresh verification checks frontier and unconfirmed blocks. The separate
+  // settlement session repeats chain readiness before inspecting this hash.
+  await readiness();
+  await frontier();
+  await readiness();
+  if (lookup() !== null) refuse();
+  const account = read('ledger.getAccountInfoByAddress', [original.address]);
+  if (lookup() !== null) refuse();
+  requireProviderBalance(account, original);
+  await frontier();
+
+  // This clean fixture selects the SDK's polling fallback with one declared
+  // ordinary subscription refusal. It requires no server notifications.
+  const subscription = exchange('ledger.subscribe', ['accountBlocksByAddress', original.address]);
+  if (subscription.error?.code !== -32601) refuse();
+  if (read('ledger.publishRawTransaction', [original]) !== null) refuse();
+  let observed = lookup();
+  while (observed?.confirmationDetail == null) observed = lookup();
+  const confirmation = normalizeConfirmationDetail(observed.confirmationDetail);
+  if (confirmation.numConfirmations < effectiveMinimumMomentumConfirmations(accepted)
+      || confirmation.momentumHeight !== inclusion.momentumHeight || confirmation.momentumHash !== inclusion.momentumHash) refuse();
+  const provider = fixture.inspect().counts['/'];
+  if (provider.matched !== provider.expected) refuse();
+  return lookupCalls;
+}
+
+// Validate the independently reviewed clean transcript before either application
+// process starts. The buyer uses its normal read codecs with memory exchanges.
+// Provider reads must follow the clean sequence and match the retained payment and inclusion.
+export async function checkCleanFundingRpcSelection(text, buyer, provider, commands, inclusion) {
+  const fixture = createApiCreditLinuxRpcFixture(text, sha256Hex(text));
+  const runPort = provider.transport.bind.port;
+  const providerRpc = new URL(provider.chain.rpcUrl);
+  const { originalPayment } = commands[3].input;
+  const checkpoint = restoreOriginalPaymentCheckpoint(originalPayment.serializedCheckpoint, commands[1].input.expectedPins);
+  const payload = decodeB64Json(checkpoint.originalBytes.paymentPayload, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
+  const original = payload.payload.transaction;
+  const providerConnection = captureIssuedProviderChainSelection(provider.chain, payload.accepted);
+  const { fundingOptions } = buyer.configuration;
+  if (buyer.loopbackRead?.profile !== 'LOOPBACK_QUALIFICATION_V1'
+      || buyer.loopbackRead.port !== fixture.buyerPort
+      || providerRpc.href !== `ws://127.0.0.1:${fixture.providerPort}/`
+      || providerConnection.boundRpcUrl !== undefined || providerConnection.environment.ZENON_RPC_URL !== providerRpc.href
+      || runPort === fixture.buyerPort || runPort === fixture.providerPort
+      || original.hash !== fixture.originalTransactionHash || original.publicKey !== fundingOptions.expectedPublicKey
+      || inclusion.transactionHash !== original.hash) refuse();
+  const providerLookupCalls = await observeProviderReads(fixture, providerConnection, payload, inclusion);
+  const buyerReadCycles = await observeBuyerReads(fixture, fundingOptions, commands[0].input);
+  const { fixtureSha256, counts } = fixture.inspect();
+  return { status: 'RPC_SELECTION_MATCHED', rpcFixturePin: { bytes: Buffer.byteLength(text), sha256: fixtureSha256 },
+    buyerReadCycles, providerReadinessSessions: 2, providerLookupCalls, providerConfirmedLookups: 1,
+    expectedRpcCalls: Object.fromEntries(
+      Object.entries(counts).map(([route, count]) => [route, count.expected]),
+    ) };
+}
