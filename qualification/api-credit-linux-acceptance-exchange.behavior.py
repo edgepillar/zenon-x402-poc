@@ -187,6 +187,179 @@ def dialogue(reply_count, activate=False, *, marker=CLOSED):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_selected_recovery_paths_bind_the_fresh_files_and_reserve_their_sidecar_names(self):
+        select = runpy.run_path(str(HARNESS))["fixture_paths"]
+        scratch = Path("/owned")
+        store_root = scratch / "stores"
+        spending_root = scratch / "spending"
+        spending = str(spending_root / "spending.sqlite")
+        payer, service, intake = (str(store_root / name) for name in
+                                  ("payer.sqlite", "service.sqlite", "intake.sqlite"))
+        observer = store_root / "observers"
+        observer_name = "funding-observer-" + "a" * 64 + ".sqlite"
+        activation = {"argument": {"observerFileName": observer_name}}
+        private_directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700,
+                                            st_uid=select.__globals__["os"].getuid(), st_dev=7)
+        provider = {"serviceStore": {"databasePath": service, "allowedRoot": str(store_root)},
+                    "intakeStore": {"databasePath": intake, "allowedRoot": str(store_root)},
+                    "funding": {"observerRoot": str(observer)},
+                    "journal": {"directory": str(store_root / "journal"), "allowedRoot": str(store_root)}}
+        run = {"configuration": {"storeOptions": {"databasePath": payer, "allowedRoot": str(store_root)}},
+               "spendingFile": {"storageProfile": {"databasePath": spending}, "allowedRoot": str(spending_root),
+                                "filePolicy": {"expectedDevice": "7", "reservedBytes": "0", "maxDatabaseBytes": 65536}}}
+        signer = {**run["spendingFile"], "filePolicy": dict(reversed(run["spendingFile"]["filePolicy"].items()))}
+        recovery = {"payerOptions": {"databasePath": payer, "allowedRoot": str(store_root)},
+                    "backendOptions": {"databasePath": service}}
+        existing = {path: private_directory for path in (Path("/"), scratch, store_root, spending_root, observer)}
+        children = {}
+
+        def lstat(path):
+            if path not in existing:
+                raise FileNotFoundError(path)
+            return existing[path]
+
+        def fixture():
+            return {name: json.dumps(profile).encode() for name, profile in (
+                ("runProfile", run), ("providerProfile", provider), ("recoveryProfile", recovery),
+                ("providerActivation", activation),
+                ("signerProfile", {"spendingFile": signer}),
+                ("providerJournalProfile", {"journal": provider["journal"], "expectedDevice": "7"}),
+            )}
+
+        with patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
+                patch.object(Path, "iterdir", autospec=True, side_effect=lambda path: iter(children.get(path, ()))):
+            expected = tuple(map(Path, (payer, spending, service, intake, observer / observer_name)))
+            self.assertEqual(select(scratch, fixture()), expected)
+            for name in ("runProfile", "signerProfile", "providerJournalProfile"):
+                ambiguous = fixture()
+                ambiguous[name] = ambiguous[name].replace(b'"expectedDevice":', b'"expectedDevice":"8","expectedDevice":')
+                with self.subTest(duplicate=name), self.assertRaises(ValueError):
+                    select(scratch, ambiguous)
+            for key, other in (("expectedDevice", "8"), ("reservedBytes", "1"), ("maxDatabaseBytes", 69632),
+                               ("maxDatabaseBytes", 65536.0), ("extra", True)):
+                with self.subTest(policy=key, value=other), patch.dict(signer["filePolicy"], {key: other}), \
+                        self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            with patch.dict(signer["filePolicy"], {"reservedBytes": "8192"}), \
+                    patch.dict(run["spendingFile"]["filePolicy"], {"maxDatabaseBytes": 69632}), \
+                    self.assertRaises(ValueError):
+                # Both policies project the same total but select different limits.
+                select(scratch, fixture())
+            for name in ("other.sqlite", "../" + observer_name, observer_name + "-journal", observer_name.upper()):
+                with self.subTest(name=name), patch.dict(activation["argument"], observerFileName=name), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            for owner in (payer, intake):
+                children[store_root] = (Path(owner + "-history"),)
+                with self.subTest(owner=owner), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+                children[store_root] = (Path(owner + ".nearby"),)
+                self.assertEqual(select(scratch, fixture()), expected)
+                del children[store_root]
+                with patch.dict(provider["journal"], directory=owner + "-data"), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            with patch.dict(provider["intakeStore"], databasePath=payer + "-pending"), self.assertRaises(ValueError):
+                select(scratch, fixture())
+            with patch.dict(provider["intakeStore"], allowedRoot=str(observer)):
+                for name in (observer_name, observer_name + "-other", "funding", "funding-observer"):
+                    with self.subTest(name=name), patch.dict(provider["intakeStore"], databasePath=str(observer / name)), \
+                            self.assertRaises(ValueError):
+                        select(scratch, fixture())
+                with patch.dict(provider["intakeStore"], databasePath=str(observer / "intake.sqlite")):
+                    self.assertEqual(select(scratch, fixture())[-1], observer / observer_name)
+            del existing[spending_root]
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            for attributes in ({"st_mode": stat.S_IFDIR | 0o750}, {"st_uid": private_directory.st_uid + 1}, {"st_dev": 8}):
+                existing[spending_root] = SimpleNamespace(**{**vars(private_directory), **attributes})
+                with self.subTest(attributes=attributes), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            existing[spending_root] = private_directory
+            children[spending_root] = (spending_root / "other-file",)
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            del children[spending_root]
+            original_journal = provider["journal"]
+            provider["journal"] = {"directory": str(spending_root / "journal"), "allowedRoot": str(spending_root)}
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            provider["journal"] = original_journal
+            for candidate in (service, service + "-journal"):
+                provider["journal"] = {**original_journal, "directory": candidate}
+                with self.subTest(candidate=candidate), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+            provider["journal"] = original_journal
+            recovery["payerOptions"]["allowedRoot"] = str(spending_root)
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            recovery["payerOptions"]["allowedRoot"] = str(store_root)
+            recovery["backendOptions"]["databasePath"] = str(scratch / "other.sqlite")
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+            recovery["backendOptions"]["databasePath"] = service
+            for suffix in ("-journal", "-wal", "-shm"):
+                sidecar = Path(intake + suffix)
+                existing[sidecar] = SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)
+                with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                    select(scratch, fixture())
+                del existing[sidecar]
+            provider["intakeStore"]["databasePath"] = service + "-journal"
+            with self.assertRaises(ValueError):
+                select(scratch, fixture())
+
+    def test_recovery_file_observations_check_database_and_journal_identity_without_opening(self):
+        observe = runpy.run_path(str(HARNESS))["recovery_file_identities"]
+        os_port = observe.__globals__["os"]
+        scratch = Path("/owned")
+        paths = tuple(scratch / name for name in ("payer", "spending", "service", "intake", "observer"))
+        directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)
+        files = {path: SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=os_port.getuid(), st_nlink=1,
+                                       st_dev=1, st_ino=index, st_mtime_ns=100, st_ctime_ns=200, st_size=4096)
+                 for index, path in enumerate(paths, 10)}
+        journal = paths[0].with_name(paths[0].name + "-journal")
+
+        def lstat(path):
+            if path in (scratch, scratch.parent):
+                return directory
+            if path not in files:
+                raise FileNotFoundError(path)
+            return files[path]
+
+        with patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
+                patch.object(Path, "iterdir", autospec=True, side_effect=lambda path: iter(files)), \
+                patch.object(os_port, "open") as opened:
+            baseline = observe(paths)
+            self.assertEqual(observe(paths), baseline)
+            with self.assertRaises(ValueError):
+                observe(paths[:-1])
+            for database in (paths[0], paths[3], paths[4]):
+                reserved = database.with_name(database.name + "-backup")
+                with self.subTest(database=database), patch.dict(files, {reserved: directory}), self.assertRaises(ValueError):
+                    observe(paths)
+            for path in paths:
+                with self.subTest(path=path), patch.object(files[path], "st_ino", 99):
+                    self.assertNotEqual(observe(paths), baseline)
+            files[journal] = SimpleNamespace(**vars(files[paths[0]]))
+            files[journal].st_ino = 50
+            with_journal = observe(paths)
+            self.assertNotEqual(with_journal, baseline)
+            self.assertEqual(observe(paths), with_journal)
+            with patch.object(files[journal], "st_ctime_ns", 300):
+                self.assertNotEqual(observe(paths), with_journal)
+            for field, bad in (("st_ino", 10), ("st_dev", 2), ("st_nlink", 2), ("st_mode", stat.S_IFLNK | 0o777)):
+                with self.subTest(field=field), patch.object(files[journal], field, bad), self.assertRaises(ValueError):
+                    observe(paths)
+            for suffix in ("-wal", "-shm"):
+                sidecar = paths[1].with_name(paths[1].name + suffix)
+                files[sidecar] = files[journal]
+                with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                    observe(paths)
+                del files[sidecar]
+            del files[journal]
+            self.assertEqual(observe(paths), baseline)
+            with patch.object(directory, "st_mode", stat.S_IFLNK | 0o777), self.assertRaises(ValueError):
+                observe(paths)
+            opened.assert_not_called()
+
     def test_manifest_digest_precedes_source_fixture_and_process_admission(self):
         main = runpy.run_path(str(HARNESS))["main"]
         read = Mock(return_value=b'{"version":9}\n')
