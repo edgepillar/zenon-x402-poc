@@ -32,9 +32,14 @@ The existing store's CAS still compares the expected revision inside its
 transaction. A known unchanged business refusal keeps its original error only
 after confirming that the owned revision remains current. For a refused first
 preparation, the contender has no owned revision. An unchanged or newer
-observation clears its previous snapshot and retains the refusal. A later
-explicit request starts with a fresh observation. A regressed or disabled
-ledger still puts the contender in HELD.
+observation clears its previous preparation target and retains the refusal.
+An unclaimed contender remembers the highest enabled revision it has seen,
+including a newer revision in a STALE receipt or the read after a refusal.
+That revision grants no ownership. On a later explicit request the contender
+reads a fresh snapshot. An equal or higher revision allows another comparison.
+A lower revision or disabled execution state puts the contender in HELD
+before it can submit another preparation. This check applies during the
+lifetime of the controller and does not persist across restarts.
 
 If SQLite returns BUSY at preparation's `BEGIN IMMEDIATE`, the store
 checks that no transaction started and the original file is still selected.
