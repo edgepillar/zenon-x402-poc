@@ -45,7 +45,7 @@ check('recorded-inspection-lost-local-response-returns-only-backend-cache-and-ke
 });
 check('recorded-inspection-backend-cache-requires-reconciliation-without-local-intent-or-uncertainty', async () => {
   const r = await fixture(), before = JSON.stringify(r.model.exportState());
-  r.local = F({ ...r.local, dispatchIntent: null, responseObservation: null, responseStatus: 'NOT_OBSERVED' });
+  r.local = F({ ...r.local, dispatchIntent: null, dispatchStatus: 'NO_INTENT_RECORDED', responseObservation: null, responseStatus: 'NOT_OBSERVED' });
   assert.equal(r.local.funding.status, 'BOUND');
   assert.equal(r.local.funding.ambiguityLatched, false);
   assert.ok(Object.values(r.local.uncertainty).every(value => value === false));
@@ -100,6 +100,42 @@ for (const [name, editProvider] of [
   }
  });
 }
+for (const [name, dispatch] of [
+ ['challenge-header', { challengeHeader: Buffer.from('{"offerVersion":2}').toString('base64') }],
+ ['payment-header', { paymentHeader: Buffer.from('{"payment":"different"}').toString('base64') }],
+ ['custody-policy', { maxRequests: 101 }],
+]) {
+ check('recorded-inspection-rejects-a-rebuilt-intent-with-another-' + name, async () => {
+  for (const missingResponse of [false, true]) {
+   const r = await fixture({ dispatch, missingResponse }), before = JSON.stringify(r.model.exportState());
+   // The local checksums and receipt are internally consistent. Only the
+   // independently selected checkpoint and policy distinguish this history.
+   assert.equal(project(r.observation(), r.manifest()).resultAvailable, true);
+   await assert.rejects(r.run(), { stage: 'RECORDED_FUNDING' });
+   assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls], [1, 0, 1, 1]);
+   unchanged(r, before);
+  }
+ });
+}
+check('recorded-inspection-lost-response-requires-the-original-dispatch-revision', async () => {
+ const r = await fixture({ dispatch: { revision: 4 }, missingResponse: true });
+ await assert.rejects(r.run(), { stage: 'RECORDED_FUNDING' });
+ assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls], [1, 0, 1, 1]);
+});
+check('recorded-inspection-lost-response-requires-consistent-dispatch-status', async () => {
+ for (const change of [{ dispatchIntent: null }, { dispatchStatus: 'NO_INTENT_RECORDED' }]) {
+  const r = await fixture({ missingResponse: true });
+  r.local = F({ ...r.local, ...change });
+  await assert.rejects(r.run(), { stage: 'RECORDED_FUNDING' });
+  assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls], [1, 0, 1, 1]);
+ }
+});
+check('recorded-inspection-coordinator-withholds-output-on-dispatch-mismatch', async () => {
+ const r = await fixture({ dispatch: { maxRequests: 101 }, missingResponse: true });
+ assert.equal((await r.coordinate()).status, 'CLOSE_UNKNOWN');
+ assert.equal(r.writes.length, 0);
+ assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls, r.channelCloses], [1, 0, 1, 1, 1]);
+});
 check('recorded-inspection-revoked-grant-keeps-its-matching-history-without-renewal', async () => {
  const r = await fixture();
  r.model.revokeGrant({ grantId: r.key.grantId });

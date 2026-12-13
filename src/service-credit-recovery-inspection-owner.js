@@ -6,9 +6,14 @@ import { captureApiCreditRecordedResultInspection, recoveryInspectionStatusMatch
 import { types } from 'node:util';
 import { encodeOriginalPaymentCheckpoint, restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { decodeB64Json } from './x402-wire.js';
 import { SERVICE_CREDIT_ACTIVATION_VERSION } from './service-credit-model.js';
 import { deriveZenonFundingObserverTarget } from './service-credit-zenon-funding-evidence.js';
+import {
+  captureOriginalServiceDispatchIntent,
+  serializeOriginalServiceDispatchIntent,
+} from './service-credit-original-request-custody-contract.js';
 
 const F = Object.freeze, DESC = Object.getOwnPropertyDescriptor, OWN = Object.hasOwn, NATIVE_PROMISE = Promise;
 const KEYS = Reflect.ownKeys, APPLY = Reflect.apply;
@@ -102,6 +107,35 @@ export function captureServiceCreditRecoveryInspectionOutput(value) {
   for (const k of ['mayDispatchService', 'mayStartPayment', 'maySignPayment', 'deliveryConfirmed']) if (c[k] !== false) fail('REDACTED_RESULT');
   return F(c);
 }
+// V6 commits to encoded wire strings. Checkpoint fingerprints cover the
+// decoded bytes and cannot be substituted for these two commitments.
+function headerDigest(domain, header) {
+  return 'sha256:' + createHash('sha256').update(domain).update('\0').update(header, 'utf8').digest('hex');
+}
+
+// Reconstruct from the independent selection, never from the response's
+// own commitments. A lost response can still have a durable dispatch intent.
+function requireRecordedDispatch(local, manifest, checkpoint) {
+  const original = data(local, 'original'), policy = data(manifest, 'custodyPolicy');
+  const intent = data(local, 'dispatchIntent');
+  if (data(original, 'serviceResourceUrl') !== data(policy, 'serviceResourceUrl')
+      || data(local, 'dispatchStatus') !== (intent === null ? 'NO_INTENT_RECORDED' : 'POSSIBLY_ATTEMPTED')) {
+    fail('RECORDED_FUNDING');
+  }
+  // A cache alone still requires reconciliation. Never manufacture an intent.
+  if (intent === null) return;
+  const { paymentRequirements, paymentPayload } = checkpoint.originalBytes;
+  const expected = captureOriginalServiceDispatchIntent(original, {
+    fundingRevision: data(data(local, 'funding'), 'revision'),
+    challengeDigest: headerDigest('zenon-x402:payer-recovery-challenge-v1', paymentRequirements),
+    paymentDigest: headerDigest('zenon-x402:payer-recovery-payment-v1', paymentPayload),
+    custodyPolicy: policy,
+  });
+  if (serializeOriginalServiceDispatchIntent(intent) !== serializeOriginalServiceDispatchIntent(expected)) {
+    fail('RECORDED_FUNDING');
+  }
+}
+
 // The grant ID selects a service record. It cannot establish which purchase
 // the payer retained. Rebuild the funding commitment with the stored terms
 // and the independently pinned challenge, without pricing or renewing credit.
@@ -205,6 +239,7 @@ async function runInspection(configuration, recorded) {
     if (recorded && result.resultAvailable) {
       frame.stage = 'RECORDED_FUNDING';
       const checkpoint = restoreOriginalPaymentCheckpoint(c.serializedCheckpoint, c.manifest.expectedCheckpointPins);
+      requireRecordedDispatch(data(observed, 'local'), c.manifest, checkpoint);
       requireOpening();
       const snapshot = p.readFunding(frame.backend, result.grantId, checkpoint.binding.paymentHash);
       // A null lookup is a completed miss. An asynchronous or opaque

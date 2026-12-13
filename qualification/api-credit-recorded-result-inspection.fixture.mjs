@@ -45,7 +45,10 @@ export async function resultInspectionFixture(options={}){
   return history;
  }});await setup.start();const input=setup.request();await setup.root.submitOriginal(input);
  if(options.fullGrant)for(let i=1;i<100;i++)await setup.root.submitOriginal(setup.request('item.'+i));
- const packet=setup.h.packet,key=F({grantId:input.grantId,requestId:input.requestId}),saved=setup.records.get(input.requestId);
+ const packet=setup.h.packet,key=F({grantId:input.grantId,requestId:input.requestId});
+ const saved=options.dispatch
+  ? setup.recordForPayment(input,packet.expectedPins.binding.paymentHash,options.dispatch)
+  : setup.records.get(input.requestId);
  const model=InMemoryServiceCreditModel.fromState({now:()=>NOW,deriveCost:()=>{throw Error('inspection cannot price');}},JSON.parse(JSON.stringify(setup.h.model.exportState())));
  const originalCounts=F({...setup.h.counts});await setup.cleanup();
  let local=options.missingResponse?F({...saved,responseObservation:null,responseStatus:'NOT_OBSERVED',uncertainty:F({...saved.uncertainty,submission:true})}):saved;

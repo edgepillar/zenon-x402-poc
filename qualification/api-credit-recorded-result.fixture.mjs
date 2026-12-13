@@ -15,7 +15,6 @@ import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 
 const F=Object.freeze,NOW=2_000_000_000_000;
 const EMPTY='sha256:'+createHash('sha256').update('').digest('hex');
-const digest=c=>'sha256:'+c.repeat(64);
 const responseDigest=(domain,text)=>'sha256:'+createHash('sha256').update(domain).update('\0').update(text,'utf8').digest('hex');
 export function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};}
 export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=128,wrapDeclaredApplication=null,wrapDeclaredReadState=null,nonDp=false,providerHistory=null}={}){
@@ -38,17 +37,21 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
    return undefined;
   })});
   // Build a complete declared history without entering the ledger a second time.
-  s.recordForPayment=(input,paymentHash)=>{
+  s.recordForPayment=(input,paymentHash,dispatch={})=>{
    const responseJson=JSON.stringify({ok:true,resultCode:'api.'+input.requestId});
    const original=captureOriginalServiceRequestCustody({originalRequestJson:input.originalRequestJson,originalBodyBase64:'',serviceResourceUrl:input.serviceResourceUrl},
     {fundingResourceUrl:c.fundingResourceUrl,paymentHash,network:h.policy.network});
    const funding=F({revision:3,status:'BOUND',ambiguityLatched:false,fundingResourceUrl:c.fundingResourceUrl,paymentHash:original.paymentHash,network:original.network});
-   const dispatchIntent=captureOriginalServiceDispatchIntent(original,{fundingRevision:3,challengeDigest:digest('a'),paymentDigest:digest('b'),
-    custodyPolicy:{policyVersion:1,maxRequests:requestBudget,serviceResourceUrl:input.serviceResourceUrl}});
+   // Reproduce the payer store's header digests from the retained wire bytes.
+   const bytes=JSON.parse(h.packet.serializedCheckpoint).originalBytes;
+   const custodyPolicy=F({policyVersion:1,maxRequests:dispatch.maxRequests??requestBudget,serviceResourceUrl:input.serviceResourceUrl});
+   const dispatchIntent=captureOriginalServiceDispatchIntent(original,{fundingRevision:dispatch.revision??funding.revision,
+    challengeDigest:responseDigest('zenon-x402:payer-recovery-challenge-v1',dispatch.challengeHeader??bytes.paymentRequirements),
+    paymentDigest:responseDigest('zenon-x402:payer-recovery-payment-v1',dispatch.paymentHeader??bytes.paymentPayload),custodyPolicy});
    const responseCore={responseObservationVersion:1,scope:'LOCAL_DECLARED_HTTP_SUCCESS_RESPONSE',status:'DECLARED_SUCCESS_RESPONSE_OBSERVED',
     grantId:input.grantId,requestId:input.requestId,paymentHash:original.paymentHash,network:original.network,fundingResourceUrl:c.fundingResourceUrl,fundingRevision:3,
     challengeDigest:dispatchIntent.challengeDigest,paymentDigest:dispatchIntent.paymentDigest,
-    custodyPolicy:F({policyVersion:1,maxRequests:requestBudget,serviceResourceUrl:input.serviceResourceUrl}),
+    custodyPolicy,
     originalDigest:responseDigest('zenon-x402:response-observation-original-v1',serializeOriginalServiceRequestCustody(original)),
     dispatchIntentDigest:responseDigest('zenon-x402:response-observation-intent-v1',serializeOriginalServiceDispatchIntent(dispatchIntent)),
     responseJson,resultCode:'api.'+input.requestId,authority:'NONE',mayStartPayment:false,maySignPayment:false,mayDispatchService:false,deliveryConfirmed:false,serviceDelivery:'NOT_ESTABLISHED'};

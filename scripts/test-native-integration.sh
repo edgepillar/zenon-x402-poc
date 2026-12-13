@@ -262,6 +262,12 @@ if suite == "signer" and not {
 }.issubset(seen):
     sys.exit("The signer suite is missing a required spending history case.")
 if suite == "recorded-result" and not {
+    "recorded-inspection-rejects-a-rebuilt-intent-with-another-challenge-header",
+    "recorded-inspection-rejects-a-rebuilt-intent-with-another-payment-header",
+    "recorded-inspection-rejects-a-rebuilt-intent-with-another-custody-policy",
+    "recorded-inspection-lost-response-requires-the-original-dispatch-revision",
+    "recorded-inspection-lost-response-requires-consistent-dispatch-status",
+    "recorded-inspection-coordinator-withholds-output-on-dispatch-mismatch",
     "recorded-inspection-refuses-a-consistent-receipt-for-different-payment",
     "recorded-inspection-refuses-a-consistent-receipt-for-different-offer-version",
     "recorded-inspection-refuses-a-consistent-receipt-for-different-cost-policy",
@@ -289,7 +295,7 @@ run_linux_behavior_suite() {
 run_required_linux_behavior() {
   run_linux_behavior_suite acceptance 40 G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA
   run_linux_behavior_suite ledger 32 G1_LINUX_LEDGER_ACCEPTANCE_DATA
-  run_linux_behavior_suite recorded-result 42 G1_G2_RECORDED_RESULT_INSPECTION_DATA
+  run_linux_behavior_suite recorded-result 48 G1_G2_RECORDED_RESULT_INSPECTION_DATA
   run_linux_behavior_suite budget 29 G1_LINUX_SPENDING_ACCEPTANCE_DATA
   run_linux_behavior_suite signer 37 G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA
   run_linux_behavior_suite provider 37 G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA
