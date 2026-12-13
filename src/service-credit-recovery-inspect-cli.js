@@ -99,6 +99,7 @@ async function inspectCaptured(manifest, proof, serializedCheckpoint, requireOpe
   requireServiceCreditRecoveryOpeningReceipt(requireOpening(), 'MODULES');
   const { ServiceCreditSqliteStore } = await import('./service-credit-sqlite-store.js');
   const OPEN_RECORDED_BACKEND = ServiceCreditSqliteStore.openExistingReadOnly;
+  const READ_FUNDING = ServiceCreditSqliteStore.prototype.getStoppedFundingSnapshot;
   requireServiceCreditRecoveryOpeningReceipt(requireOpening(), 'MODULES');
   const { openServiceCreditCustodiedSqliteBackendRecoveryClientV6,
     openServiceCreditCustodiedSqliteBackendRecordedResultClientV6 } = await import('./service-credit-custodied-backend-recovery-client.js');
@@ -108,6 +109,9 @@ async function inspectCaptured(manifest, proof, serializedCheckpoint, requireOpe
     : openServiceCreditCustodiedSqliteBackendRecoveryClientV6;
   // The inspection owner checks the receipt immediately before each opener.
   const ports = FREEZE({
+    ...(recorded ? { readFunding: FREEZE(function readFunding(store, grantId, paymentHash) {
+      return APPLY(READ_FUNDING, store, [grantId, paymentHash]);
+    }) } : {}),
     openBackend: FREEZE(function openExistingBackend(c) {
       const opener = recorded ? OPEN_RECORDED_BACKEND : OPEN_BACKEND;
       return APPLY(opener, ServiceCreditSqliteStore, [{ databasePath: c.backendDatabasePath, allowedRoot: c.allowedRoot,

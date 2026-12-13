@@ -526,6 +526,62 @@ test('stopped history separates payments and identical request IDs across holder
   } finally { reader.close(); }
 });
 
+test('stopped funding snapshot keeps the original payment, offer and execution revision together', async t => {
+  const { issued, issuedActivation, payment } = await issuedLedgerFixture(820n);
+  const model = new InMemoryServiceCreditModel({ now: () => issuedActivation.expiresAt - 1, deriveCost });
+  model.registerOffer(issued.offer);
+  model.registerOffer({ ...issued.offer, offerVersion: 2, costPolicyId: 'different.price' });
+  const { grantId } = model.activateGrantFromTrustedRecord(issuedActivation);
+  model.revokeGrant({ grantId });
+  const state = model.exportState();
+  const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
+  const trace = useDatabase({ state, revision: 47 });
+  const reader = Store.openExistingReadOnly(configuration('recorded-funding', 820n));
+  const read = () => reader.getStoppedFundingSnapshot(grantId, payment.paymentHash);
+  try {
+    const snapshot = read();
+    assert.deepEqual(snapshot, { revision: 47, grant: state.grants[0], offer: issued.offer });
+    assert.equal(snapshot.grant.lifecycle, 'REVOKED');
+    assert.ok(Object.isFrozen(snapshot) && Object.isFrozen(snapshot.grant.activation) && Object.isFrozen(snapshot.offer));
+    assert.equal(reader.getStoppedFundingSnapshot(grantId, '2'.repeat(64)), null);
+    assert.equal(reader.getStoppedFundingSnapshot('grant_' + '3'.repeat(64), payment.paymentHash), null);
+    assert.equal(restores.callCount(), 1);
+    assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+    assert.deepEqual(trace.slice(-2), ['BEGIN', 'COMMIT']);
+  } finally { reader.close(); }
+  assert.throws(read, { code: 'SERVICE_CREDIT_STORE_CLOSED' });
+});
+
+test('funding snapshot refuses a writer or malformed payment before opening a transaction', () => {
+  const grantId = 'grant_' + '3'.repeat(64), hash = '4'.repeat(64);
+  for (const readOnly of [false, true]) {
+    const trace = useDatabase({ readOnly });
+    const config = configuration('funding-input-' + readOnly, readOnly ? 821n : 822n);
+    const store = readOnly ? Store.openExistingReadOnly(config) : Store.openExisting(config);
+    const start = trace.length;
+    try {
+      const bad = [[grantId, hash + '\n'], [grantId, null], [grantId], [grantId, hash, null], ['other', hash]];
+      if (!readOnly) bad.push([grantId, hash]);
+      for (const args of bad) assert.throws(() => store.getStoppedFundingSnapshot(...args),
+        { code: 'SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT' });
+      assert.equal(trace.length, start);
+    } finally { store.close(); }
+  }
+});
+
+test('stopped funding lookup refuses a changed row before reporting even a missing payment', () => {
+  const row = {};
+  const trace = useDatabase({ row });
+  const reader = Store.openExistingReadOnly(configuration('funding-change', 823n));
+  try {
+    row.envelope += ' ';
+    assert.throws(() => reader.getStoppedFundingSnapshot('grant_' + '3'.repeat(64), '4'.repeat(64)),
+      { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    assert.deepEqual(trace.slice(-2), ['BEGIN', 'ROLLBACK']);
+    assert.throws(() => reader.load(), quarantined);
+  } finally { reader.close(); }
+});
+
 test('stopped key errors follow the model contract and never mask a failed read commit', () => {
   let getters = 0;
   const bad = [

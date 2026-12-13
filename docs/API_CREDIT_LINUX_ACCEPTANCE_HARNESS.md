@@ -171,7 +171,7 @@ the handle even if the revision number is unchanged. Closing the handle
 drops the view. Writable connections continue to read the current revision.
 
 The stopped reader indexes grants by transaction and activations by ID.
-It compares the full original funding identity before returning a grant.
+The original funding query compares the full identity before returning a grant.
 It searches sorted offers by ID and numeric version and requests by grant
 and request ID. On both read-only and writable handles, a successful
 request linked to an issued receipt must pass the same receipt check
@@ -519,8 +519,18 @@ not a SIGNER-RESPONSE-LOSS result. No signer-response-loss or interruption
 cutpoint has been run, and no new signature is produced by either probe.
 
 The next application process uses only `--recorded-result-fd`
-and `--output-fd`; it receives no credential or service-command input. Its
+and `--output-fd`. It receives no credential or service-command input. Its
 same-original cached response must match the selected first response exactly.
+Before returning a cache hit, the owner reads the selected grant and offer
+from the same stopped provider handle. This additional deferred read checks
+the full row fingerprint and must match the receipt revision. It selects by
+both the independent payment hash and the original grant ID, then rebuilds
+the funding commitment against the payer's retained challenge. Changes to
+the offer, authority, holder, amount, units or expiry prevent output even
+when the provider receipt is internally consistent. The same check applies
+when the local response is missing. A revoked grant can still describe an
+earlier result. This comparison neither grants service authority nor verifies
+chain inclusion. The two stores still have separate read transactions.
 Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete
 provider-and-spending observation after recovery. After both application
