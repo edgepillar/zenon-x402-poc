@@ -777,9 +777,9 @@ planners reject larger settings even if the provider could accept them
 alone. These checks use only declared values. The full recovery decoder
 and managed file checks remain required.
 
-The grant plan and combined preparation require three distinct unprivileged
-loopback ports for buyer reads, provider reads and HTTPS. Both check the
-provider budget of at least 109 request starts and 109 connection starts,
+The grant, request, RPC and combined preparations require three distinct
+unprivileged loopback ports for buyer reads, provider reads and HTTPS.
+They require at least 109 request starts and 109 connection starts,
 including the three probes. At the start and end of grant projection the
 purchase must have strictly more time left than the funding deadline plus
 the 1050 ms service pause. This is a minimum. The runner checks the clock
@@ -818,10 +818,18 @@ string is the exact bodyless POST request descriptor for the corresponding
 `originalRequestJson`. Preserve the field order inside each string. Sorting
 the nested keys changes the wire bytes. Do not append replay or close here.
 
-A grant mismatch or insufficient configured state capacity produces no
-requests. The projection estimates serialized state only. This step accepts
-no proofs or credentials. It cannot issue a grant, authorize service, check
-proof-dependent transport limits or measure physical storage.
+The result also reports `buyerServiceBytes` for 100 originals, one exact
+replay and close. The `input` and `output` totals include line feeds.
+`longestLine` excludes the line feed. Close has no reply. The planner
+counts the encoded widths of a 32-byte public key and a 64-byte signature
+without creating either. Add the actual four funding command and reply
+sizes to the corresponding totals when sizing the buyer channel.
+
+A grant mismatch, insufficient provider state capacity or a buyer channel
+that cannot fit even the service frames and mandatory challenge text
+produces no requests. The complete transcript still checks the funding
+frames and actual proof headers. This step accepts no proofs or credentials.
+It cannot issue a grant, authorize service or measure physical storage.
 
 ## Prepare the buyer transcript
 

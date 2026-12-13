@@ -129,14 +129,14 @@ function selectCompactProvider(providerProfile, buyer) {
         store.databasePath === databasePath + suffix || databasePath === store.databasePath + suffix)) {
     fail('RECOVERY_STORAGE');
   }
+  requireLinuxCleanRunLimits(buyer, provider);
   return { provider, origin };
 }
 
 export function captureLinuxGrantSelection(input) {
   if (arguments.length !== 1) fail();
   const { buyer, providerProfile, originalFunding, inclusion } = captureApiCreditLinuxGrantInputs(input);
-  const { provider } = selectCompactProvider(providerProfile, buyer);
-  requireLinuxCleanRunLimits(buyer, provider);
+  selectCompactProvider(providerProfile, buyer);
   return F({ buyer, originalFunding, inclusion });
 }
 

@@ -3,7 +3,8 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { decodeBuyerApiCreditCommand, encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
+import { captureBuyerApiCreditCommandLimits, decodeBuyerApiCreditCommand,
+  encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { snapshotOriginalServiceRequestCustodyKey } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
@@ -135,6 +136,55 @@ export function captureApiCreditLinuxRpcInputs(input) {
   }
 }
 
+function serviceId(index) { return 'g1-service.' + (index + 1); }
+const REPLAY_ID = 'g1-replay';
+function closeLine(limit) {
+  return encodeBuyerApiCreditCommand({ version: 1, id: 'g1-close', operation: 'close', input: {} }, limit);
+}
+function receiptLine(command, replayed, limit) {
+  return encodeBuyerApiCreditCommandResult(command, F({
+    apiCreditServiceResultVersion: 1,
+    grantId: command.input.grantId, requestId: command.input.requestId,
+    responseJson: canonicalJson({ ok: true, resultCode: EXECUTION_RECEIPT_TEMPLATE }),
+    resultCode: EXECUTION_RECEIPT_TEMPLATE, replayed, newDispatchRequested: !replayed,
+    source: 'LOCAL_RECORDED_RESPONSE', authority: 'NONE', serviceDelivery: 'NOT_ESTABLISHED',
+  }), limit);
+}
+
+// Both inputs come from the decoded grant and request plans. Base64url
+// adds no JSON escapes. Leave the authorization field empty in the codec
+// and account for the two fixed widths without constructing a proof.
+export function projectLinuxBuyerServiceBytes(buyer, requests) {
+  const { maxLineBytes, maxInputBytes, maxOutputBytes } = captureBuyerApiCreditCommandLimits(buyer.limits);
+  const serviceResourceUrl = buyer.configuration.storeOptions.custodyPolicy.serviceResourceUrl;
+  const encodedLength = bytes => Math.ceil(bytes * 4 / 3);
+  let input = Buffer.byteLength(closeLine(maxLineBytes)), output = 0, longestLine = input - 1;
+  function count(request, id, replayed) {
+    const { grantId, requestId, maxCostUnits } = request;
+    const proofBytes = Buffer.byteLength(canonicalJson({ grantId, maxCostUnits, proofVersion: 1,
+      publicKey: '', requestId, signature: '' })) + encodedLength(32) + encodedLength(64);
+    const headerBytes = 'ServiceCredit '.length + encodedLength(proofBytes);
+    const command = { version: 1, id, operation: 'submitService', input: {
+      grantId, requestId, originalRequestJson: JSON.stringify(request), originalBodyBase64: '',
+      serviceResourceUrl, authorizationHeader: '',
+    } };
+    const sent = Buffer.byteLength(encodeBuyerApiCreditCommand(command, maxLineBytes)) + headerBytes;
+    const received = Buffer.byteLength(receiptLine(command, replayed, maxLineBytes));
+    input += sent;
+    output += received;
+    longestLine = Math.max(longestLine, sent - 1, received - 1);
+  }
+  requests.forEach((request, i) => count(request, serviceId(i), false));
+  count(requests[0], REPLAY_ID, true);
+  // The challenge alone occurs in prepare and handoff, and in the prepare
+  // reply. The full four funding frames still need independent admission.
+  const challenge = Buffer.byteLength(buyer.paymentRequiredHeader);
+  if (longestLine > maxLineBytes || input + 2 * challenge >= maxInputBytes || output + challenge >= maxOutputBytes) {
+    throw new TypeError('FIXTURE_BUYER_CHANNEL_CAPACITY');
+  }
+  return F({ input, output, longestLine });
+}
+
 /** Assemble the clean G1 receipt transcript from independently supplied
  * funding frames, recovery template and exactly 100 existing request/proof
  * pairs. Receipt placeholders select the wire shape, never a result. */
@@ -154,22 +204,14 @@ export function buildApiCreditLinuxBuyerTranscript(input) {
     const service = originals.map((original, index) => {
       shape(original, ['originalRequestJson', 'authorizationHeader']);
       return captureApiCreditServiceCommand({
-        ...original, id: 'g1-service.' + (index + 1), serviceResourceUrl: bootstrap.product.serviceResourceUrl, maxLineBytes,
+        ...original, id: serviceId(index), serviceResourceUrl: bootstrap.product.serviceResourceUrl, maxLineBytes,
       });
     });
-    const replay = captureApiCreditServiceReplayCommand(service[0], 'g1-replay');
+    const replay = captureApiCreditServiceReplayCommand(service[0], REPLAY_ID);
     const ordered = [...service, replay];
-    const close = encodeBuyerApiCreditCommand({ version: 1, id: 'g1-close', operation: 'close', input: {} }, maxLineBytes);
-    const commands = fundingCommands + ordered.map(command => command.line).join('') + close;
-    const responseJson = canonicalJson({ ok: true, resultCode: EXECUTION_RECEIPT_TEMPLATE });
+    const commands = fundingCommands + ordered.map(command => command.line).join('') + closeLine(maxLineBytes);
     const runReplies = fundingReplies + ordered.map(({ command }) =>
-      encodeBuyerApiCreditCommandResult(command, F({
-        apiCreditServiceResultVersion: 1,
-        grantId: command.input.grantId, requestId: command.input.requestId,
-        responseJson, resultCode: EXECUTION_RECEIPT_TEMPLATE,
-        replayed: command === replay.command, newDispatchRequested: command !== replay.command,
-        source: 'LOCAL_RECORDED_RESPONSE', authority: 'NONE', serviceDelivery: 'NOT_ESTABLISHED',
-      }), maxLineBytes)).join('');
+      receiptLine(command, command === replay.command, maxLineBytes)).join('');
     const summary = captureApiCreditLinuxAcceptanceFixture({ runProfile, commands, runReplies, recoveryProfile, recoveryReply });
     const { commands: commandsPin, runReplies: runRepliesPin } = summary.inputPins;
     return F({ commands, runReplies, fixturePins: F({ commands: commandsPin, runReplies: runRepliesPin }) });

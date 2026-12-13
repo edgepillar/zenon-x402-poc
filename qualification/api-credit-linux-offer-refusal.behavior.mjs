@@ -242,15 +242,39 @@ function requestPlanFor(serviceOriginals) {
  return { selectedGrantId: CLEAN_GRANT, originals };
 }
 
-async function checkRequestPlan(initial, serviceOriginals) {
+async function checkRequestPlan(initial, serviceOriginals, built) {
  const plan = requestPlanFor(serviceOriginals);
  const input = { ...initial, requestPlan: canonicalJson(plan) };
  const expected = JSON.parse(serviceOriginals).map(row => row.originalRequestJson);
- // The combined buyer and provider codecs independently consume these bytes.
+ // Measure the actual transcript independently. The DATA fixture uses
+ // short invalid strings, so adjust only their encoded widths in the total.
+ const sent = built.commands.trimEnd().split('\n').slice(4).map(line => {
+  const { operation, input } = JSON.parse(line);
+  if (operation === 'close') return Buffer.byteLength(line);
+  const prefix = 'ServiceCredit '.length;
+  const proof = Buffer.from(input.authorizationHeader.slice(prefix), 'base64url');
+  const { publicKey, signature } = JSON.parse(proof);
+  const width = proof.length - publicKey.length - signature.length + 43 + 86;
+  return Buffer.byteLength(line) - input.authorizationHeader.length + prefix + Math.ceil(width * 4 / 3);
+ });
+ const received = built.runReplies.trimEnd().split('\n').slice(4).map(line => Buffer.byteLength(line));
+ const total = rows => rows.reduce((sum, bytes) => sum + bytes + 1, 0);
+ const buyerServiceBytes = { input: total(sent), output: total(received), longestLine: Math.max(...sent, ...received) };
+ assert.equal(sent.length, 102);
+ assert.equal(received.length, 101);
  assert.deepEqual(await planLinuxCleanRequests(input), {
-  predictedGrantId: CLEAN_GRANT, minimumProviderStateBytes: 169239, originalRequests: expected,
+  predictedGrantId: CLEAN_GRANT, minimumProviderStateBytes: 169239, buyerServiceBytes, originalRequests: expected,
   authority: 'NONE', grantActivation: 'NOT_ESTABLISHED',
  });
+ const challenge = Buffer.byteLength(JSON.parse(initial.runProfile).paymentRequiredHeader);
+ for (const limits of [
+  { maxInputBytes: buyerServiceBytes.input + 2 * challenge },
+  { maxOutputBytes: buyerServiceBytes.output + challenge },
+ ]) {
+  const limited = { ...input };
+  edit(limited, 'runProfile', b => { b.limits = { maxLineBytes: 8000, ...limits }; });
+  await assert.rejects(planLinuxCleanRequests(limited), /FIXTURE_BUYER_CHANNEL_CAPACITY/u);
+ }
  const changed = structuredClone(plan);
  changed.originals.reverse();
  changed.originals[0].maxCostUnits = 7;
@@ -318,6 +342,7 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
   p.transport.limits.maxRequestStarts = p.transport.limits.maxConnectionStarts = 109;
  });
  assert.equal((await planLinuxCleanGrant(exact)).predictedGrantId, CLEAN_GRANT);
+ assert.equal((await prepareLinuxRpcFixture({ ...compact, providerProfile: exact.providerProfile })).rpcFixture, rpc);
  const fundingMs = buyer.configuration.fundingOptions.deadlineMs;
  const expiry = JSON.parse(buyer.purchaseExpectationJson).terms.expiresAt;
  const cutoff = expiry - fundingMs - 1050;
@@ -328,10 +353,10 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
  assert.notEqual((await planLinuxCleanGrant({ ...initial, inclusion: canonicalJson(moved) })).predictedGrantId, CLEAN_GRANT);
  await assert.rejects(planLinuxCleanGrant({ ...initial, originalFunding: canonicalJson({ ...originalFunding,
   paymentIntentDigest: 'sha256:' + '0'.repeat(64) }) }));
- await checkRequestPlan(initial, serviceOriginals);
  const assembled = await prepareLinuxCleanFixtures(inputs);
  const built = buildApiCreditLinuxBuyerTranscript({ runProfile: inputs.runProfile, fundingCommands, fundingReplies,
   serviceOriginals, recoveryProfile: inputs.recoveryProfile, recoveryReply: inputs.recoveryReply });
+ await checkRequestPlan(initial, serviceOriginals, built);
  const retained = { ...profiles,
   commands: built.commands, runReplies: built.runReplies, rpcFixture: rpc };
  const fixturePins = {};
@@ -453,6 +478,7 @@ check('linux-clean-rpc-selection-refuses-wrong-ports-and-unused-or-reordered-rea
   const candidate = { ...initial };
   edit(candidate, field, change);
   await assert.rejects(planLinuxCleanGrant(candidate));
+  await assert.rejects(prepareLinuxRpcFixture({ ...compact, [field]: candidate[field] }));
   await assert.rejects(prepareLinuxCleanFixtures({ ...inputs, [field]: candidate[field] }));
  }
  // The prior fixture has consistent buyer, service and recovery IDs from
