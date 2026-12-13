@@ -105,6 +105,11 @@ no result. Inspection leaves the grant counters unchanged and grants no
 authority for payment or service dispatch. See the [operator contract](API_CREDIT_OPERATOR_CLI.md#recorded-execution-identity-binding)
 for the request and charge checks.
 
+Use the [offline service comparison](API_CREDIT_FUNDING_INSPECTION.md#compare-service-results-for-one-recorded-grant)
+to review up to 100 selected inspections with the original purchase and
+grant balances. Retain the request order separately. The summary omits
+identifiers, response bodies and result codes.
+
 ### Which execution produced the receipt?
 
 For `execution-receipt-unit-v1`, the store selects the original offer ID and

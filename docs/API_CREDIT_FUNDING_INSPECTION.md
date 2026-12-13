@@ -111,6 +111,56 @@ Keep the provider's [separate expiry history](EXPIRED_FUNDING_HISTORY.md)
 for that question. This tool preserves the spending reservation and cannot
 authorize a retry, release, service dispatch or compensation.
 
+## Compare service results for one recorded grant
+
+For a purchase with a recorded grant, add `--service-history` to the same
+offline command. Supply the three funding lines above, then a private
+selection line and one complete [recorded-result inspection](API_CREDIT_RECORDED_SERVICE_RESULTS.md#reading-an-inspection-result)
+per request. Close standard input after the final LF.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src src/api-credit-compare-funding-history.js --service-history
+```
+
+The fourth line uses this shape. The example contains placeholders.
+
+```json
+{"grantId":"example.grant","requests":[{"requestId":"example.first","resultCode":null}],"serviceHistoryVersion":1}
+```
+
+Build the list from the independently retained grant and 1 to 100 distinct
+original request IDs. Supply the retained result code for each request, or
+`null` when no code was retained. Do not fill gaps from the inspections.
+Use canonical JSON on every line. The list allows 32768 bytes including LF.
+Each following line allows 4096 bytes plus LF and must contain the complete
+`--recorded-result-fd` output for the next selected request. A missing grant,
+wrong order, extra field, conflicting code or incomplete input withholds
+the entire report. Keep these inputs and the summary private.
+
+`serviceHistory.observations` identifies each request by its one-based
+position. The original client status, backend status and reconciliation flag
+stay separate. `MATCHED` compares a supplied result code with the cache.
+`NOT_CONFIRMED` means a supplied code had no cache result to compare.
+`NOT_SUPPLIED` means the list contained no code for that request.
+`localResponses` counts matching local and backend results. `cacheOnly`
+counts successes without a local response. `noResult` includes inspections
+that skipped the backend because the local original was missing.
+
+For `execution-receipt-unit-v1`, each supplied or observed code must have
+the SHA-256 receipt format and belong to only one selected request.
+`consumptionComparison` compares distinct cached successes with the grant's
+consumed units. It reports `EQUAL_COUNTS`, `MORE_CONSUMED_UNITS` or
+`MORE_CACHED_SUCCESSES`. Other policies report `NOT_COMPARABLE`.
+For example, 99 local responses and one cache-only result can match 100
+consumed units while the last request still requires reconciliation.
+
+The inspection output omits the execution ID and payment hash. The offline
+join uses grant and request IDs and cannot independently rederive a receipt,
+verify the original inspection's payment pins or assign a debit to a request.
+The inputs can cover a subset or come from different points in time.
+Even equal counts cannot establish completeness, delivery or permission
+to retry. Keep all unresolved requests and held units for reconciliation.
+
 ## Qualification boundary
 
 DATA controls execute the actual argument/profile codecs, funding snapshot
