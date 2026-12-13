@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 46 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 6 |
+| Paired payer and provider history | 7 |
 | Buyer response provenance | 40 |
 | Budget | 29 |
 | Signer history | 37 |
@@ -164,7 +164,7 @@ can also read its selected test file and the summary reporter.
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
-| Payer history and recovery | 5 | 117 |
+| Payer history and recovery | 5 | 118 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 163 |
 | Service ledger, provider admission and execution recovery | 4 | 98 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
@@ -757,8 +757,8 @@ establish this check.
 During a transaction, each payer custody scan links validated originals,
 dispatch intents and responses by grant ID and request ID. The link table
 holds at most the policy's request limit and lasts for one validation.
-Every scan rebuilds the bindings and compares the stored envelopes. Reads
-outside a transaction still fetch the referenced rows individually.
+A full scan rebuilds the bindings and compares the stored envelopes.
+Reads outside a transaction still fetch the referenced rows individually.
 
 At the start of each scan the reader checks the stored policy against
 the configured policy and validates the canonical service and funding
@@ -775,14 +775,30 @@ intent. A changed or missing record still withholds the history.
 
 The [memory tests](../test/payer-recovery-ownership.test.mjs) cover 100
 requests under one grant and under two grants with repeated request IDs.
-In each full history read the two funding headers and the policy are each
-hashed once. The reader still computes 100 original checksums, 100 intent
-checksums and 100 response checksums. The same counts apply when an open
-reader selects a quarantine, a recovery snapshot or a submission snapshot
-from the two-grant fixture. A separate four-request case verifies rollback
-when the stored policy changes between reads on one handle. The counters
-cover selected digest domains. SQLite latency and lock contention require
-a native run.
+Each full history read hashes the two funding headers and the policy once.
+The stopped V6 result reader fully validates its opening snapshot. Each
+later transaction checks both headers, the policy, the owner and the
+checkpoint. It compares a digest of all four ordered tables with the
+opening digest before releasing a result. The digest covers the table tag,
+both IDs where present, the original funding fields and each envelope.
+Text fields use a length prefix and UTF-16 code units. The funding
+singleton must equal the integer one wherever present.
+
+The table counts checksums rebuilt per record type in the two-grant
+fixture. Each operation still scans all four tables, including other
+grants. A changed row causes rollback and quarantines the handle even
+when the requested key is absent.
+
+| Stopped reader operation | Originals | Intents | Responses |
+| --- | ---: | ---: | ---: |
+| Open, list keys or read a submission snapshot | 100 | 100 | 100 |
+| Read a completed request by grant and request ID | 1 | 1 | 1 |
+| Read funding, select a grant quarantine or miss a request | 0 | 0 | 0 |
+
+A separate four-request case verifies rollback when the stored policy
+changes between reads on one handle. The counters cover selected digest
+domains. They omit the cost of hashing the tables. SQLite latency and
+lock contention require a native run.
 
 V6 writers check the committed owner epoch and custody rows in a fresh
 read transaction after opening. A writer or inspector reading a request,
@@ -990,8 +1006,11 @@ runs both stores over memory ports. It writes originals, intents and any
 observed responses through the V6 payer store before opening the read-only
 client. The provider reads the receipt and funding on one handle.
 The suite retrieves a matching result, a result without a local response
-and the first result after 100 requests have consumed the grant. It
-withholds output for a different amount, a changed provider revision or
+and the first result after 100 requests have consumed the grant. It also
+retains 100 intents and only the first 99 responses. The last result comes
+from the provider cache alone and still requires client reconciliation.
+Neither store changes and the reader cannot submit a replacement.
+The suite withholds output for a different amount, a changed provider revision or
 a payer response that disappears between reads. The offline driver runs
 the suite with Node's SQLite support disabled. Grant activation, proof
 verification and transport remain declared. No physical store is opened.

@@ -55,13 +55,15 @@ const serviceKey = { grantId: 'grant.0', requestId: 'item.000' };
 const boundaries = trace => trace.filter(sql => ['BEGIN', 'BEGIN IMMEDIATE', 'COMMIT', 'ROLLBACK'].includes(sql));
 const corrupt = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT' };
 
-test('V6 hashes each funding header and policy once per scan and each linked record once', async () => {
+test('V6 checks both funding headers on every scan and rebuilds only the needed stopped records', async () => {
   const selection = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
   const { readHistory, readOnly, writer, counts } = await payerRecoveryFixture(selection, { countDigests: true });
-  function verifyScan(read) {
+  function verifyScan(read, linked = 100) {
     for (const key of Object.keys(counts)) counts[key] = 0;
-    read();
-    assert.deepEqual(counts, { challenge: 1, payment: 1, policy: 1, original: 100, intent: 100, response: 100 });
+    const result = read();
+    assert.deepEqual(counts, { challenge: 1, payment: 1, policy: Number(linked > 0),
+      original: linked, intent: linked, response: linked });
+    return result;
   }
   for (const grants of [1, 2]) {
     const { rows, expected } = populateHistory(selection, 100, grants);
@@ -74,10 +76,18 @@ test('V6 hashes each funding header and policy once per scan and each linked rec
   try {
     for (const grantId of ['grant.2', 'grant.3']) owner.latchOriginalRequestCustodyQuarantine({ grantId });
   } finally { owner.close(); }
-  const reader = readOnly(selection);
+  const reader = verifyScan(() => readOnly(selection));
   try {
-    verifyScan(() => assert.equal(reader.getOriginalRequestCustodyQuarantine({ grantId: 'grant.3' }).grantId, 'grant.3'));
-    verifyScan(() => assert.equal(reader.getOriginalRecoverySnapshotV6(serviceKey).responseObservation.resultCode, 'result.0'));
+    verifyScan(() => assert.equal(reader.load().status, 'BOUND'), 0);
+    verifyScan(() => assert.equal(reader.getOriginalRequestCustodyQuarantine({ grantId: 'grant.3' }).grantId, 'grant.3'), 0);
+    verifyScan(() => assert.equal(reader.getOriginalRecoverySnapshotV6(serviceKey).responseObservation.resultCode, 'result.0'), 1);
+    verifyScan(() => assert.equal(reader.getOriginalRecoverySnapshotV6({
+      ...serviceKey, grantId: 'grant.1',
+    }).responseObservation.resultCode, 'result.50'), 1);
+    verifyScan(() => assert.equal(reader.getOriginalRecoverySnapshotV6({
+      ...serviceKey, requestId: 'missing',
+    }).original, null), 0);
+    verifyScan(() => assert.equal(reader.listOriginalRequestKeys().length, 100));
     verifyScan(() => assert.equal(reader.getOriginalSubmissionSnapshotV6(serviceKey).atCapacity, true));
     rows.payer_recovery_state[0].payment_digest = 'sha256:' + 'a'.repeat(64);
     assert.throws(() => reader.load(), corrupt);

@@ -22,7 +22,7 @@ async function retainHistory(fixture, lostResponse) {
         ...key, originalRequestJson, originalBodyBase64, serviceResourceUrl,
       }), original);
       assert.deepEqual(writer.fenceOriginalDispatchIntent(key), dispatchIntent);
-      if (!lostResponse) {
+      if (!lostResponse || grantId !== fixture.key.grantId || requestId !== fixture.key.requestId) {
         assert.deepEqual(writer.recordOriginalResponseObservation({
           ...key, responseJson: responseObservation.responseJson,
         }), responseObservation);
@@ -36,16 +36,18 @@ async function retainHistory(fixture, lostResponse) {
 
 const cases = [];
 for (const scenario of ['matched', 'lost response', 'different amount', 'receipt revision changed',
-  'first result after 100 requests', 'payer response disappeared']) {
+  'first result after 100 requests', 'last response lost after 100 requests', 'payer response disappeared']) {
   const row = {};
-  const fullGrant = scenario === 'first result after 100 requests';
-  const lost = scenario === 'lost response';
+  const lastLost = scenario === 'last response lost after 100 requests';
+  const fullGrant = lastLost || scenario === 'first result after 100 requests';
+  const lost = lastLost || scenario === 'lost response';
   const missingResponse = lost || scenario === 'different amount' || scenario === 'receipt revision changed';
   const changedPayer = scenario === 'payer response disappeared';
   const changedProvider = scenario === 'receipt revision changed';
   let payer;
   const fixture = await resultInspectionFixture({
     fullGrant,
+    selectLast: lastLost,
     missingResponse,
     editProvider({ activation }) {
       if (scenario === 'different amount') activation.amount = '6';
@@ -106,6 +108,10 @@ for (const scenario of ['matched', 'lost response', 'different amount', 'receipt
     assert.equal(response.source, lost ? 'BACKEND_CACHE' : 'LOCAL_RESPONSE_AND_BACKEND_CACHE');
     assert.equal(response.responseJson, lost ? null : fixture.local.responseObservation.responseJson);
     assert.deepEqual(response.cachedResult, fixture.model.getRequest(fixture.key).cachedResult);
+    if (lastLost) {
+      assert.equal(fixture.key.requestId, 'item.99');
+      assert.equal(response.cachedResult.resultCode, 'api.item.99');
+    }
     assert.equal(response.status, 'CLIENT_RECONCILIATION_REQUIRED');
     assert.equal(response.localReconciliationRequired, true);
     assert.equal(response.authority, 'NONE');
@@ -138,7 +144,11 @@ for (const scenario of ['matched', 'lost response', 'different amount', 'receipt
     assert.deepEqual([fixture.originalCounts.funding, fixture.originalCounts.grants, fixture.originalCounts.executions],
       [1, 1, 100]);
     assert.deepEqual([grant.consumedUnits, grant.heldUnits, grant.availableUnits], [100, 0, 0]);
-    assert.equal(payer.rows.original_response_observations.length, 100);
+    assert.equal(payer.rows.original_service_requests.length, 100);
+    assert.equal(payer.rows.original_dispatch_intents.length, 100);
+    assert.equal(payer.rows.original_response_observations.length, lastLost ? 99 : 100);
+    assert.equal(payer.rows.original_response_observations.some(row =>
+      row.grant_id === fixture.key.grantId && row.request_id === fixture.key.requestId), !lastLost);
   }
   cases.push({ id: scenario, status: 'PASS' });
 }
