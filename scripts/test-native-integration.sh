@@ -2,11 +2,35 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {test [NODE_OPTIONS] FILE...|sqlite-store|contention-smoke|contention|recovery-contracts|demos}' >&2
+  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {source-tree|test [NODE_OPTIONS] FILE...|sqlite-store|durable|contention-smoke|contention|recovery-contracts|linux-behavior|demos}' >&2
   exit 2
 }
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+verify_source_tree() {
+  local parents
+  if [[ $(git rev-parse HEAD) != "${SOURCE_REVISION:?}" ]]; then
+    printf '%s\n' 'The checkout does not match the selected integration revision.' >&2
+    return 1
+  fi
+  if [[ ${VERIFY_PR_PARENTS:?} == true ]]; then
+    if [[ ! ${PR_BASE_REVISION:-} =~ ^[0-9a-f]{40}$ || ! ${PR_HEAD_REVISION:-} =~ ^[0-9a-f]{40}$ ]]; then
+      printf '%s\n' 'Automatic PR integration requires both event revision IDs.' >&2
+      return 1
+    fi
+    # Read raw headers because shallow Git history omits the merge parents.
+    parents=$(git cat-file commit "$SOURCE_REVISION" | awk '/^$/ { body=1 } !body && /^parent / { print $2 }')
+    if [[ $parents != "$PR_BASE_REVISION"$'\n'"$PR_HEAD_REVISION" ]]; then
+      printf '%s\n' 'The integration revision does not merge the event base and head.' >&2
+      return 1
+    fi
+  elif [[ $VERIFY_PR_PARENTS != false ]]; then
+    printf '%s\n' 'The integration source verification mode must be true or false.' >&2
+    return 1
+  fi
+  git rev-parse 'HEAD^{tree}'
+}
 
 run_required_demo() {
   local entry=$1
@@ -138,39 +162,164 @@ run_required_tests() {
   '
 }
 
+run_durable_suite() {
+  printf 'Durable integration suite %s\n' "$2"
+  run_required_tests stream "$1" "$2"
+}
+
+run_required_durable() {
+  # The TAP summary includes nested cases. Keep each file in its own report.
+  run_durable_suite 71 test/service-credit-durable-execution-owner.test.js
+  run_durable_suite 17 test/service-credit-durable-http-session.test.js
+  run_durable_suite 18 test/service-credit-durable-http-integration.test.js
+  run_durable_suite 48 test/service-credit-durable-loopback-demo.test.js
+  run_durable_suite 24 test/service-credit-durable-local-load-pilot.test.js
+  run_durable_suite 27 test/service-credit-local-benchmark.test.js
+}
+
+run_recovery_suite() {
+  printf 'Recovery contract suite %s\n' "$2"
+  run_required_tests stream "$1" --no-experimental-sqlite --test-isolation=none "$2"
+}
+
 run_required_recovery_contracts() {
-  local suite transcript
   python3 -I -S -B -c '
 import sys
 
 if sys.version_info < (3, 10):
     sys.exit("The simulated transcript requires Python 3.10 or later.")
 '
-  # Each suite gets its own process for its module hooks and mocked ports.
-  for suite in \
-    test/payer-v6-read-only-ownership.test.mjs \
-    test/service-credit-sqlite-read-only-ownership.test.mjs \
-    test/zenon-funding-intake-official-read.test.mjs \
-    test/original-funding-spending-inspection-transaction.test.mjs \
-    test/service-credit-execution-preparation-owner.test.mjs \
-    test/funding-spv-commitment-expectations.test.js; do
-    printf 'Recovery contract suite %s\n' "$suite"
-    run_required_tests stream 1 --no-experimental-sqlite --test-isolation=none "$suite"
-  done
+  # Isolate module hooks and require each suite to meet its own minimum.
+  run_recovery_suite 3 test/sqlite-database-open-state.test.mjs
+  run_recovery_suite 102 test/payer-v6-read-only-ownership.test.mjs
+  run_recovery_suite 62 test/service-credit-sqlite-read-only-ownership.test.mjs
+  run_recovery_suite 18 test/zenon-funding-intake-official-read.test.mjs
+  run_recovery_suite 14 test/original-funding-spending-inspection-transaction.test.mjs
+  run_recovery_suite 21 test/buyer-command-outcome.test.mjs
+  run_recovery_suite 15 test/service-credit-execution-preparation-owner.test.mjs
+  run_recovery_suite 71 test/funding-spv-commitment-expectations.test.js
 
-  transcript=$(python3 -I -S -B qualification/api-credit-linux-acceptance-exchange.behavior.py)
+  python3 -I -S -B qualification/api-credit-linux-acceptance-exchange.behavior.py |
+    check_behavior_receipt exchange 74 SIMULATED_TRANSCRIPT
+}
+
+check_behavior_receipt() {
+  # Summarize validated stdout only. pipefail also checks the producer exit.
   python3 -I -S -B -c '
 import json
 import sys
 
-receipt = json.load(sys.stdin)
-if (type(receipt) is not dict or set(receipt) != {"scope", "cases", "passed", "nativeExecutions"}
-    or receipt["scope"] != "SIMULATED_TRANSCRIPT" or receipt["passed"] is not True
-    or type(receipt["cases"]) is not int or receipt["cases"] <= 0
-    or type(receipt["nativeExecutions"]) is not int or receipt["nativeExecutions"] != 0):
-    sys.exit("The transcript suite did not report a complete passing receipt.")
-print(json.dumps(receipt))
-' <<< "$transcript"
+def invalid_constant(_):
+    raise ValueError
+
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+suite, minimum, qualification = sys.argv[1:]
+raw = sys.stdin.buffer.read(65537)
+if len(raw) > 65536:
+    sys.exit(f"{suite} exceeded the 64 KiB receipt limit.")
+try:
+    result = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=invalid_constant)
+except (ValueError, RecursionError):
+    sys.exit(f"{suite} did not return one valid JSON receipt.")
+
+if suite == "exchange":
+    if (type(result) is not dict or set(result) != {"scope", "cases", "passed", "nativeExecutions"}
+        or result["scope"] != qualification or result["passed"] is not True
+        or type(result["cases"]) is not int or result["cases"] < int(minimum)
+        or type(result["nativeExecutions"]) is not int or result["nativeExecutions"] != 0):
+        sys.exit(f"The transcript suite requires at least {minimum} passing cases and zero native executions.")
+    print(json.dumps(result))
+    sys.exit(0)
+
+zero = ["failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures", "sockets",
+        "nonceSearches", "nodeChildren", "actualPrepare"]
+if suite == "provider":
+    zero.extend(["pythonHarnessExecutions", "installedSDKOrCoreEvaluation"])
+if (type(result) is not dict or result.get("qualification") != qualification
+    or any(type(result.get(k)) is not int or result[k] != 0 for k in zero)
+    or type(result.get("passed")) is not int or result["passed"] < int(minimum)
+    or type(result.get("cases")) is not list or len(result["cases"]) != result["passed"]):
+    sys.exit(f"{suite} requires at least {minimum} passing DATA cases and zero native executions.")
+seen = set()
+for index, case in enumerate(result["cases"], 1):
+    if (type(case) is not dict or set(case) != {"id", "status"} or case["status"] != "PASS"
+        or type(case["id"]) is not str or not case["id"].strip() or case["id"] in seen):
+        sys.exit(f"{suite} reported an invalid or duplicate result at case {index}.")
+    seen.add(case["id"])
+if suite == "signer" and not {
+    "linux-signer-both-ledger-probes-read-spent-history-under-a-declared-writer-reservation",
+    "linux-signer-stopped-history-refuses-changed-context-or-grant-at-the-same-budget-revision",
+    "linux-signer-spending-writer-rechecks-the-query-before-marking-a-reservation-spent",
+    "linux-signer-active-owner-binds-each-write-before-the-budget-advances",
+    "linux-signer-active-owner-allows-only-the-original-intent-to-complete-between-reads",
+    "linux-signer-active-owner-rereads-both-tables-on-each-of-100-service-guards",
+    "linux-signer-active-owner-holds-on-spent-history-drift-after-open-or-commit",
+    "linux-signer-a-later-budget-cannot-reopen-a-spent-original-or-move-its-spend-day",
+}.issubset(seen):
+    sys.exit("The signer suite is missing a required spending history case.")
+if suite == "recorded-result" and not {
+    "recorded-inspection-rejects-a-rebuilt-intent-with-another-challenge-header",
+    "recorded-inspection-rejects-a-rebuilt-intent-with-another-payment-header",
+    "recorded-inspection-rejects-a-rebuilt-intent-with-another-custody-policy",
+    "recorded-inspection-lost-response-requires-the-original-dispatch-revision",
+    "recorded-inspection-lost-response-requires-consistent-dispatch-status",
+    "recorded-inspection-coordinator-withholds-output-on-dispatch-mismatch",
+    "recorded-inspection-refuses-a-consistent-receipt-for-different-payment",
+    "recorded-inspection-refuses-a-consistent-receipt-for-different-offer-version",
+    "recorded-inspection-refuses-a-consistent-receipt-for-different-cost-policy",
+    "recorded-inspection-requires-the-same-provider-revision-for-the-receipt-and-funding",
+    "recorded-inspection-coordinator-withholds-output-on-funding-mismatch",
+    "recorded-inspection-holds-an-unconfirmed-funding-read-without-closing-its-store",
+    "recorded-inspection-exhausted-100-request-reference-reconstruction-returns-one-cache-with-no-new-debit",
+}.issubset(seen):
+    sys.exit("The recorded result suite is missing a required funding or replay case.")
+print(f"{suite} passed {len(seen)} DATA cases.")
+' "$@"
+}
+
+run_linux_behavior_suite() {
+  local suite=$1
+  local entry="qualification/api-credit-linux-$suite.behavior.mjs"
+  if [[ $suite == recorded-result ]]; then
+    entry=qualification/api-credit-recorded-result-inspection.behavior.mjs
+  fi
+  printf 'Linux behavior suite %s\n' "$suite"
+  node --no-experimental-sqlite --permission --allow-fs-read="$PWD/src" --allow-fs-read="$PWD/qualification" \
+    "$entry" | check_behavior_receipt "$@"
+}
+
+run_required_linux_behavior() {
+  # The application catalogs and the main capacity job pin different inputs.
+  # Check the separate capacity manifest here without running its test suite.
+  sh scripts/test-current.sh --plan | python3 -I -S -B -c '
+import json
+import sys
+
+raw = sys.stdin.buffer.read(65537)
+if len(raw) > 65536:
+    sys.exit("Capacity plan exceeded the receipt limit.")
+plan = json.loads(raw.decode("utf-8"))
+if (plan["result"] != "PLAN_ONLY_NOT_EXECUTED"
+        or plan["profileId"] != "p0-current-p2-capacity-node24-v3"
+        or plan["executionRuntime"] != "24.19.0"
+        or plan["sourceFiles"] != 22 or plan["selectedCases"] != 108
+        or plan["installedDependencies"] is not False):
+    sys.exit("Expected the current V3 capacity plan.")
+print("V3 capacity plan matched 22 sources. The 108 selected tests were not run.")
+'
+  run_linux_behavior_suite acceptance 40 G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA
+  run_linux_behavior_suite ledger 32 G1_LINUX_LEDGER_ACCEPTANCE_DATA
+  run_linux_behavior_suite recorded-result 48 G1_G2_RECORDED_RESULT_INSPECTION_DATA
+  run_linux_behavior_suite budget 29 G1_LINUX_SPENDING_ACCEPTANCE_DATA
+  run_linux_behavior_suite signer 37 G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA
+  run_linux_behavior_suite provider 37 G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA
+  run_linux_behavior_suite negative 36 G1_LINUX_SERVICE_NEGATIVE_DATA
+  run_linux_behavior_suite offer-refusal 21 G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA
 }
 
 run_required_contention() {
@@ -201,6 +350,10 @@ run_required_contention() {
 }
 
 case ${1:-} in
+  source-tree)
+    [[ $# == 1 ]] || usage
+    verify_source_tree
+    ;;
   test)
     shift
     (( $# > 0 )) || usage
@@ -209,6 +362,10 @@ case ${1:-} in
   sqlite-store)
     [[ $# == 1 ]] || usage
     run_required_tests stream 150 test/service-credit-sqlite-store.test.js
+    ;;
+  durable)
+    [[ $# == 1 ]] || usage
+    run_required_durable
     ;;
   contention)
     [[ $# == 1 ]] || usage
@@ -221,6 +378,10 @@ case ${1:-} in
   recovery-contracts)
     [[ $# == 1 ]] || usage
     run_required_recovery_contracts
+    ;;
+  linux-behavior)
+    [[ $# == 1 ]] || usage
+    run_required_linux_behavior
     ;;
   demos)
     entries=(demo:service-credit-durable-loopback pilot:service-credit-durable-local-load)
