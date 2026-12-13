@@ -328,8 +328,18 @@ After the buyer closes, the database must retain that device and inode.
 The setup uses the startup budget. Neither file checks nor recovery can
 initialize a missing payer. An interrupted attempt cannot reuse its files.
 
-The four setup DATA cases use in-memory file and database ports. Native
-creation, process handoff and SQLite reopen remain unverified.
+The four setup DATA cases use in-memory file and database ports. The
+clean ledger check also drives the V6 funding and custody owners against
+the provider's execution owner on memory ports. It compares the resulting
+100 recorded responses with an independently built payer history.
+
+For this fresh selection the payer epoch must equal three in both stopped
+observations. Creation advances it from zero to one. The funding writer
+takes the second epoch and closes before the service writer takes the
+third. A lower or higher value fails even if both probes agree. Read-only
+recovery must preserve the epoch. This count is specific to the selected
+clean flow. It does not identify the writers or prove physical release.
+Native creation, process handoff and SQLite reopen remain unverified.
 
 After RPC startup the parent runs the fixed journal initializer
 with inherited profile/output FIFOs. The exact INITIALIZED response, EOF, zero

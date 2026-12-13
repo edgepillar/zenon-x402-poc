@@ -11,6 +11,9 @@ import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-
 import { captureApiCreditLinuxAcceptanceFixture } from './api-credit-linux-acceptance-contract.mjs';
 
 const F = Object.freeze, STATES = new WeakMap();
+// Empty V6 creation, funding writer and service writer after handoff.
+// Inspection and exact replay must not acquire another writable owner.
+const CLEAN_PAYER_EPOCH = 3;
 const FIELDS = ['runProfile', 'commands', 'runReplies', 'recoveryProfile', 'recoveryReply', 'ledgerProfile'];
 const REQUEST_FIELDS = ['modelVersion', 'grantId', 'requestId', 'method', 'routeId', 'canonicalBodyDigest', 'selectedContentType', 'maxCostUnits'];
 function fail(stage = 'INPUT') { const e = new TypeError('API_CREDIT_LINUX_LEDGER_ACCEPTANCE'); Object.defineProperty(e, 'stage', { value: stage }); throw e; }
@@ -234,7 +237,7 @@ export function readApiCreditAcceptancePayerHistory(token, readSnapshot) {
   const history = record(readSnapshot(s.payer), ['fundingCheckpointSha256', 'historyDigest', 'ownerEpoch', 'requests']);
   const { requests, historyDigest, ownerEpoch, fundingCheckpointSha256 } = history;
   if (fundingCheckpointSha256 !== s.fundingCheckpointSha256 || typeof historyDigest !== 'string'
-      || !/^sha256:[0-9a-f]{64}$/u.test(historyDigest) || !Number.isSafeInteger(ownerEpoch) || ownerEpoch < 1
+      || !/^sha256:[0-9a-f]{64}$/u.test(historyDigest) || ownerEpoch !== CLEAN_PAYER_EPOCH
       || !Array.isArray(requests) || types.isProxy(requests) || requests.length !== s.expected.requests.length
       || Reflect.ownKeys(requests).length !== requests.length + 1) fail(stage);
   const byId = new Map();
