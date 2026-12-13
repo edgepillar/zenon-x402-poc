@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 from selectors import EVENT_READ, EVENT_WRITE
 import stat
+import struct
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -369,6 +370,71 @@ class ExchangeTests(unittest.TestCase):
             with patch.object(directory, "st_mode", stat.S_IFLNK | 0o777), self.assertRaises(ValueError):
                 observe(paths)
             opened.assert_not_called()
+
+    def test_runtime_file_pin_requires_the_selected_linux_executable_format(self):
+        scope = runpy.run_path(str(HARNESS))
+        binary_pin = scope["binary_pin"]
+        source = Path("/selected/node")
+        # Only a header and zero-filled table. No executable instructions or process.
+        def file_bytes(machine):
+            header = b"\x7fELF\x02\x01\x01\x00" + bytes(8)
+            fields = struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 4096, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+            return header + fields + bytes(56)
+
+        data = file_bytes(62)
+        current = data
+        metadata = SimpleNamespace(st_mode=stat.S_IFREG | 0o700, st_size=len(data),
+                                   st_uid=12, st_nlink=1, st_ino=3, st_dev=4, st_mtime_ns=5)
+        host = SimpleNamespace(machine="x86_64")
+        platform = SimpleNamespace(platform="darwin")
+        open_file = Mock(return_value=99)
+
+        class RuntimeFile(io.BytesIO):
+            def fileno(self):
+                return 99
+
+        with patch.dict(binary_pin.__globals__, {"sys": platform,
+                "os": SimpleNamespace(getuid=lambda: 12, uname=lambda: host, open=open_file,
+                                      fstat=lambda fd: metadata, fdopen=lambda *args: RuntimeFile(current),
+                                      O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)}), patch.object(Path, "lstat", return_value=metadata):
+            self.assertEqual(binary_pin(source), scope["pin"](data))
+            open_file.assert_called_once_with(source, 3)
+            current = file_bytes(183)
+            self.assertEqual(binary_pin(source), scope["pin"](current))
+            platform.platform = "linux"
+            host.machine = "aarch64"
+            self.assertEqual(binary_pin(source), scope["pin"](current))
+            current = data
+            with self.assertRaises(ValueError):
+                binary_pin(source)
+            host.machine = "x86_64"
+            self.assertEqual(binary_pin(source), scope["pin"](data))
+            current = data + bytes(65537)
+            metadata.st_size = len(current)
+            self.assertEqual(binary_pin(source), scope["pin"](current))
+            current, metadata.st_size = data, len(data)
+            host.machine = "unknown"
+            with self.assertRaises(ValueError):
+                binary_pin(source)
+            current = file_bytes(21)
+            host.machine = "ppc64le"
+            for system in ("linux", "darwin"):
+                platform.platform = system
+                with self.subTest(platform=system), self.assertRaises(ValueError):
+                    binary_pin(source)
+            platform.platform = "linux"
+            host.machine = "x86_64"
+            for wrong in (b"\xcf\xfa\xed\xfe" + data[4:], data[:64], data[:-1], data[:7] + b"\x09" + data[8:]):
+                current = wrong
+                metadata.st_size = len(wrong)
+                with self.subTest(size=len(wrong), format=wrong[:8]), self.assertRaises(ValueError):
+                    binary_pin(source)
+            current, metadata.st_size = data, len(data)
+            metadata.st_mode = stat.S_IFREG | 0o600
+            open_file.reset_mock()
+            with self.assertRaises(ValueError):
+                binary_pin(source)
+            open_file.assert_not_called()
 
     def test_manifest_digest_precedes_source_fixture_and_process_admission(self):
         main = runpy.run_path(str(HARNESS))["main"]
