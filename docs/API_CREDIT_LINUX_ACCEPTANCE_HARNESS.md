@@ -738,6 +738,14 @@ Supply a canonical JSON object with exactly four string fields.
 | `originalFunding` | The canonical original funding identity from the reviewed grant lookup, without the proof |
 | `inclusion` | The same canonical transaction hash, Momentum height and Momentum hash object used in RPC preparation |
 
+The grant plan and combined preparation require three distinct unprivileged
+loopback ports for buyer reads, provider reads and HTTPS. Both check the
+provider budget of at least 109 request starts and 109 connection starts,
+including the three probes. At the start and end of grant projection the
+purchase must have strictly more time left than the funding deadline plus
+the 1050 ms service pause. This is a minimum. The runner checks the clock
+again and accounts for attestation age and any retained observer allowance.
+
 A `CLEAN_GRANT_PROJECTED` response supplies `predictedGrantId` for independent comparison.
 The projection uses the purchase terms, the declared position and the
 policy threshold. It checks the local clock and reads back the grant by

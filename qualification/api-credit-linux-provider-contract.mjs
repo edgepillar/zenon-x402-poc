@@ -95,11 +95,30 @@ function requireProviderPurchase(provider, run) {
   return origin;
 }
 
+// Use the same V3 run constraints before preparing service originals and
+// when selecting the three additional probes. Both profiles are decoded.
+export function requireLinuxCleanRunLimits(buyer, provider) {
+  if (buyer.operatorBootstrapVersion !== 3 || buyer.productProfileVersion !== 3
+      || buyer.loopbackRead?.profile !== 'LOOPBACK_QUALIFICATION_V1') fail();
+  const { bind, origin, limits } = provider.transport;
+  const rpcPort = Number(new URL(provider.chain.rpcUrl).port);
+  const ports = [buyer.loopbackRead.port, rpcPort, bind.port];
+  if (ports.some(port => !Number.isSafeInteger(port) || port < 1024 || port > 65535)
+      || new Set(ports).size !== ports.length) fail();
+  const service = buyer.configuration.serviceOptions.transportOptions;
+  if (service.origin !== origin || service.handshakeDeadlineMs > service.requestDeadlineMs) fail();
+  for (const key of ['requestDeadlineMs', 'handshakeDeadlineMs', 'closeGraceMs']) {
+    if (!Number.isSafeInteger(service[key]) || service[key] < 1 || service[key] > 30000) fail();
+  }
+  if (limits.maxRequestStarts < 109 || limits.maxConnectionStarts < 109) fail();
+}
+
 export function captureLinuxGrantSelection(input) {
   if (arguments.length !== 1) fail();
   const { buyer, providerProfile, originalFunding, inclusion } = captureApiCreditLinuxGrantInputs(input);
   const provider = requireCleanProvider(decodeIssuedProviderOperatorBootstrap(providerProfile));
   requireProviderPurchase(provider, buyer);
+  requireLinuxCleanRunLimits(buyer, provider);
   return F({ buyer, originalFunding, inclusion });
 }
 
