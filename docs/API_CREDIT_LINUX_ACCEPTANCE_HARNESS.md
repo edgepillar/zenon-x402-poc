@@ -94,6 +94,18 @@ For the fixed DATA fixture on Node 24.22.3 the measurements were as follows.
 | 75 | 228 | 130,412 | 15,263,771 |
 | 100 | 303 | 172,612 | 26,679,842 |
 
+Each sample also reports `recordEncodings`, the cumulative count of execution
+records passed to the store's canonical encoder during changed transactions.
+For original number *k*, preparation reads *k - 1* prior records and encodes
+one new record. Fencing and completion each read *k* records and encode one
+replacement. Each transaction starts from a fresh read. Only an identical
+immutable record within that transaction can reuse its encoding.
+
+For the 100 originals this reduced the count from 30,200 to 15,350. The
+memory fixture independently rebuilds the canonical envelope and checksum
+for each replacement. The count excludes ledger fields, hashing and
+transactions without a change. It does not measure elapsed time.
+
 At 100 originals the current value was 1.96 times as large as at 50,
 and the cumulative total was 3.80 times as large. These are logical bytes for one
 synthetic history. The figures cannot predict SQLite page writes, journal

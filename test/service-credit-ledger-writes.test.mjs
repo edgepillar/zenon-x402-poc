@@ -5,7 +5,7 @@ import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/s
 import { captureOriginalServiceRequestCustody } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditRecordedResultInspection } from '../src/api-credit-recorded-result-inspection.js';
 import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
-import { Store, hashes, durableStore, ledgerState, configuration, storedEnvelope, useDatabase }
+import { Store, hashes, encodings, durableStore, ledgerState, configuration, storedEnvelope, useDatabase }
   from '../qualification/service-credit-ledger-memory.fixture.mjs';
 
 // Use the actual committed request and execution from the in-memory store.
@@ -100,18 +100,26 @@ test('100 durable calls validate each read and each changed ledger once, includi
   let revision = 1;
   for (let id = 1; id <= 100; id++) {
     const start = hashes.resultHashes;
+    const encodedBefore = encodings.records;
     const earlier = id - 1;
     const prepared = prepare(revision, id);
     assert.equal(hashes.resultHashes - start, earlier);
+    // Read every prior record once, then encode only the new one. The
+    // insertion of request.10 moves the earlier request.2 and its peers.
+    assert.equal(encodings.records - encodedBefore, earlier + 1);
     counts.prepare += countRestores();
     const { executionId } = prepared.execution;
     const fenced = store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
     assert.equal(hashes.resultHashes - start, 2 * earlier);
+    // Fence and completion each read the full current history and
+    // replace one record with a different object under the same ID.
+    assert.equal(encodings.records - encodedBefore, id + (id + 1));
     counts.fence += countRestores();
     const completed = store.completeDurableExecution({
       expectedRevision: fenced.revision, executionId,
       cachedResult: { statusCode: 200, contentType: 'application/json', resultCode: `completed.${id}` },
     });
+    assert.equal(encodings.records - encodedBefore, id + 2 * (id + 1));
     counts.complete += countRestores();
     assert.equal(hashes.resultHashes - start, 3 * earlier + 2);
     assert.equal(completed.winner, 'SUCCEEDED');
@@ -121,6 +129,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
   // Three fresh reads per original. Each validates every earlier success.
   // Completion also hashes its input and the new linked result independently.
   assert.equal(hashes.resultHashes - initialHashes, 3 * 100 * 99 / 2 + 2 * 100);
+  const beforeReplay = encodings.records;
   const replay = prepare(revision, 1);
   assert.equal(replay.disposition, 'UNCHANGED');
   const repeated = store.completeDurableExecution({
@@ -130,6 +139,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
   assert.equal(repeated.disposition, 'UNCHANGED');
   assert.equal(repeated.revision, revision);
   assert.equal(repeated.request.cachedResult.resultCode, 'completed.1');
+  assert.equal(encodings.records - beforeReplay, 200);
   const replays = countRestores();
   assert.throws(() => store.completeDurableExecution({
     expectedRevision: revision, executionId: replay.execution.executionId,

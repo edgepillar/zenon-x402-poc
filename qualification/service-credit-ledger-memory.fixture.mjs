@@ -57,11 +57,29 @@ const hashPortUrl = 'data:text/javascript,' + encodeURIComponent(`
     },
   };
 `);
+// Observe full-state and individual record encodings at the store boundary.
+// The reference envelope and all other modules keep the original import.
+const encoderUrl = 'data:text/javascript,' + encodeURIComponent(`
+  import { canonicalJson as encode } from ${JSON.stringify(new URL('./canonical.js', storeUrl).href)};
+  export let records = 0;
+  export function canonicalJson(value) {
+    if (value !== null && typeof value === 'object') {
+      if (Object.hasOwn(value, 'executions')) records += value.executions.length;
+      else if (Object.hasOwn(value, 'executionVersion')) records++;
+    }
+    return encode(value);
+  }
+`);
+const encodings = await import(encoderUrl);
 const hashes = await import(hashPortUrl);
 const intercepted = new Set();
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL === storeUrl) {
+      if (specifier === './canonical.js') {
+        intercepted.add(specifier);
+        return { url: encoderUrl, shortCircuit: true };
+      }
       if (specifier === 'node:crypto') {
         intercepted.add(specifier);
         return { url: hashPortUrl, shortCircuit: true };
@@ -79,7 +97,7 @@ try {
 } finally {
   hooks.deregister();
 }
-assert.equal(intercepted.size, 3, 'store must use the memory ports and hash counter');
+assert.equal(intercepted.size, 4, 'store must use the memory ports and counters');
 const { files } = await import(filePortUrl);
 const { databasePort } = await import(databasePortUrl);
 const deriveCost = () => 1;
@@ -160,6 +178,8 @@ function useDatabase({
             assert.equal(transaction, 'BEGIN IMMEDIATE');
             assert.equal(pending, null);
             if (previous !== row.envelope || missUpdate) return { changes: 0 };
+            const { ledgerState, executionState, revision } = JSON.parse(next);
+            assert.ok(next === storedEnvelope(ledgerState, executionState, revision));
             trace.push('update');
             pending = next;
             return { changes: 1 };
@@ -251,4 +271,4 @@ function durableStore(t, inode, testHooks = {}, {
   return { store, trace, calls, prepare, runInput, config, activation, otherGrant, advance(ms) { time += ms; } };
 }
 
-export { Store, hashes, files, deriveCost, durableStore, ledgerState, configuration, storedEnvelope, useDatabase };
+export { Store, hashes, encodings, files, deriveCost, durableStore, ledgerState, configuration, storedEnvelope, useDatabase };

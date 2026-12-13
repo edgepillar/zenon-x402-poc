@@ -94,6 +94,7 @@ const REFLECT_APPLY = Reflect.apply;
 const REGEXP_TEST = RegExp.prototype.test;
 const STRING_INCLUDES = String.prototype.includes;
 const ARRAY_INCLUDES = Array.prototype.includes;
+const ARRAY_SORT = Array.prototype.sort;
 const STRING_FROM = String;
 const SET_CONSTRUCTOR = Set;
 const SET_HAS = Set.prototype.has;
@@ -832,7 +833,40 @@ function publicEnvelopeFor(revision, state, stateJson = canonicalJson(state)) {
   });
 }
 
-function physicalEnvelopeFor(revision, ledgerState, ledgerStateJson, executionState) {
+// An update reads and then replaces one physical envelope. Only the
+// contract's deeply frozen execution records can be shared across those
+// states. A sorted insertion can move a record, and a fence transition
+// can change one without changing its ID. Reuse only the same object.
+function encodeExecutionState(state, recordJson) {
+  if (state === null || recordJson === null) return canonicalJson(state);
+  const names = OBJECT_KEYS(state);
+  REFLECT_APPLY(ARRAY_SORT, names, []);
+  let text = '{';
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index];
+    if (index > 0) text += ',';
+    text += JSON_STRINGIFY(name) + ':';
+    if (name !== 'executions') {
+      text += canonicalJson(state[name]);
+      continue;
+    }
+    text += '[';
+    for (let i = 0; i < state.executions.length; i += 1) {
+      if (i > 0) text += ',';
+      const record = state.executions[i];
+      let encoded = REFLECT_APPLY(WEAK_MAP_GET, recordJson, [record]);
+      if (encoded === undefined) {
+        encoded = canonicalJson(record);
+        REFLECT_APPLY(WEAK_MAP_SET, recordJson, [record, encoded]);
+      }
+      text += encoded;
+    }
+    text += ']';
+  }
+  return text + '}';
+}
+
+function physicalEnvelopeFor(revision, ledgerState, ledgerStateJson, executionState, recordJson = null) {
   const content = {
     physicalVersion: SERVICE_CREDIT_SQLITE_SCHEMA_VERSION,
     revision,
@@ -842,7 +876,7 @@ function physicalEnvelopeFor(revision, ledgerState, ledgerStateJson, executionSt
   // Hash the canonical payload fragments without assembling another envelope.
   const executionKey = '"executionState":';
   const ledgerKey = ',"ledgerState":';
-  const executionStateJson = canonicalJson(executionState);
+  const executionStateJson = encodeExecutionState(executionState, recordJson);
   const tail = `,"physicalVersion":${JSON_STRINGIFY(content.physicalVersion)},"revision":${JSON_STRINGIFY(revision)}}`;
   const checksum = `sha256:${crypto.createHash('sha256')
     .update(PHYSICAL_V2_CHECKSUM_DOMAIN)
@@ -2177,6 +2211,7 @@ export class ServiceCreditSqliteStore {
       ledgerState,
       ledgerStateJson,
       executionState,
+      previous.recordJson,
     );
     assertPhysicalEnvelopeSize(this.#configuration, text);
     this.#stageWriterHistory(next, false);
@@ -2323,8 +2358,9 @@ export class ServiceCreditSqliteStore {
       }
       // Keep links local to this read and its proposed write. A new
       // transaction always starts with an independent history check.
-      const verifiedResults = mode === 'update' && normalizedExecutionState?.executions.length
-        ? new WEAK_MAP_CONSTRUCTOR() : null;
+      const updatingHistory = mode === 'update' && normalizedExecutionState?.executions.length;
+      const verifiedResults = updatingHistory ? new WEAK_MAP_CONSTRUCTOR() : null;
+      const recordJson = updatingHistory ? new WEAK_MAP_CONSTRUCTOR() : null;
       assertDurableCrossLinks(
         this.#configuration,
         normalizedState,
@@ -2339,6 +2375,7 @@ export class ServiceCreditSqliteStore {
         normalizedState,
         ledgerStateJson,
         normalizedExecutionState,
+        recordJson,
       );
       if (
         normalizedEnvelope.checksum !== envelope.checksum
@@ -2365,6 +2402,7 @@ export class ServiceCreditSqliteStore {
       return {
         executionState: normalizedExecutionState,
         verifiedResults,
+        recordJson,
         physicalEnvelope: normalizedEnvelope,
         physicalEnvelopeJson,
         model,
