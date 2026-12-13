@@ -111,26 +111,27 @@ function captureObjectShape(value, requiredKeys, optionalKeys = []) {
     const prototype = Reflect.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) fail('INVALID_INPUT');
 
-    const allowed = new Set([...requiredKeys, ...optionalKeys]);
     const keys = Reflect.ownKeys(value);
-    if (keys.some(key => typeof key !== 'string' || !allowed.has(key))) {
+    if (keys.length < requiredKeys.length || keys.length > requiredKeys.length + optionalKeys.length) {
       fail('INVALID_INPUT');
     }
-    const keySet = new Set(keys);
-    if (requiredKeys.some(key => !keySet.has(key))) fail('INVALID_INPUT');
+    // Validate the whole shape before reading any field descriptors.
+    const remaining = new Set(keys);
+    for (const key of requiredKeys) {
+      if (!remaining.delete(key)) fail('INVALID_INPUT');
+    }
+    for (const key of optionalKeys) remaining.delete(key);
+    if (remaining.size !== 0) fail('INVALID_INPUT');
 
+    // This private null-prototype copy has no inherited setters. Freeze
+    // all fields together before exposing it to any caller.
     const captured = Object.create(null);
     for (const key of keys) {
       const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
       if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')) {
         fail('INVALID_INPUT');
       }
-      Object.defineProperty(captured, key, {
-        value: descriptor.value,
-        enumerable: true,
-        writable: false,
-        configurable: false,
-      });
+      captured[key] = descriptor.value;
     }
     return Object.freeze(captured);
   } catch {
