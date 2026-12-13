@@ -517,6 +517,16 @@ async function checkStorageLayout(initial, compact, inputs) {
  const buyer = JSON.parse(initial.runProfile);
  const payer = buyer.configuration.storeOptions;
  const spending = buyer.spendingFile.allowedRoot;
+ // A later probe may open this same file, but a clean buyer must create it.
+ const existing = JSON.parse(full.signerProfile).spendingFile;
+ assert.equal(existing.storageProfile.mode, 'OPEN_EXISTING');
+ const runProfile = canonicalJson({ ...buyer, spendingFile: existing });
+ decodeNonDpApiCreditOperatorBootstrap(runProfile).release();
+ assert.throws(() => captureApiCreditProviderAcceptanceSelection({ ...full, runProfile }));
+ const refused = { stage: 'PROVIDER_STORAGE' };
+ await assert.rejects(planLinuxCleanGrant({ ...initial, runProfile }), refused);
+ await assert.rejects(planLinuxCleanRequests({ ...initial, requestPlan, runProfile }), refused);
+ await assert.rejects(prepareLinuxRpcFixture({ ...compact, runProfile }), refused);
  const intakeAt = (p, root, name) => Object.assign(p.intakeStore, { allowedRoot: root, databasePath: root + '/' + name });
  const collisions = [
   p => Object.assign(p.intakeStore, { allowedRoot: payer.allowedRoot, databasePath: payer.databasePath + '-archive' }),

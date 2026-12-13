@@ -97,6 +97,7 @@ DISTINCT_SERVICE_REQUESTS = 100
 CLEAN_LEDGER_REVISION = 3 + 3 * DISTINCT_SERVICE_REQUESTS
 CLEAN_PAYER_EPOCH = 3  # Empty V6 setup, funding and service handoff.
 CLEAN_FUNDING_REVISION = 3  # PREPARED, ATTEMPT_FENCED, BOUND.
+CLEAN_SPENDING_REVISION = 2  # RESERVED, SPENT on BOUND.
 BUYER_REPLY_FRAMES = FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS + 1  # exact replay
 MAX_ZENON_AMOUNT = (1 << 255) - 1  # src/x402-wire.js
 # The service accepts at most 64 starts per one-second window. The second
@@ -775,10 +776,10 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and payer["fundingCheckpointSha256"] == expectation["fundingCheckpointSha256"]
             and type(payer["historyDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", payer["historyDigest"]))
     require(all(type(spending[key]) is int for key in ("records", "spent", "unresolved", "revision", "observationDay"))
-            and 2 <= spending["revision"] < 9007199254740991 and 0 <= spending["observationDay"] <= 2147483647
+            and spending["revision"] == CLEAN_SPENDING_REVISION and 0 <= spending["observationDay"] <= 2147483647
             and type(spending["spendingDigest"]) is str and re.fullmatch(r"[a-f0-9]{64}", spending["spendingDigest"])
             and spending.get("totalExposure") == expectation["amount"]
-            and spending.get("dailyExposure") in ("0", expectation["amount"]))
+            and spending.get("dailyExposure") == expectation["amount"])
     require(spending["status"] == "SPENDING_OBSERVATION_MATCHED" and spending["selectionDigest"] == selection_digest
             and spending["budgetSelectionDigest"] == expectation["budgetSelectionDigest"]
             and spending["storeCloseReturned"] is True and spending["authority"] == "NONE"

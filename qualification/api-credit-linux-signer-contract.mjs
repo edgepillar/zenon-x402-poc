@@ -184,6 +184,9 @@ export function readApiCreditAcceptanceSignerSpending(token, ports) {
     if (observed.spending.length !== 2) fail();
     const [before, after] = observed.spending;
     const spending = verifyApiCreditAcceptanceSpending(s.budget, before, after);
+    // A clean buyer reserves once and records SPENT on BOUND. The second
+    // write fixes the recorded day, even if we inspect the file days later.
+    if (spending.revision !== 2 || spending.dailyExposure !== spending.totalExposure) fail();
     // Current UTC observations are checked by the owner, not part of the stable
     // historical digest. A normal read across midnight is not new history.
     return F({ spending: F({ ...spending, budgetSelectionDigest: spending.selectionDigest,

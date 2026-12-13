@@ -757,6 +757,13 @@ unrelated sorted snapshot encoding must not replace it. RESERVED, UNKNOWN,
 missing, foreign, extra or changed originals fail the clean scenario. Money
 exposure and provider service units are separate observations.
 
+Both probes require spending revision 2. The buyer reserves the original
+once and records SPENT when funding returns BOUND. A recovery through
+UNKNOWN can also end in SPENT, but its extra write rules it out of this
+clean run. Daily and total exposure must both equal the original amount
+on the recorded spend day. The reservation can precede that day and the
+probes can run later. Reading across midnight does not change the journal.
+
 The selected signer record must contain SIGNED_DATA for that same original.
 Its transaction hash, complete serialized checkpoint and all independent pins
 must equal the independently selected handoff checkpoint and commit pins. No byte or expectation is learned from actual child output or the database. An intent-only, missing,
@@ -906,6 +913,10 @@ Use the four reviewed inputs below to predict the grant ID before choosing
 the handoff, recovery record and 100 service originals. This offline mode
 uses a disposable in-memory model. It requires no service proofs, payment
 bytes, credential or attestation. Keep the selection and result private.
+
+Grant planning, request planning and RPC fixture preparation all require
+`CREATE_NEW` for the buyer's spending file. The later inspection profile
+uses `OPEN_EXISTING` for that same file.
 
 ```sh
 node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src --allow-fs-read=qualification \

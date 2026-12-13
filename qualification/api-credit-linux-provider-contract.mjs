@@ -174,6 +174,7 @@ export function requireLinuxCleanRunLimits(buyer, provider) {
 // Only the runner can establish that these directories exist and are private.
 function requireCleanStorageLayout(buyer, provider, transactionHash) {
   if (typeof transactionHash !== 'string' || !/^[a-f0-9]{64}$/u.test(transactionHash)) fail('PROVIDER_STORAGE');
+  if (buyer.spendingFile.storageProfile.mode !== 'CREATE_NEW') fail('PROVIDER_STORAGE');
   const payer = buyer.configuration.storeOptions.databasePath;
   const spending = buyer.spendingFile.storageProfile.databasePath;
   const intake = provider.intakeStore.databasePath;
