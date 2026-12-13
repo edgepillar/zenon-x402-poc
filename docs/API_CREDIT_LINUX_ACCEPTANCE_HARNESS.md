@@ -7,6 +7,9 @@ The harness has not been executed. Native execution remains disabled by the
 current user decision. Do not interpret its DATA preflight results as Linux,
 SDK/core, SQLite, HTTPS, signer, restart or release qualification.
 
+A separate version-12 manifest selects the [refusal before activation](#refusal-before-activation).
+Its result does not qualify the clean run.
+
 Manifest version 11 binds four RPC routes to the original payment and pins
 a separate TLS frame for the local RPC server. The clean
 scenario uses one funding, one grant and 100 requests. The runner checks
@@ -46,7 +49,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Provider | 39 |
 | Service negatives | 36 |
 | Public offer refusal | 27 |
-| Simulated exchange | 87 |
+| Simulated exchange | 90 |
 
 A zero exit and a matching receipt are required for every suite. Each
 JavaScript receipt must contain distinct passing cases, including named
@@ -983,7 +986,7 @@ opens one grant query, completes handoff and reads close. The alternative
 stops after four reads in the held state with no grant lookup or handoff.
 The mock funding callback populates a reference grant in both cases. This
 cannot establish native refusal before activation, provider state or exit. The
-clean manifest and native runner do not select this alternative.
+clean manifest cannot select this alternative.
 
 ### Bind the refusal to the complete reference
 
@@ -1004,7 +1007,33 @@ The separate Linux preflight option `--handoff-refusal` derives the same
 object while retaining the full reference checks, including observer, RPC
 and proof verification. Top-level counts still describe the reference.
 Only the nested counts describe the alternative. Neither set is evidence of
-a run. The parent does not launch the alternative.
+a run.
+
+### Refusal before activation
+
+The parent accepts only a separate version-2 manifest selection with the
+reviewed `handoffRefusalSha256` from the preparation above. All positive
+fixture pins remain required. Manifest assembly produces version 12 and
+rejects the retained SPV option. The file check reports the selected mode
+and digest without verifying the refusal itself. The execution selector
+`--execute-handoff-refusal` requires this manifest. Execution remains
+unqualified and requires a fresh, independently authorized task.
+
+Before starting the public offer check, the parent compares the reviewed
+digest with the full preflight and its own reconstruction of the changed
+fourth pair. The original three pairs remain byte-identical. The ordinary
+funding deadline and startup capacity checks still apply. After BOUND the
+parent requires the RPC checkpoint. It sends no observer preparation or
+ACTIVATE command. It expects the correlated refusal, EOF on all buyer
+outputs, exit 4 and the exact close-unknown marker under the existing SQLite
+diagnostic rule. A generic error or a clean exit cannot satisfy this check.
+
+The provider must match LISTENING and one CLOSE, then exit cleanly. The
+parent checks the stopped stores below with their file identities unchanged
+across the probe. It never reopens the held buyer or sends a service,
+recovery or retry command. Version 26 records only the matched protocol
+observations. Buyer close remains UNKNOWN. A process exit cannot establish
+physical release, absence of a transient grant lookup or G1 acceptance.
 
 ### Stopped provider after a refused handoff
 
