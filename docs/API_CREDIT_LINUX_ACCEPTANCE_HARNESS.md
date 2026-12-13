@@ -747,6 +747,44 @@ preflight can require the two expectations to agree. The separate native
 preflight must still check proof signatures, provider, RPC, observer,
 spending and ledger selections together.
 
+## Prepare the clean RPC fixture
+
+For a stable synthetic read cycle, prepare the four routes from one
+reviewed cycle per buyer route and the full provider sequence. This
+optional DATA command needs no listener, SDK, signing key or database.
+Keep its input and output private. The provider transcript includes the
+previously selected transaction.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission \
+  --allow-fs-read=src --allow-fs-read=qualification \
+  qualification/api-credit-linux-acceptance-preflight.mjs --prepare-rpc-fixture \
+  < "$SPV_TASK_SCRATCH/rpc-selection.private.json"
+```
+
+Supply a canonical JSON object with exactly five string fields.
+
+| Field | Reviewed input |
+| --- | --- |
+| `runProfile` | The buyer bootstrap from transcript preparation |
+| `providerProfile` | The V3 FRESH provider bootstrap with JOURNAL_ONLY for the same run |
+| `fundingCommands` | The same four LF-terminated funding frames, in order |
+| `inclusion` | Canonical JSON containing only `transactionHash`, `momentumHeight` and `momentumHash` from the independent observer selection |
+| `rpcCycle` | Canonical version 1 RPC fixture text with one cycle each on `/rpc/first`, `/rpc/second` and `/rpc/account`, plus every provider row on `/` |
+
+The command repeats each buyer route five times for quote, assembly,
+validation, post-sign observation and the final read before custody. It
+preserves the entire provider route once, including any declared polls.
+The expanded transcript must fit 4 MiB and match the same offline read
+codecs, checkpoint, ports and inclusion as the full preflight. For cycles
+with different replies, continue to supply a full reviewed transcript.
+
+Use the exact `rpcFixture` string without a trailing LF in
+`rpc-fixture.json`. Compare `fixturePins.rpcFixture` and `expectedRpcCalls`
+with the independent review. The outer result is a preparation receipt.
+Full preflight must still check the profiles, proofs and observer together.
+The preparation command never starts the buyer, provider or RPC server.
+
 ## Assemble the clean candidate manifest
 
 Use the runner from the exact checkout selected for the clean Linux run. The

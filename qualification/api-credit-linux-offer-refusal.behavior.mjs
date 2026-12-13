@@ -9,6 +9,7 @@ import { captureOriginalFundingSpendingFileProfile } from '../src/original-fundi
 import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x402-wire.js';
 import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
+import { prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
@@ -185,8 +186,19 @@ async function rpcSelectionFixture() {
  return { selected, provider, buyer, commands, inclusion };
 }
 
+// The compact selection uses one cycle. Keep the full expected transcript
+// from the original five-cycle builder as an independent comparison.
+export async function rpcPreparationFixture() {
+ const data = await rpcSelectionFixture();
+ const { buyer, provider, commands, inclusion } = data;
+ const fundingCommands = commands.slice(0, 4).map(command => canonicalJson(command) + '\n').join('');
+ const compact = { runProfile: canonicalJson(buyer), providerProfile: canonicalJson(provider), fundingCommands,
+  inclusion: canonicalJson(inclusion), rpcCycle: canonicalJson(buyerReadTranscript({ commands: fundingCommands }, 1)) };
+ return { ...data, compact };
+}
+
 check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-retained-original', async () => {
- const { selected, provider, buyer, commands, inclusion } = await rpcSelectionFixture();
+ const { selected, provider, buyer, commands, inclusion, compact } = await rpcPreparationFixture();
  const rpc = canonicalJson(selected);
  const observed = await checkCleanFundingRpcSelection(rpc, buyer, provider, commands, inclusion);
  assert.deepEqual(observed, {
@@ -196,10 +208,32 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
   expectedRpcCalls: { '/rpc/first': 25, '/rpc/second': 25, '/rpc/account': 15, '/': 20 },
  });
  assert.equal(JSON.stringify(observed).includes(inclusion.transactionHash), false);
+ const prepared = await prepareLinuxRpcFixture(compact);
+ assert.equal(prepared.rpcFixture, rpc);
+ assert.deepEqual(prepared.fixturePins, { rpcFixture: observed.rpcFixturePin });
+ assert.deepEqual(prepared.expectedRpcCalls, observed.expectedRpcCalls);
+ assert.deepEqual(Object.keys(prepared).sort(), ['expectedRpcCalls', 'fixturePins', 'rpcFixture']);
 });
 
 check('linux-clean-rpc-selection-refuses-wrong-ports-and-unused-or-reordered-reads', async () => {
- const { selected, provider, buyer, commands, inclusion } = await rpcSelectionFixture();
+ const { selected, provider, buyer, commands, inclusion, compact } = await rpcPreparationFixture();
+ const large = JSON.parse(compact.rpcCycle);
+ large.transcript['/rpc/first'][0].result.data = 'x'.repeat(850000);
+ await assert.rejects(prepareLinuxRpcFixture({ ...compact, rpcCycle: canonicalJson(large) }), /RPC_CYCLE/);
+ const differentPins = structuredClone(commands.slice(0, 4));
+ differentPins[2].input.expectedPins = {};
+ const swapped = compact.fundingCommands.trimEnd().split('\n');
+ [swapped[1], swapped[2]] = [swapped[2], swapped[1]];
+ for (const changed of [
+  { providerProfile: canonicalJson({ ...provider, applicationMode: 'RECORDED' }) },
+  { fundingCommands: differentPins.map(command => canonicalJson(command) + '\n').join('') },
+  { unexpected: 'extra' },
+  { rpcCycle: compact.rpcCycle + '\n' },
+  { rpcCycle: canonicalJson(selected) },
+  { inclusion: canonicalJson({ ...inclusion, momentumHeight: inclusion.momentumHeight + 1 }) },
+  { fundingCommands: compact.fundingCommands.trimEnd() },
+  { fundingCommands: swapped.join('\n') + '\n' },
+ ]) await assert.rejects(prepareLinuxRpcFixture({ ...compact, ...changed }));
  for (const mutate of [
   fixture => fixture.buyerPort++,
   fixture => fixture.providerPort++,
@@ -248,7 +282,7 @@ check('linux-clean-provider-reads-require-both-ready-sessions-and-the-second-has
 });
 
 check('linux-clean-provider-keeps-polling-the-selected-hash-until-inclusion', async () => {
- const { selected, provider, buyer, commands, inclusion } = await rpcSelectionFixture();
+ const { selected, provider, buyer, commands, inclusion, compact } = await rpcPreparationFixture();
  const rows = selected.transcript['/'];
  const last = rows.at(-1);
  rows.splice(rows.length - 1, 0, { ...last, result: null }, { ...last, result: { ...last.result, confirmationDetail: null } });
@@ -256,6 +290,11 @@ check('linux-clean-provider-keeps-polling-the-selected-hash-until-inclusion', as
  assert.equal(observation.providerLookupCalls, 5);
  assert.equal(observation.providerConfirmedLookups, 1);
  assert.equal(observation.expectedRpcCalls['/'], 22);
+ const cycle = JSON.parse(compact.rpcCycle);
+ cycle.transcript['/'] = rows;
+ const built = await prepareLinuxRpcFixture({ ...compact, rpcCycle: canonicalJson(cycle) });
+ assert.equal(built.rpcFixture, canonicalJson(selected));
+ assert.equal(built.expectedRpcCalls['/'], 22);
 });
 
 check('linux-owned-rpc-keeps-the-transcript-closed-after-its-last-declared-reply', async () => {

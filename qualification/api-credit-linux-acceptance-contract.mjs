@@ -63,6 +63,34 @@ function captureTexts(input, names, caps) {
   return texts;
 }
 
+// Use the same funding frames as the buyer transcript. The service proofs
+// and recovery reply are unnecessary when preparing the synthetic RPC reads.
+export function captureApiCreditLinuxRpcInputs(input) {
+  if (arguments.length !== 1) fail();
+  const { runProfile, providerProfile, fundingCommands, inclusion, rpcCycle } = captureTexts(input,
+    ['runProfile', 'providerProfile', 'fundingCommands', 'inclusion', 'rpcCycle'],
+    [CAPS[0], 256 * 1024, CAPS[1], 4096, 4 * 1024 * 1024]);
+  const position = json(inclusion, 4096);
+  shape(position, ['transactionHash', 'momentumHeight', 'momentumHash']);
+  const bootstrap = decodeNonDpApiCreditOperatorBootstrap(runProfile);
+  try {
+    const { maxInputBytes, maxLineBytes } = bootstrap.limits;
+    const operations = ['prepare', 'commit', 'submitFunding', 'handoff'];
+    const commands = lines(fundingCommands, maxInputBytes, operations.length, maxLineBytes)
+      .map(row => decodeBuyerApiCreditCommand(row, maxLineBytes));
+    if (commands.some((command, i) => command.operation !== operations[i])
+        || new Set(commands.map(command => command.id)).size !== operations.length) fail();
+    const [, commit, submit, handoff] = commands;
+    same(commit.input.expectedPins, submit.input.expectedPins);
+    same(commit.input.expectedPins, handoff.input.originalPayment.expectedPins);
+    const buyer = json(runProfile, CAPS[0]);
+    if (handoff.input.paymentRequiredHeader !== buyer.paymentRequiredHeader) fail();
+    return F({ buyer, providerProfile, commands: F(commands), inclusion: position, rpcCycle });
+  } finally {
+    bootstrap.release();
+  }
+}
+
 /** Assemble the clean G1 receipt transcript from independently supplied
  * funding frames, recovery template and exactly 100 existing request/proof
  * pairs. Receipt placeholders select the wire shape, never a result. */
