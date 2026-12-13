@@ -101,12 +101,14 @@ test('100 durable calls validate each read and each changed ledger once, includi
   for (let id = 1; id <= 100; id++) {
     const start = hashes.resultHashes;
     const encodedBefore = encodings.records;
+    const requestsBefore = encodings.requests;
     const earlier = id - 1;
     const prepared = prepare(revision, id);
     assert.equal(hashes.resultHashes - start, earlier);
     // Read every prior record once, then encode only the new one. The
     // insertion of request.10 moves the earlier request.2 and its peers.
     assert.equal(encodings.records - encodedBefore, earlier + 1);
+    assert.equal(encodings.requests - requestsBefore, earlier + 1);
     counts.prepare += countRestores();
     const { executionId } = prepared.execution;
     const fenced = store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
@@ -114,12 +116,15 @@ test('100 durable calls validate each read and each changed ledger once, includi
     // Fence and completion each read the full current history and
     // replace one record with a different object under the same ID.
     assert.equal(encodings.records - encodedBefore, id + (id + 1));
+    // A normal fence keeps the entire prior ledger, including the new request.
+    assert.equal(encodings.requests - requestsBefore, 2 * id);
     counts.fence += countRestores();
     const completed = store.completeDurableExecution({
       expectedRevision: fenced.revision, executionId,
       cachedResult: { statusCode: 200, contentType: 'application/json', resultCode: `completed.${id}` },
     });
     assert.equal(encodings.records - encodedBefore, id + 2 * (id + 1));
+    assert.equal(encodings.requests - requestsBefore, 3 * id + 1);
     counts.complete += countRestores();
     assert.equal(hashes.resultHashes - start, 3 * earlier + 2);
     assert.equal(completed.winner, 'SUCCEEDED');
@@ -130,6 +135,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
   // Completion also hashes its input and the new linked result independently.
   assert.equal(hashes.resultHashes - initialHashes, 3 * 100 * 99 / 2 + 2 * 100);
   const beforeReplay = encodings.records;
+  const requestsBeforeReplay = encodings.requests;
   const replay = prepare(revision, 1);
   assert.equal(replay.disposition, 'UNCHANGED');
   const repeated = store.completeDurableExecution({
@@ -140,6 +146,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
   assert.equal(repeated.revision, revision);
   assert.equal(repeated.request.cachedResult.resultCode, 'completed.1');
   assert.equal(encodings.records - beforeReplay, 200);
+  assert.equal(encodings.requests - requestsBeforeReplay, 200);
   const replays = countRestores();
   assert.throws(() => store.completeDurableExecution({
     expectedRevision: revision, executionId: replay.execution.executionId,
@@ -201,7 +208,10 @@ test('a retained execution cannot authorize a changed cached result in the propo
     return altered;
   });
   try {
+    const encoded = encodings.requests;
     assert.throws(() => prepare(completed.revision, 'ahead'), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    // Read one prior request, then encode both the insertion and changed result.
+    assert.equal(encodings.requests - encoded, 3);
     assert.equal(injected, true);
     assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
   } finally { exporter.mock.restore(); }
@@ -297,6 +307,31 @@ function completeLive(store, expectedRevision, input, resultCode) {
   assert.equal(done.winner, 'SUCCEEDED');
   return done.revision;
 }
+
+test('sorted inserts preserve the two results for the same request ID on different grants', t => {
+  const row = {};
+  const { store, runInput, otherGrant } = durableStore(t, 334n, {}, { row, twoHolders: true });
+  const { request } = runInput('shared');
+  const [first, second] = [request.grantId, otherGrant.grantId].sort();
+  const sequence = [[second, 'shared'], [first, 'shared'], [first, 'ahead'], [second, 'ahead']];
+  const originals = [];
+  let revision = 1;
+  for (const [grantId, id] of sequence) {
+    const input = runInput(id);
+    input.request.grantId = grantId;
+    const resultCode = 'result.' + originals.length;
+    const start = encodings.requests;
+    revision = completeLive(store, revision, input, resultCode);
+    originals.push({ grantId, requestId: input.request.requestId, resultCode });
+    assert.equal(encodings.requests - start, 3 * originals.length + 1);
+    const saved = JSON.parse(row.envelope).ledgerState.requests;
+    assert.equal(saved.length, originals.length);
+    for (const key of originals) {
+      const match = saved.find(item => item.grantId === key.grantId && item.requestId === key.requestId);
+      assert.equal(match.cachedResult.resultCode, key.resultCode);
+    }
+  }
+});
 
 test('live and stopped receipt lookup select the exact offer ID and numeric version', t => {
   const otherOffers = [['alpha', 10], ['offer', 1], ['offer', 2], ['offer', 11], ['zulu', 10]]

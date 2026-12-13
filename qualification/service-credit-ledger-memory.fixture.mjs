@@ -61,11 +61,13 @@ const hashPortUrl = 'data:text/javascript,' + encodeURIComponent(`
 // The reference envelope and all other modules keep the original import.
 const encoderUrl = 'data:text/javascript,' + encodeURIComponent(`
   import { canonicalJson as encode } from ${JSON.stringify(new URL('./canonical.js', storeUrl).href)};
-  export let records = 0;
+  export let records = 0, requests = 0;
   export function canonicalJson(value) {
     if (value !== null && typeof value === 'object') {
       if (Object.hasOwn(value, 'executions')) records += value.executions.length;
       else if (Object.hasOwn(value, 'executionVersion')) records++;
+      if (Object.hasOwn(value, 'requests')) requests += value.requests.length;
+      else if (Object.hasOwn(value, 'requestDigest') && Object.hasOwn(value, 'cachedResult')) requests++;
     }
     return encode(value);
   }
