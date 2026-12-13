@@ -233,8 +233,19 @@ export function createServiceCreditCustodiedBackendRecoveryCore(client, backend,
       if (original.grantId !== key.grantId || original.requestId !== key.requestId) {
         throw failure('CLIENT_BINDING_CHANGED');
       }
-      expected = PARSE(original.originalRequestJson);
       const fundingText = STRINGIFY(before.funding);
+      if (checkpointPins !== null) {
+        // Compare the same funding snapshot used by the post-read check.
+        // Stable grant and request IDs alone do not identify the payment.
+        const funding = fundingText === undefined ? null : PARSE(fundingText);
+        if (funding === null || original.paymentHash !== checkpointPins.binding.paymentHash
+            || funding.paymentHash !== original.paymentHash
+            || funding.network !== original.network
+            || funding.fundingResourceUrl !== original.fundingResourceUrl) {
+          throw failure('CLIENT_BINDING_CHANGED');
+        }
+      }
+      expected = PARSE(original.originalRequestJson);
       const uncertaintyText = STRINGIFY(before.uncertainty);
       const dispatchText = intentText(before);
       const responseText = responseObservationEnabled ? STRINGIFY(before.responseObservation) : null;
