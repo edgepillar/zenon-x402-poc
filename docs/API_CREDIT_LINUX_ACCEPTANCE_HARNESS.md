@@ -920,6 +920,20 @@ planners reject larger settings even if the provider could accept them
 alone. These checks use only declared values. The full recovery decoder
 and managed file checks remain required.
 
+The compact planners and full provider preflight also compare the five
+database paths, their SQLite sidecars and the provider journal directory.
+A planned file or directory cannot double as a required parent. The payer,
+intake and selected observer each reserve every sibling beginning with
+their filename followed by a hyphen. Give spending its own directory.
+Both spending and observer directories must start empty, so neither can
+contain another required directory. The runner checks the actual disk
+layout, ownership, permissions and device before launch.
+
+Before a setup profile exists, the planners check the journal with the
+spending device and the shortest valid budget field. This rejects invalid
+directory names and file limits above 4 MiB. The full preflight still
+checks the supplied setup profile with its actual operation budget.
+
 The three compact planners also check the provider's two commands and
 three replies before returning a selection. They count line feeds in the
 input and output totals and exclude them from the longest line. The

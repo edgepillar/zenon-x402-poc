@@ -494,6 +494,52 @@ async function checkRecoveryStorage(initial, compact, inputs) {
  }
 }
 
+async function checkStorageLayout(initial, compact, inputs) {
+ const { negativeProfile, offerRefusalProfile, ...full } = await fixture();
+ const requestPlan = canonicalJson(requestPlanFor(inputs.serviceOriginals));
+ const buyer = JSON.parse(initial.runProfile);
+ const payer = buyer.configuration.storeOptions;
+ const spending = buyer.spendingFile.allowedRoot;
+ const intakeAt = (p, root, name) => Object.assign(p.intakeStore, { allowedRoot: root, databasePath: root + '/' + name });
+ const collisions = [
+  p => Object.assign(p.intakeStore, { allowedRoot: payer.allowedRoot, databasePath: payer.databasePath + '-archive' }),
+  p => intakeAt(p, payer.databasePath + '-aux', 'intake.sqlite'),
+  p => intakeAt(p, payer.databasePath, 'intake.sqlite'),
+  p => intakeAt(p, spending, 'other.sqlite'),
+  p => intakeAt(p, spending + '/nested', 'other.sqlite'),
+  p => intakeAt(p, p.funding.observerRoot + '/nested', 'other.sqlite'),
+  p => { p.funding.observerRoot = spending; },
+  p => { p.funding.observerRoot = '/'; },
+  p => Object.assign(p.journal, { allowedRoot: payer.allowedRoot, directory: payer.databasePath }),
+  p => { p.funding.observerRoot = payer.databasePath + '-wal'; },
+  p => Object.assign(p.journal, { allowedRoot: payer.allowedRoot, directory: payer.databasePath + '-records' }),
+ ];
+ const invalidJournals = [
+  p => { p.journal.maxFileBytes = 4194305; },
+  p => { p.journal.directory = p.journal.allowedRoot + '/.hidden'; },
+ ];
+ async function reject(change, stage) {
+  const refused = { stage };
+  const candidate = { ...full };
+  edit(candidate, 'providerProfile', change);
+  const { providerProfile } = candidate;
+  edit(candidate, 'providerJournalProfile', j => { j.journal = JSON.parse(providerProfile).journal; });
+  await assert.rejects(planLinuxCleanGrant({ ...initial, providerProfile }), refused);
+  await assert.rejects(planLinuxCleanRequests({ ...initial, requestPlan, providerProfile }), refused);
+  await assert.rejects(prepareLinuxRpcFixture({ ...compact, providerProfile }), refused);
+  assert.throws(() => captureApiCreditProviderAcceptanceSelection(candidate), refused);
+ }
+ for (const change of collisions) await reject(change, 'PROVIDER_STORAGE');
+ for (const change of invalidJournals) await reject(change, 'PROVIDER_JOURNAL');
+ // A shared payer parent and similar names are fine outside the reserved prefix.
+ const sibling = { ...full };
+ assert.equal(JSON.parse(sibling.providerProfile).journal.maxFileBytes, 4194304);
+ edit(sibling, 'providerProfile', p => Object.assign(p.intakeStore,
+  { allowedRoot: payer.allowedRoot, databasePath: payer.databasePath + '.other' }));
+ await prepareLinuxRpcFixture({ ...compact, providerProfile: sibling.providerProfile });
+ assert.equal(captureApiCreditProviderAcceptanceSelection(sibling).summary.status, 'PREFLIGHT_PASS');
+}
+
 async function checkCompactProviderLimits(initial, compact, inputs) {
  const requestPlan = canonicalJson(requestPlanFor(inputs.serviceOriginals));
  const { negativeProfile, offerRefusalProfile, ...full } = await fixture();
@@ -576,6 +622,7 @@ check('linux-clean-rpc-selection-refuses-wrong-ports-and-unused-or-reordered-rea
   originalFunding: canonicalJson(originalFunding), inclusion: inputs.inclusion };
  await checkRequestPlanRefusals(initial, inputs.serviceOriginals);
  await checkRecoveryStorage(initial, compact, inputs);
+ await checkStorageLayout(initial, compact, inputs);
  await checkCompactProviderLimits(initial, compact, inputs);
  for (const [field, change] of [
   ['runProfile', b => { b.loopbackRead.port = provider.transport.bind.port; }],
