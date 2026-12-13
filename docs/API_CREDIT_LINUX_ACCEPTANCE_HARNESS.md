@@ -760,9 +760,12 @@ Use a private directory on a single-device volume for the spending store.
 In containers, prefer a dedicated ext4 or XFS bind mount. Check that the
 scratch directory, store directory and newly created files report the same
 `st_dev`. Some overlay configurations report different devices for files and
-directories. The integration job reports filesystem type and available bytes,
-then checks a new regular file against the directory before the reopen test.
-It stops on a mismatch without switching volumes.
+directories. Before the reopen test, the integration job reports filesystem
+type and available bytes. If the selected smoke requires more space than is
+available, the step reports both byte counts and stops before creating a
+probe. Otherwise it compares a temporary regular file with the directory
+on the same volume. The probe closes on both success and mismatch without
+leaving a named file. A mismatch stops the job.
 
 Allow at least 10 GiB of available space plus reserved bytes, twice the
 database limit and 65,536 bytes for journal overhead. The smoke profile

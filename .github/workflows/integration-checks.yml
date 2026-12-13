@@ -218,14 +218,30 @@ jobs:
         run: |
           set -euo pipefail
           df -B1 --output=fstype,avail -- "${TMPDIR:?}"
-          # Check a new regular file on this mount, outside all store directories.
-          probe=$(mktemp "$TMPDIR/device.XXXXXX")
-          directory_device=$(stat -c '%d' -- "$TMPDIR")
-          file_device=$(stat -c '%d' -- "$probe")
-          if [[ ! $directory_device =~ ^[0-9]+$ || $directory_device != "$file_device" ]]; then
-            echo '::error::SQLite scratch needs a directory and new files on the same device. Use a single-device volume.'
-            exit 1
-          fi
+          python3 -I -S -B - "$TMPDIR" <<'PY'
+          import os
+          import stat
+          import sys
+          import tempfile
+
+          scratch = sys.argv[1]
+          # Match the spending profile in sqlite-open-state-native-smoke.mjs.
+          # The owner checks the actual profile and available space again.
+          reserved_bytes = 0
+          database_limit = 65536
+          required = 10 * 1024**3 + reserved_bytes + 2 * database_limit + 65536
+          space = os.statvfs(scratch)
+          available = space.f_bavail * space.f_frsize
+          if available < required:
+              sys.exit(f"::error::SQLite scratch capacity is insufficient. Available bytes={available}, required bytes={required}.")
+
+          # On Linux TemporaryFile has no persistent name, even on mismatch.
+          directory = os.stat(scratch)
+          with tempfile.TemporaryFile(dir=scratch) as probe:
+              file = os.fstat(probe.fileno())
+              if not stat.S_ISREG(file.st_mode) or file.st_dev != directory.st_dev:
+                  sys.exit("::error::SQLite scratch needs a directory and new files on the same device. Use a single-device volume.")
+          PY
 
       - name: Close and reopen the four SQLite stores
         id: sqlite_reopen
