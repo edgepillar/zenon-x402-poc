@@ -648,13 +648,18 @@ candidate file check and later execution.
 
 ## Recovery contracts and Linux behavior checks
 
-Run the seven contract suites and the simulated exchange with
+Run the eight contract suites and the simulated exchange with
 `bash scripts/test-native-integration.sh recovery-contracts`. The launcher
 runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
 state, 102 for payer ownership, 62 for ledger ownership, 18 for intake,
-14 for spending, 15 for V2 preparation and 71 for SPV commitments.
+14 for spending, 8 for buyer command outcomes, 15 for V2 preparation and
+71 for SPV commitments. The buyer cases use declared operations and memory
+channels, including a failed stream write with another command queued.
+They check independent funding, recovery and output observations under
+the [command host exit rules](BUYER_ORIGINAL_COMMAND_HOST.md#exit-classification).
+
 The issued provider test starts with an empty memory ledger, registers the
 offer, initializes the execution policy and applies a synthetic activation
 record derived from the selected public terms. After 100 requests the same
