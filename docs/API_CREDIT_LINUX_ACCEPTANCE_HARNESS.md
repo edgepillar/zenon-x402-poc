@@ -130,11 +130,30 @@ full commit ID selected for review. For a PR merge set `VERIFY_PR_PARENTS`
 to `true` and supply the event's `PR_BASE_REVISION` and `PR_HEAD_REVISION`.
 The source check reads both parents in order from the commit object, even
 in a shallow checkout. For a single revision, use the following commands
-after setting `SOURCE_REVISION`.
+after setting `SOURCE_REVISION`. Keep the recorded source baseline in local history.
 
 ```sh
 export SOURCE_REVISION
 export VERIFY_PR_PARENTS=false
+bash scripts/test-offline-integration.sh all
+```
+
+The combined command checks the candidate catalogs and static imports,
+then compares the committed observation with both the recorded baseline
+and the selected revision. An intermediate candidate may pass its own
+check while the published observation is stale. The combined command
+stops before any DATA suite in that case, including on PR merges.
+
+A single `OFFLINE_INTEGRATION` result identifies the revision, tree, ordered
+PR parents when selected, source baseline and digests of the committed
+observation and source set. Read
+`recovery.dataCases`, `recovery.simulatedCases` and `linux.dataCases` separately.
+The command checks the same clean tree before and after each group.
+A failure in either group withholds the entire success result.
+
+For a narrower check, use one of the original modes.
+
+```sh
 bash scripts/test-offline-integration.sh source-tree
 bash scripts/test-offline-integration.sh recovery-contracts
 bash scripts/test-offline-integration.sh linux-behavior
@@ -147,8 +166,12 @@ recovery. The Linux behavior selection covers the nine JavaScript suites.
 This runs the exchange once across both groups. The direct Python commands
 above keep their original grouping.
 
-Only these three modes are available. The offline script does not
-start a native suite, run demos, install packages or activate a workflow.
+The [proposed workflow](../qualification/offline-integration.workflow.diff)
+selects the combined command for both PR merges and main pushes. It is
+an inactive patch. The existing capacity workflow has its own scope.
+The offline script does not install packages or launch a native suite.
+Neither a local pass nor a clean source tree establishes hosted execution
+or Linux product acceptance.
 
 ## Exact scenario
 

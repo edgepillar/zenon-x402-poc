@@ -184,20 +184,53 @@ def validate_exchange(result):
     return result["cases"]
 
 
-def main():
-    args = sys.argv[1:]
-    if args not in ([], ["--javascript-only"], ["--recovery-contracts"],
-                    ["--recovery-contracts", "--with-exchange"]) or sys.version_info < (3, 10):
-        sys.exit("Usage for Python 3.10 or later: python3 -I -S -B scripts/test-linux-data.py "
-                 "[--javascript-only | --recovery-contracts [--with-exchange]]")
-    recovery = "--recovery-contracts" in args
-    exchange = not args or "--with-exchange" in args
-    stage = "capacity-plan"
+def selected_tree():
+    # Reuse the same clean-tree and ordered PR parent checks as the individual groups.
+    names = ("PATH", "LANG", "SOURCE_REVISION", "VERIFY_PR_PARENTS", "PR_BASE_REVISION", "PR_HEAD_REVISION")
+    check = subprocess.run(("bash", "scripts/test-offline-integration.sh", "source-tree"), cwd=ROOT,
+                           env={key: os.environ[key] for key in names if key in os.environ},
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=30)
+    require(check.returncode == 0 and re.fullmatch(rb"[0-9a-f]{40}\n", check.stdout), "checkout mismatch")
+    return check.stdout[:-1].decode("ascii")
+
+
+def integration_source(revision):
+    # Candidate checks deliberately allow intermediate changes. A merge must
+    # also carry a matching committed observation of the same source set.
+    verifier = ("node", "--no-addons", "--no-experimental-sqlite", "scripts/check-current-api-credit-baseline.mjs")
+    candidate = receipt((*verifier, "--check-candidate", revision))
+    require(candidate.get("status") == "CANDIDATE_INPUTS_MATCH"
+            and candidate.get("templateCommit") == candidate.get("sourceBaseline") == revision
+            and candidate.get("publicationRefreshRequired") is False, "candidate needs review or refresh")
+    published = receipt((*verifier, revision))
+    require(published.get("observationCommit") == revision
+            and published.get("baselineStatus") == "BASELINE_INPUTS_MATCH"
+            and published.get("observationStatus") == "OBSERVATION_INPUTS_MATCH",
+            "committed observation mismatch")
+    baseline = published.get("sourceBaseline")
+    require(type(baseline) is str and re.fullmatch("[0-9a-f]{40}", baseline), "invalid observation baseline")
+    require(all(row.get("productAcceptance") == "NOT_ESTABLISHED"
+                and all(type(row.get(key)) is int and row[key] == 0
+                        for key in ("applicationProgramsExecuted", "packageSourceFilesRead", "filesWritten"))
+                for row in (candidate, published)), "unexpected source verification scope")
+    count = candidate.get("matchedInputs")
+    require(type(count) is int and count > 0 and all(
+        type(row.get(key)) is int and row[key] == count
+        for row in (candidate, published) for key in ("matchedInputs", "attemptedInputs")
+    ), "incomplete source comparison")
+    for field, expected in (("profileSha256", "templateManifestSha256"), ("sourceSetSha256", "sourceSetSha256")):
+        digest = published.get(field)
+        require(type(digest) is str and re.fullmatch("[0-9a-f]{64}", digest)
+                and candidate.get(expected) == digest, "source digest mismatch")
+    return {"revision": revision, "sourceBaseline": baseline, "matchedInputs": count,
+            "sourceSetSha256": published["sourceSetSha256"],
+            "observationSha256": published["profileSha256"]}
+
+
+def run_group(recovery, exchange):
+    results = {}
+    extra = {}
     try:
-        plan = receipt(("sh", "scripts/test-current.sh", "--plan"))
-        validate_plan(plan)
-        results = {}
-        extra = {}
         if recovery:
             for stage in RECOVERY:
                 command = (*NODE, f"--allow-fs-read={stage}", f"--allow-fs-read={REPORTER}",
@@ -214,11 +247,48 @@ def main():
     except (OSError, ValueError) as error:
         reason = str(error) if isinstance(error, ValueError) else "producer unavailable"
         sys.exit(f"{stage} failed ({reason})")
-    scope = "RECOVERY_CONTRACTS_DATA" if recovery else "LINUX_ACCEPTANCE_DATA"
+    return {"suites": results, "dataCases": sum(results.values()), **extra}
+
+
+def main():
+    args = sys.argv[1:]
+    if args not in ([], ["--javascript-only"], ["--recovery-contracts"], ["--integration"],
+                    ["--recovery-contracts", "--with-exchange"]) or sys.version_info < (3, 10):
+        sys.exit("Usage for Python 3.10 or later: python3 -I -S -B scripts/test-linux-data.py "
+                 "[--javascript-only | --recovery-contracts [--with-exchange] | --integration]")
+    integration = args == ["--integration"]
+    stage = "source-tree"
+    try:
+        if integration:
+            tree = selected_tree()
+            stage = "source-observation"
+            source = integration_source(os.environ["SOURCE_REVISION"])
+            source["tree"] = tree
+            if os.environ["VERIFY_PR_PARENTS"] == "true":
+                source["parents"] = [os.environ["PR_BASE_REVISION"], os.environ["PR_HEAD_REVISION"]]
+        stage = "capacity-plan"
+        plan = receipt(("sh", "scripts/test-current.sh", "--plan"))
+        validate_plan(plan)
+        if integration:
+            scope = "OFFLINE_INTEGRATION"
+            stage = "source-tree"
+            require(selected_tree() == tree, "checkout changed before recovery")
+            recovery = run_group(True, True)
+            require(selected_tree() == tree, "checkout changed after recovery")
+            linux = run_group(False, False)
+            require(selected_tree() == tree, "checkout changed after Linux DATA")
+            result = {"source": source, "recovery": recovery, "linux": linux}
+        else:
+            recovery_only = "--recovery-contracts" in args
+            scope = "RECOVERY_CONTRACTS_DATA" if recovery_only else "LINUX_ACCEPTANCE_DATA"
+            result = run_group(recovery_only, not args or "--with-exchange" in args)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        reason = str(error) if isinstance(error, ValueError) else "producer unavailable"
+        sys.exit(f"{stage} failed ({reason})")
     print(json.dumps({"scope": scope, "platform": sys.platform,
                       "node": plan["node"], "python": sys.version.split()[0],
-                      "capacityPlan": plan["result"], "suites": results, "dataCases": sum(results.values()),
-                      **extra, "nativeExecutions": 0, "productAcceptance": "NOT_ESTABLISHED"}))
+                      "capacityPlan": plan["result"], **result,
+                      "nativeExecutions": 0, "productAcceptance": "NOT_ESTABLISHED"}))
 
 
 if __name__ == "__main__":

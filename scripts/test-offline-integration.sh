@@ -4,7 +4,7 @@ set -euo pipefail
 export GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/test-offline-integration.sh {source-tree|recovery-contracts|linux-behavior}' >&2
+  printf '%s\n' 'Usage: bash scripts/test-offline-integration.sh {all|source-tree|recovery-contracts|linux-behavior}' >&2
   exit 2
 }
 
@@ -42,6 +42,7 @@ verify_source_tree() {
 [[ $# == 1 ]] || usage
 case $1 in
   source-tree) verify_source_tree; exit 0 ;;
+  all) exec python3 -I -S -B scripts/test-linux-data.py --integration ;;
   recovery-contracts|linux-behavior) ;;
   *) usage ;;
 esac
