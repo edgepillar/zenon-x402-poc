@@ -51,8 +51,9 @@ export function captureApiCreditBudgetAcceptanceSelection(input) {
     // Do not impose another key order; it can select a different original digest.
     const original = F({ paymentId: profile.spending.paymentId, originalDigest: 'sha256:' + hash(JSON.stringify(selected)),
       network: accepted.network, asset: accepted.asset, recipient: accepted.payTo, amount: accepted.amount });
-    const selectionDigest = hash(canonicalJson({ ledgerSelectionDigest: ledger.summary.selectionDigest, original, options }));
-    const summary = F({ ...ledger.summary, version: 3, selectionDigest, spendingProbeProcesses: 0,
+    const ledgerSelectionDigest = ledger.summary.selectionDigest;
+    const selectionDigest = hash(canonicalJson({ ledgerSelectionDigest, original, options }));
+    const summary = F({ ...ledger.summary, version: 3, selectionDigest, ledgerSelectionDigest, spendingProbeProcesses: 0,
       spendingReadsPerProbe: 2, spendingCurrentGuardsPerProbe: 3, persistedSpendingAcceptance: 'NOT_EXECUTED' });
     const token = F({ budgetAcceptanceVersion: 1, summary });
     STATES.set(token, { ledger, original, options, readEntered: false }); return token;
