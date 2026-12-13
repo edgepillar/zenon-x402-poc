@@ -7,12 +7,13 @@ import { canonicalJson } from '../src/canonical.js';
 import { captureOriginalFundingSpendingSqliteProfile } from '../src/original-funding-spending-sqlite-profile.js';
 import { createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
 import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zenon/dynamic-plasma-funding-post-preparation-input.js';
+import { fundingAdmissionCases } from './original-funding-spending-admission.cases.mjs';
 import { createApiCreditLinuxLedgerDataFixture, ledgerDataFundingLookup } from './api-credit-linux-ledger.behavior.mjs';
 import { captureApiCreditBudgetAcceptanceSelection as select, apiCreditBudgetProbeOptions as options,
   verifyApiCreditAcceptanceSpending as verify, readApiCreditAcceptanceSpending as read,
   readApiCreditAcceptanceProviderLedger as readLedger } from './api-credit-linux-budget-contract.mjs';
 
-const F = Object.freeze, checks = [], copy = v => JSON.parse(JSON.stringify(v));
+const F = Object.freeze, checks = [...fundingAdmissionCases], copy = v => JSON.parse(JSON.stringify(v));
 const hash = text => 'sha256:' + createHash('sha256').update(text).digest('hex');
 function check(id, run) { checks.push(F({ id, run })); }
 async function fixture() {

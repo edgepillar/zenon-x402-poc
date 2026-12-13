@@ -46,7 +46,7 @@ SUITES = {
     "recorded-result": (48, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (7, "RECORDED_FUNDING_MEMORY"),
     "response-provenance": (40, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
-    "budget": (29, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
+    "budget": (44, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (39, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
@@ -90,6 +90,12 @@ REQUIRED = {
     },
     "budget": {
         "an-observation-after-midnight-cannot-move-the-recorded-day-of-a-sole-spend",
+        "single-original-admits-one-bound-and-keeps-service-available",
+        "single-original-refuses-commit-on-unknown",
+        "single-original-refuses-submit-on-unknown",
+        "single-original-refuses-submit-after-peer-replaces-the-unresolved-original",
+        "single-original-unknown-blocks-another-payment-and-request",
+        "single-original-retains-the-final-compare-and-swap-after-child-entry",
     },
     "signer": {
         "linux-signer-historical-observation-is-stable-across-different-current-days",

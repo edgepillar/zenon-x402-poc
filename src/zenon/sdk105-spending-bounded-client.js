@@ -85,6 +85,16 @@ function bindSpending(client, fundingResourceUrl, configuration, singleOriginal)
         if (closed || held) fail('UNAVAILABLE');
         originalDigest = receipt.originalDigest; started = true;
       } else if (!started) fail('RESERVATION_REQUIRED');
+      else if (singleOriginal && (name === 'commitOriginalFunding' || name === 'submitOriginalFunding')) {
+        // reserveSingleOriginal admitted exactly one unresolved row. inspect
+        // compares the complete journal against this owner's confirmed bytes
+        // before counting, so a peer's replacement cannot supply that row.
+        // A change during the child call still has to pass the final CAS.
+        let current;
+        try { current = journal.inspect(now()); }
+        catch { held = true; fail('JOURNAL_UNKNOWN'); }
+        if (current.unresolved !== 1) fail('RESERVATION_REQUIRED');
+      }
       if (closed || held) fail('UNAVAILABLE');
       let returned;
       try { returned = Reflect.apply(methods[name], client, [selected]); }
