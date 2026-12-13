@@ -309,6 +309,7 @@ export async function payerRecoveryFixture(selection, { countDigests = false, wi
     readOnly: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
     readFunding: store.readZenonFundingPayerFundingSnapshotV6,
     readHistory: store.readZenonFundingPayerOriginalServiceHistoryV6,
+    readFundingAndHistory: store.readZenonFundingPayerFundingAndServiceHistoryV6,
     writer: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
     legacy: [
       store.createZenonFundingPayerRecoveryCustodySqliteStoreV2,

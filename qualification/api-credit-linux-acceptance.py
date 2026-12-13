@@ -96,6 +96,7 @@ DISTINCT_SERVICE_REQUESTS = 100
 # Offer, execution setup, grant, then prepare/fence/complete per original.
 CLEAN_LEDGER_REVISION = 3 + 3 * DISTINCT_SERVICE_REQUESTS
 CLEAN_PAYER_EPOCH = 3  # Empty V6 setup, funding and service handoff.
+CLEAN_FUNDING_REVISION = 3  # PREPARED, ATTEMPT_FENCED, BOUND.
 BUYER_REPLY_FRAMES = FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS + 1  # exact replay
 MAX_ZENON_AMOUNT = (1 << 255) - 1  # src/x402-wire.js
 # The service accepts at most 64 starts per one-second window. The second
@@ -722,7 +723,7 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
     require(type(observed) is dict and set(observed) == {
         "version", "status", "selectionDigest", "providerSelectionDigest", "snapshotAtomicAcrossStores",
         "authority", "G1Acceptance", "G2Acceptance", "providerIntake", "ledger", "fundingLookups", "payerHistory", "spending", "signer"})
-    require(type(observed["version"]) is int and observed["version"] == 7
+    require(type(observed["version"]) is int and observed["version"] == 8
             and observed["status"] == "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
             and observed["selectionDigest"] == selection_digest
             and observed["providerSelectionDigest"] == expectation["providerSelectionDigest"]
@@ -764,11 +765,13 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True)
     payer = observed["payerHistory"]
     require(type(payer) is dict and set(payer) == {"status", "requests", "fundingCheckpointSha256",
-            "historyDigest", "ownerEpoch", "storeCloseReturned", "authority"})
+            "fundingRevision", "ambiguityLatched", "historyDigest", "ownerEpoch", "storeCloseReturned", "authority"})
     require(payer["status"] == "PAYER_REQUEST_HISTORY_MATCHED" and type(payer["requests"]) is int
             and payer["requests"] == ledger["requests"] and payer["storeCloseReturned"] is True
             and payer["authority"] == "NONE" and type(payer["ownerEpoch"]) is int
             and payer["ownerEpoch"] == CLEAN_PAYER_EPOCH
+            and type(payer["fundingRevision"]) is int and payer["fundingRevision"] == CLEAN_FUNDING_REVISION
+            and payer["ambiguityLatched"] is False
             and payer["fundingCheckpointSha256"] == expectation["fundingCheckpointSha256"]
             and type(payer["historyDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", payer["historyDigest"]))
     require(all(type(spending[key]) is int for key in ("records", "spent", "unresolved", "revision", "observationDay"))

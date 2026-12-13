@@ -1211,6 +1211,8 @@ function validateDatabase(database, config, options = {}) {
     if (current?.status !== 'BOUND' || serializedCheckpoint === null || custody.quarantineCount !== 0
         || custody.responses.length !== custody.count) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
     return Object.freeze({
+      fundingRevision: current.revision,
+      ambiguityLatched: current.ambiguityLatched,
       fundingCheckpointSha256: createHash('sha256').update(serializedCheckpoint).digest('hex'),
       historyDigest: digest('zenon-x402:v6-original-service-history-v1', {
         state: rows[0].envelope, serializedCheckpoint, responses: custody.responses.map(row => row.checksum),
@@ -2580,6 +2582,14 @@ export function readZenonFundingPayerFundingSnapshotV6(options) {
 
 /** Observe the original checkpoint and all completed service records together. */
 export function readZenonFundingPayerOriginalServiceHistoryV6(options) {
+  if (arguments.length !== 1) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_CONFIGURATION');
+  const { fundingCheckpointSha256, historyDigest, ownerEpoch, requests } =
+    readZenonFundingPayerFundingAndServiceHistoryV6(options);
+  return Object.freeze({ fundingCheckpointSha256, historyDigest, ownerEpoch, requests });
+}
+
+/** Include the BOUND funding revision and ambiguity flag from the same read transaction. */
+export function readZenonFundingPayerFundingAndServiceHistoryV6(options) {
   if (arguments.length !== 1) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_CONFIGURATION');
   return openStore(options, false, true, true, true, true, true, null, 'SERVICE_HISTORY');
 }

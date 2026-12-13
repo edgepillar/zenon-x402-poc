@@ -1464,7 +1464,7 @@ class ExchangeTests(unittest.TestCase):
             "expectedSignerHistoryDigest": "1" * 64,
         }
         receipt = {
-            "version": 7, "status": "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+            "version": 8, "status": "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
             "fundingLookups": {"original": "RECORDED", "otherTransaction": "NOT_RECORDED", "otherIntent": "NOT_RECORDED",
                                "snapshotMatched": True, "atomicAcrossReads": False},
             "selectionDigest": preflight["signerSelectionDigest"],
@@ -1493,6 +1493,7 @@ class ExchangeTests(unittest.TestCase):
                 "status": "PAYER_REQUEST_HISTORY_MATCHED", "requests": 100,
                 "fundingCheckpointSha256": preflight["fundingCheckpointSha256"],
                 "historyDigest": "sha256:" + "b" * 64, "ownerEpoch": 3,
+                "fundingRevision": 3, "ambiguityLatched": False,
                 "storeCloseReturned": True, "authority": "NONE",
             },
             "spending": {"status": "SPENDING_OBSERVATION_MATCHED", "storeCloseReturned": True,
@@ -1530,6 +1531,27 @@ class ExchangeTests(unittest.TestCase):
                 receipt["spending"]["dailyExposure"] = daily
                 self.assertEqual(probe("ledger-before"), receipt)
                 self.assertEqual(probe("ledger-after"), receipt)
+            # The largest accepted decimal and counter widths must still
+            # fit the original private output cap, including the final LF.
+            amount = str(2**255 - 1)
+            units = 2**53 - 1
+            with (patch.dict(preflight, amount=amount, totalUnits=units),
+                  patch.dict(receipt["ledger"], totalUnits=units, availableUnits=units - 100),
+                  patch.dict(receipt["spending"], totalExposure=amount, dailyExposure=amount,
+                             revision=2**53 - 2, observationDay=2**31 - 1)):
+                self.assertEqual(probe("ledger-after"), receipt)
+            receipt["version"] = 7
+            with self.assertRaises(ValueError):
+                probe("ledger-before")
+            receipt["version"] = 8
+            for field, wrong in (("fundingRevision", 5), ("fundingRevision", 3.0),
+                                 ("ambiguityLatched", True), ("ambiguityLatched", 0)):
+                original = receipt["payerHistory"][field]
+                receipt["payerHistory"][field] = wrong
+                for name in ("ledger-before", "ledger-after"):
+                    with self.subTest(name=name, field=field, wrong=wrong), self.assertRaises(ValueError):
+                        probe(name)
+                receipt["payerHistory"][field] = original
             lookups = receipt.pop("fundingLookups")
             with self.assertRaises(ValueError):
                 probe("ledger-before")
@@ -1541,7 +1563,8 @@ class ExchangeTests(unittest.TestCase):
                     with self.subTest(name=name, changed=field), self.assertRaises(ValueError):
                         probe(name)
             receipt["fundingLookups"] = lookups
-            for record, field in (("signer", "historyDigest"), ("spending", "spendingDigest"),
+            for record, field in (("payerHistory", "fundingRevision"), ("payerHistory", "ambiguityLatched"),
+                                  ("signer", "historyDigest"), ("spending", "spendingDigest"),
                                   ("spending", "revision"), ("spending", "observationDay")):
                 value = receipt[record].pop(field)
                 for name in ("ledger-before", "ledger-after"):

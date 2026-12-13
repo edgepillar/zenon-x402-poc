@@ -14,6 +14,7 @@ const F = Object.freeze, STATES = new WeakMap();
 // Empty V6 creation, funding writer and service writer after handoff.
 // Inspection and exact replay must not acquire another writable owner.
 const CLEAN_PAYER_EPOCH = 3;
+const CLEAN_FUNDING_REVISION = 3; // PREPARED, ATTEMPT_FENCED, BOUND.
 const FIELDS = ['runProfile', 'commands', 'runReplies', 'recoveryProfile', 'recoveryReply', 'ledgerProfile'];
 const REQUEST_FIELDS = ['modelVersion', 'grantId', 'requestId', 'method', 'routeId', 'canonicalBodyDigest', 'selectedContentType', 'maxCostUnits'];
 function fail(stage = 'INPUT') { const e = new TypeError('API_CREDIT_LINUX_LEDGER_ACCEPTANCE'); Object.defineProperty(e, 'stage', { value: stage }); throw e; }
@@ -234,9 +235,12 @@ export function readApiCreditAcceptancePayerHistory(token, readSnapshot) {
   const s = state(token);
   if (!s.providerObserved || s.payerReadEntered) fail(stage);
   s.payerReadEntered = true;
-  const history = record(readSnapshot(s.payer), ['fundingCheckpointSha256', 'historyDigest', 'ownerEpoch', 'requests']);
-  const { requests, historyDigest, ownerEpoch, fundingCheckpointSha256 } = history;
-  if (fundingCheckpointSha256 !== s.fundingCheckpointSha256 || typeof historyDigest !== 'string'
+  const history = record(readSnapshot(s.payer), [
+    'fundingCheckpointSha256', 'fundingRevision', 'ambiguityLatched', 'historyDigest', 'ownerEpoch', 'requests',
+  ]);
+  const { requests, historyDigest, ownerEpoch, fundingCheckpointSha256, fundingRevision, ambiguityLatched } = history;
+  if (fundingRevision !== CLEAN_FUNDING_REVISION || ambiguityLatched !== false
+      || fundingCheckpointSha256 !== s.fundingCheckpointSha256 || typeof historyDigest !== 'string'
       || !/^sha256:[0-9a-f]{64}$/u.test(historyDigest) || ownerEpoch !== CLEAN_PAYER_EPOCH
       || !Array.isArray(requests) || types.isProxy(requests) || requests.length !== s.expected.requests.length
       || Reflect.ownKeys(requests).length !== requests.length + 1) fail(stage);
@@ -259,5 +263,5 @@ export function readApiCreditAcceptancePayerHistory(token, readSnapshot) {
   }
   if (token.summary.receiptCodesDeferred && digest(receiptCodes) !== s.providerObserved.receiptCodesDigest) fail(stage);
   return F({ status: 'PAYER_REQUEST_HISTORY_MATCHED', requests: requests.length, fundingCheckpointSha256,
-    historyDigest, ownerEpoch, storeCloseReturned: true, authority: 'NONE' });
+    fundingRevision, ambiguityLatched, historyDigest, ownerEpoch, storeCloseReturned: true, authority: 'NONE' });
 }
