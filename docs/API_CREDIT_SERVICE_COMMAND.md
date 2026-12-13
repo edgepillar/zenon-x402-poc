@@ -14,12 +14,16 @@ channel, never to public reports or logs. This helper opens no channel and sends
 nothing. Byte limits are explicit and enforced by the existing command codec.
 
 `captureApiCreditServiceReplayCommand(captured, newCommandId)` requires an actual
-captured result and changes only the command-channel correlation ID. The frozen
+captured command and changes only the command-channel correlation ID. It rejects
+the original ID and the ID of the command passed to it. The command host still
+checks uniqueness across the entire session. The frozen
 input object, exact original request/proof/URL bytes, empty body and selected
 line-byte limit are retained. It creates no replacement request, proof, payment,
 grant, or authority to resolve an UNKNOWN outcome. Copying a captured result
 does not create a replay preparation. Each command still needs an explicit
 operator action and the existing application's own admission and custody.
+The [reply reader](API_CREDIT_SERVICE_COMMAND_RESULTS.md) checks the recorded
+response across replays derived from this capture.
 
 For the G1 reference scenario, an operator can assemble 100 distinct existing
 request/proof pairs and explicitly select one captured original for replay.
