@@ -69,7 +69,7 @@ can also read its selected test file and the summary reporter.
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
-| Payer history and recovery | 5 | 108 |
+| Payer history and recovery | 5 | 111 |
 | Service ledger, provider admission and execution recovery | 4 | 67 |
 | Execution preparation and ownership | 2 | 23 |
 | Funding intake, spending and buyer outcomes | 3 | 54 |
@@ -370,8 +370,12 @@ The [memory tests](../test/payer-recovery-ownership.test.mjs) cover 100
 requests under one grant and under two grants with repeated request IDs.
 In each full history read the two funding headers and the policy are each
 hashed once. The reader still computes 100 original checksums, 100 intent
-checksums and 100 response checksums. These counters cover the selected
-digest domains. SQLite latency and lock contention require a native run.
+checksums and 100 response checksums. The same counts apply when an open
+reader selects a quarantine, a recovery snapshot or a submission snapshot
+from the two-grant fixture. A separate four-request case verifies rollback
+when the stored policy changes between reads on one handle. The counters
+cover selected digest domains. SQLite latency and lock contention require
+a native run.
 
 V6 writers check the committed owner epoch and custody rows in a fresh
 read transaction after opening. A writer or inspector reading a request,

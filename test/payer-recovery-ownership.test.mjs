@@ -5,7 +5,7 @@ import { canonicalJson } from '../src/canonical.js';
 import {
   captureOriginalServiceDispatchIntent, captureOriginalServiceRequestCustody,
   parseOriginalServiceRequestCustody, snapshotOriginalServiceRequestCustodyPolicy,
-  serializeOriginalServiceDispatchIntent,
+  serializeOriginalServiceDispatchIntent, serializeOriginalServiceRequestCustody,
 } from '../src/service-credit-original-request-custody-contract.js';
 import { fundingPostPreparationInputFixture } from '../qualification/dynamic-plasma-funding-post-input.fixture.mjs';
 import { files, databasePort, payerRecoveryFixture, populateHistory } from '../qualification/payer-recovery.fixture.mjs';
@@ -38,19 +38,38 @@ test('V6 history verifies 100 linked responses in one snapshot without per-row l
   }
 });
 
+const serviceKey = { grantId: 'grant.0', requestId: 'item.000' };
+const boundaries = trace => trace.filter(sql => ['BEGIN', 'BEGIN IMMEDIATE', 'COMMIT', 'ROLLBACK'].includes(sql));
 const corrupt = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT' };
 
-test('V6 computes each funding digest and policy once while checking every linked row', async () => {
+test('V6 hashes each funding header and policy once per scan and each linked record once', async () => {
   const selection = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
-  const { readHistory, counts } = await payerRecoveryFixture(selection, { countDigests: true });
+  const { readHistory, readOnly, writer, counts } = await payerRecoveryFixture(selection, { countDigests: true });
+  function verifyScan(read) {
+    for (const key of Object.keys(counts)) counts[key] = 0;
+    read();
+    assert.deepEqual(counts, { challenge: 1, payment: 1, policy: 1, original: 100, intent: 100, response: 100 });
+  }
   for (const grants of [1, 2]) {
     const { rows, expected } = populateHistory(selection, 100, grants);
-    for (const key of Object.keys(counts)) counts[key] = 0;
-    assert.deepEqual(readHistory(selection), expected);
-    assert.deepEqual(counts, { challenge: 1, payment: 1, policy: 1, original: 100, intent: 100, response: 100 });
+    verifyScan(() => assert.deepEqual(readHistory(selection), expected));
     rows.payer_recovery_state[0].payment_digest = 'sha256:' + 'a'.repeat(64);
     assert.throws(() => readHistory(selection), corrupt);
   }
+  const { rows } = populateHistory(selection, 100, 2);
+  const owner = writer(selection);
+  try {
+    for (const grantId of ['grant.2', 'grant.3']) owner.latchOriginalRequestCustodyQuarantine({ grantId });
+  } finally { owner.close(); }
+  const reader = readOnly(selection);
+  try {
+    verifyScan(() => assert.equal(reader.getOriginalRequestCustodyQuarantine({ grantId: 'grant.3' }).grantId, 'grant.3'));
+    verifyScan(() => assert.equal(reader.getOriginalRecoverySnapshotV6(serviceKey).responseObservation.resultCode, 'result.0'));
+    verifyScan(() => assert.equal(reader.getOriginalSubmissionSnapshotV6(serviceKey).atCapacity, true));
+    rows.payer_recovery_state[0].payment_digest = 'sha256:' + 'a'.repeat(64);
+    assert.throws(() => reader.load(), corrupt);
+  } finally { reader.close(); }
+
   files.get(selection.databasePath).policy.max_requests--;
   populateHistory(selection, 4);
   assert.throws(() => readHistory(selection), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_SCHEMA_UNSUPPORTED' });
@@ -140,6 +159,19 @@ test('V6 reuses the checked funding row for quarantines but never releases an un
   assert.throws(() => readFunding(config), corrupt);
 });
 
+test('V6 checks the stored policy again after a complete history scan on the same handle', async () => {
+  const { readOnly, trace } = await fixture();
+  populateHistory(config, 4);
+  const reader = readOnly(config);
+  try {
+    assert.equal(reader.getOriginalRecoverySnapshotV6(serviceKey).responseObservation.resultCode, 'result.0');
+    files.get(config.databasePath).policy.max_requests++;
+    trace.length = 0;
+    assert.throws(() => reader.getOriginalRecoverySnapshotV6(serviceKey), corrupt);
+    assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
+  } finally { reader.close(); }
+});
+
 test('V6 revalidates every link on a fresh snapshot and rolls back inconsistent rows', async () => {
   const { readHistory, readFunding, trace } = await fixture();
   for (const mutate of [
@@ -167,6 +199,53 @@ test('V6 revalidates every link on a fresh snapshot and rolls back inconsistent 
       assert.deepEqual(trace.filter(entry => ['BEGIN', 'COMMIT', 'ROLLBACK', 'close'].includes(entry)),
         ['BEGIN', 'ROLLBACK', 'close']);
     }
+  }
+});
+
+test('V6 checks the funding binding even for a canonical original with no intent', async () => {
+  const { readFunding, trace } = await fixture();
+  for (const change of [
+    { paymentHash: 'f'.repeat(64) }, { network: 'zenon:other' },
+    { fundingResourceUrl: 'https://payer.synthetic.invalid/other' },
+  ]) {
+    const { rows } = populateHistory(config, 4, 2);
+    rows.original_response_observations.pop();
+    rows.original_dispatch_intents.pop();
+    assert.equal(readFunding(config).serviceRecordsAbsent, false);
+    const row = rows.original_service_requests.at(-1);
+    const { originalRequestJson, originalBodyBase64, serviceResourceUrl,
+      fundingResourceUrl, paymentHash, network } = JSON.parse(row.envelope);
+    const other = captureOriginalServiceRequestCustody({
+      originalRequestJson, originalBodyBase64, serviceResourceUrl,
+    }, { fundingResourceUrl, paymentHash, network, ...change });
+    row.envelope = serializeOriginalServiceRequestCustody(other);
+    row.payment_hash = other.paymentHash;
+    row.network = other.network;
+    trace.length = 0;
+    assert.throws(() => readFunding(config), corrupt);
+    assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
+  }
+});
+
+test('V6 rejects canonical pending intents for a different funding revision, header or policy', async () => {
+  const { readFunding, trace } = await fixture();
+  for (const change of [
+    { fundingRevision: 4 }, { challengeDigest: 'sha256:' + 'e'.repeat(64) },
+    { paymentDigest: 'sha256:' + 'd'.repeat(64) }, { custodyPolicy: { ...policy, maxRequests: 5 } },
+  ]) {
+    const { rows } = populateHistory(config, 4, 2);
+    rows.original_response_observations.pop();
+    assert.equal(readFunding(config).serviceRecordsAbsent, false);
+    const original = JSON.parse(rows.original_service_requests.at(-1).envelope);
+    const row = rows.original_dispatch_intents.at(-1);
+    const { fundingRevision, challengeDigest, paymentDigest } = JSON.parse(row.envelope);
+    const other = captureOriginalServiceDispatchIntent(original, {
+      fundingRevision, challengeDigest, paymentDigest, custodyPolicy: policy, ...change,
+    });
+    row.envelope = serializeOriginalServiceDispatchIntent(other);
+    trace.length = 0;
+    assert.throws(() => readFunding(config), corrupt);
+    assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
   }
 });
 

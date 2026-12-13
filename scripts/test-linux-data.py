@@ -16,7 +16,7 @@ NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
 REPORTER = "scripts/recovery-data-reporter.mjs"
 RECOVERY = {
     "test/sqlite-database-open-state.test.mjs": 3,
-    "test/payer-recovery-ownership.test.mjs": 26,
+    "test/payer-recovery-ownership.test.mjs": 29,
     "test/payer-transaction-reads.test.mjs": 22,
     "test/payer-v6-submission.test.mjs": 28,
     "test/payer-v6-funding-continuity.test.mjs": 8,
