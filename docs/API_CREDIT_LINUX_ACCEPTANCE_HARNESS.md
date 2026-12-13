@@ -45,7 +45,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Signer history | 37 |
 | Provider | 39 |
 | Service negatives | 36 |
-| Public offer refusal | 25 |
+| Public offer refusal | 27 |
 | Simulated exchange | 87 |
 
 A zero exit and a matching receipt are required for every suite. Each
@@ -984,6 +984,27 @@ stops after four reads in the held state with no grant lookup or handoff.
 The mock funding callback populates a reference grant in both cases. This
 cannot establish native refusal before activation, provider state or exit. The
 clean manifest and native runner do not select this alternative.
+
+### Bind the refusal to the complete reference
+
+Use the separate offline mode `--prepare-handoff-refusal` with all twelve
+V7 text fields. These are the ten provider selection inputs plus
+`negativeProfile` and `offerRefusalProfile`. Keep the full positive commands
+and replies, including the service sequence, exact replay and final close.
+The selector checks the complete reference before taking its funding prefix.
+No key, observed row, replacement frame or precomputed pin is accepted.
+
+The result contains a compact `handoffRefusal` object and its SHA-256 over
+canonical JSON without a trailing LF. It binds the reference selection and
+provider digests, the three buyer pins and the two startup snapshot pins.
+The plan expects four commands, four replies and no activation. It includes
+no checkpoint bytes, transcripts or proof material.
+
+The separate Linux preflight option `--handoff-refusal` derives the same
+object while retaining the full reference checks, including observer, RPC
+and proof verification. Top-level counts still describe the reference.
+Only the nested counts describe the alternative. Neither set is evidence of
+a run. The parent does not launch the alternative.
 
 ### Stopped provider after a refused handoff
 
