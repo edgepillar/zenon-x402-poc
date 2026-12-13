@@ -4,7 +4,7 @@ set -euo pipefail
 export GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/test-native-integration.sh {source-tree|recovery-contracts|linux-behavior}' >&2
+  printf '%s\n' 'Usage: bash scripts/test-offline-integration.sh {source-tree|recovery-contracts|linux-behavior}' >&2
   exit 2
 }
 
