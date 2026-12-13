@@ -246,10 +246,22 @@ All top-level fields are required:
 The source profile explicitly selects service.productId=`execution-receipt-v1`
 and offer.costPolicyId=`execution-receipt-unit-v1`; no arbitrary executor is loaded.
 The existing authenticated service route accepts POST metadata for routeId
-`execution-receipt.v1`, the empty-body SHA-256 commitment and application/json.
+`service-credit.execute.v1`, the empty-body SHA-256 commitment and application/json.
 The cost callback admits only the original selected offer/grant binding and
 charges one unit. The executor returns a domain-separated SHA-256 result code
 over the actual durable execution ID, refusing an already aborted signal.
+
+When reopening this product, use the original selected service duration.
+An existing generation can share a maximum duration with another profile
+while its requests used a different duration. The provider checks each
+execution's selected duration, request format and unit charge. For each
+success it derives the expected receipt from that execution ID and compares
+the commitment of the expected status, content type and result code with
+the stored commitment.
+
+A mismatch refuses startup before intake opens. This check uses the existing
+execution snapshot. It does not establish that every grant or cached response
+matches the payment. The 100-call readback test uses memory only.
 
 This is a deterministic receipt API source candidate, with no external business
 effect or provider signature. It is not evidence that a production API product
