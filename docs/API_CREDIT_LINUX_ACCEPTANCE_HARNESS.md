@@ -337,6 +337,27 @@ remains unqualified. A throwing or opaque read retains uncertainty without anoth
 read/close attempt. Known bounded semantic conflicts may close once and still
 withhold the result.
 
+## Reading the stopped provider ledger
+
+The stopped provider reader keeps the immutable ledger and execution history
+validated on open. Each projection still checks file identity, connection
+settings, schema and integrity and reads the full bounded row in a new
+transaction. The SHA-256 of the returned text must match the opening text,
+including the checksum field. A mismatch rolls back the read and quarantines
+the handle even if the revision number is unchanged. Closing the handle
+drops the view. Writable connections continue to read the current revision.
+
+The stopped reader indexes grants by transaction and activations by ID.
+The original funding query compares the full identity before returning a grant.
+It searches sorted offers by ID and numeric version and requests by grant
+and request ID. On both read-only and writable handles, a successful
+request linked to an issued receipt must pass the same receipt check
+whether read by key or together with its execution.
+
+The funding snapshot pairs an exact payment hash and grant ID with the
+offer version from the same revision. It reports historical terms only.
+It cannot renew credit or confirm delivery.
+
 ## Prepare the buyer transcript
 
 The preparation flag assembles declared data only. It does not load a wallet,
