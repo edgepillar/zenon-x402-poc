@@ -550,7 +550,7 @@ test('the local observer requires exact retained bytes and stable files through 
   });
   const { verifier, consumer } = localConfiguration();
   const executablePaths = { verifier: verifier.path, consumer: consumer.path };
-  let files, launches, metadataReads, banner, mode, scratch, now;
+  let files, launches, metadataReads, banner, mode, scratch, now, scheduleChunks, stateReads, closedInputs;
   const stat = row => ({
     dev: 1n, ino: row.ino, uid: BigInt(process.getuid()), gid: 1n, size: BigInt(row.data.length), nlink: 1n,
     mode: row.mode, mtimeNs: row.revision, ctimeNs: row.revision,
@@ -589,9 +589,27 @@ test('the local observer requires exact retained bytes and stable files through 
         if (mode === 'bounded-launch' || mode === 'late-deadline') now = 30;
       }
       return {
-        stat: async () => stat(row), close: async () => {},
-        read: async (buffer, offset, length, position) => ({ bytesRead: row.data.copy(buffer, offset, position, position + length) }),
-        async *createReadStream({ end }) { yield row.data.subarray(0, end + 1); },
+        stat: async () => stat(row),
+        close: async () => { closedInputs.push(path); },
+        read: async (buffer, offset, length, position) => {
+          if (mode === 'check-state-deadline' && path === '/reviewed/state.json') {
+            stateReads++;
+            now = 100;
+            length = 1;
+          }
+          return { bytesRead: row.data.copy(buffer, offset, position, position + length) };
+        },
+        async *createReadStream({ end }) {
+          if (mode === 'check-stream-deadline' && path === '/reviewed/schedule.json') {
+            for (const [index, data] of [row.data.subarray(0, 1), row.data.subarray(1, 2), row.data.subarray(2)].entries()) {
+              scheduleChunks++;
+              if (index === 1) now = 100;
+              yield data;
+            }
+            return;
+          }
+          yield row.data.subarray(0, end + 1);
+        },
       };
     },
     execFile,
@@ -604,7 +622,7 @@ test('the local observer requires exact retained bytes and stable files through 
       'late-verifier-change', 'late-consumer-replacement', 'late-scratch-replacement',
       'early-deadline', 'bounded-launch', 'late-deadline',
       'check-stable', 'check-verifier-digest', 'check-consumer-digest', 'check-stale-expectations',
-      'check-expired-budget', 'bound-commitment', 'wrong-commitment', 'wrong-retained-tip',
+      'check-expired-budget', 'check-stream-deadline', 'check-state-deadline', 'bound-commitment', 'wrong-commitment', 'wrong-retained-tip',
       'missing-commitment-height', 'aliased-retained-hash', 'check-bound-commitment', 'check-wrong-commitment']) {
       const configuration = localConfiguration();
       const input = fixture(({ selection }) => {
@@ -615,6 +633,9 @@ test('the local observer requires exact retained bytes and stable files through 
       files = new Map();
       launches = 0;
       metadataReads = 0;
+      scheduleChunks = 0;
+      stateReads = 0;
+      closedInputs = [];
       now = 0;
       scratch = { dev: 1n, ino: 1n, uid: BigInt(process.getuid()), gid: 1n, mode: 0o700n, mtimeNs: 1n };
       banner = matchedCapture().stdout;
@@ -630,7 +651,7 @@ test('the local observer requires exact retained bytes and stable files through 
         configuration[key] = add(configuration[key].path, JSON.stringify({ declared: key }));
       }
       const bindCommitment = ['bound-commitment', 'wrong-commitment', 'wrong-retained-tip', 'missing-commitment-height',
-        'aliased-retained-hash', 'check-bound-commitment', 'check-wrong-commitment'].includes(mode);
+        'aliased-retained-hash', 'check-bound-commitment', 'check-wrong-commitment', 'check-state-deadline'].includes(mode);
       const commitment = 'c'.repeat(64);
       if (bindCommitment) {
         const { commitmentMomentumHeight: height, verificationTip: tip } = input.selection;
@@ -662,6 +683,14 @@ test('the local observer requires exact retained bytes and stable files through 
         });
         else await assert.rejects(checked, LOCAL_REJECTED);
         assert.equal(launches, 0);
+        if (mode === 'check-stream-deadline') {
+          assert.equal(scheduleChunks, 2);
+          assert.equal(closedInputs.at(-1), '/reviewed/schedule.json');
+        }
+        if (mode === 'check-state-deadline') {
+          assert.equal(stateReads, 1);
+          assert.equal(closedInputs.at(-1), '/reviewed/state.json');
+        }
         continue;
       }
       const accepted = ['stable', 'oldest-retained-target', 'scratch-content-change', 'bounded-launch', 'bound-commitment'].includes(mode);

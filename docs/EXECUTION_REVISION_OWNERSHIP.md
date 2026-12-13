@@ -23,7 +23,8 @@ result, unknown outcome or conflict even when every slot is occupied.
 If no matching execution or blocking condition exists at the expected
 revision, the inspection reports an invariant failure. A new request with
 an available slot and no pending work uses the atomic preparation path.
-Explicit restart recovery resolves a pending execution if its runtime has stopped. The explicit
+Explicit restart recovery resolves a pending execution if its runtime has
+stopped. The explicit
 `claimDurableExecutionOwnership` operation remains available for legacy
 callers and is separate from the durable runtime's request path.
 
@@ -104,12 +105,17 @@ Native cross-process and full OWNER_FENCING acceptance remain OPEN.
 The DATA entry uses the actual revision controller and pure SQL claim selector
 with declared synchronous memory CAS ports. Credit-model composition uses the
 real in-memory ledger. Neither supplies actual SQLite or native-owner evidence.
-The in-memory store tests also overlap two holders using the same request ID
-on separate grants. The second holder must explicitly retry after the first
+The in-memory store tests overlap two holders using the same request ID on
+separate grants. The second holder must explicitly retry after the first
 finishes. Each grant then has one debit and replays its own result. The
 sealed and full cases check that fresh work attempts no writer reservation
-and leaves both balances intact. The separate reserved-writer cases in
+and leaves both balances intact.
+
+The reserved-writer and final deadline tests in
 `test/service-credit-durable-execution-owner.test.js` require real SQLite.
+They cover replay after reopen, refusal of fresh work at capacity and expiry
+after the callback fence. On expiry, the first owner retires. A new owner
+reads the unknown result with the original debit still held.
 Those bindings require separate native qualification. The approved hosted
 108-control profile and its 22 inputs remain unchanged; new local cases are
 outside that hosted selection. No installation, SDK, socket, signature, nonce,
