@@ -2644,6 +2644,109 @@ test('hydration captures each stored request once and detaches its cached result
   assert.deepEqual(restored.reserveRequest(original).request, baseline.requests[0]);
 });
 
+// One success and one outstanding reservation, as read before the next write.
+function restoredPair() {
+  const { model, activeGrant: { grantId } } = setup();
+  const first = { grantId, requestId: 'request.1' };
+  const second = { grantId, requestId: 'request.2' };
+  model.reserveRequest(request(grantId));
+  model.beginExecution(first);
+  model.completeExecution({ ...first, cachedResult: result() });
+  model.reserveRequest(request(grantId, second));
+  const restored = InMemoryServiceCreditModel.fromState(
+    { now: () => NOW, deriveCost: assert.fail }, JSON.parse(JSON.stringify(model.exportState())),
+  );
+  return { first, second, restored, state: restored.exportState() };
+}
+
+function restoreWithoutEffects(state) {
+  return InMemoryServiceCreditModel.fromState({ now: assert.fail, deriveCost: assert.fail }, state);
+}
+
+test('write validation captures changed rows and keeps restored results detached', t => {
+  const { second, restored, state } = restoredPair();
+  restored.beginExecution(second);
+  restored.completeExecution({ ...second, cachedResult: result({ resultCode: 'second' }) });
+  const update = restored.exportState();
+  assert.equal(update.requests[0], state.requests[0]);
+  assert.notEqual(update.requests[1], state.requests[1]);
+  const keys = t.mock.method(Reflect, 'ownKeys').mock;
+  let next;
+  try {
+    next = restoreWithoutEffects(update).exportState();
+  } finally {
+    keys.restore();
+  }
+  const rows = keys.calls.filter(call => call.result.includes('canonicalBodyDigest'));
+  const results = keys.calls.filter(call => call.result.includes('resultCode'));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].arguments[0], update.requests[1]);
+  assert.equal(results.length, 1);
+  assert.equal(results[0].arguments[0], update.requests[1].cachedResult);
+  assert.deepEqual(next, update);
+  for (const [index, row] of next.requests.entries()) {
+    assert.notEqual(row, update.requests[index]);
+    assert.notEqual(row.cachedResult, update.requests[index].cachedResult);
+    assert.ok(Object.isFrozen(row) && Object.isFrozen(row.cachedResult));
+  }
+  assert.equal(state.requests[1].state, 'RESERVED');
+  assert.equal(next.grants[0].consumedUnits, 6);
+});
+
+test('a restored request never exempts an input copy or its result from validation', () => {
+  const { state } = restoredPair();
+  const [success, reserved] = state.requests;
+  const input = structuredClone(success);
+  const recover = row => restoreWithoutEffects({ ...state, requests: [row, reserved] });
+  const valid = recover(input).exportState();
+  input.cachedResult.statusCode = 0;
+  assert.deepEqual(valid, state);
+  expectCode(() => recover(input), 'INVALID_STATE');
+  for (const change of [
+    { requestDigest: digest('0') }, { extra: true }, { state: 'EXECUTING' },
+    { cachedResult: Object.freeze({ ...success.cachedResult, contentType: 'text/plain' }) },
+    { cachedResult: Object.freeze({ ...success.cachedResult, statusCode: 0 }) },
+  ]) {
+    expectCode(() => recover(Object.freeze({ ...success, ...change })), 'INVALID_STATE');
+  }
+  assert.deepEqual(restoreWithoutEffects(state).exportState(), state);
+});
+
+test('restored rows still require the current ordering, grant and accounting', () => {
+  const { state } = restoredPair();
+  const [success, reserved] = state.requests;
+  const [grant] = state.grants;
+  for (const change of [
+    { requests: [reserved, success] },
+    { requests: [success, success] },
+    { offers: [], grants: [] },
+    { requests: [success] },
+    { grants: [{ ...grant, heldUnits: 2, consumedUnits: 4 }] },
+  ]) {
+    expectCode(() => restoreWithoutEffects({ ...state, ...change }), 'INVALID_STATE');
+  }
+  assert.deepEqual(restoreWithoutEffects(state).exportState(), state);
+});
+
+test('restoring an uncertain request again preserves its hold and the earlier paid result', () => {
+  const { first, second, restored } = restoredPair();
+  restored.beginExecution(second);
+  restored.markOutcomeUnknown(second);
+  const held = restoreWithoutEffects(restored.exportState()).exportState();
+  const current = restoreWithoutEffects(held);
+  expectCode(() => current.reserveRequest(request(first.grantId, { requestId: 'new' })), 'UNRESOLVED_EXECUTION');
+  const replay = current.reserveRequest(request(first.grantId));
+  assert.equal(replay.executionAuthorized, false);
+  assert.deepEqual(replay.request.cachedResult, result());
+  assert.deepEqual(current.exportState(), held);
+  assert.equal(current.reconcileRequest({ ...second, outcome: 'FAILED_RELEASED' }).transitioned, true);
+  const released = current.exportState();
+  assert.equal(held.grants[0].heldUnits, 3);
+  assert.equal(released.grants[0].heldUnits, 0);
+  assert.equal(released.grants[0].consumedUnits, 3);
+  assert.deepEqual(restoreWithoutEffects(released).exportState(), released);
+});
+
 test('hydration validates the request fields even when the recorded digest matches', () => {
   const { model, activeGrant: { grantId } } = setup();
   model.reserveRequest(request(grantId));

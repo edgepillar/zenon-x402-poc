@@ -115,8 +115,13 @@ Copying a receipt and its matching commitment from another request cannot
 satisfy this check. Other cost policies retain their own result rules.
 
 The [provider admission test](../test/issued-provider-ledger-admission.test.mjs)
-checks 100 charged originals, replay of the first request and a mismatched
-receipt pair on reopen. The [inspection cases](../qualification/api-credit-recorded-result-inspection.behavior.mjs)
+checks 100 charged originals and replay of the first request. After the
+memory store reopens, a new execution owner replays all 100 requests in
+reverse order with no available units. Each returns its original receipt.
+The ledger stays at revision 303 with 100 units consumed and none held.
+The test checks for unchanged pricing, clock and execution counts and
+no write transactions. It also checks refusal of a mismatched receipt
+pair on reopen. The [inspection cases](../qualification/api-credit-recorded-result-inspection.behavior.mjs)
 cover the returned fields above. Run the [two offline selections](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#run-the-offline-checks)
 to exercise both with memory ports. Native restart, proof verification and
 G1/G2 acceptance remain open.

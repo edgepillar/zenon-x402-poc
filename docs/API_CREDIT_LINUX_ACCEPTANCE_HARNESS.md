@@ -165,8 +165,8 @@ can also read its selected test file and the summary reporter.
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 121 |
-| Service credit model, grant isolation, replay and reconciliation | 6 | 163 |
-| Service ledger, provider admission and execution recovery | 4 | 98 |
+| Service credit model, grant isolation, replay and reconciliation | 6 | 167 |
+| Service ledger, provider admission and execution recovery | 4 | 105 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 75 |
@@ -1115,6 +1115,34 @@ Both reached revision 301 with 15,050 result hashes, 300 clock calls and
 reopened the same snapshot through memory ports. The store still parses
 the ledger and rewrites the whole row. These counts do not measure SQLite
 latency, physical I/O or process restart.
+
+### Revalidating a proposed ledger write
+
+During preparation and completion, the store restores the current model
+and checks the proposed state by restoring it again. A row produced by
+the first restore is deeply frozen. If the proposed state contains that
+exact row, the second restore copies it and its result into the new model
+without inspecting the same fields again. A weak set tracks the restored
+objects without retaining them. New rows, transitions, external copies
+and parsed data require full field checks. Every restore checks ordering,
+grant links, charge digests, outstanding holds and balances.
+
+In the same 100-request memory fixture on Node 24.22.3, a counter on
+`Reflect.ownKeys` inside `InMemoryServiceCreditModel.fromState` measured
+field inspections on stored request and result objects. The comparison
+starts after initialization and ends at completion of request 100.
+
+| Field inspections | [Before](https://github.com/edgepillar/zenon-x402-poc/commit/c600abba94715fd8eee53e8586067be1a6c7b2c2) | After |
+| --- | ---: | ---: |
+| Request rows in preparation | 10,000 | 5,050 |
+| Request rows in completion | 10,100 | 5,150 |
+| Cached results in preparation | 9,900 | 4,950 |
+| Cached results in completion | 10,000 | 5,050 |
+
+Both versions inspected all 10,000 request rows from fresh reads and
+performed 400 model restorations. The digest of the 300 writes matched
+the [fence comparison](#model-restoration-during-execution-fencing).
+These counters do not measure elapsed time or physical storage costs.
 
 ### Compare process costs and file sizes
 
