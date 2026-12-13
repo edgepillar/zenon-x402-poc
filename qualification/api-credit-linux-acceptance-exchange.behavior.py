@@ -1040,6 +1040,7 @@ class ExchangeTests(unittest.TestCase):
         report = json.loads(files["rpc-fixture.process.private.json"])
         self.assertEqual(report["status"], "UNKNOWN")
         self.assertFalse(report["launchEntered"])
+        self.assertNotIn("launchToReadyUs", report)
 
     def test_retained_funding_budget_must_fit_before_writing_or_launching(self):
         scope = runpy.run_path(str(HARNESS))
@@ -1317,9 +1318,28 @@ class ExchangeTests(unittest.TestCase):
                     (100, rpc.terminal[len(rpc.checkpoint):]), (100, b""), (101, b"")]
 
         rpc, events, patched = self.simulate_rpc(chunks)
+        # Exercise the launch boundary as well as the fragmented ready frame.
+        child, files = rpc.child, {}
+        child.stdout.fileno.return_value, child.stderr.fileno.return_value = 100, 101
+        pin = {"bytes": 64, "sha256": "a" * 64}
+        info = SimpleNamespace(st_dev=1, st_ino=2, st_uid=3, st_mode=stat.S_IFREG | 0o600,
+                               st_size=64, st_mtime_ns=4, st_nlink=1)
         with patched:
-            rpc.observe(rpc.ready, rpc.deadline, closing=False)
-            rpc.report["readyMatched"] = True
+            scope = rpc.start.__globals__
+            initial = len(events)
+            scope["time"].monotonic = lambda: 1 + (initial - len(events)) / 32
+            port = SimpleNamespace(open=Mock(side_effect=[5, 6]), close=Mock(), fstat=lambda _: info,
+                                   O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2, set_blocking=Mock(), read=scope["os"].read)
+            with patch.dict(scope, {
+                "checked_stat": Mock(return_value=info), "os": port,
+                "subprocess": SimpleNamespace(Popen=Mock(return_value=child), PIPE=None),
+                "fresh_file": lambda path: capture_file(files, path.name),
+                "verify_sources": Mock(), "binary_pin": Mock(return_value=pin),
+            }):
+                rpc.start("node", Path("/repo"), Path("/owned"), {}, [], pin, {"rpcFixture": pin, "rpcTls": pin},
+                          before_launch=Mock())
+            self.assertTrue(rpc.report["readyMatched"])
+            self.assertEqual(rpc.report["launchToReadyUs"], 62500)
             rpc.child.stdin.close.assert_not_called()
             rpc.observe_funding()
             self.assertTrue(rpc.report["fundingCheckpointMatched"])
@@ -1329,6 +1349,9 @@ class ExchangeTests(unittest.TestCase):
             self.assertFalse(rpc.report["childObservedLive"])
             self.assertFalse(events)
             rpc.child.stdin.close.assert_called_once_with()
+            child.poll.return_value = 0
+            rpc.dispose()
+            self.assertEqual(json.loads(files["rpc-fixture.process.private.json"])["launchToReadyUs"], 62500)
 
     def test_owned_rpc_refuses_early_exit_or_unmatched_frame_before_accepting_funding(self):
         for label, frame in [(100, b""), (101, b"diagnostic"), (100, b"unexpected")]:
@@ -1767,12 +1790,13 @@ class ExchangeTests(unittest.TestCase):
                     "selectors": SimpleNamespace(DefaultSelector=lambda: selector, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
                     "os": SimpleNamespace(set_blocking=lambda *_: None, read=lambda fd, _: next(reads[fd]),
                                           write=lambda _, remaining: len(remaining)),
-                    "time": SimpleNamespace(monotonic=lambda: 0),
+                    "time": SimpleNamespace(monotonic=lambda: 2.125 if child.wait.called else 2),
                     "fresh_file": lambda path: capture_file(files, path.name),
                 }), contextlib.nullcontext() if accepted else self.assertRaises(ValueError):
                     stage("node", Path("/repo"), Path("/out"), b"{}", 5, {}, name, peer)
                 report = json.loads(files[name + ".process.private.json"])
                 self.assertEqual(report["status"], "BOUNDED_STAGE_PROCESS_PASS" if accepted else "UNKNOWN")
+                self.assertEqual(report["launchToExitUs"], 125000)
                 self.assertEqual(report["childExit"], 0)
                 self.assertTrue(report["outputEOF"])
                 self.assertEqual(files[name + ".stderr.private.bin"], diagnostics)
@@ -2785,6 +2809,7 @@ class ExchangeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ports.exchange(self.harness, commands, expected)
         self.assertEqual(ports.report["childExit"], 0)
+        self.assertEqual(ports.report["launchToExitUs"], 5000000)
         self.assertFalse(ports.report["childObservedLive"])
         self.assertEqual(ports.report["status"], "UNKNOWN")
 
@@ -2974,6 +2999,8 @@ class ExchangeTests(unittest.TestCase):
                                     *closed_streams(b"ISSUED_PROVIDER_CLOSED\n")])
                 provider = provider_type("node", Path("."), Path("."), plan, 100, 5, {})
                 with ports.patched_ports(provider.start):
+                    initial = len(ports.steps)
+                    provider.start.__globals__["time"].monotonic = lambda: 1 + (initial - len(ports.steps)) / 32
                     try:
                         with self.assertRaises(ValueError):
                             provider.start(PROFILE, b"test")
@@ -2985,6 +3012,12 @@ class ExchangeTests(unittest.TestCase):
                         provider.dispose()
                 self.assertEqual(ports.steps[0], (channel, data[-1:]))
                 self.assertEqual((ports.report["status"], ports.report["repliesMatched"]), ("UNKNOWN", at))
+                self.assertEqual("launchToReadyUs" in ports.report, at >= 1)
+                self.assertEqual("activationUs" in ports.report, at >= 2)
+                if at >= 1:
+                    self.assertEqual(ports.report["launchToReadyUs"], 125000)
+                if at >= 2:
+                    self.assertEqual(ports.report["activationUs"], 62500)
                 self.assertTrue(ports.files["provider.output.private.bin"].endswith(reply[:1]))
                 self.assertFalse(ports.open_fds)
 
@@ -3007,6 +3040,7 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(report["status"], "UNKNOWN")
                 self.assertTrue(report["inputPipeClosedEarly"] and report["outputEOF"])
                 self.assertEqual((report["failedInput"], report["failedInputBytesWritten"]), (channel, 3))
+                self.assertNotIn("launchToExitUs", report)
                 self.assertEqual(report["commandsWritten"], 0)
                 self.assertEqual(report["childExit"], code)
                 self.assertFalse(report["childObservedLive"])
@@ -3246,6 +3280,7 @@ class ExchangeTests(unittest.TestCase):
                 patch.object(ports, "write", side_effect=write_fragment):
             report = ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
         observed = json.loads(ports.files["run.process.private.json"])
+        self.assertEqual(observed["launchToExitUs"], 3500000)
         self.assertEqual(observed["commandTimingUs"], dict(
             launchToPrepared=60000, prepare=50000, commit=20000, submitFunding=140000, handoff=25000,
             originals=[50000, *([0] * 48), 400000, 100000, *([0] * 48), 800000], exactReplay=100000))
