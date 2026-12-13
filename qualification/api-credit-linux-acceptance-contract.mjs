@@ -140,9 +140,9 @@ export function captureApiCreditLinuxRpcInputs(input) {
 }
 
 function serviceId(index) { return 'g1-service.' + (index + 1); }
-const REPLAY_ID = 'g1-replay';
+const REPLAY_ID = 'g1-replay', CLOSE_ID = 'g1-close';
 function closeLine(limit) {
-  return encodeBuyerApiCreditCommand({ version: 1, id: 'g1-close', operation: 'close', input: {} }, limit);
+  return encodeBuyerApiCreditCommand({ version: 1, id: CLOSE_ID, operation: 'close', input: {} }, limit);
 }
 function receiptLine(command, replayed, limit) {
   return encodeBuyerApiCreditCommandResult(command, F({
@@ -292,6 +292,47 @@ function textPin(text) {
   return F({ bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
 }
 
+function fundingPrefix(bootstrap, profile, fundingCommands, fundingReplies) {
+  const { maxInputBytes, maxOutputBytes, maxLineBytes } = bootstrap.limits;
+  if (bootstrap.operatorBootstrapVersion !== 3) fail();
+  const rows = lines(fundingCommands, maxInputBytes, FUNDING_OPERATIONS.length, maxLineBytes);
+  const output = lines(fundingReplies, maxOutputBytes, FUNDING_OPERATIONS.length, maxLineBytes);
+  const commands = rows.map(row => decodeBuyerApiCreditCommand(row, maxLineBytes));
+  const replies = output.map(row => json(row, maxLineBytes));
+  const prepared = requireFundingExchange(bootstrap, profile, commands, replies);
+  const retained = { resourceUrl: profile.configuration.storeOptions.resourceUrl,
+    serializedCheckpoint: prepared.serializedCheckpoint, paymentRequiredHeader: prepared.paymentRequiredHeader };
+  captureOriginalFundingServiceHandoffRequest(commands[3].input, retained);
+  return { rows, output, commands, retained, transactionHash: prepared.transactionHash };
+}
+
+// The original four exchanges are available before the 100 service proofs.
+// Validate them against the independent selection and reserve the IDs used
+// by the transcript builder, including its unanswered close.
+export function projectLinuxBuyerChannel(input, plan) {
+  if (arguments.length !== 2) fail();
+  const { runProfile, fundingCommands, fundingReplies } = captureTexts(input,
+    ['runProfile', 'fundingCommands', 'fundingReplies'], CAPS.slice(0, 3));
+  const bootstrap = decodeNonDpApiCreditOperatorBootstrap(runProfile);
+  try {
+    const { buyer, requests, originalFunding, inclusion, buyerServiceBytes } = plan;
+    const { rows, output, commands, transactionHash } = fundingPrefix(bootstrap, buyer, fundingCommands, fundingReplies);
+    same(JSON.parse(commands[1].input.originalGrantQueryProfile).originalFunding, originalFunding);
+    if (transactionHash !== inclusion.transactionHash || commands[3].input.selectedGrantId !== requests[0].grantId) fail();
+    const reserved = new Set([REPLAY_ID, CLOSE_ID, ...requests.map((_, i) => serviceId(i))]);
+    if (commands.some(command => reserved.has(command.id))) fail();
+    const inputBytes = Buffer.byteLength(fundingCommands) + buyerServiceBytes.input;
+    const outputBytes = Buffer.byteLength(fundingReplies) + buyerServiceBytes.output;
+    const longestLine = Math.max(buyerServiceBytes.longestLine, ...rows.concat(output).map(row => Buffer.byteLength(row)));
+    if (inputBytes > bootstrap.limits.maxInputBytes || outputBytes > bootstrap.limits.maxOutputBytes) {
+      throw new TypeError('FIXTURE_BUYER_CHANNEL_CAPACITY');
+    }
+    return { commands, buyerChannelBytes: F({ input: inputBytes, output: outputBytes, longestLine }) };
+  } finally {
+    bootstrap.release();
+  }
+}
+
 // Separate alternative for a fresh selection. Return only the fourth pair,
 // never a second funding prefix or any service or recovery commands.
 export function planLinuxHandoffRefusal(input) {
@@ -301,16 +342,8 @@ export function planLinuxHandoffRefusal(input) {
   const bootstrap = decodeNonDpApiCreditOperatorBootstrap(runProfile);
   try {
     const { maxInputBytes, maxOutputBytes, maxLineBytes } = bootstrap.limits;
-    if (bootstrap.operatorBootstrapVersion !== 3) fail();
     const profile = json(runProfile, CAPS[0]);
-    const rows = lines(fundingCommands, maxInputBytes, FUNDING_OPERATIONS.length, maxLineBytes);
-    const output = lines(fundingReplies, maxOutputBytes, FUNDING_OPERATIONS.length, maxLineBytes);
-    const commands = rows.map(row => decodeBuyerApiCreditCommand(row, maxLineBytes));
-    const replies = output.map(row => json(row, maxLineBytes));
-    const prepared = requireFundingExchange(bootstrap, profile, commands, replies);
-    const retained = { resourceUrl: profile.configuration.storeOptions.resourceUrl,
-      serializedCheckpoint: prepared.serializedCheckpoint, paymentRequiredHeader: prepared.paymentRequiredHeader };
-    captureOriginalFundingServiceHandoffRequest(commands[3].input, retained);
+    const { rows, output, retained } = fundingPrefix(bootstrap, profile, fundingCommands, fundingReplies);
     const different = JSON.parse(rows[3]);
     const binding = different.input.originalPayment.expectedPins.binding;
     if (!/^[0-9a-f]{64}$/u.test(binding.paymentHash)) fail();

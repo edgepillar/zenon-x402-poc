@@ -17,7 +17,7 @@ import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-or
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
 import { decodeB64Json, MAX_X402_HEADER_ENCODED_BYTES } from '../src/x402-wire.js';
 import { captureApiCreditLinuxGrantInputs, captureApiCreditLinuxRpcInputs, captureLinuxRequestPlan,
-  projectLinuxAuthorizationBytes, projectLinuxBuyerServiceBytes } from './api-credit-linux-acceptance-contract.mjs';
+  projectLinuxAuthorizationBytes, projectLinuxBuyerChannel, projectLinuxBuyerServiceBytes } from './api-credit-linux-acceptance-contract.mjs';
 import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-signer-contract.mjs';
 
 const F=Object.freeze,STATES=new WeakMap();
@@ -77,7 +77,7 @@ function minimumFundingValueBytes(buyer) {
   return paddedLength(minBytes);
 }
 
-function fundingWireFits(commands, origin, limits) {
+function fundingHeaderBytes(commands, origin, limits) {
   const ready = JSON.parse(commands[1].input.originalGrantQueryProfile);
   const { resourceUrl, serializedCheckpoint, expectedPins } = ready.originalPayment;
   const route = captureOriginalFundingGrantRoute(resourceUrl, ready.originalFunding.paymentResourceDigest);
@@ -87,14 +87,16 @@ function fundingWireFits(commands, origin, limits) {
   }, ready.query.proof);
   const fundingHeaders = { 'Content-Length': '0', 'PAYMENT-SIGNATURE': checkpoint.originalBytes.paymentPayload };
   // Allow for the larger of the two supported empty POST framings.
-  return linuxProviderRequestHeadersFit(limits, origin.host, fundingHeaders)
-    && linuxProviderRequestHeadersFit(limits, route.authority, grantRequest.headers);
+  const funding = measureHeaders(limits, origin.host, fundingHeaders, 0);
+  const grantLookup = measureHeaders(limits, route.authority, grantRequest.headers, 0);
+  if (funding === null || grantLookup === null) fail('PROVIDER_WIRE_LIMITS');
+  return { funding, grantLookup };
 }
 
 function providerWireFits(commands, origin, limits) {
-  return fundingWireFits(commands, origin, limits)
-    && commands.slice(4, -2).every(({ input }) =>
-      linuxProviderRequestHeadersFit(limits, origin.host, { Authorization: input.authorizationHeader, 'Content-Length': '0' }));
+  fundingHeaderBytes(commands, origin, limits);
+  return commands.slice(4, -2).every(({ input }) =>
+    linuxProviderRequestHeadersFit(limits, origin.host, { Authorization: input.authorizationHeader, 'Content-Length': '0' }));
 }
 
 function providerControlFrames(activation, grantId, transactionHash) {
@@ -257,13 +259,28 @@ export function captureLinuxRequestSelection(input) {
     providerHeaderBytes: F({ ...grant.providerHeaderBytes, largestService }) });
 }
 
+export function captureLinuxChannelSelection(input) {
+  if (arguments.length !== 1) fail();
+  const { fundingCommands, fundingReplies, ...requestInput } = fields(input, [
+    'runProfile', 'providerProfile', 'originalFunding', 'inclusion', 'requestPlan', 'fundingCommands', 'fundingReplies',
+  ]);
+  const plan = captureLinuxRequestSelection(requestInput);
+  const { commands, buyerChannelBytes } = projectLinuxBuyerChannel({
+    runProfile: requestInput.runProfile, fundingCommands, fundingReplies,
+  }, plan);
+  const { origin, limits } = plan.provider.transport;
+  const actual = fundingHeaderBytes(commands, new URL(origin), limits);
+  return F({ ...plan, buyerChannelBytes,
+    providerHeaderBytes: F({ ...actual, largestService: plan.providerHeaderBytes.largestService }) });
+}
+
 // RPC selection has the four funding frames. Service headers and the
 // actual activation command still require the full selection.
 export function captureLinuxRpcSelection(input) {
   if (arguments.length !== 1) fail();
   const { buyer, providerProfile, commands, inclusion, rpcCycle } = captureApiCreditLinuxRpcInputs(input);
   const { provider, origin } = selectCompactProvider(providerProfile, buyer, inclusion.transactionHash);
-  if (!fundingWireFits(commands, origin, provider.transport.limits)) fail('PROVIDER_WIRE_LIMITS');
+  fundingHeaderBytes(commands, origin, provider.transport.limits);
   return F({ buyer, provider, commands, inclusion, rpcCycle });
 }
 

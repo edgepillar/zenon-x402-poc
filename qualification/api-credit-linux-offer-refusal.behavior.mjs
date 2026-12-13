@@ -12,7 +12,8 @@ import { createZenonUserSendObservationInput } from '../src/zenon/transaction-pl
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { buyerTranscriptSelection } from './api-credit-linux-acceptance.behavior.mjs';
 import { buildApiCreditLinuxBuyerTranscript } from './api-credit-linux-acceptance-contract.mjs';
-import { prepareLinuxHandoffRefusal, linuxCleanPurchaseWindowFits, planLinuxCleanGrant, planLinuxCleanRequests, prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
+import { prepareLinuxHandoffRefusal, linuxCleanPurchaseWindowFits, planLinuxCleanGrant, planLinuxCleanRequests,
+  planLinuxCleanChannel, prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
@@ -332,6 +333,7 @@ async function checkRequestPlan(initial, serviceOriginals, built) {
   providerHeaderBytes: { fundingMinimum: 2167, grantLookupMinimum: 1858, largestService },
   authority: 'NONE', grantActivation: 'NOT_ESTABLISHED',
  });
+ await checkChannelPlan(input, built, buyerServiceBytes, expected, largestService);
  const challenge = Buffer.byteLength(JSON.parse(initial.runProfile).paymentRequiredHeader);
  for (const limits of [
   { maxInputBytes: buyerServiceBytes.input + 2 * challenge },
@@ -358,6 +360,71 @@ async function checkRequestPlan(initial, serviceOriginals, built) {
  const higher = await planLinuxCleanRequests({ ...initial, requestPlan: canonicalJson(changed) });
  assert.equal(higher.providerHeaderBytes.largestService, wide.providerHeaderBytes.largestService + 8);
  assert.equal(input.requestPlan, canonicalJson(plan));
+}
+
+async function checkChannelPlan(input, built, buyerServiceBytes, expected, largestService) {
+ const prefix = text => text.split('\n', 4).join('\n') + '\n';
+ const fundingCommands = prefix(built.commands), fundingReplies = prefix(built.runReplies);
+ const channel = { ...input, fundingCommands, fundingReplies };
+ const longestLine = Math.max(buyerServiceBytes.longestLine,
+  ...(fundingCommands + fundingReplies).trimEnd().split('\n').map(line => Buffer.byteLength(line)));
+ const buyerChannelBytes = { input: Buffer.byteLength(fundingCommands) + buyerServiceBytes.input,
+  output: Buffer.byteLength(fundingReplies) + buyerServiceBytes.output, longestLine };
+ const withLimits = overrides => {
+  const selected = { ...channel };
+  edit(selected, 'runProfile', buyer => {
+   buyer.limits = { maxCommands: 106, maxLineBytes: longestLine,
+    maxInputBytes: buyerChannelBytes.input, maxOutputBytes: buyerChannelBytes.output, ...overrides };
+  });
+  return selected;
+ };
+ const exact = withLimits({});
+ const result = await planLinuxCleanChannel(exact);
+ const ready = JSON.parse(JSON.parse(fundingCommands.split('\n')[1]).input.originalGrantQueryProfile);
+ const query = { queryVersion: 1, requestId: ready.query.requestId, originalFunding: ready.originalFunding };
+ const encoded = value => Buffer.from(canonicalJson(value)).toString('base64url');
+ const host = new URL(JSON.parse(input.providerProfile).transport.origin).host;
+ const grantLookup = Buffer.byteLength(`Host: ${host}\r\nConnection: close\r\nContent-Length: 0\r\n`
+  + `Original-Funding-Query: ${encoded(query)}\r\nAuthorization: ServiceCredit ${encoded(ready.query.proof)}\r\n\r\n`);
+ assert.deepEqual(result, { predictedGrantId: CLEAN_GRANT, minimumProviderStateBytes: 169239,
+  buyerChannelBytes, buyerServiceBytes, originalRequests: expected,
+  providerHeaderBytes: { funding: 2175, grantLookup, largestService },
+  authority: 'NONE', grantActivation: 'NOT_ESTABLISHED' });
+ for (const change of [{ maxInputBytes: buyerChannelBytes.input - 1 },
+  { maxOutputBytes: buyerChannelBytes.output - 1 }, { maxOutputBytes: 65536 }]) {
+  const short = withLimits(change);
+  await planLinuxCleanRequests({ ...input, runProfile: short.runProfile });
+  await assert.rejects(planLinuxCleanChannel(short), /FIXTURE_BUYER_CHANNEL_CAPACITY/u);
+ }
+ assert.equal(buyerChannelBytes.output, Buffer.byteLength(built.runReplies));
+ await assert.rejects(planLinuxCleanChannel(withLimits({ maxLineBytes: longestLine - 1 })));
+ const headerShort = { ...channel };
+ edit(headerShort, 'providerProfile', p => { p.transport.limits.maxHeaderBytes = 2174; });
+ await assert.rejects(planLinuxCleanChannel(headerShort), { stage: 'PROVIDER_WIRE_LIMITS' });
+ for (const id of ['g1-service.100', 'g1-replay', 'g1-close']) {
+  const rename = text => {
+   const lines = text.trimEnd().split('\n').map(JSON.parse);
+   lines[0].id = id;
+   return lines.map(row => canonicalJson(row) + '\n').join('');
+  };
+  await assert.rejects(planLinuxCleanChannel({ ...channel,
+   fundingCommands: rename(fundingCommands), fundingReplies: rename(fundingReplies) }));
+ }
+ const changedHandoff = fundingCommands.trimEnd().split('\n').map(JSON.parse);
+ changedHandoff[3].input.selectedGrantId = 'grant_' + '0'.repeat(64);
+ const changedFunding = JSON.parse(input.originalFunding);
+ changedFunding.paymentIntentDigest = 'sha256:' + '0'.repeat(64);
+ const moved = JSON.parse(input.inclusion);
+ moved.transactionHash = '0'.repeat(64);
+ for (const change of [
+  { fundingCommands: changedHandoff.map(row => canonicalJson(row) + '\n').join('') },
+  { originalFunding: canonicalJson(changedFunding) }, { inclusion: canonicalJson(moved) },
+  { fundingReplies: fundingReplies.slice(0, -1) }, { fundingCommands: built.commands },
+  { serviceOriginals: '[]' }, { credential: 'unexpected' }]) {
+  await assert.rejects(planLinuxCleanChannel({ ...channel, ...change }));
+ }
+ await assert.rejects(planLinuxCleanChannel(input));
+ await assert.rejects(planLinuxCleanRequests(channel));
 }
 
 async function checkRequestPlanRefusals(initial, serviceOriginals) {
