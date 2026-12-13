@@ -58,6 +58,7 @@ BUYER_SERVICE_BATCH_SIZE = 50
 BUYER_SERVICE_PAUSE_MS = 1050
 BUYER_SERVICE_PAUSE_SECONDS = BUYER_SERVICE_PAUSE_MS / 1000
 FUNDING_SUBMIT_INDEX = 2
+SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
 PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation")
@@ -104,6 +105,49 @@ def require(condition):
 
 def identity(s):
     return (s.st_dev, s.st_ino, s.st_uid, s.st_mode, s.st_size, s.st_mtime_ns)
+
+
+def optional_lstat(path):
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def check_reserved_siblings(database, *, allow_journal):
+    # Payer, intake and observer stores inspect the entire hyphen prefix.
+    prefix = database.name + "-"
+    for entry in database.parent.iterdir():
+        if entry.name.startswith(prefix):
+            require(allow_journal and entry.name == prefix + "journal")
+
+
+def recovery_file_identities(paths):
+    payer, _spending, _service, intake, observer = paths
+    uid = os.getuid()
+
+    def private_identity(info):
+        require(info is not None and stat.S_ISREG(info.st_mode)
+                and stat.S_IMODE(info.st_mode) == 0o600 and info.st_uid == uid and info.st_nlink == 1)
+        return (*identity(info), info.st_ctime_ns)
+
+    pairs = []
+    for path in paths:
+        require(path.is_absolute() and ".." not in path.parts)
+        for ancestor in reversed(path.parents):
+            require(stat.S_ISDIR(ancestor.lstat().st_mode))
+        database = private_identity(path.lstat())
+        if path in (payer, intake, observer):
+            check_reserved_siblings(path, allow_journal=True)
+        journal_info = optional_lstat(path.with_name(path.name + "-journal"))
+        journal = None if journal_info is None else private_identity(journal_info)
+        require(journal is None or journal[0] == database[0])
+        # These stores use the DELETE journal profile.
+        require(all(optional_lstat(path.with_name(path.name + suffix)) is None for suffix in ("-wal", "-shm")))
+        pairs.append((database, journal))
+    existing = [file for pair in pairs for file in pair if file is not None]
+    require(len({file[:2] for file in existing}) == len(existing))
+    return tuple(pairs)
 
 
 def checked_stat(path, cap, private):
@@ -234,31 +278,74 @@ def verify_sources(repo, rows):
 def fixture_paths(scratch, data):
     # A future approved synthetic fixture may only select databases inside
     # this task's own scratch, never an existing operator/user data directory.
-    run = json.loads(data["runProfile"]); recovery = json.loads(data["recoveryProfile"])
-    paths = [run["configuration"]["storeOptions"][k] for k in ("databasePath", "allowedRoot")]
-    paths += [run["spendingFile"]["storageProfile"]["databasePath"], run["spendingFile"]["allowedRoot"]]
-    paths += [recovery["payerOptions"][k] for k in ("databasePath", "allowedRoot")]
-    paths += [recovery["backendOptions"]["databasePath"]]
-    signer = json.loads(data["signerProfile"])["spendingFile"]
-    paths += [signer["storageProfile"]["databasePath"], signer["allowedRoot"]]
-    provider = json.loads(data["providerProfile"])
-    for store in (provider["serviceStore"], provider["intakeStore"]):
-        paths += [store["databasePath"], store["allowedRoot"]]
-    paths += [provider["funding"]["observerRoot"], provider["journal"]["directory"], provider["journal"]["allowedRoot"]]
-    for text in paths:
+    run = json.loads(data["runProfile"], object_pairs_hook=unique_json_members)
+    recovery = json.loads(data["recoveryProfile"], object_pairs_hook=unique_json_members)
+    payer = run["configuration"]["storeOptions"]
+    spending = run["spendingFile"]
+    signer = json.loads(data["signerProfile"], object_pairs_hook=unique_json_members)["spendingFile"]
+    provider = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members)
+    journal = json.loads(data["providerJournalProfile"], object_pairs_hook=unique_json_members)
+    service = provider["serviceStore"]
+    intake = provider["intakeStore"]
+    journal_directory = provider["journal"]["directory"]
+    selected = (
+        (payer["databasePath"], payer["allowedRoot"]),
+        (spending["storageProfile"]["databasePath"], spending["allowedRoot"]),
+        (service["databasePath"], service["allowedRoot"]),
+        (intake["databasePath"], intake["allowedRoot"]),
+        (journal_directory, provider["journal"]["allowedRoot"]),
+    )
+    for text, root in selected:
         path = Path(text)
         require(path.is_absolute() and path != scratch and scratch in path.parents
-                and ".." not in path.parts and str(path) == text)
-        for ancestor in (path, *path.parents):
-            if ancestor.exists() or ancestor.is_symlink():
-                require(not stat.S_ISLNK(ancestor.lstat().st_mode))
-    databases = [run["configuration"]["storeOptions"]["databasePath"], run["spendingFile"]["storageProfile"]["databasePath"],
-                 provider["serviceStore"]["databasePath"], provider["intakeStore"]["databasePath"]]
-    require(len(set(databases)) == 4 and all(not Path(path).exists() for path in databases))
-    require(not Path(provider["journal"]["directory"]).exists())
-    observer_root = Path(provider["funding"]["observerRoot"])
-    require(observer_root.is_dir() and observer_root.stat().st_uid == os.getuid()
-            and observer_root.stat().st_mode & 0o077 == 0 and next(observer_root.iterdir(), None) is None)
+                and ".." not in path.parts and str(path) == text and str(path.parent) == root and path.parent != scratch)
+    # The reader reopens the buyer's store. Equal free-space totals alone
+    # can hide different reservations and database limits.
+    policy = spending["filePolicy"]
+    require(type(policy) is dict and set(policy) == {"expectedDevice", "reservedBytes", "maxDatabaseBytes"}
+            and canonical_line(signer["filePolicy"]) == canonical_line(policy))
+    require(recovery["payerOptions"]["databasePath"] == payer["databasePath"]
+            and recovery["payerOptions"]["allowedRoot"] == payer["allowedRoot"]
+            and signer["storageProfile"]["databasePath"] == spending["storageProfile"]["databasePath"]
+            and signer["allowedRoot"] == spending["allowedRoot"]
+            and recovery["backendOptions"]["databasePath"] == service["databasePath"]
+            and journal["journal"] == provider["journal"])
+    observer_text = provider["funding"]["observerRoot"]
+    observer_root = Path(observer_text)
+    require(observer_root.is_absolute() and scratch in observer_root.parents
+            and ".." not in observer_root.parts and str(observer_root) == observer_text)
+    activation = json.loads(data["providerActivation"], object_pairs_hook=unique_json_members)
+    observer_name = activation["argument"]["observerFileName"]
+    require(type(observer_name) is str and re.fullmatch(r"funding-observer-[a-f0-9]{64}\.sqlite", observer_name))
+    observer_database = observer_root / observer_name
+    roots = [Path(root) for _, root in selected]
+    spending_root = Path(spending["allowedRoot"])
+    journal_root = Path(provider["journal"]["allowedRoot"])
+    # The spending owner refuses any foreign entry, including a later store or journal.
+    require(roots.count(spending_root) == 1 and observer_root != spending_root)
+    directories = {}
+    for root in sorted(set(roots) | {observer_root}):
+        info = optional_lstat(root)
+        require(info is not None and stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                and info.st_mode & 0o7777 == 0o700)
+        for ancestor in root.parents:
+            require(stat.S_ISDIR(ancestor.lstat().st_mode))
+        directories[root] = info
+    require(str(directories[spending_root].st_dev) == spending["filePolicy"]["expectedDevice"]
+            == journal["expectedDevice"] == str(directories[journal_root].st_dev))
+    require(all(next(root.iterdir(), None) is None for root in (spending_root, observer_root)))
+    # Intake creates the selected observer during funding, after the other
+    # owners have started. Include it in both admission and stopped recovery.
+    databases = tuple(Path(path) for path, _ in selected[:-1]) + (observer_database,)
+    planned = (*databases, Path(journal_directory))
+    for database in (Path(payer["databasePath"]), Path(intake["databasePath"]), observer_database):
+        check_reserved_siblings(database, allow_journal=False)
+        require(not any(str(path).startswith(str(database) + "-") for path in planned))
+    storage_names = [path.with_name(path.name + suffix) for path in databases for suffix in ("", *SQLITE_SIDECARS)]
+    storage_names.append(Path(journal_directory))
+    require(len(set(storage_names)) == len(storage_names)
+            and all(optional_lstat(path) is None for path in storage_names))
+    return databases
 
 
 def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None):
@@ -872,7 +959,7 @@ def prepare_provider_observer(node, repo, outdir, data, deadline, environment, p
     require(checked(outdir / "observer-preparation.stdout.private.json", 4096, True) == expected)
 
 
-def unique_manifest_members(pairs):
+def unique_json_members(pairs):
     value = {}
     for name, member in pairs:
         require(name not in value)
@@ -886,7 +973,7 @@ def read_manifest(scratch, manifest_path, expected_digest):
     raw = checked(manifest_path, 262144, True)
     manifest_pin = pin(raw)
     require(manifest_pin["sha256"] == expected_digest)
-    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_manifest_members)
+    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members)
     require(type(manifest) is dict
             and set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
             and type(manifest["version"]) is int and manifest["version"] == 9)
@@ -912,8 +999,7 @@ def read_fixture_inputs(scratch, pins):
         value = checked(scratch / FILES[name], cap, True)
         require(pin(value) == pins[name])
         data[name] = value
-    fixture_paths(scratch, data)
-    return data
+    return data, fixture_paths(scratch, data)
 
 
 def main():
@@ -929,7 +1015,7 @@ def main():
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
     verify_sources(repo, manifest["sourcePins"])
-    data = read_fixture_inputs(scratch, manifest["fixturePins"])
+    data, recovery_files = read_fixture_inputs(scratch, manifest["fixturePins"])
     source_rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
@@ -1064,6 +1150,7 @@ def main():
         tls[:] = b"\0" * len(tls)
         provider.dispose()
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
+    selected_files = recovery_file_identities(recovery_files)
     ledger_payload = json.dumps({k: data[k].decode("utf-8") for k in PROVIDER_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
     before = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
@@ -1071,14 +1158,18 @@ def main():
     require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
+    require(recovery_file_identities(recovery_files) == selected_files)
     recovery = exchange(node, repo, outdir, "recovery", data["recoveryProfile"], None, [],
                         [receipt_reply(data["recoveryReply"], receipts[0])], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
+    require(recovery_file_identities(recovery_files) == selected_files)
     after = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
-    require(before == after)
-    save(outdir / "result.private.json", {"version": 12, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+    require(before == after and recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
+    save(outdir / "result.private.json", {"version": 13, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
+         "recoveryDatabaseCount": len(recovery_files),
+         "recoveryFileIdentitiesMatched": True, "recoveryRollbackJournalMetadataMatched": True,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakePayerSpendingAndSignerObservation": after,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
          "observerPreparationProcesses": 1, "providerObserverPreparedBeforeActivation": True,

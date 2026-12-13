@@ -274,7 +274,17 @@ and `--output-fd`; it receives no credential or service-command input. Its
 same-original cached response must match the selected first response exactly.
 Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete
-provider, payer, spending and signer observations after recovery. An accepted native fixture,
+provider, payer, spending and signer observations after recovery.
+
+After both owners report close, the parent records the device, inode and
+stable metadata of the five original SQLite files and any rollback journals.
+Those observations must match immediately before and after keyless recovery
+and after the second ledger probe. WAL and SHM files are outside the selected
+DELETE journal profile. The parent opens no database for these observations.
+The version 13 result records the database count and comparison outcomes.
+Metadata at these boundaries cannot prove continuous file identity or crash durability.
+
+An accepted native fixture,
 externally managed synthetic RPC and release evidence remain prerequisites.
 
 The accompanying provider fixture is pure codec DATA with deliberately invalid
@@ -377,11 +387,20 @@ observer storage capacity, derived from the selected service-store capacity
 within the observer store's supported range.
 
 Files must be private, owned regular files with one link and no symlink
-ancestors. Every payer, spending, provider intake, observer, journal and recovery/backend path and allowed
-root must remain beneath this task's own scratch; operator data directories
-are refused. The four explicit FRESH database paths must be distinct and absent;
-the journal directory must be absent and the selected private observer root
-empty. Bootstrap is 1-60000 ms. One total deadline greater than 1,050 ms
+ancestors. Every selected database and the journal directory must be a direct
+child of its declared private root inside this task's scratch. The payer,
+spending, service, intake and selected observer databases must be absent at
+admission. Reserve the five names and their SQLite sidecars separately from
+the journal directory. Payer, intake and observer stores also reserve every
+sibling beginning with their basename followed by a hyphen.
+
+The observer and spending roots must start empty. Only the spending owner
+uses its root. Recovery selects the original payer and service paths. Signer
+inspection selects the original spending path, device and file limits.
+The provider and journal setup must agree on the journal path and device
+selection must match the spending profile.
+
+Bootstrap is 1-60000 ms. One total deadline greater than 1,050 ms
 and at most 120,000 ms spans preflight, journal initialization, provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider
