@@ -872,16 +872,15 @@ function encodeExecutionState(state, recordJson) {
   });
 }
 
-// Each model export creates detached request objects. Match in sorted
-// order, then compare the entire request including state and cached result.
-// IDs, charge digests and array positions alone cannot establish equality.
+// An insertion can move earlier rows. Reuse bytes only for the same frozen
+// request from this transaction, including its immutable result.
 function encodeLedgerUpdate(state, previous) {
   if (previous.requestJson === null) return canonicalJson(state);
   const prior = previous.physicalEnvelope.ledgerState.requests;
   let index = 0;
   return encodeStateRows(state, 'requests', request => {
     while (index < prior.length && requestSortsBefore(prior[index], request)) index++;
-    if (index < prior.length && isDeepStrictEqual(prior[index], request)) {
+    if (index < prior.length && prior[index] === request) {
       return previous.requestJson[index++];
     }
     return canonicalJson(request);

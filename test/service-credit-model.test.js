@@ -434,6 +434,82 @@ test('100 completed calls preserve schema-v2 bytes and detached results on exact
     '0268b29bf22f1104eb275549eb9cba5d59332c157031020d846d0486b3990a75');
 });
 
+test('exports share only unchanged request rows and keep prior transitions intact', () => {
+  const { model, activeGrant: { grantId } } = setup();
+  const first = { grantId, requestId: 'request.z' };
+  const second = { grantId, requestId: 'request.a' };
+  const reservation = model.reserveRequest(request(grantId, first));
+  const reserved = model.exportState();
+  model.reserveRequest(request(grantId, second));
+  const both = model.exportState();
+  assert.equal(both.requests[1], reserved.requests[0]);
+  assert.notEqual(reservation.request, reserved.requests[0]);
+  assert.ok(Object.isFrozen(reserved.requests[0]));
+  model.beginExecution(first);
+  const executing = model.exportState();
+  assert.equal(executing.requests[0], both.requests[0]);
+  assert.notEqual(executing.requests[1], both.requests[1]);
+  const supplied = result();
+  const completed = model.completeExecution({ ...first, cachedResult: supplied });
+  const paid = model.exportState();
+  supplied.resultCode = 'later.edit';
+  model.releaseBeforeExecution(second);
+  const final = model.exportState();
+  assert.equal(final.requests[1], paid.requests[1]);
+  assert.deepEqual(final.requests[1].cachedResult, result());
+  assert.ok(Object.isFrozen(final.requests[1].cachedResult));
+  assert.notEqual(final.requests[1].cachedResult, completed.request.cachedResult);
+  assert.notEqual(final.requests[1], model.getRequest(first));
+  assert.deepEqual([both, executing, paid, final].map(state => state.requests.map(r => r.state)), [
+    ['RESERVED', 'RESERVED'], ['RESERVED', 'EXECUTING'],
+    ['RESERVED', 'SUCCEEDED'], ['FAILED_RELEASED', 'SUCCEEDED'],
+  ]);
+  assert.equal(executing.requests[1].cachedResult, null);
+  assert.equal(final.grants[0].consumedUnits, 3);
+  assert.equal(final.grants[0].heldUnits, 0);
+  const suppliedState = structuredClone(final);
+  const reopened = InMemoryServiceCreditModel.fromState({ deriveCost: () => 3 }, suppliedState);
+  suppliedState.requests[1].cachedResult.resultCode = 'replaced';
+  const restored = reopened.exportState();
+  assert.deepEqual(restored, final);
+  assert.notEqual(restored.requests[1], final.requests[1]);
+  assert.ok(Object.isFrozen(restored.requests[1].cachedResult));
+  assert.throws(() => { restored.requests[1].cachedResult.resultCode = 'edit'; }, TypeError);
+  assert.equal(reopened.exportState().requests[1], restored.requests[1]);
+});
+
+test('reconciliation replaces a restored unknown without rewriting earlier exports', () => {
+  const { model, activeGrant: { grantId } } = setup();
+  const ref = { grantId, requestId: 'request.1' };
+  model.reserveRequest(request(grantId));
+  model.beginExecution(ref);
+  const started = model.exportState();
+  model.markOutcomeUnknown(ref);
+  const original = model.exportState();
+  assert.equal(started.requests[0].state, 'EXECUTING');
+  const unexpected = () => assert.fail('recovery consulted a policy callback');
+  for (const outcome of ['SUCCEEDED', 'FAILED_RELEASED']) {
+    const stored = structuredClone(original);
+    const restored = InMemoryServiceCreditModel.fromState({ now: unexpected, deriveCost: unexpected }, stored);
+    const held = restored.exportState();
+    assert.notEqual(held.requests[0], stored.requests[0]);
+    assert.equal(held.requests[0], restored.exportState().requests[0]);
+    stored.requests[0].state = 'RESERVED';
+    const input = outcome === 'SUCCEEDED' ? { ...ref, outcome, cachedResult: result() } : { ...ref, outcome };
+    assert.equal(restored.reconcileRequest(input).transitioned, true);
+    const settled = restored.exportState();
+    assert.equal(restored.reconcileRequest(input).transitioned, false);
+    assert.equal(restored.exportState().requests[0], settled.requests[0]);
+    assert.deepEqual(held, original);
+    assert.equal(held.requests[0].state, 'OUTCOME_UNKNOWN');
+    assert.equal(held.grants[0].heldUnits, 3);
+    assert.equal(settled.requests[0].state, outcome);
+    assert.deepEqual(settled.requests[0].cachedResult, input.cachedResult ?? null);
+    assert.equal(settled.grants[0].consumedUnits, outcome === 'SUCCEEDED' ? 3 : 0);
+    assert.equal(settled.grants[0].heldUnits, 0);
+  }
+});
+
 test('offer capacity preserves registered versions and a reloadable state', () => {
   const options = { deriveCost: () => assert.fail('unexpected pricing'), now: () => assert.fail('unexpected clock') };
   const model = new InMemoryServiceCreditModel(options);

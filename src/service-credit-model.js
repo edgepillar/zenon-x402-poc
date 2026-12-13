@@ -4,6 +4,7 @@ import { captureServiceCreditOriginalFundingIdentity, matchesServiceCreditOrigin
   createServiceCreditOriginalFundingGrantResult } from './service-credit-original-funding-grant.js';
 
 const APPLY = Reflect.apply;
+const FREEZE = Object.freeze;
 const DESCRIPTOR = Object.getOwnPropertyDescriptor;
 const PROTOTYPE = Object.getPrototypeOf;
 const HAS_OWN = Object.hasOwn;
@@ -542,22 +543,8 @@ function normalizeRequest(input) {
     'selectedContentType',
     'maxCostUnits',
   ]);
-  return Object.freeze(validatedRequestFields(value));
-}
-
-// Both callers capture their exact input shape first. Check the shared
-// scalars here so a stored request needs only one descriptor pass.
-function validatedRequestFields(value) {
-  if (value.modelVersion !== SERVICE_CREDIT_MODEL_VERSION) fail('INVALID_INPUT');
-  assertIdentifier(value.grantId);
-  assertIdentifier(value.requestId);
-  assertMethod(value.method);
-  assertIdentifier(value.routeId);
-  assertCommitment(value.canonicalBodyDigest);
-  assertContentType(value.selectedContentType);
-  assertPositiveSafeInteger(value.maxCostUnits);
-
-  return {
+  assertRequestFields(value);
+  return FREEZE({
     modelVersion: SERVICE_CREDIT_MODEL_VERSION,
     grantId: value.grantId,
     requestId: value.requestId,
@@ -566,7 +553,20 @@ function validatedRequestFields(value) {
     canonicalBodyDigest: value.canonicalBodyDigest,
     selectedContentType: value.selectedContentType,
     maxCostUnits: value.maxCostUnits,
-  };
+  });
+}
+
+// Both callers capture their exact input shape first. Validate stored
+// fields directly without constructing an intermediate reservation.
+function assertRequestFields(value) {
+  if (value.modelVersion !== SERVICE_CREDIT_MODEL_VERSION) fail('INVALID_INPUT');
+  assertIdentifier(value.grantId);
+  assertIdentifier(value.requestId);
+  assertMethod(value.method);
+  assertIdentifier(value.routeId);
+  assertCommitment(value.canonicalBodyDigest);
+  assertContentType(value.selectedContentType);
+  assertPositiveSafeInteger(value.maxCostUnits);
 }
 
 function normalizeReference(input) {
@@ -607,7 +607,7 @@ function normalizeCachedResult(input) {
   }
   assertContentType(value.contentType);
   assertIdentifier(value.resultCode);
-  return deepFreeze({
+  return FREEZE({
     statusCode: value.statusCode,
     contentType: value.contentType,
     resultCode: value.resultCode,
@@ -643,10 +643,10 @@ function hasUnresolvedExecution(state) {
   return state === REQUEST_STATE.EXECUTING || state === REQUEST_STATE.OUTCOME_UNKNOWN;
 }
 
-// Every field except cachedResult is a validated scalar. Copy the one nested
-// record too so a snapshot never exposes a live row or shares a caller object.
-function requestSnapshot(record) {
-  return Object.freeze({
+// Keep schema-v2 export order. All fields are scalars except the normalized,
+// frozen result. A transition replaces the row so older exports stay intact.
+function requestRow(record, state, cachedResult = null) {
+  return FREEZE({
     modelVersion: record.modelVersion,
     grantId: record.grantId,
     requestId: record.requestId,
@@ -659,9 +659,15 @@ function requestSnapshot(record) {
     selectedContentType: record.selectedContentType,
     maxCostUnits: record.maxCostUnits,
     costUnits: record.costUnits,
-    state: record.state,
-    cachedResult: record.cachedResult === null ? null : Object.freeze({ ...record.cachedResult }),
+    state,
+    cachedResult,
   });
+}
+
+// Operation receipts stay detached from both the model and its exports.
+function requestSnapshot(record) {
+  const result = record.cachedResult === null ? null : FREEZE({ ...record.cachedResult });
+  return requestRow(record, record.state, result);
 }
 
 function normalizeExportedGrant(input) {
@@ -800,7 +806,7 @@ function normalizeExportedRequest(input) {
     'state',
     'cachedResult',
   ]);
-  const normalized = validatedRequestFields(value);
+  assertRequestFields(value);
   assertIdentifier(value.offerId);
   assertPositiveSafeInteger(value.offerVersion);
   assertCommitment(value.requestDigest);
@@ -811,20 +817,12 @@ function normalizeExportedRequest(input) {
   if (value.state === REQUEST_STATE.SUCCEEDED) {
     if (value.cachedResult === null) failState();
     cachedResult = normalizeCachedResult(value.cachedResult);
-    assertCachedResultRepresentation(cachedResult, normalized.selectedContentType);
+    assertCachedResultRepresentation(cachedResult, value.selectedContentType);
   } else if (value.cachedResult !== null) {
     failState();
   }
 
-  return {
-    ...normalized,
-    requestDigest: value.requestDigest,
-    offerId: value.offerId,
-    offerVersion: value.offerVersion,
-    costUnits: value.costUnits,
-    state: value.state,
-    cachedResult,
-  };
+  return requestRow(value, value.state, cachedResult);
 }
 
 function assertCachedResultRepresentation(cachedResult, selectedContentType) {
@@ -915,6 +913,7 @@ export class InMemoryServiceCreditModel {
 
   /**
    * Returns the complete canonical state without consulting time or pricing.
+   * Unchanged frozen request rows can recur in later exports of this model.
    * Activation records are nested in their one resulting grant so the physical
    * state envelope remains unchanged. Deterministic ordering is part of schema v2.
    */
@@ -930,7 +929,7 @@ export class InMemoryServiceCreditModel {
         .sort((left, right) => compareText(left.grantId, right.grantId));
       const requests = [];
       for (const records of this.#requests.values()) {
-        for (const record of records.values()) requests.push(requestSnapshot(record));
+        for (const record of records.values()) requests.push(record);
       }
       requests.sort((left, right) => (
         compareText(left.grantId, right.grantId)
@@ -1275,15 +1274,13 @@ export class InMemoryServiceCreditModel {
       const requestDigest = requestChargeDigest(normalized, grant, costUnits);
 
       if (costUnits > grant.availableUnits) fail('INSUFFICIENT_UNITS');
-      const record = {
+      const record = requestRow({
         ...normalized,
         offerId: grant.offerId,
         offerVersion: grant.offerVersion,
         requestDigest,
         costUnits,
-        state: REQUEST_STATE.RESERVED,
-        cachedResult: null,
-      };
+      }, REQUEST_STATE.RESERVED);
       this.#refreshGrant(grant);
       if (grant.lifecycle !== GRANT_LIFECYCLE.ACTIVE) fail('GRANT_NOT_ACTIVE');
       grant.availableUnits -= costUnits;
@@ -1321,8 +1318,8 @@ export class InMemoryServiceCreditModel {
       }
       this.#refreshGrant(grant);
       if (grant.lifecycle !== GRANT_LIFECYCLE.ACTIVE) fail('GRANT_NOT_ACTIVE');
-      this.#transitionRequest(request, REQUEST_STATE.EXECUTING);
-      return Object.freeze({ executionAuthorized: true, request: requestSnapshot(request) });
+      const next = this.#transitionRequest(request, REQUEST_STATE.EXECUTING);
+      return Object.freeze({ executionAuthorized: true, request: requestSnapshot(next) });
     });
   }
 
@@ -1336,9 +1333,9 @@ export class InMemoryServiceCreditModel {
 
       grant.heldUnits -= request.costUnits;
       grant.availableUnits += request.costUnits;
-      this.#transitionRequest(request, REQUEST_STATE.FAILED_RELEASED);
+      const next = this.#transitionRequest(request, REQUEST_STATE.FAILED_RELEASED);
       this.#assertCounters(grant);
-      return Object.freeze({ transitioned: true, request: requestSnapshot(request) });
+      return Object.freeze({ transitioned: true, request: requestSnapshot(next) });
     });
   }
 
@@ -1362,10 +1359,9 @@ export class InMemoryServiceCreditModel {
 
       grant.heldUnits -= request.costUnits;
       grant.consumedUnits += request.costUnits;
-      this.#transitionRequest(request, REQUEST_STATE.SUCCEEDED);
-      request.cachedResult = cachedResult;
+      const next = this.#transitionRequest(request, REQUEST_STATE.SUCCEEDED, cachedResult);
       this.#assertCounters(grant);
-      return Object.freeze({ transitioned: true, request: requestSnapshot(request) });
+      return Object.freeze({ transitioned: true, request: requestSnapshot(next) });
     });
   }
 
@@ -1376,8 +1372,8 @@ export class InMemoryServiceCreditModel {
         return Object.freeze({ transitioned: false, request: requestSnapshot(request) });
       }
       if (request.state !== REQUEST_STATE.EXECUTING) fail('INVALID_REQUEST_TRANSITION');
-      this.#transitionRequest(request, REQUEST_STATE.OUTCOME_UNKNOWN);
-      return Object.freeze({ transitioned: true, request: requestSnapshot(request) });
+      const next = this.#transitionRequest(request, REQUEST_STATE.OUTCOME_UNKNOWN);
+      return Object.freeze({ transitioned: true, request: requestSnapshot(next) });
     });
   }
 
@@ -1432,13 +1428,12 @@ export class InMemoryServiceCreditModel {
       grant.heldUnits -= request.costUnits;
       if (value.outcome === REQUEST_STATE.SUCCEEDED) {
         grant.consumedUnits += request.costUnits;
-        request.cachedResult = cachedResult;
       } else {
         grant.availableUnits += request.costUnits;
       }
-      this.#transitionRequest(request, value.outcome);
+      const next = this.#transitionRequest(request, value.outcome, cachedResult);
       this.#assertCounters(grant);
-      return Object.freeze({ transitioned: true, request: requestSnapshot(request) });
+      return Object.freeze({ transitioned: true, request: requestSnapshot(next) });
     });
   }
 
@@ -1514,13 +1509,15 @@ export class InMemoryServiceCreditModel {
     return { grant, request };
   }
 
-  #transitionRequest(request, nextState) {
+  #transitionRequest(request, nextState, cachedResult = null) {
+    const next = requestRow(request, nextState, cachedResult);
     const wasUnresolved = hasUnresolvedExecution(request.state);
     const willBeUnresolved = hasUnresolvedExecution(nextState);
     if (wasUnresolved !== willBeUnresolved) {
       this.#unresolvedExecutionCount += willBeUnresolved ? 1 : -1;
     }
-    request.state = nextState;
+    this.#requests.get(request.grantId).set(request.requestId, next);
+    return next;
   }
 
   #serverCost(offer, grant, request) {
