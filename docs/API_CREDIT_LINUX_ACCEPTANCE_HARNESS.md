@@ -295,6 +295,20 @@ hashed once. The reader still computes 100 original checksums, 100 intent
 checksums and 100 response checksums. These counters cover the selected
 digest domains. SQLite latency and lock contention require a native run.
 
+V6 writers check the committed owner epoch and custody rows in a fresh
+read transaction after opening. A writer or inspector reading a request,
+intent, response, grant quarantine or key list selects it during the same
+scan that checks the funding checkpoint and remaining custody records.
+The result is available only after commit. A pending key requires an
+intent without a response on the selected grant. A retained request
+without an intent does not qualify.
+
+Custody writes use the validated count and funding state from their own
+write transaction and still read back inserted rows. The next operation
+starts a new scan. The [transaction tests](../test/payer-transaction-reads.test.mjs)
+use memory ports to check these boundaries, including commit failures,
+caller pin mismatches and the unchanged legacy read paths.
+
 Both probes open the existing payer spending file read-only under the
 four-table grant-recovery profile. Each transaction checks SQLite query_only
 and reads the committed history without requesting a writer reservation.

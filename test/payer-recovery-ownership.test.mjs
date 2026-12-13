@@ -186,8 +186,10 @@ test('V6 writer uses fresh records after committing its opening transaction', as
   const owner = writer(config);
   try {
     assert.equal(trace.includes('snapshot lookup'), false);
-    assert.ok(trace.includes('COMMIT'));
-    assert.ok(trace.indexOf('live lookup') > trace.indexOf('COMMIT'));
+    assert.equal(trace.includes('live lookup'), false);
+    assert.deepEqual(trace.filter(sql => ['BEGIN', 'BEGIN IMMEDIATE', 'COMMIT', 'ROLLBACK'].includes(sql)),
+      ['BEGIN IMMEDIATE', 'COMMIT', 'BEGIN', 'COMMIT']);
+    assert.equal(trace.filter(sql => sql === 'scan original_service_requests').length, 2);
     const key = { grantId: 'grant.0', requestId: 'item.000' };
     assert.equal(owner.getOriginalRequest(key).grantId, key.grantId);
     rows.original_dispatch_intents[0].envelope = rows.original_dispatch_intents[2].envelope;
