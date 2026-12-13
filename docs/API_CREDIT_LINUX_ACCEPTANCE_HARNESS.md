@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 46 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 28 |
+| Paired payer and provider history | 34 |
 | Buyer response provenance | 40 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1113,12 +1113,19 @@ The suite retrieves a matching result, a result without a local response
 and the first result after 100 requests have consumed the grant. It also
 retains 100 intents and only the first 99 responses. The last result comes
 from the provider cache alone and still requires client reconciliation.
-For both full-grant cases the comparison uses one paired read and 99
-additional projections from the retained originals and executions. The
-fixture uses its own cost policy so consumption remains `NOT_COMPARABLE`.
-Neither store changes and the reader cannot submit a replacement.
-The suite withholds output for a different amount, a changed provider revision or
-a payer response that disappears between reads. The offline driver runs
+In both full-grant cases, a second inspection now reads all 100 results
+through one new read-only payer and one new read-only provider over memory
+ports. The selected result must also match the earlier single query. The
+provider trace contains one opening snapshot, 100 original reads and 100
+funding reads. Every result in the comparison comes from this inspection.
+Both stores remain unchanged. The fixture uses its own cost policy so
+consumption remains `NOT_COMPARABLE`.
+
+Six additional checks cover selection before opening, order and absence,
+a provider revision change, a later funding mismatch, expiry and uncertain
+close. The [history owner](API_CREDIT_RECORDED_SERVICE_RESULTS.md#inspect-several-originals-for-one-grant)
+withholds the list on a failed read or close. Separate single-result cases
+cover an amount mismatch and a disappearing payer response. The offline driver runs
 the suite with Node's SQLite support disabled. Grant activation, proof
 verification and transport remain declared. No physical store is opened.
 

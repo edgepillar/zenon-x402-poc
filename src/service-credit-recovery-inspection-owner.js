@@ -4,6 +4,10 @@ import {
 } from './service-credit-custodied-backend-recovery-core.js';
 import { captureApiCreditRecordedResultInspection, recoveryInspectionStatusMatchesBackend } from './api-credit-recorded-result-inspection.js';
 import { types } from 'node:util';
+import {
+  decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
+  releaseApiCreditRecoveryInspectionProfile,
+} from './api-credit-recovery-inspection-profile.js';
 import { encodeOriginalPaymentCheckpoint, restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
@@ -188,7 +192,46 @@ export async function runServiceCreditRecoveryInspectionOwner(configuration) {
 export async function runServiceCreditRecordedResultInspectionOwner(configuration) {
   if (arguments.length !== 1) fail('INPUT'); return runInspection(configuration, true);
 }
-async function runInspection(configuration, recorded) {
+
+// Take a bounded copy before entering any port. Only the request key and
+// its existing proof may differ across canonical V1 inspection profiles.
+function captureHistory(profiles) {
+  if (types.isProxy(profiles) || !Array.isArray(profiles) || profiles.length < 1 || profiles.length > 100
+      || KEYS(profiles).length !== profiles.length + 1) fail('INPUT');
+  const items = [], ids = new Set();
+  let scope;
+  for (let index = 0; index < profiles.length; index++) {
+    const entry = DESC(profiles, String(index));
+    if (!entry?.enumerable || !OWN(entry, 'value')) fail('INPUT');
+    const profile = decodeApiCreditRecoveryInspectionProfile(entry.value);
+    try {
+      const item = consumeApiCreditRecoveryInspectionProfile(profile);
+      // The decoder requires canonical JSON. Include the complete selection
+      // (even fields not exposed by the manifest) and both store policies.
+      const { selection, payerOptions, backendOptions } = JSON.parse(entry.value);
+      const current = JSON.stringify([selection, payerOptions, backendOptions]);
+      const { requestId } = item.manifest.requestKey;
+      if (index === 0) scope = current;
+      if (current !== scope || ids.has(requestId)) fail('INPUT');
+      ids.add(requestId);
+      items.push(item);
+    } finally { releaseApiCreditRecoveryInspectionProfile(profile); }
+  }
+  return items;
+}
+
+/** Read up to 100 selected originals in order through one owned pair.
+ * Each result still requires its own exact query and funding checks.
+ * Only a confirmed close releases the complete list. */
+export async function runServiceCreditRecordedHistoryInspectionOwner(configuration) {
+  if (arguments.length !== 1) fail('INPUT');
+  const { profiles, ports, requireOpening } = fields(configuration, ['profiles', 'ports', 'requireOpening']);
+  let items;
+  try { items = captureHistory(profiles); } catch { fail('INPUT'); }
+  return runInspection({ ...items[0], ports, requireOpening }, true, items);
+}
+
+async function runInspection(configuration, recorded, history = null) {
   if (ACTIVE.size + HELD.size >= 16) fail('INPUT');
   const c = fields(configuration, ['manifest', 'authorizationHeader', 'serializedCheckpoint', 'ports', 'requireOpening']);
   const p = fields(c.ports, ['openBackend', 'openPayer', 'closeBackend', ...(recorded ? ['readFunding'] : [])]);
@@ -209,6 +252,55 @@ async function runInspection(configuration, recorded) {
   function requireOpening() {
     requireServiceCreditRecoveryOpeningReceipt(c.requireOpening(), frame.stage, retainOpeningReceipt);
   }
+  let historyRevision = null;
+  function checkHistoryRevision(observed) {
+    const backend = data(observed, 'backend');
+    if (backend === null) return; // No retained original, no provider read.
+    const revision = data(backend, 'revision');
+    // Admission refusals may precede a snapshot. They cannot establish
+    // the revision for later rows or erase an earlier observation.
+    if (revision === null) return;
+    if (!Number.isSafeInteger(revision) || revision < 0
+        || (historyRevision !== null && historyRevision !== revision)) fail('RECORDED_RESULT');
+    historyRevision = revision;
+  }
+  function inspectOriginal(item) {
+    // The fixed recovery reader can bind both byte witnesses inside its
+    // guarded query. Older readers retain the independent outer checks.
+    const useExactQuery = recorded || (item.serializedCheckpoint !== null
+      && hasServiceCreditExactOriginalBackendRecoveryReader(frame.payer));
+    const checkCheckpoint = () => {
+      if (item.serializedCheckpoint === null) return;
+      const current = Reflect.apply(method(frame.payer, 'readOriginalPaymentCheckpoint'), frame.payer, [item.manifest.expectedCheckpointPins]);
+      if (encodeOriginalPaymentCheckpoint(current) !== item.serializedCheckpoint) fail('CHECKPOINT');
+    };
+    requireOpening(); if (!useExactQuery) checkCheckpoint(); frame.stage = 'ORIGINAL_READ';
+    const observed = useExactQuery
+      ? readServiceCreditExactOriginalBackendRecoveryState(frame.payer, item.manifest.requestKey, item.authorizationHeader, item.manifest.expectedCheckpointPins, item.serializedCheckpoint)
+      : Reflect.apply(method(frame.payer, 'readOriginalBackendRecoveryState'), frame.payer,
+        [item.manifest.requestKey, item.authorizationHeader, item.manifest.expectedCheckpointPins]);
+    requireOpening(); if (!useExactQuery) checkCheckpoint(); frame.stage = recorded ? 'RECORDED_RESULT' : 'REDACTED_RESULT';
+    const result = recorded ? captureApiCreditRecordedResultInspection(observed, item.manifest) : captureServiceCreditRecoveryInspectionResult(observed);
+    if (history !== null) checkHistoryRevision(observed);
+    if (recorded && result.resultAvailable) {
+      frame.stage = 'RECORDED_FUNDING';
+      const checkpoint = restoreOriginalPaymentCheckpoint(item.serializedCheckpoint, item.manifest.expectedCheckpointPins);
+      requireRecordedDispatch(data(observed, 'local'), item.manifest, checkpoint);
+      requireOpening();
+      const snapshot = p.readFunding(frame.backend, result.grantId, checkpoint.binding.paymentHash);
+      // A null lookup is a completed miss. An asynchronous or opaque
+      // receipt can still borrow the store, even after the caller times out.
+      if (snapshot !== null && (typeof snapshot !== 'object' || types.isProxy(snapshot) || types.isPromise(snapshot)
+          || Object.getPrototypeOf(snapshot) !== Object.prototype || DESC(snapshot, 'then') || DESC(Object.prototype, 'then'))) {
+        retainOpeningReceipt(snapshot);
+        try { observe(snapshot, () => {}, () => {}); } catch {}
+        fail(frame.stage);
+      }
+      requireRecordedFunding(snapshot, observed, item.manifest, checkpoint);
+      requireOpening();
+    }
+    return result;
+  }
   try {
     requireOpening(); frame.stage = 'BACKEND_OPEN'; frame.backendEntered = true;
     frame.backend = p.openBackend(c.manifest);
@@ -220,38 +312,11 @@ async function runInspection(configuration, recorded) {
     if (frame.payer === null || typeof frame.payer !== 'object' || types.isProxy(frame.payer) || PAYERS.has(frame.payer)) fail(frame.stage);
     method(frame.payer, 'close'); method(frame.payer, 'snapshot'); method(frame.payer, 'readOriginalBackendRecoveryState');
     PAYERS.add(frame.payer); frame.payerKnown = true; requireOpening();
-    // The fixed recovery reader can bind both byte witnesses inside its
-    // guarded query. Older readers retain the independent outer checks.
-    const useExactQuery = recorded || (c.serializedCheckpoint !== null
-      && hasServiceCreditExactOriginalBackendRecoveryReader(frame.payer));
-    const checkpoint = () => {
-      if (c.serializedCheckpoint === null) return;
-      const current = Reflect.apply(method(frame.payer, 'readOriginalPaymentCheckpoint'), frame.payer, [c.manifest.expectedCheckpointPins]);
-      if (encodeOriginalPaymentCheckpoint(current) !== c.serializedCheckpoint) fail('CHECKPOINT');
-    };
-    requireOpening(); if (!useExactQuery) checkpoint(); frame.stage = 'ORIGINAL_READ';
-    const observed = useExactQuery
-      ? readServiceCreditExactOriginalBackendRecoveryState(frame.payer, c.manifest.requestKey, c.authorizationHeader, c.manifest.expectedCheckpointPins, c.serializedCheckpoint)
-      : Reflect.apply(method(frame.payer, 'readOriginalBackendRecoveryState'), frame.payer,
-        [c.manifest.requestKey, c.authorizationHeader, c.manifest.expectedCheckpointPins]);
-    requireOpening(); if (!useExactQuery) checkpoint(); frame.stage = recorded ? 'RECORDED_RESULT' : 'REDACTED_RESULT';
-    result = recorded ? captureApiCreditRecordedResultInspection(observed, c.manifest) : captureServiceCreditRecoveryInspectionResult(observed);
-    if (recorded && result.resultAvailable) {
-      frame.stage = 'RECORDED_FUNDING';
-      const checkpoint = restoreOriginalPaymentCheckpoint(c.serializedCheckpoint, c.manifest.expectedCheckpointPins);
-      requireRecordedDispatch(data(observed, 'local'), c.manifest, checkpoint);
-      requireOpening();
-      const snapshot = p.readFunding(frame.backend, result.grantId, checkpoint.binding.paymentHash);
-      // A null lookup is a completed miss. An asynchronous or opaque
-      // receipt can still borrow the store, even after the caller times out.
-      if (snapshot !== null && (typeof snapshot !== 'object' || types.isProxy(snapshot) || types.isPromise(snapshot)
-          || Object.getPrototypeOf(snapshot) !== Object.prototype || DESC(snapshot, 'then') || DESC(Object.prototype, 'then'))) {
-        retainOpeningReceipt(snapshot);
-        try { observe(snapshot, () => {}, () => {}); } catch {}
-        fail(frame.stage);
-      }
-      requireRecordedFunding(snapshot, observed, c.manifest, checkpoint);
-      requireOpening();
+    if (history === null) result = inspectOriginal(c);
+    else {
+      const results = [];
+      for (let i = 0; i < history.length; i++) results.push(inspectOriginal(history[i]));
+      result = F(results);
     }
   } catch { bad = true; reason = frame.stage; }
   finally {

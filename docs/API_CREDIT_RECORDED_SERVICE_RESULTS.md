@@ -110,6 +110,39 @@ to review up to 100 selected inspections with the original purchase and
 grant balances. Retain the request order separately. The summary omits
 identifiers, response bodies and result codes.
 
+### Inspect several originals for one grant
+
+The [history owner](../src/service-credit-recovery-inspection-owner.js)
+exports `runServiceCreditRecordedHistoryInspectionOwner`. This JavaScript
+entry takes `profiles`, `ports` and `requireOpening`. The existing
+`--recorded-result-fd` command still selects one original.
+
+Provide an ordered array of 1 to 100 canonical V1 recovery profile strings.
+Each uses the single inspection's 65,536-byte limit. The owner captures
+all entries before opening either store. They must select the same grant,
+original payment, exact checkpoint and pins, challenge, store paths, limits
+and policy. Request IDs must be distinct. Supply each original's own proof.
+Keep these profiles private. The owner does not create proofs.
+
+Use the same trusted read-only store ports and synchronous opening guard as
+for a single recorded result. The owner opens one provider and one payer.
+For each entry it checks the checkpoint around the exact query. A missing
+local original skips that provider lookup and occupies its own position in
+the list. Each cache hit must pass the dispatch and funding checks again.
+All reported provider revisions must agree. A refusal without a snapshot
+does not establish a revision.
+
+Only after payer close, provider close and a final guard check can the
+caller receive the frozen array of individual inspection outputs. A failed
+read, funding mismatch, expired guard or uncertain close withholds every
+entry. A missing local response stays missing even if the cache has a
+result. These reads do not provide a common transaction across stores,
+confirm delivery or authorize another submission.
+
+The [paired tests](../qualification/api-credit-recorded-funding.behavior.mjs)
+use the two store implementations on memory ports. They declare proof
+decisions and do not establish physical reopen or a fresh Linux process.
+
 ### Which execution produced the receipt?
 
 For `execution-receipt-unit-v1`, the store selects the original offer ID and

@@ -6,7 +6,7 @@ import { Store, configuration, storedEnvelope, useDatabase } from './service-cre
 import { files, payerRecoveryFixture, populateHistory } from './payer-recovery.fixture.mjs';
 import { resultInspectionFixture } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { compareApiCreditServiceHistory } from '../src/api-credit-compare-funding-history.js';
-import { captureApiCreditRecordedResultInspection } from '../src/api-credit-recorded-result-inspection.js';
+import { runServiceCreditRecordedHistoryInspectionOwner } from '../src/service-credit-recovery-inspection-owner.js';
 import { compareFundingHistoryCases, fundingComparisonFrames } from './compare-funding-history.cases.mjs';
 import { compareServiceHistoryCases } from './compare-service-history.cases.mjs';
 
@@ -38,29 +38,47 @@ async function retainHistory(fixture, lostResponse) {
   return { ...payer, rows, file };
 }
 
-async function compareFullHistory(fixture, grant, lastLost) {
+function inspectHistory(fixture, profiles = fixture.profiles(), requireOpening = fixture.guard) {
+  return runServiceCreditRecordedHistoryInspectionOwner({ profiles, ports: fixture.recordedPorts, requireOpening });
+}
+
+async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
   const { grantId, activationId, consumedUnits, heldUnits, availableUnits } = grant;
   const funding = await fundingComparisonFrames('BOUND', {
     grant(g) { Object.assign(g, { grantId, activationId, consumedUnits, heldUnits, availableUnits }); },
   });
   assert.equal(JSON.parse(funding.split('\n')[0]).originalPayment.serializedCheckpoint, fixture.packet.serializedCheckpoint);
-  const manifest = fixture.manifest();
-  const observed = fixture.observation();
-  const executions = new Map(fixture.executionState.executions.map(row => [row.request.requestId, row]));
-  const requests = [];
-  const results = fixture.history.map(local => {
+  // A separate paired inspection must reproduce the individual command's
+  // selected result and retrieve every other result from the two stores.
+  payer.trace.length = trace.length = 0;
+  const results = await inspectHistory(fixture);
+  assert.equal(fixture.writes.length, 1); // Only the preceding single-result command used the channel.
+  assert.ok(Object.isFrozen(results));
+  assert.equal(results.length, 100);
+  assert.deepEqual(results[lastLost ? 99 : 0], JSON.parse(fixture.writes[0]));
+  assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [101, 101, 2]);
+  assert.deepEqual(payer.trace.filter(Array.isArray), [['open', fixture.raw.payerOptions.databasePath, true]]);
+  assert.equal(payer.trace.filter(entry => entry === 'close').length, 1);
+  assert.equal(payer.trace.includes('BEGIN IMMEDIATE'), false);
+  // One initial provider snapshot, then one result and one funding read per item.
+  assert.deepEqual(trace.filter(sql => !String(sql).startsWith('PRAGMA ')), [
+    ['open', fixture.raw.backendOptions.databasePath], ...Array(201).fill(['BEGIN', 'COMMIT']).flat(), 'close',
+  ]);
+  const requests = fixture.history.map((local, index) => {
     const { requestId } = local.original;
-    const key = { grantId, requestId };
-    const selected = requestId === fixture.key.requestId;
-    requests.push({ requestId, resultCode: selected && lastLost ? null : local.responseObservation.resultCode });
-    // Include the exact output of the paired read. Project the other 99 from
-    // their retained originals and the corresponding terminal executions.
-    if (selected) return JSON.parse(fixture.writes[0]);
-    const originalRequest = fixture.model.getRequest(key);
-    const execution = executions.get(requestId);
-    const backend = Object.freeze({ ...observed.backend, originalRequest, execution, cachedResult: originalRequest.cachedResult });
-    return captureApiCreditRecordedResultInspection(Object.freeze({ ...observed, local, backend }),
-      Object.freeze({ ...manifest, requestKey: Object.freeze(key) }));
+    const result = results[index];
+    const lost = lastLost && index === 99;
+    assert.ok(Object.isFrozen(result));
+    assert.equal(result.requestId, requestId);
+    assert.equal(result.authority, 'NONE');
+    assert.equal(result.deliveryConfirmed, false);
+    assert.equal(result.snapshotAtomicAcrossStores, false);
+    assert.equal(result.mayDispatchService, false);
+    assert.equal(result.mayStartPayment, false);
+    assert.equal(result.maySignPayment, false);
+    assert.equal(result.cachedResult.resultCode, local.responseObservation.resultCode);
+    assert.equal(result.responseJson, lost ? null : local.responseObservation.responseJson);
+    return { requestId, resultCode: lost ? null : local.responseObservation.resultCode };
   });
   const selection = { serviceHistoryVersion: 1, grantId, requests };
   const report = compareApiCreditServiceHistory(funding + [selection, ...results].map(canonicalJson).join('\n') + '\n');
@@ -75,8 +93,7 @@ async function compareFullHistory(fixture, grant, lastLost) {
 }
 
 const cases = [...await compareFundingHistoryCases(), ...await compareServiceHistoryCases()];
-for (const scenario of ['matched', 'lost response', 'different amount', 'receipt revision changed',
-  'first result after 100 requests', 'last response lost after 100 requests', 'payer response disappeared']) {
+async function paired(scenario, requestCount) {
   const row = {};
   const lastLost = scenario === 'last response lost after 100 requests';
   const fullGrant = lastLost || scenario === 'first result after 100 requests';
@@ -86,7 +103,7 @@ for (const scenario of ['matched', 'lost response', 'different amount', 'receipt
   const changedProvider = scenario === 'receipt revision changed';
   let payer;
   const fixture = await resultInspectionFixture({
-    fullGrant,
+    fullGrant, requestCount,
     selectLast: lastLost,
     missingResponse,
     editProvider({ activation }) {
@@ -100,17 +117,19 @@ for (const scenario of ['matched', 'lost response', 'different amount', 'receipt
         requestImpl() { assert.fail('unexpected service dispatch'); },
       });
     },
-    outcome(receipt, r) {
-      const selected = r.backendHandle.getOriginalRequestExecutionSnapshot(JSON.parse(r.input.originalRequestJson));
+    outcome(receipt, r, expected) {
+      const selected = r.backendHandle.getOriginalRequestExecutionSnapshot(expected);
       if (changedProvider) row.envelope = storedEnvelope(r.model.exportState(), r.executionState, 8);
       if (changedPayer) payer.rows.original_response_observations.pop();
       return Object.freeze({
-        ...receipt, originalRequest: selected.request, revision: selected.revision,
+        ...receipt, originalRequest: selected.request,
+        revision: scenario === 'new revision' && r.backendReads > 1 ? 8 : selected.revision,
         execution: selected.execution, cachedResult: selected.request.cachedResult,
       });
     },
     readFunding(r, grantId, paymentHash) {
-      return r.backendHandle.getStoppedFundingSnapshot(grantId, paymentHash);
+      const snapshot = r.backendHandle.getStoppedFundingSnapshot(grantId, paymentHash);
+      return scenario === 'new revision' && r.backendReads > 1 ? Object.freeze({ ...snapshot, revision: 8 }) : snapshot;
     },
   });
   const backend = configuration('original-result', 833n);
@@ -139,6 +158,109 @@ for (const scenario of ['matched', 'lost response', 'different amount', 'receipt
       return declared.closeBackend(store);
     }),
   });
+  return { fixture, backend, initial, trace, payer, row, before, state, changedPayer, changedProvider, fullGrant, lastLost, lost };
+}
+
+async function historyCase(id, check) {
+  await check();
+  cases.push({ id, status: 'PASS' });
+}
+
+await historyCase('history checks the entire selection before either open', async () => {
+  const { fixture, trace, payer } = await paired('matched', 2);
+  const [first, second] = fixture.profiles();
+  let touched = false;
+  const accessor = [first, second];
+  Object.defineProperty(accessor, 1, { get() { touched = true; return second; } });
+  const changed = edit => {
+    const value = JSON.parse(second);
+    edit(value);
+    return [first, canonicalJson(value)];
+  };
+  const sparse = [first, second];
+  delete sparse[0];
+  for (const bad of [
+    [], Array(101).fill(first), [first, first], sparse, accessor, [first, second + ' '],
+    changed(v => { v.payerOptions.deadlineMs++; }),
+    changed(v => { v.backendOptions.databasePath += '.other'; }),
+    changed(v => { v.payerOptions.custodyPolicy.maxRequests--; }),
+    changed(v => { v.requestKey.grantId = v.payerOptions.selectedGrantId = v.selection.selectedGrantId = 'other'; }),
+    changed(v => { v.selection.originalPayment.serializedCheckpoint += ' '; }),
+    changed(v => { v.authorizationHeader = ''; }),
+  ]) await assert.rejects(inspectHistory(fixture, bad), { stage: 'INPUT' });
+  assert.equal(touched, false);
+  assert.deepEqual([trace, payer.trace, fixture.trace], [[], [], []]);
+  const single = await inspectHistory(fixture, [second]);
+  assert.equal(single.length, 1);
+  assert.equal(single[0].requestId, 'item.1');
+});
+
+await historyCase('history captures order before opening and skips a missing local original', async () => {
+  const { fixture, payer } = await paired('matched', 3);
+  for (const table of ['original_service_requests', 'original_dispatch_intents', 'original_response_observations']) {
+    const rows = payer.rows[table];
+    const index = rows.findIndex(row => row.request_id === 'item.1');
+    assert.ok(index >= 0);
+    rows.splice(index, 1);
+  }
+  const profiles = fixture.profiles().reverse();
+  const reading = inspectHistory(fixture, profiles);
+  profiles.length = 0;
+  const rows = await reading;
+  assert.deepEqual(rows.map(r => r.requestId), ['item.2', 'item.1', 'request.1']);
+  assert.deepEqual(rows.map(r => r.cachedResult?.resultCode), ['api.item.2', undefined, 'api.request.1']);
+  assert.equal(rows[1].status, 'CLIENT_ORIGINAL_NOT_RECORDED');
+  assert.equal(rows[1].backendStatus, null);
+  assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [2, 2, 1]);
+});
+
+await historyCase('history withholds earlier results when the provider revision changes', async () => {
+  // The second receipt and funding would agree with each other but
+  // cannot be joined with the first receipt from the previous revision.
+  const { fixture } = await paired('new revision', 3);
+  await assert.rejects(inspectHistory(fixture), { stage: 'RECORDED_RESULT' });
+  assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [2, 1, 1]);
+});
+
+await historyCase('history checks funding again and stops before the next original on mismatch', async () => {
+  const { fixture } = await paired('matched', 3);
+  const ports = fixture.recordedPorts;
+  fixture.recordedPorts = Object.freeze({ ...ports, readFunding: Object.freeze((...args) => {
+    const snapshot = ports.readFunding(...args);
+    return fixture.fundingReads === 2 ? null : snapshot;
+  }) });
+  await assert.rejects(inspectHistory(fixture), { stage: 'RECORDED_FUNDING' });
+  assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [2, 2, 1]);
+});
+
+await historyCase('history stops on expiry and rechecks ownership after both closes', async () => {
+  for (const afterClose of [false, true]) {
+    const { fixture } = await paired('matched', 3);
+    const guard = Object.freeze(() => {
+      if (afterClose ? fixture.backendClosed : fixture.fundingReads === 1) throw Error('declared expiration');
+    });
+    await assert.rejects(inspectHistory(fixture, fixture.profiles(), guard),
+      { stage: afterClose ? 'AFTER_CLOSE' : 'RECORDED_FUNDING' });
+    assert.equal(fixture.backendReads, afterClose ? 3 : 1);
+    assert.equal(fixture.backendCloseCalls, 1);
+  }
+});
+
+await historyCase('history refuses publication if backend close is unconfirmed', async () => {
+  const { fixture } = await paired('matched', 3);
+  const ports = fixture.recordedPorts;
+  fixture.recordedPorts = Object.freeze({ ...ports, closeBackend: Object.freeze(store => {
+    ports.closeBackend(store);
+    throw Error('declared uncertain close');
+  }) });
+  await assert.rejects(inspectHistory(fixture), { stage: 'BACKEND_CLOSE' });
+  assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [3, 3, 1]);
+});
+
+for (const scenario of ['matched', 'lost response', 'different amount', 'receipt revision changed',
+  'first result after 100 requests', 'last response lost after 100 requests', 'payer response disappeared']) {
+  const { fixture, backend, initial, trace, payer, row, before, state, changedPayer, changedProvider, fullGrant,
+    lastLost, lost } = await paired(scenario);
   const result = await fixture.coordinate();
   if (scenario === 'matched' || lost || fullGrant) {
     assert.equal(result.status, 'CLOSED');
@@ -184,7 +306,11 @@ for (const scenario of ['matched', 'lost response', 'different amount', 'receipt
     assert.deepEqual([fixture.originalCounts.funding, fixture.originalCounts.grants, fixture.originalCounts.executions],
       [1, 1, 100]);
     assert.deepEqual([grant.consumedUnits, grant.heldUnits, grant.availableUnits], [100, 0, 0]);
-    await compareFullHistory(fixture, grant, lastLost);
+    await compareFullHistory(fixture, grant, lastLost, payer, trace);
+    assert.deepEqual(payer.file.meta, before.meta);
+    assert.deepEqual(payer.rows, before.rows);
+    assert.equal(row.envelope, initial);
+    assert.deepEqual(fixture.model.exportState(), state);
     assert.equal(payer.rows.original_service_requests.length, 100);
     assert.equal(payer.rows.original_dispatch_intents.length, 100);
     assert.equal(payer.rows.original_response_observations.length, lastLost ? 99 : 100);

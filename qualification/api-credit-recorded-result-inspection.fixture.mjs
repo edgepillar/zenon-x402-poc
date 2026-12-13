@@ -79,9 +79,12 @@ export async function resultInspectionFixture(options={}){
  }});
  await setup.start();
  let input=setup.request();
+ const inputs=new Map([[input.requestId,input]]);
  await setup.root.submitOriginal(input);
- if(options.fullGrant)for(let i=1;i<100;i++){
+ const count=options.fullGrant?100:options.requestCount??1;
+ for(let i=1;i<count;i++){
   const next=setup.request('item.'+i);
+  inputs.set(next.requestId,next);
   await setup.root.submitOriginal(next);
   if(options.selectLast)input=next;
  }
@@ -102,6 +105,10 @@ export async function resultInspectionFixture(options={}){
  const checkpoint=restoreOriginalPaymentCheckpoint(packet.serializedCheckpoint,packet.expectedPins);
  Object.assign(r, executionHistory(model, key));
  r.history = Array.from(setup.records.values());
+ r.profiles = () => Array.from(inputs.values(), original => canonicalJson({
+  ...raw, requestKey: { grantId: original.grantId, requestId: original.requestId },
+  authorizationHeader: original.authorizationHeader,
+ }));
  r.outcome=()=>{
   const request=model.getRequest(key),status=options.backendStatus??'CACHED_SUCCESS';
   return F({status,revision:7,originalRequest:request,execution:r.execution,cachedResult:status==='CACHED_SUCCESS'?request.cachedResult:null,
@@ -127,10 +134,13 @@ export async function resultInspectionFixture(options={}){
      close:F({requested:r.payerCloseCalls===1,outcome:r.localClosed?'DRAINED':'WAITING',childUncertainty:false,unknownUndrained:false})}))
    });
    const backendReader=F({readExactOriginal:F((envelope,expected)=>{
-    r.backendReads++;r.trace.push('backend-read');assert.equal(envelope.rawHeaders[1],input.authorizationHeader);assert.deepEqual(expected,JSON.parse(input.originalRequestJson));
+    r.backendReads++;r.trace.push('backend-read');
+    const original=inputs.get(expected.requestId);
+    assert.equal(envelope.rawHeaders[1],original.authorizationHeader);
+    assert.deepEqual(expected,JSON.parse(original.originalRequestJson));
     if(options.revokeDuringRead)r.epochCurrent=false;
     if(options.changeOriginalDuringRead)r.local=F({...r.local,uncertainty:F({...r.local.uncertainty,custody:true})});
-    return options.outcome?options.outcome(r.outcome(),r):r.outcome();
+    return options.outcome?options.outcome(r.outcome(),r,expected):r.outcome();
    }),close:F(()=>{r.readerClosed=true;})});
    r.localClient=localClient;r.backendReader=backendReader;
    r.payer=createServiceCreditCustodiedBackendRecoveryCore(localClient,backendReader,key.grantId,'PAYER_OWNED_BACKEND_BORROWED',false,true,true);
