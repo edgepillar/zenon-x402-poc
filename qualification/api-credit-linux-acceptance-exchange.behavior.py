@@ -2842,7 +2842,7 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(ports.report["repliesMatched"], 1)
         self.assertEqual(ports.report["status"], "UNKNOWN")
 
-    def test_receipt_template_preserves_all_other_bytes_and_exact_replay(self):
+    def receipt_dialogue(self):
         from hashlib import sha256
 
         placeholder = self.harness.__globals__["EXECUTION_RECEIPT_TEMPLATE"]
@@ -2873,6 +2873,63 @@ class ExchangeTests(unittest.TestCase):
             received = []
             return ports, received
 
+        return commands, expected, replies, codes, exchange_with
+
+    def test_service_timing_excludes_setup_and_separates_pause_and_replay(self):
+        commands, expected, replies, _, exchange_with = self.receipt_dialogue()
+        # The simulated selector waits until absolute time 1.8 s. The first
+        # batch began at 0.25 s and ended at 0.75 s.
+        ports, received = exchange_with(replies, [("service-pause", 1.8)])
+        select = ports.select
+
+        def timed_select(timeout):
+            event = ports.steps[0]
+            ready = select(timeout)
+            for index, instant in ((3, 0.25), (53, 0.75), (103, 2.8), (104, 2.925)):
+                if event == ("output", replies[index]):
+                    ports.now = instant
+            if event == ("command", CLOSE_COMMAND):
+                ports.now = 3.5
+            return ready
+
+        with patch.object(ports, "select", side_effect=timed_select):
+            report = ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+        observed = json.loads(ports.files["run.process.private.json"])
+        self.assertEqual(observed["serviceTimingUs"], dict(
+            firstBatch=500000, admissionPause=1050000, secondBatch=1000000,
+            exactReplay=125000, remainingAtReplay=2075000))
+        self.assertEqual(observed, report)
+        self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
+
+        # A failed exit after replay retains the observations without declaring success.
+        ports, received = exchange_with(replies)
+        ports.exit_code = 1
+        with self.assertRaises(ValueError):
+            ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+        self.assertEqual(ports.report["serviceTimingUs"], dict(
+            firstBatch=0, admissionPause=1050000, secondBatch=0, exactReplay=0, remainingAtReplay=3950000))
+
+    def test_unfinished_service_intervals_stay_absent(self):
+        commands, expected, replies, _, exchange_with = self.receipt_dialogue()
+        completed = dict(firstBatch=0, admissionPause=1050000, secondBatch=0)
+        for index, intervals in ((53, {}), (103, dict(firstBatch=0, admissionPause=1050000)), (104, completed)):
+            with self.subTest(reply=index):
+                partial = replies.copy()
+                partial[index] = partial[index][:-1]
+                ports, received = exchange_with(partial)
+                cut = ports.steps.index(("output", partial[index]))
+                ports.steps = deque([*list(ports.steps)[:cut + 1], ("output", b"")])
+                with self.assertRaises(ValueError):
+                    ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+                self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertEqual(ports.report["repliesMatched"], index)
+                self.assertEqual(ports.report["serviceTimingUs"], intervals)
+
+    def test_receipt_template_preserves_all_other_bytes_and_exact_replay(self):
+        commands, expected, replies, codes, exchange_with = self.receipt_dialogue()
+        pause_before = 54
+        pause_seconds = self.harness.__globals__["BUYER_SERVICE_PAUSE_SECONDS"]
         ports, received = exchange_with(replies)
         report = ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
         self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
@@ -2956,6 +3013,7 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(ports.report["status"], "UNKNOWN")
                 self.assertTrue(ports.report["serviceAdmissionPauseEntered"])
                 self.assertFalse(ports.report["serviceAdmissionPauseMatched"])
+                self.assertEqual(set(ports.report["serviceTimingUs"]), {"firstBatch"})
                 self.assertEqual(ports.report["commandsWritten"], pause_before)
                 self.assertEqual(ports.report["repliesMatched"], pause_before)
                 self.assertEqual(received, codes[:50])
@@ -2966,6 +3024,7 @@ class ExchangeTests(unittest.TestCase):
         report = ports.exchange(self.harness, [], [reply], phase="recovery", credential=None)
         self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
         self.assertEqual(report["repliesMatched"], 1)
+        self.assertNotIn("serviceTimingUs", report)
 
     def test_offer_refusal_has_no_command_or_reply(self):
         marker = b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"

@@ -29,7 +29,7 @@ def plan():
 
 
 def transcript():
-    return dict(scope="SIMULATED_TRANSCRIPT", cases=84, passed=True, nativeExecutions=0)
+    return dict(scope="SIMULATED_TRANSCRIPT", cases=86, passed=True, nativeExecutions=0)
 
 
 class ReceiptTests(unittest.TestCase):
@@ -86,8 +86,8 @@ class ReceiptTests(unittest.TestCase):
                     CHECKS["validate_data"](name, result)
 
     def test_exchange_is_separate_from_javascript_data(self):
-        self.assertEqual(CHECKS["validate_exchange"](transcript()), 84)
-        for change in (dict(cases=83), dict(passed=1), dict(nativeExecutions=False),
+        self.assertEqual(CHECKS["validate_exchange"](transcript()), 86)
+        for change in (dict(cases=85), dict(passed=1), dict(nativeExecutions=False),
                        dict(nativeExecutions=1), dict(scope="other"), dict(extra="other")):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 CHECKS["validate_exchange"]({**transcript(), **change})
@@ -95,7 +95,7 @@ class ReceiptTests(unittest.TestCase):
     def test_exchange_rejects_skips_and_expected_failures(self):
         exchange = CHECKS["ROOT"] / "qualification" / "api-credit-linux-acceptance-exchange.behavior.py"
         for field in ("skipped", "expectedFailures"):
-            result = Mock(testsRun=84, skipped=[], expectedFailures=[])
+            result = Mock(testsRun=86, skipped=[], expectedFailures=[])
             result.wasSuccessful.return_value = True
             setattr(result, field, ["case"])
             with patch.object(unittest, "TextTestRunner") as runner, patch.object(sys, "stdout", io.StringIO()) as stdout:
@@ -117,7 +117,7 @@ class ReceiptTests(unittest.TestCase):
                 main()
                 report = json.loads(stdout.getvalue())
                 self.assertEqual(report["dataCases"], 285)
-                self.assertEqual(report["simulatedCases"], 84)
+                self.assertEqual(report["simulatedCases"], 86)
                 self.assertEqual(report["productAcceptance"], "NOT_ESTABLISHED")
 
 
