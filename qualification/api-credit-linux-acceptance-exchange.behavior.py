@@ -1,6 +1,7 @@
 """Exercise the acceptance runner's exchange with a fixed in-memory transcript."""
 
 from collections import deque
+import contextlib
 import io
 import json
 from pathlib import Path
@@ -371,7 +372,7 @@ class ExchangeTests(unittest.TestCase):
 
     def test_manifest_digest_precedes_source_fixture_and_process_admission(self):
         main = runpy.run_path(str(HARNESS))["main"]
-        read = Mock(return_value=b'{"version":10}\n')
+        read = Mock(return_value=b'{"version":11}\n')
         check_runtime, check_sources, check_fixtures, launch = (Mock() for _ in range(4))
         argv = ["runner", "--execute-candidate", "/owned/manifest.private.json"]
         with patch.dict(main.__globals__, {
@@ -402,19 +403,21 @@ class ExchangeTests(unittest.TestCase):
         text_inputs.update(buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]))
         text_inputs["runProfile"] = encode({"limits": {}})
         contents = {files[name]: value for name, value in text_inputs.items()}
-        private_sizes = {"credential.bin": 32, "provider-tls.bin": 55}
+        private_sizes = {"credential.bin": 32, "provider-tls.bin": 55, "rpc-tls.bin": 64}
         pins = {name: pin(value) for name, value in text_inputs.items()}
-        for name in ("credential", "providerTls"):
+        for name in ("credential", "providerTls", "rpcTls"):
             pins[name] = {"bytes": private_sizes[files[name]], "sha256": "b" * 64}
         rows = [{"path": "z", **pin(b"z")}, {"path": "a", **pin(b"a")}]
         runtime = pin(b"runtime")
-        raw = encode({"version": 10, "node": {"path": str(node), **runtime}, "repository": str(repo),
+        raw = encode({"version": 11, "node": {"path": str(node), **runtime}, "repository": str(repo),
                       "sourcePins": rows, "fixturePins": pins, "bootstrapMs": 1000, "totalMs": 5000})
         contents["manifest.private.json"] = raw
         argv = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
                 "--manifest-sha256", pin(raw)["sha256"]]
         read = Mock(side_effect=lambda path, *_: contents[path.name])
-        stat_file = Mock(side_effect=lambda path, *_: SimpleNamespace(st_size=private_sizes[path.name]))
+        sizes = {**private_sizes, files["rpcFixture"]: len(text_inputs["rpcFixture"])}
+        modes = dict.fromkeys(sizes, stat.S_IFREG | 0o600)
+        stat_file = Mock(side_effect=lambda path, *_: SimpleNamespace(st_size=sizes[path.name], st_mode=modes[path.name]))
         check_paths, check_sources, launch, save = (Mock() for _ in range(4))
         stdout = io.StringIO()
         with patch.dict(main.__globals__, {
@@ -436,7 +439,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(report["applicationProgramsExecuted"], 0)
             self.assertTrue(report["privateFixtureMetadataChecked"])
             self.assertFalse(report["privateFixtureContentsChecked"])
-            self.assertEqual({call.args[0].name for call in stat_file.call_args_list}, set(private_sizes))
+            self.assertEqual({call.args[0].name for call in stat_file.call_args_list}, set(sizes))
             self.assertEqual({call.args[0].name for call in read.call_args_list}, set(contents))
             check_sources.assert_called_once_with(repo, rows)
             check_paths.assert_called_once_with(scratch, text_inputs)
@@ -460,16 +463,22 @@ class ExchangeTests(unittest.TestCase):
             contents["manifest.private.json"] = raw
             argv[-1] = pin(raw)["sha256"]
             self.assertEqual(json.loads(stdout.getvalue()), report)
-            private_sizes["credential.bin"] -= 1
+            for name in ("rpcTls", "rpcFixture"):
+                with self.subTest(descriptor=name):
+                    modes[files[name]] |= stat.S_ISUID
+                    with self.assertRaises(ValueError):
+                        main()
+                    modes[files[name]] &= ~stat.S_ISUID
+            sizes["credential.bin"] -= 1
             with self.assertRaises(ValueError):
                 main()
-            private_sizes["credential.bin"] += 1
-            old = encode({**json.loads(raw), "version": 9})
+            sizes["credential.bin"] += 1
+            old = encode({**json.loads(raw), "version": 10})
             contents["manifest.private.json"] = old
             argv[-1] = pin(old)["sha256"]
             with self.assertRaises(ValueError):
                 main()
-            duplicate = b'{"version":10,' + raw[1:]
+            duplicate = b'{"version":11,' + raw[1:]
             contents["manifest.private.json"] = duplicate
             argv[-1] = pin(duplicate)["sha256"]
             with self.assertRaises(ValueError):
@@ -546,6 +555,217 @@ class ExchangeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             capture({**data, "runReplies": data["runReplies"].replace(b"{}", frame + b" ", 1)},
                     {**limits, "maxOutputBytes": 1048576})
+
+    def test_acceptance_children_share_the_fixed_websocket_package_profile(self):
+        environment = runpy.run_path(str(HARNESS))["acceptance_child_environment"]
+        with patch.dict("os.environ", {"NODE_OPTIONS": "--enable-source-maps", "WS_NO_BUFFER_UTIL": ""}):
+            actual = environment(Path("/reviewed/node/bin/node"), Path("/owned"))
+        self.assertEqual(actual, {
+            "PATH": "/reviewed/node/bin", "LANG": "C", "TZ": "UTC", "TMPDIR": "/owned",
+            "NODE_DISABLE_COMPILE_CACHE": "1", "SPV_TASK_SCRATCH": "/owned",
+            "WS_NO_BUFFER_UTIL": "1", "WS_NO_UTF_8_VALIDATE": "1",
+        })
+
+    def test_rpc_launcher_refuses_an_opened_descriptor_with_multiple_links(self):
+        scope = runpy.run_path(str(HARNESS))
+        rpc_type = scope["RpcFixtureProcess"]
+        pin = {"bytes": 64, "sha256": "a" * 64}
+        scratch = Path("/owned")
+        fixture = rpc_type(scratch, 10, pin, {"/": 1})
+        files = {}
+        info = SimpleNamespace(st_dev=1, st_ino=2, st_uid=3, st_mode=stat.S_IFREG | 0o600,
+                               st_size=64, st_mtime_ns=4, st_nlink=1)
+        checked_stat = Mock(return_value=info)
+        opened, closed, launch = Mock(return_value=5), Mock(), Mock()
+        port = SimpleNamespace(open=opened, close=closed,
+                               fstat=lambda _fd: SimpleNamespace(**{**vars(info), "st_nlink": 2}),
+                               O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)
+        with patch.dict(rpc_type.start.__globals__, {
+                "checked_stat": checked_stat, "os": port, "subprocess": SimpleNamespace(Popen=launch),
+                "fresh_file": lambda path: capture_file(files, path.name),
+        }):
+            try:
+                with self.assertRaises(ValueError):
+                    fixture.start("node", Path("/repo"), scratch, {}, [], {}, {"rpcFixture": pin, "rpcTls": pin},
+                                  before_launch=lambda: self.fail("unexpected launch admission"))
+            finally:
+                fixture.dispose()
+        checked_stat.assert_called_once_with(scratch / "rpc-fixture.json", scope["CAPS"]["rpcFixture"], True)
+        opened.assert_called_once_with(scratch / "rpc-fixture.json", port.O_NOFOLLOW | port.O_NONBLOCK)
+        closed.assert_called_once_with(5)
+        launch.assert_not_called()
+        report = json.loads(files["rpc-fixture.process.private.json"])
+        self.assertEqual(report["status"], "UNKNOWN")
+        self.assertFalse(report["launchEntered"])
+
+    def test_rpc_launcher_rechecks_admission_after_pins_and_releases_inputs_on_refusal(self):
+        scope = runpy.run_path(str(HARNESS))
+        pin = {"bytes": 64, "sha256": "a" * 64}
+        scratch = Path("/owned")
+        fixture = scope["RpcFixtureProcess"](scratch, 10, pin, {"/": 1})
+        files, events = {}, []
+        info = SimpleNamespace(st_dev=1, st_ino=2, st_uid=3, st_mode=stat.S_IFREG | 0o600,
+                               st_size=64, st_mtime_ns=4, st_nlink=1)
+        port = SimpleNamespace(open=Mock(side_effect=[5, 6]), close=events.append, fstat=lambda _: info,
+                               O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)
+        launch = Mock(side_effect=AssertionError("unexpected RPC launch"))
+
+        def runtime_pin(_node):
+            events.append("runtime")
+            return pin
+
+        def refuse():
+            events.append("admission")
+            raise ValueError("declared refusal")
+
+        with patch.dict(fixture.start.__globals__, {
+                "checked_stat": Mock(return_value=info), "os": port, "subprocess": SimpleNamespace(Popen=launch),
+                "fresh_file": lambda path: capture_file(files, path.name),
+                "verify_sources": lambda *_: events.append("sources"),
+                "binary_pin": runtime_pin, "time": SimpleNamespace(monotonic=lambda: 1),
+        }):
+            try:
+                with self.assertRaisesRegex(ValueError, "declared refusal"):
+                    fixture.start("node", Path("/repo"), scratch, {}, [], pin, {"rpcFixture": pin, "rpcTls": pin},
+                                  before_launch=refuse)
+            finally:
+                fixture.dispose()
+        self.assertEqual(events, ["sources", "runtime", "admission", 6, 5])
+        launch.assert_not_called()
+        report = json.loads(files["rpc-fixture.process.private.json"])
+        self.assertEqual(report["status"], "UNKNOWN")
+        self.assertFalse(report["launchEntered"])
+
+    def simulate_rpc(self, chunks, exit_code=0):
+        rpc_type = runpy.run_path(str(HARNESS))["RpcFixtureProcess"]
+        fixture = rpc_type(Path("/owned"), 10, {"sha256": "a" * 64}, {"/": 3, "/rpc/first": 2})
+        fixture.streams = {100: ("stdout", io.BytesIO()), 101: ("stderr", io.BytesIO())}
+        fixture.child = Mock(stdin=Mock(), pid=2)
+        fixture.child.poll.return_value = None
+        fixture.child.wait.return_value = exit_code
+        events = deque(chunks(fixture))
+
+        def select(_):
+            fd, _ = events[0]
+            return [(SimpleNamespace(fd=fd), EVENT_READ)]
+
+        def read(fd, count):
+            seen_fd, data = events.popleft()
+            self.assertEqual(seen_fd, fd)
+            self.assertLessEqual(len(data), count)
+            return data
+
+        selector = Mock(select=select)
+        context = {
+            "selectors": SimpleNamespace(DefaultSelector=lambda: contextlib.nullcontext(selector), EVENT_READ=EVENT_READ),
+            "os": SimpleNamespace(read=read),
+            "time": SimpleNamespace(monotonic=lambda: 0),
+        }
+        return fixture, events, patch.dict(rpc_type.observe.__globals__, context)
+
+    def test_owned_rpc_matches_exact_frames_and_closes_only_its_control_pipe(self):
+        def chunks(rpc):
+            return [(100, rpc.ready[:8]), (100, rpc.ready[8:]),
+                    (100, rpc.checkpoint[len(rpc.ready):]),
+                    (100, rpc.terminal[len(rpc.checkpoint):]), (100, b""), (101, b"")]
+
+        rpc, events, patched = self.simulate_rpc(chunks)
+        with patched:
+            rpc.observe(rpc.ready, rpc.deadline, closing=False)
+            rpc.report["readyMatched"] = True
+            rpc.child.stdin.close.assert_not_called()
+            rpc.observe_funding()
+            self.assertTrue(rpc.report["fundingCheckpointMatched"])
+            rpc.child.stdin.close.assert_not_called()
+            self.assertEqual(rpc.finish(), rpc.result)
+            self.assertEqual(rpc.report["status"], "LOOPBACK_RPC_TRANSCRIPT_MATCHED")
+            self.assertFalse(rpc.report["childObservedLive"])
+            self.assertFalse(events)
+            rpc.child.stdin.close.assert_called_once_with()
+
+    def test_owned_rpc_refuses_early_exit_or_unmatched_frame_before_accepting_funding(self):
+        for label, frame in [(100, b""), (101, b"diagnostic"), (100, b"unexpected")]:
+            with self.subTest(label=label, frame=frame):
+                def chunks(rpc):
+                    return [(100, rpc.ready), (label, frame)]
+
+                rpc, _, patched = self.simulate_rpc(chunks)
+                with patched:
+                    rpc.observe(rpc.ready, rpc.deadline, closing=False)
+                    rpc.report["readyMatched"] = True
+                    with self.assertRaises(ValueError):
+                        rpc.observe_funding()
+                    self.assertFalse(rpc.report["fundingCheckpointMatched"])
+                    self.assertEqual(rpc.report["status"], "UNKNOWN")
+                    rpc.child.stdin.close.assert_not_called()
+                    # Failure cleanup releases only the owned stdin with EOF.
+                    rpc.close_control()
+                    rpc.close_control()
+                    rpc.child.stdin.close.assert_called_once_with()
+
+    def test_owned_rpc_requires_a_complete_terminal_frame_and_zero_exit(self):
+        for missing, exit_code in [(True, 0), (False, 4)]:
+            with self.subTest(missing=missing, exit_code=exit_code):
+                def chunks(rpc):
+                    terminal = [] if missing else [(100, rpc.terminal[len(rpc.checkpoint):])]
+                    return [(100, rpc.ready), (100, rpc.checkpoint[len(rpc.ready):]),
+                            *terminal, (100, b""), (101, b"")]
+
+                rpc, _, patched = self.simulate_rpc(chunks, exit_code)
+                with patched:
+                    rpc.observe(rpc.ready, rpc.deadline, closing=False)
+                    rpc.report["readyMatched"] = True
+                    rpc.observe_funding()
+                    with self.assertRaises(ValueError):
+                        rpc.finish()
+                    self.assertEqual(rpc.report["status"], "UNKNOWN")
+                    rpc.child.stdin.close.assert_called_once_with()
+
+    def test_owned_rpc_does_not_accept_a_zero_exit_observed_after_the_deadline(self):
+        def chunks(rpc):
+            return [(100, rpc.ready), (100, rpc.checkpoint[len(rpc.ready):]),
+                    (100, rpc.terminal[len(rpc.checkpoint):]), (100, b""), (101, b"")]
+
+        rpc, _, patched = self.simulate_rpc(chunks)
+        now = 0
+
+        def late_wait(*, timeout):
+            nonlocal now
+            self.assertEqual(timeout, rpc.deadline)
+            now = rpc.deadline
+            rpc.child.poll.return_value = 0
+            return 0
+
+        rpc.child.wait.side_effect = late_wait
+        with patched:
+            rpc.finish.__globals__["time"].monotonic = lambda: now
+            rpc.observe(rpc.ready, rpc.deadline, closing=False)
+            rpc.report["readyMatched"] = True
+            rpc.observe_funding()
+            with self.assertRaises(ValueError):
+                rpc.finish()
+            rpc.dispose()
+            self.assertEqual(rpc.report["status"], "UNKNOWN")
+            self.assertEqual(rpc.report["childExit"], 0)
+            self.assertFalse(rpc.report["childObservedLive"])
+            rpc.child.wait.assert_called_once()
+            rpc.child.stdin.close.assert_called_once_with()
+
+    def test_owned_rpc_refuses_a_checkpoint_with_the_right_total_on_different_routes(self):
+        def chunks(rpc):
+            swapped = json.loads(rpc.checkpoint[len(rpc.ready):])
+            routes = swapped["counts"]
+            routes["/"], routes["/rpc/first"] = routes["/rpc/first"], routes["/"]
+            return [(100, rpc.ready), (100, rpc.observe.__globals__["canonical_line"](swapped))]
+
+        rpc, _, patched = self.simulate_rpc(chunks)
+        with patched:
+            rpc.observe(rpc.ready, rpc.deadline, closing=False)
+            rpc.report["readyMatched"] = True
+            with self.assertRaises(ValueError):
+                rpc.observe_funding()
+            self.assertFalse(rpc.report["fundingCheckpointMatched"])
+            self.assertEqual(rpc.report["status"], "UNKNOWN")
 
     def test_rpc_selection_matches_original_bytes_and_each_route_before_launch(self):
         scope = runpy.run_path(str(HARNESS))
@@ -1276,7 +1496,7 @@ class ExchangeTests(unittest.TestCase):
             "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PREFLIGHT", "CONTRACT", "LEDGER_CONTRACT",
             "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
-            "OBSERVER_PREPARATION", "RPC_FIXTURE_CONTRACT", "OBSERVATION_PRODUCER", "OBSERVATION_PRODUCER_CORE",
+            "OBSERVER_PREPARATION", "RPC_FIXTURE_CONTRACT", "RPC_FIXTURE_SERVER", "OBSERVATION_PRODUCER", "OBSERVATION_PRODUCER_CORE",
         )]
         supplements = ["package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
         names.extend(supplements)
@@ -1284,6 +1504,8 @@ class ExchangeTests(unittest.TestCase):
         sources["package.json"] = b'{"type":"module"}'
         package_scope = "src/package.json"
         sources[package_scope] = b'{"type":"module"}'
+        sources[scope["RPC_WS_ENTRY"]] = b"export {}"
+        sources["node_modules/ws/package.json"] = b'{"type":"commonjs"}'
         package_entry = "node_modules/example/index.cjs"
         sources[package_entry] = b"module.exports = {};"
         sources["node_modules/example/package.json"] = b'{"type":"commonjs"}'
@@ -1303,7 +1525,8 @@ class ExchangeTests(unittest.TestCase):
         def source_pins():
             return [{"path": name, **scope["pin"](contents)} for name, contents in sources.items()]
 
-        base_rows = ["package.json", package_entry, "node_modules/example/package.json"]
+        base_rows = ["package.json", package_entry, "node_modules/example/package.json",
+                     scope["RPC_WS_ENTRY"], "node_modules/ws/package.json"]
         for catalog, (entry, _) in scope["CATALOG_PROFILES"].items():
             select_catalog(catalog, [entry, *base_rows, package_scope])
 
@@ -1325,7 +1548,7 @@ class ExchangeTests(unittest.TestCase):
             scope["verify_sources"](Path("/repo"), pins)
             self.assertEqual(read_counts, dict.fromkeys(sources, 1))
             for missing in (scope["ACCEPTANCE_ENTRY"], scope["OBSERVER_PREPARATION"], scope["OBSERVATION_PRODUCER"],
-                            scope["OBSERVATION_PRODUCER_CORE"], scope["RPC_FIXTURE_CONTRACT"],
+                            scope["OBSERVATION_PRODUCER_CORE"], scope["RPC_FIXTURE_CONTRACT"], scope["RPC_FIXTURE_SERVER"],
                             *supplements, package_entry):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
                     scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])
@@ -1350,6 +1573,7 @@ class ExchangeTests(unittest.TestCase):
                     ([other_entry, *base_rows, package_scope], 1),
                     ([name for name in selected if name != "package.json"], 1),
                     ([name for name in selected if name != "node_modules/example/package.json"], 1),
+                    ([name for name in selected if name != scope["RPC_WS_ENTRY"]], 1),
                     ([*selected, entry], 1),
                     ([*selected, case_alias], 1),
                     (selected, True),
