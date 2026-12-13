@@ -1,8 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { types as utilTypes } from 'node:util';
-import {
-  createServiceCreditExecutionPreparationOwner,
-} from './service-credit-execution-revision-owner.js';
+import { createServiceCreditExecutionPreparationOwner } from './service-credit-execution-revision-owner.js';
 
 import {
   canReadDurableExecutionPreparation,

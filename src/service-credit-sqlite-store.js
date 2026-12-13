@@ -879,8 +879,6 @@ function grantLifecycleUnchanged(ledgerState, grant) {
   return false;
 }
 
-export { findDurableExecutionByRequest };
-
 // A terminal request from before durable cutover takes a ledger slot without
 // an execution row. Keep this routing hint on the exact frozen snapshot only.
 // The preparation transaction checks its own ledger after matching revision.
@@ -1080,10 +1078,9 @@ function syncParentDirectory(parent) {
  * projection used by the current HTTP and composition boundaries. Physical-v1
  * files are accepted only by the explicit fail-closed migrator; ordinary open
  * never migrates, repairs, downgrades, or deletes a database.
- * Explicit durable methods recompute pure execution-contract transitions from
- * freshly read compound state under BEGIN IMMEDIATE. Their APPLIED, UNCHANGED,
- * and STALE receipts never expose invocation permission; runtime ownership is
- * a separate boundary.
+ * Durable writes recompute execution transitions under BEGIN IMMEDIATE.
+ * Deferred reads check committed state without taking a writer reservation.
+ * Invocation authority stays with the runtime owner.
  *
  * This persistence class does not itself perform HTTP handling, capability
  * proof verification, or settlement verification. The separate inactive mock
@@ -2070,6 +2067,8 @@ export class ServiceCreditSqliteStore {
         const afterStateJson = canonicalJson(afterState);
         const changed = ledgerStateJson !== afterStateJson;
         if (changed) {
+          // A history lookup must never upgrade its deferred read into a write.
+          if (readOnly) failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
           this.#persistableStateJson(afterState, afterStateJson);
           serializeLedgerState(this.#configuration, afterState, afterStateJson);
           if (physicalEnvelope.revision === Number.MAX_SAFE_INTEGER) {
