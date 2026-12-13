@@ -308,6 +308,92 @@ function completeLive(store, expectedRevision, input, resultCode) {
   return done.revision;
 }
 
+test('live execution snapshots reread the entire row but reuse only a committed execution history', t => {
+  let text;
+  let reads = 0;
+  const row = {
+    get envelope() { reads++; return text; },
+    set envelope(value) { text = value; },
+  };
+  const { store, trace, config, runInput } = durableStore(t, 650n, {}, { row });
+  const original = runInput('first');
+  const revision = completeLive(store, 1, original, 'result.a');
+  const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
+  const start = hashes.resultHashes;
+  trace.length = 0;
+  reads = 0;
+  const snapshot = store.getDurableExecutionSnapshot();
+  assert.ok(reads > 0);
+  assert.equal(snapshot.revision, revision);
+  assert.equal(snapshot.executionState.executions.length, 1);
+  assert.ok(Object.isFrozen(snapshot.executionState.executions[0].request));
+  reads = 0;
+  assert.deepEqual(store.getDurableExecutionSnapshot(), snapshot);
+  assert.ok(reads > 0);
+  assert.deepEqual(trace, ['BEGIN', 'COMMIT', 'BEGIN', 'COMMIT']);
+  assert.equal(restores.callCount(), 0);
+  assert.equal(hashes.resultHashes, start);
+
+  // A different result under the old checksum and a checksum-only change
+  // must both invalidate the view, even with the same revision and size.
+  const committed = text;
+  const { checksum } = JSON.parse(committed);
+  const changed = checksum.slice(0, -1) + (checksum.endsWith('0') ? '1' : '0');
+  for (const altered of [committed.replace('result.a', 'result.b'), committed.replace(checksum, changed)]) {
+    row.envelope = altered;
+    assert.notEqual(text, committed);
+    assert.throws(() => store.getDurableExecutionSnapshot(), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    assert.deepEqual(trace.slice(-2), ['BEGIN', 'ROLLBACK']);
+  }
+  row.envelope = committed;
+  restores.resetCalls();
+  assert.deepEqual(store.getDurableExecutionSnapshot(), snapshot);
+  assert.equal(restores.callCount(), 0);
+  assert.equal(store.readDurableExecutionPreparation({ expectedRevision: revision, ...original })
+    .request.cachedResult.resultCode, 'result.a');
+  assert.equal(restores.callCount(), 1);
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  assert.equal(restores.callCount(), 2);
+  const next = completeLive(peer, revision, runInput('ahead'), 'result.b');
+  restores.resetCalls();
+  const advanced = store.getDurableExecutionSnapshot();
+  assert.equal(advanced.revision, next);
+  assert.equal(advanced.executionState.executions.length, 2);
+  assert.deepEqual(store.getDurableExecutionSnapshot(), advanced);
+  assert.equal(restores.callCount(), 1);
+  row.envelope = committed;
+  assert.throws(() => store.getDurableExecutionSnapshot(), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.throws(() => store.getDurableExecutionSnapshot(), quarantined);
+});
+
+test('a preparation rollback retains the previous committed execution view', t => {
+  let refuse = false;
+  const { store, trace, runInput, prepare } = durableStore(t, 651n, {
+    beforeCommit({ operation }) {
+      if (refuse && operation === 'prepareDurableExecution') throw new Error('declared rollback');
+    },
+  });
+  const revision = completeLive(store, 1, runInput('first'), 'first');
+  const before = store.getDurableExecutionSnapshot();
+  refuse = true;
+  assert.throws(() => prepare(revision, 'next'), { code: 'SERVICE_CREDIT_STORE_CALLBACK_FAILED' });
+  assert.deepEqual(trace.slice(-2), ['update', 'ROLLBACK']);
+  const start = hashes.resultHashes;
+  assert.deepEqual(store.getDurableExecutionSnapshot(), before);
+  assert.equal(hashes.resultHashes, start);
+});
+
+test('live execution snapshots report the stored zero for a negative zero clock sample', t => {
+  const { store, config, runInput } = durableStore(t, 652n);
+  store.close();
+  const writer = Store.openExisting({ ...config, now: () => -0 });
+  t.after(() => writer.close());
+  const prepared = writer.prepareDurableExecution({ expectedRevision: 1, ...runInput('epoch') });
+  assert.equal(prepared.execution.wallClockStartMs, -0);
+  assert.equal(writer.getDurableExecutionSnapshot().executionState.executions[0].wallClockStartMs, 0);
+});
+
 test('sorted inserts preserve the two results for the same request ID on different grants', t => {
   const row = {};
   const { store, runInput, otherGrant } = durableStore(t, 334n, {}, { row, twoHolders: true });

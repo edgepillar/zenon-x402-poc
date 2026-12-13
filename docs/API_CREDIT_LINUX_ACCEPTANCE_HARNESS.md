@@ -142,7 +142,7 @@ can also read its selected test file and the summary reporter.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 114 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 161 |
-| Service ledger, provider admission and execution recovery | 4 | 75 |
+| Service ledger, provider admission and execution recovery | 4 | 78 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 23 |
 | Funding intake, spending and buyer outcomes | 3 | 56 |
