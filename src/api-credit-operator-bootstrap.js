@@ -24,21 +24,32 @@ function freezeJson(value, depth = 0, budget = { nodes: 4096 }) {
   return F(value);
 }
 /** Conservative arithmetic bounds for the fixed 100-call and one-replay
- * scenario. Empty checkpoint/pin/proof strings and one-character IDs minimize
- * wire lengths only. They are never returned as commands, used as credentials
- * or dispatched. Passing these floors does not guarantee runtime acceptance. */
+ * scenario. Empty checkpoint/pin placeholders and one-character request IDs
+ * minimize lengths. No credentials or executable command plan are produced. */
 export function captureApiCreditOperatorCommandByteFloor(paymentRequiredHeader,serviceResourceUrl) {
   if (arguments.length!==2 || typeof paymentRequiredHeader!=='string' || typeof serviceResourceUrl!=='string') fail();
   const command=(operation,input)=>F({version:1,id:'a',operation,input});
+  // The purchased grant handoff requires grant_ followed by 64 hex digits.
+  // Every original, recorded result and replay refers to this same grant.
+  const grantId='grant_'+'0'.repeat(64);
   const phases=[
     [command('prepare',{}),F({phase:'AWAITING_INDEPENDENT_PINS',packet:F({serializedCheckpoint:'',expectedPins:F({}),
       pair:F({challenge:F({paymentRequiredHeader})})})})],
     [command('commit',{expectedPins:{},originalGrantQueryProfile:''}),F({phase:'LOCAL_STORE_READBACK_MATCHED'})],
     [command('submitFunding',{expectedPins:{}}),F({phase:'FUNDING_INTAKE_BOUND',fundingIntakeStatus:'BOUND'})],
-    [command('handoff',{originalPayment:{},selectedGrantId:'a',paymentRequiredHeader}),F({phase:'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED'})],
+    [command('handoff',{originalPayment:{},selectedGrantId:grantId,paymentRequiredHeader}),F({phase:'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED'})],
   ];
-  const service=command('submitService',{grantId:'a',requestId:'a',originalRequestJson:'',originalBodyBase64:'',serviceResourceUrl,authorizationHeader:''});
-  const result=replayed=>F({apiCreditServiceResultVersion:1,grantId:'a',requestId:'a',responseJson:'{"ok":true,"resultCode":"a"}',
+  // Match the execute codec's fixed fields and nested JSON escaping. Its
+  // authorization grammar requires nonempty strings and unpadded base64url.
+  // Use only the encoded width, never a proof or a usable header.
+  const originalRequestJson=canonicalJson({modelVersion:1,grantId,requestId:'a',method:'POST',
+    routeId:'service-credit.execute.v1',canonicalBodyDigest:'sha256:'+'0'.repeat(64),
+    selectedContentType:'application/json',maxCostUnits:1});
+  const proofBytes=Buffer.byteLength(canonicalJson({grantId,maxCostUnits:1,proofVersion:1,
+    publicKey:'a',requestId:'a',signature:'a'}));
+  const authorizationHeader='.'.repeat('ServiceCredit '.length+Math.ceil(4*proofBytes/3));
+  const service=command('submitService',{grantId,requestId:'a',originalRequestJson,originalBodyBase64:'',serviceResourceUrl,authorizationHeader});
+  const result=replayed=>F({apiCreditServiceResultVersion:1,grantId,requestId:'a',responseJson:'{"ok":true,"resultCode":"a"}',
     resultCode:'a',replayed,source:'LOCAL_RECORDED_RESPONSE',newDispatchRequested:!replayed,authority:'NONE',serviceDelivery:'NOT_ESTABLISHED'});
   const bytes=text=>Buffer.byteLength(text,'utf8');
   const inputs=phases.map(([c])=>bytes(encodeBuyerApiCreditCommand(c)));

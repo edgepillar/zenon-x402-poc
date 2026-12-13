@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { apiCreditOperatorDataFixtures as operators, closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
 import { canonicalJson } from '../src/canonical.js';
+import { captureApiCreditServiceCommand } from '../src/api-credit-service-command.js';
 import { captureApiCreditOperatorCommandByteFloor as floor, decodeApiCreditOperatorBootstrap as decode } from '../src/api-credit-operator-bootstrap.js';
 import { captureBuyerOriginalFundingCommandLimits as legacyLimits, encodeBuyerApiCreditCommand as encode } from '../src/buyer-original-funding-command.js';
 import { createBuyerApiCreditFundingCommandSession as session } from '../src/buyer-original-funding-command-session.js';
@@ -35,6 +36,28 @@ check('operator-byte-budget-command-count-shortfall-is-refused-before-credential
 check('operator-byte-budget-line-shortfall-is-refused-before-credentials',async()=>{await refused((l,b)=>{l.maxLineBytes=b.minimumLineBytes-1;});});
 check('operator-byte-budget-input-shortfall-is-refused-before-credentials',async()=>{await refused((l,b)=>{l.maxInputBytes=b.minimumInputBytes-1;});});
 check('operator-byte-budget-output-shortfall-is-refused-before-credentials',async()=>{await refused((l,b)=>{l.maxOutputBytes=b.minimumOutputBytes-1;});});
+check('operator-byte-budget-rejects-64-KiB-input-before-credentials',async()=>{
+ await refused(l=>{l.maxLineBytes=65536;l.maxInputBytes=65536;l.maxOutputBytes=1048576;});
+});
+check('operator-byte-budget-rejects-40-KiB-output-before-credentials',async()=>{
+ await refused(l=>{l.maxLineBytes=32768;l.maxInputBytes=1048576;l.maxOutputBytes=40960;});
+});
+check('operator-byte-budget-counts-the-minimum-execute-grammar-including-replay',()=>{
+ const d=operators.publicData(),b=selectedFloor(d);
+ const grantId='grant_'+'b'.repeat(64),requestId='x',maxCostUnits=1;
+ const originalRequestJson=JSON.stringify({modelVersion:1,grantId,requestId,method:'POST',routeId:'service-credit.execute.v1',
+  canonicalBodyDigest:'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+  selectedContentType:'application/json',maxCostUnits});
+ // Deliberately invalid cryptographic values. Only the existing DATA grammar is exercised.
+ const metadata=JSON.stringify({grantId,maxCostUnits,proofVersion:1,publicKey:'x',requestId,signature:'x'});
+ const service=captureApiCreditServiceCommand({id:'x',serviceResourceUrl:d.configuration.storeOptions.custodyPolicy.serviceResourceUrl,
+  originalRequestJson,authorizationHeader:'ServiceCredit '+Buffer.from(metadata).toString('base64url'),maxLineBytes:b.minimumLineBytes});
+ const frame=(operation,input)=>Buffer.byteLength(encode({version:1,id:'x',operation,input}));
+ const otherBytes=frame('prepare',{})+frame('commit',{expectedPins:{},originalGrantQueryProfile:''})
+  +frame('submitFunding',{expectedPins:{}})+frame('handoff',{originalPayment:{},selectedGrantId:grantId,paymentRequiredHeader:d.paymentRequiredHeader})
+  +frame('close',{});
+ assert.equal(b.minimumInputBytes,otherBytes+101*Buffer.byteLength(service.line));
+});
 check('operator-byte-budget-exact-floors-pass-keyless-admission-only',()=>{
  const d=operators.publicData();d.limits=floorLimits(d);const p=decode(canonicalJson(d));
  assert.deepEqual(p.limits,d.limits);assert.equal(p.product.nativeAcceptance,'NOT_ESTABLISHED');p.release();
