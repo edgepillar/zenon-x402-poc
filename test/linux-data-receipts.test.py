@@ -36,6 +36,11 @@ def transcript():
     return dict(scope="SIMULATED_TRANSCRIPT", cases=90, passed=True, nativeExecutions=0)
 
 
+def recovery_receipts():
+    return [dict(file=path, success=True, counts=dict(
+        tests=n, passed=n, failed=0, cancelled=0, skipped=0, todo=0)) for path, n in CHECKS["RECOVERY"].items()]
+
+
 class ReceiptTests(unittest.TestCase):
     def test_plan_does_not_count_as_a_test_run(self):
         CHECKS["validate_plan"](plan())
@@ -116,6 +121,13 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0],
                              (*CHECKS["NODE"], "qualification/recorded-response-provenance.behavior.mjs"))
 
+    def test_recovery_selection_keeps_both_existing_and_model_coverage(self):
+        suites = CHECKS["RECOVERY"]
+        models = {path for path in suites if path.startswith("test/service-credit-model")}
+        for group, files, cases in ((models, 6, 161), (suites.keys() - models, 16, 342)):
+            self.assertGreaterEqual(len(group), files)
+            self.assertGreaterEqual(sum(suites[path] for path in group), cases)
+
     def test_recovery_counts_are_required_per_file(self):
         validate = CHECKS["validate_recovery"]
         path, minimum = next(iter(CHECKS["RECOVERY"].items()))
@@ -136,8 +148,7 @@ class ReceiptTests(unittest.TestCase):
 
     def test_recovery_runs_each_selected_file_once_and_withholds_partial_results(self):
         main, suites = CHECKS["main"], CHECKS["RECOVERY"]
-        results = [plan(), *(dict(file=path, success=True, counts=dict(
-            tests=n, passed=n, failed=0, cancelled=0, skipped=0, todo=0)) for path, n in suites.items())]
+        results = [plan(), *recovery_receipts()]
         with patch.object(sys, "argv", ["check", "--recovery-contracts"]), patch.object(sys, "stdout", io.StringIO()) as out:
             with patch.dict(main.__globals__, {"receipt": Mock(side_effect=[*results[:-1], results[1]])}):
                 with self.assertRaisesRegex(SystemExit, "wrong or unsuccessful"):
@@ -157,16 +168,19 @@ class ReceiptTests(unittest.TestCase):
             report = json.loads(out.getvalue())
             self.assertEqual(report["scope"], "RECOVERY_CONTRACTS_DATA")
             self.assertEqual(report["suites"], suites)
-            self.assertEqual(report["dataCases"], 341)
+            self.assertEqual(report["dataCases"], sum(suites.values()))
             self.assertNotIn("simulatedCases", report)
             self.assertEqual(report["productAcceptance"], "NOT_ESTABLISHED")
 
     def test_integration_groups_share_one_simulated_exchange(self):
         main = CHECKS["main"]
-        recovery = [dict(file=path, success=True, counts=dict(
-            tests=n, passed=n, failed=0, cancelled=0, skipped=0, todo=0)) for path, n in CHECKS["RECOVERY"].items()]
+        recovery = recovery_receipts()
+        # A suite can grow beyond its minimum. Report the actual passes.
+        recovery[0]["counts"]["tests"] += 1
+        recovery[0]["counts"]["passed"] += 1
+        passed = sum(row["counts"]["passed"] for row in recovery)
         for args, results, cases, simulated in (
-                (["--recovery-contracts", "--with-exchange"], [*recovery, transcript()], 341, 90),
+                (["--recovery-contracts", "--with-exchange"], [*recovery, transcript()], passed, 90),
                 (["--javascript-only"], [data(name) for name in CHECKS["SUITES"]], 335, None)):
             run = Mock(side_effect=[plan(), *results])
             with self.subTest(args=args), patch.object(sys, "argv", ["check", *args]), \
@@ -191,9 +205,7 @@ class ReceiptTests(unittest.TestCase):
                          templateCommit="a" * 40, sourceBaseline="a" * 40, publicationRefreshRequired=False)
         published = dict(common, baselineStatus="BASELINE_INPUTS_MATCH", observationStatus="OBSERVATION_INPUTS_MATCH",
                          sourceBaseline="e" * 40, observationCommit="a" * 40, profileSha256="c" * 64)
-        recovery = [dict(file=path, success=True, counts=dict(
-            tests=n, passed=n, failed=0, cancelled=0, skipped=0, todo=0)) for path, n in CHECKS["RECOVERY"].items()]
-        return [candidate, published, plan(), *recovery, transcript(), *(data(name) for name in CHECKS["SUITES"])]
+        return [candidate, published, plan(), *recovery_receipts(), transcript(), *(data(name) for name in CHECKS["SUITES"])]
 
     def run_integration(self, rows, *, fail=None, trees=None):
         main = CHECKS["main"]
@@ -226,12 +238,23 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(result["source"], dict(revision="a" * 40, tree="d" * 40, sourceBaseline="e" * 40,
                          parents=["1" * 40, "2" * 40],
                          observationSha256="c" * 64, sourceSetSha256="b" * 64, matchedInputs=252))
-        self.assertEqual(result["recovery"]["dataCases"], 341)
+        self.assertEqual(result["recovery"]["dataCases"], sum(CHECKS["RECOVERY"].values()))
         self.assertEqual(result["recovery"]["simulatedCases"], 90)
         self.assertEqual(result["linux"]["dataCases"], 335)
         self.assertNotIn("simulatedCases", result["linux"])
         self.assertEqual(result["nativeExecutions"], 0)
         self.assertEqual(result["productAcceptance"], "NOT_ESTABLISHED")
+
+    def test_an_extra_pass_in_another_suite_cannot_replace_a_model_case(self):
+        rows = self.integration_inputs()
+        files = {row["file"]: row["counts"] for row in rows if "file" in row}
+        model = "test/service-credit-model.test.js"
+        self.assertGreaterEqual(files[model]["tests"], 152)
+        for field in ("tests", "passed"):
+            files["test/sqlite-database-open-state.test.mjs"][field] += 1
+            files[model][field] -= 1
+        run, _ = self.run_integration(rows, fail="service-credit-model.*incomplete recovery test count")
+        self.assertEqual(run.call_args.args[0][-1], model)
 
     def test_integration_refuses_a_stale_observation_before_any_data_suite(self):
         for index, change in (

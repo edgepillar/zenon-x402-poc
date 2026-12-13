@@ -132,7 +132,7 @@ alone would still pass the same JSON values to the store.
 python3 -I -S -B scripts/test-linux-data.py --recovery-contracts
 ```
 
-This selection runs 16 files in separate Node processes so their in-memory
+This selection runs 22 files in separate Node processes so their in-memory
 file and database hooks cannot affect another suite. It uses the same
 capacity plan and Node restrictions as the default command. Each process
 can also read its selected test file and the summary reporter.
@@ -141,16 +141,28 @@ can also read its selected test file and the summary reporter.
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 114 |
+| Service credit model, grant isolation, replay and reconciliation | 6 | 161 |
 | Service ledger, provider admission and execution recovery | 4 | 75 |
 | Execution preparation and ownership | 2 | 23 |
 | Funding intake, spending and buyer outcomes | 3 | 56 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
 
-The command checks the file name and minimum count for each Node test
-summary. Failed, skipped, cancelled or pending tests prevent a success
-report. The `RECOVERY_CONTRACTS_DATA` total excludes the nine DATA suites
-and the simulated exchange above. The selection does not run a verifier
-binary, open a database or establish restart behavior.
+The command checks each Node summary against its file name and minimum
+count. An extra pass in one file cannot offset a missing case in another.
+The total includes nested cases. Failed, skipped, cancelled or pending
+tests prevent a success report. The `RECOVERY_CONTRACTS_DATA` total
+excludes the nine DATA suites and the simulated exchange above. The
+selection does not run a verifier binary, open a database or establish
+restart behavior.
+
+The model suites restore stored requests, check exact replay with pricing
+and clock callbacks armed, and keep ambiguous outcomes on hold after an
+invalid reconciliation. They use in-memory fixtures. The process-based
+execution contract suite remains outside this selection.
+
+Run `python3 -I -S -B test/linux-data-receipts.test.py` separately to
+check how the driver handles incomplete or inconsistent summaries.
+These checks use synthetic receipts and do not count toward the totals.
 
 The execution recovery suite interleaves two owners after the first
 snapshot read in memory. It checks that only one owner starts work at
