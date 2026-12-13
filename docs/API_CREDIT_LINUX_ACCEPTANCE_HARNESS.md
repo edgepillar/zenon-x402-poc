@@ -280,10 +280,20 @@ During a transaction, each payer custody scan links validated originals,
 dispatch intents and responses by grant ID and request ID. The link table
 holds at most the policy's request limit and lasts for one validation.
 Every scan rebuilds the bindings and compares the stored envelopes. Reads
-outside a transaction still fetch the referenced rows individually. The
-memory tests count these lookups for 100 requests on one grant and across
-two grants with repeated request IDs. SQLite latency and lock contention
-still require a native run.
+outside a transaction still fetch the referenced rows individually.
+
+The reader compares the two funding header digests with the stored columns
+and checks the policy against its configuration on each scan. It reconstructs
+the intent for each validated original and compares every byte with the
+stored intent. Response validation uses the header digests in that rebuilt
+intent. A changed or missing record still withholds the history.
+
+The [memory tests](../test/payer-recovery-ownership.test.mjs) cover 100
+requests under one grant and under two grants with repeated request IDs.
+In each full history read the two funding headers and the policy are each
+hashed once. The reader still computes 100 original checksums, 100 intent
+checksums and 100 response checksums. These counters cover the selected
+digest domains. SQLite latency and lock contention require a native run.
 
 Both probes open the existing payer spending file read-only under the
 four-table grant-recovery profile. Each transaction checks SQLite query_only

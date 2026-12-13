@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { canonicalJson } from '../src/canonical.js';
+import {
+  captureOriginalServiceDispatchIntent, captureOriginalServiceRequestCustody,
+  parseOriginalServiceRequestCustody, snapshotOriginalServiceRequestCustodyPolicy,
+  serializeOriginalServiceDispatchIntent,
+} from '../src/service-credit-original-request-custody-contract.js';
 import { fundingPostPreparationInputFixture } from '../qualification/dynamic-plasma-funding-post-input.fixture.mjs';
 import { files, databasePort, payerRecoveryFixture, populateHistory } from '../qualification/payer-recovery.fixture.mjs';
 
@@ -34,6 +41,106 @@ test('V6 history verifies 100 linked responses in one snapshot without per-row l
 
 const corrupt = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT' };
 
+test('V6 computes each funding digest and policy once while checking every linked row', async () => {
+  const selection = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
+  const { readHistory, counts } = await payerRecoveryFixture(selection, { countDigests: true });
+  for (const grants of [1, 2]) {
+    const { rows, expected } = populateHistory(selection, 100, grants);
+    for (const key of Object.keys(counts)) counts[key] = 0;
+    assert.deepEqual(readHistory(selection), expected);
+    assert.deepEqual(counts, { challenge: 1, payment: 1, policy: 1, original: 100, intent: 100, response: 100 });
+    rows.payer_recovery_state[0].payment_digest = 'sha256:' + 'a'.repeat(64);
+    assert.throws(() => readHistory(selection), corrupt);
+  }
+  files.get(selection.databasePath).policy.max_requests--;
+  populateHistory(selection, 4);
+  assert.throws(() => readHistory(selection), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_SCHEMA_UNSUPPORTED' });
+});
+
+test('V6 dispatch intent retains canonical bytes for parsed and reordered original records', async () => {
+  await fixture();
+  const { rows } = populateHistory(config, 1);
+  const sha = value => createHash('sha256').update(value).digest('hex');
+  const digest = (domain, value) => 'sha256:' + sha('zenon-x402:' + domain + '-v1\0' + canonicalJson(value));
+  const text = rows.original_service_requests[0].envelope;
+  const original = parseOriginalServiceRequestCustody(text);
+  const reordered = Object.freeze(Object.fromEntries(Object.entries(original).reverse()));
+  const custodyPolicy = snapshotOriginalServiceRequestCustodyPolicy(policy, resourceUrl);
+  const { revision, challenge_digest, payment_digest } = rows.payer_recovery_state[0];
+  const binding = { fundingRevision: revision, challengeDigest: challenge_digest, paymentDigest: payment_digest,
+    custodyPolicy };
+  const core = {
+    intentVersion: 1, profile: original.profile, state: 'INTENT_RECORDED',
+    grantId: original.grantId, requestId: original.requestId, originalChecksum: original.checksum,
+    originalEnvelopeDigest: 'sha256:' + sha(text), fundingResourceUrl: resourceUrl,
+    paymentHash: original.paymentHash, network: original.network, fundingRevision: revision,
+    challengeDigest: challenge_digest, paymentDigest: payment_digest,
+    custodyPolicyDigest: digest('dispatch-intent-policy', policy),
+  };
+  const expected = canonicalJson({ ...core, checksum: digest('original-dispatch-intent', core) });
+  for (const input of [original, reordered, original]) {
+    const intent = captureOriginalServiceDispatchIntent(input, binding);
+    assert.equal(serializeOriginalServiceDispatchIntent(intent), expected);
+  }
+  const supplied = { ...policy };
+  binding.custodyPolicy = supplied;
+  assert.equal(serializeOriginalServiceDispatchIntent(captureOriginalServiceDispatchIntent(original, binding)), expected);
+  supplied.maxRequests++;
+  const changed = captureOriginalServiceDispatchIntent(original, binding);
+  assert.equal(changed.custodyPolicyDigest, digest('dispatch-intent-policy', supplied));
+  assert.notEqual(changed.custodyPolicyDigest, core.custodyPolicyDigest);
+});
+
+test('V6 rejects foreign origins and unverified copies after computing the policy digest', async () => {
+  await fixture();
+  const { rows } = populateHistory(config, 1);
+  const original = parseOriginalServiceRequestCustody(rows.original_service_requests[0].envelope);
+  const { fundingRevision, challengeDigest, paymentDigest } = JSON.parse(rows.original_dispatch_intents[0].envelope);
+  const custodyPolicy = snapshotOriginalServiceRequestCustodyPolicy(policy, resourceUrl);
+  const binding = { fundingRevision, challengeDigest, paymentDigest, custodyPolicy };
+  captureOriginalServiceDispatchIntent(original, binding);
+  const foreign = captureOriginalServiceRequestCustody({
+    originalRequestJson: original.originalRequestJson, originalBodyBase64: '',
+    serviceResourceUrl: 'https://other.invalid/service-credit/v1/execute',
+  }, { fundingResourceUrl: 'https://other.invalid/funding', paymentHash: original.paymentHash, network: original.network });
+  const rejected = { code: 'service_credit_original_request_custody_rejected' };
+  let touches = 0;
+  const trap = () => { touches++; throw new Error('unexpected input access'); };
+  for (const input of [foreign, Object.freeze({ ...original, requestId: 'other' }),
+    Object.freeze({ ...original, checksum: paymentDigest }), new Proxy(original, { get: trap })]) {
+    assert.throws(() => captureOriginalServiceDispatchIntent(input, binding), rejected);
+  }
+  for (const input of [Object.freeze({ ...policy, maxRequests: 0 }), new Proxy(custodyPolicy, { get: trap }),
+    Object.freeze({ ...policy, get serviceResourceUrl() { return trap(); } })]) {
+    assert.throws(() => captureOriginalServiceDispatchIntent(original, { ...binding, custodyPolicy: input }), rejected);
+  }
+  assert.equal(touches, 0);
+});
+
+test('V6 reuses the checked funding row for quarantines but never releases an uncertain history', async () => {
+  const { readFunding, readHistory, counts } = await payerRecoveryFixture(config, { countDigests: true });
+  const { rows } = populateHistory(config, 2);
+  const { challengeDigest, paymentDigest, paymentHash, network } = JSON.parse(rows.original_dispatch_intents[0].envelope);
+  function quarantine(grantId, payment = paymentDigest) {
+    const core = {
+      custodyQuarantineVersion: 1, scope: 'LOCAL_GRANT_CUSTODY_UNCERTAINTY', grantId,
+      fundingResourceUrl: resourceUrl, paymentHash, network, challengeDigest, paymentDigest: payment,
+      custodyPolicy: policy, status: 'CUSTODY_OUTCOME_UNKNOWN', authority: 'NONE',
+      mayStartPayment: false, maySignPayment: false, mayDispatchService: false,
+    };
+    const checksum = 'sha256:' + createHash('sha256').update('zenon-x402:grant-custody-quarantine-v1\0')
+      .update(canonicalJson(core)).digest('hex');
+    return { grant_id: grantId, funding_singleton: 1, envelope: canonicalJson({ ...core, checksum }) };
+  }
+  rows.original_custody_quarantines = [quarantine('grant.0'), quarantine('grant.1')];
+  for (const key of Object.keys(counts)) counts[key] = 0;
+  assert.equal(readFunding(config).serviceRecordsAbsent, false);
+  assert.deepEqual(counts, { challenge: 1, payment: 1, policy: 1, original: 2, intent: 2, response: 2 });
+  assert.throws(() => readHistory(config), corrupt);
+  rows.original_custody_quarantines[1] = quarantine('grant.1', 'sha256:' + 'b'.repeat(64));
+  assert.throws(() => readFunding(config), corrupt);
+});
+
 test('V6 revalidates every link on a fresh snapshot and rolls back inconsistent rows', async () => {
   const { readHistory, readFunding, trace } = await fixture();
   for (const mutate of [
@@ -41,6 +148,11 @@ test('V6 revalidates every link on a fresh snapshot and rolls back inconsistent 
     rows => { rows.original_service_requests[1] = rows.original_service_requests[0]; },
     rows => { rows.original_service_requests.shift(); },
     rows => { rows.original_dispatch_intents.shift(); },
+    rows => { rows.payer_recovery_state[0].challenge_digest = 'sha256:' + 'e'.repeat(64); },
+    rows => { rows.original_dispatch_intents[0].envelope += ' '; },
+    rows => { rows.original_dispatch_intents[0].request_id = 'unlinked'; },
+    rows => { rows.original_service_requests[0].network = 'zenon:other'; },
+    rows => { rows.original_service_requests[0].service_resource_url += '/other'; },
     rows => { rows.original_dispatch_intents[1] = rows.original_dispatch_intents[0]; },
     rows => { rows.original_dispatch_intents[0].envelope = rows.original_dispatch_intents[2].envelope; },
     rows => { rows.original_response_observations[0].envelope = rows.original_response_observations[2].envelope; },
