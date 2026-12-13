@@ -39,10 +39,32 @@ const databasePortUrl = 'data:text/javascript,' + encodeURIComponent(`
     }
   }
 `);
+// Count only the store's result commitments. Keep the real SHA-256 inputs
+// and outputs, without retaining calls or patching the shared crypto module.
+const hashPortUrl = 'data:text/javascript,' + encodeURIComponent(`
+  import { createHash } from 'node:crypto';
+  export let resultHashes = 0;
+  export default {
+    createHash(...args) {
+      const hash = createHash(...args);
+      const update = hash.update;
+      hash.update = function (value, encoding) {
+        if (value === 'zenon-x402:service-credit-sqlite-result-v1') resultHashes++;
+        return update.call(this, value, encoding);
+      };
+      return hash;
+    },
+  };
+`);
+const hashes = await import(hashPortUrl);
 const intercepted = new Set();
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL === storeUrl) {
+      if (specifier === 'node:crypto') {
+        intercepted.add(specifier);
+        return { url: hashPortUrl, shortCircuit: true };
+      }
       if (specifier === 'node:sqlite' || specifier === 'node:fs') intercepted.add(specifier);
       if (specifier === 'node:sqlite') return { url: databasePortUrl, shortCircuit: true };
       if (specifier === 'node:fs') return { url: filePortUrl, shortCircuit: true };
@@ -56,7 +78,7 @@ try {
 } finally {
   hooks.deregister();
 }
-assert.equal(intercepted.size, 2, 'store must use both memory ports');
+assert.equal(intercepted.size, 3, 'store must use the memory ports and hash counter');
 const { files } = await import(filePortUrl);
 const { databasePort } = await import(databasePortUrl);
 const deriveCost = () => 1;
@@ -81,7 +103,7 @@ function storedEnvelope(state, executionState, revision) {
 
 function useDatabase({
   failAt = [], onClose, readOnly = true, state = ledgerState, compoundWrites = false, executionState = null, revision = 0,
-  observe, onRead, row = {},
+  observe, onRead, missUpdate = false, row = {},
 } = {}) {
   row.envelope = storedEnvelope(state, executionState, revision);
   const selected = () => observe ? observe(row.envelope) : row.envelope;
@@ -136,7 +158,7 @@ function useDatabase({
             assert.equal(readOnly, false);
             assert.equal(transaction, 'BEGIN IMMEDIATE');
             assert.equal(pending, null);
-            if (previous !== row.envelope) return { changes: 0 };
+            if (previous !== row.envelope || missUpdate) return { changes: 0 };
             trace.push('update');
             pending = next;
             return { changes: 1 };
@@ -159,4 +181,4 @@ function useDatabase({
   return trace;
 }
 
-export { Store, files, deriveCost, ledgerState, configuration, storedEnvelope, useDatabase };
+export { Store, hashes, files, deriveCost, ledgerState, configuration, storedEnvelope, useDatabase };

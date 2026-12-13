@@ -179,6 +179,20 @@ A second debit fails even when the counters still add up. Keep amounts as
 canonical decimal strings in the range 1 through 2^255 - 1, matching the
 wire validator.
 
+Writers verify the complete history on every transaction. When checking
+the proposed write, the store reuses a result check only for the same frozen
+execution object and an equal cached result. The comparison table stays
+inside that transaction. Offer and grant changes use the same conditional
+update as execution changes. A missing match for the previous envelope
+causes a rollback.
+
+In a separate memory test of 100 distinct results, preparation, fencing and
+completion took 15,050 result hashes, down from 29,900. Each step checks
+all earlier successes. Completion also hashes its input and the new linked
+result independently. The count excludes replay and other kinds of hashes.
+The store still reads and rewrites a single row. SQLite throughput remains
+unmeasured.
+
 The clean transcript uses two batches of 50 metered requests. After the
 50th metered reply is matched, the runner leaves the next buyer command
 unwritten for at least 1,050 ms. This crosses the provider's 1,000 ms
