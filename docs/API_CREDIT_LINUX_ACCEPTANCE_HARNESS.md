@@ -85,7 +85,7 @@ The [payer inspection case](../qualification/api-credit-recorded-payer-readonly.
 creates one unsigned PREPARED checkpoint and closes its writer. Four readers
 then check the funding snapshot, unavailable service history, the custody
 client and direct recovery access. DATA compares the in-memory image after
-each close. The [Linux adapter](../qualification/api-credit-recorded-payer-readonly.behavior.draft.mjs)
+each close. The [Linux adapter](../qualification/api-credit-recorded-payer-readonly.linux.draft.mjs)
 would compare file hashes. It is outside this command and awaits separate
 native qualification.
 
@@ -95,7 +95,7 @@ and read-only selections. Only a writable payer advances the owner epoch.
 The ledger must return the same state, and an empty intake must release
 its reader before reporting a missing record.
 
-The [file adapter](../qualification/sqlite-open-state-native-smoke.mjs)
+The [file adapter](../qualification/sqlite-reopen.linux.draft.mjs)
 is pending native qualification on Linux with Node 24.19.0. Its default
 selection compares file identity, size and timestamps after each read.
 The separate P0 selection allows spending and payer writers to advance
@@ -114,9 +114,9 @@ after setting `SOURCE_REVISION`.
 ```sh
 export SOURCE_REVISION
 export VERIFY_PR_PARENTS=false
-bash scripts/test-native-integration.sh source-tree
-bash scripts/test-native-integration.sh recovery-contracts
-bash scripts/test-native-integration.sh linux-behavior
+bash scripts/test-offline-integration.sh source-tree
+bash scripts/test-offline-integration.sh recovery-contracts
+bash scripts/test-offline-integration.sh linux-behavior
 ```
 
 The first command prints the selected Git tree ID. Each DATA command
@@ -126,7 +126,7 @@ recovery. The Linux behavior selection covers the eight JavaScript suites.
 This runs the exchange once across both groups. The direct Python commands
 above keep their original grouping.
 
-Only these three modes are available. The integration script does not
+Only these three modes are available. The offline script does not
 start a native suite, run demos, install packages or activate a workflow.
 
 ## Exact scenario
