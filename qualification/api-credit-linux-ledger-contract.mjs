@@ -126,17 +126,24 @@ function verifyLedgerSnapshot(token, ledgerText, executionText) {
     stage = 'REQUEST_EXECUTION_BINDING';
     const requests = new Map(ledger.requests.map(r => [r.requestId, r])), executions = new Map(execution.executions.map(e => [e.request.requestId, e]));
     if (requests.size !== 100 || executions.size !== 100) fail();
+    const receiptCodes = [];
     for (const selected of expected.requests) {
       const r = requests.get(selected.request.requestId), e = executions.get(selected.request.requestId);
       if (!r || !e || r.state !== 'SUCCEEDED' || r.costUnits !== selected.expectedCostUnits || e.terminalClassification !== 'SUCCEEDED') fail();
       for (const name of REQUEST_FIELDS) if (r[name] !== selected.request[name] || e.request[name] !== selected.request[name]) fail();
       for (const name of ['requestDigest', 'costUnits']) if (e.request[name] !== r[name]) fail();
-      same(r.cachedResult, { statusCode: 200, contentType: 'application/json', resultCode: selected.resultCode });
+      // Hydration has already validated the execution ID against its original.
+      const resultCode = token.summary.receiptCodesDeferred
+        ? 'sha256:' + digest({ domain: 'zenon-x402-execution-receipt-v1', executionId: e.executionId })
+        : selected.resultCode;
+      same(r.cachedResult, { statusCode: 200, contentType: 'application/json', resultCode });
+      receiptCodes.push(resultCode);
       const committed = 'sha256:' + createHash('sha256').update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(r.cachedResult)).digest('hex');
       if (e.resultCommitment !== committed) fail();
     }
     return F({ ledgerAcceptanceVersion: 1, status: 'LEDGER_OBSERVATION_MATCHED', selectionDigest: token.summary.selectionDigest,
       revision: envelope.revision, ledgerDigest: digest(envelope), executionDigest: digest(execution), grants: 1, requests: 100,
+      ...(token.summary.receiptCodesDeferred ? { receiptCodesDigest: digest(receiptCodes) } : {}),
       successfulExecutions: 100, totalUnits: p.totalUnits, consumedUnits: 100, heldUnits: 0, availableUnits: p.totalUnits - 100,
       authority: 'NONE', mayDispatchService: false, serviceDelivery: 'NOT_ESTABLISHED', atomicSnapshot: false,
       physicalRelease: 'NOT_ESTABLISHED', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
@@ -157,7 +164,7 @@ export function readApiCreditAcceptanceLedger(token, ports) {
   let result;
   try { result = verifyLedgerSnapshot(token, ledger, execution); }
   finally { if (p.close() !== undefined) fail(); }
-  s.providerObserved = true;
+  s.providerObserved = result;
   return F({ ...result, storeCloseReturned: true });
 }
 
@@ -184,10 +191,16 @@ export function readApiCreditAcceptancePayerHistory(token, readSnapshot) {
     if (row.grantId !== s.expected.grantId || typeof row.requestId !== 'string' || byId.has(row.requestId)) fail(stage);
     byId.set(row.requestId, row);
   }
+  const receiptCodes = [];
   for (const [index, expected] of s.expected.requests.entries()) {
     const row = byId.get(expected.request.requestId);
-    if (row === undefined || row.originalRequestJson !== s.originalRequests[index] || row.resultCode !== expected.resultCode) fail(stage);
+    if (row === undefined || row.originalRequestJson !== s.originalRequests[index]) fail(stage);
+    if (token.summary.receiptCodesDeferred) {
+      if (typeof row.resultCode !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(row.resultCode)) fail(stage);
+      receiptCodes.push(row.resultCode);
+    } else if (row.resultCode !== expected.resultCode) fail(stage);
   }
+  if (token.summary.receiptCodesDeferred && digest(receiptCodes) !== s.providerObserved.receiptCodesDigest) fail(stage);
   return F({ status: 'PAYER_REQUEST_HISTORY_MATCHED', requests: requests.length, fundingCheckpointSha256,
     historyDigest, ownerEpoch, storeCloseReturned: true, authority: 'NONE' });
 }
