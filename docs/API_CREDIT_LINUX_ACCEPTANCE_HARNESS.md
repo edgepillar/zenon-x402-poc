@@ -404,6 +404,17 @@ ELF64 for x86-64 or ARM64. On Linux the target must match the host. An
 offline file check on another system accepts either target. These checks
 cannot establish the Node version or verify dynamic library availability.
 
+Both modes require the output path to be absent before the first runtime
+read. The file check samples it again before reporting success. Execution
+uses exclusive directory creation, so a competing creator stops the run
+without replacing any evidence. A successful check reserves no path.
+
+On a caught failure the runner exits with status 1 and writes
+`API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN` followed by a separate `stage=` line
+to standard error. Only a fixed stage name is reported. The stage locates
+the last attempted step and does not imply successful completion, rollback
+or permission to retry.
+
 The check reads only file metadata for the buyer
 credential and both TLS bundles. It launches no application and writes
 no evidence files.
