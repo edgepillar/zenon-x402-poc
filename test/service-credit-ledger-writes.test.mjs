@@ -1,7 +1,7 @@
 // Real store code with declared in-memory file and database ports.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
+import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
 import { captureOriginalServiceRequestCustody } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditRecordedResultInspection } from '../src/api-credit-recorded-result-inspection.js';
 import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
@@ -287,6 +287,83 @@ function completeLive(store, expectedRevision, input, resultCode) {
   assert.equal(done.winner, 'SUCCEEDED');
   return done.revision;
 }
+
+test('live and stopped receipt lookup select the exact offer ID and numeric version', t => {
+  const otherOffers = [['alpha', 10], ['offer', 1], ['offer', 2], ['offer', 11], ['zulu', 10]]
+    .map(([offerId, offerVersion]) => ({ offerId, offerVersion, costPolicyId: ISSUED_RECEIPT_COST_POLICY }));
+  const { store, config, runInput } = durableStore(t, 284n, {}, { offerVersion: 10, otherOffers });
+  const original = runInput('original');
+  completeLive(store, 1, original, 'generic');
+  const cachedResult = { statusCode: 200, contentType: 'application/json', resultCode: 'generic' };
+  assert.deepEqual(inspectStoredResponse(store, original.request).cachedResult, cachedResult);
+  const { ledger, execution } = store.getDurableLedgerSnapshot();
+  store.close();
+  const { testHooks, ...options } = config;
+  useDatabase({ state: ledger.state, ...execution });
+  const reader = Store.openExistingReadOnly(options);
+  try {
+    for (const offer of ledger.state.offers) {
+      const { offerId, offerVersion } = offer;
+      assert.deepEqual(reader.getOffer({ offerId, offerVersion }), offer);
+    }
+    assert.equal(reader.getOffer({ offerId: 'offer', offerVersion: 9 }), null);
+    const { grantId, requestId } = original.request;
+    assert.deepEqual(reader.getRequest({ grantId, requestId }).cachedResult, cachedResult);
+    assert.deepEqual(inspectStoredResponse(reader, original.request).cachedResult, cachedResult);
+    const replay = reader.readDurableExecutionPreparation({ ...original, expectedRevision: execution.revision });
+    assert.equal(replay.disposition, 'UNCHANGED');
+    assert.deepEqual(replay.request.cachedResult, cachedResult);
+  } finally { reader.close(); }
+});
+
+test('a stopped reader binds the entire result history even at an unchanged revision', t => {
+  const { store, config, runInput, calls } = durableStore(t, 282n);
+  const original = runInput('first');
+  completeLive(store, 1, original, 'result.a');
+  const { ledger, execution } = store.getDurableLedgerSnapshot();
+  store.close();
+  const { testHooks, ...options } = config;
+  const effects = { ...calls };
+
+  // Commit the same request in an independent memory ledger with a different outcome.
+  const peer = durableStore(t, 283n);
+  completeLive(peer.store, 1, original, 'result.b');
+  const changed = peer.store.getDurableLedgerSnapshot();
+  peer.store.close();
+  assert.equal(changed.ledger.revision, ledger.revision);
+  assert.equal(changed.execution.revision, execution.revision);
+  const next = storedEnvelope(changed.ledger.state, changed.execution.executionState, changed.execution.revision);
+  assert.equal(next.length, storedEnvelope(ledger.state, execution.executionState, execution.revision).length);
+  const key = { grantId: original.request.grantId, requestId: original.request.requestId };
+  for (const lookup of [
+    reader => reader.load(), reader => reader.getMetadata(), reader => reader.getDurableExecutionSnapshot(),
+    reader => reader.getDurableLedgerSnapshot(), reader => reader.getOriginalRequestExecutionSnapshot(original.request),
+    reader => reader.getOffer({ offerId: 'offer', offerVersion: 1 }),
+    reader => reader.getActivation(ledger.state.grants[0].activationId),
+    reader => reader.readOriginalFundingGrant({}),
+    reader => reader.getRequest(key), reader => reader.readDurableExecutionPreparation({
+      expectedRevision: execution.revision, ...original,
+    }),
+  ]) {
+    let replacement = false;
+    const trace = useDatabase({ ...execution, state: ledger.state, observe: text => replacement ? next : text });
+    const reader = Store.openExistingReadOnly(options);
+    try {
+      assert.equal(inspectStoredResponse(reader, original.request).cachedResult.resultCode, 'result.a');
+      replacement = true;
+      assert.throws(() => lookup(reader), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+      replacement = false;
+      assert.throws(() => reader.getMetadata(), quarantined);
+      assert.deepEqual(trace.slice(-2), ['BEGIN', 'ROLLBACK']);
+    } finally { reader.close(); }
+  }
+  // A fresh reader can still read the other committed history.
+  useDatabase({ ...changed.execution, state: changed.ledger.state });
+  const fresh = Store.openExistingReadOnly(options);
+  try { assert.equal(inspectStoredResponse(fresh, original.request).cachedResult.resultCode, 'result.b'); }
+  finally { fresh.close(); }
+  assert.deepEqual(calls, effects);
+});
 
 for (const revision of [1, 4, 5]) {
   test('a live ledger cannot charge a forgotten original again at revision ' + revision, t => {

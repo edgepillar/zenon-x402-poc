@@ -184,18 +184,20 @@ function useDatabase({
 
 function durableStore(t, inode, testHooks = {}, {
   capacity = 100, row, receipt = false, twoHolders = false, legacyRelease = false, maxRequests,
+  offerVersion = 1, otherOffers = [],
 } = {}) {
   const start = 2_000_000_000_000;
   const digest = value => 'sha256:' + value.repeat(64);
   const offer = {
     modelVersion: SERVICE_CREDIT_MODEL_VERSION, costPolicyId: receipt ? ISSUED_RECEIPT_COST_POLICY : 'fixed',
     providerId: 'provider', serviceId: 'service', resourceId: 'resource',
-    resourceBinding: digest('e'), offerId: 'offer', offerVersion: 1,
+    resourceBinding: digest('e'), offerId: 'offer', offerVersion,
     fundingPolicyId: 'funding', fundingPolicyVersion: 1,
   };
   const { modelVersion, costPolicyId, ...scope } = offer;
   const model = new InMemoryServiceCreditModel({ deriveCost, now: () => start });
   model.registerOffer(offer);
+  for (const other of otherOffers) model.registerOffer({ ...offer, ...other });
   const activation = {
     ...scope, activationVersion: 1, authorityProfileId: 'authority.mock.reference',
     authorityProfileVersion: 1, verifierVersion: 1, authorityRecordDigest: digest('d'),
