@@ -36,15 +36,30 @@ SUITES = {
     "acceptance": (40, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (33, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (48, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
+    "response-provenance": (40, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (29, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (37, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "offer-refusal": (25, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
+SUITE_FILES = {
+    "recorded-result": "qualification/api-credit-recorded-result-inspection.behavior.mjs",
+    "response-provenance": "qualification/recorded-response-provenance.behavior.mjs",
+}
 ZERO = ("failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures",
         "sockets", "nonceSearches", "nodeChildren", "actualPrepare")
 REQUIRED = {
+    "response-provenance": {
+        "response-provenance-full-grant-replays-every-original-after-rebind-without-new-work",
+        "response-provenance-input-conflict-keeps-the-unchanged-original-replay-available",
+        "response-provenance-missing-row-after-readback-cannot-resubmit",
+        "response-provenance-missing-row-after-replay-cannot-resubmit",
+        "response-provenance-consistent-replacement-of-observed-challenge-holds-owner",
+        "response-provenance-consistent-replacement-of-observed-original-holds-owner",
+        "response-provenance-consistent-replacement-of-observed-limit-holds-owner",
+        "response-provenance-full-history-keeps-the-first-replay-without-eviction",
+    },
     "provider": {"linux-provider-replays-the-original-buyer-block-at-the-first-confirmation-threshold"},
     "signer": {
         "linux-signer-both-ledger-probes-read-spent-history-under-a-declared-writer-reservation",
@@ -119,6 +134,13 @@ def validate_data(name, result):
     minimum, label = SUITES[name]
     require(result.get("qualification") == label, "wrong qualification")
     zero = ZERO + (("pythonHarnessExecutions", "installedSDKOrCoreEvaluation") if name == "provider" else ())
+    if name == "response-provenance":
+        zero += ("payouts",)
+        require(result.get("actualProductLifecycleAndOriginalIntentByteContracts") is True
+                and result.get("declaredMemoryHistoryFileFundingAndNativePortsOnly") is True
+                and result.get("nativeAdaptersExecuted") is False
+                and all(result.get(k) == "NOT_ESTABLISHED" for k in ("nativePersistence", "fullG1", "fullG2")),
+                "wrong response provenance scope")
     for field in zero:
         require(type(result.get(field)) is int and result[field] == 0, f"expected zero {field}")
     count, cases = result.get("passed"), result.get("cases")
@@ -177,8 +199,7 @@ def main():
                 results[stage] = validate_recovery(stage, receipt(command))
         else:
             for stage in SUITES:
-                path = ("qualification/api-credit-recorded-result-inspection.behavior.mjs"
-                        if stage == "recorded-result" else f"qualification/api-credit-linux-{stage}.behavior.mjs")
+                path = SUITE_FILES.get(stage, f"qualification/api-credit-linux-{stage}.behavior.mjs")
                 results[stage] = validate_data(stage, receipt((*NODE, path)))
         if exchange:
             stage = "exchange"

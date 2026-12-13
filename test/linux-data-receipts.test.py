@@ -19,6 +19,10 @@ def data(name):
     row = dict.fromkeys(CHECKS["ZERO"], 0)
     if name == "provider":
         row.update(pythonHarnessExecutions=0, installedSDKOrCoreEvaluation=0)
+    if name == "response-provenance":
+        row.update(actualProductLifecycleAndOriginalIntentByteContracts=True,
+                   declaredMemoryHistoryFileFundingAndNativePortsOnly=True, nativeAdaptersExecuted=False,
+                   payouts=0, nativePersistence="NOT_ESTABLISHED", fullG1="NOT_ESTABLISHED", fullG2="NOT_ESTABLISHED")
     return dict(row, qualification=label, passed=minimum, cases=[dict(id=i, status="PASS") for i in ids])
 
 
@@ -85,6 +89,33 @@ class ReceiptTests(unittest.TestCase):
                 with self.subTest(name=name, index=index), self.assertRaises(ValueError):
                     CHECKS["validate_data"](name, result)
 
+    def test_response_provenance_requires_explicit_memory_only_scope(self):
+        name = "response-provenance"
+        for field, wrong in (("actualProductLifecycleAndOriginalIntentByteContracts", 1),
+                             ("declaredMemoryHistoryFileFundingAndNativePortsOnly", False),
+                             ("nativeAdaptersExecuted", 0), ("payouts", False), ("payouts", 1),
+                             ("nativePersistence", "PASS"), ("fullG1", "PASS"), ("fullG2", "PASS")):
+            result = data(name)
+            del result[field]
+            for change in ({}, {field: wrong}):
+                with self.subTest(field=field, change=change), self.assertRaises(ValueError):
+                    CHECKS["validate_data"](name, {**result, **change})
+
+    def test_replacement_of_missing_row_case_withholds_the_linux_summary(self):
+        main = CHECKS["main"]
+        results = {name: data(name) for name in CHECKS["SUITES"]}
+        case = next(row for row in results["response-provenance"]["cases"]
+                    if row["id"] == "response-provenance-missing-row-after-replay-cannot-resubmit")
+        case["id"] = "unrelated"
+        run = Mock(side_effect=[plan(), *results.values()])
+        with (patch.object(sys, "argv", ["check", "--javascript-only"]),
+              patch.object(sys, "stdout", io.StringIO()) as out, patch.dict(main.__globals__, {"receipt": run})):
+            with self.assertRaisesRegex(SystemExit, "response-provenance failed .*missing required case"):
+                main()
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(run.call_args.args[0],
+                             (*CHECKS["NODE"], "qualification/recorded-response-provenance.behavior.mjs"))
+
     def test_recovery_counts_are_required_per_file(self):
         validate = CHECKS["validate_recovery"]
         path, minimum = next(iter(CHECKS["RECOVERY"].items()))
@@ -136,7 +167,7 @@ class ReceiptTests(unittest.TestCase):
             tests=n, passed=n, failed=0, cancelled=0, skipped=0, todo=0)) for path, n in CHECKS["RECOVERY"].items()]
         for args, results, cases, simulated in (
                 (["--recovery-contracts", "--with-exchange"], [*recovery, transcript()], 341, 87),
-                (["--javascript-only"], [data(name) for name in CHECKS["SUITES"]], 285, None)):
+                (["--javascript-only"], [data(name) for name in CHECKS["SUITES"]], 325, None)):
             run = Mock(side_effect=[plan(), *results])
             with self.subTest(args=args), patch.object(sys, "argv", ["check", *args]), \
                     patch.object(sys, "stdout", io.StringIO()) as out, patch.dict(main.__globals__, {"receipt": run}):
@@ -144,6 +175,11 @@ class ReceiptTests(unittest.TestCase):
                 report = json.loads(out.getvalue())
                 self.assertEqual(report["dataCases"], cases)
                 self.assertEqual(report.get("simulatedCases"), simulated)
+                if simulated is None:
+                    self.assertEqual(report["suites"]["response-provenance"], 40)
+                    paths = [call.args[0][-1] for call in run.call_args_list]
+                    self.assertEqual(paths.count("qualification/recorded-response-provenance.behavior.mjs"), 1)
+                    self.assertEqual(paths.count("qualification/api-credit-recorded-result-inspection.behavior.mjs"), 1)
                 self.assertEqual(run.call_count, len(results) + 1)
                 self.assertEqual(report["nativeExecutions"], 0)
 
@@ -189,7 +225,7 @@ class ReceiptTests(unittest.TestCase):
             with patch.dict(main.__globals__, {"receipt": Mock(side_effect=results)}):
                 main()
                 report = json.loads(stdout.getvalue())
-                self.assertEqual(report["dataCases"], 285)
+                self.assertEqual(report["dataCases"], 325)
                 self.assertEqual(report["simulatedCases"], 87)
                 self.assertEqual(report["productAcceptance"], "NOT_ESTABLISHED")
 
