@@ -266,17 +266,61 @@ check('provider-cli-refuses-conflicting-store-paths-before-file-entry', () => {
   }
 });
 
+check('provider-cli-keeps-the-funding-observer-out-of-reserved-store-names', () => {
+  const selected = profile();
+  const bound = configuration().c;
+  const root = selected.intakeStore.allowedRoot;
+  const observer = root + '/funding-observer-' + 'a'.repeat(64) + '.sqlite';
+  for (const [owner, databasePath, observerRoot] of [
+    ['intakeStore', root + '/funding', root],
+    ['intakeStore', root + '/funding-observer', root],
+    ['intakeStore', observer, root],
+    ['serviceStore', observer + '-pending', root],
+    ['serviceStore', selected.serviceStore.databasePath, selected.serviceStore.databasePath + '-wal'],
+    ['intakeStore', selected.intakeStore.databasePath, selected.intakeStore.databasePath + '-observations'],
+  ]) {
+    const store = { ...selected[owner], databasePath };
+    assert.throws(() => decode(canonicalJson({
+      ...selected, [owner]: store, funding: { ...selected.funding, observerRoot },
+    })), /ISSUED_PROVIDER_OPERATOR_BOOTSTRAP/u);
+    assert.throws(() => captureOwned({
+      ...bound, [owner]: { ...bound[owner], databasePath },
+      funding: { ...bound.funding, intake: { ...bound.funding.intake, observerRoot } },
+    }), /ISSUED_PROVIDER_OWNED_CONFIGURATION/u);
+  }
+  selected.funding.observerRoot = root;
+  selected.intakeStore.databasePath = observer + '.nearby';
+  captureOwned(bind(decode(canonicalJson(selected)), official(), material(), NOW, null)).release();
+});
+
+check('provider-cli-refuses-journal-and-witness-directories-inside-store-names', () => {
+  const selected = profile('WITNESSED');
+  for (const directory of [
+    selected.intakeStore.databasePath + '-history',
+    selected.serviceStore.databasePath + '-shm',
+    selected.serviceStore.databasePath,
+  ]) {
+    for (const role of ['journal', 'witness']) {
+      assert.throws(() => decode(canonicalJson({
+        ...selected, [role]: { ...selected[role], directory },
+      })), /ISSUED_PROVIDER_OPERATOR_BOOTSTRAP/u);
+    }
+  }
+});
+
 check('provider-cli-active-owners-reserve-companions-and-intake-names-in-both-directions', () => {
   const root = '/synthetic/provider/';
-  const paths = (service, intake) => {
+  const paths = (service, intake, observerRoot = root + 'observers') => {
     const scope = issuedProviderDatabasePaths(
-      { databasePath: root + service }, { databasePath: root + intake },
+      { databasePath: root + service }, { databasePath: root + intake }, observerRoot,
     );
     assert.ok(scope);
     return scope;
   };
   const primary = paths('service.sqlite', 'intake.sqlite');
   for (const contender of [
+    paths('other.sqlite', 'other-intake.sqlite', root + 'intake.sqlite-observers'),
+    paths('observers/funding-observer-' + 'a'.repeat(64) + '.sqlite', 'other-intake.sqlite', root + 'archive'),
     paths('intake.sqlite-pending', 'other-intake.sqlite'),
     paths('other-service.sqlite', 'service.sqlite-wal'),
     paths('other-service.sqlite', 'intake.sqlite-older'),

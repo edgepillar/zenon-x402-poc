@@ -2535,8 +2535,8 @@
     },
     {
       "path": "src/issued-provider-database-paths.js",
-      "bytes": 1002,
-      "sha256": "ed64677be5b01c4bc579f13611b7c2e630d2fc930fbabd9fc6fb977924b56d42",
+      "bytes": 2239,
+      "sha256": "9cc7b44ccbbf5a168a9202ac491d4b89a05a381a23f5db96e71e0ed4695312a3",
       "format": "module"
     },
     {
@@ -2583,8 +2583,8 @@
     },
     {
       "path": "src/issued-provider-operator-bootstrap.js",
-      "bytes": 13181,
-      "sha256": "f009d6fa398bdd08e5ba5abb3bdd7bab1ddc37acb8255d7a3203261de7c9d644",
+      "bytes": 13376,
+      "sha256": "0f41fa60f9609ebc8ae950b61982ba62810cb27c8aa1add781dc587c79d31272",
       "format": "module"
     },
     {
@@ -2601,8 +2601,8 @@
     },
     {
       "path": "src/issued-provider-owned-configuration.js",
-      "bytes": 8596,
-      "sha256": "266ed11b078879ad13814fb3847c4a0a9ce4e981d614408bc7a3533fbb579416",
+      "bytes": 8612,
+      "sha256": "d92fdabd6fcd1ebbe89583990db3a984b0017f083a551c7ae668924a9ff58189",
       "format": "module"
     },
     {
@@ -2949,8 +2949,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-owned-native-application.js",
-      "bytes": 7821,
-      "sha256": "4dcb04ea382ca5ed0da297b0ce1eae231784e401efb34da591e73b8c7409f32c",
+      "bytes": 7852,
+      "sha256": "70815b4baa3ede6e1e37dd59fbb6e4df64e31dd36941536c0d74710c510163b5",
       "format": "module"
     },
     {

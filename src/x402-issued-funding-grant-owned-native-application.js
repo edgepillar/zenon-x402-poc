@@ -30,7 +30,7 @@ function brand(v,prototype,name,fn){if(v===null||typeof v!=='object'||types.isPr
 export function createOwnedIssuedFundingGrantNativeApplication(configuration){
  if(arguments.length!==1)fail();const lease=captureIssuedProviderOwnedConfiguration(configuration),c=lease.configuration;
  if(c.executionSetup===null){lease.release();fail();}
- const paths = issuedProviderDatabasePaths(c.serviceStore, c.intakeStore);
+ const paths = issuedProviderDatabasePaths(c.serviceStore, c.intakeStore, c.funding.intake.observerRoot);
  if (paths === null) { lease.release(); fail(); }
  const frame={paths,service:null,executionSetup:null,intake:null,root:null,opening:null,claimed:false,released:false};
  const port=F({
