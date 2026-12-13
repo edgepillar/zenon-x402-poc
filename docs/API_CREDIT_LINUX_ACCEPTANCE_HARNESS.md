@@ -7,11 +7,12 @@ The harness has not been executed. Native execution remains disabled by the
 current user decision. Do not interpret its DATA preflight results as Linux,
 SDK/core, SQLite, HTTPS, signer, restart or release qualification.
 
-The explicit version-nine manifest retains the fixed provider journal, start,
-ACTIVATE and close sequence, the three selected service authorization
-negatives and one pre-credential public-offer refusal attempt to the G1 one-funding/100-request
-scenario, persisted provider ledger, funding intake, payer history, spending budget and signer observations,
-and the normal fresh-process original-result read. Full G1 additionally
+Manifest version 10 binds four RPC routes to the original payment. The clean
+scenario uses one funding, one grant and 100 requests. The runner checks
+a changed offer before credentials are supplied. It also checks the provider
+journal, startup, activation and close, and three service refusals. It compares the
+provider ledger, funding intake, payer history, spending budget and signer
+records before and after fresh-process recovery. Full G1 additionally
 requires the actual accepted native run, changed-offer/different-payment and concurrency evidence. G2 still requires
 its specified interruption cutpoints, signer loss,
 stale-owner and physical release or controlled HELD observations. Both gates
@@ -297,7 +298,7 @@ stable metadata of the five original SQLite files and any rollback journals.
 Those observations must match immediately before and after keyless recovery
 and after the second ledger probe. WAL and SHM files are outside the selected
 DELETE journal profile. The parent opens no database for these observations.
-The version 13 result records the database count and comparison outcomes.
+The version 14 result records the database count and comparison outcomes.
 Metadata at these boundaries cannot prove continuous file identity or crash durability.
 
 An accepted native fixture,
@@ -352,14 +353,15 @@ launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
 global reservations, ten-GiB floor and foreground process-group supervision.
 This harness neither creates/adopts a storage root nor supplies an OS sandbox.
 
-The private manifest has exactly `version: 9`, `node`, `repository`,
+The private manifest has exactly `version: 10`, `node`, `repository`,
 `sourcePins`, `fixturePins`, `bootstrapMs` and `totalMs`. `node` has an absolute
 path plus exact `bytes` and `sha256`; `repository` is the reviewed absolute
 ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
 `sha256` rows, including this runner, both CLIs, their catalogs and admission
 modules, the shared module source guard, and the service command codec. Pin
 the fixed preflight, provider, ledger, spending, and signer contracts and
-probes, the negative and offer-refusal modules, the observer preparation entry
+probes, the negative and offer-refusal modules, the RPC fixture contract,
+the observer preparation entry
 and observation producer and its shared core, and every source and package
 row in both catalogs, plus `package-lock.json`. The runner uses catalog rows from the bytes it just
 verified. Before launching Node it also checks each catalog's path, byte
@@ -374,7 +376,7 @@ opening the binary or fixture files and refuses duplicate JSON keys. It
 saves the manifest digest, source selection digest and runtime pin in `inputs.private.json`
 before launch and includes the same selection in the completed result.
 
-`fixturePins` binds fifteen fixed names in the owned scratch directory.
+`fixturePins` binds sixteen fixed names in the owned scratch directory.
 
 | Key | File | Maximum bytes |
 | --- | --- | ---: |
@@ -393,6 +395,21 @@ before launch and includes the same selection in the completed result.
 | `providerTls` | `provider-tls.bin` | 131080 |
 | `credential` | `credential.bin` | exactly 32 |
 | `observerPreparation` | `observer-preparation.json` | 262144 |
+| `rpcFixture` | `rpc-fixture.json` | 4194304 |
+
+The RPC fixture is canonical JSON without a trailing LF. Its version 1
+record binds `buyerPort`, `providerPort`, `originalTransactionHash` and
+`transcript`. Use distinct ports for both RPC endpoints and the service.
+The 16 MiB preflight input limit includes all encoded text fixtures.
+
+Preflight replays the ordered method, parameters and response rows for
+`/rpc/first`, `/rpc/second` and `/rpc/account` through the buyer's read
+codecs. On the provider route `/` it checks two readiness sessions, both
+absent lookups, the original publication row and confirmation at the
+selected observer position. The parent compares each route count and
+the fixture digest before the offer refusal or either application.
+This validates the selected expectations. It does not establish that
+an external RPC server served those rows during a Linux run.
 
 The observer preparation fixture is canonical JSON plus LF with `version: 2`,
 an `observations` array of `expectedRevision` and recorded `reply` pairs, and
