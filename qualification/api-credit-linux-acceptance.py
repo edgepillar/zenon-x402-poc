@@ -52,6 +52,9 @@ CATALOG_PROFILES = {
     "src/issued-provider-module-catalog.json": (PROVIDER_ENTRY, "src/issued-provider-native-package-admission.js"),
 }
 FIRST_SERVICE_REPLY = 4
+DISTINCT_SERVICE_REQUESTS = 100
+BUYER_REPLY_FRAMES = FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS + 1  # exact replay
+MAX_ZENON_AMOUNT = (1 << 255) - 1  # src/x402-wire.js
 # The service accepts at most 64 starts per one-second window. The second
 # batch includes 50 originals, one replay and the three later refusal probes.
 BUYER_SERVICE_BATCH_SIZE = 50
@@ -466,7 +469,11 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
     observed = json.loads(checked(outdir / (stage + ".stdout.private.json"), 4096, True),
                           object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     selection_digest = expectation["signerSelectionDigest"]
-    require(observed["version"] == 6 and observed["status"] == "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
+    require(type(observed) is dict and set(observed) == {
+        "version", "status", "selectionDigest", "providerSelectionDigest", "snapshotAtomicAcrossStores",
+        "authority", "G1Acceptance", "G2Acceptance", "providerIntake", "ledger", "payerHistory", "spending", "signer"})
+    require(type(observed["version"]) is int and observed["version"] == 6
+            and observed["status"] == "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
             and observed["selectionDigest"] == selection_digest
             and observed["providerSelectionDigest"] == expectation["providerSelectionDigest"]
             and observed["snapshotAtomicAcrossStores"] is False and observed["authority"] == "NONE")
@@ -484,12 +491,34 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and type(intake["boundRowDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", intake["boundRowDigest"])
             and type(intake["officialRecordSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", intake["officialRecordSha256"]))
     ledger = observed["ledger"]; spending = observed["spending"]
+    require_history_record(ledger, "ledgerAcceptanceVersion", {
+        "status", "selectionDigest", "revision", "ledgerDigest", "executionDigest", "receiptCodesDigest",
+        "grants", "requests", "successfulExecutions", "totalUnits", "consumedUnits", "heldUnits", "availableUnits",
+        "authority", "mayDispatchService", "serviceDelivery", "atomicSnapshot", "storeCloseReturned",
+        "physicalRelease", "G1Acceptance", "G2Acceptance"})
+    require_history_record(spending, "spendingAcceptanceVersion", {
+        "status", "selectionDigest", "budgetSelectionDigest", "spendingDigest", "revision", "records",
+        "spent", "unresolved", "totalExposure", "dailyExposure", "observationDay", "daySource", "authority",
+        "mayPrepareFunding", "mayDispatchService", "atomicSnapshot", "physicalRelease", "storeCloseReturned",
+        "G1Acceptance", "G2Acceptance"})
+    require(all(row["G1Acceptance"] == row["G2Acceptance"] == "NOT_ESTABLISHED"
+                for row in (observed, ledger, spending)))
+    # Each original costs one unit. Replay and the fresh read must preserve
+    # the independently selected purchase, including any unused balance.
+    require(all(type(ledger.get(key)) is int for key in (
+        "revision", "grants", "requests", "successfulExecutions", "totalUnits", "consumedUnits", "heldUnits", "availableUnits")))
+    require(0 <= ledger["revision"] <= 9007199254740991
+            and ledger["totalUnits"] == expectation["totalUnits"] and ledger["heldUnits"] == 0
+            and ledger["consumedUnits"] == DISTINCT_SERVICE_REQUESTS
+            and ledger["availableUnits"] == expectation["totalUnits"] - DISTINCT_SERVICE_REQUESTS)
+    require(all(type(ledger.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", ledger[key])
+                for key in ("ledgerDigest", "executionDigest", "receiptCodesDigest")))
     require(ledger["status"] == "LEDGER_OBSERVATION_MATCHED" and ledger["storeCloseReturned"] is True
+            and ledger["mayDispatchService"] is False and ledger["serviceDelivery"] == "NOT_ESTABLISHED"
             and ledger["selectionDigest"] == expectation["ledgerSelectionDigest"]
             and ledger["authority"] == "NONE" and ledger["grants"] == 1
-            and ledger["requests"] == ledger["successfulExecutions"] == 100
-            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True
-            and type(ledger["receiptCodesDigest"]) is str and re.fullmatch(r"[a-f0-9]{64}", ledger["receiptCodesDigest"]))
+            and ledger["requests"] == ledger["successfulExecutions"] == DISTINCT_SERVICE_REQUESTS
+            and ledger["physicalRelease"] == "NOT_ESTABLISHED" and ledger["atomicSnapshot"] is True)
     payer = observed["payerHistory"]
     require(type(payer) is dict and set(payer) == {"status", "requests", "fundingCheckpointSha256",
             "historyDigest", "ownerEpoch", "storeCloseReturned", "authority"})
@@ -499,6 +528,11 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and 1 <= payer["ownerEpoch"] <= 9007199254740991
             and payer["fundingCheckpointSha256"] == expectation["fundingCheckpointSha256"]
             and type(payer["historyDigest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", payer["historyDigest"]))
+    require(all(type(spending[key]) is int for key in ("records", "spent", "unresolved", "revision", "observationDay"))
+            and 2 <= spending["revision"] < 9007199254740991 and 0 <= spending["observationDay"] <= 2147483647
+            and type(spending["spendingDigest"]) is str and re.fullmatch(r"[a-f0-9]{64}", spending["spendingDigest"])
+            and spending.get("totalExposure") == expectation["amount"]
+            and spending.get("dailyExposure") in ("0", expectation["amount"]))
     require(spending["status"] == "SPENDING_OBSERVATION_MATCHED" and spending["selectionDigest"] == selection_digest
             and spending["budgetSelectionDigest"] == expectation["budgetSelectionDigest"]
             and spending["storeCloseReturned"] is True and spending["authority"] == "NONE"
@@ -755,7 +789,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     pause_before = None
     if receipts is not None:
         require(name == "run" and credential is not None and peer is not None and not receipts
-                and len(expected) == FIRST_SERVICE_REPLY + 101
+                and len(expected) == BUYER_REPLY_FRAMES
                 and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
         pause_before = FIRST_SERVICE_REPLY + BUYER_SERVICE_BATCH_SIZE
     require((peer is not None) == (prepare_observer is not None))
@@ -1003,6 +1037,16 @@ def read_manifest(scratch, manifest_path, expected_digest):
     return manifest, manifest_pin
 
 
+def read_fixture_purchase_terms(run_profile):
+    terms = json.loads(run_profile["purchaseExpectationJson"], object_pairs_hook=unique_json_members,
+                       parse_constant=reject_json_constant)["terms"]
+    units, amount = terms["totalUnits"], terms["requirement"]["amount"]
+    require(type(units) is int and DISTINCT_SERVICE_REQUESTS <= units <= 9007199254740991)
+    require(type(amount) is str and re.fullmatch(r"[1-9][0-9]{0,76}", amount) is not None
+            and int(amount) <= MAX_ZENON_AMOUNT)
+    return terms
+
+
 def read_fixture_inputs(scratch, pins):
     require(type(pins) is dict and set(pins) == set(FILES))
     for name, (minimum, maximum) in PRIVATE_FIXTURE_SIZES.items():
@@ -1067,7 +1111,9 @@ def main():
             and preflight["receiptCodesDeferred"] is True
             and preflight["originalGrantQueryProofVerified"] is True
             and type(preflight["serviceProofsVerified"]) is int
-            and preflight["serviceProofsVerified"] == preflight["distinctRequests"] == 100
+            and type(preflight["distinctRequests"]) is int
+            and preflight["serviceProofsVerified"] == preflight["distinctRequests"] == DISTINCT_SERVICE_REQUESTS
+            and len(expected) == BUYER_REPLY_FRAMES
             and type(preflight["minimumProviderStateBytes"]) is int
             and 0 < preflight["minimumProviderStateBytes"] <= max_provider_state
             and len(expected) == len(commands) - 1
@@ -1078,7 +1124,10 @@ def main():
         require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
     original = json.loads(commands[3])["input"]["originalPayment"]
     original_pins = original["expectedPins"]
-    ledger_expectation = dict(ledgerSelectionDigest=preflight["ledgerSelectionDigest"],
+    run_profile = json.loads(data["runProfile"], object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+    terms = read_fixture_purchase_terms(run_profile)
+    ledger_expectation = dict(totalUnits=terms["totalUnits"], amount=terms["requirement"]["amount"],
+                              ledgerSelectionDigest=preflight["ledgerSelectionDigest"],
                               signerSelectionDigest=preflight["signerSelectionDigest"],
                               providerSelectionDigest=preflight["providerSelectionDigest"],
                               expectedGrantQueryRecordSha256=preflight["expectedGrantQueryRecordSha256"],
@@ -1091,11 +1140,9 @@ def main():
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
-    run_profile = json.loads(data["runProfile"])
-    purchase = json.loads(run_profile["purchaseExpectationJson"])
     funding_window = capture_funding_window(preflight["fundingWindow"])
     funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
-    require(funding_window["purchaseExpiresAtMs"] == purchase["terms"]["expiresAt"]
+    require(funding_window["purchaseExpiresAtMs"] == terms["expiresAt"]
             and type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
     # The real fixed CLI must reject the changed public offer before the
     # provider starts and before this parent reads TLS or credential material.
