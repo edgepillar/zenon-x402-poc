@@ -1610,9 +1610,10 @@ def acceptance_child_environment(node, scratch):
     }
 
 
-def main():
+def main(mark_stage=lambda _stage: None):
     args = sys.argv[1:]
     if args == ["--source-pin-plan"]:
+        mark_stage("SOURCE_PLAN")
         rows = source_pin_plan(Path(__file__).resolve().parents[1])
         packages = sum(row["path"].startswith("node_modules/") for row in rows)
         print(canonical_line(dict(version=1, status="SOURCE_PIN_PLAN_MATCHED", sourcePins=rows,
@@ -1621,6 +1622,7 @@ def main():
                                   packageFilesChecked=0, applicationProgramsExecuted=0)).decode("utf-8"), end="")
         return
     if len(args) == 3 and args[:2] == ["--prepare-candidate-manifest", "--selection-sha256"]:
+        mark_stage("MANIFEST_PREPARATION")
         require(re.fullmatch(r"[a-f0-9]{64}", args[2]) is not None)
         raw = sys.stdin.buffer.read(MANIFEST_CAP + 1)
         require(0 < len(raw) <= MANIFEST_CAP and pin(raw)["sha256"] == args[2])
@@ -1632,14 +1634,23 @@ def main():
             and args[2] == "--manifest-sha256" and re.fullmatch(r"[a-f0-9]{64}", args[3]) is not None)
     check_only = args[0] == "--check-candidate"
     require(check_only or sys.platform == "linux")
+    mark_stage("MANIFEST")
     scratch = Path(os.environ["SPV_TASK_SCRATCH"])
     manifest, manifest_pin = read_manifest(scratch, Path(args[1]), args[3])
     node = Path(manifest["node"]["path"]); repo = Path(manifest["repository"])
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
+    mark_stage("OUTPUT_RESERVATION")
+    outdir = scratch / "linux-cli-acceptance"
+    require(optional_lstat(outdir) is None)
+
+    mark_stage("RUNTIME_PIN")
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
+    mark_stage("SOURCE_PINS")
     verify_sources(repo, manifest["sourcePins"])
+    mark_stage("FIXTURE_FILES")
     data, recovery_files = read_fixture_inputs(scratch, manifest["fixturePins"])
+    mark_stage("FIXTURE_INPUTS")
     run_profile = json.loads(data["runProfile"], object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     require(type(run_profile) is dict)
     commands, expected = capture_buyer_transcript(data, run_profile.get("limits"))
@@ -1648,6 +1659,7 @@ def main():
     source_rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
+    mark_stage("SPENDING_CAPACITY")
     spending = run_profile["spendingFile"]
     required_bytes = spending_required_bytes(spending["filePolicy"])
     available_bytes = spending_available_bytes(spending)
@@ -1655,7 +1667,10 @@ def main():
     if check_only:
         # An existing input may itself be mounted. Report the observation
         # separately from capacity and never infer how a new file will behave.
+        mark_stage("STORAGE_DEVICE")
         fixture_device = spending_device_observation(scratch / FILES["runProfile"], CAPS["runProfile"], expected_device)
+        mark_stage("OUTPUT_RESERVATION")
+        require(optional_lstat(outdir) is None)
         print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
                               "spendingRequiredFreeBytes": str(required_bytes),
                               "spendingAvailableFreeBytes": str(available_bytes),
@@ -1670,16 +1685,19 @@ def main():
                               "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
         return
     require(available_bytes >= required_bytes)
-    outdir = scratch / "linux-cli-acceptance"; outdir.mkdir(mode=0o700)
+    mark_stage("OUTPUT_RESERVATION")
+    outdir.mkdir(mode=0o700)
     input_receipt = outdir / "inputs.private.json"
     save(input_receipt, input_selection)
     # Reuse the first new regular file as a device observation. A receipt
     # on another volume says nothing about the selected store's mount.
+    mark_stage("STORAGE_DEVICE")
     require(spending_device_observation(input_receipt, 65536, expected_device) in ("MATCH", "OTHER_DIRECTORY_DEVICE"))
     environment = acceptance_child_environment(node, scratch)
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     # Pure preflight precedes both TLS material and buyer credential. Its
     # text inputs are independent; no observed response selects a pin.
+    mark_stage("PREFLIGHT")
     bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight")
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True),
                           object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
@@ -1727,24 +1745,30 @@ def main():
             and type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
     # The real fixed CLI must reject the changed public offer before the
     # provider starts and before this parent reads TLS or credential material.
+    mark_stage("OFFER_REFUSAL_INPUTS")
     rejected_profile = offer_refusal_plan(data)
     require(pin(rejected_profile) == preflight["offerRefusalProfilePin"]
             and pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n") == preflight["offerRefusalMarkerPin"])
     verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+    mark_stage("SPENDING_CAPACITY")
     require(spending_available_bytes(spending) >= required_bytes)
+    mark_stage("OFFER_REFUSAL")
     offer_refusal = exchange(node, repo, outdir, "offer-refusal", rejected_profile, b"", [], [],
                              manifest["bootstrapMs"], deadline, environment)
     require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
             and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
 
-    def admit_startup():
+    def admit_startup(stage):
         # Recheck the budget after source reads and each peer startup.
+        mark_stage("SPENDING_CAPACITY")
         require(spending_available_bytes(spending) >= required_bytes)
+        mark_stage("FUNDING_WINDOW")
         require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms,
                                             BUYER_SERVICE_PAUSE_MS)
                 and deadline - time.monotonic() > (funding_budget_ms + BUYER_SERVICE_PAUSE_MS) / 1000)
+        mark_stage(stage)
 
-    admit_startup()
+    admit_startup("RPC_FIXTURE")
     rpc = RpcFixtureProcess(outdir, deadline, manifest["fixturePins"]["rpcFixture"], expected_calls)
     tls = bytearray()
     credential = bytearray()
@@ -1754,43 +1778,48 @@ def main():
                                sdk_stdout_lines=stdout_lines)
 
     def prepare_observer():
+        mark_stage("OBSERVER_PREPARATION")
         rpc.observe_funding()
         verify_sources(repo, manifest["sourcePins"])
         require(binary_pin(node) == expected_node)
         prepare_provider_observer(node, repo, outdir, probes["observer-preparation"], deadline, environment, provider)
         rpc.require_running()
+        mark_stage("BUYER_EXCHANGE")
 
     try:
         rpc.start(node, repo, scratch, environment, manifest["sourcePins"], expected_node,
-                  manifest["fixturePins"], before_launch=admit_startup)
+                  manifest["fixturePins"], before_launch=lambda: admit_startup("RPC_FIXTURE"))
+        mark_stage("JOURNAL_SETUP")
         # Only initialize the selected journal after both RPC listeners are ready.
         # Its observed close and exit still precede the provider's opener.
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         rpc.require_running()
-        admit_startup()
+        admit_startup("JOURNAL_SETUP")
         journal = exchange(node, repo, outdir, "provider-journal", data["providerJournalProfile"], None, [],
                            [plan["journalReply"]], manifest["bootstrapMs"], deadline, environment)
         require(journal["status"] == "PROCESS_PROTOCOL_PASS" and journal["childObservedLive"] is False)
+        mark_stage("PROVIDER_START")
         rpc.require_running()
-        admit_startup()
+        admit_startup("PROVIDER_START")
         tls.extend(checked(scratch / FILES["providerTls"], 131080, True))
         require(pin(tls) == manifest["fixturePins"]["providerTls"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         rpc.require_running()
-        admit_startup()
+        admit_startup("PROVIDER_START")
         provider.start(data["providerProfile"], tls)
         tls[:] = b"\0" * len(tls)
+        mark_stage("BUYER_EXCHANGE")
         # An exact LISTENING reply from the selected provider must precede
         # the first buyer credential read and buyer process acquisition.
         provider.require_running()
         rpc.require_running()
-        admit_startup()
+        admit_startup("BUYER_EXCHANGE")
         credential.extend(checked(scratch / FILES["credential"], 32, True))
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
         rpc.require_running()
-        admit_startup()
+        admit_startup("BUYER_EXCHANGE")
         run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
                        commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
                        receipts=receipts, prepare_observer=prepare_observer,
@@ -1799,6 +1828,7 @@ def main():
                 and run["providerObserverPreparedBeforeActivation"] is True
                 and run["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_INDEX]))
         require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
+        mark_stage("SERVICE_REFUSALS")
         # No further buyer command, credential or economic operation. Three
         # preselected service proof mutations run while this provider is live.
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
@@ -1814,6 +1844,7 @@ def main():
                 and negative["authority"] == "NONE" and negative["mayDispatchFunding"] is False
                 and negative["additionalGrant"] is False and negative["mayRetry"] is False
                 and negative["physicalRelease"] == "NOT_ESTABLISHED")
+        mark_stage("PROVIDER_RPC_CLOSE")
         provider.close()
         rpc_observation = rpc.finish()
     finally:
@@ -1823,12 +1854,14 @@ def main():
             provider.dispose()
         finally:
             rpc.dispose()
+    mark_stage("LEDGER_BEFORE")
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
     selected_files = recovery_file_identities(recovery_files)
     before = ledger_stage(node, repo, outdir, probes["ledger-before"], deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
     receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
     require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
+    mark_stage("RECOVERY")
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
     require(recovery_file_identities(recovery_files) == selected_files)
@@ -1836,9 +1869,11 @@ def main():
                         [receipt_reply(data["recoveryReply"], receipts[0])], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
     require(recovery_file_identities(recovery_files) == selected_files)
+    mark_stage("LEDGER_AFTER")
     after = ledger_stage(node, repo, outdir, probes["ledger-after"], deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after and recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
+    mark_stage("RESULT")
     save(outdir / "result.private.json", {"version": 15, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
          "recoveryDatabaseCount": len(recovery_files),
@@ -1855,9 +1890,21 @@ def main():
     print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
 
 
-if __name__ == "__main__":
+def cli():
+    stage = "ARGUMENTS"
+
+    def mark_stage(selected):
+        nonlocal stage
+        stage = selected
+
     try:
-        main()
+        main(mark_stage)
     except Exception:
         # Raw data, private paths, credentials, proofs and exception text stay private.
-        print("API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN", file=sys.stderr); sys.exit(1)
+        print(f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={stage}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(cli())
