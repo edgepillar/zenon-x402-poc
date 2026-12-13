@@ -68,7 +68,14 @@ function createSession(configuration, recovery, apiCredit = false) {
   let lifecycle = 'OPEN', clientLeg = 'NOT_REQUESTED', channelLeg = 'NOT_REQUESTED';
   let clientStop = null, channelStop = null, historicalClose = 'NOT_REQUESTED', closeTerminal = false;
   let commands = 0, admittedOperations = 0, outputUnknown = false, fundingUnknown = false, recoveryUnknown = false, retained = null;
-  function hold() { held = true; lifecycle = 'HELD'; }
+  let unresolvedOperation = null;
+  function hold() {
+    held = true; lifecycle = 'HELD';
+    // An interrupted client call may already have recorded an outcome. Keep
+    // the host's uncertainty even if the client eventually returns a result.
+    if (unresolvedOperation === 'submitFunding') fundingUnknown = true;
+    if (unresolvedOperation === 'readRecoveryState' || unresolvedOperation === 'reconcileOriginal') recoveryUnknown = true;
+  }
   function clientView() {
     const v = APPLY(CLIENT_VIEW, client, []);
     if (data(v, withBackend ? 'buyerOriginalBackendRecoveryClientVersion'
@@ -176,6 +183,7 @@ function createSession(configuration, recovery, apiCredit = false) {
             serviceDelivery: 'NOT_ESTABLISHED', authority: 'NONE' });
         } else {
           activeKind = 'EXECUTE'; admittedOperations++;
+          unresolvedOperation = command.operation;
           try {
             result = await native(APPLY(operations[command.operation], client, [command.input]));
           } catch (reason) {
@@ -191,6 +199,7 @@ function createSession(configuration, recovery, apiCredit = false) {
           && (/UNKNOWN/.test(data(result, 'phase')) || /UNKNOWN/.test(data(result, 'fundingIntakeStatus')));
         recoveryUnknown ||= (command.operation === 'readRecoveryState' || command.operation === 'reconcileOriginal')
           && data(result, 'reconciliationRequired') === true;
+        unresolvedOperation = null;
         // Retain exact returned DATA even if the following output write fails.
         // Retrieval is read-only and never writes/resubmits the command.
         retained = F({ id: command.id, operation: command.operation, line: resultLine,
@@ -213,7 +222,7 @@ function createSession(configuration, recovery, apiCredit = false) {
         hold();
       }
     } finally {
-      activeKind = null;
+      activeKind = null; unresolvedOperation = null;
       // Work-body completion is separate from the public run Promise: close
       // joins this flag and the original stop receipts, never its own waiter.
       executionDone = true;

@@ -154,15 +154,37 @@ check('fresh-view-loss-after-close-latches-held-and-never-reopens-or-retries', a
 });
 check('unknown-funding-retains-its-original-budget-and-open-file-under-application-close', async () => {
   const h = appFixture({ pending: true }); await h.open(); const r = await h.startFunding(() => assert.fail('no handoff'));
+  assert.equal(r.fundingOutcomeUnknown, true); assert.equal(r.outputOutcomeUnknown, false);
   assert.equal(r.status, 'CLOSE_UNKNOWN'); assert.equal(JSON.parse(h.raw()).reservations[0].status, 'UNKNOWN');
   assert.equal(h.file.closeCalls, 0); assert.equal(h.file.revoked, true); assert.equal(h.file.databaseOpen, true); assert.equal(h.counts.funding, 1);
 });
+for (const [pending, expected] of [[true, 'UNKNOWN'], [false, 'SPENT']]) {
+  check('lost-application-view-after-funding-preserves-' + expected.toLowerCase() + '-and-the-earlier-commit-reply', async () => {
+    const h = appFixture({ pending });
+    await h.open();
+    // Lose the final owner check after the budget journal observed the child.
+    h.file.onView = v => h.counts.funding ? F({ ...v, busy: true }) : v;
+    const report = await h.startFunding(() => assert.fail('unexpected handoff'));
+    assert.equal(report.status, 'CLOSE_UNKNOWN');
+    assert.equal(report.outputOutcomeUnknown, true);
+    assert.equal(report.fundingOutcomeUnknown, true);
+    assert.equal(report.recoveryOutcomeUnknown, false);
+    assert.deepEqual(JSON.parse(h.raw()).reservations.map(r => r.status), [expected]);
+    assert.deepEqual(h.replies.map(r => r.operation), ['prepare', 'commit']);
+    assert.equal(h.owner.retainedResult().operation, 'commit');
+    assert.equal(report.localWriteCallbackCompleted, true);
+    assert.deepEqual([h.counts.funding, h.counts.grants, h.counts.handoffs, h.counts.executions], [1, pending ? 0 : 1, 0, 0]);
+    assert.equal(h.file.closeCalls, 0);
+    assert.equal(h.file.revoked, true);
+  });
+}
 check('one-grant-100-request-and-exact-replay-command-flow-joins-the-spending-file-close-owner', async () => {
   const h = appFixture(); await h.open(); const r = await h.startFunding(() => {
     for (let i = 1; i <= 100; i++) h.send(f.command('call.' + i, 'submitService', f.service(h.grant.grantId, 'request.' + i)));
     h.send(f.command('replay', 'submitService', f.service(h.grant.grantId)), f.command('close', 'close'));
   });
   assert.equal(r.status, 'CLOSED'); assert.equal(h.counts.funding, 1); assert.equal(h.counts.grants, 1); assert.equal(h.counts.executions, 100); assert.equal(h.counts.replays, 1);
+  assert.equal(r.fundingOutcomeUnknown, false); assert.equal(r.outputOutcomeUnknown, false);
   assert.equal(h.model.getGrant(h.grant.grantId).consumedUnits, 100); assert.equal(h.file.closeCalls, 1); assert.equal(h.file.databaseOpen, false);
   assert.equal(JSON.parse(h.raw()).reservations[0].status, 'SPENT'); assert.equal(r.nativeResourceCleanup, 'NOT_QUALIFIED'); assert.equal(r.serviceDelivery, 'NOT_ESTABLISHED');
 });
