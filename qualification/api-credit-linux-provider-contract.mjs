@@ -62,6 +62,27 @@ function providerWireFits(commands, origin, limits) {
       linuxProviderRequestHeadersFit(limits, origin.host, { Authorization: input.authorizationHeader, 'Content-Length': '0' }));
 }
 
+function providerControlFrames(activation, grantId, transactionHash) {
+  return {
+    startupReply: reply('startup', 'START', { status: 'LISTENING' }),
+    activationCommand: line(activation),
+    activationReply: reply(activation.id, 'ACTIVATE', { status: 'ADMITTED', grantId,
+      transactionHash, activation: 'EXPLICIT_LOCAL_OPERATOR', authority: 'NONE' }),
+    closeCommand: line({ version: 1, id: 'acceptance-close', operation: 'CLOSE', argument: null }),
+    closeReply: reply('acceptance-close', 'CLOSE', { status: 'CLOSED' }),
+  };
+}
+
+// All variable parts of these canonical frames are fixed-width ASCII.
+// Non-hex padding measures their size without selecting a record or grant.
+function projectedControlFrames() {
+  const width = 'x'.repeat(64);
+  return providerControlFrames({
+    version: 1, id: 'acceptance-activate', operation: 'ACTIVATE',
+    argument: { observerFileName: 'funding-observer-' + width + '.sqlite', recordKey: 'sha256:' + width },
+  }, 'grant_' + width, width);
+}
+
 function providerControlFits(plan, limits) {
   const input = [plan.activationCommand, plan.closeCommand].map(frame => Buffer.byteLength(frame));
   const output = [plan.startupReply, plan.activationReply, plan.closeReply].map(frame => Buffer.byteLength(frame));
@@ -118,7 +139,8 @@ export function requireLinuxCleanRunLimits(buyer, provider) {
 // provider must later fit decodeApiCreditRecoveryInspectionProfile. Leave
 // the full selection on that independent product decoder.
 function selectCompactProvider(providerProfile, buyer) {
-  const provider = requireCleanProvider(decodeIssuedProviderOperatorBootstrap(providerProfile));
+  const prepared = decodeIssuedProviderOperatorBootstrap(providerProfile);
+  const provider = requireCleanProvider(prepared);
   const origin = requireProviderPurchase(provider, buyer);
   const store = provider.serviceStore;
   const { allowedRoot, databasePath } = buyer.configuration.storeOptions;
@@ -130,23 +152,31 @@ function selectCompactProvider(providerProfile, buyer) {
     fail('RECOVERY_STORAGE');
   }
   requireLinuxCleanRunLimits(buyer, provider);
+  if (!providerControlFits(projectedControlFrames(), prepared.channelLimits)) fail('PROVIDER_CONTROL_LIMITS');
   return { provider, origin };
 }
 
 export function captureLinuxGrantSelection(input) {
   if (arguments.length !== 1) fail();
   const { buyer, providerProfile, originalFunding, inclusion } = captureApiCreditLinuxGrantInputs(input);
-  selectCompactProvider(providerProfile, buyer);
+  const { provider, origin } = selectCompactProvider(providerProfile, buyer);
+  // Minimum query size with a one-character ID and no proof bytes yet.
+  // RPC preparation checks the actual grant query and funding headers.
+  const query = canonicalJson({ queryVersion: 1, requestId: 'a', originalFunding });
+  if (!linuxProviderRequestHeadersFit(provider.transport.limits, origin.host, {
+    'Content-Length': '0', 'Original-Funding-Query': Buffer.from(query).toString('base64url'),
+    Authorization: 'ServiceCredit ',
+  })) fail('PROVIDER_WIRE_LIMITS');
   return F({ buyer, originalFunding, inclusion });
 }
 
-// The compact selection only has the four funding frames. Service headers
-// and the provider control channel still require the full selection.
+// RPC selection has the four funding frames. Service headers and the
+// actual activation command still require the full selection.
 export function captureLinuxRpcSelection(input) {
   if (arguments.length !== 1) fail();
   const { buyer, providerProfile, commands, inclusion, rpcCycle } = captureApiCreditLinuxRpcInputs(input);
   const { provider, origin } = selectCompactProvider(providerProfile, buyer);
-  if (!fundingWireFits(commands, origin, provider.transport.limits)) fail();
+  if (!fundingWireFits(commands, origin, provider.transport.limits)) fail('PROVIDER_WIRE_LIMITS');
   return F({ buyer, provider, commands, inclusion, rpcCycle });
 }
 
@@ -207,11 +237,7 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       custody, bound, checkpoint, receipt, payment: canonicalJson(payment), requirement: canonicalJson(requirements.accepts[0]) });
     const plan=F({
       journalReply:line({providerJournalSetupResultVersion:1,status:'INITIALIZED',exitCode:0,records:0,revision:0,authority:'NONE',physicalRelease:'NOT_ESTABLISHED',nativeAcceptance:'NOT_ESTABLISHED'}),
-      startupReply:reply('startup','START',{status:'LISTENING'}),
-      activationCommand:c.providerActivation+'\n',
-      activationReply:reply(activation.id,'ACTIVATE',{status:'ADMITTED',grantId,transactionHash:hashValue,activation:'EXPLICIT_LOCAL_OPERATOR',authority:'NONE'}),
-      closeCommand:line({version:1,id:'acceptance-close',operation:'CLOSE',argument:null}),
-      closeReply:reply('acceptance-close','CLOSE',{status:'CLOSED'}),
+      ...providerControlFrames(activation, grantId, hashValue),
     });
     stage='PROVIDER_CONTROL_LIMITS';
     if (!providerControlFits(plan, prepared.channelLimits)) fail();
