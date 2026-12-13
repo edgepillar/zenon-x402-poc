@@ -48,7 +48,9 @@ npm run test:linux-data
 The two test commands read the working tree. They do not start the product,
 open SQLite databases or establish Linux acceptance. For a clean checkout
 bound to an exact revision, use the [offline integration driver](scripts/test-offline-integration.sh)
-as described in the [Linux acceptance guide](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md).
+with its `all` mode. It checks the published observation and candidate
+imports before running both groups. The [integration guide](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#check-an-integration-revision-offline)
+describes revision and PR parent selection.
 
 ### Capacity checks and runtime dependencies
 

@@ -183,9 +183,84 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual(run.call_count, len(results) + 1)
                 self.assertEqual(report["nativeExecutions"], 0)
 
+    def integration_inputs(self):
+        common = dict(matchedInputs=252, attemptedInputs=252, sourceSetSha256="b" * 64,
+                      applicationProgramsExecuted=0, packageSourceFilesRead=0, filesWritten=0,
+                      productAcceptance="NOT_ESTABLISHED")
+        candidate = dict(common, status="CANDIDATE_INPUTS_MATCH", templateManifestSha256="c" * 64,
+                         templateCommit="a" * 40, sourceBaseline="a" * 40, publicationRefreshRequired=False)
+        published = dict(common, baselineStatus="BASELINE_INPUTS_MATCH", observationStatus="OBSERVATION_INPUTS_MATCH",
+                         sourceBaseline="e" * 40, observationCommit="a" * 40, profileSha256="c" * 64)
+        recovery = [dict(file=path, success=True, counts=dict(
+            tests=n, passed=n, failed=0, cancelled=0, skipped=0, todo=0)) for path, n in CHECKS["RECOVERY"].items()]
+        return [candidate, published, plan(), *recovery, transcript(), *(data(name) for name in CHECKS["SUITES"])]
+
+    def run_integration(self, rows, *, fail=None, trees=None):
+        main = CHECKS["main"]
+        environment = dict(SOURCE_REVISION="a" * 40, VERIFY_PR_PARENTS="true",
+                           PR_BASE_REVISION="1" * 40, PR_HEAD_REVISION="2" * 40)
+        tree = Mock(side_effect=trees, return_value="d" * 40)
+        run = Mock(side_effect=rows)
+        with (patch.object(sys, "argv", ["check", "--integration"]),
+              patch.dict(CHECKS["os"].environ, environment),
+              patch.object(sys, "stdout", io.StringIO()) as out,
+              patch.dict(main.__globals__, {"receipt": run, "selected_tree": tree})):
+            if fail:
+                with self.assertRaisesRegex(SystemExit, fail):
+                    main()
+                self.assertEqual(out.getvalue(), "")
+            else:
+                main()
+        return run, out.getvalue()
+
+    def test_integration_checks_the_selected_commit_and_runs_both_groups_once(self):
+        rows = self.integration_inputs()
+        run, output = self.run_integration(rows)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(commands[0][-2:], ("--check-candidate", "a" * 40))
+        self.assertEqual(commands[1], (*commands[0][:-2], "a" * 40))
+        self.assertEqual(len(commands), len(rows))
+        self.assertEqual(sum(cmd[-1].endswith("acceptance-exchange.behavior.py") for cmd in commands), 1)
+        result = json.loads(output)
+        self.assertEqual(result["scope"], "OFFLINE_INTEGRATION")
+        self.assertEqual(result["source"], dict(revision="a" * 40, tree="d" * 40, sourceBaseline="e" * 40,
+                         parents=["1" * 40, "2" * 40],
+                         observationSha256="c" * 64, sourceSetSha256="b" * 64, matchedInputs=252))
+        self.assertEqual(result["recovery"]["dataCases"], 341)
+        self.assertEqual(result["recovery"]["simulatedCases"], 87)
+        self.assertEqual(result["linux"]["dataCases"], 329)
+        self.assertNotIn("simulatedCases", result["linux"])
+        self.assertEqual(result["nativeExecutions"], 0)
+        self.assertEqual(result["productAcceptance"], "NOT_ESTABLISHED")
+
+    def test_integration_refuses_a_stale_observation_before_any_data_suite(self):
+        for index, change in (
+                (0, dict(templateCommit="f" * 40)), (0, dict(publicationRefreshRequired=True)),
+                (1, dict(observationCommit="f" * 40)), (1, dict(observationStatus="NOT_CHECKED")),
+                (1, dict(baselineStatus="SOURCE_DRIFT")), (1, dict(matchedInputs=251)),
+                (1, dict(sourceBaseline="HEAD")), (1, dict(filesWritten=1)), (1, dict(applicationProgramsExecuted=False)),
+                (1, dict(profileSha256="f" * 64)), (1, dict(sourceSetSha256="f" * 64))):
+            with self.subTest(index=index, change=change):
+                rows = self.integration_inputs()
+                rows[index].update(change)
+                run, _ = self.run_integration(rows, fail="source-observation failed")
+                self.assertEqual(run.call_count, index + 1)
+
+    def test_integration_stops_on_checkout_change_between_or_after_groups(self):
+        for boundary, expected in ((1, 3), (2, 4 + len(CHECKS["RECOVERY"])), (3, len(self.integration_inputs()))):
+            with self.subTest(boundary=boundary):
+                run, _ = self.run_integration(self.integration_inputs(), fail="source-tree failed",
+                                              trees=["d" * 40] * boundary + ["e" * 40])
+                self.assertEqual(run.call_count, expected)
+
+    def test_integration_withholds_recovery_if_the_last_linux_suite_fails(self):
+        rows = self.integration_inputs()
+        rows[-1]["passed"] = 0
+        self.run_integration(rows, fail="offer-refusal failed")
+
     def test_invalid_combinations_stop_before_any_suite(self):
         main = CHECKS["main"]
-        for args in (["--with-exchange"], ["--javascript-only", "--recovery-contracts"],
+        for args in (["--integration", "--with-exchange"], ["--with-exchange"], ["--javascript-only", "--recovery-contracts"],
                      ["--recovery-contracts", "--with-exchange", "extra"]):
             run = Mock()
             with self.subTest(args=args), patch.object(sys, "argv", ["check", *args]), \
