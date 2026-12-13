@@ -145,7 +145,7 @@ can also read its selected test file and the summary reporter.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 114 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 163 |
-| Service ledger, provider admission and execution recovery | 4 | 79 |
+| Service ledger, provider admission and execution recovery | 4 | 81 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 23 |
 | Funding intake, spending and buyer outcomes | 3 | 61 |
@@ -505,7 +505,7 @@ A second debit fails even when the counters still add up. Keep amounts as
 canonical decimal strings in the range 1 through 2^255 - 1, matching the
 wire validator.
 
-Writers verify the complete history on every transaction. When checking
+Writers verify the complete history on every write transaction. When checking
 the proposed write, the store reuses a result check only for the same frozen
 execution object and an equal cached result. The comparison table stays
 inside that transaction. Offer and grant changes use the same conditional
@@ -543,6 +543,16 @@ all earlier successes. Completion also hashes its input and the new linked
 result independently. The count excludes replay and other kinds of hashes.
 The store still reads and rewrites a single row. SQLite throughput remains
 unmeasured.
+
+After reopening that memory ledger the writer validates the full history
+once. Reading the 100 originals in reverse order takes 100 deferred
+transactions. Each reads and hashes the full row, including the checksum.
+For an unchanged row the writer parses the available results again but
+skips rebuilding the model and rechecking all result commitments. This
+removed 100 model restores and 10,000 result hashes from the lookup loop.
+The 100 reads leave the 25 available units, 100 consumed units and all
+original results unchanged. A peer change requires full validation before
+the writer can reuse the new revision.
 
 The clean transcript uses two batches of 50 metered requests. After the
 50th metered reply is matched, the runner leaves the next buyer command
