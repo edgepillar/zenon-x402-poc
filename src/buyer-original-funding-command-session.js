@@ -195,8 +195,7 @@ function createSession(configuration, recovery, apiCredit = false) {
           : ENCODE(command, result, limits.maxLineBytes);
         // Keep the validated operation outcome even if the output callback
         // rejects or close interrupts it. Still attempt the one original reply.
-        fundingUnknown ||= command.operation === 'submitFunding'
-          && (/UNKNOWN/.test(data(result, 'phase')) || /UNKNOWN/.test(data(result, 'fundingIntakeStatus')));
+        fundingUnknown ||= command.operation === 'submitFunding' && !knownIntakeOutcome(result);
         recoveryUnknown ||= (command.operation === 'readRecoveryState' || command.operation === 'reconcileOriginal')
           && data(result, 'reconciliationRequired') === true;
         unresolvedOperation = null;
@@ -249,6 +248,14 @@ function createSession(configuration, recovery, apiCredit = false) {
       return retained;
     }),
   });
+}
+// The wire codec accepts bounded labels. Only matching terminal pairs from
+// the original funding submission contract resolve the intake observation.
+function knownIntakeOutcome(result) {
+  const phase = data(result, 'phase'), status = data(result, 'fundingIntakeStatus');
+  return (phase === 'FUNDING_INTAKE_BOUND' && status === 'BOUND')
+    || (phase === 'FUNDING_INTAKE_REJECTED' && status === 'PAYMENT_REJECTED')
+    || (phase === 'FUNDING_INTAKE_CONFLICT' && status === 'PAYMENT_CONFLICT');
 }
 function fields(value, names) {
   if (value === null || typeof value !== 'object' || PROXY(value) || PROTO(value) !== Object.prototype
