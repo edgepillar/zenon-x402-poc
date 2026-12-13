@@ -34,7 +34,7 @@ RECOVERY = {
     "test/service-credit-execution-recovery.test.mjs": 23,
     "test/service-credit-execution-preparation-transaction.test.mjs": 8,
     "test/zenon-funding-intake-official-read.test.mjs": 18,
-    "test/original-funding-spending-inspection-transaction.test.mjs": 17,
+    "test/original-funding-spending-inspection-transaction.test.mjs": 22,
     "test/buyer-command-outcome.test.mjs": 21,
     "test/service-credit-execution-preparation-owner.test.mjs": 15,
     "test/funding-spv-commitment-expectations.test.js": 71,

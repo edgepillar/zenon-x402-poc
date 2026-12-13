@@ -148,7 +148,7 @@ can also read its selected test file and the summary reporter.
 | Service ledger, provider admission and execution recovery | 4 | 79 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 23 |
-| Funding intake, spending and buyer outcomes | 3 | 56 |
+| Funding intake, spending and buyer outcomes | 3 | 61 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
 
 The command checks each Node summary against its file name and minimum
@@ -766,9 +766,15 @@ The [memory test](../qualification/api-credit-linux-signer.behavior.mjs)
 for one spend and 100 owner guards checks 100 transactions
 and 100 fresh reads of each table. It does not run the service commands or
 measure SQLite throughput. The writer discards this history on close.
-Across skipped revisions it checks the observed reservation prefix, spend
-days and minimum number of changes. It cannot reconstruct intermediate
-commits or establish continuity across independent opens.
+Fresh writer and inspection connections check reservation order, revision
+count and the last observation day against the events possible from an empty
+budget. Across skipped revisions a writer also preserves its confirmed prefix.
+Extra revisions require room for UNKNOWN observations, possibly before a
+new spend. A spend already confirmed by this writer cannot explain another
+revision. Advancing beyond the dated events requires an UNKNOWN observation
+on the last day. Inconsistent histories are refused without repair. These
+checks cannot reconstruct intermediate commits or establish continuity
+across independent opens.
 
 Four current-owner guards bracket two complete spending loads and one retained
 signer read through the actual same-owned signer/age protocol. That read also

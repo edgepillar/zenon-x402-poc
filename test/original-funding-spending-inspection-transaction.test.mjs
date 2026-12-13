@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { requireOriginalFundingSpendingFileCapacity } from '../src/original-funding-spending-file-profile.js';
 import { createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
 import {
-  spendingInspectionFixture as fixture, files, spendingStore, spendingFileOwner,
+  spendingInspectionFixture as fixture, spendingBudgetFixture, files, spendingStore, spendingFileOwner,
 } from '../qualification/original-funding-spending-inspection.fixture.mjs';
 
 for (const writable of [false, true]) {
@@ -222,6 +222,142 @@ test('a revision gap must cover each newly visible reservation and observation',
     assert.throws(() => writer.load(policy.accountId), { message: 'ORIGINAL_SPENDING_SQLITE_STORE_UNAVAILABLE' });
     assert.equal(writer.snapshot().lastRevision, 1);
   } finally { writer.close(); }
+});
+
+function observe(policy, initial, id, status, day) {
+  let raw = initial;
+  const owner = createOriginalFundingSpendingReservations(policy, {
+    load: () => raw,
+    compareAndSwap(account, expected, proposed) {
+      assert.equal(account, policy.accountId);
+      assert.equal(expected, raw);
+      return raw = proposed;
+    },
+  });
+  const row = JSON.parse(initial).reservations.find(r => r.paymentId === id);
+  try { owner.observe(id, row.originalDigest, status, day); }
+  finally { owner.close(); }
+  return raw;
+}
+
+test('only a repeated UNKNOWN can advance a revision without a visible row change', () => {
+  const f = spendingBudgetFixture();
+  const { policy } = f.existing;
+  const { reserved, unknown } = journal(policy, 'first');
+  const spent = observe(policy, unknown, 'first', 'SPENT', 3);
+  for (const raw of [reserved, spent]) {
+    f.setState(raw);
+    const writer = f.openWriter(f.database, f.existing);
+    try {
+      const state = JSON.parse(raw);
+      const extra = JSON.stringify({ ...state, revision: state.revision + 1 });
+      f.statements.length = 0;
+      assert.throws(() => writer.compareAndSwap(policy.accountId, raw, extra),
+        { message: 'ORIGINAL_FUNDING_SPENDING_NO_OBSERVATION' });
+      assert.deepEqual(f.statements, []);
+      assert.equal(writer.compareAndSwap(policy.accountId, raw, raw), raw);
+      assert.equal(writer.load(policy.accountId), raw);
+    } finally { writer.close(); }
+  }
+});
+
+test('a fresh spending connection needs enough events in day order for the retained rows', () => {
+  for (const inspection of [false, true]) {
+    const f = fixture(true);
+    const first = journal(f.existing.policy, 'first');
+    const reserved = JSON.parse(first.reserved);
+    const unknown = JSON.parse(first.unknown);
+    const pair = JSON.parse(journal(f.existing.policy, 'second', first.unknown).reserved);
+    f.port.queryOnly = inspection ? 1 : 0;
+    for (const state of [
+      { ...unknown, revision: 1 },
+      { ...reserved, revision: 3 },
+      { ...reserved, lastDay: 2 },
+      { ...pair, reservations: [...pair.reservations].reverse() },
+    ]) {
+      f.setState(JSON.stringify(state));
+      assert.throws(() => inspection
+        ? spendingStore.openOriginalFundingSpendingInspectionSqliteStore(f.database, f.existing, 'GRANT_RECOVERY_V1')
+        : f.openWriter(f.database, f.existing), { message: 'ORIGINAL_SPENDING_SQLITE_OPEN_REFUSED' });
+      assert.deepEqual(f.statements.slice(-2), [inspection ? 'BEGIN' : 'BEGIN IMMEDIATE', 'ROLLBACK']);
+    }
+  }
+});
+
+test('a previous spend cannot explain extra revisions before a new reservation', () => {
+  const f = spendingBudgetFixture();
+  const { policy } = f.existing;
+  const first = journal(policy, 'first');
+  const direct = observe(policy, first.reserved, 'first', 'SPENT', 2);
+  const recovered = observe(policy, first.unknown, 'first', 'SPENT', 2);
+  const later = journal(policy, 'second', recovered).reserved;
+  f.setState(direct);
+  const writer = f.openWriter(f.database, f.existing);
+  try {
+    // A fresh reader could account for revision 4 via UNKNOWN before SPENT.
+    // This writer already saw SPENT at revision 2, leaving only the append.
+    f.setState(later);
+    assert.throws(() => writer.load(policy.accountId), { message: 'ORIGINAL_SPENDING_SQLITE_STORE_UNAVAILABLE' });
+    assert.deepEqual(f.statements.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+    assert.equal(writer.snapshot().lastRevision, 2);
+    assert.equal(writer.snapshot().held, true);
+  } finally { writer.close(); }
+  const fresh = f.openWriter(f.database, f.existing);
+  try { assert.equal(fresh.load(policy.accountId), later); }
+  finally { fresh.close(); }
+});
+
+test('a later day needs a spare observation when the only UNKNOWN was already seen', () => {
+  const f = spendingBudgetFixture();
+  const { policy } = f.existing;
+  const first = journal(policy, 'first');
+  const next = journal(policy, 'second', first.unknown).reserved;
+  const spent = observe(policy, next, 'second', 'SPENT', 4);
+  const repeated = observe(policy, spent, 'first', 'UNKNOWN', 5);
+  for (const valid of [false, true]) {
+    f.setState(first.unknown);
+    const writer = f.openWriter(f.database, f.existing);
+    try {
+      f.setState(valid ? repeated : JSON.stringify({ ...JSON.parse(spent), lastDay: 5 }));
+      if (!valid) {
+        assert.throws(() => writer.load(policy.accountId), { message: 'ORIGINAL_SPENDING_SQLITE_STORE_UNAVAILABLE' });
+        assert.equal(writer.snapshot().held, true);
+        continue;
+      }
+      assert.equal(writer.load(policy.accountId), repeated);
+      const owner = createOriginalFundingSpendingReservations(policy, writer);
+      try {
+        assert.equal(owner.inspect(5).dailyExposure, '1');
+        owner.observe('first', 'sha256:' + 'a'.repeat(64), 'UNKNOWN', 5);
+        assert.equal(owner.inspect(5).revision, 6);
+      } finally { owner.close(); }
+    } finally { writer.close(); }
+  }
+});
+
+test('a competing journal loses the reservation and reopening preserves unresolved exposure', () => {
+  const f = fixture(true);
+  const { policy } = f.existing;
+  const writer = f.openWriter(f.database, f.existing);
+  const a = createOriginalFundingSpendingReservations(policy, writer);
+  const b = createOriginalFundingSpendingReservations(policy, writer);
+  const input = id => ({ paymentId: id, originalDigest: 'sha256:' + id.repeat(64), network: policy.network,
+    asset: policy.asset, recipient: policy.recipients[0], amount: '1' });
+  try {
+    a.reserveSingleOriginal(input('a'), 1);
+    assert.throws(() => b.reserveSingleOriginal(input('b'), 1), { message: 'ORIGINAL_FUNDING_SPENDING_CONFLICT' });
+    assert.ok(b.snapshot().held);
+    a.observe('a', input('a').originalDigest, 'UNKNOWN', 2);
+  } finally { a.close(); b.close(); writer.close(); }
+  const peer = f.openWriter(f.database, f.existing);
+  const reopened = createOriginalFundingSpendingReservations(policy, peer);
+  try {
+    const view = reopened.inspect(3);
+    assert.deepEqual([view.revision, view.records, view.totalExposure, view.dailyExposure], [2, 1, '1', '1']);
+    assert.throws(() => reopened.reserveSingleOriginal(input('b'), 3),
+      { message: 'ORIGINAL_FUNDING_SPENDING_UNRESOLVED_ORIGINAL' });
+    assert.equal(peer.snapshot().lastRevision, 2);
+  } finally { reopened.close(); peer.close(); }
 });
 
 test('an ambiguous write commit leaves the last acknowledged budget revision intact', () => {

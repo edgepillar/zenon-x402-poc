@@ -52,30 +52,48 @@ function intentDigest(validatedResult) {
   return recordDigest(JSON.stringify(intent));
 }
 
-// Several valid commits by another handle can separate our reads. Require
-// the observed prefix and enough revisions for the visible changes. Repeated
-// UNKNOWN observations can advance the day without changing a row.
-function checkSkippedHistory(previous, next) {
+// Check which journal events could account for the revisions since the last
+// confirmed read, or since the empty budget on a fresh connection.
+function checkObservedHistory(previous, next) {
   check(next.lastDay >= previous.lastDay && next.reservations.length >= previous.reservations.length);
-  let changes = 0, earliest = previous.lastDay;
+  const revisions = next.revision - previous.revision;
+  let changes = 0, earliest = previous.lastDay, latest = previous.lastDay;
+  let canRepeatUnknown = false, retainedUnknown = false;
   for (const [i, row] of next.reservations.entries()) {
     const old = previous.reservations[i];
     if (old === undefined) {
       check(row.reservedDay >= earliest);
       earliest = row.reservedDay;
-      changes += row.status === 'RESERVED' ? 1 : 2;
+      latest = Math.max(latest, row.reservedDay);
+      changes++;
     } else {
       for (const key of ['paymentId', 'originalDigest', 'network', 'asset', 'recipient', 'amount', 'reservedDay']) {
         check(row[key] === old[key]);
       }
-      if (old.status === 'SPENT') check(row.status === 'SPENT' && row.spentDay === old.spentDay);
-      if (old.status === row.status) continue;
-      check(row.status !== 'RESERVED');
+      if (old.status === 'SPENT') {
+        check(row.status === 'SPENT' && row.spentDay === old.spentDay);
+        continue;
+      }
+      if (old.status === 'UNKNOWN') check(row.status !== 'RESERVED');
+    }
+    if (row.status === 'RESERVED') continue;
+    // Extra UNKNOWN observations can precede a newly recorded spend.
+    canRepeatUnknown = true;
+    if (row.status === 'SPENT') {
+      check(row.spentDay >= previous.lastDay);
+      latest = Math.max(latest, row.spentDay);
+      changes++;
+    } else if (old?.status === 'UNKNOWN') {
+      retainedUnknown = true;
+    } else {
+      // The first UNKNOWN has no stored date and can fall on the last day.
+      latest = next.lastDay;
       changes++;
     }
-    if (row.status === 'SPENT') check(row.spentDay >= previous.lastDay);
   }
-  check(changes <= next.revision - previous.revision);
+  check(changes <= revisions && (changes === revisions || canRepeatUnknown));
+  // Advancing beyond every required event needs a separate observation.
+  check(latest === next.lastDay || (retainedUnknown && changes < revisions));
 }
 
 /** Borrow a dedicated, already configured connection. The caller owns physical
@@ -178,9 +196,11 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
     const state = adjacent ? requireOriginalFundingSpendingStateTransition(confirmedBudget, raw, policy)
       : inspectOriginalFundingSpendingState(raw, policy);
     check(r.revision === state.revision);
-    if (changed && !adjacent) {
+    if (lastRevision === null && raw !== null) {
+      checkObservedHistory({ revision: 0, lastDay: 0, reservations: [] }, state);
+    } else if (changed && !adjacent) {
       check(state.revision > lastRevision);
-      checkSkippedHistory(inspectOriginalFundingSpendingState(confirmedBudget, policy), state);
+      checkObservedHistory(inspectOriginalFundingSpendingState(confirmedBudget, policy), state);
     }
     requireOriginalFundingSpendingSqliteOwnership(token, { version: 1, storeId: m.store_id, accountId: policy.accountId,
       ownerId: m.owner_id, epoch: m.owner_epoch, minimumRevision: state.revision }, policy);

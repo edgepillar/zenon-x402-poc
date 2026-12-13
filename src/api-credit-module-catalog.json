@@ -2709,8 +2709,8 @@
     },
     {
       "path": "src/original-funding-spending-reservations.js",
-      "bytes": 13833,
-      "sha256": "f9c009cdb9c5ccdc2e0934c91ef609cf9dd250d697ac308b4b0e6480b4cf7dad",
+      "bytes": 14083,
+      "sha256": "9a0a62c9486dca438cb73d88f29860bccf5c42715a94b9d34b1f3ebdd13867af",
       "format": "module"
     },
     {
@@ -2721,8 +2721,8 @@
     },
     {
       "path": "src/original-funding-spending-sqlite-store.js",
-      "bytes": 22638,
-      "sha256": "f70a276791284ae470c87924d441d034c3b7640d3de662eaa454c9b5e272b905",
+      "bytes": 23463,
+      "sha256": "f2ed2ba3ad4dea5ec10f4262ce8264c63a6d49686587edeb3fa55b8ff60811eb",
       "format": "module"
     },
     {

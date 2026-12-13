@@ -216,6 +216,9 @@ export function requireOriginalFundingSpendingStateTransition(expected, proposed
       if (item.status === 'SPENT' && item.spentDay !== b.lastDay) fail('SPENT_DAY');
     }
     if (changed > 1) fail('BATCH_TRANSITION');
+    // Only a repeated UNKNOWN commits without a visible row change.
+    // Repeating SPENT returns the old state without advancing the revision.
+    if (changed === 0 && !a.reservations.some(row => row.status === 'UNKNOWN')) fail('NO_OBSERVATION');
   }
   return spendingStateSnapshot(b, policy);
 }
