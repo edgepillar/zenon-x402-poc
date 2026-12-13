@@ -85,19 +85,57 @@ function minimumProviderStateBytes(model, { requests, executionSetup, service, s
   return minimum;
 }
 
+function grantChallenge(purchase, resourceUrl) {
+  const { offer, terms, selection, authorityProfile } = purchase;
+  const deriveFundingTerms = createFixedZenonFundingPolicy({ offer, selection, terms });
+  const { challenge } = captureZenonFundingResourceConfiguration({
+    offer, selection, resourceUrl, authorityProfile, deriveFundingTerms,
+  });
+  return { challenge, deriveFundingTerms };
+}
+
+// Pre-assembly projection only. The inclusion commitment uses the selected
+// position and satisfied policy, independent of later confirmation counts.
+// The declared record stays inside the disposable model. Native preflight
+// must still use the independently verified observer request below.
+export async function projectCleanGrant(purchase, resourceUrl, nowMs, originalFunding, inclusion, workload) {
+  const { offer, authorityProfile, selection } = purchase;
+  const context = grantChallenge(purchase, resourceUrl);
+  const target = deriveZenonFundingObserverTarget({
+    offer, challenge: context.challenge, authorityProfile, resourceUrl,
+    transactionHash: inclusion.transactionHash, payer: selection.holderId,
+  });
+  const { providerId, serviceId, resourceId, scheme, paymentFlow, settlement, ...payment } = target;
+  const { chainProfile, confirmationPolicy, verifierVersion } = authorityProfile;
+  const record = {
+    ...payment, evidenceVersion: 1, evidenceType: 'zenon-authenticated-funding-evidence',
+    authorityProfileId: authorityProfile.profileId, authorityProfileVersion: authorityProfile.profileVersion,
+    authorityRecordDigest: authorityProfile.recordDigest, verifierVersion, chainProfile, confirmationPolicy,
+    inclusionEvidence: { state: 'MOMENTUM_INCLUDED', transactionHash: inclusion.transactionHash,
+      momentumHeight: inclusion.momentumHeight, momentumHash: inclusion.momentumHash,
+      observedConfirmations: confirmationPolicy.minimumConfirmations },
+  };
+  return modelGrant({ purchase, resourceUrl, nowMs, originalFunding, workload,
+    context, transactionId: target.transactionId, record });
+}
+
+export async function predictFixtureGrantIdentity(selection, purchase, resourceUrl, nowMs, originalFunding, workload) {
+  requireThat(canonicalJson(purchase.authorityProfile) === canonicalJson(selection.authorityProfile));
+  return modelGrant({ purchase, resourceUrl, nowMs, originalFunding, workload,
+    context: grantChallenge(purchase, resourceUrl), transactionId: selection.transactionId,
+    record: selection.attestation.request.unsignedFundingEvidence });
+}
+
 // The disposable model applies the provider's unit-cost policy and has no
 // transport. Only the expected grant and capacity metadata are returned.
-export async function predictFixtureGrantIdentity(selection, purchase, resourceUrl, nowMs, originalFunding, workload) {
+async function modelGrant({ purchase, resourceUrl, nowMs, originalFunding, workload,
+  context, transactionId, record: recordInput }) {
   requireThat(revision(nowMs));
-  const { offer, terms, authorityProfile } = purchase;
-  requireThat(canonicalJson(authorityProfile) === canonicalJson(selection.authorityProfile));
-  const deriveFundingTerms = createFixedZenonFundingPolicy({ offer, selection: purchase.selection, terms });
-  const { challenge } = captureZenonFundingResourceConfiguration({ offer, selection: purchase.selection,
-    resourceUrl, authorityProfile, deriveFundingTerms });
+  const { offer, authorityProfile } = purchase;
+  const { challenge, deriveFundingTerms } = context;
   const { verifiedRecord } = captureVerifiedZenonIssuedFunding({
-    verifiedRecord: selection.attestation.request.unsignedFundingEvidence,
-    offer, challenge, authorityProfile, resourceUrl,
-    transactionHash: selection.transactionId.slice('zenontx:'.length), payer: purchase.selection.holderId,
+    verifiedRecord: recordInput, offer, challenge, authorityProfile, resourceUrl,
+    transactionHash: transactionId.slice('zenontx:'.length), payer: purchase.selection.holderId,
   });
   const now = () => nowMs;
   const store = new InMemoryServiceCreditModel({ now, deriveCost: () => 1 });
@@ -112,6 +150,9 @@ export async function predictFixtureGrantIdentity(selection, purchase, resourceU
   const { record } = store.readOriginalFundingGrant(originalFunding);
   if (record === null || record.grantId !== grant.grantId || record.activationId !== grant.activationId) {
     throw new TypeError('FIXTURE_ORIGINAL_GRANT_MISMATCH');
+  }
+  if (workload?.requests.some(request => request.grantId !== grant.grantId)) {
+    throw new TypeError('SELECTED_GRANT_MISMATCH');
   }
   return { grantId: grant.grantId,
     ...(workload === undefined ? {} : { minimumProviderStateBytes: minimumProviderStateBytes(store, workload) }) };

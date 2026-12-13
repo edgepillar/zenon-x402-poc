@@ -11,7 +11,7 @@ import { createZenonUserSendObservationInput } from '../src/zenon/transaction-pl
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { buyerTranscriptSelection } from './api-credit-linux-acceptance.behavior.mjs';
 import { buildApiCreditLinuxBuyerTranscript } from './api-credit-linux-acceptance-contract.mjs';
-import { prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
+import { planLinuxCleanGrant, prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
@@ -200,6 +200,10 @@ export async function rpcPreparationFixture() {
  return { ...data, compact };
 }
 
+// Independent expectation from the declared observer fixture at height 104.
+// Keep the invalid DATA signature bytes unchanged. No proof is generated.
+const CLEAN_GRANT = 'grant_49c00713996b80a09b0a9f427eb98cf3e877d6449c531d1bc84e88a5d7296d70';
+
 async function cleanFixtureInputs(compact) {
  const full = await fixture();
  const { commands, runReplies, ...profiles } = full;
@@ -207,7 +211,26 @@ async function cleanFixtureInputs(compact) {
  assert.ok(commands.startsWith(compact.fundingCommands));
  assert.ok(runReplies.startsWith(buyer.fundingReplies));
  assert.equal(buyer.runProfile, compact.runProfile);
- return { ...profiles, ...buyer, inclusion: compact.inclusion, rpcCycle: compact.rpcCycle };
+ const selection = { ...profiles, ...buyer, inclusion: compact.inclusion, rpcCycle: compact.rpcCycle };
+ const frames = buyer.fundingCommands.trimEnd().split('\n').map(JSON.parse);
+ frames[3].input.selectedGrantId = CLEAN_GRANT;
+ selection.fundingCommands = frames.map(frame => canonicalJson(frame) + '\n').join('');
+ const originals = JSON.parse(buyer.serviceOriginals);
+ for (const original of originals) {
+  const proof = JSON.parse(Buffer.from(original.authorizationHeader.slice('ServiceCredit '.length), 'base64url'));
+  proof.grantId = CLEAN_GRANT;
+  original.authorizationHeader = 'ServiceCredit ' + Buffer.from(JSON.stringify(proof)).toString('base64url');
+  original.originalRequestJson = JSON.stringify({ ...JSON.parse(original.originalRequestJson), grantId: CLEAN_GRANT });
+ }
+ selection.serviceOriginals = canonicalJson(originals);
+ edit(selection, 'recoveryProfile', recovery => {
+  recovery.selection = frames[3].input;
+  recovery.payerOptions.selectedGrantId = CLEAN_GRANT;
+  recovery.requestKey.grantId = CLEAN_GRANT;
+  recovery.authorizationHeader = originals[0].authorizationHeader;
+ });
+ selection.recoveryReply = canonicalJson({ ...JSON.parse(buyer.recoveryReply), grantId: CLEAN_GRANT }) + '\n';
+ return selection;
 }
 
 check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-retained-original', async () => {
@@ -227,10 +250,22 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
  assert.deepEqual(prepared.expectedRpcCalls, observed.expectedRpcCalls);
  assert.deepEqual(Object.keys(prepared).sort(), ['expectedRpcCalls', 'fixturePins', 'rpcFixture']);
  const inputs = await cleanFixtureInputs(compact);
+ const { fundingCommands, fundingReplies, serviceOriginals, rpcCycle, inclusion: position, ...profiles } = inputs;
+ assert.equal(rpcCycle, compact.rpcCycle);
+ const originalFunding = JSON.parse(commands[1].input.originalGrantQueryProfile).originalFunding;
+ const initial = { runProfile: inputs.runProfile, providerProfile: inputs.providerProfile,
+  originalFunding: canonicalJson(originalFunding), inclusion: position };
+ assert.deepEqual(await planLinuxCleanGrant(initial), {
+  predictedGrantId: CLEAN_GRANT, authority: 'NONE', grantActivation: 'NOT_ESTABLISHED',
+ });
+ const moved = { ...inclusion, momentumHeight: inclusion.momentumHeight + 1 };
+ assert.notEqual((await planLinuxCleanGrant({ ...initial, inclusion: canonicalJson(moved) })).predictedGrantId, CLEAN_GRANT);
+ await assert.rejects(planLinuxCleanGrant({ ...initial, originalFunding: canonicalJson({ ...originalFunding,
+  paymentIntentDigest: 'sha256:' + '0'.repeat(64) }) }));
  const assembled = await prepareLinuxCleanFixtures(inputs);
- const original = await fixture();
- const built = buildApiCreditLinuxBuyerTranscript(buyerTranscriptSelection(original));
- const retained = { ...original, recoveryReply: inputs.recoveryReply,
+ const built = buildApiCreditLinuxBuyerTranscript({ runProfile: inputs.runProfile, fundingCommands, fundingReplies,
+  serviceOriginals, recoveryProfile: inputs.recoveryProfile, recoveryReply: inputs.recoveryReply });
+ const retained = { ...profiles,
   commands: built.commands, runReplies: built.runReplies, rpcFixture: rpc };
  const fixturePins = {};
  for (const [name, text] of Object.entries(retained)) {
@@ -299,6 +334,26 @@ check('linux-clean-rpc-selection-refuses-wrong-ports-and-unused-or-reordered-rea
  await checkFundingAgreement(compact, buyer.configuration.serviceOptions.deadlineMs);
  await checkProviderAgreement(compact, provider);
  const inputs = await cleanFixtureInputs(compact);
+ // The prior fixture has consistent buyer, service and recovery IDs from
+ // another purchase. The common ID alone cannot select this grant.
+ const stale = await fixture();
+ const { commands: oldFrames, runReplies: oldReplies, ...oldProfiles } = stale;
+ assert.ok(oldFrames.startsWith(compact.fundingCommands));
+ assert.ok(oldReplies.startsWith(inputs.fundingReplies));
+ assert.equal(capture(stale).summary.status, 'PREFLIGHT_PASS');
+ await assert.rejects(prepareLinuxCleanFixtures({ ...oldProfiles, ...buyerTranscriptSelection(stale),
+  inclusion: compact.inclusion, rpcCycle: compact.rpcCycle }), /SELECTED_GRANT_MISMATCH/u);
+ // Measured on the same request set using the observer prediction path.
+ const withCapacity = bytes => {
+  const limited = { ...inputs };
+  edit(limited, 'providerProfile', p => { p.serviceStore.maxStateBytes = bytes; });
+  for (const key of ['recoveryProfile', 'ledgerProfile']) {
+   edit(limited, key, p => { p.backendOptions.limits.maxStateBytes = bytes; });
+  }
+  return limited;
+ };
+ await prepareLinuxCleanFixtures(withCapacity(169239));
+ await assert.rejects(prepareLinuxCleanFixtures(withCapacity(169238)), /FIXTURE_PROVIDER_STATE_CAPACITY/u);
  const otherActivation = JSON.parse(inputs.providerActivation);
  otherActivation.argument.observerFileName = 'funding-observer-' + '0'.repeat(64) + '.sqlite';
  for (const change of [

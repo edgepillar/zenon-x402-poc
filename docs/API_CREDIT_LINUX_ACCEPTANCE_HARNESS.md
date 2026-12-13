@@ -716,6 +716,36 @@ The funding snapshot pairs an exact payment hash and grant ID with the
 offer version from the same revision. It reports historical terms only.
 It cannot renew credit or confirm delivery.
 
+## Plan the clean grant before preparing service requests
+
+Use the four reviewed inputs below to predict the grant ID before choosing
+the handoff, recovery record and 100 service originals. This offline mode
+uses a disposable in-memory model. It requires no service proofs, payment
+bytes, credential or attestation. Keep the selection and result private.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src --allow-fs-read=qualification \
+  qualification/api-credit-linux-acceptance-preflight.mjs --plan-clean-grant \
+  < "$SPV_TASK_SCRATCH/grant-selection.private.json"
+```
+
+Supply a canonical JSON object with exactly four string fields.
+
+| Field | Reviewed input |
+| --- | --- |
+| `runProfile` | The same V3 loopback buyer profile used for preparation |
+| `providerProfile` | The matching V3 FRESH provider with JOURNAL_ONLY |
+| `originalFunding` | The canonical original funding identity from the reviewed grant lookup, without the proof |
+| `inclusion` | The same canonical transaction hash, Momentum height and Momentum hash object used in RPC preparation |
+
+A `CLEAN_GRANT_PROJECTED` response supplies `predictedGrantId` for independent comparison.
+The projection uses the purchase terms, the declared position and the
+policy threshold. It checks the local clock and reads back the grant by
+the complete original funding identity. It cannot establish that the
+transaction was included, the threshold was reached or a grant was issued.
+Any change of position requires a new comparison. Keep the original inputs
+unchanged. Never substitute a projected value into a signed request.
+
 ## Prepare the buyer transcript
 
 The preparation flag assembles declared data only. It does not load a wallet,
@@ -802,7 +832,12 @@ Use this option for a stable read cycle when all public selections are
 available. It builds both transcripts from the same four funding frames
 and buyer profile. It checks the ledger, spending, signer, provider,
 activation and refusal selections against the resulting buyer transcript
-before returning any output. Keep the input and output private.
+before returning any output. It independently recalculates the selected
+grant ID and checks whether the provider can hold the projected state for
+all 100 requests. This checks the serialized model against the configured
+state limit. Physical disk use and SQLite behavior require a separate run.
+A mismatch or insufficient capacity stops preparation without rewriting
+any input. Keep the input and output private.
 
 ```sh
 node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src --allow-fs-read=qualification \

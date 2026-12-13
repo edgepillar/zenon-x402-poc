@@ -63,6 +63,27 @@ function captureTexts(input, names, caps) {
   return texts;
 }
 
+function captureInclusion(text) {
+  const position = json(text, 4096);
+  shape(position, ['transactionHash', 'momentumHeight', 'momentumHash']);
+  return position;
+}
+
+// The original funding identity is available before handoff or service proofs.
+export function captureApiCreditLinuxGrantInputs(input) {
+  if (arguments.length !== 1) fail();
+  const { runProfile, providerProfile, originalFunding, inclusion } = captureTexts(input,
+    ['runProfile', 'providerProfile', 'originalFunding', 'inclusion'], [CAPS[0], 256 * 1024, 65536, 4096]);
+  const bootstrap = decodeNonDpApiCreditOperatorBootstrap(runProfile);
+  try {
+    if (bootstrap.operatorBootstrapVersion !== 3) fail();
+    return F({ buyer: json(runProfile, CAPS[0]), providerProfile,
+      originalFunding: json(originalFunding, 65536), inclusion: captureInclusion(inclusion) });
+  } finally {
+    bootstrap.release();
+  }
+}
+
 // Use the same funding frames as the buyer transcript. The service proofs
 // and recovery reply are unnecessary when preparing the synthetic RPC reads.
 export function captureApiCreditLinuxRpcInputs(input) {
@@ -70,8 +91,7 @@ export function captureApiCreditLinuxRpcInputs(input) {
   const { runProfile, providerProfile, fundingCommands, inclusion, rpcCycle } = captureTexts(input,
     ['runProfile', 'providerProfile', 'fundingCommands', 'inclusion', 'rpcCycle'],
     [CAPS[0], 256 * 1024, CAPS[1], 4096, 4 * 1024 * 1024]);
-  const position = json(inclusion, 4096);
-  shape(position, ['transactionHash', 'momentumHeight', 'momentumHash']);
+  const position = captureInclusion(inclusion);
   const bootstrap = decodeNonDpApiCreditOperatorBootstrap(runProfile);
   try {
     const { maxInputBytes, maxLineBytes } = bootstrap.limits;
