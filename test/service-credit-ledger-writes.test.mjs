@@ -184,6 +184,29 @@ test('100 durable calls validate each read and each changed ledger once, includi
   assert.deepEqual(calls, { now: 300, price: 100 });
 });
 
+test('encoding reuse stops at an independently copied request even with identical fields', t => {
+  const { store, runInput, prepare } = durableStore(t, 654n);
+  const revision = completeLive(store, 1, runInput('first'), 'first');
+  const original = InMemoryServiceCreditModel.prototype.exportState;
+  let copied = false;
+  const exporter = t.mock.method(InMemoryServiceCreditModel.prototype, 'exportState', function () {
+    const state = original.call(this);
+    if (copied || state.requests.length !== 2) return state;
+    copied = true;
+    const [first, next] = state.requests;
+    return Object.freeze({ ...state, requests: Object.freeze([Object.freeze({ ...first }), next]) });
+  });
+  try {
+    const start = encodings.requests;
+    assert.equal(prepare(revision, 'next').disposition, 'APPLIED');
+    assert.ok(copied);
+    // One row read, then two independent rows written.
+    assert.equal(encodings.requests - start, 3);
+  } finally { exporter.mock.restore(); }
+  const { grantId, requestId } = runInput('first').request;
+  assert.equal(store.getRequest({ grantId, requestId }).cachedResult.resultCode, 'first');
+});
+
 test('a retained execution cannot authorize a changed cached result in the proposed write', t => {
   const { store, trace, prepare } = durableStore(t, 285n);
   const first = prepare(1, 'middle');

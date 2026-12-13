@@ -107,12 +107,15 @@ for each replacement. The count excludes ledger fields, hashing and
 transactions without a change. It does not measure elapsed time.
 
 The separate `requestEncodings` count covers the ledger's request records.
-The model exports new objects even when a prior request is unchanged.
+The model replaces a frozen request row on each transition. Exports of
+that model can share unchanged rows, including their frozen results.
+Operation receipts remain separate copies. Each restore rebuilds and
+validates every row independently from the supplied data.
 Within a single update the writer compares each exported request against
-the validated read in grant and request order. Only a complete match,
-including its state and cached result, can reuse the earlier JSON. An
-insertion can move a row without changing its contents. A new transaction
-always encodes the current rows again.
+the validated read in grant and request order. Only the same immutable
+row can reuse the earlier JSON. An insertion can move a row without
+changing it. A copy with identical fields is encoded independently.
+Each new write transaction encodes the current rows again.
 
 For original *k*, preparation encodes *k - 1* prior requests and one
 insertion. A normal fence reads *k* requests and retains the ledger.
@@ -141,8 +144,8 @@ can also read its selected test file and the summary reporter.
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 114 |
-| Service credit model, grant isolation, replay and reconciliation | 6 | 161 |
-| Service ledger, provider admission and execution recovery | 4 | 78 |
+| Service credit model, grant isolation, replay and reconciliation | 6 | 163 |
+| Service ledger, provider admission and execution recovery | 4 | 79 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 23 |
 | Funding intake, spending and buyer outcomes | 3 | 56 |
