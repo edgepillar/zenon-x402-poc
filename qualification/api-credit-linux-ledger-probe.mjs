@@ -6,7 +6,8 @@ import { canonicalJson } from '../src/canonical.js';
 import { apiCreditSignerAcceptanceLedgerOptions,
   readApiCreditSignerAcceptanceProviderLedger, readApiCreditSignerAcceptancePayerHistory,
   readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
-import { captureApiCreditProviderLedgerProbeEnvelope, readApiCreditProviderAcceptanceIntake } from './api-credit-linux-provider-contract.mjs';
+import { captureApiCreditProviderLedgerProbeEnvelope, readApiCreditProviderAcceptanceIntake,
+  readHandoffRefusalProvider } from './api-credit-linux-provider-contract.mjs';
 import { captureApiCreditOperatorUtcDay } from '../src/api-credit-operator-clock.js';
 
 export async function readLedgerSpendingHistory(selection, requireOpening) {
@@ -23,27 +24,36 @@ export async function readLedgerSpendingHistory(selection, requireOpening) {
   }));
 }
 
-// The same stopped reader owns the two compound snapshots and all
-// original-funding lookups. There is no writer or retry port.
-export function providerLedgerPorts(store, expectedExecution, requireOpening) {
+export function providerSnapshotPorts(store, requireOpening) {
   return Object.freeze({
-    expectedExecution,
     snapshot() {
       requireOpening();
       const { ledger, execution } = store.getDurableLedgerSnapshot();
       return { ledger: canonicalJson(ledger), execution: canonicalJson(execution) };
     },
+    close: () => store.close(),
+  });
+}
+
+// The same stopped reader owns the two compound snapshots and all
+// original-funding lookups. There is no writer or retry port.
+export function providerLedgerPorts(store, expectedExecution, requireOpening) {
+  return Object.freeze({
+    ...providerSnapshotPorts(store, requireOpening),
+    expectedExecution,
     readOriginalFundingGrant(identity) {
       requireOpening();
       return store.readOriginalFundingGrant(identity);
     },
-    close: () => store.close(),
   });
 }
 
 async function run() {
   const started = process.hrtime.bigint();
   if (process.versions.node !== '24.19.0' || process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)) throw new TypeError('RUNTIME');
+  const args = process.argv.slice(2);
+  const handoffRefusal = args.length === 1 && args[0] === '--handoff-refusal';
+  if (args.length && !handoffRefusal) throw new TypeError('MODE');
   const chunks = []; let total = 0;
   for await (const chunk of process.stdin) {
     total += chunk.length;
@@ -58,6 +68,20 @@ async function run() {
   // Use the read-only service ledger selected for recorded recovery.
   const { ServiceCreditSqliteStore } = await import('../src/service-credit-sqlite-store.js');
   const options = apiCreditSignerAcceptanceLedgerOptions(selection);
+  if (handoffRefusal) {
+    requireOpening();
+    const { readExistingZenonFundingIntakeOfficialSnapshot } = await import('../src/service-credit-zenon-funding-intake-sqlite-store.js');
+    requireOpening();
+    const reader = ServiceCreditSqliteStore.openExistingReadOnly({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
+    const observed = readHandoffRefusalProvider(envelope.provider, providerSnapshotPorts(reader, requireOpening),
+      Object.freeze(intakeOptions => {
+        requireOpening();
+        return readExistingZenonFundingIntakeOfficialSnapshot(intakeOptions);
+      }));
+    requireOpening();
+    process.stdout.write(canonicalJson(observed) + '\n');
+    return;
+  }
   requireOpening();
   const store = ServiceCreditSqliteStore.openExistingReadOnly({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
   const { fundingLookups, ...ledger } = readApiCreditSignerAcceptanceProviderLedger(selection,

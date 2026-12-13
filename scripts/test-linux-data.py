@@ -39,7 +39,7 @@ SUITES = {
     "response-provenance": (40, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (29, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
-    "provider": (37, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
+    "provider": (39, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "offer-refusal": (25, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
@@ -68,7 +68,11 @@ REQUIRED = {
         "response-provenance-consistent-replacement-of-observed-limit-holds-owner",
         "response-provenance-full-history-keeps-the-first-replay-without-eviction",
     },
-    "provider": {"linux-provider-replays-the-original-buyer-block-at-the-first-confirmation-threshold"},
+    "provider": {
+        "linux-provider-replays-the-original-buyer-block-at-the-first-confirmation-threshold",
+        "handoff-refusal-requires-the-selected-startup-ledger-and-one-settled-intake",
+        "handoff-refusal-withholds-observation-on-drift-unknown-close-or-pending-intake",
+    },
     "signer": {
         "linux-signer-both-ledger-probes-read-spent-history-under-a-declared-writer-reservation",
         "linux-signer-stopped-history-refuses-changed-context-or-grant-at-the-same-budget-revision",

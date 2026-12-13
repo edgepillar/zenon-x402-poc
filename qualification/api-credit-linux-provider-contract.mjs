@@ -6,6 +6,7 @@ import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
 import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
+import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { decodeIssuedProviderJournalSetup } from '../src/issued-provider-journal-setup.js';
 import { decodeIssuedProviderControlCommand } from '../src/issued-provider-operator-control.js';
@@ -205,7 +206,8 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     stage='PROVIDER_LEDGER';
     // The product's generation ID commits to the ledger ID, policy and capacity.
     // The per-request duration is selected separately from the policy maximum.
-    const { generation } = createServiceCreditExecutionContract(provider.executionSetup);
+    const initialExecution = createServiceCreditExecutionContract(provider.executionSetup);
+    const { generation } = initialExecution;
     const expectedExecution = F({ generationId: generation.generationId, selectedDurationMs: provider.service.selectedDurationMs });
     const limits={};for(const name of ['busyTimeoutMs','maxStateBytes','maxOffers','maxGrants','maxRequests'])limits[name]=provider.serviceStore[name];
     same({databasePath:provider.serviceStore.databasePath,limits},ledger.backendOptions);
@@ -251,7 +253,8 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       buyerReadRoutesIsolation:'NOT_ESTABLISHED',nativeFixtureAcceptance:'NOT_ESTABLISHED',
       selectedBuyerReadProfile:run.operatorBootstrapVersion===3?'LOOPBACK_QUALIFICATION_V1':'PUBLIC_PINNED_READS',
       buyerPublicReadFallback:false,publicReadRoutePolicyChanged:false});
-    const token=F({providerAcceptanceVersion:1,summary});STATES.set(token,{plan,signer,intake,expectedExecution,intakeReadEntered:false});return token;
+    const token=F({providerAcceptanceVersion:1,summary});STATES.set(token,{plan,signer,intake,expectedExecution,
+      initialExecution,offer:provider.offer,startupReadEntered:false,intakeReadEntered:false});return token;
   }catch{fail(stage);}
 }
 export function apiCreditProviderAcceptancePlan(token){if(arguments.length!==1)fail();return state(token).plan;}
@@ -264,6 +267,54 @@ export function captureApiCreditProviderLedgerProbeEnvelope(input) {
   const provider = captureApiCreditProviderAcceptanceSelection(selection);
   return F({ maximumOpenMs, provider, selection: apiCreditProviderAcceptanceSignerSelection(provider),
     expectedExecution: state(provider).expectedExecution });
+}
+
+// A fresh provider registers its selected offer and initializes execution
+// before listening. Neither the intake nor buyer refusal may advance this row.
+function startupSnapshot(selected) {
+  const forbidden = () => fail('STARTUP_LEDGER');
+  const model = new InMemoryServiceCreditModel({ now: forbidden, deriveCost: forbidden });
+  model.registerOffer(selected.offer);
+  const initial = { schemaVersion: 1, revision: 2, state: model.exportState() };
+  return {
+    ledger: canonicalJson({ ...initial, checksum: 'sha256:' + hash(canonicalJson(initial)) }),
+    execution: canonicalJson({ revision: initial.revision, executionState: selected.initialExecution }),
+  };
+}
+
+export function apiCreditProviderStartupPins(token) {
+  if (arguments.length !== 1) fail('STARTUP_LEDGER');
+  const { ledger, execution } = startupSnapshot(state(token));
+  return F({ ledger: pin(ledger), execution: pin(execution) });
+}
+
+// A single compound snapshot covers the complete ledger and execution state.
+// An indeterminate read retains the owner. A known snapshot is closed once,
+// including on a mismatch. Never read intake until that close returns.
+export function readHandoffRefusalProvider(token, ports, readIntake) {
+  const selected = state(token);
+  if (arguments.length !== 3 || selected.startupReadEntered || selected.intakeReadEntered) fail('STARTUP_LEDGER');
+  const { snapshot, close } = fields(ports, ['snapshot', 'close']);
+  if ([snapshot, close, readIntake].some(fn => typeof fn !== 'function' || types.isProxy(fn))
+      || !Object.isFrozen(readIntake)) fail('STARTUP_LEDGER');
+  const expected = startupSnapshot(selected);
+  selected.startupReadEntered = true;
+  const actual = fields(snapshot(), ['ledger', 'execution']);
+  for (const text of [actual.ledger, actual.execution]) {
+    if (typeof text !== 'string' || Buffer.byteLength(text) > 1048576
+        || Buffer.from(text).toString('utf8') !== text) fail('STARTUP_LEDGER');
+  }
+  if (close() !== undefined || actual.ledger !== expected.ledger || actual.execution !== expected.execution) {
+    fail('STARTUP_LEDGER');
+  }
+  const providerIntake = readSelectedIntake(selected, readIntake);
+  return F({ version: 1, status: 'HANDOFF_REFUSAL_STOPPED_PROVIDER_MATCHED',
+    providerSelectionDigest: token.summary.selectionDigest,
+    ledger: F({ revision: 2, offers: 1, grants: 0, requests: 0, executions: 0,
+      pins: F({ ledger: pin(actual.ledger), execution: pin(actual.execution) }),
+      atomicSnapshot: true, storeCloseReturned: true }),
+    providerIntake, snapshotAtomicAcrossStores: false, physicalRelease: 'NOT_ESTABLISHED',
+    authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
 }
 
 function requireFirstSettlement(outcome, intake) {
@@ -292,6 +343,11 @@ export function readApiCreditProviderAcceptanceIntake(token, readSnapshot) {
   if (arguments.length !== 2 || typeof readSnapshot !== 'function' || types.isProxy(readSnapshot)
       || !Object.isFrozen(readSnapshot)) fail('INTAKE');
   const selected = state(token);
+  if (selected.startupReadEntered) fail('INTAKE');
+  return readSelectedIntake(selected, readSnapshot);
+}
+
+function readSelectedIntake(selected, readSnapshot) {
   if (selected.intakeReadEntered) fail('INTAKE');
   selected.intakeReadEntered = true;
   const { intake } = selected;

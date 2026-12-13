@@ -15,7 +15,7 @@ import { createServiceCreditOriginalFundingGrantResult } from '../src/service-cr
 import { createIssuedProviderExecutionSetupOwner } from '../src/issued-provider-execution-setup.js';
 import { createApiCreditLinuxAcceptanceDataFixture } from './api-credit-linux-acceptance.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
-import { captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe } from './api-credit-linux-provider-contract.mjs';
+import { captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe, apiCreditProviderStartupPins } from './api-credit-linux-provider-contract.mjs';
 import { captureApiCreditLedgerAcceptanceSelection as select, apiCreditLedgerProbeOptions as options,
   verifyApiCreditAcceptanceLedger as verify, readApiCreditAcceptanceLedger as read,
   readApiCreditAcceptancePayerHistory as readPayer } from './api-credit-linux-ledger-contract.mjs';
@@ -206,6 +206,12 @@ async function freshLedger() {
       initialize: F(options => store.initializeDurableExecution(options)),
     }, { costPolicyId: offer.costPolicyId, selectedDurationMs });
     assert.equal(owner.run().revision, 2);
+    const initial = store.getDurableLedgerSnapshot();
+    const pins = apiCreditProviderStartupPins(ledgerProbe({ version: 1, maximumOpenMs: 8000, selection }).provider);
+    for (const key of ['ledger', 'execution']) {
+      const text = canonicalJson(initial[key]);
+      assert.deepEqual(pins[key], { bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
+    }
     const bound = bindGrant(input, store);
     const requests = bound.commands.slice(4, 105).map(c => JSON.parse(c.input.originalRequestJson));
     const { expectedExecution } = ledgerProbe({ version: 1, maximumOpenMs: 8000, selection: { ...selection, ...input } });
