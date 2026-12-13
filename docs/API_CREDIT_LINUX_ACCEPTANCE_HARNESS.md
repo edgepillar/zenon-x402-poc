@@ -47,8 +47,11 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
 8. A canonical provider V3 FRESH profile selecting JOURNAL_ONLY, the same
    purchase offer/selection/terms, execution-receipt product and provider ledger
    database/root/limits used by both historical probes. Provider HTTPS is bound
-   to the exact selected `127.0.0.1` origin; its independently selected RPC URL
-   is restricted to `ws://127.0.0.1/` with an optional explicit port.
+   to the exact selected `127.0.0.1` origin. The historical testnet profile
+   requires an explicit `ws://127.0.0.1:<port>/` RPC endpoint with a port
+   from 1024 through 65535. The facilitator receives this endpoint through
+   the provider's fixed configuration. No process environment is inherited.
+   This selection does not authenticate the remote chain.
 9. An explicit new-journal profile for that same provider journal and selected
    device. Initialization is a separate fixed CLI mode; no existing directory
    is adopted, reset or removed.
