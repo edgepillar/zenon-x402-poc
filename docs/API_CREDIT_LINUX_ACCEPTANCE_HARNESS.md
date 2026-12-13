@@ -521,7 +521,14 @@ cutpoint has been run, and no new signature is produced by either probe.
 The next application process uses only `--recorded-result-fd`
 and `--output-fd`. It receives no credential or service-command input. Its
 same-original cached response must match the selected first response exactly.
-Before returning a cache hit, the owner reads the selected grant and offer
+For a cache hit, the owner checks the dispatch status against the presence
+of a retained intent. When present, it rebuilds that intent from the original
+request, funding revision, selected custody policy and the two encoded headers
+from the independently pinned checkpoint. This check also applies after a
+lost local response. A mismatch stops the funding lookup and withholds the
+result. A cache hit without an intent still requires reconciliation.
+
+Before returning the result, the owner reads the selected grant and offer
 from the same stopped provider handle. This additional deferred read checks
 the full row fingerprint and must match the receipt revision. It selects by
 both the independent payment hash and the original grant ID, then rebuilds
