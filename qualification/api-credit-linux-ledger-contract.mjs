@@ -3,6 +3,8 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
+import { captureServiceCreditOriginalFundingGrantResult,
+  createServiceCreditOriginalFundingGrantResult } from '../src/service-credit-original-funding-grant.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { hydrateServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
@@ -97,7 +99,7 @@ function captureExecutionExpectation(value) {
 export function verifyApiCreditAcceptanceLedger(token, beforeText, executionText, afterText, expectedExecution) {
   if (arguments.length !== 5) fail();
   if (beforeText !== afterText) fail('SNAPSHOT_INPUT');
-  return verifyLedgerSnapshot(token, beforeText, executionText, captureExecutionExpectation(expectedExecution));
+  return verifyLedgerSnapshot(token, beforeText, executionText, captureExecutionExpectation(expectedExecution)).observation;
 }
 
 function verifyLedgerSnapshot(token, ledgerText, executionText, expectedExecution) {
@@ -152,30 +154,66 @@ function verifyLedgerSnapshot(token, ledgerText, executionText, expectedExecutio
       const committed = 'sha256:' + createHash('sha256').update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(r.cachedResult)).digest('hex');
       if (e.resultCommitment !== committed) fail();
     }
-    return F({ ledgerAcceptanceVersion: 1, status: 'LEDGER_OBSERVATION_MATCHED', selectionDigest: token.summary.selectionDigest,
+    const observation = F({ ledgerAcceptanceVersion: 1, status: 'LEDGER_OBSERVATION_MATCHED', selectionDigest: token.summary.selectionDigest,
       revision: envelope.revision, ledgerDigest: digest(envelope), executionDigest: digest(execution), grants: 1, requests: 100,
       ...(token.summary.receiptCodesDeferred ? { receiptCodesDigest: digest(receiptCodes) } : {}),
       successfulExecutions: 100, totalUnits: p.totalUnits, consumedUnits: 100, heldUnits: 0, availableUnits: p.totalUnits - 100,
       authority: 'NONE', mayDispatchService: false, serviceDelivery: 'NOT_ESTABLISHED', atomicSnapshot: false,
       physicalRelease: 'NOT_ESTABLISHED', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
+    return { observation, grant };
   } catch { fail(stage); }
 }
 
-/** The fixed native caller supplies a compound snapshot and a close operation.
+// Keep every other selected field. The second miss still selects the
+// original transaction index, so matching the transaction alone cannot pass.
+function otherIdentity(original, key) {
+  const value = original[key];
+  return F({ ...original, [key]: value.slice(0, -1) + (value.endsWith('0') ? '1' : '0') });
+}
+
+function readCompoundSnapshot(read) {
+  const snapshot = record(read(), ['ledger', 'execution']);
+  return { ledger: text(snapshot.ledger, 1048576), execution: text(snapshot.execution, 1048576) };
+}
+
+/** The fixed native caller owns both snapshots, the lookups and the close operation.
  * Missing, throwing or opaque read receipts retain the original owner. Known
  * bounded snapshots may close once even when semantic comparison refuses.
  * No unknown close is retried and no observation is published before close. */
 export function readApiCreditAcceptanceLedger(token, ports) {
   if (arguments.length !== 2) fail(); const s = state(token); if (s.readEntered) fail();
-  const p = record(ports, ['snapshot', 'close', 'expectedExecution']);
-  if ([p.snapshot, p.close].some(fn => typeof fn !== 'function' || types.isProxy(fn))) fail();
+  const p = record(ports, ['snapshot', 'readOriginalFundingGrant', 'close', 'expectedExecution']);
+  if ([p.snapshot, p.readOriginalFundingGrant, p.close].some(fn => typeof fn !== 'function' || types.isProxy(fn))) fail();
   const expected = captureExecutionExpectation(p.expectedExecution);
   s.readEntered = true;
-  const snapshot = record(p.snapshot(), ['ledger', 'execution']);
-  const ledger = text(snapshot.ledger, 1048576), execution = text(snapshot.execution, 1048576);
+  const before = readCompoundSnapshot(p.snapshot);
+  let canClose = true;
+  function lookup(identity, grant) {
+    const expectedResult = createServiceCreditOriginalFundingGrantResult(identity, grant);
+    canClose = false;
+    const actual = captureServiceCreditOriginalFundingGrantResult(p.readOriginalFundingGrant(identity), identity);
+    canClose = true;
+    if (actual.status !== expectedResult.status || canonicalJson(actual.record) !== canonicalJson(expectedResult.record)) {
+      fail('FUNDING_LOOKUP');
+    }
+    return actual.status;
+  }
   let result;
-  try { result = verifyLedgerSnapshot(token, ledger, execution, expected); }
-  finally { if (p.close() !== undefined) fail(); }
+  try {
+    const { observation, grant } = verifyLedgerSnapshot(token, before.ledger, before.execution, expected);
+    const original = s.expected.originalFunding;
+    const originalStatus = lookup(original, grant);
+    const otherTransaction = lookup(otherIdentity(original, 'transactionId'), null);
+    const otherIntent = lookup(otherIdentity(original, 'paymentIntentDigest'), null);
+    canClose = false;
+    const after = readCompoundSnapshot(p.snapshot);
+    canClose = true;
+    if (before.ledger !== after.ledger || before.execution !== after.execution) fail('FUNDING_LOOKUP_SNAPSHOT');
+    result = F({ ...observation, fundingLookups: F({ original: originalStatus, otherTransaction, otherIntent,
+      snapshotMatched: true, atomicAcrossReads: false }) });
+  } finally {
+    if (canClose && p.close() !== undefined) fail();
+  }
   s.providerObserved = result;
   return F({ ...result, storeCloseReturned: true });
 }
