@@ -915,6 +915,13 @@ def observe_early_input_close(selector, child, deadline, report, writer, owned_f
         report.update(childExit=code, childObservedLive=False)
 
 
+def reads_before_writes(ready, peer=None):
+    # A write cannot legitimize output already readable in this same batch.
+    # Drain ready peer events before a buyer reply can enter peer.activate().
+    return sorted(ready, key=lambda event: (bool(event[1] & selectors.EVENT_WRITE),
+                                            peer is not None and event[0].data is not peer))
+
+
 class ProviderProcess:
     """One fixed provider child, selected frames and bounded parent endpoints.
 
@@ -999,6 +1006,8 @@ class ProviderProcess:
             if fd in self.fds:
                 os.close(fd); self.fds.remove(fd)
             require(self.report["closeEntered"])
+            if label == "output":
+                require(self.waiting is None and not self.writers)
             if label == "stdout":
                 require(not self.stdout_fragment)
             return
@@ -1018,13 +1027,12 @@ class ProviderProcess:
             self.errors.extend(chunk)
             require(b"HELD" not in self.errors and b"REFUSED" not in self.errors)
         else:
-            require(self.waiting is not None)
+            # Even a partial reply must follow both bootstrap EOFs or the
+            # complete operation write. Do not save an early prefix for later.
+            require(self.waiting is not None and not self.writers)
             self.buffer.extend(chunk)
             require(self.waiting.startswith(self.buffer))
             if bytes(self.buffer) == self.waiting:
-                # Startup requires both bootstrap writers to have reached EOF;
-                # an operation response requires its complete command write.
-                require(not self.writers)
                 self.buffer.clear(); self.waiting = None; self.report["repliesMatched"] += 1
 
     def observe(self, closing):
@@ -1039,7 +1047,8 @@ class ProviderProcess:
                 for fd in self.writers:
                     selector.register(fd, selectors.EVENT_WRITE)
                 require(selector.get_map())
-                for key, event in selector.select(min(0.05, max(0, self.deadline - time.monotonic()))):
+                ready = selector.select(min(0.05, max(0, self.deadline - time.monotonic())))
+                for key, event in reads_before_writes(ready):
                     require(time.monotonic() < self.deadline)
                     if event & selectors.EVENT_READ:
                         self.pump_read(key.fd)
@@ -1301,6 +1310,9 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
             writers.append({"fd": write_fd, "data": data, "offset": 0, "label": label})
             return read_fd
 
+        def inputs_written():
+            return all(w["offset"] == len(w["data"]) for w in writers)
+
         profile_fd = incoming(profile, "profile")
         if credential is not None:
             key_fd = incoming(credential, "credential")
@@ -1354,7 +1366,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                     report["serviceAdmissionPauseMatched"] = True
                 else:
                     timeout = min(timeout, resume_service_at - now)
-            for key, events in selector.select(timeout):
+            for key, events in reads_before_writes(selector.select(timeout), peer):
                 require(time.monotonic() < deadline)
                 fd = key.fd
                 if peer is not None and key.data is peer:
@@ -1407,6 +1419,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                         selector.unregister(fd)
                         if fd == output_read:
                             os.close(fd); all_fds.remove(fd)
+                            require(inputs_written() and not reply_buffer and report["repliesMatched"] == len(expected)
+                                    and report["commandsWritten"] == len(commands))
                         continue
                     # Preserve the bounded offending prefix too; no unlimited drain.
                     accepted = chunk[:max(0, cap - sizes[label])]
@@ -1415,14 +1429,16 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                     if label == "stderr":
                         errors.extend(chunk)
                     if label == "output":
+                        at = report["repliesMatched"]
+                        require(at < len(expected) and inputs_written())
+                        if command_writer is not None:
+                            require(at == command_index and report["commandsWritten"] == at + 1)
+                        # Only one reply is outstanding. Reject a trailing prefix
+                        # before counting this reply or preparing the observer.
+                        require(b"\n" not in chunk[:-1] and len(reply_buffer) + len(chunk) <= len(expected[at]))
                         reply_buffer.extend(chunk)
-                        while b"\n" in reply_buffer:
-                            end = reply_buffer.index(10) + 1; line = bytes(reply_buffer[:end]); del reply_buffer[:end]
-                            at = report["repliesMatched"]
-                            require(at < len(expected))
-                            if credential is not None:
-                                # A reply for a command not fully written is not a barrier.
-                                require(at < report["commandsWritten"] and at == command_index)
+                        if chunk.endswith(b"\n"):
+                            line = bytes(reply_buffer); reply_buffer.clear()
                             template = expected[at]
                             if receipts is None or at < FIRST_SERVICE_REPLY:
                                 require(line == template)
