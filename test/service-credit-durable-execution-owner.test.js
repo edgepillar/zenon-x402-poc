@@ -2276,6 +2276,8 @@ async function observeCommittedReplayUnderWriterLock(t, capacity, { releasedBefo
   assert.equal(first.status, 'SUCCEEDED');
   const before = ledger.store.getDurableExecutionSnapshot();
   const stored = ledger.store.getOriginalRequestExecutionSnapshot(input.request);
+  const metadata = ledger.store.getMetadata();
+  const reference = { grantId: input.request.grantId, requestId: input.request.requestId };
   if (releasedBeforeSetup) {
     assert.equal(ledger.store.load().state.requests.length, 2);
     assert.equal(before.executionState.executions.length, 1);
@@ -2308,6 +2310,9 @@ async function observeCommittedReplayUnderWriterLock(t, capacity, { releasedBefo
       execute: () => { callbacks += 1; return callbackResult(); },
     });
     t.after(() => reader.close());
+    assert.deepEqual(reopened.getMetadata(), metadata);
+    assert.deepEqual(reopened.getRequest(reference), stored.request);
+    assert.equal(reopened.getRequest({ ...reference, requestId: 'request.owner.unrecorded' }), null);
     assert.deepEqual(reopened.getOriginalRequestExecutionSnapshot(input.request), stored);
     assert.throws(() => reopened.getOriginalRequestExecutionSnapshot({
       ...input.request, canonicalBodyDigest: digest('c'),
