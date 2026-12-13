@@ -42,7 +42,7 @@ npm run test:linux-data
 | Command | What it checks |
 | --- | --- |
 | `check:baseline` | Compares committed source at HEAD with the recorded baseline. Keep the pinned ancestor in local Git history. |
-| `test:recovery` | Runs the recovery suites with in-memory storage and the simulated exchange. |
+| `test:recovery` | Checks the service credit model, replay and recovery with in-memory storage, then runs the simulated exchange. |
 | `test:linux-data` | Checks the Linux acceptance logic with declared data. The simulated exchange runs only in `test:recovery`. |
 
 The two test commands read the working tree. They do not start the product,
