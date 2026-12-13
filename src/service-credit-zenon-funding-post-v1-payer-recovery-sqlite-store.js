@@ -21,6 +21,7 @@ import {
 } from './service-credit-pilot-original-payment-checkpoint.js';
 import {
   snapshotOriginalServiceRequestCustodyPolicy,
+  createOriginalServiceRequestCustodyParser,
   snapshotOriginalServiceRequestCustodyKey,
   captureOriginalServiceRequestCustody,
   parseOriginalServiceRequestCustody,
@@ -241,7 +242,7 @@ function fundingHeaderDigests(pair) {
   });
 }
 
-function validateCustodyPolicy(database, config) {
+function custodyParserForScan(database, config) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_SCHEMA_UNSUPPORTED';
   try {
     const rows = database.prepare(
@@ -249,27 +250,28 @@ function validateCustodyPolicy(database, config) {
         + (dispatchIntentEnabled(config) ? ' LIMIT 2' : ''),
     ).all();
     if (rows.length !== 1 || rows[0].singleton !== 1) fail(code);
-    const actual = CUSTODY_POLICY({
+    const parser = createOriginalServiceRequestCustodyParser({
       policyVersion: rows[0].policy_version,
       maxRequests: rows[0].max_requests,
       serviceResourceUrl: rows[0].service_resource_url,
     }, config.resourceUrl);
+    const actual = parser.policy;
     if (actual.policyVersion !== config.custodyPolicy.policyVersion
         || actual.maxRequests !== config.custodyPolicy.maxRequests
         || actual.serviceResourceUrl !== config.custodyPolicy.serviceResourceUrl) fail(code);
-    return actual;
+    return parser;
   } catch {
     fail(code);
   }
 }
 
-function custodyRecordFromRow(row, current, config) {
+function custodyRecordFromRow(row, current, config, parse = CUSTODY_PARSE) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   try {
     if (current === null || row === null || typeof row !== 'object') fail(code);
     // Parsing already reconstructs the request and checks its checksum
     // and exact canonical bytes. Compare every binding field to this row.
-    const stored = CUSTODY_PARSE(row.envelope);
+    const stored = parse(row.envelope);
     const funding = custodyBinding(current);
     if (row.funding_singleton !== 1
         || row.grant_id !== stored.grantId || row.request_id !== stored.requestId
@@ -304,7 +306,7 @@ function validateCustodyRows(database, config, current, {
   captureServiceHistory = false, requestKeys = null, selection = null, unobserved = null,
   compareCustody = false, writerHistory = null,
 } = {}, headerDigests = null) {
-  const policy = validateCustodyPolicy(database, config);
+  const { policy, parse } = custodyParserForScan(database, config);
   // Taking ownership changes only the epoch. A stopped reader expects no
   // changes. Fold the ordered, validated, fixed-width checksums into one
   // private digest for these comparisons, with one byte tagging each table.
@@ -337,7 +339,7 @@ function validateCustodyRows(database, config, current, {
   const links = dispatchIntentEnabled(config) && database.isTransaction === true ? new Map() : null;
   const scan = { links, headerDigests, remember, selection, captureServiceHistory };
   for (const row of rows) {
-    const original = custodyRecordFromRow(row, current, config);
+    const original = custodyRecordFromRow(row, current, config, parse);
     remember('O', original.checksum);
     if (requestKeys !== null) appendCustodyKey(requestKeys, original);
     if (links !== null) {
