@@ -85,6 +85,51 @@ class ReceiptTests(unittest.TestCase):
                 with self.subTest(name=name, index=index), self.assertRaises(ValueError):
                     CHECKS["validate_data"](name, result)
 
+    def test_recovery_counts_are_required_per_file(self):
+        validate = CHECKS["validate_recovery"]
+        path, minimum = next(iter(CHECKS["RECOVERY"].items()))
+        counts = dict(tests=minimum, passed=minimum, failed=0, cancelled=0, skipped=0, todo=0)
+        result = dict(file=path, success=True, counts=counts)
+        self.assertEqual(validate(path, result), minimum)
+        for change in (dict(file="other"), dict(success=1), dict(success=False), dict(counts=None)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate(path, {**result, **change})
+        for field in counts:
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                validate(path, dict(result, counts={k: v for k, v in counts.items() if k != field}))
+            for value in (False, counts[field] + 1):
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    validate(path, dict(result, counts={**counts, field: value}))
+        with self.assertRaises(ValueError):
+            validate(path, dict(result, counts=dict(counts, tests=minimum - 1, passed=minimum - 1)))
+
+    def test_recovery_runs_each_selected_file_once_and_withholds_partial_results(self):
+        main, suites = CHECKS["main"], CHECKS["RECOVERY"]
+        results = [plan(), *(dict(file=path, success=True, counts=dict(
+            tests=n, passed=n, failed=0, cancelled=0, skipped=0, todo=0)) for path, n in suites.items())]
+        with patch.object(sys, "argv", ["check", "--recovery-contracts"]), patch.object(sys, "stdout", io.StringIO()) as out:
+            with patch.dict(main.__globals__, {"receipt": Mock(side_effect=[*results[:-1], results[1]])}):
+                with self.assertRaisesRegex(SystemExit, "wrong or unsuccessful"):
+                    main()
+                self.assertEqual(out.getvalue(), "")
+            run = Mock(side_effect=results)
+            with patch.dict(main.__globals__, {"receipt": run}):
+                main()
+            commands = [call.args[0] for call in run.call_args_list[1:]]
+            self.assertEqual([cmd[-1] for cmd in commands], list(suites))
+            for cmd in commands:
+                self.assertIn("--no-experimental-sqlite", cmd)
+                self.assertIn("--permission", cmd)
+                self.assertIn("--no-addons", cmd)
+                self.assertIn("--allow-fs-read=" + cmd[-1], cmd)
+                self.assertIn("--test-reporter=./" + CHECKS["REPORTER"], cmd)
+            report = json.loads(out.getvalue())
+            self.assertEqual(report["scope"], "RECOVERY_CONTRACTS_DATA")
+            self.assertEqual(report["suites"], suites)
+            self.assertEqual(report["dataCases"], 326)
+            self.assertNotIn("simulatedCases", report)
+            self.assertEqual(report["productAcceptance"], "NOT_ESTABLISHED")
+
     def test_exchange_is_separate_from_javascript_data(self):
         self.assertEqual(CHECKS["validate_exchange"](transcript()), 87)
         for change in (dict(cases=86), dict(passed=1), dict(nativeExecutions=False),

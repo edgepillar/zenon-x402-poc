@@ -55,6 +55,32 @@ A failure identifies the stage on standard error and withholds the final
 summary. Inspect the individual suite for details. A passing summary
 keeps native execution, authentication and product acceptance open.
 
+### Check the recovery contracts separately
+
+```sh
+python3 -I -S -B scripts/test-linux-data.py --recovery-contracts
+```
+
+This selection runs 16 files in separate Node processes so their in-memory
+file and database hooks cannot affect another suite. It uses the same
+capacity plan and Node restrictions as the default command. Each process
+can also read its selected test file and the summary reporter.
+
+| Contract group | Files | Minimum passing cases |
+| --- | ---: | ---: |
+| Database open state | 1 | 3 |
+| Payer history and recovery | 5 | 108 |
+| Service ledger, provider admission and execution recovery | 4 | 67 |
+| Execution preparation and ownership | 2 | 23 |
+| Funding intake, spending and buyer outcomes | 3 | 54 |
+| SPV commitment expectations with a simulated verifier | 1 | 71 |
+
+The command checks the file name and minimum count for each Node test
+summary. Failed, skipped, cancelled or pending tests prevent a success
+report. The `RECOVERY_CONTRACTS_DATA` total excludes the eight DATA suites
+and the simulated exchange above. The selection does not run a verifier
+binary, open a database or establish restart behavior.
+
 ## Exact scenario
 
 An independently reviewed synthetic fixture supplies all bytes before launch:
