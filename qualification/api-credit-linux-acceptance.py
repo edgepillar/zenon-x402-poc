@@ -54,6 +54,7 @@ CATALOG_PROFILES = {
     "src/api-credit-module-catalog.json": (ENTRY, "src/api-credit-native-package-admission.js"),
     "src/issued-provider-module-catalog.json": (PROVIDER_ENTRY, "src/issued-provider-native-package-admission.js"),
 }
+PREFLIGHT_INPUT_CAP = 16 * 1024 * 1024
 FIRST_SERVICE_REPLY = 4
 DISTINCT_SERVICE_REQUESTS = 100
 BUYER_REPLY_FRAMES = FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS + 1  # exact replay
@@ -743,6 +744,53 @@ def receipt_reply(template, code):
     return template.replace(EXECUTION_RECEIPT_TEMPLATE, code)
 
 
+def require_buyer_receipt_templates(replies):
+    require(len(replies) == BUYER_REPLY_FRAMES
+            and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in replies[FIRST_SERVICE_REPLY:]))
+
+
+def require_unanswered_buyer_close(commands, replies):
+    require(0 < len(replies) == len(commands) - 1)
+    command = json.loads(commands[-1])
+    require(type(command) is dict and command.get("operation") == "close")
+
+
+def capture_jsonl_object_frames(raw, count, line_bytes):
+    require(raw.endswith(b"\n") and raw.count(b"\n") == count and b"\r" not in raw)
+    frames = raw.splitlines(keepends=True)
+    for frame in frames:
+        require(len(frame) - 1 <= line_bytes)
+        value = json.loads(frame.decode("utf-8"), object_pairs_hook=unique_json_members,
+                           parse_constant=reject_json_constant)
+        require(type(value) is dict)
+    return frames
+
+
+def capture_buyer_transcript(data, limits):
+    # Match the fixed API-credit buyer's transport defaults and byte units.
+    # Canonical profile and command admission still belong to Node preflight.
+    require(type(limits) is dict and set(limits) <= {
+        "maxCommands", "maxLineBytes", "maxInputBytes", "maxOutputBytes", "closeWaitMs",
+    })
+    close_wait = limits.get("closeWaitMs", 250)
+    require(type(close_wait) is int and 1 <= close_wait <= 1000)
+    command_count = limits.get("maxCommands", 128)
+    line_bytes = limits.get("maxLineBytes", 262144)
+    input_bytes = limits.get("maxInputBytes", 1048576)
+    output_bytes = limits.get("maxOutputBytes", 1048576)
+    require(type(command_count) is int and BUYER_REPLY_FRAMES + 1 <= command_count <= 128
+            and type(line_bytes) is int and 256 <= line_bytes <= 262144
+            and type(input_bytes) is int and max(line_bytes, len(data["commands"])) <= input_bytes <= CAPS["commands"]
+            and type(output_bytes) is int and max(line_bytes, len(data["runReplies"])) <= output_bytes <= CAPS["runReplies"])
+    commands = capture_jsonl_object_frames(data["commands"], BUYER_REPLY_FRAMES + 1, line_bytes)
+    replies = capture_jsonl_object_frames(data["runReplies"], BUYER_REPLY_FRAMES, line_bytes)
+    recovery, = capture_jsonl_object_frames(data["recoveryReply"], 1, CAPS["recoveryReply"] - 1)
+    require_unanswered_buyer_close(commands, replies)
+    require_buyer_receipt_templates(replies)
+    require(recovery.count(EXECUTION_RECEIPT_TEMPLATE) == 2)
+    return commands, replies
+
+
 def capture_funding_window(window):
     require(type(window) is dict and set(window) == {
         "purchaseExpiresAtMs", "issuedAtSeconds", "validUntilSeconds", "maximumFutureSkewSeconds", "maximumInitialAgeSeconds",
@@ -786,14 +834,11 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     require(not journal or credential is None and not commands and peer is None)
     require(not offer_refusal or credential == b"" and not commands and not expected and peer is None)
     if credential is not None and not offer_refusal:
-        require(0 < len(expected) == len(commands) - 1)
-        close_command = json.loads(commands[-1])
-        require(type(close_command) is dict and close_command.get("operation") == "close")
+        require_unanswered_buyer_close(commands, expected)
     pause_before = None
     if receipts is not None:
-        require(name == "run" and credential is not None and peer is not None and not receipts
-                and len(expected) == BUYER_REPLY_FRAMES
-                and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:]))
+        require(name == "run" and credential is not None and peer is not None and not receipts)
+        require_buyer_receipt_templates(expected)
         pause_before = FIRST_SERVICE_REPLY + BUYER_SERVICE_BATCH_SIZE
     require((peer is not None) == (prepare_observer is not None))
     require((peer is not None) == (funding_window is not None) == (funding_budget_ms is not None))
@@ -1066,6 +1111,13 @@ def read_fixture_inputs(scratch, pins):
     return data, fixture_paths(scratch, data)
 
 
+def encode_preflight_payload(inputs):
+    text = {name: raw.decode("utf-8") for name, raw in inputs.items()}
+    payload = json.dumps(text, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    require(len(payload) <= PREFLIGHT_INPUT_CAP)
+    return payload
+
+
 def require_rpc_selection(data, selection):
     # The fixture bytes were bound to the private manifest before preflight.
     # Count the same four routes here, independently of the returned counts.
@@ -1096,12 +1148,18 @@ def main():
     require(binary_pin(node) == expected_node)
     verify_sources(repo, manifest["sourcePins"])
     data, recovery_files = read_fixture_inputs(scratch, manifest["fixturePins"])
+    run_profile = json.loads(data["runProfile"], object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+    require(type(run_profile) is dict)
+    commands, expected = capture_buyer_transcript(data, run_profile.get("limits"))
+    payload = encode_preflight_payload(data)
     source_rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
     if check_only:
         print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
                               "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
+                              "buyerCommandFrames": len(commands), "buyerReplyFrames": len(expected),
+                              "preflightPayloadBytes": len(payload),
                               "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
                               "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
         return
@@ -1112,8 +1170,6 @@ def main():
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     # Pure preflight precedes both TLS material and buyer credential. Its
     # text inputs are independent; no observed response selects a pin.
-    payload = json.dumps({k: v.decode("utf-8") for k, v in data.items()}, ensure_ascii=False, separators=(",", ":")).encode()
-    require(len(payload) <= 16 * 1024 * 1024)
     bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight")
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True),
                           object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
@@ -1123,8 +1179,6 @@ def main():
             and preflight["observerRecordIdentityMatched"] is True
             and preflight["observerCandidateMatched"] is True)
     require_rpc_selection(data["rpcFixture"], preflight.get("rpcSelection"))
-    commands = data["commands"].splitlines(keepends=True)
-    expected = data["runReplies"].splitlines(keepends=True)
     max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)
@@ -1134,18 +1188,13 @@ def main():
             and type(preflight["serviceProofsVerified"]) is int
             and type(preflight["distinctRequests"]) is int
             and preflight["serviceProofsVerified"] == preflight["distinctRequests"] == DISTINCT_SERVICE_REQUESTS
-            and len(expected) == BUYER_REPLY_FRAMES
             and type(preflight["minimumProviderStateBytes"]) is int
-            and 0 < preflight["minimumProviderStateBytes"] <= max_provider_state
-            and len(expected) == len(commands) - 1
-            and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in expected[FIRST_SERVICE_REPLY:])
-            and data["recoveryReply"].count(EXECUTION_RECEIPT_TEMPLATE) == 2)
+            and 0 < preflight["minimumProviderStateBytes"] <= max_provider_state)
     for key in ("ledgerSelectionDigest", "budgetSelectionDigest", "signerSelectionDigest", "providerSelectionDigest",
                 "expectedGrantQueryRecordSha256", "expectedSignerHistoryDigest"):
         require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
     original = json.loads(commands[3])["input"]["originalPayment"]
     original_pins = original["expectedPins"]
-    run_profile = json.loads(data["runProfile"], object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     terms = read_fixture_purchase_terms(run_profile)
     ledger_expectation = dict(totalUnits=terms["totalUnits"], amount=terms["requirement"]["amount"],
                               ledgerSelectionDigest=preflight["ledgerSelectionDigest"],

@@ -364,6 +364,16 @@ from the independent review. The check reads only file metadata for the buyer
 credential and provider TLS bundle. It launches no application and writes
 no evidence files.
 
+Both modes read the same pinned text bytes and check the buyer transcript
+before launching any stage. The check requires 106 commands ending in an
+unanswered close, 105 reply templates and one recovery reply. Each frame
+must be a UTF-8 JSON object with a single LF terminator. The buyer line
+limit excludes the LF. Input and output totals include every LF. The
+check also measures the encoded preflight selection against the 16 MiB
+limit, including JSON escaping. The report includes the two buyer frame
+counts and the encoded byte count. These are framing checks. Node preflight
+still owns canonical command admission, proof checks and reply semantics.
+
 ```sh
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \
   --check-candidate "$SPV_TASK_SCRATCH/manifest.private.json" \

@@ -22,6 +22,15 @@ FUNDING_WINDOW = dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUn
                       maximumFutureSkewSeconds=2, maximumInitialAgeSeconds=3)
 
 
+def buyer_transcript_data(template):
+    receipt = b'{"response":"' + template + b'","code":"' + template + b'"}\n'
+    return {
+        "commands": '{"note":"quoted \\"text\\" and caf\u00e9"}\n'.encode("utf-8") * 105 + CLOSE_COMMAND,
+        "runReplies": b"{}\n" * 4 + receipt * 101,
+        "recoveryReply": receipt,
+    }
+
+
 def capture_file(files, name, *, incomplete=None):
     class EvidenceFile(io.BytesIO):
         def write(self, data):
@@ -390,6 +399,8 @@ class ExchangeTests(unittest.TestCase):
         node = Path("/selected/node")
         files = scope["FILES"]
         text_inputs = {name: name.encode() for name in scope["CAPS"]}
+        text_inputs.update(buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]))
+        text_inputs["runProfile"] = encode({"limits": {}})
         contents = {files[name]: value for name, value in text_inputs.items()}
         private_sizes = {"credential.bin": 32, "provider-tls.bin": 55}
         pins = {name: pin(value) for name, value in text_inputs.items()}
@@ -420,6 +431,8 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(report["manifestPin"], pin(raw))
             self.assertEqual(report["sourcePinsSha256"], pin(encode(rows[::-1]))["sha256"])
             self.assertEqual(report["checkedTextFixtures"], len(text_inputs))
+            self.assertEqual((report["buyerCommandFrames"], report["buyerReplyFrames"]), (106, 105))
+            self.assertEqual(report["preflightPayloadBytes"], len(scope["encode_preflight_payload"](text_inputs)))
             self.assertEqual(report["applicationProgramsExecuted"], 0)
             self.assertTrue(report["privateFixtureMetadataChecked"])
             self.assertFalse(report["privateFixtureContentsChecked"])
@@ -434,6 +447,19 @@ class ExchangeTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         main()
                     contents[files[name]] = text_inputs[name]
+            for name, altered in (("commands", text_inputs["commands"][:-1]),
+                                  ("runProfile", encode({"limits": {"maxCommands": 105}}))):
+                with self.subTest(repinned=name):
+                    contents[files[name]] = altered
+                    updated = encode({**json.loads(raw), "fixturePins": {**pins, name: pin(altered)}})
+                    contents["manifest.private.json"] = updated
+                    argv[-1] = pin(updated)["sha256"]
+                    with self.assertRaises(ValueError):
+                        main()
+                    contents[files[name]] = text_inputs[name]
+            contents["manifest.private.json"] = raw
+            argv[-1] = pin(raw)["sha256"]
+            self.assertEqual(json.loads(stdout.getvalue()), report)
             private_sizes["credential.bin"] -= 1
             with self.assertRaises(ValueError):
                 main()
@@ -450,6 +476,76 @@ class ExchangeTests(unittest.TestCase):
                 main()
             for operation in (mkdir, save, launch):
                 operation.assert_not_called()
+
+    def test_preflight_wire_limit_counts_encoded_bytes(self):
+        encode_payload = runpy.run_path(str(HARNESS))["encode_preflight_payload"]
+        inputs = {"commands": '\u00e9\n"'.encode("utf-8")}
+        expected = '{"commands":"\u00e9\\n\\""}'.encode("utf-8")
+        with patch.dict(encode_payload.__globals__, {"PREFLIGHT_INPUT_CAP": len(expected)}):
+            self.assertEqual(encode_payload(inputs), expected)
+        with patch.dict(encode_payload.__globals__, {"PREFLIGHT_INPUT_CAP": len(expected) - 1}), \
+                self.assertRaises(ValueError):
+            encode_payload(inputs)
+
+    def test_buyer_transcript_requires_the_unanswered_close_and_deferred_receipts(self):
+        scope = runpy.run_path(str(HARNESS))
+        capture = scope["capture_buyer_transcript"]
+        template = scope["EXECUTION_RECEIPT_TEMPLATE"]
+        data = buyer_transcript_data(template)
+        commands, replies = capture(data, {})
+        self.assertEqual((len(commands), len(replies)), (106, 105))
+        self.assertEqual(commands[-1], CLOSE_COMMAND)
+        self.assertEqual(b"".join(commands), data["commands"])
+        self.assertEqual(b"".join(replies), data["runReplies"])
+        for name, raw in (
+            ("commands", b"".join(commands[:-1])),
+            ("commands", b"".join(commands[:-1]) + SUBMIT_COMMAND),
+            ("runReplies", data["runReplies"].replace(template, b"sha256:" + b"b" * 64, 1)),
+            ("runReplies", data["runReplies"][:-1]),
+            ("recoveryReply", data["recoveryReply"] * 2),
+        ):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                capture({**data, name: raw}, {})
+
+    def test_buyer_transcript_rejects_malformed_object_frames(self):
+        scope = runpy.run_path(str(HARNESS))
+        capture = scope["capture_buyer_transcript"]
+        data = buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"])
+        variants = (
+            ("commands", b'no object\n' + data["commands"].partition(b"\n")[2]),
+            ("commands", data["commands"].replace(b"\n", b"\r\n", 1)),
+            ("commands", data["commands"].replace(b"\n", b"\r", 1)),
+            ("runReplies", b'[]\n' + data["runReplies"][3:]),
+            ("runReplies", b'\n' + data["runReplies"][3:]),
+            ("runReplies", b'{"v":"\xff"}\n' + data["runReplies"][3:]),
+            ("runReplies", b'{"v":{"x":1,"x":2}}\n' + data["runReplies"][3:]),
+            ("runReplies", b'{"v":NaN}\n' + data["runReplies"][3:]),
+            ("recoveryReply", data["recoveryReply"].replace(b'{', b'[', 1)),
+        )
+        for name, raw in variants:
+            with self.subTest(name=name, invalid_frame=raw.partition(b"\n")[0][:30]), self.assertRaises(ValueError):
+                capture({**data, name: raw}, {})
+
+    def test_buyer_limits_count_line_bytes_without_lf_and_stream_bytes_with_lf(self):
+        scope = runpy.run_path(str(HARNESS))
+        capture = scope["capture_buyer_transcript"]
+        data = buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"])
+        frame = ('{"note":"' + '\u00e9' * 128 + '"}').encode("utf-8")
+        data["commands"] = frame + b"\n" + data["commands"].partition(b"\n")[2]
+        limits = dict(maxCommands=106, maxLineBytes=len(frame), closeWaitMs=1,
+                      maxInputBytes=len(data["commands"]), maxOutputBytes=len(data["runReplies"]))
+        self.assertEqual(capture(data, limits)[0][0], frame + b"\n")
+        for name, value in limits.items():
+            with self.subTest(below=name), self.assertRaises(ValueError):
+                capture(data, {**limits, name: value - 1})
+        for change in ({"maxLineBytes": 262145}, {"maxCommands": 129}, {"closeWaitMs": 1001},
+                       {"maxInputBytes": 2097153}, {"maxOutputBytes": 2097153},
+                       {"maxCommands": 106.0}, {"closeWaitMs": True}, {"unknown": 1}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                capture(data, {**limits, **change})
+        with self.assertRaises(ValueError):
+            capture({**data, "runReplies": data["runReplies"].replace(b"{}", frame + b" ", 1)},
+                    {**limits, "maxOutputBytes": 1048576})
 
     def test_rpc_selection_matches_original_bytes_and_each_route_before_launch(self):
         scope = runpy.run_path(str(HARNESS))
