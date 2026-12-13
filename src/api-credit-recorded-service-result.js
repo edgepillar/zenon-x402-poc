@@ -115,6 +115,14 @@ export function createApiCreditRecordedServiceResultApplication(configuration){
  let borrowers=0,borrowUnknown=false;const opaqueReceipts=[];
  let submissionCallbacksEntered=0,recordedResults=0,replaysReturned=0;
  let servicePaymentHash=null;
+ // A successful readback or replay rules out a later fresh submission for
+ // that pair. Keep only validated checksums, never a cached reply or proof.
+ const observedChecksums = new Map();
+ let requestLimit = null;
+ function historyKey({ grantId, requestId }) {
+  // Neither identifier can contain NUL.
+  return grantId + '\0' + requestId;
+ }
  function available(){if(!invariant()||held||closed||active||borrowers!==0)fail('UNAVAILABLE');}
  function borrow(fn,receiver,args,nullable=false){
   if(borrowers!==0)fail('UNAVAILABLE');borrowers++;let receipt,known=false;
@@ -151,17 +159,24 @@ export function createApiCreditRecordedServiceResultApplication(configuration){
   const captured=captureServiceCreditHttpExecuteOriginalInput({resourceUrl:selected.serviceResourceUrl,
    originalRequestJson:selected.originalRequestJson,authorizationHeader:selected.authorizationHeader});
   if(captured.grantId!==key.grantId||captured.requestId!==key.requestId)fail('INPUT');
+  if (requestLimit !== null && observedChecksums.size >= requestLimit && !observedChecksums.has(historyKey(key))) {
+   fail('UNAVAILABLE');
+  }
   return{selected:F(selected),expected:F({grantId:key.grantId,requestId:key.requestId,
    originalRequestJson:selected.originalRequestJson,originalBodyBase64:'',serviceResourceUrl:SERVICE})};
  }
  function lookup(expected){
   const view=borrow(READ,undefined,[F({grantId:expected.grantId,requestId:expected.requestId})],true);
   if(closed||held||!invariant())fail();
-  if(view===null)return null;
-  const original=own(view,'original'),funding=own(view,'funding'),uncertainty=own(view,'uncertainty');
-  for(const key of ['grantId','requestId','originalRequestJson','originalBodyBase64','serviceResourceUrl']){
-   if(own(original,key)!==expected[key])fail('ORIGINAL_CONFLICT');
+  const key = historyKey(expected), prior = observedChecksums.get(key);
+  if (view === null) {
+   if (prior !== undefined) fail();
+   return null;
   }
+  const original=own(view,'original'),funding=own(view,'funding'),uncertainty=own(view,'uncertainty');
+  const conflict = ['grantId','requestId','originalRequestJson','originalBodyBase64','serviceResourceUrl']
+   .some(name => own(original, name) !== expected[name]);
+  if (conflict && prior === undefined) fail('ORIGINAL_CONFLICT');
   if(own(view,'authority')!=='NONE'||own(view,'evidence')!=='LOCAL_STORE_DECLARED_RECOVERY_STATE'
    ||own(view,'qualification')!=='UNQUALIFIED'||own(view,'serviceOutcome')!=='NOT_ESTABLISHED')fail();
   for(const key of ['custody','submission','undrained','declaredFundingAmbiguitySeen'])if(own(uncertainty,key)!==false)fail();
@@ -172,6 +187,15 @@ export function createApiCreditRecordedServiceResultApplication(configuration){
   if(response===null||intent===null)fail('RECONCILIATION_REQUIRED');
   if(own(view,'dispatchStatus')!=='POSSIBLY_ATTEMPTED'||own(view,'responseStatus')!=='LOCAL_DECLARED_SUCCESS_RESPONSE_OBSERVED')fail();
   validateApiCreditRecordedResponseBinding(original,funding,record(intent),response);
+  const checksum = own(response, 'checksum');
+  const limit = own(own(response, 'custodyPolicy'), 'maxRequests');
+  if (requestLimit !== null && limit !== requestLimit) fail();
+  if (prior !== undefined && prior !== checksum) fail();
+  // A different caller input remains recoverable only if the previously
+  // observed row itself is unchanged.
+  if (conflict) fail('ORIGINAL_CONFLICT');
+  requestLimit = limit;
+  observedChecksums.set(key, checksum);
   return own(response,'responseJson');
  }
  function finishClose(){
