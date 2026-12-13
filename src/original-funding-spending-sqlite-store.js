@@ -1,5 +1,6 @@
 // Native source candidate. Parser checks do not execute or qualify SQLite.
 import { createApiCreditFundingGrantRecoveryRecord, inspectApiCreditFundingGrantRecoveryRecord } from './api-credit-funding-grant-recovery-record.js';
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { types } from 'node:util';
 import { inspectOriginalFundingSpendingState, requireOriginalFundingSpendingStateTransition } from './original-funding-spending-reservations.js';
@@ -20,6 +21,63 @@ const SIGNER_CONTEXT_SCHEMA = ['original_spending_signer_v2', 'CREATE TABLE orig
 const GRANT_QUERY_SCHEMA = ['original_spending_grant_query_v1', 'CREATE TABLE original_spending_grant_query_v1(payment_id TEXT PRIMARY KEY CHECK(length(payment_id) BETWEEN 1 AND 128), record_json TEXT NOT NULL CHECK(length(CAST(record_json AS BLOB)) BETWEEN 1 AND 131072)) STRICT'];
 function fail(code) { const e = new TypeError('ORIGINAL_SPENDING_SQLITE_' + code); Object.defineProperty(e, 'stack', { value: e.message }); throw F(e); }
 function check(value) { if (!value) fail('CORRUPT'); }
+
+// Signer and grant-query writes do not advance the budget revision. Bind
+// both ordered tables to the exact journal text seen on this inspection.
+function inspectionFingerprint(journal, signerRecords, grantRecords) {
+  const hash = createHash('sha256');
+  function field(text) {
+    hash.update(String(text.length) + ':').update(text, 'utf16le');
+  }
+  field(journal);
+  for (const records of [signerRecords, grantRecords]) {
+    hash.update(String(records.size) + ':');
+    for (const [paymentId, record] of records) {
+      field(paymentId);
+      field(record.raw);
+    }
+  }
+  return hash.digest('hex');
+}
+
+function recordDigest(raw) {
+  return createHash('sha256').update(raw, 'utf16le').digest('hex');
+}
+// Both signer formats use flat canonical objects. Only these two fields
+// may differ when a second handle completes a previously observed intent.
+function intentDigest(validatedResult) {
+  const intent = JSON.parse(validatedResult);
+  intent.phase = 'INTENT';
+  intent.signedBlockJson = null;
+  return recordDigest(JSON.stringify(intent));
+}
+
+// Several valid commits by another handle can separate our reads. Require
+// the observed prefix and enough revisions for the visible changes. Repeated
+// UNKNOWN observations can advance the day without changing a row.
+function checkSkippedHistory(previous, next) {
+  check(next.lastDay >= previous.lastDay && next.reservations.length >= previous.reservations.length);
+  let changes = 0, earliest = previous.lastDay;
+  for (const [i, row] of next.reservations.entries()) {
+    const old = previous.reservations[i];
+    if (old === undefined) {
+      check(row.reservedDay >= earliest);
+      earliest = row.reservedDay;
+      changes += row.status === 'RESERVED' ? 1 : 2;
+    } else {
+      for (const key of ['paymentId', 'originalDigest', 'network', 'asset', 'recipient', 'amount', 'reservedDay']) {
+        check(row[key] === old[key]);
+      }
+      if (old.status === 'SPENT') check(row.status === 'SPENT' && row.spentDay === old.spentDay);
+      if (old.status === row.status) continue;
+      check(row.status !== 'RESERVED');
+      changes++;
+    }
+    if (row.status === 'SPENT') check(row.spentDay >= previous.lastDay);
+  }
+  check(changes <= next.revision - previous.revision);
+}
+
 /** Borrow a dedicated, already configured connection. The caller owns physical
  * file admission, mount/quota checks and physical close. No connection is opened
  * here. Every operation checks the selected owner epoch inside BEGIN IMMEDIATE.
@@ -62,12 +120,19 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
   const schema = new Map(SCHEMA); if (signerCustodyEnabled) schema.set(...selectedSignerSchema); if (grantRecoveryEnabled) schema.set(...GRANT_QUERY_SCHEMA);
   const signerTable = selectedSignerSchema[0], inspectSigner = signerContextEnabled ? inspectOriginalFundingSignerContextRecord : inspectOriginalFundingSignerRecord;
   let closed = false, busy = false, held = false, lastRevision = null, transactions = 0, transferred = false;
+  let openingFingerprint = null, confirmedBudget = null;
+  const confirmedSigners = new Map(), confirmedGrants = new Map();
   const exec = sql => Reflect.apply(EXEC, database, [sql]);
   function statement(sql) { if (!cache.has(sql)) cache.set(sql, Reflect.apply(PREPARE, database, [sql])); return cache.get(sql); }
   const get = (sql, ...args) => statement(sql).get(...args);
   const all = (sql, ...args) => statement(sql).all(...args);
   const run = (sql, ...args) => statement(sql).run(...args);
-  function retire() { if (!busy && closed) { cache.clear(); database = null; } }
+  function retire() {
+    if (!busy && closed) {
+      cache.clear(); database = null; openingFingerprint = null;
+      confirmedBudget = null; confirmedSigners.clear(); confirmedGrants.clear();
+    }
+  }
   function usable() { if (closed || held || busy) fail(closed ? 'CLOSED' : held ? 'HELD' : 'BUSY'); }
   function settings() {
     check(get('PRAGMA main.journal_mode').journal_mode === 'delete');
@@ -80,6 +145,23 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
     check(main !== undefined && main.file === profile.databasePath && databases.every(r => r.name === 'main' || r.name === 'temp'));
     if (databases.some(r => r.name === 'temp')) check(all("SELECT name FROM temp.sqlite_schema WHERE name NOT GLOB 'sqlite_*'").length === 0);
   }
+  function readRecords(table) {
+    const rows = all('SELECT payment_id,record_json FROM main.' + table + ' ORDER BY payment_id LIMIT ?', policy.maxRecords + 1);
+    check(rows.length <= policy.maxRecords);
+    const records = new Map();
+    for (const { payment_id: id, record_json: raw } of rows) {
+      check(typeof id === 'string' && typeof raw === 'string' && !records.has(id));
+      records.set(id, { raw, phase: null });
+    }
+    return records;
+  }
+  function checkSpent(current, state) {
+    for (const { paymentId: id, status } of state.reservations) {
+      if (status !== 'SPENT') continue;
+      const signer = current.signerRecords.get(id), grant = current.grantRecords.get(id);
+      check(signer?.phase === 'SIGNED' && (!grantRecoveryEnabled || grant !== undefined));
+    }
+  }
   function validate() {
     settings();
     const tables = all("SELECT name,type,sql FROM main.sqlite_schema WHERE name NOT GLOB 'sqlite_*'");
@@ -88,39 +170,58 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
     check(metadata.length === 1 && records.length === 1);
     const m = metadata[0], r = records[0];
     check(m.singleton === 1 && m.version === 1 && m.store_id === token.storeId && m.policy_json === policyJson && r.singleton === 1);
-    const raw = r.state_json === 'null' ? null : r.state_json;
-    const state = inspectOriginalFundingSpendingState(raw, policy);
+    const journal = r.state_json;
+    check(typeof journal === 'string');
+    const raw = journal === 'null' ? null : journal;
+    const changed = !inspectionOnly && lastRevision !== null && raw !== confirmedBudget;
+    const adjacent = changed && r.revision === lastRevision + 1;
+    const state = adjacent ? requireOriginalFundingSpendingStateTransition(confirmedBudget, raw, policy)
+      : inspectOriginalFundingSpendingState(raw, policy);
     check(r.revision === state.revision);
-    if (lastRevision !== null) check(state.revision >= lastRevision);
+    if (changed && !adjacent) {
+      check(state.revision > lastRevision);
+      checkSkippedHistory(inspectOriginalFundingSpendingState(confirmedBudget, policy), state);
+    }
     requireOriginalFundingSpendingSqliteOwnership(token, { version: 1, storeId: m.store_id, accountId: policy.accountId,
       ownerId: m.owner_id, epoch: m.owner_epoch, minimumRevision: state.revision }, policy);
-    const signerRecords = new Map();
+    const signerRecords = signerCustodyEnabled ? readRecords(signerTable) : new Map();
+    const grantRecords = grantRecoveryEnabled ? readRecords(GRANT_QUERY_SCHEMA[0]) : new Map();
+    const current = { raw, state, signerRecords, grantRecords, newSigners: new Map(), newGrants: new Map() };
+    const fingerprint = inspectionOnly ? inspectionFingerprint(journal, signerRecords, grantRecords) : null;
+    if (inspectionOnly && openingFingerprint !== null) {
+      // Return only the freshly read strings. The opening validation covers
+      // these exact inputs. No decoded custody data survives a transaction.
+      check(fingerprint === openingFingerprint);
+      return current;
+    }
     if (signerCustodyEnabled) {
       const reservations = new Map(state.reservations.map(r => [r.paymentId, r]));
-      const rows = all('SELECT payment_id,record_json FROM main.' + signerTable + ' ORDER BY payment_id LIMIT ?', policy.maxRecords + 1);
-      check(rows.length <= policy.maxRecords);
-      for (const row of rows) {
-        const reservation = reservations.get(row.payment_id); check(reservation !== undefined);
-        const captured = inspectSigner(row.record_json, reservation);
-        check(captured.paymentId === row.payment_id && captured.accountAddress === policy.accountId && !signerRecords.has(row.payment_id));
-        signerRecords.set(row.payment_id, { raw: row.record_json, captured });
+      // SIGNED records and grant queries are write-once even while funding
+      // is unresolved. Only a matching INTENT can advance to SIGNED.
+      for (const id of confirmedSigners.keys()) check(signerRecords.has(id));
+      for (const id of confirmedGrants.keys()) check(grantRecords.has(id));
+      for (const [id, record] of signerRecords) {
+        const reservation = reservations.get(id); check(reservation !== undefined);
+        const prior = confirmedSigners.get(id), digest = inspectionOnly ? null : recordDigest(record.raw);
+        if (prior && prior.digest === digest) { record.phase = prior.phase; continue; }
+        const captured = inspectSigner(record.raw, reservation);
+        check(captured.paymentId === id && captured.accountAddress === policy.accountId);
+        record.phase = captured.phase;
+        if (prior) check(prior.phase === 'INTENT' && record.phase === 'SIGNED' && intentDigest(record.raw) === prior.digest);
+        if (!inspectionOnly) current.newSigners.set(id, { phase: record.phase, digest });
       }
-      for (const r of state.reservations) if (r.status === 'SPENT') check(signerRecords.get(r.paymentId)?.captured.phase === 'SIGNED');
-    }
-    const grantRecords = new Map();
-    if (grantRecoveryEnabled) {
-      const reservations = new Map(state.reservations.map(r => [r.paymentId, r]));
-      const rows = all('SELECT payment_id,record_json FROM main.original_spending_grant_query_v1 ORDER BY payment_id LIMIT ?', policy.maxRecords + 1);
-      check(rows.length <= policy.maxRecords);
-      for (const row of rows) {
-        const reservation = reservations.get(row.payment_id), signer = signerRecords.get(row.payment_id);
-        check(reservation !== undefined && signer !== undefined && !grantRecords.has(row.payment_id));
-        const captured = inspectApiCreditFundingGrantRecoveryRecord(row.record_json, reservation, signer.raw);
-        check(captured.paymentId === row.payment_id); grantRecords.set(row.payment_id, { raw: row.record_json, captured });
+      for (const [id, record] of grantRecords) {
+        const reservation = reservations.get(id), signer = signerRecords.get(id);
+        check(reservation !== undefined && signer?.phase === 'SIGNED');
+        const digest = inspectionOnly ? null : recordDigest(record.raw);
+        if (confirmedGrants.has(id)) { check(confirmedGrants.get(id) === digest); continue; }
+        check(inspectApiCreditFundingGrantRecoveryRecord(record.raw, reservation, signer.raw).paymentId === id);
+        if (!inspectionOnly) current.newGrants.set(id, digest);
       }
-      for (const r of state.reservations) if (r.status === 'SPENT') check(grantRecords.has(r.paymentId));
+      checkSpent(current, state);
     }
-    lastRevision = state.revision; return { raw, state, signerRecords, grantRecords };
+    if (inspectionOnly) openingFingerprint = fingerprint;
+    return current;
   }
   function transaction(work, mode = 'WRITE') {
     usable();
@@ -138,6 +239,12 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
       if (closed) fail('CLOSED');
       committing = true; exec('COMMIT'); began = false;
       if (closed) fail('ACK_UNKNOWN');
+      lastRevision = current.state.revision;
+      if (!inspectionOnly) {
+        confirmedBudget = current.raw;
+        for (const [id, signer] of current.newSigners) confirmedSigners.set(id, signer);
+        for (const [id, digest] of current.newGrants) confirmedGrants.set(id, digest);
+      }
       transactions++; return value;
     } catch {
       held = true;
@@ -158,11 +265,10 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
       return transaction(current => {
         if (current.raw !== expected) return null;
         if (proposed === expected) return proposed;
-        if (signerCustodyEnabled) for (const r of next.reservations) if (r.status === 'SPENT') check(current.signerRecords.get(r.paymentId)?.captured.phase === 'SIGNED');
-        if (grantRecoveryEnabled) for (const r of next.reservations) if (r.status === 'SPENT') check(current.grantRecords.has(r.paymentId));
+        if (signerCustodyEnabled) checkSpent(current, next);
         const changed = run('UPDATE main.original_spending_state_v1 SET revision=?,state_json=? WHERE singleton=1 AND revision=? AND state_json=?',
           next.revision, proposed, current.state.revision, expected === null ? 'null' : expected);
-        check(changed.changes === 1); lastRevision = next.revision; return proposed;
+        check(changed.changes === 1); current.state = next; current.raw = proposed; return proposed;
       });
     },
     ...(signerCustodyEnabled ? {
@@ -175,6 +281,7 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
           const captured = signerContextEnabled ? inspectSigner(raw, reservation) : requireOriginalFundingSignerRecordTransition(null, raw, reservation); check(captured.accountAddress === policy.accountId);
           const changed = run('INSERT INTO main.' + signerTable + ' VALUES(?,?)', paymentId, raw); check(changed.changes === 1);
           check(get('SELECT record_json FROM main.' + signerTable + ' WHERE payment_id=?', paymentId).record_json === raw);
+          current.newSigners.set(paymentId, { phase: 'INTENT', digest: recordDigest(raw) });
           return raw;
         });
       },
@@ -182,11 +289,12 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
         if (arguments.length !== 3) fail('INPUT');
         return transaction(current => {
           const reservation = current.state.reservations.find(r => r.paymentId === paymentId), prior = current.signerRecords.get(paymentId);
-          check(reservation !== undefined && prior !== undefined && prior.raw === expected && prior.captured.phase === 'INTENT');
+          check(reservation !== undefined && prior !== undefined && prior.raw === expected && prior.phase === 'INTENT');
           const raw = (signerContextEnabled ? completeOriginalFundingSignerContextRecord : completeOriginalFundingSignerRecord)(expected, signedBlock, reservation);
           if (!signerContextEnabled) requireOriginalFundingSignerRecordTransition(expected, raw, reservation);
           const changed = run('UPDATE main.' + signerTable + ' SET record_json=? WHERE payment_id=? AND record_json=?', raw, paymentId, expected); check(changed.changes === 1);
           check(get('SELECT record_json FROM main.' + signerTable + ' WHERE payment_id=?', paymentId).record_json === raw);
+          current.newSigners.set(paymentId, { phase: 'SIGNED', digest: recordDigest(raw) });
           return raw;
         });
       },
@@ -204,6 +312,7 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
           const raw = createApiCreditFundingGrantRecoveryRecord(reservation, signer.raw, profileJson);
           check(run('INSERT INTO main.original_spending_grant_query_v1 VALUES(?,?)', paymentId, raw).changes === 1);
           check(get('SELECT record_json FROM main.original_spending_grant_query_v1 WHERE payment_id=?', paymentId).record_json === raw);
+          current.newGrants.set(paymentId, recordDigest(raw));
           return raw;
         });
       },
