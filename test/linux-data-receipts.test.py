@@ -126,7 +126,7 @@ class ReceiptTests(unittest.TestCase):
             report = json.loads(out.getvalue())
             self.assertEqual(report["scope"], "RECOVERY_CONTRACTS_DATA")
             self.assertEqual(report["suites"], suites)
-            self.assertEqual(report["dataCases"], 329)
+            self.assertEqual(report["dataCases"], 330)
             self.assertNotIn("simulatedCases", report)
             self.assertEqual(report["productAcceptance"], "NOT_ESTABLISHED")
 

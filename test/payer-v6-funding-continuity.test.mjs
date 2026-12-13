@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fundingPostPreparationInputFixture } from '../qualification/dynamic-plasma-funding-post-input.fixture.mjs';
+import { checkReadOnlyPayerInspection, recordedPayerOptions } from '../qualification/api-credit-recorded-payer-readonly.fixture.mjs';
 import { files, payerRecoveryFixture, populateHistory } from '../qualification/payer-recovery.fixture.mjs';
 
 const root = '/declared';
@@ -27,6 +28,21 @@ function declaredFunding() {
   const paymentSignatureHeader = JSON.parse(serializedCheckpoint).originalBytes.paymentPayload;
   return { pair: { challenge: data.input.challenge, paymentSignatureHeader }, serializedCheckpoint, expectedPins };
 }
+
+test('V6 read-only inspection preserves a prepared checkpoint across four closed readers', async () => {
+  const options = recordedPayerOptions(root, config.databasePath);
+  const { store, clients, trace } = await payerRecoveryFixture(options, { withClients: true, initialize: false });
+  const images = [];
+  function snapshot() {
+    const file = files.get(config.databasePath);
+    images.push(structuredClone(file));
+    return images.at(-1);
+  }
+  await checkReadOnlyPayerInspection(options, { store, clients, snapshot });
+  assert.equal(images.length, 5);
+  assert.deepEqual(trace.filter(entry => Array.isArray(entry) || entry === 'close'),
+    [false, true, true, true, true].flatMap(readOnly => [['open', config.databasePath, readOnly], 'close']));
+});
 
 test('V6 continuity follows only committed funding changes and keeps the same checkpoint on reopen', async () => {
   for (const ending of ['BOUND', 'PAYMENT_REJECTED', 'PAYMENT_CONFLICT', 'interrupted']) {

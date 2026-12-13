@@ -69,7 +69,7 @@ can also read its selected test file and the summary reporter.
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
-| Payer history and recovery | 5 | 111 |
+| Payer history and recovery | 5 | 112 |
 | Service ledger, provider admission and execution recovery | 4 | 67 |
 | Execution preparation and ownership | 2 | 23 |
 | Funding intake, spending and buyer outcomes | 3 | 54 |
@@ -80,6 +80,14 @@ summary. Failed, skipped, cancelled or pending tests prevent a success
 report. The `RECOVERY_CONTRACTS_DATA` total excludes the eight DATA suites
 and the simulated exchange above. The selection does not run a verifier
 binary, open a database or establish restart behavior.
+
+The [payer inspection case](../qualification/api-credit-recorded-payer-readonly.fixture.mjs)
+creates one unsigned PREPARED checkpoint and closes its writer. Four readers
+then check the funding snapshot, unavailable service history, the custody
+client and direct recovery access. DATA compares the in-memory image after
+each close. The [Linux adapter](../qualification/api-credit-recorded-payer-readonly.behavior.draft.mjs)
+would compare file hashes. It is outside this command and awaits separate
+native qualification.
 
 ## Exact scenario
 
