@@ -135,7 +135,7 @@ alone would still pass the same JSON values to the store.
 python3 -I -S -B scripts/test-linux-data.py --recovery-contracts
 ```
 
-This selection runs 23 files in separate Node processes so their in-memory
+This selection runs 24 files in separate Node processes so their in-memory
 file and database hooks cannot affect another suite. It uses the same
 capacity plan and Node restrictions as the default command. Each process
 can also read its selected test file and the summary reporter.
@@ -150,6 +150,7 @@ can also read its selected test file and the summary reporter.
 | Execution preparation and ownership | 2 | 23 |
 | Funding intake, spending and buyer outcomes | 3 | 61 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
+| Durable test reporter with synthetic events | 1 | 5 |
 
 The command checks each Node summary against its file name and minimum
 count. An extra pass in one file cannot offset a missing case in another.
@@ -255,6 +256,37 @@ an inactive patch. The existing capacity workflow has its own scope.
 The offline script does not install packages or launch a native suite.
 Neither a local pass nor a clean source tree establishes hosted execution
 or Linux product acceptance.
+
+### Proposed hosted SQLite and durable tests
+
+The [durable extension](../qualification/durable-integration.workflow.diff)
+is a second, inactive patch against the offline proposal above. Check both
+patches together without changing the checkout or running the jobs.
+
+```sh
+cat qualification/offline-integration.workflow.diff qualification/durable-integration.workflow.diff |
+  git apply --check --whitespace=error -
+```
+
+The additional job requires the offline job to pass. It checks the same
+revision, ordered PR parents and tree on a fresh hosted Ubuntu runner with
+Node 24.19.0. It uses the current four-store reopen adapter and seven test
+files directly, without installing packages. The job requires the exact
+reopen marker and an independent receipt and successful exit for each file.
+
+The [reporter](../qualification/durable-integration-reporter.mjs) compares
+the observed passes with the Node summary and a minimum for each file.
+The owner suite must include both same-original and distinct-original
+cases under the real-process contention test. The offline tests above
+exercise only the reporter with in-memory events.
+
+The proposed job requires separate approval for hosted runner storage,
+physical SQLite, process and contention tests, synthetic keys and signatures,
+and loopback HTTP. Each suite gets its own runner temporary directory.
+Only the reopen adapter receives that directory as `SPV_TASK_SCRATCH`.
+This is a hosted fixture path with no local task-storage lease. Some suites
+create link fixtures. Keep them out of local managed scratch.
+No hosted execution of this proposal or Linux G1 result is established.
 
 ## Exact scenario
 
