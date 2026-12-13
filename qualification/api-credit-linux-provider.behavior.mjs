@@ -21,6 +21,49 @@ async function fixture(){if(saved===null)saved=await createApiCreditLinuxProvide
 function edit(input,key,change){const value=JSON.parse(input[key]);change(value);input[key]=canonicalJson(value);}
 async function refused(key,change){const input=await fixture();edit(input,key,change);assert.throws(()=>capture(input),/API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/);}
 
+check('provider-ingress-limits-fit-the-original-funding-and-grant-lookup-frames', async () => {
+  const input = await fixture();
+  const { origin } = JSON.parse(input.providerProfile).transport;
+  const commit = JSON.parse(input.commands.split('\n')[1]).input;
+  const { serializedCheckpoint, expectedPins } = JSON.parse(commit.originalGrantQueryProfile).originalPayment;
+  const { originalBytes } = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
+  const fundingBytes = Buffer.byteLength(
+    `Host: ${new URL(origin).host}\r\nConnection: close\r\nContent-Length: 0\r\n`
+    + `PAYMENT-SIGNATURE: ${originalBytes.paymentPayload}\r\n\r\n`,
+  );
+  const withLimits = (maxHeaderCount, maxHeaderBytes) => {
+    const candidate = { ...input };
+    edit(candidate, 'providerProfile', profile => Object.assign(profile.transport.limits, { maxHeaderCount, maxHeaderBytes }));
+    return candidate;
+  };
+  assert.throws(() => capture(withLimits(4, 16384)), { stage: 'PROVIDER_WIRE_LIMITS' });
+  assert.throws(() => capture(withLimits(5, fundingBytes - 1)), { stage: 'PROVIDER_WIRE_LIMITS' });
+  assert.equal(capture(withLimits(5, fundingBytes)).summary.status, 'PREFLIGHT_PASS');
+});
+
+check('provider-control-limits-fit-the-complete-start-activate-close-transcript', async () => {
+  const input = await fixture();
+  const expected = plan(capture(input));
+  const { activationCommand, closeCommand, startupReply, activationReply, closeReply } = expected;
+  const frames = [activationCommand, closeCommand, startupReply, activationReply, closeReply];
+  const limits = {
+    maxCommands: 2,
+    maxInputBytes: Buffer.byteLength(activationCommand + closeCommand),
+    maxOutputBytes: Buffer.byteLength(startupReply + activationReply + closeReply),
+    maxLineBytes: Math.max(...frames.map(frame => Buffer.byteLength(frame) - 1)),
+  };
+  const withLimits = overrides => {
+    const candidate = { ...input };
+    edit(candidate, 'providerProfile', profile => Object.assign(profile.control, overrides));
+    return candidate;
+  };
+  assert.deepEqual(plan(capture(withLimits(limits))), expected);
+  for (const name of Object.keys(limits)) {
+    assert.throws(() => capture(withLimits({ ...limits, [name]: limits[name] - 1 })),
+      { stage: 'PROVIDER_CONTROL_LIMITS' }, name);
+  }
+});
+
 check('linux-provider-selection-binds-the-same-ten-independent-text-inputs',async()=>{
   const input=await fixture(),s=capture(input).summary;assert.equal(s.version,5);assert.equal(s.status,'PREFLIGHT_PASS');
   assert.equal(Object.keys(s.inputPins).length,10);assert.equal(s.commandFrames,106);assert.equal(s.distinctRequests,100);
