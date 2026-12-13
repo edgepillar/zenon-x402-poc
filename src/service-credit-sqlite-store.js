@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {
   findDurableExecutionByRequest,
   findLedgerRequest,
+  freshPreparationBlocker,
   hasNonterminalExecution,
   requestSortsBefore,
   reservationMatchesLedger,
@@ -89,6 +90,7 @@ const SET_CONSTRUCTOR = Set;
 const SET_HAS = Set.prototype.has;
 const JSON_STRINGIFY = JSON.stringify;
 const IS_PROXY = utilTypes.isProxy;
+const IS_NATIVE_ERROR = utilTypes.isNativeError;
 
 export class ServiceCreditSqliteStoreError extends Error {
   constructor(code) {
@@ -295,6 +297,18 @@ function storeErrorCode(error) {
   } catch {
     return null;
   }
+}
+
+function isSqliteBusy(error) {
+  if (!IS_NATIVE_ERROR(error)) return false;
+  const code = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(error, 'code');
+  const resultCode = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(error, 'errcode');
+  if (!code || !OBJECT_HAS_OWN(code, 'value') || code.value !== 'ERR_SQLITE_ERROR'
+      || !resultCode || !OBJECT_HAS_OWN(resultCode, 'value')) return false;
+  const value = resultCode.value;
+  // Node preserves the extended SQLite result code. Its low byte is primary.
+  return NUMBER_IS_SAFE_INTEGER(value) && value >= 0 && value <= 0x7fff_ffff
+    && (value & 0xff) === 5;
 }
 
 function captureDataObject(value, requiredKeys, optionalKeys = []) {
@@ -823,6 +837,20 @@ function grantLifecycleUnchanged(ledgerState, grant) {
   return false;
 }
 
+// A terminal request from before durable cutover takes a ledger slot without
+// an execution row. Keep this routing hint on the exact frozen snapshot only.
+// The preparation transaction checks its own ledger after matching revision.
+const FULL_REQUEST_LEDGERS = new WeakSet();
+const WEAK_SET_ADD = WeakSet.prototype.add;
+const WEAK_SET_HAS = WeakSet.prototype.has;
+
+/** Select a deferred read from the validated snapshot. Only the transaction
+ * can classify the request, after checking the revision and original terms. */
+export function canReadDurableExecutionPreparation(state, request) {
+  return findDurableExecutionByRequest(state, request.grantId, request.requestId) !== null
+    || freshPreparationBlocker(state, REFLECT_APPLY(WEAK_SET_HAS, FULL_REQUEST_LEDGERS, [state])) !== null;
+}
+
 function findDurableExecution(executionState, executionId) {
   for (let index = 0; index < executionState.executions.length; index += 1) {
     if (executionState.executions[index].executionId === executionId) {
@@ -1008,10 +1036,9 @@ function syncParentDirectory(parent) {
  * projection used by the current HTTP and composition boundaries. Physical-v1
  * files are accepted only by the explicit fail-closed migrator; ordinary open
  * never migrates, repairs, downgrades, or deletes a database.
- * Explicit durable methods recompute pure execution-contract transitions from
- * freshly read compound state under BEGIN IMMEDIATE. Their APPLIED, UNCHANGED,
- * and STALE receipts never expose invocation permission; runtime ownership is
- * a separate boundary.
+ * Durable writes recompute execution transitions under BEGIN IMMEDIATE.
+ * Deferred reads check committed state without taking a writer reservation.
+ * Invocation authority stays with the runtime owner.
  *
  * This persistence class does not itself perform HTTP handling, capability
  * proof verification, or settlement verification. The separate inactive mock
@@ -1086,11 +1113,13 @@ export class ServiceCreditSqliteStore {
       before,
     );
     try {
+      // Schema and ledger validation need a committed snapshot. The eventual
+      // writer takes its own reservation when it actually changes the ledger.
       store.#runTransaction('openExisting', () => {
         store.#validateDatabase();
         store.#readLedger();
         return null;
-      });
+      }, 'BEGIN');
       store.#refreshIdentity();
       return store;
     } catch (error) {
@@ -1213,11 +1242,15 @@ export class ServiceCreditSqliteStore {
         this.#validateDatabase();
         const { executionState, physicalEnvelope } = this.#readLedger();
         // Hydration already detached and froze the execution state.
+        if (executionState !== null && physicalEnvelope.ledgerState.requests.length >= this.#configuration.maxRequests) {
+          REFLECT_APPLY(WEAK_SET_ADD, FULL_REQUEST_LEDGERS, [executionState]);
+        }
         return OBJECT_FREEZE({
           revision: physicalEnvelope.revision,
           executionState,
         });
       },
+      'BEGIN',
     ));
   }
 
@@ -1225,7 +1258,8 @@ export class ServiceCreditSqliteStore {
    * Reads one exact original request and its linked execution from one validated
    * compound revision. This is not admission or invocation permission: a missing
    * record never reserves credit, and this method never prepares or recovers work.
-   * Like the other store reads it uses BEGIN IMMEDIATE, not an OS-readonly handle.
+   * A deferred read transaction can use committed state while a peer holds
+   * the write reservation on the same ledger.
    */
   getOriginalRequestExecutionSnapshot(request) {
     if (arguments.length !== 1) {
@@ -1250,7 +1284,7 @@ export class ServiceCreditSqliteStore {
           input.requestId,
         );
         return receipt({ revision: physicalEnvelope.revision, request: original, execution });
-      });
+      }, 'BEGIN');
     });
   }
 
@@ -1357,6 +1391,17 @@ export class ServiceCreditSqliteStore {
     if (arguments.length !== 1) {
       failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
     }
+    return this.#prepareOrReadDurableExecution(options, false);
+  }
+
+  readDurableExecutionPreparation(options) {
+    if (arguments.length !== 1) {
+      failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+    }
+    return this.#prepareOrReadDurableExecution(options, true);
+  }
+
+  #prepareOrReadDurableExecution(options, readOnly) {
     return this.#runPublicOperation(() => {
       const input = captureDurableObject(options, [
         'expectedRevision',
@@ -1368,7 +1413,7 @@ export class ServiceCreditSqliteStore {
       if (!NUMBER_IS_SAFE_INTEGER(input.selectedDurationMs) || input.selectedDurationMs < 1) {
         failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
       }
-      const outcome = this.#runTransaction('prepareDurableExecution', () => {
+      const prepare = (inspectOnly) => {
         this.#validateDatabase();
         // Hydration is clock-free. Only a fresh reservation samples time, once,
         // after the revision, replay and capacity checks in this transaction.
@@ -1379,8 +1424,9 @@ export class ServiceCreditSqliteStore {
           physicalEnvelope,
           { expectedRevision, request: requestInput, selectedDurationMs: input.selectedDurationMs },
           this.#configuration.maxRequests,
-          false,
+          inspectOnly,
         );
+        if (decision === null) return null;
         if (decision.disposition === 'REFUSED') {
           if (decision.code === 'REQUEST_ID_CONFLICT' || decision.code === 'UNRESOLVED_EXECUTION') {
             throw fixedModelFailure(decision.code);
@@ -1390,7 +1436,7 @@ export class ServiceCreditSqliteStore {
         if (decision.disposition === 'STALE' || decision.disposition === 'UNCHANGED') {
           return { changed: false, result: receipt(decision) };
         }
-        if (decision.disposition !== 'FRESH') {
+        if (inspectOnly || decision.disposition !== 'FRESH') {
           failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
         }
         wallClockStartMs = this.#captureTrustedNow();
@@ -1427,8 +1473,26 @@ export class ServiceCreditSqliteStore {
             execution: prepared.execution,
           }),
         };
-      });
-      return outcome.result;
+      };
+      if (readOnly) {
+        const recorded = this.#runTransaction('readDurableExecutionPreparation', () => prepare(true), 'BEGIN');
+        if (recorded === null) failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
+        return recorded.result;
+      }
+      try {
+        return this.#runTransaction('prepareDurableExecution', () => prepare(false)).result;
+      } catch (error) {
+        if (storeErrorCode(error) !== 'SERVICE_CREDIT_STORE_PREPARATION_BUSY') throw error;
+        // BEGIN IMMEDIATE failed before any write. Use the committed
+        // snapshot to classify an existing original, pending work or a stale revision.
+        const recorded = this.#runTransaction(
+          'readDurableExecutionAfterBusyPreparation',
+          () => prepare(true),
+          'BEGIN',
+        );
+        if (recorded === null) throw error;
+        return recorded.result;
+      }
     });
   }
 
@@ -1780,13 +1844,15 @@ export class ServiceCreditSqliteStore {
   }
 
   load() {
+    // Recovery admission can read the last committed ledger under a peer's
+    // writer reservation, just like the subsequent exact original lookup.
     return this.#runPublicOperation(() => this.#runTransaction('load', () => {
       this.#validateDatabase();
       const { physicalEnvelope, ledgerStateJson } = this.#readLedger();
       return frozenSnapshot(publicEnvelopeFor(
         physicalEnvelope.revision, physicalEnvelope.ledgerState, ledgerStateJson,
       ));
-    }));
+    }, 'BEGIN'));
   }
 
   getMetadata() {
@@ -1802,7 +1868,7 @@ export class ServiceCreditSqliteStore {
         revision: publicEnvelope.revision,
         checksum: publicEnvelope.checksum,
       });
-    }));
+    }, 'BEGIN'));
   }
 
   close() {
@@ -1904,6 +1970,7 @@ export class ServiceCreditSqliteStore {
   }
 
   #modelOperation(operation, input) {
+    const readOnly = OBJECT_HAS_OWN(READ_ONLY_MODEL_METHODS, operation);
     return this.#runPublicOperation(() => {
       const outcome = this.#runTransaction(operation, () => {
         this.#validateDatabase();
@@ -1916,7 +1983,7 @@ export class ServiceCreditSqliteStore {
         let deferredDomainError = null;
         const grantRead = operation === 'getGrant';
         try {
-          if (grantRead || OBJECT_HAS_OWN(READ_ONLY_MODEL_METHODS, operation)) {
+          if (grantRead || readOnly) {
             const prototype = REFLECT_GET_PROTOTYPE_OF(model);
             const descriptor = prototype === InMemoryServiceCreditModel.prototype
               ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(prototype, operation)
@@ -1942,6 +2009,8 @@ export class ServiceCreditSqliteStore {
         const afterStateJson = canonicalJson(afterState);
         const changed = ledgerStateJson !== afterStateJson;
         if (changed) {
+          // A history lookup must never upgrade its deferred read into a write.
+          if (readOnly) failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
           this.#persistableStateJson(afterState, afterStateJson);
           serializeLedgerState(this.#configuration, afterState, afterStateJson);
           if (physicalEnvelope.revision === Number.MAX_SAFE_INTEGER) {
@@ -1961,7 +2030,7 @@ export class ServiceCreditSqliteStore {
           if (updated.changes !== 1) failStore('SERVICE_CREDIT_STORE_CORRUPT');
         }
         return { changed, deferredDomainError, result };
-      });
+      }, readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE');
       if (outcome.deferredDomainError) throw outcome.deferredDomainError;
       return outcome.result;
     });
@@ -2197,7 +2266,7 @@ export class ServiceCreditSqliteStore {
     }
   }
 
-  #runTransaction(operation, body) {
+  #runTransaction(operation, body, begin = 'BEGIN IMMEDIATE') {
     this.#assertUsable();
     this.#assertFileIdentity();
     let transactionStarted = false;
@@ -2206,7 +2275,16 @@ export class ServiceCreditSqliteStore {
     let committed = false;
     try {
       this.#invokeHook('beforeBegin', operation, false);
-      this.#database.exec('BEGIN IMMEDIATE');
+      try {
+        this.#database.exec(begin);
+      } catch (error) {
+        if (operation === 'prepareDurableExecution' && begin === 'BEGIN IMMEDIATE'
+            && isSqliteBusy(error) && this.#database.isTransaction === false) {
+          this.#assertFileIdentity();
+          failStore('SERVICE_CREDIT_STORE_PREPARATION_BUSY');
+        }
+        throw error;
+      }
       transactionStarted = true;
       this.#invokeHook('afterBegin', operation, false);
       const value = body();

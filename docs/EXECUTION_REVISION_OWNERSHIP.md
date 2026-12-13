@@ -15,11 +15,14 @@ preparation, the invocation fence and completion. The loopback demo and
 the local load pilot use this sequence. They still require the matching
 callback count, recorded results and grant totals.
 
-The store continues to use BEGIN IMMEDIATE for its snapshot and preparation
-transactions. This change removes the extra ownership write. It does not
-establish availability under a competing SQLite writer. The explicit
-`claimDurableExecutionOwnership` operation and its revision controller
-remain available to legacy callers.
+A matching execution, pending work, a sealed generation or a full history
+selects a deferred preparation read. The store checks the revision, original
+terms and duration in that transaction before classifying the request.
+An existing original takes precedence over capacity. Its recorded result,
+unknown outcome or conflict remains available even when all slots are full.
+A read cannot reserve units or invoke the application. A missing match and
+missing blocker at the expected revision indicate an invariant failure.
+Legacy callers can still use `claimDurableExecutionOwnership` separately.
 
 After successful preparation, only exact APPLIED acknowledgements advance the
 runtime's owned revision. UNCHANGED preserves it. A stale write or foreign
@@ -38,6 +41,25 @@ reads a fresh snapshot. An equal or higher revision allows another comparison.
 A lower revision or disabled execution state puts the contender in HELD
 before it can submit another preparation. This check applies during the
 lifetime of the controller and does not persist across restarts.
+
+If SQLite returns BUSY at preparation's `BEGIN IMMEDIATE`, the store
+checks that no transaction started and the original file is still selected.
+One deferred read can classify an existing original at the expected revision.
+An exact terminal original retains its recorded outcome. An exact in-flight
+original returns `RECOVERY_REQUIRED`, and a changed request or duration
+retains its conflict error. A fresh request blocked by pending work,
+a sealed generation or a full execution history retains its specific
+store refusal. If the read finds no matching record or blocker, the busy
+refusal stays in force.
+A later explicit request from an unclaimed contender starts from a new
+snapshot. The read can fail if the writer blocks readers. Failures inside a
+write transaction follow the existing uncertainty rules.
+
+Existing store validation, ledger and execution snapshots, metadata, original
+outcomes and the four history lookups use deferred reads. These cover offers,
+activations, request identities and original funding grants. A grant lookup
+can refresh its lifecycle, so it keeps a writer reservation. Deferred reads
+on a writable connection do not provide a physically read-only handle.
 
 Normal writes reuse that atomic CAS and do not add full snapshot reads before
 and after every write. Read-only request lookup is checked on both sides. The
