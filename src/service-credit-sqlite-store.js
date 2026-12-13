@@ -77,6 +77,7 @@ const ARRAY_IS_ARRAY = Array.isArray;
 const NUMBER_IS_SAFE_INTEGER = Number.isSafeInteger;
 const OBJECT_HAS_OWN = Object.hasOwn;
 const OBJECT_FREEZE = Object.freeze;
+const OBJECT_IS = Object.is;
 const MODEL_GET_GRANT = InMemoryServiceCreditModel.prototype.getGrant;
 const READ_ONLY_MODEL_METHODS = OBJECT_FREEZE({
   getOffer: InMemoryServiceCreditModel.prototype.getOffer,
@@ -926,10 +927,21 @@ function preservesRequest(previous, next) {
     && previous.resultCommitment === next.resultCommitment;
 }
 
+// Include the checksum and preserve every returned UTF-16 code unit.
+function envelopeFingerprint(text) {
+  return crypto.createHash('sha256').update(text, 'utf16le').digest('hex');
+}
+
+function executionView({ revision, executionState, ledgerState }) {
+  // Legacy requests without a linked execution also count towards capacity.
+  return { revision, executionState, requestCount: ledgerState.requests.length };
+}
+
 // Each input has already passed hydration and the execution link checks.
 // A peer can advance several revisions and insert keys anywhere in sort
 // order. Merge the two histories without retaining models or result bodies.
-function advanceWriterHistory(previous, { revision, checksum, ledgerState, executionState }) {
+function advanceWriterHistory(previous, envelope, text) {
+  const { revision, checksum, ledgerState, executionState } = envelope;
   const generationId = executionState?.generation.generationId ?? null;
   if (previous !== null) {
     if (revision === previous.revision) return checksum === previous.checksum ? previous : null;
@@ -939,6 +951,7 @@ function advanceWriterHistory(previous, { revision, checksum, ledgerState, execu
   const prior = previous?.requests ?? [];
   const executions = executionState?.executions ?? [];
   const requests = [];
+  let reusable = executionState !== null;
   let oldIndex = 0;
   let executionIndex = 0;
   for (let index = 0; index < ledgerState.requests.length; index++) {
@@ -947,7 +960,12 @@ function advanceWriterHistory(previous, { revision, checksum, ledgerState, execu
     const candidate = executionIndex < executions.length ? executions[executionIndex] : null;
     const execution = candidate !== null && candidate.request.grantId === grantId && candidate.request.requestId === requestId
       ? candidate : null;
-    if (execution !== null) executionIndex++;
+    if (execution !== null) {
+      executionIndex++;
+      // JSON stores a clock sample of -0 as 0. In that case let the next
+      // read rebuild the execution from the persisted representation.
+      if (OBJECT_IS(execution.wallClockStartMs, -0)) reusable = false;
+    }
     const next = {
       grantId, requestId, requestDigest, state,
       executionId: execution?.executionId ?? null,
@@ -969,7 +987,11 @@ function advanceWriterHistory(previous, { revision, checksum, ledgerState, execu
     requests[index] = next;
   }
   if (oldIndex !== prior.length || executionIndex !== executions.length) return null;
-  return { revision, checksum, generationId, requests };
+  return {
+    revision, checksum, generationId, requests,
+    fingerprint: reusable ? envelopeFingerprint(text) : null,
+    view: reusable ? executionView(envelope) : null,
+  };
 }
 
 function requiresExecutionLink(request) {
@@ -1526,15 +1548,11 @@ export class ServiceCreditSqliteStore {
       'getDurableExecutionSnapshot',
       () => {
         this.#validateDatabase();
-        const { executionState, physicalEnvelope } = this.#readProjection();
-        // Hydration already detached and froze the execution state.
-        if (executionState !== null && physicalEnvelope.ledgerState.requests.length >= this.#configuration.maxRequests) {
+        const { executionState, revision, requestCount } = this.#readLedger('execution');
+        if (executionState !== null && requestCount >= this.#configuration.maxRequests) {
           REFLECT_APPLY(WEAK_SET_ADD, FULL_REQUEST_LEDGERS, [executionState]);
         }
-        return OBJECT_FREEZE({
-          revision: physicalEnvelope.revision,
-          executionState,
-        });
+        return OBJECT_FREEZE({ revision, executionState });
       },
       'BEGIN',
     ));
@@ -2209,8 +2227,8 @@ export class ServiceCreditSqliteStore {
     return released.request;
   }
 
-  #stageWriterHistory(envelope, persisted) {
-    const next = advanceWriterHistory(this.#pendingHistory ?? this.#writerHistory, envelope);
+  #stageWriterHistory(envelope, persisted, text) {
+    const next = advanceWriterHistory(this.#pendingHistory ?? this.#writerHistory, envelope, text);
     if (next === null) {
       if (persisted) this.#quarantined = true;
       failStore('SERVICE_CREDIT_STORE_CORRUPT');
@@ -2242,7 +2260,7 @@ export class ServiceCreditSqliteStore {
       previous.recordJson,
     );
     assertPhysicalEnvelopeSize(this.#configuration, text);
-    this.#stageWriterHistory(next, false);
+    this.#stageWriterHistory(next, false, text);
     const updated = this.#database.prepare(
       `UPDATE ${TABLE_NAME} SET envelope = ? WHERE singleton = 1 AND envelope = ?`,
     ).run(text, physicalEnvelopeJson);
@@ -2347,13 +2365,16 @@ export class ServiceCreditSqliteStore {
   #readLedger(mode = 'read', now) {
     try {
       const text = this.#readEnvelopeText();
-      // The stopped file must still contain the exact text validated on
-      // open. Hash the returned code units, including the checksum field.
-      // Never trust the row's claimed checksum or revision as a cache key.
-      const fingerprint = this.#readOnly
-        ? crypto.createHash('sha256').update(text, 'utf16le').digest('hex') : null;
+      // Only the execution snapshot can reuse a writer's frozen state.
+      // Always reread the row. A peer change goes through full validation.
+      const history = this.#writerHistory;
+      if (mode === 'execution' && history?.view && envelopeFingerprint(text) === history.fingerprint) {
+        return history.view;
+      }
+      const fingerprint = this.#readOnly ? envelopeFingerprint(text) : null;
       if (this.#stoppedView !== null) {
         if (fingerprint !== this.#stoppedView.fingerprint) failStore('SERVICE_CREDIT_STORE_CORRUPT');
+        if (mode === 'execution') return executionView(this.#stoppedView.physicalEnvelope);
         if (mode === 'projection') return this.#stoppedView;
       }
       const envelope = JSON.parse(text);
@@ -2415,7 +2436,7 @@ export class ServiceCreditSqliteStore {
       }
       assertPhysicalEnvelopeSize(this.#configuration, physicalEnvelopeJson);
       if (!this.#readOnly) {
-        this.#stageWriterHistory(normalizedEnvelope, true);
+        this.#stageWriterHistory(normalizedEnvelope, true, text);
       } else if (this.#stoppedView === null) {
         // Retain only immutable data. Operations requiring a model still
         // hydrate it afresh. Writers never use this view.
@@ -2428,6 +2449,7 @@ export class ServiceCreditSqliteStore {
           ledgerStateJson: undefined,
         });
       }
+      if (mode === 'execution') return executionView(normalizedEnvelope);
       return {
         executionState: normalizedExecutionState,
         verifiedResults,

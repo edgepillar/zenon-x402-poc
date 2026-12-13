@@ -61,6 +61,16 @@ activations, request identities and original funding grants. A grant lookup
 can refresh its lifecycle, so it keeps a writer reservation. Deferred reads
 on a writable connection do not provide a physically read-only handle.
 
+For an execution snapshot, the writer rereads the entire row in the
+transaction. It can reuse the frozen execution state and request count
+from its last confirmed transaction when the SHA-256 digest of the full
+text matches, including the checksum field. The count includes requests
+that predate execution tracking. A changed row or a fresh connection
+requires full validation. A rollback discards the proposed view.
+Preparation, result lookup and writes still rebuild the ledger. This
+saves repeated validation work while retaining the full row read and
+adding a digest calculation for each new execution revision.
+
 Normal writes reuse that atomic CAS and do not add full snapshot reads before
 and after every write. Read-only request lookup is checked on both sides. The
 owner verifies its revision and then reads the monotonic clock immediately
