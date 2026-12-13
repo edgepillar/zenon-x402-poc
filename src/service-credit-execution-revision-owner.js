@@ -28,6 +28,94 @@ export function hasNonterminalExecution(executionState) {
  return false;
 }
 
+export function requestSortsBefore(left, right) {
+  return left.grantId < right.grantId
+    || (left.grantId === right.grantId && left.requestId < right.requestId);
+}
+
+export function reservationMatchesLedger(request, input) {
+  return request.modelVersion === input.modelVersion
+    && request.grantId === input.grantId
+    && request.requestId === input.requestId
+    && request.method === input.method
+    && request.routeId === input.routeId
+    && request.canonicalBodyDigest === input.canonicalBodyDigest
+    && request.selectedContentType === input.selectedContentType
+    && request.maxCostUnits === input.maxCostUnits;
+}
+
+function findRequestRecord(records, key, requestOf) {
+  let first = 0;
+  let last = records.length;
+  while (first < last) {
+    const middle = (first + last) >>> 1;
+    const record = records[middle];
+    const request = requestOf(record);
+    if (request.grantId === key.grantId && request.requestId === key.requestId) return record;
+    if (requestSortsBefore(request, key)) {
+      first = middle + 1;
+    } else {
+      last = middle;
+    }
+  }
+  return null;
+}
+
+export function findLedgerRequest(ledgerState, grantId, requestId) {
+  return findRequestRecord(ledgerState.requests, { grantId, requestId }, request => request);
+}
+
+/** Finds the request in a validated execution snapshot. The caller must
+ * still match the request and expected revision in its own transaction. */
+export function findDurableExecutionByRequest(executionState, grantId, requestId) {
+  return findRequestRecord(executionState.executions, { grantId, requestId }, execution => execution.request);
+}
+
+export function freshPreparationBlocker(state, ledgerFull) {
+  if (state.generation.state === 'SEALED') return 'SERVICE_CREDIT_STORE_EXECUTION_GENERATION_SEALED';
+  if (ledgerFull || state.executions.length >= state.capacity) return 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED';
+  return hasNonterminalExecution(state) ? 'UNRESOLVED_EXECUTION' : null;
+}
+
+// The store supplies the validated envelope and captured inputs from one
+// transaction. A read may return a receipt or a refusal, never a reservation.
+// A null result leaves the unsuccessful writer's original busy error intact.
+export function selectServiceCreditExecutionPreparation(
+  { revision, ledgerState, executionState },
+  { expectedRevision, request, selectedDurationMs },
+  maxRequests,
+  inspectOnly,
+) {
+  if (revision !== expectedRevision) {
+    return F({ disposition: 'STALE', revision, request: null, execution: null });
+  }
+  if (executionState === null) {
+    return F({ disposition: 'REFUSED', code: 'SERVICE_CREDIT_STORE_DURABLE_EXECUTION_DISABLED' });
+  }
+  const original = findLedgerRequest(ledgerState, request.grantId, request.requestId);
+  if (original !== null && !reservationMatchesLedger(original, request)) {
+    return F({ disposition: 'REFUSED', code: 'REQUEST_ID_CONFLICT' });
+  }
+  const execution = findDurableExecutionByRequest(executionState, request.grantId, request.requestId);
+  if (execution !== null) {
+    if (execution.selectedDurationMs !== selectedDurationMs) {
+      return F({ disposition: 'REFUSED', code: 'SERVICE_CREDIT_STORE_EXECUTION_CONFLICT' });
+    }
+    return F({ disposition: 'UNCHANGED', revision, request: original, execution });
+  }
+
+  const blocker = freshPreparationBlocker(executionState, ledgerState.requests.length >= maxRequests);
+  if (inspectOnly && blocker === null) return null;
+  if (selectedDurationMs > executionState.policy.maxDurationMs) {
+    return F({ disposition: 'REFUSED', code: 'SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT' });
+  }
+  if (original !== null) {
+    return F({ disposition: 'REFUSED', code: 'SERVICE_CREDIT_STORE_EXECUTION_INVALID_TRANSITION' });
+  }
+  if (blocker !== null) return F({ disposition: 'REFUSED', code: blocker });
+  return F({ disposition: 'FRESH' });
+}
+
 /** Pure claim selection used by the actual SQL transaction. It retains the
  * exact existing ledger/execution objects and selects no economic transition. */
 export function selectServiceCreditExecutionOwnershipClaim(value,expectedRevision){
