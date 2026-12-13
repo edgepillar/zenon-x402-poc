@@ -1,6 +1,11 @@
 import { types } from 'node:util';
 import { canonicalJson } from './canonical.js';
-import { createServiceCreditExecutionContract, hydrateServiceCreditExecutionContract } from './service-credit-execution-contract.js';
+import { createServiceCreditExecutionContract,
+  hydrateServiceCreditExecutionContract } from './service-credit-execution-contract.js';
+import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode, matchesIssuedReceiptExecution,
+  matchesIssuedReceiptRequest } from './service-credit-execution-receipt.js';
+
+export { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode, matchesIssuedReceiptRequest };
 
 const F = Object.freeze, D = Object.getOwnPropertyDescriptor, A = Reflect.apply;
 function fail() { throw new TypeError('ISSUED_PROVIDER_EXECUTION_SETUP'); }
@@ -19,6 +24,14 @@ function integer(value, minimum, maximum) {
   if (!Number.isSafeInteger(value) || Object.is(value, -0) || value < minimum || value > maximum) fail();
 }
 
+function matchesReceiptHistory(state, duration) {
+  for (let i = 0; i < state.executions.length; i++) {
+    const row = state.executions[i];
+    if (row.selectedDurationMs !== duration || !matchesIssuedReceiptExecution(row)) return false;
+  }
+  return true;
+}
+
 /** Explicit DATA configuration. No store, clock, initializer or executor is entered. */
 export function captureIssuedProviderExecutionSetup(value, selectedDurationMs, maxRequests) {
   if (arguments.length !== 3) fail();
@@ -32,9 +45,15 @@ export function captureIssuedProviderExecutionSetup(value, selectedDurationMs, m
 /** One local cutover attempt before intake/funding startup. The native caller
  * supplies fixed actual-store methods; tests supply explicitly declared memory
  * ports. A lost result stays HELD, with no retry, reset, recovery or close. */
-export function createIssuedProviderExecutionSetupOwner(setup, storageMode, port) {
-  if (arguments.length !== 3 || !['CREATE_NEW', 'OPEN_EXISTING'].includes(storageMode)) fail();
-  const selected = captureIssuedProviderExecutionSetup(setup, 1, 10000);
+export function createIssuedProviderExecutionSetupOwner(setup, storageMode, port, service) {
+  if (![3, 4].includes(arguments.length) || !['CREATE_NEW', 'OPEN_EXISTING'].includes(storageMode)) fail();
+  // Standalone contract inspection has no product selection. The owned
+  // provider always supplies the admitted offer policy and service duration.
+  const terms = arguments.length === 4 ? fields(service, ['costPolicyId', 'selectedDurationMs']) : null;
+  if (terms !== null && (typeof terms.costPolicyId !== 'string'
+      || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(terms.costPolicyId))) fail();
+  const duration = terms === null ? 1 : terms.selectedDurationMs;
+  const selected = captureIssuedProviderExecutionSetup(setup, duration, 10000);
   const candidate = createServiceCreditExecutionContract(selected);
   const p = fields(port, storageMode === 'CREATE_NEW' ? ['read', 'initialize'] : ['read']);
   for (const fn of Object.values(p)) if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail();
@@ -61,6 +80,12 @@ export function createIssuedProviderExecutionSetupOwner(setup, storageMode, port
       const before = snapshot();
       if (storageMode === 'OPEN_EXISTING') {
         const state = existing(before.executionState);
+        const mismatch = terms?.costPolicyId === ISSUED_RECEIPT_COST_POLICY && !matchesReceiptHistory(state, duration);
+        current();
+        if (mismatch) {
+          phase = 'REFUSED';
+          return F({ status: 'OFFER_MISMATCH', revision: before.revision, authority: 'NONE' });
+        }
         phase = 'READY';
         return F({ status: 'EXISTING', revision: before.revision, generationState: state.generation.state, authority: 'NONE' });
       }
