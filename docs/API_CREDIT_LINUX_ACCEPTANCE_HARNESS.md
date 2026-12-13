@@ -309,6 +309,20 @@ starts a new scan. The [transaction tests](../test/payer-transaction-reads.test.
 use memory ports to check these boundaries, including commit failures,
 caller pin mismatches and the unchanged legacy read paths.
 
+The V6 client reads a request in three transactions. Two funding reads
+surround a single snapshot of the original, intent, response and grant
+quarantine. The client compares all three funding views even when the key
+is missing. A quarantined grant or previously observed funding ambiguity
+prevents the client from treating a missing key as a new request. The
+snapshot omits payment headers and checkpoint bytes. These checks do not
+provide atomicity across stores.
+
+The recorded-result test preloads 100 requests, rejects a changed cost
+limit and retrieves the original response without entering submission.
+It checks the child close separately. When the Node test runner adds
+tracking symbols to the close promise, the wrapper reports
+`CLOSE_UNKNOWN`. An uninstrumented close must resolve without a hold.
+
 Both probes open the existing payer spending file read-only under the
 four-table grant-recovery profile. Each transaction checks SQLite query_only
 and reads the committed history without requesting a writer reservation.

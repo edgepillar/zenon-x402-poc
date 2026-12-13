@@ -78,16 +78,21 @@ const countingHashUrl = 'data:text/javascript,' + encodeURIComponent(`
 `);
 let fixtureNumber = 0;
 
-export async function payerRecoveryFixture(selection, { countDigests = false } = {}) {
+export async function payerRecoveryFixture(selection, { countDigests = false, withClients = false } = {}) {
   files.clear();
   databasePort.root = selection.allowedRoot;
   const storeUrl = new URL(storeLocation);
   storeUrl.searchParams.set('fixture', ++fixtureNumber);
+  const clientUrl = new URL('../src/service-credit-custodied-sqlite-http-client.js', import.meta.url);
+  clientUrl.search = storeUrl.search;
   const custodyPath = './service-credit-original-request-custody-contract.js';
   const custodyUrl = new URL(custodyPath, storeUrl);
   custodyUrl.search = storeUrl.search;
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (withClients && context.parentURL === clientUrl.href && new URL(specifier, clientUrl).href === storeLocation.href) {
+        return { url: storeUrl.href, shortCircuit: true };
+      }
       if (countDigests && context.parentURL === storeUrl.href && specifier === custodyPath) {
         return { url: custodyUrl.href, shortCircuit: true };
       }
@@ -101,9 +106,10 @@ export async function payerRecoveryFixture(selection, { countDigests = false } =
       return nextResolve(specifier, context);
     },
   });
-  let store;
+  let store, clients;
   try {
     store = await import(storeUrl.href);
+    if (withClients) clients = await import(clientUrl.href);
   } finally {
     hook.deregister();
   }
@@ -199,6 +205,7 @@ export async function payerRecoveryFixture(selection, { countDigests = false } =
             + ' LEFT JOIN original_response_observations AS r ON r.grant_id=i.grant_id AND r.request_id=i.request_id'
             + ' WHERE i.grant_id=? AND r.grant_id IS NULL ORDER BY i.grant_id,i.request_id LIMIT ?') {
           return { all(grant, limit) {
+            trace.push('legacy pending join');
             return file.rows.original_dispatch_intents.filter(row => row.grant_id === grant
               && !file.rows.original_response_observations.some(response => response.grant_id === grant
                 && response.request_id === row.request_id)).slice(0, limit)
@@ -243,7 +250,7 @@ export async function payerRecoveryFixture(selection, { countDigests = false } =
   store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(selection).close();
   trace.length = 0;
   return {
-    store, storeUrl,
+    store, storeUrl, clients,
     counts: countDigests ? (await import(countingHashUrl)).counts : null,
     create: store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
     readOnly: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
@@ -265,22 +272,23 @@ export async function payerRecoveryFixture(selection, { countDigests = false } =
 const sha = value => createHash('sha256').update(value).digest('hex');
 const digest = (domain, value) => 'sha256:' + sha('zenon-x402:' + domain + '-v1\0'
   + (typeof value === 'string' ? value : canonicalJson(value)));
-export function populateHistory(selection, count, grants = 1, transcript = null) {
+export function populateHistory(selection, count, grants = 1, transcript = null,
+  { revision = 3, ambiguityLatched = false } = {}) {
   const { resourceUrl } = selection;
   const custodyPolicy = selection.custodyPolicy;
   const { serviceResourceUrl } = custodyPolicy;
   const { serializedCheckpoint } = transcript ?? fundingPostPreparationInputFixture({ resourceUrl }).checkpoint();
   const { binding, originalBytes } = JSON.parse(serializedCheckpoint);
   const { paymentPayload: paymentHeader, paymentRequirements: challengeHeader } = originalBytes;
-  const state = { schemaVersion: 1, revision: 3, status: 'BOUND', ambiguityLatched: false,
+  const state = { schemaVersion: 1, revision, status: 'BOUND', ambiguityLatched,
     resourceUrl, challengeHeader, paymentHeader };
   const envelope = canonicalJson({ ...state, checksum: digest('payer-recovery-envelope', state) });
   const challengeDigest = digest('payer-recovery-challenge', challengeHeader);
   const paymentDigest = digest('payer-recovery-payment', paymentHeader);
   const funding = { fundingResourceUrl: resourceUrl, paymentHash: binding.paymentHash, network: 'zenon:testnet' };
-  const intentBinding = { fundingRevision: 3, challengeDigest, paymentDigest, custodyPolicy };
+  const intentBinding = { fundingRevision: revision, challengeDigest, paymentDigest, custodyPolicy };
   const rows = {
-    payer_recovery_state: [{ singleton: 1, revision: 3, status: 'BOUND', ambiguity_latched: 0,
+    payer_recovery_state: [{ singleton: 1, revision, status: 'BOUND', ambiguity_latched: Number(ambiguityLatched),
       challenge_digest: challengeDigest, payment_digest: paymentDigest, envelope }],
     original_payment_checkpoint: [{ singleton: 1, envelope: serializedCheckpoint }],
     original_service_requests: [], original_dispatch_intents: [], original_response_observations: [],

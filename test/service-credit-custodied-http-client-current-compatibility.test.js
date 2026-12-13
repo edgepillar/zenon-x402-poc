@@ -1125,6 +1125,7 @@ const groups = [
         'createServiceCreditCustodiedHttpClientV3',
         'createServiceCreditCustodiedHttpClientV4',
         'createServiceCreditCustodiedHttpClientV5',
+        'createServiceCreditCustodiedHttpClientV6',
       ]);
       const f = fixture(t);
       const configuration = f.configuration();

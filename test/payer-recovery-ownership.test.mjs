@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../src/canonical.js';
@@ -355,26 +354,11 @@ test('known funding snapshot closure releases the path for a later inspection', 
 });
 
 test('the recorded payer client can read the original checkpoint without advancing the epoch or dispatching', async () => {
-  const { storeUrl, readFunding, trace } = await fixture();
+  const { clients, readFunding, trace } = await payerRecoveryFixture(config, { withClients: true });
   populateHistory(config, 2);
   const checkpoint = fundingPostPreparationInputFixture({ resourceUrl }).checkpoint();
   const before = structuredClone(files.get(config.databasePath));
-  const clientUrl = new URL('../src/service-credit-custodied-sqlite-http-client.js', import.meta.url);
-  const hook = registerHooks({
-    resolve(specifier, context, next) {
-      if (context.parentURL === clientUrl.href && specifier === './service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js') {
-        return { url: storeUrl.href, shortCircuit: true };
-      }
-      return next(specifier, context);
-    },
-  });
-  let open;
-  try {
-    ({ openServiceCreditCustodiedSqliteHistoryV6: open } = await import(clientUrl.href));
-  } finally {
-    hook.deregister();
-  }
-  const client = open({
+  const client = clients.openServiceCreditCustodiedSqliteHistoryV6({
     databasePath: config.databasePath, allowedRoot: root, fundingResourceUrl: resourceUrl, custodyPolicy: policy,
     selectedGrantId: 'grant.0', deadlineMs: 1000, requestImpl: () => assert.fail('unexpected dispatch'),
   });

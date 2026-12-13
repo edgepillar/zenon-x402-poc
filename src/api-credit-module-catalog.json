@@ -2769,8 +2769,8 @@
     },
     {
       "path": "src/service-credit-custodied-http-client.js",
-      "bytes": 12646,
-      "sha256": "35997f41c9a5162fe29ed56776181a1691c0a0a69c7dbdfe8b61785af3998145",
+      "bytes": 12874,
+      "sha256": "d729046f4c913dfdb3891a64a6a389839520cd493a3bb6fe79a775417791e6d2",
       "format": "module"
     },
     {
@@ -2787,8 +2787,8 @@
     },
     {
       "path": "src/service-credit-custodied-request-owner.js",
-      "bytes": 55232,
-      "sha256": "4845ae137713b0c02db6e1bdeab6c1e2ba4c5b921480728c04a0047cd87edd2e",
+      "bytes": 57670,
+      "sha256": "0d52c50589b8f97f012bfd548404d39e9549cda285cea8402734b96b65c897af",
       "format": "module"
     },
     {
@@ -2799,8 +2799,8 @@
     },
     {
       "path": "src/service-credit-custodied-sqlite-http-client.js",
-      "bytes": 26841,
-      "sha256": "0c851994e5aaf10d2d1d3a64a29818018272b5c956ceefb970c226c2e7553790",
+      "bytes": 27002,
+      "sha256": "9b09df98b0918306af9e6ebc9c503c466489d62ddb0e5fe538fa10a14509c415",
       "format": "module"
     },
     {
@@ -2967,8 +2967,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js",
-      "bytes": 102273,
-      "sha256": "92cf0d59bd0ddeada0f023f538c153cbb12fe850e2dde5c469379792b9d7e9c4",
+      "bytes": 103452,
+      "sha256": "d23f0e7e749883a7956ce4ac672a95c1b1b000976b974f68ed6127f36e4a2fd5",
       "format": "module"
     },
     {
