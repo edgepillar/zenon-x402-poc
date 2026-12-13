@@ -46,10 +46,11 @@ function ledgerRequest(input) {
 function service(grantId, id = 'request.1', body = '') { return { grantId, requestId: id,
   originalRequestJson: '{"method":"POST","url":"https://service.example.test/api"}', originalBodyBase64: body,
   serviceResourceUrl: 'https://service.example.test/api', authorizationHeader: 'Bearer declared-test-proof' }; }
-function fixture({ pending = false, onWrite = null, createLifecycle = join } = {}) {
+function fixture({ pending = false, onWrite = null, createLifecycle = join, nonDp = false, providerHistory = null } = {}) {
   const purchase = purchaseExpectationFixture();
   const f = { ...retainedOriginalInputFixture({ resourceUrl: purchase.resourceUrl, paymentRequired: purchase.paymentRequired }),
     purchaseExpectationJson: purchase.purchaseExpectationJson };
+  if (nonDp) f.input.plannerContext.readInput.policy = { policyVersion: 1, maxFusedPlasma: 30000, maxMomentumAdvances: 2 };
   const packet = assemble(f.input, f.candidate, f.resourceUrl), counts = {
     prepares: 0, funding: 0, grants: 0, handoffs: 0, executions: 0, replays: 0, stops: 0, walletStops: 0,
   };
@@ -60,7 +61,9 @@ function fixture({ pending = false, onWrite = null, createLifecycle = join } = {
   const backend = F({ load() { return raw; }, compareAndSwap(account, expected, next) {
     assert.equal(account, policy.accountId); if (raw !== expected) return null; raw = next; return next;
   } });
-  const model = new InMemoryServiceCreditModel({ now: () => NOW, deriveCost: () => 1 }); model.registerOffer(offer());
+  const history = providerHistory?.(purchase, packet);
+  const model = new InMemoryServiceCreditModel({ now: () => NOW, deriveCost: () => 1 });
+  model.registerOffer(history ? history.offer : offer());
   const h = { f, packet, counts, model, policy, backend, raw: () => raw, grant: null, replies: [], onWrite, input: new PassThrough() };
   const signed = F({ hash: f.candidate.accountBlock.hash, signature: f.candidate.accountBlock.signature, publicKey: f.candidate.accountBlock.publicKey });
   const wallet = F({ inspect: F(function inspect() { return F({ sdk105WalletOwnerVersion: 1, held: false,
@@ -74,7 +77,7 @@ function fixture({ pending = false, onWrite = null, createLifecycle = join } = {
   submitOriginalFunding: F(async function submit(input) {
     counts.funding++; assert.deepEqual(input.expectedPins, packet.expectedPins);
     if (pending) return F({ phase: 'SUBMISSION_OUTCOME_UNKNOWN', fundingIntakeStatus: 'UNKNOWN', transactionHash: packet.transactionHash });
-    h.grant = model.activateGrantFromTrustedRecord(activation()); counts.grants++;
+    h.grant = model.activateGrantFromTrustedRecord(history ? history.activation : activation()); counts.grants++;
     return F({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND', transactionHash: packet.transactionHash });
   }), handoffToService: F(async function handoff(input) {
     counts.handoffs++; assert.equal(input.selectedGrantId, h.grant.grantId); return F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' });
