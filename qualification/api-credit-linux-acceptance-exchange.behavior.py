@@ -79,6 +79,7 @@ class Transcript:
         self.report = None
         self.activations = 0
         self.observer_preparations = 0
+        self.wait_usage = Mock(return_value=None)
         self.now = 0
         self.wall_ms = 1001000
         self.expected_bootstrap_ms = 100
@@ -194,6 +195,7 @@ class Transcript:
             "subprocess": process,
             "time": SimpleNamespace(monotonic=lambda: self.now, time_ns=lambda: self.wall_ms * 1000000),
             "fresh_file": self.open_file, "write_json": capture_report,
+            "waited_child_usage": self.wait_usage,
         })
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
@@ -2469,12 +2471,15 @@ class ExchangeTests(unittest.TestCase):
                         clock.now += 1.25
                         _kwargs["receipts"].extend(codes)
                         return dict(status="PROCESS_PROTOCOL_PASS", childObservedLive=False,
+                                    waitUsage=dict(userCpuUs=750000, systemCpuUs=8500, ru_inblock=3, ru_oublock=17),
                                     providerObserverPreparedBeforeActivation=True, serviceAdmissionPauseMatched=True,
                                     fundingSubmitBytesWritten=len(commands[2]))
                     if name == "recovery":
                         self.assertIsNone(credential)
                         clock.now += 0.015625
-                        return dict(status="PROCESS_PROTOCOL_PASS", childObservedLive=False)
+                        return dict(status="PROCESS_PROTOCOL_PASS", childObservedLive=False,
+                                    waitUsage=None if drift == "usage-unavailable" else
+                                    dict(userCpuUs=9900, systemCpuUs=3300, ru_inblock=2, ru_oublock=0))
                     advance(name)
                     if name == "offer-refusal":
                         return {"status": "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS", "childObservedLive": False,
@@ -2658,6 +2663,8 @@ class ExchangeTests(unittest.TestCase):
                             if drift == "refusal-ok":
                                 result = saved["result.private.json"]
                                 self.assertEqual(result["version"], 26)
+                                self.assertNotIn("buyerWaitUsage", result)
+                                self.assertNotIn("recoveryWaitUsage", result)
                                 self.assertNotIn("providerWaitUsage", result)
                                 self.assertNotIn("recoveryFileBytes", result)
                                 self.assertEqual(result["buyerClose"], "UNKNOWN")
@@ -2671,7 +2678,11 @@ class ExchangeTests(unittest.TestCase):
                         if expected_stage == "RESULT":
                             result = saved["result.private.json"]
                             optional = 3_000_000 if retained else 0
-                            self.assertEqual(result["version"], 28 if retained else 27)
+                            self.assertEqual(result["version"], 30 if retained else 29)
+                            self.assertEqual(result["buyerWaitUsage"],
+                                             dict(userCpuUs=750000, systemCpuUs=8500, ru_inblock=3, ru_oublock=17))
+                            self.assertEqual(result["recoveryWaitUsage"], None if drift == "usage-unavailable" else
+                                             dict(userCpuUs=9900, systemCpuUs=3300, ru_inblock=2, ru_oublock=0))
                             expected_usage = dict(userCpuUs=125000, systemCpuUs=12, ru_inblock=0, ru_oublock=32)
                             self.assertEqual(result["providerWaitUsage"],
                                              None if drift.startswith("usage-") else expected_usage)
@@ -2842,6 +2853,48 @@ class ExchangeTests(unittest.TestCase):
 
     def test_one_reply_followed_by_close_can_finish(self):
         self.check_completion(1)
+
+    def test_buyer_wait_excludes_the_already_reaped_observer(self):
+        ports, commands, expected = dialogue(5, activate=True)
+        samples = []
+
+        def usage():
+            # Sample only after the observer has exited and every pipe is drained.
+            self.assertEqual(ports.observer_preparations, 1)
+            self.assertFalse(ports.steps)
+            self.assertFalse(ports.open_fds)
+            samples.append(ports.child_exit)
+            if ports.child_exit is None:
+                return dict(userCpuUs=900000, systemCpuUs=70000, ru_inblock=10, ru_oublock=35)
+            return dict(userCpuUs=905100, systemCpuUs=70250, ru_inblock=10, ru_oublock=39)
+
+        ports.wait_usage.side_effect = usage
+        report = ports.exchange(self.harness, commands, expected, activate=True)
+        self.assertEqual(samples, [None, 0])
+        self.assertEqual(report["waitUsage"], dict(userCpuUs=5100, systemCpuUs=250, ru_inblock=0, ru_oublock=4))
+        self.assertEqual(json.loads(ports.files["run.process.private.json"]), report)
+
+    def test_usage_sampling_cannot_extend_the_child_wait(self):
+        for after_sample in (4.75, 5):
+            with self.subTest(after_sample=after_sample):
+                ports, commands, expected = dialogue(1)
+                wait = ports.wait = Mock(wraps=ports.wait)
+
+                def usage():
+                    ports.now = after_sample
+                    return None
+
+                ports.wait_usage.side_effect = usage
+                if after_sample == 5:
+                    with self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, expected)
+                    wait.assert_not_called()
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                    self.assertNotIn("waitUsage", ports.report)
+                else:
+                    report = ports.exchange(self.harness, commands, expected)
+                    wait.assert_called_once_with(timeout=0.25)
+                    self.assertIsNone(report["waitUsage"])
 
     def test_buyer_exit_at_deadline_cannot_confirm_success(self):
         ports, commands, expected = dialogue(1)
@@ -3479,7 +3532,11 @@ class ExchangeTests(unittest.TestCase):
     def test_keyless_recorded_result_needs_no_command(self):
         reply = b"recorded\n"
         ports = Transcript([("profile", PROFILE), ("output", reply), *closed_streams()])
+        ports.wait_usage.side_effect = [dict(userCpuUs=200, systemCpuUs=10, ru_inblock=2, ru_oublock=0),
+                                        dict(userCpuUs=240, systemCpuUs=19, ru_inblock=3, ru_oublock=0)]
         report = ports.exchange(self.harness, [], [reply], phase="recovery", credential=None)
+        self.assertEqual(report["waitUsage"], dict(userCpuUs=40, systemCpuUs=9, ru_inblock=1, ru_oublock=0))
+        self.assertEqual(json.loads(ports.files["recovery.process.private.json"]), report)
         self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
         self.assertEqual(report["repliesMatched"], 1)
         self.assertNotIn("serviceTimingUs", report)
@@ -3490,6 +3547,8 @@ class ExchangeTests(unittest.TestCase):
         marker = b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"
         ports = Transcript([("profile", PROFILE), *closed_streams(marker)], exit_code=1)
         report = ports.exchange(self.harness, [], [], phase="offer-refusal", credential=b"")
+        ports.wait_usage.assert_not_called()
+        self.assertNotIn("waitUsage", report)
         self.assertEqual(report["status"], "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS")
         self.assertEqual(report["commandsWritten"], 0)
         self.assertEqual(report["repliesMatched"], 0)

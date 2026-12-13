@@ -1701,9 +1701,16 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         require(not reply_buffer and report["repliesMatched"] == len(expected))
         require(pause_before is None or report["serviceAdmissionPauseMatched"])
         require(credential is None or report["commandsWritten"] == len(commands))
+        # On this path every earlier buyer poll required a live child. The
+        # observer has already been waited for. Only this process is reaped
+        # between samples, including for the later keyless recovery.
+        measure_usage = name in ("run", "recovery")
+        before_wait = waited_child_usage() if measure_usage else None
         remaining = deadline - time.monotonic(); require(remaining > 0)
         report["childExit"] = child.wait(timeout=remaining)
         report["launchToExitUs"] = elapsed_since_us(launch_start)
+        if measure_usage:
+            report["waitUsage"] = usage_delta(before_wait, waited_child_usage())
         marker = (b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n" if refusal else
                   b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if offer_refusal else
                   b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n")
@@ -2339,8 +2346,9 @@ def main(mark_stage=lambda _stage: None):
     require(matched < deadline)
     finish_phase("ledgerAfter", matched)
     mark_stage("RESULT")
-    save(outdir / "result.private.json", {"version": 28 if retained_funding else 27, **spv_observation,
-         "providerWaitUsage": provider_usage, "recoveryFileBytes": recovery_file_bytes(selected_files),
+    save(outdir / "result.private.json", {"version": 30 if retained_funding else 29, **spv_observation,
+         "buyerWaitUsage": run["waitUsage"], "providerWaitUsage": provider_usage,
+         "recoveryWaitUsage": recovery["waitUsage"], "recoveryFileBytes": recovery_file_bytes(selected_files),
          "runTimingUs": {**durations, "total": elapsed_us, "remaining": manifest["totalMs"] * 1000 - elapsed_us},
          "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
