@@ -444,9 +444,31 @@ class ExchangeTests(unittest.TestCase):
             for operation in (mkdir, save, launch):
                 operation.assert_not_called()
 
+    def test_purchase_terms_keep_integer_units_and_exact_decimal_amounts(self):
+        capture = runpy.run_path(str(HARNESS))["read_fixture_purchase_terms"]
+
+        def selected(units, amount):
+            terms = {"totalUnits": units, "requirement": {"amount": amount}}
+            return capture({"purchaseExpectationJson": json.dumps({"terms": terms})})
+
+        maximum = 2**255 - 1
+        for units, amount in ((100, "1"), (125, "12345678901234567890"),
+                              (100, str(maximum - 1)), (9007199254740991, str(maximum))):
+            with self.subTest(units=units, amount=amount):
+                terms = selected(units, amount)
+                self.assertEqual(terms["totalUnits"], units)
+                self.assertEqual(terms["requirement"]["amount"], amount)
+        for units in (True, 99, 100.0, "100", 9007199254740992):
+            with self.subTest(units=units), self.assertRaises(ValueError):
+                selected(units, "1")
+        for amount in (True, 1, "0", "05", "1.0", "1e2", "1\n", str(maximum + 1), "9" * 77, "9" * 78):
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                selected(100, amount)
+
     def test_ledger_stage_binds_ledger_intake_and_payer_to_the_selected_original(self):
         stage = runpy.run_path(str(HARNESS))["ledger_stage"]
         preflight = {
+            "totalUnits": 125, "amount": "12345678901234567890",
             "signerSelectionDigest": "1" * 64,
             "budgetSelectionDigest": "2" * 64,
             "ledgerSelectionDigest": "3" * 64,
@@ -456,13 +478,14 @@ class ExchangeTests(unittest.TestCase):
             "paymentPayloadSha256": "7" * 64,
             "fundingCheckpointSha256": "a" * 64,
             "expectedGrantQueryRecordSha256": "e" * 64,
-            "expectedSignerHistoryDigest": "d" * 64,
+            "expectedSignerHistoryDigest": "1" * 64,
         }
         receipt = {
             "version": 6, "status": "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
             "selectionDigest": preflight["signerSelectionDigest"],
             "providerSelectionDigest": preflight["providerSelectionDigest"],
             "snapshotAtomicAcrossStores": False, "authority": "NONE",
+            "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
             "providerIntake": {
                 "status": "PROVIDER_ORIGINAL_INTAKE_MATCHED", "originals": 1,
                 "transactionHash": preflight["transactionHash"], "boundRowDigest": "sha256:" + "8" * 64,
@@ -472,8 +495,13 @@ class ExchangeTests(unittest.TestCase):
                 "atomicSnapshot": True, "storeCloseReturned": True, "authority": "NONE",
             },
             "ledger": {"status": "LEDGER_OBSERVATION_MATCHED",
+                       "ledgerAcceptanceVersion": 1, "mayDispatchService": False,
+                       "serviceDelivery": "NOT_ESTABLISHED",
+                       "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
                        "selectionDigest": preflight["ledgerSelectionDigest"], "storeCloseReturned": True,
                        "authority": "NONE", "grants": 1, "requests": 100, "successfulExecutions": 100,
+                       "totalUnits": 125, "consumedUnits": 100, "availableUnits": 25, "heldUnits": 0,
+                       "revision": 401, "ledgerDigest": "d" * 64, "executionDigest": "e" * 64,
                        "physicalRelease": "NOT_ESTABLISHED", "atomicSnapshot": True,
                        "receiptCodesDigest": "c" * 64},
             "payerHistory": {
@@ -483,9 +511,13 @@ class ExchangeTests(unittest.TestCase):
                 "storeCloseReturned": True, "authority": "NONE",
             },
             "spending": {"status": "SPENDING_OBSERVATION_MATCHED", "storeCloseReturned": True,
+                         "spendingAcceptanceVersion": 1, "spendingDigest": "2" * 64,
+                         "revision": 2, "observationDay": 12,
+                         "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED",
                          "selectionDigest": preflight["signerSelectionDigest"],
                          "budgetSelectionDigest": preflight["budgetSelectionDigest"], "authority": "NONE",
                          "records": 1, "spent": 1, "unresolved": 0, "physicalRelease": "NOT_ESTABLISHED",
+                         "totalExposure": preflight["amount"], "dailyExposure": "0",
                          "atomicSnapshot": False, "daySource": "RECORDED_HISTORY_ONLY",
                          "mayPrepareFunding": False, "mayDispatchService": False},
             "signer": {"status": "SIGNED_HISTORY_OBSERVATION_MATCHED", "sharedExistingFileOwner": True,
@@ -497,14 +529,69 @@ class ExchangeTests(unittest.TestCase):
                        "mayDispatchService": False, "physicalRelease": "NOT_ESTABLISHED",
                        "signatureValidation": "NOT_PERFORMED", "signerResponseLoss": "NOT_ESTABLISHED"},
         }
+        def read_report(_path, cap, private):
+            raw = stage.__globals__["canonical_line"](receipt)
+            self.assertTrue(private)
+            self.assertLessEqual(len(raw), cap)
+            return raw
+
         ports = {"verify_sources": Mock(), "binary_pin": Mock(return_value={}),
-                 "bounded_stage": Mock(), "checked": lambda *_: json.dumps(receipt).encode()}
+                 "bounded_stage": Mock(), "checked": read_report}
         with patch.dict(stage.__globals__, ports):
-            inputs = (Path("/node"), Path("/repo"), Path("/out"), b"", 5, {}, "ledger-before", {}, [], preflight)
-            self.assertEqual(stage(*inputs), receipt)
+            def probe(name):
+                return stage(Path("/node"), Path("/repo"), Path("/out"), b"", 5, {}, name, {}, [], preflight)
+
+            for daily in ("0", preflight["amount"]):
+                receipt["spending"]["dailyExposure"] = daily
+                self.assertEqual(probe("ledger-before"), receipt)
+                self.assertEqual(probe("ledger-after"), receipt)
+            for record, field in (("signer", "historyDigest"), ("spending", "spendingDigest"),
+                                  ("spending", "revision"), ("spending", "observationDay")):
+                value = receipt[record].pop(field)
+                for name in ("ledger-before", "ledger-after"):
+                    with self.subTest(name=name, missing=field), self.assertRaises(ValueError):
+                        probe(name)
+                receipt[record][field] = value
+            for record in (receipt, receipt["ledger"], receipt["signer"], receipt["spending"]):
+                record["unselected"] = "extra"
+                with self.assertRaises(ValueError):
+                    probe("ledger-after")
+                del record["unselected"]
+            # A second debit for the replay must fail even if the balance still adds up.
+            receipt["ledger"].update(consumedUnits=101, availableUnits=24)
+            with self.assertRaises(ValueError):
+                probe("ledger-after")
+            receipt["ledger"].update(consumedUnits=100, availableUnits=25)
+            # An internally consistent balance for a different purchase also fails.
+            receipt["ledger"].update(totalUnits=126, availableUnits=26)
+            with self.assertRaises(ValueError):
+                probe("ledger-before")
+            receipt["ledger"].update(totalUnits=125, availableUnits=25)
             for record, field, replacement in (
                 ("ledger", "selectionDigest", "f" * 64),
+                ("ledger", "ledgerAcceptanceVersion", True),
+                ("ledger", "mayDispatchService", True),
+                ("ledger", "serviceDelivery", "CONFIRMED"),
                 ("ledger", "receiptCodesDigest", "invalid"),
+                ("ledger", "ledgerDigest", "invalid"),
+                ("ledger", "executionDigest", "invalid"),
+                ("ledger", "revision", False),
+                ("ledger", "grants", True),
+                ("ledger", "successfulExecutions", 100.0),
+                ("ledger", "heldUnits", False),
+                ("ledger", "heldUnits", 1),
+                ("ledger", "availableUnits", 0),
+                ("spending", "records", True),
+                ("spending", "spent", True),
+                ("spending", "unresolved", False),
+                ("spending", "totalExposure", "12345678901234567891"),
+                ("spending", "dailyExposure", "1"),
+                ("spending", "spendingDigest", "invalid"),
+                ("spending", "revision", 1),
+                ("spending", "revision", 9007199254740991),
+                ("spending", "observationDay", False),
+                ("spending", "observationDay", 2147483648),
+                ("spending", "G1Acceptance", "PASS"),
                 ("providerIntake", "transactionHash", "f" * 64),
                 ("providerIntake", "purchaseRequirementsSha256", "f" * 64),
                 ("providerIntake", "paymentPayloadSha256", "f" * 64),
@@ -513,6 +600,7 @@ class ExchangeTests(unittest.TestCase):
                 ("payerHistory", "requests", 99),
                 ("payerHistory", "ownerEpoch", True),
                 ("payerHistory", "storeCloseReturned", False),
+                ("signer", "grantQueryRecordSha256", "invalid"),
                 ("signer", "grantQueryRecordSha256", "f" * 64),
                 ("signer", "historyDigest", "f" * 64),
                 ("signer", "signerAcceptanceVersion", True),
@@ -521,16 +609,15 @@ class ExchangeTests(unittest.TestCase):
                     expected = receipt[record][field]
                     receipt[record][field] = replacement
                     with self.assertRaises(ValueError):
-                        stage(*inputs)
+                        probe("ledger-before")
                     receipt[record][field] = expected
-            after = (*inputs[:6], "ledger-after", *inputs[7:])
-            self.assertEqual(stage(*after), receipt)
-            duplicate = json.dumps(receipt).replace('"historyDigest": "d', '"historyDigest": "other", "historyDigest": "d')
-            with patch.dict(stage.__globals__, {"checked": lambda *_: duplicate.encode()}), self.assertRaises(ValueError):
-                stage(*after)
+            for field in ("consumedUnits", "historyDigest"):
+                duplicate = json.dumps(receipt).replace(f'"{field}":', f'"{field}": null, "{field}":')
+                with patch.dict(stage.__globals__, {"checked": lambda *_: duplicate.encode()}), self.assertRaises(ValueError):
+                    probe("ledger-after")
             del receipt["signer"]["grantQueryRecordSha256"]
             with self.assertRaises(ValueError):
-                stage(*after)
+                probe("ledger-before")
 
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]

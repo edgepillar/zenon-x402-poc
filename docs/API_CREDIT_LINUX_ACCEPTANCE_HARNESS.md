@@ -156,6 +156,13 @@ probes. One original grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
 
+Both observations must show one spent funding record for the original decimal
+amount, one grant, 100 consumed units, zero held units and the exact unused
+balance. A purchase of 125 units must retain 25 after replay and recovery.
+A second debit fails even when the counters still add up. Keep amounts as
+canonical decimal strings in the range 1 through 2^255 - 1, matching the
+wire validator.
+
 The clean transcript uses two batches of 50 metered requests. After the
 50th metered reply is matched, the runner leaves the next buyer command
 unwritten for at least 1,050 ms. This crosses the provider's 1,000 ms
