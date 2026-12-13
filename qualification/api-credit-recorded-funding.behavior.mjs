@@ -5,6 +5,7 @@ import { canonicalJson } from '../src/canonical.js';
 import { Store, configuration, storedEnvelope, useDatabase } from './service-credit-ledger-memory.fixture.mjs';
 import { files, payerRecoveryFixture, populateHistory } from './payer-recovery.fixture.mjs';
 import { resultInspectionFixture } from './api-credit-recorded-result-inspection.fixture.mjs';
+import { compareFundingHistoryCases } from './compare-funding-history.cases.mjs';
 
 async function retainHistory(fixture, lostResponse) {
   const { databasePath, allowedRoot, fundingResourceUrl, custodyPolicy } = fixture.raw.payerOptions;
@@ -34,7 +35,7 @@ async function retainHistory(fixture, lostResponse) {
   return { ...payer, rows, file };
 }
 
-const cases = [];
+const cases = await compareFundingHistoryCases();
 for (const scenario of ['matched', 'lost response', 'different amount', 'receipt revision changed',
   'first result after 100 requests', 'last response lost after 100 requests', 'payer response disappeared']) {
   const row = {};

@@ -66,6 +66,51 @@ finality, grant validity, delivered service, permission to resend or a release
 of UNKNOWN exposure. This mode does not recover a lost provider grant or its
 delivery-liability record. Those parts of RL-FUNDING-ACK remain separate.
 
+## Compare a retained purchase with both histories
+
+After a lost funding response, use the [offline comparison](../src/api-credit-compare-funding-history.js)
+when the original selection and both completed inspection results are available.
+Feed three private canonical JSON lines to standard input in this order.
+Each line ends in a single LF. Close the input after the third LF.
+
+1. Supply the independently retained [version-three grant query input](ORIGINAL_FUNDING_GRANT_QUERY_CLI.md#independently-purchased-original-recovery-version-three)
+   with the original payment, purchase terms and query pins (32768 bytes before LF).
+2. Supply the complete output of `--funding-inspect-fd` (65536 bytes including LF).
+3. Supply the complete output of `--funding-grant-query-fd` (8192 bytes including LF).
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src src/api-credit-compare-funding-history.js
+```
+
+Use a private input stream with Node 24.19 or later on the 24.x line. Keep
+these frames out of command arguments, logs and public reports. Never rebuild
+the first line from either result. The tool uses the profile as DATA and
+does not open the named spending file or contact the provider. Missing input,
+noncanonical bytes, a mismatch or an unconfirmed close produce a nonzero
+exit and no comparison. Preserve the originals for reconciliation.
+
+The comparison checks both payment hashes and routes. A present payer record
+must have the exact checkpoint bytes. The provider query must have the pinned
+request and digest. The shared grant query decoder also compares the original
+funding identity directly with the payment payload and challenge, including
+the amount, recipient, chain and intent. The purchase fixes the offer, holder,
+capability commitment, total units and absolute expiry. Recorded available,
+held and consumed units must add up to the purchased total.
+
+A successful exit means only that the supplied histories can be compared.
+The summary omits identifiers and checkpoint bytes. Keep it private because
+it still contains balances and timing information. An active grant can coexist
+with local `OUTCOME_UNKNOWN`. A missing payer row stays `ABSENT` even if
+a grant was recorded. A missing grant stays `NOT_RECORDED` even for local
+`BOUND`. Neither absence gives permission to fund again.
+
+The outputs do not authenticate their source, prove freshness or establish
+that the two snapshots were simultaneous. They cannot verify the stored file,
+proof or TLS configuration offline. Delivery liability remains `NOT_QUERIED`.
+Keep the provider's [separate expiry history](EXPIRED_FUNDING_HISTORY.md)
+for that question. This tool preserves the spending reservation and cannot
+authorize a retry, release, service dispatch or compensation.
+
 ## Qualification boundary
 
 DATA controls execute the actual argument/profile codecs, funding snapshot

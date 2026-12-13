@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 46 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 7 |
+| Paired payer and provider history | 19 |
 | Buyer response provenance | 40 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1047,7 +1047,12 @@ earlier result. Service authority and chain inclusion remain unverified.
 The two stores still have separate read transactions.
 
 The [paired history suite](../qualification/api-credit-recorded-funding.behavior.mjs)
-runs both stores over memory ports. It writes originals, intents and any
+includes 12 [funding history comparisons](API_CREDIT_FUNDING_INSPECTION.md#compare-a-retained-purchase-with-both-histories)
+over declared snapshot and grant-query ports. These cases retain uncertain
+payer status, expired or revoked balances and absent records. Even matching
+query digests cannot override the amount in the original payment.
+
+The seven service cases run both stores over memory ports. The suite writes originals, intents and any
 observed responses through the V6 payer store before opening the read-only
 client. The provider reads the receipt and funding on one handle.
 The suite retrieves a matching result, a result without a local response
