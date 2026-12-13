@@ -25,32 +25,18 @@ function freezeJson(v, depth = 0, budget = { nodes: 4096 }) {
 function digest(domain, value) { return 'sha256:' + createHash('sha256').update(domain + '\0', 'ascii').update(canonicalJson(value)).digest('hex'); }
 function positive(n, high) { if (!Number.isSafeInteger(n) || Object.is(n, -0) || n < 1 || n > high) fail(); }
 
-/** Ready version one retains one original payment, grant-selection DATA and
- * an existing read proof. Version two selects existing custody and independent
- * pins; version three also binds independent purchase terms/original bytes.
- * Neither admits a wallet, key pipe or signer. These
- * comparisons do not authenticate signatures, chain state or funding. */
-export function decodeApiCreditOriginalGrantQueryProfile(text) {
-  if (arguments.length !== 1 || typeof text !== 'string' || Buffer.byteLength(text) > 65536
-      || Buffer.from(text).toString('utf8') !== text) fail();
-  let raw; try { raw = JSON.parse(text); freezeJson(raw); } catch { fail(); }
-  if (canonicalJson(raw) !== text) fail();
-  if (raw.originalGrantQueryVersion === 2 || raw.originalGrantQueryVersion === 3) return decodeApiCreditStoredGrantQueryProfile(text);
-  const c = fields(raw, ['originalGrantQueryVersion', 'originalPayment', 'originalFunding', 'query', 'transport']);
-  if (c.originalGrantQueryVersion !== 1) fail();
-  const original = F(fields(c.originalPayment, ['resourceUrl', 'serializedCheckpoint', 'expectedPins']));
+/** Recheck the funding identity against the actual checkpoint, including
+ * when comparing historical outputs without access to a ready query proof. */
+export function captureApiCreditOriginalGrantPayment(originalPayment, originalFunding) {
+  if (arguments.length !== 2) fail();
+  const original = F(fields(originalPayment, ['resourceUrl', 'serializedCheckpoint', 'expectedPins']));
   const checkpoint = restoreOriginalPaymentCheckpoint(original.serializedCheckpoint, original.expectedPins);
   let probe;
   try {
     probe = createFundingPostOriginalPaymentCheckpointClient({ ...original, readOriginalPaymentCheckpoint: F(() => { fail(); }) });
     probe.selection();
   } finally { if (probe !== undefined) probe.close(); }
-  const identity = captureServiceCreditOriginalFundingIdentity(c.originalFunding);
-  const q = fields(c.query, ['requestId', 'proof', 'expectedQueryDigest']);
-  const selected = captureServiceCreditOriginalFundingGrantQuery({ queryVersion: 1, requestId: q.requestId, originalFunding: identity });
-  if (q.expectedQueryDigest !== selected.request.canonicalBodyDigest) fail();
-  const route = captureOriginalFundingGrantRoute(original.resourceUrl, identity.paymentResourceDigest);
-  createOriginalFundingGrantWireRequest(route, selected.query, q.proof);
+  const identity = captureServiceCreditOriginalFundingIdentity(originalFunding);
   const options = { maxEncodedBytes: 5464, maxDecodedBytes: 4096 };
   const required = decodeB64Json(checkpoint.originalBytes.paymentRequirements, options);
   const payload = decodeB64Json(checkpoint.originalBytes.paymentPayload, options), accepted = payload.accepted, tx = payload.payload.transaction;
@@ -68,17 +54,42 @@ export function decodeApiCreditOriginalGrantQueryProfile(text) {
       || tx.data !== Buffer.from(identity.paymentIntentDigest.slice(7), 'hex').toString('base64')
       || !Array.isArray(tags) || tags.length !== 3 || tags[0] !== 'x402-service-credit-funding-v1'
       || tags[1] !== identity.grantFundingCommitment.slice(7, 39) || tags[2] !== identity.grantFundingCommitment.slice(39)) fail();
+  return F({ identity, resourceUrl: original.resourceUrl, paymentHash: checkpoint.binding.paymentHash,
+    paymentRequirements: checkpoint.originalBytes.paymentRequirements,
+    checkpointDigest: createHash('sha256').update(original.serializedCheckpoint).digest('hex') });
+}
+
+/** Ready version one retains one original payment, grant-selection DATA and
+ * an existing read proof. Version two selects existing custody and independent
+ * pins; version three also binds independent purchase terms/original bytes.
+ * Neither admits a wallet, key pipe or signer. These
+ * comparisons do not authenticate signatures, chain state or funding. */
+export function decodeApiCreditOriginalGrantQueryProfile(text) {
+  if (arguments.length !== 1 || typeof text !== 'string' || Buffer.byteLength(text) > 65536
+      || Buffer.from(text).toString('utf8') !== text) fail();
+  let raw; try { raw = JSON.parse(text); freezeJson(raw); } catch { fail(); }
+  if (canonicalJson(raw) !== text) fail();
+  if (raw.originalGrantQueryVersion === 2 || raw.originalGrantQueryVersion === 3) return decodeApiCreditStoredGrantQueryProfile(text);
+  const c = fields(raw, ['originalGrantQueryVersion', 'originalPayment', 'originalFunding', 'query', 'transport']);
+  if (c.originalGrantQueryVersion !== 1) fail();
+  const payment = captureApiCreditOriginalGrantPayment(c.originalPayment, c.originalFunding);
+  const { identity } = payment;
+  const q = fields(c.query, ['requestId', 'proof', 'expectedQueryDigest']);
+  const selected = captureServiceCreditOriginalFundingGrantQuery({ queryVersion: 1, requestId: q.requestId, originalFunding: identity });
+  if (q.expectedQueryDigest !== selected.request.canonicalBodyDigest) fail();
+  const route = captureOriginalFundingGrantRoute(payment.resourceUrl, identity.paymentResourceDigest);
+  createOriginalFundingGrantWireRequest(route, selected.query, q.proof);
   const t = fields(c.transport, ['caBase64', 'requestDeadlineMs', 'handshakeDeadlineMs', 'closeGraceMs']);
   positive(t.requestDeadlineMs, 60000); positive(t.handshakeDeadlineMs, t.requestDeadlineMs); positive(t.closeGraceMs, 30000);
   if (t.requestDeadlineMs + t.closeGraceMs > 60000 || typeof t.caBase64 !== 'string' || t.caBase64.length < 4 || t.caBase64.length > 8192
       || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(t.caBase64)
       || Buffer.from(t.caBase64, 'base64').toString('base64') !== t.caBase64) fail();
   const captured = F({ route, query: selected.query, proof: q.proof, transport: F(t),
-    checkpointDigest: createHash('sha256').update(original.serializedCheckpoint).digest('hex'), queryDigest: selected.request.canonicalBodyDigest });
+    checkpointDigest: payment.checkpointDigest, queryDigest: selected.request.canonicalBodyDigest });
   const state = { captured, used: false, released: false };
   const release = F(function release() { if (arguments.length !== 0) fail(); state.captured = null; state.released = true; });
   const token = F({ originalGrantQueryVersion: 1, fundingResourceUrl: route.fundingResourceUrl,
-    paymentHash: checkpoint.binding.paymentHash, requestId: q.requestId, checkpointDigest: captured.checkpointDigest,
+    paymentHash: payment.paymentHash, requestId: q.requestId, checkpointDigest: captured.checkpointDigest,
     queryDigest: captured.queryDigest, release }); PROFILES.set(token, state); return token;
 }
 export function consumeApiCreditOriginalGrantQueryProfile(token) {

@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { compareApiCreditFundingHistory as compare } from '../src/api-credit-compare-funding-history.js';
+import { canonicalJson } from '../src/canonical.js';
+import { decodeApiCreditFundingInspectionProfile, consumeApiCreditFundingInspectionProfile,
+  releaseApiCreditFundingInspectionProfile } from '../src/api-credit-funding-inspection-profile.js';
+import { runApiCreditFundingSnapshotInspection } from '../src/api-credit-funding-inspection-owner.js';
+import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
+import { purchasedGrantRecoveryFixture } from './purchased-grant-recovery.fixture.mjs';
+
+const F = Object.freeze;
+
+function payerReceipt(originalPayment, status) {
+  const token = decodeApiCreditFundingInspectionProfile(canonicalJson({
+    fundingInspectionVersion: 1, originalPayment,
+    payerOptions: {
+      databasePath: '/synthetic/funding/payer.sqlite', allowedRoot: '/synthetic/funding',
+      custodyPolicy: { policyVersion: 1, maxRequests: 128,
+        serviceResourceUrl: new URL(originalPayment.resourceUrl).origin + '/service-credit/v1/execute' },
+    },
+  }));
+  try {
+    const profile = consumeApiCreditFundingInspectionProfile(token);
+    const present = status !== 'ABSENT';
+    return runApiCreditFundingSnapshotInspection(F({
+      profile, requireOpening: F(() => {}),
+      readSnapshot: F(() => F({
+        status, revision: present ? 3 : null, ambiguityLatched: status === 'OUTCOME_UNKNOWN',
+        challengeHeader: present ? profile.challengeHeader : null, paymentHeader: present ? profile.paymentHeader : null,
+        serializedCheckpoint: present ? profile.serializedCheckpoint : null, serviceRecordsAbsent: true,
+      })),
+    }));
+  } finally {
+    releaseApiCreditFundingInspectionProfile(token);
+  }
+}
+
+export async function fundingComparisonFrames(status = 'OUTCOME_UNKNOWN', options = {}) {
+  const fixture = purchasedGrantRecoveryFixture(options);
+  const profile = fixture.d.envelope;
+  const payer = payerReceipt(profile.originalPayment, status);
+  const grant = await fixture.run();
+  assert.equal(fixture.s.queries, 1);
+  assert.equal(fixture.s.writes, 0);
+  return [profile, payer, grant].map(canonicalJson).join('\n') + '\n';
+}
+
+function powerless(result) {
+  assert.equal(result.deliveryLiability, 'NOT_QUERIED');
+  assert.equal(result.fundingAcknowledgement, 'NOT_ESTABLISHED');
+  assert.equal(result.serviceDelivery, 'NOT_ESTABLISHED');
+  assert.equal(result.reconciliationRequired, true);
+  assert.equal(result.spendingReservation, 'UNCHANGED');
+  assert.equal(result.authority, 'NONE');
+  for (const flag of ['mayStartPayment', 'maySignPayment', 'maySubmitFunding', 'mayDispatchService',
+    'mayActivateGrant', 'mayStartCompensation']) assert.equal(result[flag], false);
+}
+
+export async function compareFundingHistoryCases() {
+  const cases = [];
+  const pass = id => cases.push({ id, status: 'PASS' });
+  const frames = await fundingComparisonFrames();
+  const result = compare(frames);
+  powerless(result);
+  assert.equal(result.localStatus, 'OUTCOME_UNKNOWN');
+  assert.equal(result.ambiguityLatched, true);
+  assert.equal(result.payerCheckpoint, 'MATCHED');
+  assert.equal(result.grantHistory, 'RECORDED');
+  assert.equal(result.recordedGrant.storedLifecycle, 'ACTIVE');
+  assert.deepEqual(compare(frames), result);
+  assert.doesNotMatch(canonicalJson(result), /\/synthetic|https:|[0-9a-f]{64}|paymentHash|grantId|serializedCheckpoint/);
+  pass('unknown funding stays unresolved with an active grant');
+
+  for (const lifecycle of ['EXPIRED', 'REVOKED']) {
+    const past = compare(await fundingComparisonFrames('ATTEMPT_FENCED', { lifecycle }));
+    powerless(past);
+    assert.equal(past.localStatus, 'ATTEMPT_FENCED');
+    assert.deepEqual(past.recordedGrant, { storedLifecycle: lifecycle, expiresAt: result.recordedGrant.expiresAt,
+      totalUnits: 100, consumedUnits: 7, heldUnits: 2, availableUnits: 91 });
+    pass('fenced funding retains ' + lifecycle + ' balances');
+  }
+  const absent = compare(await fundingComparisonFrames('ABSENT'));
+  powerless(absent);
+  assert.equal(absent.payerCheckpoint, 'ABSENT');
+  assert.equal(absent.revision, null);
+  assert.equal(absent.grantHistory, 'RECORDED');
+  pass('a recorded grant does not replace a missing payer checkpoint');
+
+  const missing = compare(await fundingComparisonFrames('BOUND', { absent: true }));
+  powerless(missing);
+  assert.equal(missing.localStatus, 'BOUND');
+  assert.equal(missing.grantHistory, 'NOT_RECORDED');
+  assert.equal(missing.recordedGrant, null);
+  pass('bound funding does not manufacture a missing grant');
+
+  function refuses(text) {
+    assert.throws(() => compare(text), { name: 'TypeError', message: 'FUNDING_HISTORY_COMPARISON_UNAVAILABLE' });
+  }
+  function mismatch(change) {
+    const values = frames.split('\n').slice(0, 3).map(line => JSON.parse(line));
+    change(...values);
+    refuses(values.map(canonicalJson).join('\n') + '\n');
+  }
+  mismatch((_, payer) => { payer.serializedCheckpoint += ' '; });
+  mismatch((_, payer) => { payer.paymentHash = 'a'.repeat(64); });
+  mismatch((_, payer) => { payer.fundingResourceUrl += '/other'; });
+  mismatch((_, payer, grant) => { grant.checkpointDigest = 'a'.repeat(64); });
+  pass('both observations require the retained payment bytes and route');
+
+  function changeAmount(grant) {
+    const { originalFunding } = grant.history;
+    originalFunding.amount = '987654';
+    grant.queryDigest = captureServiceCreditOriginalFundingGrantQuery({
+      queryVersion: 1, requestId: grant.requestId, originalFunding,
+    }).request.canonicalBodyDigest;
+  }
+  mismatch((_, payer, grant) => changeAmount(grant));
+  mismatch(profile => { profile.expectedOriginal.requestId += '.other'; });
+  pass('an internally consistent foreign funding query cannot replace the selected one');
+
+  mismatch((profile, payer, grant) => {
+    changeAmount(grant);
+    profile.expectedOriginal.queryDigest = grant.queryDigest;
+  });
+  pass('matching query digests cannot override the checkpoint amount');
+
+  mismatch((profile, payer, grant) => {
+    const { originalFunding, record } = grant.history;
+    originalFunding.offerVersion++;
+    record.offerVersion = originalFunding.offerVersion;
+    grant.queryDigest = captureServiceCreditOriginalFundingGrantQuery({
+      queryVersion: 1, requestId: grant.requestId, originalFunding,
+    }).request.canonicalBodyDigest;
+    profile.expectedOriginal.queryDigest = grant.queryDigest;
+  });
+  pass('matching grant and query versions cannot replace the purchased offer');
+
+  mismatch((_, payer, grant) => { grant.history.record.expiresAt++; });
+  mismatch((_, payer, grant) => { grant.history.record.totalUnits++; grant.history.record.availableUnits++; });
+  mismatch((_, payer, grant) => { grant.history.record.heldUnits++; });
+  pass('grant units and expiry must match the purchase and balance');
+
+  mismatch((_, payer) => { payer.storeCloseObserved = false; });
+  mismatch((_, payer, grant) => { grant.transportCloseObserved = false; });
+  mismatch((_, payer, grant) => { grant.mayStartPayment = true; });
+  mismatch((_, payer) => { payer.maySubmitFunding = true; });
+  pass('a missing close or added authority withholds the comparison');
+
+  mismatch(profile => { delete profile.purchaseExpectationJson; delete profile.originalPayment; profile.originalGrantQueryVersion = 2; });
+  refuses(frames.replace('"revision":3', '"revision":2,"revision":3'));
+  refuses(frames.slice(0, -1));
+  refuses(frames + '{}\n');
+  refuses(' '.repeat(106497) + frames);
+  pass('comparison requires the purchased profile and exactly three bounded canonical frames');
+  return cases;
+}

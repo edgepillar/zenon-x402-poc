@@ -2523,8 +2523,8 @@
     },
     {
       "path": "src/api-credit-original-grant-query-profile.js",
-      "bytes": 7836,
-      "sha256": "a142e7eda26517ac51d7257726993da5c46d2e30b3955fab22254dba963aa489",
+      "bytes": 8454,
+      "sha256": "d119ff3cef9ec3fbac92aab0d10a7d81c7a906dc24f3b5b17408d88c048523e0",
       "format": "module"
     },
     {
