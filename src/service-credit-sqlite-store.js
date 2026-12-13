@@ -2239,6 +2239,13 @@ export class ServiceCreditSqliteStore {
         } catch (error) {
           const code = modelErrorCode(error);
           if (code === null) throw error;
+          // At the maximum store limits the model can reject growth before serialization.
+          if (
+            (operation === 'registerOffer' && code === 'OFFER_CAPACITY_EXCEEDED')
+            || (operation === 'activateGrantFromTrustedRecord' && code === 'GRANT_CAPACITY_EXCEEDED')
+          ) {
+            failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
+          }
           deferredDomainError = fixedModelFailure(code);
         }
         // Recorded delivery can read a request by key alone. Give a linked
