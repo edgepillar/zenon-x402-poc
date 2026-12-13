@@ -17,7 +17,7 @@ import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createAp
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
-import { captureApiCreditProviderAcceptanceSelection } from './api-credit-linux-provider-contract.mjs';
+import { apiCreditProviderAcceptancePlan, captureApiCreditProviderAcceptanceSelection } from './api-credit-linux-provider-contract.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { captureApiCreditOfferRefusalAcceptanceSelection as capture,apiCreditOfferRefusalAcceptancePlan as plan,
  apiCreditOfferRefusalNegativeSelection as negative } from './api-credit-linux-offer-refusal-contract.mjs';
@@ -435,6 +435,54 @@ async function checkRecoveryStorage(initial, compact, inputs) {
  }
 }
 
+async function checkCompactProviderLimits(initial, compact, inputs) {
+ const requestPlan = canonicalJson(requestPlanFor(inputs.serviceOriginals));
+ const { negativeProfile, offerRefusalProfile, ...full } = await fixture();
+ const plan = apiCreditProviderAcceptancePlan(captureApiCreditProviderAcceptanceSelection(full));
+ const sent = [plan.activationCommand, plan.closeCommand];
+ const received = [plan.startupReply, plan.activationReply, plan.closeReply];
+ assert.equal(plan.activationCommand, inputs.providerActivation + '\n');
+ const exact = {
+  maxCommands: sent.length,
+  maxLineBytes: Math.max(...sent.concat(received).map(frame => Buffer.byteLength(frame) - 1)),
+  maxInputBytes: Buffer.byteLength(sent.join('')),
+  maxOutputBytes: Buffer.byteLength(received.join('')),
+ };
+ const profile = (control, maxHeaderCount = 5, maxHeaderBytes = 16384) => {
+  const provider = JSON.parse(initial.providerProfile);
+  Object.assign(provider.control, control);
+  Object.assign(provider.transport.limits, { maxHeaderCount, maxHeaderBytes });
+  return canonicalJson(provider);
+ };
+ const providerProfile = profile(exact);
+ await planLinuxCleanGrant({ ...initial, providerProfile });
+ await planLinuxCleanRequests({ ...initial, requestPlan, providerProfile });
+ await prepareLinuxRpcFixture({ ...compact, providerProfile });
+ await prepareLinuxCleanFixtures({ ...inputs, providerProfile });
+ // A compact plan can only bound the lookup. Its real proof and ID must
+ // still fit at RPC preparation, even if the minimum fits exactly.
+ const authority = new URL(JSON.parse(providerProfile).transport.origin).host;
+ const query = canonicalJson({ queryVersion: 1, requestId: 'a', originalFunding: JSON.parse(initial.originalFunding) });
+ const minimum = Buffer.byteLength(
+  `Host: ${authority}\r\nConnection: close\r\nContent-Length: 0\r\n`
+  + `Original-Funding-Query: ${Buffer.from(query).toString('base64url')}\r\nAuthorization: ServiceCredit \r\n\r\n`);
+ const atMinimum = profile(exact, 5, minimum);
+ await planLinuxCleanGrant({ ...initial, providerProfile: atMinimum });
+ await assert.rejects(prepareLinuxRpcFixture({ ...compact, providerProfile: atMinimum }), { stage: 'PROVIDER_WIRE_LIMITS' });
+ for (const [stage, candidate] of [
+  ...Object.keys(exact).map(key =>
+   ['PROVIDER_CONTROL_LIMITS', profile({ ...exact, [key]: exact[key] - 1 })]),
+  ['PROVIDER_WIRE_LIMITS', profile(exact, 4)],
+  ['PROVIDER_WIRE_LIMITS', profile(exact, 5, minimum - 1)],
+ ]) {
+  const grant = { ...initial, providerProfile: candidate };
+  await assert.rejects(planLinuxCleanGrant(grant), { stage });
+  await assert.rejects(planLinuxCleanRequests({ ...grant, requestPlan }), { stage });
+  await assert.rejects(prepareLinuxRpcFixture({ ...compact, providerProfile: candidate }), { stage });
+  assert.throws(() => captureApiCreditProviderAcceptanceSelection({ ...full, providerProfile: candidate }), { stage });
+ }
+}
+
 async function checkProviderAgreement(compact, provider) {
  const { negativeProfile, offerRefusalProfile, ...full } = await fixture();
  assert.equal(full.providerProfile, compact.providerProfile);
@@ -469,6 +517,7 @@ check('linux-clean-rpc-selection-refuses-wrong-ports-and-unused-or-reordered-rea
   originalFunding: canonicalJson(originalFunding), inclusion: inputs.inclusion };
  await checkRequestPlanRefusals(initial, inputs.serviceOriginals);
  await checkRecoveryStorage(initial, compact, inputs);
+ await checkCompactProviderLimits(initial, compact, inputs);
  for (const [field, change] of [
   ['runProfile', b => { b.loopbackRead.port = provider.transport.bind.port; }],
   ['runProfile', b => { b.loopbackRead.port = selected.providerPort; }],

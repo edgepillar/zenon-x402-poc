@@ -824,6 +824,15 @@ planners reject larger settings even if the provider could accept them
 alone. These checks use only declared values. The full recovery decoder
 and managed file checks remain required.
 
+The three compact planners also check the provider's two commands and
+three replies before returning a selection. They count line feeds in the
+input and output totals and exclude them from the longest line. The
+transaction hash, observer record key and grant ID have fixed widths.
+Grant and request planning also require room for the five grant lookup
+headers using a one-character request ID and no proof bytes. This lower
+bound can reject an undersized profile, but only the supplied query and
+proof give the actual size.
+
 The grant, request, RPC and combined preparations require three distinct
 unprivileged loopback ports for buyer reads, provider reads and HTTPS.
 They require at least 109 request starts and 109 connection starts,
@@ -943,7 +952,7 @@ Neither command derives these expectations from a running application.
 Before expanding the cycle, RPC preparation also matches the provider's
 offer, selection, terms and funding URL to the buyer. It checks the
 provider's header limits for funding and grant lookup. The full preflight
-still checks service headers and the provider control channel.
+still checks service headers and the actual provider control frames.
 
 The command repeats each buyer route five times for quote, assembly,
 validation, post-sign observation and the final read before custody. It
