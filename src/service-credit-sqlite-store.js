@@ -31,6 +31,7 @@ import {
 import {
   captureServiceCreditHistoryKey,
   InMemoryServiceCreditModel,
+  normalizeExportedRequest,
   REQUEST_STATE,
   SERVICE_CREDIT_MODEL_VERSION,
   SERVICE_CREDIT_STATE_SCHEMA_VERSION,
@@ -100,6 +101,7 @@ const STRING_FROM = String;
 const SET_CONSTRUCTOR = Set;
 const SET_HAS = Set.prototype.has;
 const LEDGER_FILE_HOLDS = new Set();
+const JSON_PARSE = JSON.parse;
 const JSON_STRINGIFY = JSON.stringify;
 const IS_PROXY = utilTypes.isProxy;
 const IS_NATIVE_ERROR = utilTypes.isNativeError;
@@ -1048,6 +1050,14 @@ function checkExecutionReceipt(ledgerState, original, execution) {
   }
 }
 
+function originalReceipt(ledgerState, value) {
+  const { request, execution } = value;
+  checkExecutionReceipt(ledgerState, request, execution);
+  // A parsed request has canonical JSON key order. Restore the model's
+  // receipt order, including the cached result, for just this request.
+  return receipt({ ...value, request: request === null ? null : normalizeExportedRequest(request) });
+}
+
 // Hydration already established unique transactions, activations and
 // capabilities. Index references to those frozen records only once per open.
 function indexStoppedGrants(grants) {
@@ -1588,7 +1598,7 @@ export class ServiceCreditSqliteStore {
       const input = captureReservationInput(request);
       return this.#runTransaction('getOriginalRequestExecutionSnapshot', () => {
         this.#validateDatabase();
-        const { executionState, physicalEnvelope } = this.#readProjection();
+        const { executionState, physicalEnvelope } = this.#readLedger('request');
         const original = findLedgerRequest(
           physicalEnvelope.ledgerState,
           input.grantId,
@@ -1602,8 +1612,9 @@ export class ServiceCreditSqliteStore {
           input.grantId,
           input.requestId,
         );
-        checkExecutionReceipt(physicalEnvelope.ledgerState, original, execution);
-        return receipt({ revision: physicalEnvelope.revision, request: original, execution });
+        return originalReceipt(physicalEnvelope.ledgerState, {
+          revision: physicalEnvelope.revision, request: original, execution,
+        });
       }, 'BEGIN');
     });
   }
@@ -1738,7 +1749,7 @@ export class ServiceCreditSqliteStore {
         // Hydration is clock-free. Only a fresh reservation samples time, once,
         // after the revision, replay and capacity checks in this transaction.
         let wallClockStartMs = null;
-        const previous = this.#readLedger(inspectOnly ? 'projection' : 'update', () => wallClockStartMs);
+        const previous = this.#readLedger(inspectOnly ? 'request' : 'update', () => wallClockStartMs);
         const { executionState, physicalEnvelope } = previous;
         const decision = selectServiceCreditExecutionPreparation(
           physicalEnvelope,
@@ -1753,11 +1764,9 @@ export class ServiceCreditSqliteStore {
           }
           failStore(decision.code);
         }
-        if (decision.disposition === 'STALE' || decision.disposition === 'UNCHANGED') {
-          if (decision.disposition === 'UNCHANGED') {
-            checkExecutionReceipt(physicalEnvelope.ledgerState, decision.request, decision.execution);
-          }
-          return { changed: false, result: receipt(decision) };
+        if (decision.disposition === 'STALE') return { changed: false, result: receipt(decision) };
+        if (decision.disposition === 'UNCHANGED') {
+          return { changed: false, result: originalReceipt(physicalEnvelope.ledgerState, decision) };
         }
         if (inspectOnly || decision.disposition !== 'FRESH') {
           failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
@@ -2364,19 +2373,25 @@ export class ServiceCreditSqliteStore {
   #readLedger(mode = 'read', now) {
     try {
       const text = this.#readEnvelopeText();
-      // Only the execution snapshot can reuse a writer's frozen state.
       // Always reread the row. A peer change goes through full validation.
       const history = this.#writerHistory;
-      if (mode === 'execution' && history?.view && envelopeFingerprint(text) === history.fingerprint) {
-        return history.view;
+      if ((mode === 'execution' || mode === 'request') && history?.view
+          && envelopeFingerprint(text) === history.fingerprint) {
+        if (mode === 'execution') return history.view;
+        // Only deferred request reads use this projection. Get the ledger
+        // from the confirmed bytes without retaining any cached results.
+        const { executionState } = history.view;
+        const physicalEnvelope = JSON_PARSE(text);
+        physicalEnvelope.executionState = executionState;
+        return { physicalEnvelope, executionState };
       }
       const fingerprint = this.#readOnly ? envelopeFingerprint(text) : null;
       if (this.#stoppedView !== null) {
         if (fingerprint !== this.#stoppedView.fingerprint) failStore('SERVICE_CREDIT_STORE_CORRUPT');
         if (mode === 'execution') return executionView(this.#stoppedView.physicalEnvelope);
-        if (mode === 'projection') return this.#stoppedView;
+        if (mode === 'projection' || mode === 'request') return this.#stoppedView;
       }
-      const envelope = JSON.parse(text);
+      const envelope = JSON_PARSE(text);
       if (!exactKeys(envelope, [
         'physicalVersion',
         'revision',

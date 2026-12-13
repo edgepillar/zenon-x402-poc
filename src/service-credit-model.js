@@ -789,7 +789,9 @@ function normalizeExportedGrant(input) {
   };
 }
 
-function normalizeExportedRequest(input) {
+// Normalize one stored row for a receipt. Its links to grants, balances and
+// other requests still require validation of the complete ledger.
+export function normalizeExportedRequest(input) {
   const value = captureObjectShape(input, [
     'modelVersion',
     'grantId',
