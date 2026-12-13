@@ -5,7 +5,7 @@ import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { decodeBuyerApiCreditCommand } from '../src/buyer-original-funding-command.js';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
-import { captureApiCreditServiceCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
+import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
 import { decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
   releaseApiCreditRecoveryInspectionProfile } from '../src/api-credit-recovery-inspection-profile.js';
 import { captureApiCreditRecordedResultInspectionOutput } from '../src/api-credit-recorded-result-inspection.js';
@@ -105,10 +105,14 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
         || handoff.originalPayment.resourceUrl !== payerStore.resourceUrl
         || handoff.paymentRequiredHeader !== profile.paymentRequiredHeader) fail();
     const service = [], requestIds = new Set();
+    let firstCommand;
     for (let i = 4; i <= 104; i++) {
-      const c = commands[i], captured = captureApiCreditServiceCommand({ id: c.id,
-        serviceResourceUrl: c.input.serviceResourceUrl, originalRequestJson: c.input.originalRequestJson,
-        authorizationHeader: c.input.authorizationHeader, maxLineBytes: limits.maxLineBytes });
+      const c = commands[i];
+      const captured = i === 104 ? captureApiCreditServiceReplayCommand(firstCommand, c.id)
+        : captureApiCreditServiceCommand({ id: c.id,
+          serviceResourceUrl: c.input.serviceResourceUrl, originalRequestJson: c.input.originalRequestJson,
+          authorizationHeader: c.input.authorizationHeader, maxLineBytes: limits.maxLineBytes });
+      if (i === 4) firstCommand = captured;
       same(c, captured.command);
       if (c.input.grantId !== handoff.selectedGrantId || c.input.serviceResourceUrl !== bootstrap.product.serviceResourceUrl) fail();
       const result = decodeApiCreditServiceCommandResult(captured, replyRows[i] + '\n');

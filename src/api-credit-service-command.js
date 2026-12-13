@@ -17,11 +17,17 @@ function fields(value, names) {
   }
   return result;
 }
-function command(input, id, maxLineBytes) {
+function command(input, id, maxLineBytes, history = null) {
   const value = F({ version: 1, id, operation: 'submitService', input });
   const line = encodeBuyerApiCreditCommand(value, maxLineBytes);
   const captured = F({ apiCreditServiceCommandVersion: 1, command: value, line });
-  PREPARED.set(captured, { input, maxLineBytes });
+  // Keep one bounded response per original, shared even with replays prepared
+  // before a reply arrives. An independent capture can itself hit a local cache.
+  PREPARED.set(captured, {
+    input, maxLineBytes,
+    history: history ?? { originalId: id, responseJson: null },
+    expectedReplay: history === null ? null : true,
+  });
   return captured;
 }
 
@@ -47,8 +53,8 @@ export function captureApiCreditServiceCommand(options) {
 export function captureApiCreditServiceReplayCommand(original, id) {
   if (arguments.length !== 2 || original === null || typeof original !== 'object' || types.isProxy(original)) fail();
   const state = PREPARED.get(original);
-  if (!state) fail();
-  try { return command(state.input, id, state.maxLineBytes); } catch { fail(); }
+  if (!state || id === original.command.id || id === state.history.originalId) fail();
+  try { return command(state.input, id, state.maxLineBytes, state.history); } catch { fail(); }
 }
 
 /** Decode one complete reply from the already selected private result pipe.
@@ -75,6 +81,13 @@ export function decodeApiCreditServiceCommandResult(original, line) {
     // The existing encoder checks the original grant/request, projects the
     // closed NONE-authority result and reproduces its canonical wire bytes.
     if (encodeBuyerApiCreditCommandResult(original.command, result, state.maxLineBytes) !== line) fail();
+    // The result codec already binds the code to the response bytes and
+    // requires newDispatchRequested to be the inverse of replayed. Only a
+    // completely checked reply may establish either expectation.
+    if (state.expectedReplay !== null && result.replayed !== state.expectedReplay) fail();
+    if (state.history.responseJson !== null && result.responseJson !== state.history.responseJson) fail();
+    state.history.responseJson ??= result.responseJson;
+    state.expectedReplay ??= result.replayed;
     return result;
   } catch { fail(); }
 }
