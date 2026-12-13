@@ -1150,14 +1150,46 @@ The result also reports `buyerServiceBytes` for 100 originals, one exact
 replay and close. The `input` and `output` totals include line feeds.
 `longestLine` excludes the line feed. Close has no reply. The planner
 counts the encoded widths of a 32-byte public key and a 64-byte signature
-without creating either. Add the actual four funding command and reply
-sizes to the corresponding totals when sizing the buyer channel.
+without creating either. Use the full channel planner below to include
+the four funding commands and replies once they are available.
 
 A grant mismatch, insufficient provider state capacity or a buyer channel
 that cannot fit even the service frames and mandatory challenge text
 produces no requests. The complete transcript still checks the funding
 frames and actual proof headers. This step accepts no proofs or credentials.
 It cannot issue a grant, authorize service or measure physical storage.
+
+### Size the full buyer channel before collecting service proofs
+
+When the four reviewed funding command and reply pairs are available,
+add `fundingCommands` and `fundingReplies` to the five strings used by
+`--plan-clean-requests`. Use the LF-terminated funding frames described
+below. The commit frame contains the existing grant lookup proof.
+Keep this input private. Do not supply a credential or service proof.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src --allow-fs-read=qualification \
+  qualification/api-credit-linux-acceptance-preflight.mjs --plan-clean-channel \
+  < "$SPV_TASK_SCRATCH/channel-selection.private.json"
+```
+
+A `CLEAN_CHANNEL_PLANNED` result adds `buyerChannelBytes` to the request
+plan. Its input covers 106 commands and its output covers 105 replies.
+Both totals include LF. The longest line across both directions excludes
+LF. The planner checks the original funding identity, transaction hash
+and selected grant together. Funding command IDs must leave the generated
+service, replay and close IDs available.
+
+For example, the fixed DATA selection projects 59,270 service reply
+bytes. Its four funding replies add 6,272 bytes. A 65,536-byte output
+limit can therefore pass request planning and still be six bytes short.
+The channel planner rejects that selection before returning any requests.
+
+Here `providerHeaderBytes.funding` and `providerHeaderBytes.grantLookup`
+use the supplied checkpoint and query in place of the earlier minimums.
+The service portion still projects fixed-width proofs. The planner does
+not verify signatures. Check the final transcript with its actual proofs
+and the independently reviewed recovery selection before use.
 
 ## Prepare the buyer transcript
 

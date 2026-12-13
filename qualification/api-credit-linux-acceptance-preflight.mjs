@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { buildApiCreditLinuxBuyerTranscript, planLinuxHandoffRefusal } from './api-credit-linux-acceptance-contract.mjs';
 import { apiCreditNegativeAcceptanceProviderSelection } from './api-credit-linux-negative-contract.mjs';
-import { apiCreditProviderStartupPins, captureLinuxGrantSelection, captureLinuxRequestSelection,
+import { apiCreditProviderStartupPins, captureLinuxChannelSelection, captureLinuxGrantSelection, captureLinuxRequestSelection,
   captureLinuxRpcSelection } from './api-credit-linux-provider-contract.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, RPC_FIXTURE_MAX_BYTES } from './api-credit-linux-rpc-fixture.mjs';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
@@ -143,8 +143,17 @@ export async function planLinuxCleanGrant(input) {
 // the original bytes. A different predicted grant never replaces the input.
 export async function planLinuxCleanRequests(input) {
   if (arguments.length !== 1) throw new TypeError('SELECTION');
-  const { buyer, provider, originalFunding, inclusion, requests, buyerServiceBytes, providerHeaderBytes } =
-    captureLinuxRequestSelection(input);
+  return projectRequests(captureLinuxRequestSelection(input));
+}
+
+export async function planLinuxCleanChannel(input) {
+  if (arguments.length !== 1) throw new TypeError('SELECTION');
+  const plan = captureLinuxChannelSelection(input);
+  const projection = await projectRequests(plan);
+  return { ...projection, buyerChannelBytes: plan.buyerChannelBytes };
+}
+
+async function projectRequests({ buyer, provider, originalFunding, inclusion, requests, buyerServiceBytes, providerHeaderBytes }) {
   const purchase = JSON.parse(buyer.purchaseExpectationJson);
   const workload = grantWorkload(provider, requests);
   const { grantId, minimumProviderStateBytes } = await projectReadyGrant(buyer, purchase, originalFunding, inclusion, workload);
@@ -183,6 +192,7 @@ const preparations = new Map([
   ['--prepare-handoff-refusal', ['HANDOFF_REFUSAL_SELECTED', prepareLinuxHandoffRefusal]],
   ['--plan-clean-grant', ['CLEAN_GRANT_PROJECTED', planLinuxCleanGrant]],
   ['--plan-clean-requests', ['CLEAN_REQUESTS_PLANNED', planLinuxCleanRequests]],
+  ['--plan-clean-channel', ['CLEAN_CHANNEL_PLANNED', planLinuxCleanChannel]],
   ['--plan-handoff-refusal', ['HANDOFF_REFUSAL_PLANNED', planLinuxHandoffRefusal]],
   ['--prepare-buyer-transcript', ['BUYER_TRANSCRIPT_PREPARED', buildApiCreditLinuxBuyerTranscript]],
   ['--prepare-rpc-fixture', ['RPC_FIXTURE_PREPARED', prepareLinuxRpcFixture]],
