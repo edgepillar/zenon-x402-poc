@@ -22,6 +22,7 @@ const MAX_EXPECTATIONS_BYTES = 256 * 1024;
 const MAX_PROTOCOL_PROFILE_BYTES = 16 * 1024;
 const MAX_SCHEDULE_BYTES = 256 * 1024 * 1024;
 const MAX_STATE_BYTES = 64 * 1024 * 1024;
+const PINNED_JSON_READ_BYTES = 64 * 1024;
 const MAX_PERSISTED_HEADERS = 100001;
 const MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
 // Matches the pinned SPV verifier's strict-past depth selections.
@@ -193,13 +194,15 @@ async function checkedFile(filename, cap, verify) {
   }
 }
 
-async function checkHashedFile(reference, executable = false) {
+async function checkHashedFile(reference, requireTime, executable = false) {
   return checkedFile(reference.path, reference.bytes ?? MAX_BINARY_BYTES, async (file, info) => {
+    requireTime();
     if ((executable && (info.mode & 0o111n) === 0n)
         || (reference.bytes !== undefined && info.size !== BigInt(reference.bytes))) reject();
     const hash = createHash('sha256');
     let bytes = 0;
     for await (const chunk of file.createReadStream({ autoClose: false, end: Number(info.size) })) {
+      requireTime();
       bytes += chunk.length;
       hash.update(chunk);
     }
@@ -207,12 +210,14 @@ async function checkHashedFile(reference, executable = false) {
   });
 }
 
-async function checkExpectations(filename, expected) {
+async function checkExpectations(filename, expected, requireTime) {
   return checkedFile(filename, MAX_EXPECTATIONS_BYTES, async (file, info) => {
+    requireTime();
     if (info.uid !== BigInt(process.getuid()) || (info.mode & 0o777n) !== 0o600n
         || info.size !== BigInt(expected.length)) reject();
     let offset = 0;
     for await (const chunk of file.createReadStream({ autoClose: false, end: expected.length })) {
+      requireTime();
       if (!chunk.equals(expected.subarray(offset, offset + chunk.length))) reject();
       offset += chunk.length;
     }
@@ -220,14 +225,18 @@ async function checkExpectations(filename, expected) {
   });
 }
 
-async function checkPinnedJson(reference, verify) {
+async function checkPinnedJson(reference, verify, requireTime) {
   return checkedFile(reference.path, reference.bytes, async (file, info) => {
+    requireTime();
     const expectedSize = reference.bytes;
     if (info.size !== BigInt(expectedSize)) reject();
     const buffer = Buffer.alloc(expectedSize + 1);
     let offset = 0;
     while (offset < buffer.length) {
-      const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, offset);
+      requireTime();
+      const length = Math.min(buffer.length - offset, PINNED_JSON_READ_BYTES);
+      const { bytesRead } = await file.read(buffer, offset, length, offset);
+      requireTime();
       if (bytesRead === 0) break;
       offset += bytesRead;
     }
@@ -275,20 +284,20 @@ async function checkLocalBundle(configuration, chainProfile, expectationsJson, d
   const depth = expectations.verification_tip.height - expectations.targets[0].momentum_height;
   if (depth < invocation.requiredDepth || depth >= invocation.retainHeaders) reject();
   const scratchIdentity = await requireScratchIdentity(scratch);
-  const checked = [await checkPinnedJson(invocation.genesisConfig, text => assertFundingSpvGenesisAnchor(text, chainProfile))];
+  const checked = [await checkPinnedJson(invocation.genesisConfig, text => assertFundingSpvGenesisAnchor(text, chainProfile), requireTime)];
   for (const reference of invocation.retainedInputs) {
     requireTime();
     checked.push(reference === state && commitmentMomentumHash !== undefined
-      ? await checkPinnedJson(reference, text => requireRetainedCommitment(text, expectations, commitmentMomentumHash))
-      : await checkHashedFile(reference));
+      ? await checkPinnedJson(reference, text => requireRetainedCommitment(text, expectations, commitmentMomentumHash), requireTime)
+      : await checkHashedFile(reference, requireTime));
   }
   requireTime();
-  checked.push(await checkExpectations(invocation.expectationsPath, Buffer.from(expectationsJson)));
+  checked.push(await checkExpectations(invocation.expectationsPath, Buffer.from(expectationsJson), requireTime));
   requireTime();
-  checked.push(await checkHashedFile({ path: invocation.executable, sha256: invocation.observerSha256 }, true));
+  checked.push(await checkHashedFile({ path: invocation.executable, sha256: invocation.observerSha256 }, requireTime, true));
   for (const child of children) {
     requireTime();
-    checked.push(verifyChildDigests ? await checkHashedFile(child, true) : await captureChildExecutable(child.path));
+    checked.push(verifyChildDigests ? await checkHashedFile(child, requireTime, true) : await captureChildExecutable(child.path));
   }
   const bundle = { invocation, scratch, scratchIdentity, checked };
   await requireBundleIdentity(bundle);
