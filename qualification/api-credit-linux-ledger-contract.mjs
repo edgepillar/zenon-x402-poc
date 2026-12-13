@@ -109,6 +109,10 @@ function verifyLedgerSnapshot(token, ledgerText, executionText, expectedExecutio
     const durable = record(json(executionText), ['revision', 'executionState']);
     if (envelope.schemaVersion !== 1 || !Number.isSafeInteger(envelope.revision) || envelope.revision < 0
         || durable.revision !== envelope.revision || envelope.checksum !== 'sha256:' + digest({ schemaVersion: 1, revision: envelope.revision, state: envelope.state })) fail();
+    // Clean G1 starts at revision zero. Register the offer, initialize execution
+    // and activate the grant once. Only originals prepare, fence and complete.
+    stage = 'CLEAN_LEDGER_REVISION';
+    if (envelope.revision !== 3 + 3 * s.expected.requests.length) fail();
     stage = 'LEDGER_HYDRATION';
     const forbidden = () => { fail(); };
     const model = InMemoryServiceCreditModel.fromState({ now: forbidden, deriveCost: forbidden }, envelope.state);

@@ -477,6 +477,14 @@ provider's selected duration. The policy maximum alone cannot determine
 that duration. A mismatch withholds the observation and stops the probe
 before it opens the payer history.
 
+Both stopped probes and the parent require service ledger revision 303 for
+the fresh G1 run. The empty ledger starts at zero. Offer registration,
+execution setup and grant activation advance it once each. Each of the
+100 originals adds three revisions for preparation, fencing and completion.
+The exact replay, rejected requests and recorded recovery add none. This
+checks the final count only. It does not reconstruct the write sequence
+or set a revision limit for other workloads or reopened providers.
+
 The provider ledger re-derives each receipt from the durable execution ID
 after validating its link to the original request. The ordered digest must
 match the 100 distinct receipts from the buyer transcript. The exact replay
