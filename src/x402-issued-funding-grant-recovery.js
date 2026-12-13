@@ -56,7 +56,9 @@ function receipt(value,reject=false){const p=new NP((yes,no)=>{(reject?no:yes)(v
 export function restoreIssuedFundingGrantRecordedBackend(options){
  if(arguments.length!==1||!invariant()||HELD.size>=64)fail();
  const c=fields(options,['expectation','serviceSelection','resourceUrl','maximumPendingReconciliations','port']);
- const expected=captureIssuedFundingGrantRecoveryExpectation(c.expectation),port=fields(c.port,['loadBound','readOfficialOutcome']);
+ const expected=captureIssuedFundingGrantRecoveryExpectation(c.expectation);
+ const joined=c.port!==null&&typeof c.port==='object'&&!types.isProxy(c.port)&&O(c.port,'readBoundOfficialSnapshot');
+ const port=fields(c.port,joined?['readBoundOfficialSnapshot']:['loadBound','readOfficialOutcome']);
  for(const fn of Object.values(port))if(typeof fn!=='function'||types.isProxy(fn)||!Object.isFrozen(fn))fail();
  const route=captureOfficialFundingPostHttpsRoute(c.resourceUrl),opaque=[];let closed=false,held=false,busy=false,reads=0,raw=null,selected=null,record=null,outcome=null,header=null,attempted=[];
  const retained=F(()=>[port,opaque,raw,selected,record,outcome,header,attempted]);
@@ -64,9 +66,10 @@ export function restoreIssuedFundingGrantRecordedBackend(options){
  function live(){if(closed||held||busy||!invariant())fail();}
  function read(fn){let v;reads++;try{v=A(fn,undefined,[]);attempted.push(v);}catch{hold();}if(types.isPromise(v)){hold(v);}if(closed||held||!invariant())hold();return v;}
  function current(){live();busy=true;attempted=[];try{
-  const first=read(port.loadBound);if(first===null||typeof first!=='object'||types.isProxy(first))hold(first);
+  const joint=joined?fields(read(port.readBoundOfficialSnapshot),['rows','outcome']):null;
+  const first=joined?joint.rows:read(port.loadBound);if(first===null||typeof first!=='object'||types.isProxy(first))hold(first);
   const chosen=captureIssuedFundingGrantRecoveryRows(first,c.serviceSelection,c.resourceUrl,expected);
-  const value=read(port.readOfficialOutcome);if(typeof value!=='string')hold(value);
+  const value=joined?joint.outcome:read(port.readOfficialOutcome);if(typeof value!=='string')hold(value);
   projectOfficialFundingPostCustodyRecord(value,expected.outcomeRecordDigest); // Digest before record parsing.
   const context=captureOfficialFundingPostCustodyContext({issuedFrame:chosen.row.issue.frame,resourceUrl:c.resourceUrl,
     serviceSelection:c.serviceSelection,maximumPendingReconciliations:c.maximumPendingReconciliations});
@@ -74,8 +77,11 @@ export function restoreIssuedFundingGrantRecordedBackend(options){
   if(parsed.transactionHash!==b.transactionHash||parsed.boundJson!==canonicalJson({status:'BOUND',transactionHash:b.transactionHash,
       observerRecordKey:b.observerRecordKey,observerFileName:b.observerFileName})
       ||canonicalJson(JSON.parse(Buffer.from(parsed.originalHeader,'base64').toString('utf8')))!==canonicalJson(b.publication?.paymentPayload))hold();
-  const last=captureIssuedFundingGrantRecoveryRows(read(port.loadBound),c.serviceSelection,c.resourceUrl,expected);
-  if(last.rowJson!==chosen.rowJson||raw!==null&&value!==raw)hold();
+  if(!joined){
+   const last=captureIssuedFundingGrantRecoveryRows(read(port.loadBound),c.serviceSelection,c.resourceUrl,expected);
+   if(last.rowJson!==chosen.rowJson)hold();
+  }
+  if(raw!==null&&value!==raw)hold();
   raw=value;selected=chosen;record=parsed;header=parsed.originalHeader;
   if(parsed.outcomeJson===null||parsed.phase==='FIRST_IN_FLIGHT'||parsed.phase==='OBSERVATION_IN_FLIGHT')outcome=null;
   else {const result=JSON.parse(parsed.outcomeJson),bound=Object.create(null);for(const [k,v]of Object.entries(result.intake))Object.defineProperty(bound,k,{value:v,enumerable:true});

@@ -103,6 +103,37 @@ async function app(options={}){
  return {root,s,f,ledger,send,serviceRequest,config,ports};
 }
 
+check('provider-recovery-joined-read-validates-a-complete-original-without-split-reads', async () => {
+  let snapshots = 0;
+  const f = fixture({ configure(c, state) {
+    c.port = F({ readBoundOfficialSnapshot: F(() => {
+      snapshots++;
+      return F({ rows: state.rows, outcome: state.raw });
+    }) });
+  } });
+  await assert.rejects(f.owner.processHttpRequest(request(f.x.d, 'FOREIGN')));
+  assert.equal(snapshots, 1);
+  assert.equal(canonicalJson(await f.owner.processHttpRequest(request(f.x.d))), canonicalJson(f.x.d.result()));
+  assert.equal(snapshots, 2);
+  assert.equal(f.s.loads + f.s.reads + f.s.writes, 0);
+  f.s.rows = [{ ...f.x.row, binding: { ...f.x.row.binding, observerRecordKey: 'sha256:' + 'f'.repeat(64) } }];
+  assert.throws(() => f.owner.getRecordedOutcome());
+  assert.equal(f.owner.snapshot().held, true);
+  assert.throws(() => f.owner.getRecordedOutcome());
+  assert.equal(snapshots, 3);
+  await assert.rejects(f.owner.close());
+});
+check('provider-recovery-joined-read-requires-the-independently-selected-official-outcome', async () => {
+  const f = fixture({ configure(c, state) {
+    c.port = F({ readBoundOfficialSnapshot: F(() => F({ rows: state.rows, outcome: state.raw })) });
+  } });
+  f.s.raw = null;
+  assert.throws(() => f.owner.getRecordedOutcome());
+  assert.equal(f.owner.snapshot().held, true);
+  assert.equal(f.s.loads + f.s.reads + f.s.writes, 0);
+  await assert.rejects(f.owner.close());
+});
+
 check('provider-recovery-independent-expectation-is-closed-and-descriptor-safe',()=>{const x=data();assert.deepEqual(expectation(x.expected),x.expected);let hooks=0;const p={...x.expected};Object.defineProperty(p,'boundRowDigest',{enumerable:true,get(){hooks++;throw Error();}});assert.throws(()=>expectation(p));assert.throws(()=>expectation(new Proxy({}, {ownKeys(){hooks++;throw Error();}})));assert.equal(hooks,0);assert.throws(()=>expectation({...x.expected,extra:true}));});
 check('provider-recovery-requires-one-exact-selected-bound-row',()=>{const x=data();for(const rows of [[],[x.row,x.row],new Proxy([x.row],{})])assert.throws(()=>captureRows(rows,x.d.config.serviceSelection,x.d.config.resourceUrl,x.expected));assert.equal(captureRows([x.row],x.d.config.serviceSelection,x.d.config.resourceUrl,x.expected).row.status,'BOUND');});
 check('provider-recovery-foreign-selection-origin-or-row-pin-is-refused',()=>{const x=data();assert.throws(()=>captureRows([x.row],{...x.d.config.serviceSelection,holderId:'foreign'},x.d.config.resourceUrl,x.expected));assert.throws(()=>captureRows([x.row],x.d.config.serviceSelection,'https://foreign.invalid/funding',x.expected));assert.throws(()=>captureRows([x.row],x.d.config.serviceSelection,x.d.config.resourceUrl,{...x.expected,boundRowDigest:'sha256:'+'0'.repeat(64)}));});
