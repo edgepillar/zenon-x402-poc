@@ -51,6 +51,16 @@ It contains no raw result line, proof, checkpoint, payment header or private
 exception. The session's existing retainedResult remains available explicitly
 to its owner; the host does not echo or erase it.
 
+The session records an explicit unknown funding result or a required
+reconciliation as soon as it validates the reply, before attempting the one
+local write. A failed write or an interrupt during that write can therefore
+leave both the operation flag and `outputOutcomeUnknown` set. Such a result
+cannot select exit 2. It selects exit 3 when both stops are observed, or exit
+4 when shutdown is uncertain. A lost local write of an observed BOUND reply
+does not by itself set `fundingOutcomeUnknown`. None of these flags permits
+another submission. A false flag alone cannot establish the outcome of an
+operation that returned no valid reply.
+
 A returned result has historicalObservation true and is immutable. Late callbacks
 cannot heal it or change the cached Promise. A later child-view drift may downgrade
 a fresh session.inspect without rewriting the earlier result. This is not a live

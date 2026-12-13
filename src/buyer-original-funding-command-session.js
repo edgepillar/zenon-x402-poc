@@ -185,9 +185,11 @@ function createSession(configuration, recovery, apiCredit = false) {
         }
         const resultLine = paymentHashRefused ? encodeBuyerApiCreditHandoffPaymentHashRefusal(command, limits.maxLineBytes)
           : ENCODE(command, result, limits.maxLineBytes);
-        const returnedFundingUnknown = command.operation === 'submitFunding'
+        // Keep the validated operation outcome even if the output callback
+        // rejects or close interrupts it. Still attempt the one original reply.
+        fundingUnknown ||= command.operation === 'submitFunding'
           && (/UNKNOWN/.test(data(result, 'phase')) || /UNKNOWN/.test(data(result, 'fundingIntakeStatus')));
-        const returnedRecoveryUnknown = (command.operation === 'readRecoveryState' || command.operation === 'reconcileOriginal')
+        recoveryUnknown ||= (command.operation === 'readRecoveryState' || command.operation === 'reconcileOriginal')
           && data(result, 'reconciliationRequired') === true;
         // Retain exact returned DATA even if the following output write fails.
         // Retrieval is read-only and never writes/resubmits the command.
@@ -200,8 +202,7 @@ function createSession(configuration, recovery, apiCredit = false) {
         retained = F({ ...retained, writeCallbackCompleted: true });
         activeKind = null;
         if (paymentHashRefused) { hold(); break; }
-        if (returnedFundingUnknown) { fundingUnknown = true; hold(); }
-        if (returnedRecoveryUnknown) { recoveryUnknown = true; hold(); }
+        if (fundingUnknown || recoveryUnknown) hold();
       }
     } catch {
       failed = true;
