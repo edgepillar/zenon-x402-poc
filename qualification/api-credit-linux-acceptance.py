@@ -2057,6 +2057,10 @@ def main(mark_stage=lambda _stage: None):
             and preflight["observerRecordIdentityMatched"] is True
             and preflight["observerCandidateMatched"] is True)
     expected_calls = require_rpc_selection(data["rpcFixture"], preflight.get("rpcSelection"))
+    required_journal_bytes = preflight["rpcSelection"].get("minimumProviderJournalBytes")
+    journal_limit = provider_profile["journal"]["maxFileBytes"]
+    require(type(required_journal_bytes) is int and type(journal_limit) is int
+            and 0 < required_journal_bytes <= journal_limit)
     max_provider_state = provider_profile["serviceStore"]["maxStateBytes"]
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)

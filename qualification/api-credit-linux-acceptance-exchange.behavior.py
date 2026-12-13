@@ -45,6 +45,7 @@ def timing_fixture_data(encode, budget_ms, window=FUNDING_WINDOW):
                                   "expectedDevice": "7", "reservedBytes": "8192", "maxDatabaseBytes": 65536}},
                               "purchaseExpectationJson": encode(purchase).decode().removesuffix("\n")}),
         "providerProfile": encode({"funding": {"authorityRecord": encode(authority).decode().removesuffix("\n")},
+                                   "journal": {"maxFileBytes": 2777},
                                    "serviceStore": {"maxStateBytes": 1000}}),
         "observerPreparation": encode({"attestation": {"envelope": envelope}}),
     }
@@ -2203,6 +2204,9 @@ class ExchangeTests(unittest.TestCase):
                  (1010000, 0, "PAYER_SETUP", "bad-payer"),
                  (1010000, 0, "BUYER_EXCHANGE", "replaced-payer"),
                  (1010000, 0, "PREFLIGHT", "capacity"),
+                 (1010000, 0, "PREFLIGHT", "journal-overflow"),
+                 (1010000, 0, "PREFLIGHT", "journal-missing"),
+                 (1010000, 0, "PREFLIGHT", "journal-boolean"),
                  (1010000, 0, "PREFLIGHT", "missing-query-digest"),
                  (1010000, 0, "PREFLIGHT", "invalid-history-digest"),
                  (1010000, 0, "PREFLIGHT", "duplicate-history-digest")]
@@ -2314,6 +2318,7 @@ class ExchangeTests(unittest.TestCase):
                     "observerPreparationPin": pin(data["observerPreparation"]),
                     "observerRecordIdentityMatched": True, "observerCandidateMatched": True,
                     "rpcSelection": {"status": "RPC_SELECTION_MATCHED", "rpcFixturePin": fixture_pin,
+                                     "minimumProviderJournalBytes": 2777,
                                      "expectedRpcCalls": dict.fromkeys(routes, 1)},
                     "commandFrames": 106, "runReplyFrames": 105, "afterBuyerReply": 2,
                     "receiptCodesDeferred": True, "originalGrantQueryProofVerified": True,
@@ -2328,6 +2333,12 @@ class ExchangeTests(unittest.TestCase):
                     "offerRefusalProfilePin": pin(rejected),
                     "offerRefusalMarkerPin": pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"),
                 }
+                if drift == "journal-overflow":
+                    receipt["rpcSelection"]["minimumProviderJournalBytes"] += 1
+                elif drift == "journal-missing":
+                    del receipt["rpcSelection"]["minimumProviderJournalBytes"]
+                elif drift == "journal-boolean":
+                    receipt["rpcSelection"]["minimumProviderJournalBytes"] = True
                 if retained:
                     preparation = json.loads(data["observerPreparation"])
                     evidence = dict(transactionHash=digest, momentumHash="b" * 64, momentumHeight=42)

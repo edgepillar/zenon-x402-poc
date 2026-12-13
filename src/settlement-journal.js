@@ -839,6 +839,39 @@ function emptyJournal() {
   return { ...data, checksum: checksumFor(data) };
 }
 
+function serializeJournalFile(data, maxRecords, maxFileBytes) {
+  validateJournal(data, maxRecords, maxFileBytes);
+  const serialized = `${stringifyJsonWithoutHooks(data, 2, false, maxFileBytes)}\n`;
+  if (Buffer.byteLength(serialized) > maxFileBytes) journalError('journal_capacity_exceeded');
+  return serialized;
+}
+
+/** File size for a fresh journal with one included payment before delivery.
+ * Uses only the supplied original and confirmation. No journal I/O, clock,
+ * signature verification or settlement authority. */
+export function measureFirstIncludedSettlementJournalBytes(original, confirmationDetail) {
+  if (arguments.length !== 2) journalError('journal_record_invalid');
+  const immutable = cloneJson(original);
+  if (!exactKeys(immutable, IMMUTABLE_RECORD_FIELDS)) journalError('journal_record_invalid');
+  // Timestamps are exactly 24 ASCII bytes. The first validation, possible
+  // acknowledgement and inclusion all have single-digit revisions.
+  const timestamp = '2000-01-01T00:00:00.000Z';
+  const data = emptyJournal();
+  const key = recordKey(immutable.authorizationKey, immutable.transactionHash);
+  defineOwnData(data.records, key, {
+    ...immutable,
+    evidenceState: EVIDENCE_STATES.MOMENTUM_INCLUDED,
+    momentumEvidence: { observedAt: timestamp, confirmationDetail: cloneJson(confirmationDetail, 16 * 1024) },
+    deliveryState: DELIVERY_STATES.NONE,
+    cachedResponse: null,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  });
+  data.revision = 3;
+  data.checksum = checksumFor(data);
+  return Buffer.byteLength(serializeJournalFile(data, 1, DEFAULT_MAX_FILE_BYTES));
+}
+
 /** Serialization only. The explicit provider setup owner must create its own
  * exclusive new directory/files; this function never loads or adopts a path.
  * Existing journal read/write and existingOnly behavior are unchanged. */
@@ -847,9 +880,7 @@ export function createSettlementJournalInitialization(maxRecords, maxFileBytes) 
       !Number.isSafeInteger(maxFileBytes) || maxFileBytes < 1024 || maxFileBytes > 4 * 1024 * 1024) {
     journalError('journal_configuration_invalid');
   }
-  const data = validateJournal(emptyJournal(), maxRecords, maxFileBytes);
-  const serialized = `${stringifyJsonWithoutHooks(data, 2, false, maxFileBytes)}\n`;
-  if (Buffer.byteLength(serialized) > maxFileBytes) journalError('journal_capacity_exceeded');
+  const serialized = serializeJournalFile(emptyJournal(), maxRecords, maxFileBytes);
   return Object.freeze({ fileName: JOURNAL_FILE_NAME, markerFileName: INITIALIZATION_MARKER_FILE_NAME, serialized });
 }
 
@@ -1073,9 +1104,7 @@ export class SettlementJournal {
       }
       validateJournalStructure(data, this.maxRecords);
       defineOwnData(data, 'checksum', checksumFor(data, this.maxFileBytes));
-      validateJournal(data, this.maxRecords, this.maxFileBytes);
-      const serialized = `${stringifyJsonWithoutHooks(data, 2, false, this.maxFileBytes)}\n`;
-      if (Buffer.byteLength(serialized) > this.maxFileBytes) journalError('journal_capacity_exceeded');
+      const serialized = serializeJournalFile(data, this.maxRecords, this.maxFileBytes);
       if (this.#existingOnly) {
         let stat;
         try {

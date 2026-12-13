@@ -5,6 +5,8 @@ import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x402-wire.js';
 import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
+import { captureOriginalSelectedFundingJournalBinding } from '../src/official-funding-post-original-journal-observation.js';
+import { measureFirstIncludedSettlementJournalBytes } from '../src/settlement-journal.js';
 import { assertAssetExists, assertNoConflictingUnconfirmedBlocks, assertZenonNodeReady,
   normalizeConfirmationDetail, validateAccountBlockJson } from '../src/zenon-payment.js';
 import { createDynamicPlasmaJsonRpcReadTransport } from '../src/zenon/dynamic-plasma-json-rpc-read-transport.js';
@@ -311,7 +313,7 @@ async function observeProviderReads(fixture, { chainProfile, operatorTrustedChai
       || confirmation.momentumHeight !== inclusion.momentumHeight || confirmation.momentumHash !== inclusion.momentumHash) refuse();
   const provider = fixture.inspect().counts['/'];
   if (provider.matched !== provider.expected) refuse();
-  return lookupCalls;
+  return { lookupCalls, confirmation };
 }
 
 // Validate the independently reviewed clean transcript before either application
@@ -334,11 +336,21 @@ export async function checkCleanFundingRpcSelection(text, buyer, provider, comma
       || runPort === fixture.buyerPort || runPort === fixture.providerPort
       || original.hash !== fixture.originalTransactionHash || original.publicKey !== fundingOptions.expectedPublicKey
       || inclusion.transactionHash !== original.hash) refuse();
-  const providerLookupCalls = await observeProviderReads(fixture, providerConnection, payload, inclusion);
+  const { lookupCalls: providerLookupCalls, confirmation } =
+    await observeProviderReads(fixture, providerConnection, payload, inclusion);
+  // The final included record is larger than either earlier state. Use
+  // the retained payment and the exact confirmation from the last lookup.
+  const challenge = decodeB64Json(checkpoint.originalBytes.paymentRequirements, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
+  const binding = captureOriginalSelectedFundingJournalBinding(payload, payload.accepted, challenge);
+  const minimumProviderJournalBytes = measureFirstIncludedSettlementJournalBytes(binding.original, confirmation);
+  const limit = provider.journal.maxFileBytes;
+  if (!Number.isSafeInteger(limit) || limit < minimumProviderJournalBytes) {
+    throw new TypeError('FIXTURE_PROVIDER_JOURNAL_CAPACITY');
+  }
   const buyerReadCycles = await observeBuyerReads(fixture, fundingOptions, commands[0].input);
   const { fixtureSha256, counts } = fixture.inspect();
   return { status: 'RPC_SELECTION_MATCHED', rpcFixturePin: { bytes: Buffer.byteLength(text), sha256: fixtureSha256 },
-    buyerReadCycles, providerReadinessSessions: 2, providerLookupCalls, providerConfirmedLookups: 1,
+    buyerReadCycles, providerReadinessSessions: 2, providerLookupCalls, providerConfirmedLookups: 1, minimumProviderJournalBytes,
     expectedRpcCalls: Object.fromEntries(
       Object.entries(counts).map(([route, count]) => [route, count.expected]),
     ) };

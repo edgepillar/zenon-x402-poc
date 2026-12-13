@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 
 CHECKS = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts" / "test-linux-data.py"))
+LINUX_CASES = sum(minimum for minimum, _ in CHECKS["SUITES"].values())
 
 
 def data(name):
@@ -181,7 +182,7 @@ class ReceiptTests(unittest.TestCase):
         passed = sum(row["counts"]["passed"] for row in recovery)
         for args, results, cases, simulated in (
                 (["--recovery-contracts", "--with-exchange"], [*recovery, transcript()], passed, 90),
-                (["--javascript-only"], [data(name) for name in CHECKS["SUITES"]], 335, None)):
+                (["--javascript-only"], [data(name) for name in CHECKS["SUITES"]], LINUX_CASES, None)):
             run = Mock(side_effect=[plan(), *results])
             with self.subTest(args=args), patch.object(sys, "argv", ["check", *args]), \
                     patch.object(sys, "stdout", io.StringIO()) as out, patch.dict(main.__globals__, {"receipt": run}):
@@ -240,7 +241,7 @@ class ReceiptTests(unittest.TestCase):
                          observationSha256="c" * 64, sourceSetSha256="b" * 64, matchedInputs=252))
         self.assertEqual(result["recovery"]["dataCases"], sum(CHECKS["RECOVERY"].values()))
         self.assertEqual(result["recovery"]["simulatedCases"], 90)
-        self.assertEqual(result["linux"]["dataCases"], 335)
+        self.assertEqual(result["linux"]["dataCases"], LINUX_CASES)
         self.assertNotIn("simulatedCases", result["linux"])
         self.assertEqual(result["nativeExecutions"], 0)
         self.assertEqual(result["productAcceptance"], "NOT_ESTABLISHED")
@@ -323,7 +324,7 @@ class ReceiptTests(unittest.TestCase):
             with patch.dict(main.__globals__, {"receipt": Mock(side_effect=results)}):
                 main()
                 report = json.loads(stdout.getvalue())
-                self.assertEqual(report["dataCases"], 335)
+                self.assertEqual(report["dataCases"], LINUX_CASES)
                 self.assertEqual(report["simulatedCases"], 90)
                 self.assertEqual(report["productAcceptance"], "NOT_ESTABLISHED")
 

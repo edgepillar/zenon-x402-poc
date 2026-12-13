@@ -395,6 +395,7 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
   status: 'RPC_SELECTION_MATCHED', rpcFixturePin: { bytes: Buffer.byteLength(rpc),
    sha256: createHash('sha256').update(rpc).digest('hex') }, buyerReadCycles: 5,
   providerReadinessSessions: 2, providerLookupCalls: 3, providerConfirmedLookups: 1,
+  minimumProviderJournalBytes: 2777,
   expectedRpcCalls: { '/rpc/first': 25, '/rpc/second': 25, '/rpc/account': 15, '/': 20 },
  });
  assert.equal(JSON.stringify(observed).includes(inclusion.transactionHash), false);
@@ -402,7 +403,8 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
  assert.equal(prepared.rpcFixture, rpc);
  assert.deepEqual(prepared.fixturePins, { rpcFixture: observed.rpcFixturePin });
  assert.deepEqual(prepared.expectedRpcCalls, observed.expectedRpcCalls);
- assert.deepEqual(Object.keys(prepared).sort(), ['expectedRpcCalls', 'fixturePins', 'rpcFixture']);
+ assert.equal(prepared.minimumProviderJournalBytes, observed.minimumProviderJournalBytes);
+ assert.deepEqual(Object.keys(prepared).sort(), ['expectedRpcCalls', 'fixturePins', 'minimumProviderJournalBytes', 'rpcFixture']);
  const inputs = await cleanFixtureInputs(compact);
  const { fundingCommands, fundingReplies, serviceOriginals, rpcCycle, inclusion: position, ...profiles } = inputs;
  assert.equal(rpcCycle, compact.rpcCycle);
@@ -441,7 +443,37 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
  }
  assert.equal(Object.keys(fixturePins).length, 13);
  assert.deepEqual(assembled, { commands: built.commands, runReplies: built.runReplies, rpcFixture: rpc,
-  fixturePins, expectedRpcCalls: observed.expectedRpcCalls });
+  fixturePins, expectedRpcCalls: observed.expectedRpcCalls, minimumProviderJournalBytes: observed.minimumProviderJournalBytes });
+});
+
+check('linux-clean-rpc-requires-room-for-the-included-settlement-journal', async () => {
+ const { selected, provider, buyer, commands, inclusion, compact } = await rpcPreparationFixture();
+ const combined = await cleanFixtureInputs(compact);
+ const rpc = canonicalJson(selected);
+ const refused = /FIXTURE_PROVIDER_JOURNAL_CAPACITY/u;
+ // The empty file, validated record and submission acknowledgement all
+ // fit in 2776 bytes. Inclusion needs one more byte for the final LF.
+ for (const limit of [1024, 2776, 2777]) {
+  provider.journal.maxFileBytes = limit;
+  const providerProfile = canonicalJson(provider);
+  const complete = { ...combined, providerProfile };
+  edit(complete, 'providerJournalProfile', p => { p.journal.maxFileBytes = limit; });
+  const checks = [
+   () => checkCleanFundingRpcSelection(rpc, buyer, provider, commands, inclusion),
+   () => prepareLinuxRpcFixture({ ...compact, providerProfile }),
+   () => prepareLinuxCleanFixtures(complete),
+  ];
+  for (const run of checks) {
+   if (limit < 2777) await assert.rejects(run(), refused);
+   else assert.equal((await run()).minimumProviderJournalBytes, limit);
+  }
+ }
+ // The exact confirmation selected by the final lookup controls the width.
+ selected.transcript['/'].at(-1).result.confirmationDetail.momentumTimestamp *= 10;
+ const wider = () => checkCleanFundingRpcSelection(canonicalJson(selected), buyer, provider, commands, inclusion);
+ await assert.rejects(wider(), refused);
+ provider.journal.maxFileBytes = 2778;
+ assert.equal((await wider()).minimumProviderJournalBytes, 2778);
 });
 
 async function checkFundingAgreement(compact, deadlineMs) {
