@@ -6,21 +6,49 @@ import { createHash } from 'node:crypto';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { buildApiCreditLinuxBuyerTranscript, captureLinuxRequestPlan, planLinuxHandoffRefusal,
   projectLinuxBuyerServiceBytes } from './api-credit-linux-acceptance-contract.mjs';
-import { captureLinuxGrantSelection, captureLinuxRpcSelection } from './api-credit-linux-provider-contract.mjs';
+import { apiCreditNegativeAcceptanceProviderSelection } from './api-credit-linux-negative-contract.mjs';
+import { apiCreditProviderStartupPins, captureLinuxGrantSelection, captureLinuxRpcSelection } from './api-credit-linux-provider-contract.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, RPC_FIXTURE_MAX_BYTES } from './api-credit-linux-rpc-fixture.mjs';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
 import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-credit-zenon-funding-provider-attestation.js';
-import { captureApiCreditOfferRefusalAcceptanceSelection, captureCleanFixtureInputs } from './api-credit-linux-offer-refusal-contract.mjs';
+import { apiCreditOfferRefusalNegativeSelection, captureApiCreditOfferRefusalAcceptanceSelection,
+  captureCleanFixtureInputs } from './api-credit-linux-offer-refusal-contract.mjs';
 import { captureLinuxFixtureProofInputs, predictFixtureGrantIdentity, projectCleanGrant, replaySelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
 
 function grantWorkload({ serviceStore, executionSetup, service }, requests) {
   return { serviceStore, executionSetup, service, requests };
 }
 
-export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
+// Only the positive selection supplies inputs. Neither an observed ledger
+// nor a buyer response can choose any of the alternative expectations.
+function refusalSelection(selection, base) {
+  const provider = apiCreditNegativeAcceptanceProviderSelection(apiCreditOfferRefusalNegativeSelection(selection));
+  const firstFour = text => text.split('\n', 4).join('\n') + '\n';
+  const { fixturePins } = planLinuxHandoffRefusal({
+    runProfile: base.runProfile, fundingCommands: firstFour(base.commands), fundingReplies: firstFour(base.runReplies),
+  });
+  const handoffRefusal = Object.freeze({
+    version: 1, referenceSelectionDigest: selection.summary.selectionDigest,
+    providerSelectionDigest: provider.summary.selectionDigest, buyerPins: fixturePins,
+    startupPins: apiCreditProviderStartupPins(provider),
+    commandFrames: 4, replyFrames: 4, providerActivationCommands: 0,
+    authority: 'NONE', differentPaymentIdentityAcceptance: 'NOT_ESTABLISHED',
+  });
+  return { handoffRefusal, handoffRefusalSha256: sha256Hex(canonicalJson(handoffRefusal)) };
+}
+
+export function prepareLinuxHandoffRefusal(input) {
+  if (arguments.length !== 1) throw new TypeError('SELECTION');
+  return refusalSelection(captureApiCreditOfferRefusalAcceptanceSelection(input), input);
+}
+
+export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs, handoffRefusal = false) {
+  if (typeof handoffRefusal !== 'boolean') throw new TypeError('SELECTION');
   const nowEpochSeconds = Math.floor(nowMs / 1000);
   const { observerPreparation, rpcFixture, ...base } = input;
-  const { summary } = captureApiCreditOfferRefusalAcceptanceSelection(base);
+  const selection = captureApiCreditOfferRefusalAcceptanceSelection(base);
+  const { summary } = selection;
+  const alternative = handoffRefusal ? refusalSelection(selection, base) : {};
   const { providerProfile, providerActivation } = base;
   const selected = selectObserverPreparation({ providerProfile, providerActivation, observerPreparation }, scratch, nowEpochSeconds);
   replaySelectedObserver(selected);
@@ -49,7 +77,7 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     bytes: Buffer.byteLength(observerPreparation),
     sha256: createHash('sha256').update(observerPreparation).digest('hex'),
   };
-  return { ...summary, observerPreparationPin, rpcSelection, predictedGrantId, minimumProviderStateBytes,
+  return { ...summary, ...alternative, observerPreparationPin, rpcSelection, predictedGrantId, minimumProviderStateBytes,
     observerRecordIdentityMatched: true, observerCandidateMatched: true,
     originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
     fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt } };
@@ -152,6 +180,7 @@ export async function prepareLinuxCleanFixtures(input) {
 }
 
 const preparations = new Map([
+  ['--prepare-handoff-refusal', ['HANDOFF_REFUSAL_SELECTED', prepareLinuxHandoffRefusal]],
   ['--plan-clean-grant', ['CLEAN_GRANT_PROJECTED', planLinuxCleanGrant]],
   ['--plan-clean-requests', ['CLEAN_REQUESTS_PLANNED', planLinuxCleanRequests]],
   ['--plan-handoff-refusal', ['HANDOFF_REFUSAL_PLANNED', planLinuxHandoffRefusal]],
@@ -164,7 +193,8 @@ async function run() {
   const args = process.argv.slice(2);
   const preparation = args.length === 1 && preparations.get(args[0]);
   const preparing = Boolean(preparation);
-  if (!preparing && (args.length !== 0 || process.versions.node !== '24.19.0' || process.platform !== 'linux')) {
+  const handoffRefusal = args.length === 1 && args[0] === '--handoff-refusal';
+  if (!preparing && ((args.length !== 0 && !handoffRefusal) || process.versions.node !== '24.19.0' || process.platform !== 'linux')) {
     throw new TypeError('RUNTIME');
   }
   const maximumBytes = 16 * 1024 * 1024;
@@ -190,7 +220,7 @@ async function run() {
       nativeExecutions: 0, ...prepared }) + '\n');
     return;
   }
-  const summary = await summarizeLinuxAcceptancePreflight(input, process.env.SPV_TASK_SCRATCH, Date.now());
+  const summary = await summarizeLinuxAcceptancePreflight(input, process.env.SPV_TASK_SCRATCH, Date.now(), handoffRefusal);
   process.stdout.write(JSON.stringify(summary) + '\n');
 }
 

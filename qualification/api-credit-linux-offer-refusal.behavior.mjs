@@ -12,12 +12,12 @@ import { createZenonUserSendObservationInput } from '../src/zenon/transaction-pl
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { buyerTranscriptSelection } from './api-credit-linux-acceptance.behavior.mjs';
 import { buildApiCreditLinuxBuyerTranscript } from './api-credit-linux-acceptance-contract.mjs';
-import { linuxCleanPurchaseWindowFits, planLinuxCleanGrant, planLinuxCleanRequests, prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
+import { prepareLinuxHandoffRefusal, linuxCleanPurchaseWindowFits, planLinuxCleanGrant, planLinuxCleanRequests, prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
-import { apiCreditProviderAcceptancePlan, captureApiCreditProviderAcceptanceSelection } from './api-credit-linux-provider-contract.mjs';
+import { apiCreditProviderStartupPins, apiCreditProviderAcceptancePlan, captureApiCreditProviderAcceptanceSelection } from './api-credit-linux-provider-contract.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { captureApiCreditOfferRefusalAcceptanceSelection as capture,apiCreditOfferRefusalAcceptancePlan as plan,
  apiCreditOfferRefusalNegativeSelection as negative } from './api-credit-linux-offer-refusal-contract.mjs';
@@ -96,6 +96,65 @@ check('linux-offer-refusal-selection-refuses-accessors-and-proxies-without-hooks
 check('linux-offer-refusal-keeps-native-payment-concurrency-and-product-gates-open',async()=>{
  const t=capture(await fixture());assert.equal(t.summary.publicOfferRefusalAcceptance,'NOT_EXECUTED');assert.equal(t.summary.differentPaymentIdentityAcceptance,'NOT_ESTABLISHED');assert.equal(t.summary.authority,'NONE');assert.equal(t.summary.G1Acceptance,'NOT_ESTABLISHED');assert.equal(t.summary.G2Acceptance,'NOT_ESTABLISHED');
 });
+check('linux-handoff-selection-binds-four-frames-and-the-same-stopped-provider', async () => {
+ const input = await fixture(), original = { ...input };
+ const { handoffRefusal: plan, handoffRefusalSha256 } = prepareLinuxHandoffRefusal(input);
+ const { negativeProfile, offerRefusalProfile, ...providerInput } = input;
+ const provider = captureApiCreditProviderAcceptanceSelection(providerInput);
+ const reference = capture(input).summary;
+ const commands = input.commands.split('\n', 4);
+ const replies = input.runReplies.split('\n', 4);
+ const fourth = JSON.parse(commands[3]);
+ const binding = fourth.input.originalPayment.expectedPins.binding;
+ binding.paymentHash = (binding.paymentHash.startsWith('0') ? '1' : '0') + binding.paymentHash.substring(1);
+ commands[3] = canonicalJson(fourth);
+ replies[3] = canonicalJson({ version: 1, id: fourth.id, operation: 'handoff', outcome: 'INPUT_REFUSED',
+  result: { reason: 'PAYMENT_HASH_MISMATCH', authority: 'NONE', serviceDelivery: 'NOT_ESTABLISHED' } });
+ const digest = text => createHash('sha256').update(text).digest('hex');
+ const pin = text => ({ bytes: Buffer.byteLength(text), sha256: digest(text) });
+ assert.deepEqual(plan, {
+  version: 1, referenceSelectionDigest: reference.selectionDigest, providerSelectionDigest: provider.summary.selectionDigest,
+  buyerPins: { runProfile: pin(input.runProfile), commands: pin(commands.join('\n') + '\n'), runReplies: pin(replies.join('\n') + '\n') },
+  startupPins: apiCreditProviderStartupPins(provider), commandFrames: 4, replyFrames: 4, providerActivationCommands: 0,
+  authority: 'NONE', differentPaymentIdentityAcceptance: 'NOT_ESTABLISHED',
+ });
+ assert.equal(handoffRefusalSha256, digest(canonicalJson(plan)));
+ assert.equal(plan.providerSelectionDigest, reference.providerSelectionDigest);
+ assert.deepEqual(input, original);
+ assert.equal(reference.providerActivationCommands, 1);
+ assert.equal(reference.commandFrames, 106);
+ assert.ok(Buffer.byteLength(JSON.stringify({ ...reference, handoffRefusal: plan, handoffRefusalSha256 })) <= 7168);
+});
+
+check('linux-handoff-selection-requires-the-complete-unchanged-reference-before-slicing', async () => {
+ const input = await fixture();
+ const selected = prepareLinuxHandoffRefusal(input);
+ const changed = { ...input };
+ edit(changed, 'offerRefusalProfile', row => row.offerVersion++);
+ const other = prepareLinuxHandoffRefusal(changed);
+ assert.deepEqual(selected.handoffRefusal.buyerPins, other.handoffRefusal.buyerPins);
+ assert.notEqual(selected.handoffRefusalSha256, other.handoffRefusalSha256);
+ const providerChange = { ...input };
+ edit(providerChange, 'providerProfile', ({ transport: { limits } }) => {
+  limits.maxHeaderBytes = limits.maxHeaderBytes === 16384 ? 16383 : 16384;
+ });
+ const differentProvider = prepareLinuxHandoffRefusal(providerChange);
+ assert.deepEqual(differentProvider.handoffRefusal.buyerPins, selected.handoffRefusal.buyerPins);
+ assert.deepEqual(differentProvider.handoffRefusal.startupPins, selected.handoffRefusal.startupPins);
+ assert.notEqual(differentProvider.handoffRefusal.providerSelectionDigest, selected.handoffRefusal.providerSelectionDigest);
+ assert.notEqual(differentProvider.handoffRefusalSha256, selected.handoffRefusalSha256);
+ const rows = input.commands.trimEnd().split('\n');
+ rows[103] = rows[4];
+ for (const bad of [
+  { ...input, commands: rows.join('\n') + '\n' },
+  { ...input, runReplies: input.runReplies.split('\n', 4).join('\n') + '\n' },
+  { ...input, providerActivation: '' },
+  { ...input, startupPins: selected.handoffRefusal.startupPins },
+  { ...input, handoffRefusal: selected.handoffRefusal },
+ ]) assert.throws(() => prepareLinuxHandoffRefusal(bad));
+ assert.throws(() => prepareLinuxHandoffRefusal(input, selected));
+});
+
 function buyerReadTranscript(input, cycles) {
  const read = JSON.parse(input.commands.split('\n', 1)[0]).input.plannerContext.readInput;
 
