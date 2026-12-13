@@ -13,7 +13,7 @@ import { captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
 import { decodeB64Json, MAX_X402_HEADER_ENCODED_BYTES } from '../src/x402-wire.js';
-import { captureApiCreditLinuxRpcInputs } from './api-credit-linux-acceptance-contract.mjs';
+import { captureApiCreditLinuxGrantInputs, captureApiCreditLinuxRpcInputs } from './api-credit-linux-acceptance-contract.mjs';
 import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-signer-contract.mjs';
 
 const F=Object.freeze,STATES=new WeakMap();
@@ -93,6 +93,14 @@ function requireProviderPurchase(provider, run) {
   const selectedChain = captureIssuedProviderChainSelection(provider.chain, provider.funding.terms.requirement);
   if (selectedChain.boundRpcUrl !== undefined || selectedChain.environment.ZENON_RPC_URL !== provider.chain.rpcUrl) fail();
   return origin;
+}
+
+export function captureLinuxGrantSelection(input) {
+  if (arguments.length !== 1) fail();
+  const { buyer, providerProfile, originalFunding, inclusion } = captureApiCreditLinuxGrantInputs(input);
+  const provider = requireCleanProvider(decodeIssuedProviderOperatorBootstrap(providerProfile));
+  requireProviderPurchase(provider, buyer);
+  return F({ buyer, originalFunding, inclusion });
 }
 
 // The compact selection only has the four funding frames. Service headers
