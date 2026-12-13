@@ -150,6 +150,12 @@ function initializedLedger(t, overrides = {}) {
   t.after(() => safeClose(store));
   store.registerOffer(offer());
   const activeGrant = store.activateGrantFromTrustedRecord(grant(overrides.grant));
+  if (overrides.releasedBeforeSetup) {
+    const { grantId } = activeGrant;
+    const requestId = 'request.owner.released';
+    store.reserveRequest(request(grantId, { requestId }));
+    store.releaseBeforeExecution({ grantId, requestId });
+  }
   const initialized = store.initializeDurableExecution({
     expectedRevision: store.getMetadata().revision,
     ledgerId: overrides.ledgerId ?? 'ledger.owner',
@@ -2256,8 +2262,10 @@ test('a SQLite writer lock refuses first preparation without retiring its conten
   assert.equal(ledger.store.getDurableExecutionSnapshot().revision, before.revision + 3);
 });
 
-async function observeCommittedReplayUnderWriterLock(t, capacity) {
-  const ledger = initializedLedger(t, { capacity, configuration: { busyTimeoutMs: 20 } });
+async function observeCommittedReplayUnderWriterLock(t, capacity, { releasedBeforeSetup = false } = {}) {
+  const configuration = { busyTimeoutMs: 20 };
+  if (releasedBeforeSetup) configuration.maxRequests = capacity;
+  const ledger = initializedLedger(t, { capacity, configuration, releasedBeforeSetup });
   const input = { request: request(ledger.activeGrant.grantId), selectedDurationMs: 1_000 };
   const owner = createDurableServiceCreditExecutionOwner({
     store: ledger.store,
@@ -2268,6 +2276,11 @@ async function observeCommittedReplayUnderWriterLock(t, capacity) {
   assert.equal(first.status, 'SUCCEEDED');
   const before = ledger.store.getDurableExecutionSnapshot();
   const stored = ledger.store.getOriginalRequestExecutionSnapshot(input.request);
+  if (releasedBeforeSetup) {
+    assert.equal(ledger.store.load().state.requests.length, 2);
+    assert.equal(before.executionState.executions.length, 1);
+    assert.equal(before.executionState.capacity, 2);
+  }
   assert.equal(stored.request.state, REQUEST_STATE.SUCCEEDED);
   assert.equal(stored.execution.terminalClassification, 'SUCCEEDED');
   await owner.close();
@@ -2319,7 +2332,8 @@ async function observeCommittedReplayUnderWriterLock(t, capacity) {
       ...input,
       request: { ...input.request, requestId: 'request.owner.unrecorded' },
     }), { status: 'RECOVERY_REQUIRED', cachedResult: null });
-    assert.equal(attempted.at(-1), capacity === 1 ? 'readDurableExecutionPreparation' : 'prepareDurableExecution');
+    const full = capacity === 1 || releasedBeforeSetup;
+    assert.equal(attempted.at(-1), full ? 'readDurableExecutionPreparation' : 'prepareDurableExecution');
     assert.equal(attempted.length, 4);
     assert.deepEqual(reopened.getDurableExecutionSnapshot(), before);
   } finally {
@@ -2336,6 +2350,8 @@ test('a SQLite reserved writer leaves the exact committed replay readable after 
   t => observeCommittedReplayUnderWriterLock(t, 8));
 test('a full SQLite execution history refuses fresh work under a reserved writer without a write attempt',
   t => observeCommittedReplayUnderWriterLock(t, 1));
+test('a full ledger including a pre-cutover release refuses new work without a writer reservation',
+  t => observeCommittedReplayUnderWriterLock(t, 2, { releasedBeforeSetup: true }));
 
 test('a SQLite reserved writer preserves V2 in-flight recovery and conflict results', async t => {
   let startedPreparations = 0;
