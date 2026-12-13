@@ -88,6 +88,16 @@ the ledger and physical envelope byte limits using full-width execution clocks
 and revision. The projection checks the selected successful workload and
 does not measure SQLite allocations or establish runtime capacity.
 
+The prepare input must use a non-DP policy, the selected payer and the exact
+payment challenge header. Its request and context IDs, request body and
+context bytes must match the independently pinned checkpoint. The ready
+query in the commit command must match the purchase and the same original
+payment. It must carry the ASCII bytes of `publicCaPem` encoded as base64.
+The sum of `requestDeadlineMs` and `closeGraceMs` may equal the buyer's
+`configuration.serviceOptions.deadlineMs` but cannot exceed it. A mismatch
+rejects the transcript without rewriting any input. These comparisons
+establish neither certificate trust nor grant issuance.
+
 After pure preflight, the parent first runs the selected public-offer refusal
 attempt described below. Its specific marker, exit and EOF barrier must match
 before the parent runs the existing fixed journal initializer
