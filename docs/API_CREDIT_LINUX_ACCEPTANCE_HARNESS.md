@@ -796,6 +796,37 @@ with the independent review. The outer result is a preparation receipt.
 Full preflight must still check the profiles, proofs and observer together.
 The preparation command never starts the buyer, provider or RPC server.
 
+## Prepare buyer and RPC files together
+
+Use this option for a stable read cycle when all public selections are
+available. It builds both transcripts from the same four funding frames
+and buyer profile. It checks the ledger, spending, signer, provider,
+activation and refusal selections against the resulting buyer transcript
+before returning any output. Keep the input and output private.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src --allow-fs-read=qualification \
+  qualification/api-credit-linux-acceptance-preflight.mjs --prepare-clean-fixtures \
+  < "$SPV_TASK_SCRATCH/clean-selection.private.json"
+```
+
+Supply one canonical JSON object with fifteen string fields.
+
+- Include all six buyer transcript fields described above.
+- Add `providerProfile`, `inclusion` and `rpcCycle` from the RPC selection.
+  Supply the shared `runProfile` and `fundingCommands` only once.
+- Add the exact `ledgerProfile`, `signerProfile`, `providerJournalProfile`,
+  `providerActivation`, `negativeProfile` and `offerRefusalProfile` strings.
+
+A `CLEAN_FIXTURES_PREPARED` result contains the three generated strings
+`commands`, `runReplies` and `rpcFixture` and the expected RPC counts.
+Preserve the exact strings, including the LF endings of both buyer files.
+Compare all thirteen `fixturePins` with the selected inputs and generated
+files. The ordinary manifest also needs independent pins for
+`observerPreparation`, `credential`, `providerTls` and `rpcTls`.
+Keep those four files outside this command. Proof verification and
+observer matching remain separate preflight steps.
+
 ## Assemble the clean candidate manifest
 
 Use the runner from the exact checkout selected for the clean Linux run. The

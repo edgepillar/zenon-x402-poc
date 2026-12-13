@@ -15,6 +15,19 @@ function fields(v,names){
  const c={};for(const name of names){const d=Object.getOwnPropertyDescriptor(v,name);if(!d?.enumerable||!Object.hasOwn(d,'value'))fail();c[name]=d.value;}return c;
 }
 function pin(text){return F({bytes:Buffer.byteLength(text),sha256:createHash('sha256').update(text).digest('hex')});}
+
+// Commands and replies are derived together. A caller cannot supply either
+// output alongside the original funding and service inputs.
+export function captureCleanFixtureInputs(input) {
+  if (arguments.length !== 1) fail();
+  const selected = fields(input, [
+    ...BASE.filter(name => name !== 'commands' && name !== 'runReplies'), 'offerRefusalProfile',
+    'fundingCommands', 'fundingReplies', 'serviceOriginals', 'inclusion', 'rpcCycle',
+  ]);
+  if (Object.values(selected).some(value => typeof value !== 'string')) fail();
+  return F(selected);
+}
+
 /** Keep the same whole V6 scenario. Only the independently selected purchase
  * offer version changes in this extra public-profile attempt; challenge,
  * payment preparation, original pins and every credential remain untouched. */
