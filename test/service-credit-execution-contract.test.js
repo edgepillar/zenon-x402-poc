@@ -451,6 +451,56 @@ test('external frozen lookalikes are revalidated and hydration never borrows rec
   errorCode(() => prepare(external), 'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_STATE');
 });
 
+test('sibling histories keep independent outcomes when a shared request moves between positions', () => {
+  const item = grantId => request('shared.id', { grantId });
+  const original = fenced(create(), item('grant.b')).fence;
+  const { executionId } = original.execution;
+  const before = JSON.stringify(original);
+  const left = prepare(original.state, item('grant.a')).state;
+  const right = prepare(original.state, item('grant.c')).state;
+  assert.equal(left.executions[1], original.state.executions[0]);
+  assert.equal(right.executions[0], original.state.executions[0]);
+
+  const success = completeServiceCreditExecution({
+    state: left, executionId, resultCommitment: SHA_C, wallClockNowMs: 10_002,
+  });
+  const lost = markServiceCreditExecutionUnknown({ state: right, executionId, reason: 'DISCONNECTED' });
+  assert.equal(success.execution.executionId, executionId);
+  assert.equal(success.execution.terminalClassification, 'SUCCEEDED');
+  assert.equal(lost.execution.executionId, executionId);
+  assert.equal(lost.execution.terminalClassification, 'OUTCOME_UNKNOWN');
+  assert.equal(success.state.generation.state, 'OPEN');
+  assert.equal(lost.state.generation.seal.executionId, executionId);
+  for (const [outcome, source, index] of [[success, left, 1], [lost, right, 0]]) {
+    assert.deepEqual(outcome.execution, outcome.state.executions[index]);
+    assert.notEqual(outcome.execution, outcome.state.executions[index]);
+    assert.equal(outcome.state.executions[1 - index], source.executions[1 - index]);
+    assert.equal(source.executions[index].terminalClassification, 'NONE');
+    assert.deepEqual(hydrateServiceCreditExecutionContract(outcome.state), outcome.state);
+    assertDeepFrozen(outcome);
+  }
+  assert.equal(JSON.stringify(original), before);
+});
+
+test('hydrating and advancing a caller history never freezes or replaces its array entries', () => {
+  const { state, execution } = fenced(create()).fence;
+  const external = structuredClone(state);
+  const rows = external.executions;
+  const row = rows[0];
+  const restored = hydrateServiceCreditExecutionContract(external);
+  const done = completeServiceCreditExecution({
+    state: external, executionId: execution.executionId, resultCommitment: SHA_C, wallClockNowMs: 10_002,
+  });
+  assert.equal(external.executions, rows);
+  assert.equal(rows[0], row);
+  assert.equal(Object.isFrozen(rows), false);
+  assert.equal(Object.isFrozen(row), false);
+  assert.deepEqual(external, state);
+  rows.length = 0;
+  assert.deepEqual(restored, state);
+  assert.equal(done.state.executions[0].terminalClassification, 'SUCCEEDED');
+});
+
 test('100 requests and their replays preserve the original serialized transition history', () => {
   // This digest covers the complete output of each step before record reuse.
   const history = createHash('sha256');
