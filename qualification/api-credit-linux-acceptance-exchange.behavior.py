@@ -1039,6 +1039,154 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(report["status"], "UNKNOWN")
         self.assertFalse(report["launchEntered"])
 
+    def test_retained_funding_budget_must_fit_before_writing_or_launching(self):
+        scope = runpy.run_path(str(HARNESS))
+        main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
+        mode, fixture = (scope[name] for name in ("SPV_MODE", "SPV_FIXTURE"))
+        runtime = pin(b"runtime")
+        data = {
+            **{name: b"fixture" for name in scope["CAPS"]},
+            **buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]),
+            **timing_fixture_data(encode, 250),
+            fixture: encode({"selection": {"commitmentMomentumHeight": 42},
+                             "configuration": {"childTimeoutMs": 200},
+                             "commitmentMomentumHash": "b" * 64}),
+        }
+        # Two observer children, 3000 ms of observer overhead, 250 ms
+        # for funding and the existing 1050 ms admission pause.
+        reserved_ms = 2 * 200 + 3000 + 250 + 1050
+        manifest = {"version": 11, "node": {"path": "/selected/node", **runtime},
+                    "repository": str(HARNESS.resolve().parents[1]),
+                    "sourcePins": [{"path": name} for name in sorted(scope["SPV_SOURCES"])],
+                    "fixturePins": {fixture: pin(data[fixture])}, "totalMs": reserved_ms}
+        argv = ["runner", "--check-candidate", "/owned/manifest.private.json", "--manifest-sha256", "0" * 64]
+        launch, save = Mock(), Mock()
+        with patch.dict(main.__globals__, {
+                "sys": SimpleNamespace(argv=argv, platform="linux"),
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": "/owned"}),
+                "read_manifest": Mock(return_value=(manifest, pin(b"manifest"))),
+                "optional_lstat": Mock(return_value=None),
+                "binary_pin": Mock(return_value=runtime), "verify_sources": Mock(),
+                "read_fixture_inputs": Mock(return_value=(data, ())),
+                "spending_available_bytes": Mock(return_value=10737623040),
+                "spending_device_observation": Mock(return_value="MATCH"),
+                "bounded_stage": launch, "save": save,
+        }), patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", io.StringIO()) as stdout:
+            for flag in ("--check-candidate", mode, "--execute-candidate"):
+                argv[1] = flag
+                with self.subTest(flag=flag), self.assertRaises(ValueError):
+                    main()
+            self.assertEqual(stdout.getvalue(), "")
+            manifest["totalMs"] += 1
+            # A viable budget must not let either execution mode silently
+            # substitute the other or admit a selection missing a source.
+            argv[1] = "--execute-candidate"
+            with self.assertRaises(ValueError):
+                main()
+            argv[1] = mode
+            with patch.dict(manifest, {"fixturePins": {}}), self.assertRaises(ValueError):
+                main()
+            argv[1] = "--check-candidate"
+            for missing in scope["SPV_SOURCES"]:
+                rows = [row for row in manifest["sourcePins"] if row["path"] != missing]
+                with self.subTest(missing=missing), patch.dict(manifest, {"sourcePins": rows}), self.assertRaises(ValueError):
+                    main()
+            main()
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report["executionMode"], mode)
+            self.assertEqual(report["retainedFundingReservedMs"], reserved_ms)
+            self.assertEqual(report["applicationProgramsExecuted"], 0)
+            for operation in (mkdir, save, launch):
+                operation.assert_not_called()
+
+    def test_retained_funding_observation_requires_the_original_and_exact_receipt(self):
+        scope = runpy.run_path(str(HARNESS))
+        observe, encode, pin = (scope[name] for name in ("observe_retained_funding", "canonical_line", "pin"))
+        original = {"serializedCheckpoint": '{"version":1}', "expectedPins": {"binding": {"paymentHash": "a" * 64}}}
+        evidence = dict(transactionHash="a" * 64, momentumHash="b" * 64, momentumHeight=42)
+        preparation = dict(attestation=dict(request=dict(unsignedFundingEvidence=dict(inclusionEvidence=evidence))))
+        selection = dict(selection={"commitmentMomentumHeight": 42}, configuration={"childTimeoutMs": 1000},
+                         commitmentMomentumHash="b" * 64)
+        data = {"observerPreparation": encode(preparation), scope["SPV_FIXTURE"]: encode(selection)}
+        node, repo, outdir = map(Path, ("/selected/node", "/repo", "/owned"))
+        stage = Mock()
+        save = Mock()
+
+        def receipt(path, limit, private):
+            self.assertEqual((path.name, limit, private), ("retained-funding-spv.stdout.private.json", 1024, True))
+            payload = stage.call_args.args[3]
+            self.assertEqual(json.loads(payload)["input"], {**original, "selection": selection["selection"]})
+            return (json.dumps(dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE",
+                                    inputSha256=pin(payload)["sha256"]), separators=(",", ":")) + "\n").encode()
+
+        with patch.dict(observe.__globals__, {"bounded_stage": stage, "checked": receipt, "save": save,
+                                             "time": SimpleNamespace(monotonic=lambda: 20)}):
+            observed = observe(node, repo, outdir, original, data, 30, {})
+            self.assertEqual(observed["maximumOpenMs"], 10000)
+            self.assertEqual(observed["inputPin"], pin(stage.call_args.args[3]))
+            self.assertEqual(observed["selectionPin"], pin(data[scope["SPV_FIXTURE"]]))
+            self.assertEqual(stage.call_args.args[4:], (30, {}, scope["SPV_STAGE"]))
+            save.assert_called_once_with(outdir / "retained-funding-spv.input.private.json",
+                                         {name: value for name, value in observed.items() if name != "result"})
+            for field, changed in (("transactionHash", "c" * 64), ("momentumHash", "d" * 64), ("momentumHeight", 43),
+                                   ("momentumHeight", 42.0)):
+                stage.reset_mock()
+                evidence[field], previous = changed, evidence[field]
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    observe(node, repo, outdir, original, {**data, "observerPreparation": encode(preparation)}, 30, {})
+                stage.assert_not_called()
+                evidence[field] = previous
+            with self.assertRaises(ValueError):
+                observe(node, repo, outdir, original, data, 25, {})
+            stage.assert_not_called()
+            # A digest from a previous allowance describes a different request.
+            for change in ({"inputSha256": observed["inputPin"]["sha256"]}, {"authority": "GRANT"},
+                           {"status": "UNKNOWN"}, {"version": 1}, {"extra": True}):
+                def changed_receipt(*args):
+                    row = json.loads(receipt(*args))
+                    return (json.dumps({**row, **change}, separators=(",", ":")) + "\n").encode()
+
+                with self.subTest(change=change), patch.dict(observe.__globals__, {"checked": changed_receipt}):
+                    with self.assertRaises(ValueError):
+                        observe(node, repo, outdir, original, data, 29, {})
+            stage.reset_mock()
+            with patch.dict(observe.__globals__, {"time": SimpleNamespace(monotonic=Mock(side_effect=[20, 25]))}):
+                with self.assertRaises(ValueError):
+                    observe(node, repo, outdir, original, data, 30, {})
+            stage.assert_not_called()
+
+    def test_retained_funding_fixture_is_optional_but_exactly_pinned(self):
+        scope = runpy.run_path(str(HARNESS))
+        load, pin, encode = (scope[name] for name in ("read_fixture_inputs", "pin", "canonical_line"))
+        name, cap = scope["SPV_FIXTURE"], scope["SPV_INPUT_CAP"]
+        scratch = Path("/owned")
+        selected = encode({"configuration": {"childTimeoutMs": 1}, "selection": {}, "commitmentMomentumHash": "a" * 64})
+        fields = {key: pin(b"x") for key in scope["CAPS"]}
+        sizes = scope["PRIVATE_FIXTURE_SIZES"]
+        fields.update({key: pin(bytes(low)) for key, (low, _) in sizes.items()})
+        metadata = {scope["FILES"][key]: low for key, (low, _) in sizes.items()}
+        read = Mock(side_effect=lambda path, *_: selected if path.name == "funding-spv.json" else b"x")
+        with patch.dict(load.__globals__, {"checked": read, "fixture_paths": Mock(return_value=()),
+                "checked_stat": lambda path, *_: SimpleNamespace(st_size=metadata[path.name]),
+                "check_rpc_descriptor_file": Mock()}):
+            ordinary, _ = load(scratch, fields)
+            self.assertNotIn(name, ordinary)
+            self.assertTrue(all(call.args[0].name != "funding-spv.json" for call in read.call_args_list))
+            retained, _ = load(scratch, {**fields, name: pin(selected)})
+            self.assertEqual(retained, {**ordinary, name: selected})
+            read.assert_called_with(scratch / "funding-spv.json", cap, True)
+            for invalid in ({name: pin(selected + b"x")}, {name: {**pin(selected), "bytes": cap + 1}},
+                            {"other": pin(selected)}, {name: pin(b"")}):
+                with self.subTest(fields=invalid), self.assertRaises(ValueError):
+                    load(scratch, {**fields, **invalid})
+        parse = scope["read_retained_funding_spv_fixture"]
+        self.assertEqual(parse(selected)[1], 3002)
+        for bad in (b'{"selection":{},' + selected[1:], b'{"other":1,' + selected[1:],
+                    selected.replace(b'{}', b'{"height":NaN}'), selected.replace(b'1}', b'true}'),
+                    selected.replace(b'1}', b'60001}'), selected.replace(b'a' * 64, b'0' * 64)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(bad)
+
     def test_manifest_preparation_binds_the_reviewed_plan_and_supplied_pins(self):
         scope = runpy.run_path(str(HARNESS))
         prepare, pin, encode = (scope[name] for name in ("prepare_candidate_manifest", "pin", "canonical_line"))
@@ -1069,6 +1217,14 @@ class ExchangeTests(unittest.TestCase):
             ):
                 with self.subTest(keys=changed.keys()), self.assertRaises(ValueError):
                     prepare(repo, changed)
+            retained = {**selection, "fixturePins": {**selection["fixturePins"], scope["SPV_FIXTURE"]: pin(b"spv")}}
+            extended = rows + [{"path": path, **pin(b"selected")} for path in sorted(scope["SPV_SOURCES"])]
+            source_plan.return_value = extended
+            with self.assertRaises(ValueError):
+                prepare(repo, retained)
+            retained["sourcePinsSha256"] = pin(encode(extended))["sha256"]
+            self.assertEqual(json.loads(prepare(repo, retained))["sourcePins"], extended)
+            source_plan.assert_called_with(repo, retained_funding=True)
             source_plan.return_value = [{"path": "package.json", **pin(b"changed source")}]
             with self.assertRaises(ValueError):
                 prepare(repo, selection)
@@ -1512,6 +1668,8 @@ class ExchangeTests(unittest.TestCase):
         stage = scope["bounded_stage"]
         warning = scope["sqlite_warning"](41)
         for name, diagnostics, accepted in (
+            (scope["SPV_STAGE"], b"", True),
+            (scope["SPV_STAGE"], warning, False),
             ("ledger-before", b"", True),
             ("ledger-after", warning, True),
             ("observer-preparation", warning, True),
@@ -1540,11 +1698,12 @@ class ExchangeTests(unittest.TestCase):
                                            close=registered.clear)
                 child = SimpleNamespace(pid=41, stdin=pipes[0], stdout=pipes[1], stderr=pipes[2],
                                         wait=Mock(return_value=0), poll=Mock(return_value=0))
+                launch = Mock(return_value=child)
                 peer = None
                 if name in ("observer-preparation", "service-negatives"):
                     peer = SimpleNamespace(require_running=Mock(), watch=Mock(), read_fds=lambda: set())
                 with patch.dict(stage.__globals__, {
-                    "subprocess": SimpleNamespace(Popen=Mock(return_value=child), PIPE=None),
+                    "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
                     "selectors": SimpleNamespace(DefaultSelector=lambda: selector, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
                     "os": SimpleNamespace(set_blocking=lambda *_: None, read=lambda fd, _: next(reads[fd]),
                                           write=lambda _, remaining: len(remaining)),
@@ -1559,6 +1718,9 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(files[name + ".stderr.private.bin"], diagnostics)
                 self.assertEqual(files[name + ".stdout.private.json"], result)
                 child.wait.assert_called_once()
+                if name == scope["SPV_STAGE"]:
+                    self.assertEqual(launch.call_args.args[0], ["node", scope["SPV_ENTRY"], "--observe"])
+                    self.assertIs(launch.call_args.kwargs["shell"], False)
 
     def test_provider_close_accepts_only_its_marker_and_one_matching_sqlite_warning(self):
         scope = runpy.run_path(str(HARNESS))
@@ -1961,6 +2123,9 @@ class ExchangeTests(unittest.TestCase):
         events = ["offer-refusal", "rpc-pins", "rpc", "provider-journal", "providerTls", "listening", "credential"]
         cases = [(1002150, 0, "FUNDING_WINDOW", None), (1010000, 4, "FUNDING_WINDOW", None),
                  (1010000, 0, "BUYER_EXCHANGE", "run"), (1010000, 0, "PREFLIGHT", "window"),
+                 (1010000, 0, "BUYER_EXCHANGE", "retained"),
+                 (1010000, 0, "RETAINED_FUNDING", "bad-receipt"),
+                 (1010000, 0, "FUNDING_WINDOW", "observer-delay"),
                  (1010000, 0, "PREFLIGHT", "capacity"),
                  (1010000, 0, "PREFLIGHT", "missing-query-digest"),
                  (1010000, 0, "PREFLIGHT", "invalid-history-digest"),
@@ -1973,6 +2138,10 @@ class ExchangeTests(unittest.TestCase):
             with self.subTest(expires_at=expires_at, pin_seconds=pin_seconds, drift=drift, stage=expected_stage):
                 clock.now = 10
                 fixture_window = {**FUNDING_WINDOW, "purchaseExpiresAtMs": expires_at}
+                retained = drift in ("retained", "bad-receipt", "observer-delay")
+                argv[1] = scope["SPV_MODE"] if retained else "--execute-candidate"
+                if retained:
+                    fixture_window["maximumInitialAgeSeconds"] = 5
                 data = {key: b"{}" for key in scope["CAPS"]}
                 data.update(timing_fixture_data(encode, 100, fixture_window))
                 routes = ("/rpc/first", "/rpc/second", "/rpc/account", "/")
@@ -2004,6 +2173,16 @@ class ExchangeTests(unittest.TestCase):
                     "offerRefusalProfilePin": pin(rejected),
                     "offerRefusalMarkerPin": pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"),
                 }
+                if retained:
+                    preparation = json.loads(data["observerPreparation"])
+                    evidence = dict(transactionHash=digest, momentumHash="b" * 64, momentumHeight=42)
+                    preparation["attestation"]["request"] = dict(unsignedFundingEvidence=dict(inclusionEvidence=evidence))
+                    data["observerPreparation"] = encode(preparation)
+                    receipt["observerPreparationPin"] = pin(data["observerPreparation"])
+                    data["fundingSpv"] = encode(dict(selection={"commitmentMomentumHeight": 42},
+                                                     configuration={"childTimeoutMs": 200}, commitmentMomentumHash="b" * 64))
+                    manifest["fixturePins"]["fundingSpv"] = pin(data["fundingSpv"])
+                    manifest["sourcePins"] = [{"path": name} for name in sorted(scope["SPV_SOURCES"])]
                 stages = []
                 # Check an expiry that occurs during preflight rather than
                 # presenting a fixture that was already unusable at launch.
@@ -2011,7 +2190,18 @@ class ExchangeTests(unittest.TestCase):
 
                 def finish_preflight(*_args):
                     nonlocal current_wall_ms
-                    current_wall_ms = wall_ms
+                    if _args[-1] == "preflight":
+                        self.assertNotIn("fundingSpv", json.loads(_args[3]))
+                        current_wall_ms = wall_ms
+                    else:
+                        self.assertEqual(_args[-1], scope["SPV_STAGE"])
+                        self.assertEqual(trace, ["offer-refusal"])
+                        self.assertEqual(_args[4], 15 - 1.15)
+                        self.assertEqual(json.loads(_args[3])["input"]["serializedCheckpoint"], checkpoint["serializedCheckpoint"])
+                        trace.append("observation")
+                        clock.now += 3  # Only the funding and pause allowance should remain reserved.
+                        if drift == "observer-delay":
+                            current_wall_ms += 5000
 
                 preflight = Mock(side_effect=finish_preflight)
                 trace = []
@@ -2050,6 +2240,11 @@ class ExchangeTests(unittest.TestCase):
                         elif drift == "duplicate-history-digest":
                             return b'{"expectedSignerHistoryDigest":"invalid",' + encode(receipt)[1:]
                         return encode(receipt)
+                    if path.name == "retained-funding-spv.stdout.private.json":
+                        actual = pin(preflight.call_args.args[3])["sha256"]
+                        response = dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE",
+                                        inputSha256=digest if drift == "bad-receipt" else actual)
+                        return (json.dumps(response, separators=(",", ":")) + "\n").encode()
                     if path.name == scope["FILES"]["providerTls"]:
                         trace.append("providerTls")
                         return b"synthetic"
@@ -2095,16 +2290,21 @@ class ExchangeTests(unittest.TestCase):
                         "exchange": exchange,
                 }), patch.object(Path, "mkdir"), patch.object(Path, "lstat", return_value=SimpleNamespace(
                         st_dev=7, st_uid=12, st_mode=stat.S_IFDIR | 0o700)):
-                    if drift == "run":
+                    if drift in ("run", "retained"):
                         with self.assertRaisesRegex(RuntimeError, "declared buyer boundary"):
                             main(stages.append)
                     else:
                         with self.assertRaises(ValueError):
                             main(stages.append)
                     self.assertEqual(stages[-1], expected_stage)
-                    if drift == "run":
-                        self.assertEqual(trace, [*events, "run"])
+                    if drift in ("run", "retained"):
+                        expected_events = [events[0], "observation", *events[1:]] if retained else events
+                        self.assertEqual(trace, [*expected_events, "run"])
                         self.assertEqual(buyer_credentials, [bytearray(32)])
+                    elif retained:
+                        self.assertEqual(trace, ["offer-refusal", "observation"])
+                        rpc.start.assert_not_called()
+                        provider.start.assert_not_called()
                     elif drift in events:
                         self.assertEqual(trace, events[:events.index(drift) + 1])
                     else:
@@ -2114,7 +2314,7 @@ class ExchangeTests(unittest.TestCase):
                     if "rpc-pins" in trace:
                         for peer in (provider, rpc):
                             peer.dispose.assert_called_once()
-                    preflight.assert_called_once()
+                    self.assertEqual(preflight.call_count, 2 if retained else 1)
 
     def test_funding_window_checks_purchase_expiry_and_attestation_boundaries(self):
         capture = self.harness.__globals__["capture_funding_window"]
@@ -2838,6 +3038,14 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(plan, sorted(pins, key=lambda pin: pin["path"]))
             self.assertFalse(any(name.startswith("node_modules/") for name in read_counts))
             self.assertIn(scope["RPC_FIXTURE_SERVER"], read_counts)
+            extra = {"qualification/funding-spv-local-observer-cli.mjs", "src/zenon/funding-spv-local-observer.js",
+                     "src/zenon/funding-spv-commitment-expectations.js"}
+            self.assertTrue(extra.isdisjoint(read_counts))
+            with patch.dict(sources, {name: name.encode() for name in extra}):
+                retained = scope["source_pin_plan"](Path("/repo"), retained_funding=True)
+                self.assertEqual(retained, sorted(source_pins(), key=lambda pin: pin["path"]))
+                self.assertEqual([row for row in retained if row["path"] not in extra], plan)
+                self.assertFalse(any(name.startswith("node_modules/") for name in read_counts))
 
             # A package declaration on one side cannot override the other.
             provider_catalog = "src/issued-provider-module-catalog.json"

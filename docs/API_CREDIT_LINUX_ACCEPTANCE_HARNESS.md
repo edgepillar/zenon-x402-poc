@@ -481,7 +481,7 @@ stable metadata of the five original SQLite files and any rollback journals.
 Those observations must match immediately before and after keyless recovery
 and after the second ledger probe. WAL and SHM files are outside the selected
 DELETE journal profile. The parent opens no database for these observations.
-The version 15 result records the database count, comparison outcomes,
+The ordinary version 15 result records the database count, comparison outcomes,
 RPC checkpoint and final transcript counts.
 Metadata at these boundaries cannot prove continuous file identity or crash durability.
 
@@ -584,6 +584,49 @@ The manifest assembly verifies the input digest and reproduces the reviewed
 source plan before emitting the version-11 manifest. It leaves the runtime and
 fixture files unopened. Review the emitted manifest digest for the separate
 candidate file check and later execution.
+
+### Clean acceptance with retained funding SPV
+
+Use this optional variant only when an independently reviewed local SPV
+bundle and the synthetic RPC transcript describe the same transaction and
+commitment Momentum. Select `--source-pin-plan --retained-funding` to include
+the observer CLI, the local observer and the commitment expectations module.
+Keep the digest of that plan with the selection. Adding the `fundingSpv`
+fixture to a selection with the ordinary plan digest fails manifest assembly.
+
+The additional private file `funding-spv.json` has a limit of 262144 bytes and
+contains exactly `selection`, `configuration` and `commitmentMomentumHash`.
+Add its reviewed byte count and SHA-256 under `fixturePins.fundingSpv`.
+Follow the [managed local bundle contract](FUNDING_SPV_COMMITMENT_EXPECTATIONS.md#managed-local-bundle)
+for the pre-registered expectations, executables and bundle. Checking the
+version-11 candidate verifies the fixture pin and its envelope. The separate
+bundle check still owns verification of the underlying files.
+
+The file check reports `executionMode` and `retainedFundingReservedMs` for
+this variant. The total deadline must exceed the observer allowance
+(`2 * childTimeoutMs + 3000` milliseconds), the full funding allowance and
+the 1050 ms service pause combined. The attestation window must cover the
+observer and funding. The purchase must also cover the pause.
+
+Only a separately approved run may use `--execute-retained-funding-candidate`.
+That mode requires the extra fixture and sources. Ordinary
+`--execute-candidate` refuses the extra fixture. The ordinary plan and its
+17 fixture names remain available independently. Neither mode passes the
+bundle selection to buyer or provider preflight.
+
+After preflight and public offer refusal, the runner compares the original
+payment hash and the selected Momentum height and hash with the reconstructed
+provider attestation. It records the exact input and fixture digests before
+starting the fixed observer. The observer deadline leaves the funding and
+pause allowance untouched. Only an exact version-2 inclusion receipt for
+the submitted bytes, including their final newline, releases the reservation.
+The runner checks time and capacity again before starting RPC. A mismatch
+stops the run before RPC, provider startup or buyer credential access.
+
+The retained variant adds `fundingSpvObservation` to a version-19 result.
+A matching receipt has `authority: "NONE"`. Provider activation, grant
+accounting and recovery checks remain required. The combined profile has
+no native acceptance evidence.
 
 ## Future managed invocation
 
@@ -692,7 +735,7 @@ opening the binary or fixture files and refuses duplicate JSON keys. It
 saves the manifest digest, source selection digest and runtime pin in `inputs.private.json`
 before launch and includes the same selection in the completed result.
 
-`fixturePins` binds seventeen fixed names in the owned scratch directory.
+Both variants require these seventeen `fixturePins` in the owned scratch directory.
 
 | Key | File | Maximum bytes |
 | --- | --- | ---: |
