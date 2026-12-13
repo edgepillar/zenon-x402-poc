@@ -140,8 +140,13 @@ export async function payerRecoveryFixture(selection, { countDigests = false, wi
     function append(table, row) {
       assert.equal(appended, null);
       const rows = (file.rows[table] ??= []);
-      appended = { rows, row };
-      rows.push(row);
+      // These arrays represent the ORDER BY scans, not insertion order.
+      // Keep deliberate malformed scan results supplied by tests observable.
+      const next = rows.findIndex(other => other.grant_id > row.grant_id
+        || (other.grant_id === row.grant_id && other.request_id > row.request_id));
+      const index = next === -1 ? rows.length : next;
+      appended = { rows, row, index };
+      rows.splice(index, 0, row);
     }
     function fundingWrite() {
       assert.equal(readOnly, false);
@@ -165,7 +170,7 @@ export async function payerRecoveryFixture(selection, { countDigests = false, wi
         } else if (sql === 'COMMIT' || sql === 'ROLLBACK') {
           assert.equal(transaction, true);
           if (sql === 'ROLLBACK' && priorFunding) Object.assign(file.rows, priorFunding);
-          if (sql === 'ROLLBACK' && appended) assert.equal(appended.rows.pop(), appended.row);
+          if (sql === 'ROLLBACK' && appended) assert.equal(appended.rows.splice(appended.index, 1)[0], appended.row);
           priorFunding = null;
           appended = null;
           transaction = false;

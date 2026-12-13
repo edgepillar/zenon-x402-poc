@@ -110,16 +110,18 @@ function payerHistory(r) {
     resultCode: replies[i + 4].result.resultCode,
   }));
   return { fundingCheckpointSha256: createHash('sha256').update(serialized).digest('hex'), historyDigest: 'sha256:' + '1'.repeat(64),
-    ownerEpoch: 2, requests: requests.reverse() };
+    ownerEpoch: 3, requests: requests.reverse() };
 }
 
 // Rebuild the envelopes for each comparison. A mismatch must come from
 // comparing the two histories, even when the payer rows are valid alone.
 async function comparePayerRows(r, requests, mismatch) {
-  const { payerRecoveryFixture, populateHistory } = await import('./payer-recovery.fixture.mjs');
+  const { files, payerRecoveryFixture, populateHistory } = await import('./payer-recovery.fixture.mjs');
   const { databasePath, allowedRoot, fundingResourceUrl, custodyPolicy } = JSON.parse(r.input.recoveryProfile).payerOptions;
   const selection = { databasePath, allowedRoot, resourceUrl: fundingResourceUrl, custodyPolicy };
   const { readHistory, trace } = await payerRecoveryFixture(selection);
+  // These independent, preloaded comparison rows represent the stopped payer.
+  files.get(databasePath).meta.owner_epoch = 3;
   const { serializedCheckpoint } = JSON.parse(r.input.commands.split('\n')[3]).input.originalPayment;
   const ordered = requests.toSorted((a, b) => Buffer.compare(Buffer.from(a.requestId), Buffer.from(b.requestId)));
   const { expected } = populateHistory(selection, ordered.length, 1, { serializedCheckpoint, requests: ordered });
@@ -162,6 +164,54 @@ async function checkStoppedLookups(r, provider, execution) {
   assert.deepEqual(inspect(), first);
   assert.equal(trace.filter(Array.isArray).length, 2);
   assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+}
+
+// Use the V6 creation, funding and service owners in sequence. All file
+// and database calls stay on the memory fixture. The checkpoint is DATA.
+async function runPayer(commands, selection, dispatch) {
+  const { payerRecoveryFixture } = await import('./payer-recovery.fixture.mjs');
+  const { createServiceCreditCustodiedRequestOwnerV6 } = await import('../src/service-credit-custodied-request-owner.js');
+  const { create, writer, readHistory, trace } = await payerRecoveryFixture(selection, { initialize: false });
+  const empty = create(selection);
+  try { assert.equal(empty.load(), null); } finally { empty.close(); }
+
+  const { serializedCheckpoint, expectedPins } = commands[3].input.originalPayment;
+  const { paymentPayload: paymentSignatureHeader } = JSON.parse(serializedCheckpoint).originalBytes;
+  const funding = writer(selection);
+  try {
+    assert.equal(funding.load(), null);
+    const prepared = funding.prepareWithOriginalPaymentCheckpoint({
+      pair: { challenge: commands[0].input.challenge, paymentSignatureHeader }, serializedCheckpoint, expectedPins,
+    });
+    assert.equal(prepared.status, 'PREPARED');
+    assert.equal(funding.fenceAttempt('PREPARED').status, 'ATTEMPT_FENCED');
+    const bound = funding.finishAttempt('BOUND');
+    assert.equal(bound.revision, 3);
+    assert.equal(bound.ambiguityLatched, false);
+  } finally { funding.close(); }
+
+  const store = writer(selection);
+  try {
+    const owner = createServiceCreditCustodiedRequestOwnerV6({
+      store, fundingResourceUrl: selection.resourceUrl, custodyPolicy: selection.custodyPolicy,
+      selectedGrantId: commands[3].input.selectedGrantId,
+    });
+    try {
+      for (const { input } of commands.slice(4, 104)) {
+        const { grantId, requestId, originalRequestJson, originalBodyBase64, serviceResourceUrl } = input;
+        await owner.submitOriginal({ grantId, requestId, originalRequestJson, originalBodyBase64, serviceResourceUrl },
+          async original => JSON.stringify({ ok: true, resultCode: await dispatch(JSON.parse(original.originalRequestJson)) }));
+      }
+      const { grantId, requestId } = commands[104].input;
+      const original = owner.readOriginalRecoveryState({ grantId, requestId });
+      assert.equal(original.original.originalRequestJson, commands[4].input.originalRequestJson);
+      assert.equal(owner.snapshot().counts.dispatchCalls, 100);
+      assert.equal(owner.snapshot().counts.callbackCompletions, 100);
+      assert.equal(trace.filter(step => typeof step === 'string' && step.startsWith('insert ')).length, 300);
+      return { firstCode: original.responseObservation.resultCode, read: F(readHistory), trace,
+        reopenWriter: () => writer(selection).close() };
+    } finally { await owner.close(); }
+  } finally { store.close(); }
 }
 
 // Drive the store's actual write path on declared memory ports. Start at
@@ -217,7 +267,8 @@ async function freshLedger() {
       assert.deepEqual(pins[key], { bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
     }
     const bound = bindGrant(input, store);
-    const requests = bound.commands.slice(4, 105).map(c => JSON.parse(c.input.originalRequestJson));
+    const payerOptions = JSON.parse(input.runProfile).configuration.storeOptions;
+    let payer;
     const { expectedExecution } = ledgerProbe({ version: 1, maximumOpenMs: 8000, selection: { ...selection, ...input } });
     assert.equal(store.getDurableLedgerSnapshot().ledger.revision, 3);
     assert.deepEqual(writes, ['registerOffer', 'initializeDurableExecution', 'activateGrantFromTrustedRecord']);
@@ -229,17 +280,20 @@ async function freshLedger() {
       deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
     });
     try {
-      for (const request of requests.slice(0, -1)) {
+      payer = await runPayer(bound.commands, payerOptions, async request => {
         const start = writes.length;
         const result = await runner.run({ request, selectedDurationMs });
         assert.equal(result.status, 'SUCCEEDED');
         assert.deepEqual(writes.slice(start), ['prepareDurableExecution', 'persistDurableExecutionFence', 'completeDurableExecution']);
         codes.set(request.requestId, result.cachedResult.resultCode);
         if ([1, 10, 25, 50, 75, 100].includes(codes.size)) sample(codes.size);
-      }
-      const replay = await runner.run({ request: requests.at(-1), selectedDurationMs });
+        return result.cachedResult.resultCode;
+      });
+      const request = JSON.parse(bound.commands[104].input.originalRequestJson);
+      const replay = await runner.run({ request, selectedDurationMs });
       assert.equal(replay.status, 'CACHED_SUCCESS');
-      assert.equal(replay.cachedResult.resultCode, codes.get(requests[0].requestId));
+      assert.equal(replay.cachedResult.resultCode, codes.get(request.requestId));
+      assert.equal(replay.cachedResult.resultCode, payer.firstCode);
       assert.equal(calls, 100);
     } finally { await runner.close(); }
     const { ledger, execution } = store.getDurableLedgerSnapshot();
@@ -252,7 +306,7 @@ async function freshLedger() {
     assert.equal(final.envelopeBytes, Buffer.byteLength(row.envelope));
     assert.equal(final.cumulativeBytes, cumulativeBytes);
     assert.equal(final.recordEncodings, 15_350);
-    return { input, expectedExecution, codes, samples, before: canonicalJson(ledger), execution: canonicalJson(execution) };
+    return { input, expectedExecution, codes, samples, payer, before: canonicalJson(ledger), execution: canonicalJson(execution) };
   } finally { store.close(); }
 }
 
@@ -279,9 +333,28 @@ async function checkReceiptHistory() {
   }
 
   await checkStoppedLookups(r, provider, execution);
+  const observed = readPayer(r.token, r.payer.read);
+  assert.equal(observed.ownerEpoch, 3);
+  assert.equal(observed.requests, 100);
+  assert.deepEqual(r.payer.trace.filter(e => Array.isArray(e) || e === 'close').map(e => e === 'close' ? e : e[2]),
+    [false, 'close', false, 'close', false, 'close', true, 'close']);
+
+  // Another writable open changes only the epoch. A matching history
+  // digest and all 100 correct receipts are insufficient for this run.
+  r.payer.reopenWriter();
+  const extraWriter = select(r.input);
+  read(extraWriter, ports(r).value);
+  assert.throws(() => readPayer(extraWriter, F(options => {
+    const history = r.payer.read(options);
+    assert.equal(history.historyDigest, observed.historyDigest);
+    assert.equal(history.ownerEpoch, 4);
+    return history;
+  })), { stage: 'PAYER_HISTORY' });
   const payer = payerHistory(r);
   for (const row of payer.requests) row.resultCode = codes.get(row.requestId);
-  assert.equal((await comparePayerRows(r, payer.requests, false)).status, 'PAYER_REQUEST_HISTORY_MATCHED');
+  const independent = select(r.input);
+  read(independent, ports(r).value);
+  assert.deepEqual(await comparePayerRows({ ...r, token: independent }, payer.requests, false), observed);
   const other = select(r.input);
   read(other, ports(r).value);
   payer.requests[0].resultCode = payer.requests[1].resultCode;
@@ -315,7 +388,7 @@ check('payer-history-matches-all-100-selected-originals-after-provider-close', a
   });
   assert.deepEqual(readPayer(r.token, reader), { status: 'PAYER_REQUEST_HISTORY_MATCHED', requests: 100,
     fundingCheckpointSha256: expected.fundingCheckpointSha256, historyDigest: expected.historyDigest,
-    ownerEpoch: 2, storeCloseReturned: true, authority: 'NONE' });
+    ownerEpoch: 3, storeCloseReturned: true, authority: 'NONE' });
   assert.throws(() => readPayer(r.token, reader));
   assert.equal(reads, 1);
 });
@@ -338,7 +411,7 @@ check('payer-history-refuses-missing-foreign-and-changed-custody', async () => {
     history => { history.requests[0].resultCode = 'changed'; },
     history => { history.fundingCheckpointSha256 = '0'.repeat(64); },
     history => { history.historyDigest = history.historyDigest.slice('sha256:'.length); },
-    history => { history.ownerEpoch = 0; },
+    ...[0, 1, 2, 4, '3'].map(epoch => history => { history.ownerEpoch = epoch; }),
   ];
   for (const mutate of mutations) {
     const r = await fixture(), history = payerHistory(r);
