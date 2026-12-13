@@ -299,6 +299,7 @@ check('prepare refuses inconsistent challenge data even when the header matches'
 check('prepare cannot change the original request or context under the same checkpoint', async () => {
   for (const change of [
     r => { r.requestId += 'X'; }, r => { r.contextId += 'X'; },
+    r => { r.requestBodyBase64 = Buffer.from('other-body').toString('base64'); },
     r => { r.contextBase64 = Buffer.from('other-context').toString('base64'); },
   ]) {
     const f = await fixture();
