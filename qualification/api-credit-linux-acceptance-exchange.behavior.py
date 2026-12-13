@@ -443,6 +443,26 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual({call.args[0].name for call in read.call_args_list}, set(contents))
             check_sources.assert_called_once_with(repo, rows)
             check_paths.assert_called_once_with(scratch, text_inputs)
+            probe_sizes = report["maximumProbePayloadBytes"]
+            provider_keys = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply",
+                             "ledgerProfile", "signerProfile", "providerProfile", "providerJournalProfile",
+                             "providerActivation")
+            selections = {"ledger-before": provider_keys, "ledger-after": provider_keys,
+                          "service-negatives": (*provider_keys, "negativeProfile"),
+                          "observer-preparation": ("providerProfile", "providerActivation", "observerPreparation")}
+            self.assertEqual(probe_sizes, {
+                name: len(json.dumps({"version": 1, "maximumOpenMs": 5000,
+                                      "selection": {key: text_inputs[key].decode("utf-8") for key in keys}},
+                                     ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+                for name, keys in selections.items()
+            })
+            encoded, _ = scope["prepare_probe_inputs"](text_inputs, 5000)
+            self.assertIs(encoded["ledger-before"], encoded["ledger-after"])
+            for stage, keys in selections.items():
+                self.assertEqual(json.loads(encoded[stage]), {name: text_inputs[name].decode() for name in keys})
+            capped = {**scope["PROBE_INPUT_CAPS"], "ledger-after": probe_sizes["ledger-after"] - 1}
+            with patch.dict(main.__globals__, {"PROBE_INPUT_CAPS": capped}), self.assertRaises(ValueError):
+                main()
 
             for name in ("commands", "rpcFixture"):
                 with self.subTest(changed_fixture=name):
@@ -495,6 +515,66 @@ class ExchangeTests(unittest.TestCase):
         with patch.dict(encode_payload.__globals__, {"PREFLIGHT_INPUT_CAP": len(expected) - 1}), \
                 self.assertRaises(ValueError):
             encode_payload(inputs)
+
+    def test_probe_wire_limit_counts_utf8_bytes_including_the_deadline_envelope(self):
+        scope = runpy.run_path(str(HARNESS))
+        frame = scope["probe_payload_parts"]
+        selection = {"commands": '"caf\u00e9" \U0001f642\n'}
+        selection_bytes = scope["encode_probe_selection"](selection)
+        expected = '{"version":1,"maximumOpenMs":120000,"selection":{"commands":"\\"caf\u00e9\\" \U0001f642\\n"}}'.encode("utf-8")
+        for stage in scope["PROBE_INPUT_CAPS"]:
+            with self.subTest(stage=stage):
+                with patch.dict(scope["PROBE_INPUT_CAPS"], {stage: len(expected)}):
+                    parts = frame(stage, selection_bytes, 120000)
+                    self.assertIs(parts[1], selection_bytes)
+                    self.assertEqual(sum(map(len, parts)), len(expected))
+                    self.assertEqual(b"".join(parts), expected)
+                    self.assertEqual(json.loads(b"".join(frame(stage, selection_bytes, 300)))["selection"], selection)
+                with patch.dict(scope["PROBE_INPUT_CAPS"], {stage: len(expected) - 1}), self.assertRaises(ValueError):
+                    frame(stage, selection_bytes, 120000)
+        for invalid_budget in (True, 1.5, 0, 120001):
+            with self.subTest(invalid_budget=invalid_budget), self.assertRaises(ValueError):
+                frame("ledger-before", selection_bytes, invalid_budget)
+
+    def test_probe_budget_counts_evidence_setup_and_peer_check_before_launch(self):
+        scope = runpy.run_path(str(HARNESS))
+        stage = scope["bounded_stage"]
+        selection = b'{"declared":"selection"}'
+        for deadline, expected_ms in ((4, 2250), (1.7505, None)):
+            with self.subTest(deadline=deadline):
+                clock = SimpleNamespace(now=0)
+                files = {}
+                launch = Mock(side_effect=OSError("declared launch failure"))
+                frame = Mock(wraps=scope["probe_payload_parts"])
+                selector = SimpleNamespace(close=Mock())
+
+                def fresh(path):
+                    clock.now += 0.5
+                    return capture_file(files, path.name)
+
+                def check_peer():
+                    clock.now += 0.25
+
+                peer = SimpleNamespace(require_running=check_peer)
+                with patch.dict(stage.__globals__, {
+                    "fresh_file": fresh, "probe_payload_parts": frame,
+                    "encode_probe_selection": Mock(side_effect=AssertionError("unexpected probe serialization")),
+                    "time": SimpleNamespace(monotonic=lambda: clock.now),
+                    "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
+                    "selectors": SimpleNamespace(DefaultSelector=lambda: selector),
+                }), self.assertRaises(ValueError if expected_ms is None else OSError):
+                    stage("node", Path("/repo"), Path("/out"), selection,
+                          deadline, {}, "service-negatives", peer)
+                if expected_ms is None:
+                    launch.assert_not_called()
+                else:
+                    launch.assert_called_once()
+                    self.assertIs(frame.call_args.args[1], selection)
+                    self.assertEqual(frame.call_args.args[-1], expected_ms)
+                report = json.loads(files["service-negatives.process.private.json"])
+                self.assertEqual(report["launchEntered"], expected_ms is not None)
+                self.assertFalse(report["launchReturned"])
+                selector.close.assert_called_once()
 
     def test_buyer_transcript_requires_the_unanswered_close_and_deferred_receipts(self):
         scope = runpy.run_path(str(HARNESS))
@@ -1342,26 +1422,23 @@ class ExchangeTests(unittest.TestCase):
         self.assertNotIn("providerObserverPreparedBeforeActivation", ports.report)
         self.assertEqual(ports.steps[0], ("activate", b""))
 
-    def test_observer_preparation_requires_exact_receipt_and_only_selected_inputs(self):
+    def test_observer_preparation_requires_exact_receipt_for_the_selected_input(self):
         prepare = runpy.run_path(str(HARNESS))["prepare_provider_observer"]
-        data = {"providerProfile": b"profile", "providerActivation": b"activation",
-                "observerPreparation": b"evidence", "credential": b"excluded"}
+        selection = b'{"providerProfile":"profile","providerActivation":"activation","observerPreparation":"evidence"}'
         marker = b'{"authority":"NONE","status":"RETAINED_OBSERVER_READY","version":1}\n'
         stage = Mock()
         read = Mock(return_value=marker)
         provider = object()
         outdir = Path("/declared/output")
         with patch.dict(prepare.__globals__, {"bounded_stage": stage, "checked": read}):
-            prepare("node", Path("/repo"), outdir, data, 5, {}, provider)
-            self.assertEqual(json.loads(stage.call_args.args[3]), {
-                "providerProfile": "profile", "providerActivation": "activation", "observerPreparation": "evidence",
-            })
+            prepare("node", Path("/repo"), outdir, selection, 5, {}, provider)
+            self.assertIs(stage.call_args.args[3], selection)
             self.assertEqual(stage.call_args.args[6], "observer-preparation")
             self.assertEqual(stage.call_args.kwargs, {"peer": provider})
             read.assert_called_once_with(outdir / "observer-preparation.stdout.private.json", 4096, True)
             read.return_value = marker.replace(b"READY", b"PREPARED")
             with self.assertRaises(ValueError):
-                prepare("node", Path("/repo"), outdir, data, 5, {}, provider)
+                prepare("node", Path("/repo"), outdir, selection, 5, {}, provider)
 
     def test_one_reply_followed_by_close_can_finish(self):
         self.check_completion(1)
