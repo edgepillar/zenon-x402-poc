@@ -609,8 +609,14 @@ class ExchangeTests(unittest.TestCase):
             sources[case_alias] = sources[package_entry]
             for catalog, (entry, admission) in scope["CATALOG_PROFILES"].items():
                 selected = [entry, *base_rows, package_scope]
+                other_entry = scope["PROVIDER_ENTRY"] if entry == scope["ENTRY"] else scope["ENTRY"]
+                # Re-pin each selection. The outer manifest and the other
+                # role still cover these files, but cannot supply this role's CLI or scopes.
                 for rejected, version in (
                     (selected[1:], 1),
+                    ([other_entry, *base_rows, package_scope], 1),
+                    ([name for name in selected if name != "package.json"], 1),
+                    ([name for name in selected if name != "node_modules/example/package.json"], 1),
                     ([*selected, entry], 1),
                     ([*selected, case_alias], 1),
                     (selected, True),
