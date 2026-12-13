@@ -3,9 +3,10 @@ import { Buffer } from 'node:buffer';
 import { TextDecoder } from 'node:util';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
-import { canonicalJson } from '../src/canonical.js';
-import { buildApiCreditLinuxBuyerTranscript } from './api-credit-linux-acceptance-contract.mjs';
-import { checkCleanFundingRpcSelection } from './api-credit-linux-rpc-fixture.mjs';
+import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
+import { buildApiCreditLinuxBuyerTranscript, captureApiCreditLinuxRpcInputs } from './api-credit-linux-acceptance-contract.mjs';
+import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, RPC_FIXTURE_MAX_BYTES } from './api-credit-linux-rpc-fixture.mjs';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
 import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { captureApiCreditOfferRefusalAcceptanceSelection } from './api-credit-linux-offer-refusal-contract.mjs';
@@ -50,10 +51,42 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt } };
 }
 
+// The clean buyer observes quote, assembly, unsigned validation, post-sign
+// reads and custody. Repeat the reviewed cycle independently on each route.
+export async function prepareLinuxRpcFixture(input) {
+  if (arguments.length !== 1) throw new TypeError('RPC_SELECTION');
+  const { buyer, providerProfile, commands, inclusion, rpcCycle } = captureApiCreditLinuxRpcInputs(input);
+  const provider = readIssuedProviderOperatorBootstrap(decodeIssuedProviderOperatorBootstrap(providerProfile));
+  if (provider.providerBootstrapVersion !== 3 || provider.applicationMode !== 'FRESH'
+      || provider.funding.pendingObservationMode !== 'JOURNAL_ONLY') throw new TypeError('RPC_SELECTION');
+  createApiCreditLinuxRpcFixture(rpcCycle, sha256Hex(rpcCycle));
+  const cycle = JSON.parse(rpcCycle);
+  const cycles = 5;
+  let bytes = Buffer.byteLength(rpcCycle);
+  for (const route of ['/rpc/first', '/rpc/second', '/rpc/account']) {
+    const rows = cycle.transcript[route];
+    if (!rows.length) throw new TypeError('RPC_CYCLE');
+    // Each extra copy replaces its opening bracket with a comma and
+    // shares the original closing bracket. Count UTF-8 bytes before expansion.
+    bytes += (cycles - 1) * (Buffer.byteLength(canonicalJson(rows)) - 1);
+    if (bytes > RPC_FIXTURE_MAX_BYTES) throw new TypeError('RPC_CYCLE');
+    cycle.transcript[route] = Array(cycles).fill(rows).flat();
+  }
+  const rpcFixture = canonicalJson(cycle);
+  const rpcSelection = await checkCleanFundingRpcSelection(rpcFixture, buyer, provider, commands, inclusion);
+  if (rpcSelection.buyerReadCycles !== cycles || rpcSelection.rpcFixturePin.bytes !== bytes) {
+    throw new TypeError('RPC_CYCLE');
+  }
+  return { rpcFixture, fixturePins: { rpcFixture: rpcSelection.rpcFixturePin },
+    expectedRpcCalls: rpcSelection.expectedRpcCalls };
+}
+
 async function run() {
   const args = process.argv.slice(2);
   const prepareBuyer = args.length === 1 && args[0] === '--prepare-buyer-transcript';
-  if (!prepareBuyer && (args.length !== 0 || process.versions.node !== '24.19.0' || process.platform !== 'linux')) {
+  const prepareRpc = args.length === 1 && args[0] === '--prepare-rpc-fixture';
+  const preparing = prepareBuyer || prepareRpc;
+  if (!preparing && (args.length !== 0 || process.versions.node !== '24.19.0' || process.platform !== 'linux')) {
     throw new TypeError('RUNTIME');
   }
   const maximumBytes = 16 * 1024 * 1024;
@@ -66,15 +99,16 @@ async function run() {
     chunks.push(chunk);
   }
   const bytes = Buffer.concat(chunks, total);
-  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: prepareBuyer }).decode(bytes);
+  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: preparing }).decode(bytes);
   const input = JSON.parse(text);
-  if (prepareBuyer) {
+  if (preparing) {
     if (input === null || typeof input !== 'object' || Array.isArray(input)
-        || Object.values(input).some(value => typeof value !== 'string')) throw new TypeError('BUYER_SELECTION');
+        || Object.values(input).some(value => typeof value !== 'string')) throw new TypeError('SELECTION');
     const canonical = canonicalJson(input);
-    if (text !== canonical && text !== canonical + '\n') throw new TypeError('BUYER_SELECTION');
-    const prepared = buildApiCreditLinuxBuyerTranscript(input);
-    process.stdout.write(JSON.stringify({ version: 1, status: 'BUYER_TRANSCRIPT_PREPARED',
+    if (text !== canonical && text !== canonical + '\n') throw new TypeError('SELECTION');
+    const prepared = prepareBuyer ? buildApiCreditLinuxBuyerTranscript(input) : await prepareLinuxRpcFixture(input);
+    const status = prepareBuyer ? 'BUYER_TRANSCRIPT_PREPARED' : 'RPC_FIXTURE_PREPARED';
+    process.stdout.write(JSON.stringify({ version: 1, status,
       nativeExecutions: 0, ...prepared }) + '\n');
     return;
   }
