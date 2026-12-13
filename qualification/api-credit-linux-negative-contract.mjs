@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { captureServiceCreditHttpExecuteOriginalInput } from '../src/service-credit-http-execute-dispatch.js';
-import { captureApiCreditProviderAcceptanceSelection, linuxProviderRequestHeadersFit } from './api-credit-linux-provider-contract.mjs';
+import { captureApiCreditProviderAcceptanceSelection, linuxProviderRequestHeadersFit, requireLinuxCleanRunLimits } from './api-credit-linux-provider-contract.mjs';
 
 const F=Object.freeze, STATES=new WeakMap();
 const BASE=['runProfile','commands','runReplies','recoveryProfile','recoveryReply','ledgerProfile','signerProfile','providerProfile','providerJournalProfile','providerActivation'];
@@ -31,7 +31,8 @@ export function captureApiCreditNegativeAcceptanceSelection(input){
   const c=fields(input,[...BASE,'negativeProfile']),base={};for(const k of BASE)base[k]=c[k];
   const provider=captureApiCreditProviderAcceptanceSelection(base),run=JSON.parse(c.runProfile),selected=profile(c.negativeProfile);
   stage='LOCAL_PROFILE';
-  if(run.operatorBootstrapVersion!==3||run.productProfileVersion!==3||run.loopbackRead.profile!=='LOOPBACK_QUALIFICATION_V1')fail();
+  const providerProfile = JSON.parse(c.providerProfile);
+  requireLinuxCleanRunLimits(run, providerProfile);
   const commands=c.commands.trimEnd().split('\n').map(JSON.parse),original=commands[4].input;
   const captured=captureServiceCreditHttpExecuteOriginalInput({resourceUrl:original.serviceResourceUrl,originalRequestJson:original.originalRequestJson,authorizationHeader:original.authorizationHeader});
   const request=JSON.parse(original.originalRequestJson),proof=JSON.parse(Buffer.from(original.authorizationHeader.slice('ServiceCredit '.length),'base64url').toString('utf8'));
@@ -50,11 +51,8 @@ export function captureApiCreditNegativeAcceptanceSelection(input){
      expectedStatusCode:401,expectedBody:EXPECTED,requestPin:pin(originalRequestJson),authorizationPin:pin(authorizationHeader)});
   });
   const origin=new URL(captured.resourceUrl).origin,transport=run.configuration.serviceOptions.transportOptions;
-  if(new URL(origin).hostname!=='127.0.0.1'||Number(new URL(origin).port||443)<1024||origin!==JSON.parse(c.providerProfile).transport.origin)fail();
-  for(const k of ['requestDeadlineMs','handshakeDeadlineMs','closeGraceMs'])if(!Number.isSafeInteger(transport[k])||transport[k]<1||transport[k]>30000)fail();
-  if(transport.handshakeDeadlineMs>transport.requestDeadlineMs)fail();
-  const serviceLimits=JSON.parse(c.providerProfile).transport.limits;
-  if(serviceLimits.maxRequestStarts<109||serviceLimits.maxConnectionStarts<109)fail();
+  if (origin !== providerProfile.transport.origin) fail();
+  const serviceLimits = providerProfile.transport.limits;
   stage='NEGATIVE_WIRE_LIMITS';
   const authority = new URL(origin).host;
   if (!cases.every(({ authorizationHeader }) =>

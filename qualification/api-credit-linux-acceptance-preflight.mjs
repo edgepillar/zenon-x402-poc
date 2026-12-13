@@ -82,12 +82,32 @@ export async function prepareLinuxRpcFixture(input) {
     expectedRpcCalls: rpcSelection.expectedRpcCalls };
 }
 
+// Match the runner's strict purchase expiry boundary. Attestation age
+// and any retained observer allowance still need the complete fixture.
+export function linuxCleanPurchaseWindowFits(nowMs, expiresAt, fundingMs) {
+  const servicePauseMs = 1050;
+  return Number.isSafeInteger(nowMs) && nowMs >= 0 && Number.isSafeInteger(expiresAt)
+    && Number.isSafeInteger(fundingMs) && fundingMs >= 1 && fundingMs <= 60000
+    && expiresAt - nowMs > fundingMs + servicePauseMs;
+}
+
+async function projectReadyGrant(buyer, purchase, originalFunding, inclusion, workload) {
+  const { storeOptions, fundingOptions } = buyer.configuration;
+  const start = Date.now();
+  const fits = now => linuxCleanPurchaseWindowFits(now, purchase.terms.expiresAt, fundingOptions.deadlineMs);
+  if (!fits(start)) throw new TypeError('FIXTURE_PURCHASE_WINDOW');
+  const result = await projectCleanGrant(purchase, storeOptions.resourceUrl, start, originalFunding, inclusion, workload);
+  // Projection of all 100 requests also consumes wall time.
+  const end = Date.now();
+  if (end < start || !fits(end)) throw new TypeError('FIXTURE_PURCHASE_WINDOW');
+  return result;
+}
+
 export async function planLinuxCleanGrant(input) {
   if (arguments.length !== 1) throw new TypeError('SELECTION');
   const { buyer, originalFunding, inclusion } = captureLinuxGrantSelection(input);
   const purchase = JSON.parse(buyer.purchaseExpectationJson);
-  const { grantId } = await projectCleanGrant(purchase, buyer.configuration.storeOptions.resourceUrl,
-    Date.now(), originalFunding, inclusion);
+  const { grantId } = await projectReadyGrant(buyer, purchase, originalFunding, inclusion);
   return { predictedGrantId: grantId, authority: 'NONE', grantActivation: 'NOT_ESTABLISHED' };
 }
 
@@ -107,8 +127,8 @@ export async function prepareLinuxCleanFixtures(input) {
   const frames = commands.trimEnd().split('\n').map(JSON.parse);
   const { originalFunding, service } = captureLinuxFixtureProofInputs(frames, purchase.selection.capabilityCommitment);
   const rpc = await prepareLinuxRpcFixture({ runProfile, providerProfile, fundingCommands, inclusion, rpcCycle });
-  const { grantId } = await projectCleanGrant(purchase, buyer.configuration.storeOptions.resourceUrl,
-    Date.now(), originalFunding, JSON.parse(inclusion), grantWorkload(JSON.parse(providerProfile), service));
+  const { grantId } = await projectReadyGrant(buyer, purchase, originalFunding, JSON.parse(inclusion),
+    grantWorkload(JSON.parse(providerProfile), service));
   if (grantId !== frames[3].input.selectedGrantId) throw new TypeError('SELECTED_GRANT_MISMATCH');
   return {
     commands, runReplies, rpcFixture: rpc.rpcFixture, expectedRpcCalls: rpc.expectedRpcCalls,

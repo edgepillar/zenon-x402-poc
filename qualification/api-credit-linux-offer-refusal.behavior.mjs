@@ -11,7 +11,7 @@ import { createZenonUserSendObservationInput } from '../src/zenon/transaction-pl
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { buyerTranscriptSelection } from './api-credit-linux-acceptance.behavior.mjs';
 import { buildApiCreditLinuxBuyerTranscript } from './api-credit-linux-acceptance-contract.mjs';
-import { planLinuxCleanGrant, prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
+import { linuxCleanPurchaseWindowFits, planLinuxCleanGrant, prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
@@ -258,6 +258,17 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
  assert.deepEqual(await planLinuxCleanGrant(initial), {
   predictedGrantId: CLEAN_GRANT, authority: 'NONE', grantActivation: 'NOT_ESTABLISHED',
  });
+ const exact = { ...initial };
+ edit(exact, 'providerProfile', p => {
+  p.transport.limits.maxRequestStarts = p.transport.limits.maxConnectionStarts = 109;
+ });
+ assert.equal((await planLinuxCleanGrant(exact)).predictedGrantId, CLEAN_GRANT);
+ const fundingMs = buyer.configuration.fundingOptions.deadlineMs;
+ const expiry = JSON.parse(buyer.purchaseExpectationJson).terms.expiresAt;
+ const cutoff = expiry - fundingMs - 1050;
+ assert.equal(linuxCleanPurchaseWindowFits(cutoff - 1, expiry, fundingMs), true);
+ assert.equal(linuxCleanPurchaseWindowFits(cutoff, expiry, fundingMs), false);
+ assert.equal(linuxCleanPurchaseWindowFits(cutoff + 1, expiry, fundingMs), false);
  const moved = { ...inclusion, momentumHeight: inclusion.momentumHeight + 1 };
  assert.notEqual((await planLinuxCleanGrant({ ...initial, inclusion: canonicalJson(moved) })).predictedGrantId, CLEAN_GRANT);
  await assert.rejects(planLinuxCleanGrant({ ...initial, originalFunding: canonicalJson({ ...originalFunding,
@@ -334,6 +345,20 @@ check('linux-clean-rpc-selection-refuses-wrong-ports-and-unused-or-reordered-rea
  await checkFundingAgreement(compact, buyer.configuration.serviceOptions.deadlineMs);
  await checkProviderAgreement(compact, provider);
  const inputs = await cleanFixtureInputs(compact);
+ const originalFunding = JSON.parse(commands[1].input.originalGrantQueryProfile).originalFunding;
+ const initial = { runProfile: inputs.runProfile, providerProfile: inputs.providerProfile,
+  originalFunding: canonicalJson(originalFunding), inclusion: inputs.inclusion };
+ for (const [field, change] of [
+  ['runProfile', b => { b.loopbackRead.port = provider.transport.bind.port; }],
+  ['runProfile', b => { b.loopbackRead.port = selected.providerPort; }],
+  ['providerProfile', p => { p.chain.rpcUrl = 'ws://127.0.0.1:' + p.transport.bind.port + '/'; }],
+  ['providerProfile', p => { p.transport.limits.maxRequestStarts = 108; }],
+ ]) {
+  const candidate = { ...initial };
+  edit(candidate, field, change);
+  await assert.rejects(planLinuxCleanGrant(candidate));
+  await assert.rejects(prepareLinuxCleanFixtures({ ...inputs, [field]: candidate[field] }));
+ }
  // The prior fixture has consistent buyer, service and recovery IDs from
  // another purchase. The common ID alone cannot select this grant.
  const stale = await fixture();
