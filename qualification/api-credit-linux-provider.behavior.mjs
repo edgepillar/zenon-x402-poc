@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
+import { createServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
+import { providerSnapshotPorts } from './api-credit-linux-ledger-probe.mjs';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
 import { createIssuedProviderNativeFundingRoles } from '../src/issued-provider-native-funding-roles.js';
@@ -25,6 +28,7 @@ import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavi
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
+  apiCreditProviderStartupPins as startupPins, readHandoffRefusalProvider as readRefusal,
   readApiCreditProviderAcceptanceIntake as readIntake } from './api-credit-linux-provider-contract.mjs';
 
 const F=Object.freeze,checks=[];let saved=null;
@@ -415,6 +419,83 @@ async function intakeFixture() {
   return { input, profile, checkpoint, originalHeader, transactionHash, requirements, issuedFrame, context,
     bound, entered, receipt, headersFor, settlement, settle, outcome, row, read };
 }
+
+function startup(profile, revision = 2) {
+  const forbid = () => assert.fail('unexpected model work');
+  const model = new InMemoryServiceCreditModel({ now: forbid, deriveCost: forbid });
+  model.registerOffer(profile.offer);
+  const envelope = { schemaVersion: 1, revision, state: model.exportState() };
+  return {
+    ledger: canonicalJson({ ...envelope, checksum: 'sha256:' + sha256Hex(canonicalJson(envelope)) }),
+    execution: canonicalJson({ revision, executionState: createServiceCreditExecutionContract(profile.executionSetup) }),
+  };
+}
+
+check('handoff-refusal-requires-the-selected-startup-ledger-and-one-settled-intake', async () => {
+  const { input, profile, row, outcome, transactionHash } = await intakeFixture();
+  const provider = capture(input);
+  const { Store, configuration, useDatabase } = await import('./service-credit-ledger-memory.fixture.mjs');
+  const { ledger, execution } = startup(profile);
+  const trace = useDatabase({ revision: 2, state: JSON.parse(ledger).state, executionState: JSON.parse(execution).executionState });
+  const reader = Store.openExistingReadOnly(configuration('refusal-snapshot', 649n));
+  const start = trace.length;
+  let checks = 0;
+  const ports = providerSnapshotPorts(reader, () => { checks++; });
+  const intake = F(options => {
+    assert.deepEqual(options, profile.intakeStore);
+    assert.deepEqual(trace.slice(start).filter(x => ['BEGIN', 'COMMIT', 'close'].includes(x)), ['BEGIN', 'COMMIT', 'close']);
+    return { rows: [row], outcome };
+  });
+  const expected = startupPins(provider);
+  const result = readRefusal(provider, ports, intake);
+  assert.equal(checks, 1);
+  assert.equal(result.status, 'HANDOFF_REFUSAL_STOPPED_PROVIDER_MATCHED');
+  assert.equal(result.providerSelectionDigest, provider.summary.selectionDigest);
+  assert.deepEqual(result.ledger, { revision: 2, offers: 1, grants: 0, requests: 0, executions: 0,
+    pins: expected, atomicSnapshot: true, storeCloseReturned: true });
+  assert.equal(result.providerIntake.transactionHash, transactionHash);
+  assert.equal(result.providerIntake.officialPhase, 'SETTLED');
+  assert.equal(result.snapshotAtomicAcrossStores, false);
+  assert.equal(result.physicalRelease, 'NOT_ESTABLISHED');
+  assert.equal(result.G1Acceptance, 'NOT_ESTABLISHED');
+  assert.equal(result.authority, 'NONE');
+  assert.throws(() => readRefusal(provider, ports, intake), { stage: 'STARTUP_LEDGER' });
+  assert.equal(checks, 1);
+});
+
+check('handoff-refusal-withholds-observation-on-drift-unknown-close-or-pending-intake', async () => {
+  const { input, profile, row, entered, settle, outcome } = await intakeFixture();
+  const pending = settle(entered, { phase: 'INTAKE_BOUND_OFFICIAL_PENDING', official: { type: 'payment-error', response: {} } });
+  const initial = startup(profile);
+  const other = structuredClone(profile);
+  other.offer.offerVersion++;
+  const changed = JSON.parse(initial.execution);
+  changed.executionState.generation.state = 'CLOSED';
+  for (const [value, closeResult, expected, history = outcome] of [
+    [startup(profile, 3), undefined, ['read', 'close']],
+    [startup(other), undefined, ['read', 'close']],
+    [{ ...initial, execution: canonicalJson(changed) }, undefined, ['read', 'close']],
+    [initial, false, ['read', 'close']],
+    [null, undefined, ['read']],
+    [initial, undefined, ['read', 'close', 'intake'], entered],
+    [initial, undefined, ['read', 'close', 'intake'], pending],
+  ]) {
+    const provider = capture(input), calls = [];
+    const ports = {
+      snapshot() {
+        calls.push('read');
+        assert.throws(() => readIntake(provider, intake), { stage: 'INTAKE' });
+        return value;
+      },
+      close() { calls.push('close'); return closeResult; },
+    };
+    const intake = F(() => { calls.push('intake'); return { rows: [row], outcome: history }; });
+    assert.throws(() => readRefusal(provider, ports, intake), /API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/);
+    assert.throws(() => readRefusal(provider, ports, intake), { stage: 'STARTUP_LEDGER' });
+    assert.throws(() => readIntake(provider, intake), { stage: 'INTAKE' });
+    assert.deepEqual(calls, expected);
+  }
+});
 
 check('linux-provider-intake-probe-requires-the-same-original-and-settled-history', async () => {
   const { input, checkpoint, originalHeader, transactionHash, issuedFrame, context, bound, entered, settle,

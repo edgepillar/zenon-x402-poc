@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer response provenance | 40 |
 | Budget | 29 |
 | Signer history | 37 |
-| Provider | 37 |
+| Provider | 39 |
 | Service negatives | 36 |
 | Public offer refusal | 25 |
 | Simulated exchange | 87 |
@@ -984,6 +984,21 @@ stops after four reads in the held state with no grant lookup or handoff.
 The mock funding callback populates a reference grant in both cases. This
 cannot establish native refusal before activation, provider state or exit. The
 clean manifest and native runner do not select this alternative.
+
+### Stopped provider after a refused handoff
+
+The separate probe selects a fresh provider's state before activation.
+Registration of the selected offer and initialization of its execution
+generation account for exactly two committed revisions. The probe compares
+both parts of a single read-only snapshot with the exact expected bytes.
+There must be one offer, zero grants, zero requests and zero executions.
+
+Only after the ledger reader closes may the probe read the intake. The
+original must be BOUND with its first official SETTLED result and the
+selected payment bytes. The buyer received its funding acknowledgement,
+so pending intake cannot explain this outcome. The receipt keeps the two
+store observations separate. It cannot establish cross-store atomicity,
+physical release, or the absence of a transient request on the wire.
 
 ## Prepare the clean RPC fixture
 
