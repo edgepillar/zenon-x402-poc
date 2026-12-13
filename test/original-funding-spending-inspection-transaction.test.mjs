@@ -1,10 +1,55 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
 import {
   spendingInspectionFixture as fixture, files, spendingStore, spendingFileOwner,
 } from '../qualification/original-funding-spending-inspection.fixture.mjs';
 
+function journal(policy, id, initial = null) {
+  let raw = initial;
+  const owner = createOriginalFundingSpendingReservations(policy, {
+    load() { return raw; },
+    compareAndSwap(account, expected, proposed) {
+      assert.equal(account, policy.accountId);
+      assert.equal(expected, raw);
+      return raw = proposed;
+    },
+  });
+  const originalDigest = 'sha256:' + (initial === null ? 'a' : 'b').repeat(64);
+  const row = { paymentId: id, originalDigest, network: policy.network, asset: policy.asset,
+    amount: '1', recipient: policy.recipients[0] };
+  if (initial === null) owner.reserveSingleOriginal(row, 1);
+  else owner.reserve(row, 3);
+  const reserved = raw;
+  owner.observe(id, originalDigest, 'UNKNOWN', initial === null ? 2 : 4);
+  owner.close();
+  return { reserved, unknown: raw };
+}
+
 for (const profile of ['SIGNER_CONTEXT_V1', 'GRANT_RECOVERY_V1']) {
+  test(`the ${profile} reader binds the opening budget even on a missing key`, () => {
+    const grantRecovery = profile === 'GRANT_RECOVERY_V1';
+    for (const change of ['replacement', 'advance']) {
+      const f = fixture(grantRecovery);
+      const { policy } = f.existing;
+      const first = journal(policy, 'first');
+      const other = journal(policy, 'other');
+      f.setState(first.reserved);
+      f.port.queryOnly = 1;
+      const reader = spendingStore.openOriginalFundingSpendingInspectionSqliteStore(f.database, f.existing, profile);
+      try {
+        assert.equal(reader.load(policy.accountId), first.reserved);
+        f.setState(change === 'replacement' ? other.reserved : first.unknown);
+        const lookup = () => grantRecovery ? reader.readGrantQuery('absent') : reader.readSignerRecord('absent');
+        assert.throws(lookup, { message: 'ORIGINAL_SPENDING_SQLITE_STORE_UNAVAILABLE' });
+        assert.deepEqual(f.statements.slice(-2), ['BEGIN', 'ROLLBACK']);
+        f.setState(first.reserved);
+        assert.throws(() => reader.load(policy.accountId), { message: 'ORIGINAL_SPENDING_SQLITE_HELD' });
+        assert.equal(reader.snapshot().transactions, 2);
+      } finally { reader.close(); }
+    }
+  });
+
   test(`the ${profile} file owner opens existing history read-only`, () => {
     const grantRecovery = profile === 'GRANT_RECOVERY_V1';
     const f = fixture(grantRecovery);
@@ -58,6 +103,134 @@ for (const profile of ['SIGNER_CONTEXT_V1', 'GRANT_RECOVERY_V1']) {
     history.close();
   });
 }
+
+test('a writable spending handle still observes later committed reservations', () => {
+  const f = fixture(true);
+  const { policy } = f.existing;
+  const { reserved, unknown } = journal(policy, 'first');
+  const writer = f.openWriter(f.database, f.existing);
+  try {
+    for (const state of [reserved, unknown]) {
+      f.setState(state);
+      assert.equal(writer.load(policy.accountId), state);
+      assert.deepEqual(f.statements.slice(-2), ['BEGIN IMMEDIATE', 'COMMIT']);
+    }
+  } finally { writer.close(); }
+});
+
+test('a writer binds its own successful reservation before its next lookup', () => {
+  const f = fixture(true);
+  const { policy } = f.existing;
+  const first = journal(policy, 'first'), replacement = journal(policy, 'other');
+  const writer = f.openWriter(f.database, f.existing);
+  try {
+    assert.equal(writer.compareAndSwap(policy.accountId, null, first.reserved), first.reserved);
+    f.setState(replacement.reserved);
+    assert.throws(() => writer.readSignerRecord('absent'), { message: 'ORIGINAL_SPENDING_SQLITE_STORE_UNAVAILABLE' });
+    assert.deepEqual(f.statements.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+    assert.equal(writer.snapshot().lastRevision, 1);
+    assert.throws(() => writer.load(policy.accountId), { message: 'ORIGINAL_SPENDING_SQLITE_HELD' });
+  } finally { writer.close(); }
+});
+
+test('a writer accepts skipped commits and a later observation of the same unresolved original', () => {
+  const f = fixture(false);
+  const { policy } = f.existing;
+  const first = journal(policy, 'first');
+  f.setState(first.unknown);
+  const writer = f.openWriter(f.database, f.existing);
+  try {
+    const appended = journal(policy, 'second', first.unknown).unknown;
+    f.setState(appended);
+    assert.equal(writer.compareAndSwap(policy.accountId, first.reserved, first.unknown), null);
+    assert.equal(writer.snapshot().lastRevision, 4);
+    const next = JSON.stringify({ ...JSON.parse(appended), revision: 5, lastDay: 6 });
+    f.setState(next);
+    assert.equal(writer.load(policy.accountId), next);
+    assert.equal(writer.snapshot().held, false);
+  } finally { writer.close(); }
+});
+
+test('higher revisions cannot discard, replace, backdate, reorder or downgrade observed reservations', () => {
+  for (const change of [
+    s => s.reservations.shift(),
+    s => s.reservations.reverse(),
+    s => { s.reservations[0].originalDigest = 'sha256:' + 'c'.repeat(64); },
+    s => { s.reservations[0].status = 'RESERVED'; },
+    s => { s.reservations[1].reservedDay = 1; },
+    s => { s.revision = 3; },
+    s => { s.reservations.pop(); s.lastDay = 1; },
+  ]) {
+    const f = fixture(true);
+    const { policy } = f.existing;
+    const first = journal(policy, 'first');
+    f.setState(first.unknown);
+    const writer = f.openWriter(f.database, f.existing);
+    try {
+      const next = JSON.parse(journal(policy, 'second', first.unknown).unknown);
+      change(next);
+      f.setState(JSON.stringify(next));
+      assert.throws(() => writer.readGrantQuery('absent'), { message: 'ORIGINAL_SPENDING_SQLITE_STORE_UNAVAILABLE' });
+      assert.deepEqual(f.statements.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+      assert.equal(writer.snapshot().lastRevision, 2);
+      assert.equal(writer.snapshot().held, true);
+    } finally { writer.close(); }
+  }
+});
+
+test('a revision gap must cover each newly visible reservation and observation', () => {
+  const f = fixture(false);
+  const { policy } = f.existing;
+  const first = journal(policy, 'first');
+  const both = JSON.parse(journal(policy, 'second', first.unknown).unknown);
+  f.setState(first.reserved);
+  const writer = f.openWriter(f.database, f.existing);
+  try {
+    // Two new UNKNOWN observations and one append cannot fit in two commits.
+    f.setState(JSON.stringify({ ...both, revision: 3 }));
+    assert.throws(() => writer.load(policy.accountId), { message: 'ORIGINAL_SPENDING_SQLITE_STORE_UNAVAILABLE' });
+    assert.equal(writer.snapshot().lastRevision, 1);
+  } finally { writer.close(); }
+});
+
+test('an ambiguous write commit leaves the last acknowledged budget revision intact', () => {
+  const f = fixture(true);
+  const { policy } = f.existing;
+  const first = journal(policy, 'first');
+  f.setState(first.reserved);
+  const writer = f.openWriter(f.database, f.existing);
+  const exec = f.port.exec.bind(f.port);
+  f.port.exec = sql => {
+    exec(sql);
+    if (sql === 'COMMIT') throw new Error('declared commit failure');
+  };
+  try {
+    assert.throws(() => writer.compareAndSwap(policy.accountId, first.reserved, first.unknown),
+      { message: 'ORIGINAL_SPENDING_SQLITE_COMMIT_UNKNOWN' });
+    assert.equal(writer.snapshot().lastRevision, 1);
+    assert.equal(writer.snapshot().transactions, 1);
+    assert.throws(() => writer.load(policy.accountId), { message: 'ORIGINAL_SPENDING_SQLITE_HELD' });
+  } finally { writer.close(); }
+});
+
+test('a matching inspection cannot return history if the read commit fails', () => {
+  const f = fixture(true);
+  const { policy } = f.existing;
+  f.setState(journal(policy, 'first').reserved);
+  f.port.queryOnly = 1;
+  const reader = spendingStore.openOriginalFundingSpendingInspectionSqliteStore(f.database, f.existing, 'GRANT_RECOVERY_V1');
+  const exec = f.port.exec.bind(f.port);
+  f.port.exec = sql => {
+    exec(sql);
+    if (sql === 'COMMIT') throw new Error('declared commit failure');
+  };
+  try {
+    assert.throws(() => reader.load(policy.accountId), { message: 'ORIGINAL_SPENDING_SQLITE_COMMIT_UNKNOWN' });
+    assert.throws(() => reader.readGrantQuery('first'), { message: 'ORIGINAL_SPENDING_SQLITE_HELD' });
+    assert.deepEqual(f.statements, ['BEGIN', 'COMMIT', 'BEGIN', 'COMMIT', 'ROLLBACK']);
+    assert.equal(reader.snapshot().transactions, 1);
+  } finally { reader.close(); }
+});
 
 test('spending history refuses creation and a connection without query-only admission', () => {
   const f = fixture(true);

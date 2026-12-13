@@ -111,15 +111,54 @@ export function spendingInspectionFixture(grantRecovery, history) {
         if (!history || state.state_json === 'null') return [];
         const signer = sql.includes('original_spending_signer_v2 ');
         assert.ok(signer || sql.includes('original_spending_grant_query_v1 '));
-        return [{ payment_id: history.paymentId, record_json: signer ? history.signedRecord : history.grantRecord }];
+        const record = signer ? history.signedRecord : history.grantRecord;
+        return record === null ? [] : [{ payment_id: history.paymentId, record_json: record }];
       } };
       assert.equal(this.queryOnly, 0, 'inspection attempted a write');
+      if (sql === 'INSERT INTO main.original_spending_signer_v2 VALUES(?,?)') {
+        return { run(id, raw) {
+          assert.equal(id, history.paymentId);
+          assert.equal(history.signedRecord, null);
+          history.signedRecord = raw;
+          return { changes: 1 };
+        } };
+      }
+      if (sql === 'UPDATE main.original_spending_signer_v2 SET record_json=? WHERE payment_id=? AND record_json=?') {
+        return { run(raw, id, expected) {
+          if (id !== history.paymentId || expected !== history.signedRecord) return { changes: 0 };
+          history.signedRecord = raw;
+          return { changes: 1 };
+        } };
+      }
+      if (sql === 'INSERT INTO main.original_spending_grant_query_v1 VALUES(?,?)') {
+        return { run(id, raw) {
+          assert.equal(id, history.paymentId);
+          assert.equal(history.grantRecord, null);
+          history.grantRecord = raw;
+          return { changes: 1 };
+        } };
+      }
+      if (sql === 'SELECT record_json FROM main.original_spending_signer_v2 WHERE payment_id=?'
+          || sql === 'SELECT record_json FROM main.original_spending_grant_query_v1 WHERE payment_id=?') {
+        return { get(id) {
+          assert.equal(id, history.paymentId);
+          return { record_json: sql.includes('signer_v2') ? history.signedRecord : history.grantRecord };
+        } };
+      }
       if (sql.startsWith('INSERT INTO main.original_spending_meta_v1')) return { run: (store_id, policy_json, owner_id, owner_epoch) => {
         meta = { singleton: 1, version: 1, store_id, policy_json, owner_id, owner_epoch };
       } };
       if (sql.startsWith('INSERT INTO main.original_spending_state_v1')) return { run: () => {
         state = { singleton: 1, revision: 0, state_json: 'null' };
       } };
+      if (sql === 'UPDATE main.original_spending_state_v1 SET revision=?,state_json=? WHERE singleton=1 AND revision=? AND state_json=?') {
+        return { run(revision, raw, previous, expected) {
+          if (previous !== state.revision || expected !== state.state_json) return { changes: 0 };
+          setState(raw);
+          assert.equal(revision, state.revision);
+          return { changes: 1 };
+        } };
+      }
       assert.fail(sql);
     },
   };
@@ -127,9 +166,12 @@ export function spendingInspectionFixture(grantRecovery, history) {
   const openWriter = grantRecovery ? spendingStore.openOriginalFundingSpendingGrantRecoverySqliteStore
     : spendingStore.openOriginalFundingSpendingSignerContextSqliteStore;
   openWriter(database, create).close();
-  if (history) state = { singleton: 1, revision: JSON.parse(history.raw).revision, state_json: history.raw };
+  function setState(raw) {
+    state = { singleton: 1, revision: JSON.parse(raw).revision, state_json: raw };
+  }
+  if (history) setState(history.raw);
   statements.length = 0;
-  return { database, create, existing, openWriter, port, statements, advanceEpoch() { meta.owner_epoch += 1; } };
+  return { database, create, existing, openWriter, port, statements, setState, advanceEpoch() { meta.owner_epoch += 1; } };
 }
 
 export { files, spendingStore, spendingFileOwner };

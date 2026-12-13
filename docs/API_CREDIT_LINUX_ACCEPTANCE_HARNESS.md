@@ -370,6 +370,37 @@ transfers ownership, creates a missing file or falls back to a signer-only
 schema. The actual opener also validates its retained signer/grant-query rows;
 the probe has no signing, record-retention or grant-query-write operation.
 
+Signer and grant-query records can change without advancing the spending
+revision. Each inspection validates the complete history at open and keeps
+a private SHA-256 digest of the journal text and the ordered payment IDs
+and record text in each selected table. The digest includes table counts
+and field lengths. Every read, including a missing payment lookup, checks
+the owner, policy, schema and budget again and rereads all selected rows.
+An exact digest match allows the reader to reuse the opening validation
+of the signer and grant-query data. It returns only freshly read values
+after commit. A change rolls back the read and holds the handle.
+
+Closing drops the digest. A new connection must validate the history
+independently. Comparisons across the two probes still require the buyer's
+independent pins and the parent checks below.
+
+The active buyer uses a writable spending owner for each service admission.
+Every guard still enters `BEGIN IMMEDIATE`, validates the budget and owner
+epoch and reads both tables. After commit the handle keeps the bounded
+budget text, signer phases and a SHA-256 digest per retained record.
+An unchanged record reuses its validation. The signer can complete the
+same intent, and a grant query can first appear for that signed original.
+Missing rows, replacements and changes to a completed spend hold the handle.
+An uncertain commit never advances its last acknowledged revision.
+
+The [memory test](../qualification/api-credit-linux-signer.behavior.mjs)
+for one spend and 100 owner guards checks 100 transactions
+and 100 fresh reads of each table. It does not run the service commands or
+measure SQLite throughput. The writer discards this history on close.
+Across skipped revisions it checks the observed reservation prefix, spend
+days and minimum number of changes. It cannot reconstruct intermediate
+commits or establish continuity across independent opens.
+
 Four current-owner guards bracket two complete spending loads and one retained
 signer read through the actual same-owned signer/age protocol. That read also
 observes the retained grant query through the same owner. Both spending strings
