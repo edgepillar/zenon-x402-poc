@@ -303,9 +303,26 @@ acceptance and does not expand history or payment authority.
 
 ## Recorded execution identity binding
 
-The existing `--recorded-result-fd` projection releases a cached result only when the ledger request and execution request identify the same retained original. Both records must match the original model version, grant and request IDs, method, route, body digest, content type and cost ceiling. The execution request commitment and charged cost must also match the ledger row. These comparisons precede cache and local-response projection. Missing, foreign, accessor or proxy execution request data withholds the result.
+The `--recorded-result-fd` query checks the selected payment and the original
+request before exposing a cached result. The buyer compares the model version,
+grant and request IDs, method, route, body digest, content type and cost ceiling
+with both the ledger and the execution record. It recomputes the request
+digest from the original, the recorded offer ID and version, and the charged
+units. The request ID is checked separately. The charge must be a positive
+safe integer within the original ceiling. Recovery never requests a new price.
 
-The existing success classification, ledger/cache agreement, exact checkpoint witnesses, no-authority output and payer-before-backend close ordering remain. An unknown backend still yields no cache or response. No query retry, new debit, execution, payment, signing or grant authority is added. The SQL snapshot reader, backend reader, combined read core and pure execution-contract implementation are unchanged. This projection compares their request fields; it does not independently authenticate execution IDs, generations, SQL checksums or provider funding.
+A cached success requires a successful ledger request and a successful
+execution with the `MAY_HAVE_STARTED` fence and no terminal or uncertainty
+reason. Both records must agree on the request digest and charge. The
+result must match the execution commitment. These checks also apply when
+the buyer has no local response. A mismatch or incomplete execution record
+withholds the result. The projection relies on the store to validate the
+execution ID and generation. It cannot authenticate provider funding.
+
+See [how to interpret the returned fields](API_CREDIT_RECORDED_SERVICE_RESULTS.md#reading-an-inspection-result)
+and the [buyer projection](../src/api-credit-recorded-result-inspection.js).
+The payer reader closes before the backend reader. The query grants no
+authority to retry, charge, sign or dispatch.
 
 [Eighteen new DATA controls](../qualification/recorded-execution-binding.actual-local-result.json) cover all eight original fields, the commitment/cost cross-link, malformed records and the actual read owner/coordinator output boundary. The reference fixture now uses the real pure execution-contract prepare/fence/complete functions over memory DATA. Its result commitment is a declared fixture value, not native SQL checksum proof. The 670 affected controls were rerun; 863 retain exact runtime-input matches. One changed package-reader parser check passed with 46 prior parser receipts reused.
 

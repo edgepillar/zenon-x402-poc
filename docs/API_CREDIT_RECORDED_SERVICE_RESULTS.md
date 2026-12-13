@@ -77,12 +77,36 @@ no-dispatch query to a separate bounded product output. It preserves the
 original checkpoint/proof, same-connection before/after checks and ordered
 payer/backend close. The legacy inspection grammar still rejects payloads.
 
-`cachedResult` is a powerless backend assertion for the exact original.
-`responseJson` is present only for the exact local observed response matching
-that cache and funding context; backend-only success leaves it null. Neither
-form changes local uncertainty, grant counters or future authority. A cached
-backend success alongside `CLIENT_RECONCILIATION_REQUIRED` remains that state.
-No key, signing, funding, pricing, reservation, execution or resend is entered
-by this query. See [the operator contract](API_CREDIT_OPERATOR_CLI.md) for input,
-close and output bounds. Reconstructed reference DATA is not native restart or
-proof-verification evidence; those G1/G2 gates remain OPEN.
+### Reading an inspection result
+
+Read `status`, `backendStatus` and `source` together. When `resultAvailable`
+is true, the query returns a `cachedResult`. Only a matching local
+observation can supply `responseJson`. Neither field establishes delivery.
+
+| Observation | Returned fields | Interpretation |
+| --- | --- | --- |
+| No retained client original | `status=CLIENT_ORIGINAL_NOT_RECORDED`, `backendStatus=null`, `source=NONE` | No backend lookup took place. |
+| Backend reports `OUTCOME_UNKNOWN`, `NOT_RECORDED`, `RECONCILIATION_REQUIRED` or `UNAUTHORIZED` | `source=NONE`, both result fields null | Even a local body is withheld. |
+| Backend success with no local response | `source=BACKEND_CACHE`, `cachedResult` present, `responseJson=null` | The client status is `CLIENT_RECONCILIATION_REQUIRED`, even with no retained dispatch intent or uncertainty flag. |
+| Backend success with a matching local response | `source=LOCAL_RESPONSE_AND_BACKEND_CACHE`, both result fields present | The JSON comes from the [local observation](RECOVERY_RESPONSE_PROVENANCE.md). Check `localReconciliationRequired` separately. |
+
+An inconsistent record can fail inspection entirely. A failed query supplies
+no result. Inspection leaves the grant counters unchanged and grants no
+authority for payment or service dispatch. See the [operator contract](API_CREDIT_OPERATOR_CLI.md#recorded-execution-identity-binding)
+for the request and charge checks.
+
+### Which execution produced the receipt?
+
+For `execution-receipt-unit-v1`, the store selects the original offer ID and
+version from the same ledger revision. On completion, original lookup and
+replay preparation it checks the one-unit request and derives the expected
+success commitment from the [execution ID](../src/service-credit-execution-receipt.js).
+Copying a receipt and its matching commitment from another request cannot
+satisfy this check. Other cost policies retain their own result rules.
+
+The [provider admission test](../test/issued-provider-ledger-admission.test.mjs)
+checks 100 charged originals, replay of the first request and a mismatched
+receipt pair on reopen. The [inspection cases](../qualification/api-credit-recorded-result-inspection.behavior.mjs)
+cover the returned fields above. Run the [two offline selections](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#run-the-offline-checks)
+to exercise both with memory ports. Native restart, proof verification and
+G1/G2 acceptance remain open.

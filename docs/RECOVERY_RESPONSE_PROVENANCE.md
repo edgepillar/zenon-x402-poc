@@ -7,25 +7,25 @@ intent from its funding revision, challenge/payment commitments and custody
 policy, compare the serialized intent, and match the response original/intent
 digests to those exact bytes.
 
-The recorded-result projection already compares the original request with the
-backend ledger and terminal execution, checks cached-result agreement, and
-keeps all payment, signing and dispatch authority false. The additional check
-prevents missing or mismatched local response commitments from being projected
-as exact original response bytes. A malformed binding withholds the whole
-projection; the existing read owner still closes payer before backend once.
-The coordinator withholds its output without another query or debit.
+First readback, exact replay and recorded-result inspection use the same
+[response validator](../src/api-credit-recorded-service-result.js). It checks
+the payment hash, network and funding URL against the funding record and
+derives the result code from the bounded response body. It then checks the
+complete V6 observation against its stored checksum under the
+`zenon-x402:original-response-observation-v1` domain. Canonical encoding
+allows the observation fields to be reordered. The response JSON string
+itself must still match. This check establishes local consistency only.
 
-Backend-only cached history remains available when no local response was
-observed. It returns no response JSON and does not consume a local dispatch
-intent. An unknown backend returns no cache or local body. Neither outcome
-clears client reconciliation or supplies current service authority.
+The [payer transaction test](../test/payer-transaction-reads.test.mjs)
+writes an observation, closes the writer and reads through a fresh read-only
+owner over memory ports. The validator accepts reordered fields and rejects
+a different payment or a changed body and code with the previous checksum.
 
-The existing owned V6 SQL reader already validates stored records. This source
-change is a shared product output check, not evidence of a native reader
-bypass, independent provider authentication, signature validation or durable
-persistence. The SQL reader, query grammar, output schema, budgets and close
-ordering are unchanged. The shared validator returns no new authority or
-dispatchable input.
+A missing local response and an inconsistent one have different outcomes.
+A missing response can yield a [cached result](API_CREDIT_RECORDED_SERVICE_RESULTS.md#reading-an-inspection-result)
+that requires client reconciliation. An inconsistent response with a valid
+backend success withholds the entire projection. The coordinator does not
+query again or request another debit.
 
 The controls compose the actual product, pure original/intent codecs, reference
 ledger, recorded-result read owner and coordinator over declared memory SQL,
