@@ -2,8 +2,9 @@ import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { captureServiceCreditHttpExecuteOriginalInput } from './service-credit-http-execute-dispatch.js';
 import { createHash } from 'node:crypto';
+import { canonicalJson } from './canonical.js';
 import { snapshotOriginalServiceRequestCustodyKey, validateOriginalServiceRequestCustody,
- serializeOriginalServiceRequestCustody, captureOriginalServiceDispatchIntent,
+ serializeOriginalServiceRequestCustody, snapshotOriginalServiceRequestCustodyPolicy, captureOriginalServiceDispatchIntent,
  serializeOriginalServiceDispatchIntent } from './service-credit-original-request-custody-contract.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,OWN=Object.hasOwn,APPLY=Reflect.apply;
@@ -51,12 +52,35 @@ export function validateApiCreditRecordedResponseBinding(original,funding,intent
  // Reuse the retained-original and intent byte contracts at the output boundary.
  // The same owned V6 reader still supplies the local observation and funding.
  const retained=validateOriginalServiceRequestCustody(original);
+ for (const key of ['paymentHash','network','fundingResourceUrl']) {
+  if (own(funding,key) !== retained[key]) fail();
+ }
+ const custodyPolicy = snapshotOriginalServiceRequestCustodyPolicy(own(response,'custodyPolicy'), retained.fundingResourceUrl);
  const expected=captureOriginalServiceDispatchIntent(retained,{fundingRevision:own(funding,'revision'),
-  challengeDigest:own(response,'challengeDigest'),paymentDigest:own(response,'paymentDigest'),custodyPolicy:own(response,'custodyPolicy')});
+  challengeDigest:own(response,'challengeDigest'),paymentDigest:own(response,'paymentDigest'),custodyPolicy});
  const intentText=serializeOriginalServiceDispatchIntent(intent);
- if(intentText!==serializeOriginalServiceDispatchIntent(expected)
-  ||own(response,'originalDigest')!==responseDigest('zenon-x402:response-observation-original-v1',serializeOriginalServiceRequestCustody(retained))
-  ||own(response,'dispatchIntentDigest')!==responseDigest('zenon-x402:response-observation-intent-v1',intentText))fail();
+ if(intentText!==serializeOriginalServiceDispatchIntent(expected))fail();
+
+ // Rebuild the V6 response from bounded data. Hashing the original and the
+ // intent alone leaves the response body and result code unchecked.
+ const responseJson = own(response,'responseJson');
+ const core = {
+  responseObservationVersion: 1, scope: 'LOCAL_DECLARED_HTTP_SUCCESS_RESPONSE',
+  grantId: retained.grantId, requestId: retained.requestId, fundingResourceUrl: retained.fundingResourceUrl,
+  paymentHash: retained.paymentHash, network: retained.network, fundingRevision: expected.fundingRevision,
+  challengeDigest: expected.challengeDigest, paymentDigest: expected.paymentDigest, custodyPolicy,
+  originalDigest: responseDigest('zenon-x402:response-observation-original-v1', serializeOriginalServiceRequestCustody(retained)),
+  dispatchIntentDigest: responseDigest('zenon-x402:response-observation-intent-v1', intentText),
+  responseJson, resultCode: responseCode(responseJson), status: 'DECLARED_SUCCESS_RESPONSE_OBSERVED',
+  authority: 'NONE', mayStartPayment: false, maySignPayment: false, mayDispatchService: false,
+  deliveryConfirmed: false, serviceDelivery: 'NOT_ESTABLISHED',
+ };
+ const keys = Object.keys(core);
+ if (Reflect.ownKeys(response).length !== keys.length + 1) fail();
+ for (const key of keys) {
+  if (key !== 'custodyPolicy' && own(response,key) !== core[key]) fail();
+ }
+ if (own(response,'checksum') !== responseDigest('zenon-x402:original-response-observation-v1', canonicalJson(core))) fail();
 }
 /** A bounded local observation, never provider authentication or authority. */
 export function captureApiCreditRecordedServiceResult(value){
@@ -64,6 +88,17 @@ export function captureApiCreditRecordedServiceResult(value){
  if(c.apiCreditServiceResultVersion!==1||c.resultCode!==responseCode(c.responseJson)||typeof c.replayed!=='boolean'
   ||c.newDispatchRequested!==!c.replayed||c.source!=='LOCAL_RECORDED_RESPONSE'||c.authority!=='NONE'||c.serviceDelivery!=='NOT_ESTABLISHED')fail();
  return F({...c,grantId:key.grantId,requestId:key.requestId});
+}
+// The funding lifecycle matched this receipt to the prepared transaction
+// and independent handoff pins before entering SERVICE. Reuse the existing
+// inspection data without making a new wallet call or retaining the receipt.
+function serviceFundingHash(view) {
+ if (own(view,'fundingBound')!==true || own(view,'walletClose')!=='CLOSED') fail();
+ const owner=own(view,'wallet');
+ if (own(owner,'held')!==false || own(owner,'lifecycle')!=='CLOSED' || own(owner,'signingOutcome')!=='RETURNED_DATA') fail();
+ const hash=own(own(own(owner,'wallet'),'signedOriginal'),'hash');
+ if (typeof hash!=='string' || hash.length!==64 || !/^[0-9a-f]+$/.test(hash)) fail();
+ return hash;
 }
 /** The fixed native product supplies its SAME current V6 reader. DATA controls
  * declare that read/store boundary. No new store, proof, retry or journal. */
@@ -79,6 +114,7 @@ export function createApiCreditRecordedServiceResultApplication(configuration){
  let active=false,held=false,closed=false,closing=null,baseCloseRequested=false,baseCloseTerminal=false,baseCloseClean=false;
  let borrowers=0,borrowUnknown=false;const opaqueReceipts=[];
  let submissionCallbacksEntered=0,recordedResults=0,replaysReturned=0;
+ let servicePaymentHash=null;
  function available(){if(!invariant()||held||closed||active||borrowers!==0)fail('UNAVAILABLE');}
  function borrow(fn,receiver,args,nullable=false){
   if(borrowers!==0)fail('UNAVAILABLE');borrowers++;let receipt,known=false;
@@ -99,6 +135,15 @@ export function createApiCreditRecordedServiceResultApplication(configuration){
   const view=borrow(methods.inspect,app,[]);
   if(closed||held||!invariant()||own(view,'lifecycle')!=='OPEN'||own(view,'held')!==false||own(view,'publicOperationActive')!==false
    ||own(view,'closeRequested')!==false||own(view,'phase')!=='SERVICE')fail('UNAVAILABLE');
+  // A missing history entry can lead to dispatch. Check the same payment
+  // on both sides of that lookup and across subsequent service calls.
+  try{
+   const hash=serviceFundingHash(view);
+   if(servicePaymentHash===null)servicePaymentHash=hash;
+   else if(servicePaymentHash!==hash)fail();
+  }catch{
+   held=true;fail('UNAVAILABLE');
+  }
  }
  function candidate(input){
   const selected=fields(input,INPUT),key=snapshotOriginalServiceRequestCustodyKey({grantId:selected.grantId,requestId:selected.requestId});
@@ -122,18 +167,12 @@ export function createApiCreditRecordedServiceResultApplication(configuration){
   for(const key of ['custody','submission','undrained','declaredFundingAmbiguitySeen'])if(own(uncertainty,key)!==false)fail();
   if(own(funding,'status')!=='BOUND'||own(funding,'fundingResourceUrl')!==FUNDING||own(funding,'network')!==NETWORK
    ||own(original,'fundingResourceUrl')!==FUNDING||own(original,'network')!==NETWORK
-   ||own(original,'paymentHash')!==own(funding,'paymentHash'))fail();
+   ||own(original,'paymentHash')!==servicePaymentHash||own(funding,'paymentHash')!==servicePaymentHash)fail();
   const response=own(view,'responseObservation'),intent=own(view,'dispatchIntent');
   if(response===null||intent===null)fail('RECONCILIATION_REQUIRED');
-  if(own(view,'dispatchStatus')!=='POSSIBLY_ATTEMPTED'||own(view,'responseStatus')!=='LOCAL_DECLARED_SUCCESS_RESPONSE_OBSERVED'
-   ||own(response,'responseObservationVersion')!==1||own(response,'scope')!=='LOCAL_DECLARED_HTTP_SUCCESS_RESPONSE'||own(response,'status')!=='DECLARED_SUCCESS_RESPONSE_OBSERVED'
-   ||own(response,'authority')!=='NONE'||own(response,'deliveryConfirmed')!==false||own(response,'serviceDelivery')!=='NOT_ESTABLISHED')fail();
-  for(const key of ['mayStartPayment','maySignPayment','mayDispatchService'])if(own(response,key)!==false)fail();
-  for(const key of ['grantId','requestId'])if(own(response,key)!==expected[key]||own(intent,key)!==expected[key])fail();
-  for(const key of ['paymentHash','network','fundingResourceUrl'])if(own(response,key)!==own(funding,key)||own(intent,key)!==own(funding,key))fail();
-  if(own(response,'fundingRevision')!==own(funding,'revision')||own(intent,'fundingRevision')!==own(funding,'revision'))fail();
-  validateApiCreditRecordedResponseBinding(original,funding,intent,response);
-  const text=own(response,'responseJson');if(own(response,'resultCode')!==responseCode(text))fail();return text;
+  if(own(view,'dispatchStatus')!=='POSSIBLY_ATTEMPTED'||own(view,'responseStatus')!=='LOCAL_DECLARED_SUCCESS_RESPONSE_OBSERVED')fail();
+  validateApiCreditRecordedResponseBinding(original,funding,record(intent),response);
+  return own(response,'responseJson');
  }
  function finishClose(){
   if(closing===null||active||borrowers!==0)return;
