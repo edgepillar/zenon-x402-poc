@@ -938,10 +938,26 @@ The three compact planners also check the provider's two commands and
 three replies before returning a selection. They count line feeds in the
 input and output totals and exclude them from the longest line. The
 transaction hash, observer record key and grant ID have fixed widths.
-Grant and request planning also require room for the five grant lookup
-headers using a one-character request ID and no proof bytes. This lower
-bound can reject an undersized profile, but only the supplied query and
-proof give the actual size.
+
+Grant and request planning return `providerHeaderBytes`. Compare each
+value individually with `maxHeaderBytes`. The provider applies its limit
+to one request at a time. Counts include Host, Connection, Content-Length,
+the route-specific fields, separators and the final blank line. The
+grant lookup needs five headers. Funding and service each use four.
+
+| Field | Scope |
+| --- | --- |
+| `fundingMinimum` | The selected resource and requirement, the fixed fields of the funding payload and one digit for each height, fused plasma and difficulty. The payment header uses padded base64. |
+| `grantLookupMinimum` | The original funding query and its authorization, each using the shortest request ID. The proof includes the scoped grant ID and the encoded widths of the public key and signature. |
+| `largestService` | Request plan only. The largest projected service header set across all 100 request IDs, cost ceilings and exact replay. |
+
+The planner rejects a limit below any applicable value. RPC preparation
+still measures the actual funding and lookup headers. For example, the
+DATA fixture needs at least 2,167 bytes for funding and 1,858 for lookup.
+The retained funding header set takes 2,175 bytes, so setting the limit
+to exactly 2,167 passes the plan and fails RPC preparation. These counts
+describe the provider's raw header check. The native HTTP parser can
+apply additional limits.
 
 The grant, request, RPC and combined preparations require three distinct
 unprivileged loopback ports for buyer reads, provider reads and HTTPS.
@@ -951,7 +967,8 @@ purchase must have strictly more time left than the funding deadline plus
 the 1050 ms service pause. This is a minimum. The runner checks the clock
 again and accounts for attestation age and any retained observer allowance.
 
-A `CLEAN_GRANT_PROJECTED` response supplies `predictedGrantId` for independent comparison.
+A `CLEAN_GRANT_PROJECTED` response supplies `predictedGrantId` for independent
+comparison and the two `providerHeaderBytes` minimums.
 The projection uses the purchase terms, the declared position and the
 policy threshold. It checks the local clock and reads back the grant by
 the complete original funding identity. It cannot establish that the
@@ -979,7 +996,8 @@ positive safe integer `maxCostUnits`. The receipt product charges one unit
 per original. The ceiling does not set the price.
 
 A `CLEAN_REQUESTS_PLANNED` result contains `predictedGrantId`,
-`minimumProviderStateBytes` and an ordered `originalRequests` array. Each
+`minimumProviderStateBytes`, the three `providerHeaderBytes` counts and
+an ordered `originalRequests` array. Each
 string is the exact bodyless POST request descriptor for the corresponding
 `originalRequestJson`. Preserve the field order inside each string. Sorting
 the nested keys changes the wire bytes. Do not append replay or close here.

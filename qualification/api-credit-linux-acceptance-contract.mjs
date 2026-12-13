@@ -154,19 +154,24 @@ function receiptLine(command, replayed, limit) {
   }), limit);
 }
 
-// Both inputs come from the decoded grant and request plans. Base64url
-// adds no JSON escapes. Leave the authorization field empty in the codec
-// and account for the two fixed widths without constructing a proof.
+// Both the grant lookup and service use unpadded base64url. The fixed
+// key and signature widths add no JSON escapes. Neither value is needed.
+export function projectLinuxAuthorizationBytes({ grantId, requestId, maxCostUnits }) {
+  const encodedLength = bytes => Math.ceil(bytes * 4 / 3);
+  const proofBytes = Buffer.byteLength(canonicalJson({ grantId, maxCostUnits, proofVersion: 1,
+    publicKey: '', requestId, signature: '' })) + encodedLength(32) + encodedLength(64);
+  return 'ServiceCredit '.length + encodedLength(proofBytes);
+}
+
 export function projectLinuxBuyerServiceBytes(buyer, requests) {
   const { maxLineBytes, maxInputBytes, maxOutputBytes } = captureBuyerApiCreditCommandLimits(buyer.limits);
   const serviceResourceUrl = buyer.configuration.storeOptions.custodyPolicy.serviceResourceUrl;
-  const encodedLength = bytes => Math.ceil(bytes * 4 / 3);
   let input = Buffer.byteLength(closeLine(maxLineBytes)), output = 0, longestLine = input - 1;
+  let largestAuthorizationBytes = 0;
   function count(request, id, replayed) {
-    const { grantId, requestId, maxCostUnits } = request;
-    const proofBytes = Buffer.byteLength(canonicalJson({ grantId, maxCostUnits, proofVersion: 1,
-      publicKey: '', requestId, signature: '' })) + encodedLength(32) + encodedLength(64);
-    const headerBytes = 'ServiceCredit '.length + encodedLength(proofBytes);
+    const { grantId, requestId } = request;
+    const headerBytes = projectLinuxAuthorizationBytes(request);
+    largestAuthorizationBytes = Math.max(largestAuthorizationBytes, headerBytes);
     const command = { version: 1, id, operation: 'submitService', input: {
       grantId, requestId, originalRequestJson: JSON.stringify(request), originalBodyBase64: '',
       serviceResourceUrl, authorizationHeader: '',
@@ -185,7 +190,7 @@ export function projectLinuxBuyerServiceBytes(buyer, requests) {
   if (longestLine > maxLineBytes || input + 2 * challenge >= maxInputBytes || output + challenge >= maxOutputBytes) {
     throw new TypeError('FIXTURE_BUYER_CHANNEL_CAPACITY');
   }
-  return F({ input, output, longestLine });
+  return F({ input, output, longestLine, largestAuthorizationBytes });
 }
 
 /** Assemble the clean G1 receipt transcript from independently supplied

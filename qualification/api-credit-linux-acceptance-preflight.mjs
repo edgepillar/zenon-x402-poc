@@ -4,10 +4,10 @@ import { TextDecoder } from 'node:util';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
-import { buildApiCreditLinuxBuyerTranscript, captureLinuxRequestPlan, planLinuxHandoffRefusal,
-  projectLinuxBuyerServiceBytes } from './api-credit-linux-acceptance-contract.mjs';
+import { buildApiCreditLinuxBuyerTranscript, planLinuxHandoffRefusal } from './api-credit-linux-acceptance-contract.mjs';
 import { apiCreditNegativeAcceptanceProviderSelection } from './api-credit-linux-negative-contract.mjs';
-import { apiCreditProviderStartupPins, captureLinuxGrantSelection, captureLinuxRpcSelection } from './api-credit-linux-provider-contract.mjs';
+import { apiCreditProviderStartupPins, captureLinuxGrantSelection, captureLinuxRequestSelection,
+  captureLinuxRpcSelection } from './api-credit-linux-provider-contract.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, RPC_FIXTURE_MAX_BYTES } from './api-credit-linux-rpc-fixture.mjs';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
 import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-credit-zenon-funding-provider-attestation.js';
@@ -133,23 +133,22 @@ async function projectReadyGrant(buyer, purchase, originalFunding, inclusion, wo
 
 export async function planLinuxCleanGrant(input) {
   if (arguments.length !== 1) throw new TypeError('SELECTION');
-  const { buyer, originalFunding, inclusion } = captureLinuxGrantSelection(input);
+  const { buyer, originalFunding, inclusion, providerHeaderBytes } = captureLinuxGrantSelection(input);
   const purchase = JSON.parse(buyer.purchaseExpectationJson);
   const { grantId } = await projectReadyGrant(buyer, purchase, originalFunding, inclusion);
-  return { predictedGrantId: grantId, authority: 'NONE', grantActivation: 'NOT_ESTABLISHED' };
+  return { predictedGrantId: grantId, providerHeaderBytes, authority: 'NONE', grantActivation: 'NOT_ESTABLISHED' };
 }
 
 // Check the same provider projection as full preparation before returning
 // the original bytes. A different predicted grant never replaces the input.
 export async function planLinuxCleanRequests(input) {
   if (arguments.length !== 1) throw new TypeError('SELECTION');
-  const { selection, requests } = captureLinuxRequestPlan(input);
-  const { buyer, originalFunding, inclusion } = captureLinuxGrantSelection(selection);
+  const { buyer, provider, originalFunding, inclusion, requests, buyerServiceBytes, providerHeaderBytes } =
+    captureLinuxRequestSelection(input);
   const purchase = JSON.parse(buyer.purchaseExpectationJson);
-  const buyerServiceBytes = projectLinuxBuyerServiceBytes(buyer, requests);
-  const workload = grantWorkload(JSON.parse(selection.providerProfile), requests);
+  const workload = grantWorkload(provider, requests);
   const { grantId, minimumProviderStateBytes } = await projectReadyGrant(buyer, purchase, originalFunding, inclusion, workload);
-  return { predictedGrantId: grantId, minimumProviderStateBytes, buyerServiceBytes,
+  return { predictedGrantId: grantId, minimumProviderStateBytes, buyerServiceBytes, providerHeaderBytes,
     originalRequests: requests.map(request => JSON.stringify(request)),
     authority: 'NONE', grantActivation: 'NOT_ESTABLISHED' };
 }
