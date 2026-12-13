@@ -34,6 +34,22 @@ def buyer_transcript_data(template):
     }
 
 
+def timing_fixture_data(encode, budget_ms, window=FUNDING_WINDOW):
+    authority = {name: window[name] for name in ("maximumInitialAgeSeconds", "maximumFutureSkewSeconds")}
+    envelope = {"issuedAt": window["issuedAtSeconds"], "validUntil": window["validUntilSeconds"]}
+    purchase = {"terms": {"expiresAt": window["purchaseExpiresAtMs"], "totalUnits": 125,
+                          "requirement": {"amount": "12345678901234567890"}}}
+    return {
+        "runProfile": encode({"configuration": {"fundingOptions": {"deadlineMs": budget_ms}}, "limits": {},
+                              "spendingFile": {"allowedRoot": "/owned/spending", "filePolicy": {
+                                  "expectedDevice": "7", "reservedBytes": "8192", "maxDatabaseBytes": 65536}},
+                              "purchaseExpectationJson": encode(purchase).decode().removesuffix("\n")}),
+        "providerProfile": encode({"funding": {"authorityRecord": encode(authority).decode().removesuffix("\n")},
+                                   "serviceStore": {"maxStateBytes": 1000}}),
+        "observerPreparation": encode({"attestation": {"envelope": envelope}}),
+    }
+
+
 def capture_file(files, name, *, incomplete=None):
     class EvidenceFile(io.BytesIO):
         def write(self, data):
@@ -180,7 +196,7 @@ class Transcript:
         })
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
-                 prepare_observer=None):
+                 prepare_observer=None, funding_budget_ms=125):
         peer = None
         if activate:
             peer = SimpleNamespace(activate=self.activate, require_running=lambda: None, watch=lambda _: None)
@@ -189,7 +205,7 @@ class Transcript:
         with self.patched_ports(harness):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
-                           FUNDING_WINDOW if activate else None, 125 if activate else None)
+                           FUNDING_WINDOW if activate else None, funding_budget_ms if activate else None)
 
 
 def closed_streams(marker=CLOSED):
@@ -587,9 +603,7 @@ class ExchangeTests(unittest.TestCase):
         files = scope["FILES"]
         text_inputs = {name: name.encode() for name in scope["CAPS"]}
         text_inputs.update(buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]))
-        text_inputs["runProfile"] = encode({"limits": {}, "spendingFile": {
-            "allowedRoot": "/owned/spending", "filePolicy": {
-                "expectedDevice": "7", "reservedBytes": "8192", "maxDatabaseBytes": 65536}}})
+        text_inputs.update(timing_fixture_data(encode, 100))
         contents = {files[name]: value for name, value in text_inputs.items()}
         private_sizes = {"credential.bin": 32, "provider-tls.bin": 55, "rpc-tls.bin": 64}
         pins = {name: pin(value) for name, value in text_inputs.items()}
@@ -619,10 +633,12 @@ class ExchangeTests(unittest.TestCase):
         stat_file = Mock(side_effect=fixture_stat)
         selected_sys = SimpleNamespace(argv=argv, platform="darwin")
         output_path = Mock(return_value=None)
+        clock = SimpleNamespace(wall_ms=1001000, now=10)
         check_paths, check_sources, launch, save = (Mock() for _ in range(4))
         stdout = io.StringIO()
         with patch.dict(main.__globals__, {
                 "sys": selected_sys, "optional_lstat": output_path,
+                "time": SimpleNamespace(monotonic=lambda: clock.now, time_ns=lambda: clock.wall_ms * 1000000),
                 "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12, statvfs=lambda root: volume),
                 "checked": read, "checked_stat": stat_file, "binary_pin": Mock(return_value=runtime),
                 "verify_sources": check_sources, "fixture_paths": check_paths, "bounded_stage": launch, "save": save,
@@ -633,6 +649,7 @@ class ExchangeTests(unittest.TestCase):
             report = json.loads(stdout.getvalue())
             self.assertEqual(report["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
             self.assertEqual(report["manifestPin"], pin(raw))
+            self.assertIs(report["fundingWindowFitsAtCheck"], True)
             self.assertEqual(report["spendingRequiredFreeBytes"], "10737623040")
             self.assertEqual(report["spendingAvailableFreeBytes"], "10737623040")
             self.assertEqual(report["spendingShortfallBytes"], "0")
@@ -677,7 +694,7 @@ class ExchangeTests(unittest.TestCase):
                         main()
                     contents[files[name]] = text_inputs[name]
             for name, altered in (("commands", text_inputs["commands"][:-1]),
-                                  ("runProfile", encode({"limits": {"maxCommands": 105}}))):
+                                  ("runProfile", encode({**json.loads(text_inputs["runProfile"]), "limits": {"maxCommands": 105}}))):
                 with self.subTest(repinned=name):
                     contents[files[name]] = altered
                     updated = encode({**json.loads(raw), "fixturePins": {**pins, name: pin(altered)}})
@@ -731,6 +748,17 @@ class ExchangeTests(unittest.TestCase):
             output_path.side_effect = None
             selected_sys.platform = "linux"
             argv[1] = "--execute-candidate"
+            for now_ms in (997999, 1003900, 1010000):
+                with self.subTest(wall_ms=now_ms), patch.object(clock, "wall_ms", now_ms):
+                    argv[1] = "--check-candidate"
+                    with patch("sys.stdout", io.StringIO()) as out:
+                        main()
+                        self.assertIs(json.loads(out.getvalue())["fundingWindowFitsAtCheck"], False)
+                    argv[1] = "--execute-candidate"
+                    stages = []
+                    with self.assertRaises(ValueError):
+                        main(stages.append)
+                    self.assertEqual(stages[-1], "FUNDING_WINDOW")
             with patch.object(volume, "f_bavail", volume.f_bavail - 1), self.assertRaises(ValueError):
                 main()
             for operation in (mkdir, save, launch):
@@ -747,6 +775,59 @@ class ExchangeTests(unittest.TestCase):
             mkdir.assert_called_once_with(mode=0o700)
             save.assert_called_once()
             launch.assert_not_called()
+
+    def test_admission_rejects_impossible_fixture_windows_before_creating_evidence(self):
+        scope = runpy.run_path(str(HARNESS))
+        main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
+        runtime = pin(b"runtime")
+        manifest = {"version": 11, "node": {"path": "/selected/node", **runtime},
+                    "repository": str(HARNESS.resolve().parents[1]), "sourcePins": [],
+                    "fixturePins": {}, "totalMs": 15000}
+        argv = ["runner", "--check-candidate", "/owned/manifest.private.json", "--manifest-sha256", "0" * 64]
+        base = {**{name: b"{}" for name in scope["CAPS"]},
+                **buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"])}
+        fixtures = Mock()
+        launch, save = Mock(), Mock()
+        stdout = io.StringIO()
+        windows = (
+            ("purchase expiry", {**FUNDING_WINDOW, "purchaseExpiresAtMs": 1000050}, 1000),
+            ("attestation expiry", {**FUNDING_WINDOW, "maximumInitialAgeSeconds": 20}, 8000),
+            ("maximum initial age", FUNDING_WINDOW, 6000),
+        )
+        with patch.dict(main.__globals__, {
+                "sys": SimpleNamespace(argv=argv, platform="linux"),
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": "/owned"}),
+                "read_manifest": Mock(return_value=(manifest, pin(b"manifest"))),
+                "optional_lstat": Mock(return_value=None),
+                "binary_pin": Mock(return_value=runtime), "verify_sources": Mock(),
+                "read_fixture_inputs": fixtures, "bounded_stage": launch, "save": save,
+                "spending_available_bytes": Mock(return_value=10737623040),
+                "spending_device_observation": Mock(return_value="MATCH"),
+                "checked": Mock(side_effect=AssertionError("unexpected child evidence read")),
+        }), patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", stdout):
+            fixtures.return_value = ({**base, **timing_fixture_data(encode, 100)}, ())
+            with patch.dict(manifest, {"totalMs": 1150}), self.assertRaises(ValueError):
+                main()
+            with patch.dict(manifest, {"totalMs": 1151}):
+                main()
+            for budget in (True, 0, 60001):
+                fixtures.return_value = ({**base, **timing_fixture_data(encode, budget)}, ())
+                with self.subTest(budget=budget), self.assertRaises(ValueError):
+                    main()
+            for name, window, limit_ms in windows:
+                fixtures.return_value = ({**base, **timing_fixture_data(encode, limit_ms, window)}, ())
+                for mode in ("--check-candidate", "--execute-candidate"):
+                    argv[1] = mode
+                    with self.subTest(window=name, mode=mode), self.assertRaises(ValueError):
+                        main()
+                fixtures.return_value = ({**base, **timing_fixture_data(encode, limit_ms - 1, window)}, ())
+                argv[1] = "--check-candidate"
+                with self.subTest(window=name, fits=True):
+                    stdout.seek(0); stdout.truncate()
+                    main()
+                    self.assertEqual(json.loads(stdout.getvalue())["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
+            for operation in (mkdir, save, launch):
+                operation.assert_not_called()
 
     def test_preflight_wire_limit_counts_encoded_bytes(self):
         encode_payload = runpy.run_path(str(HARNESS))["encode_preflight_payload"]
@@ -1858,6 +1939,183 @@ class ExchangeTests(unittest.TestCase):
     def test_full_transcript_writes_the_unanswered_close_after_105_replies(self):
         self.check_completion(105, activate=True)
 
+    def test_startup_stops_at_the_first_observed_capacity_or_time_shortfall(self):
+        scope = runpy.run_path(str(HARNESS))
+        main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
+        clock = SimpleNamespace(now=10)
+        wall_ms = 1001000
+        runtime = pin(b"runtime")
+        rejected = b"declared offer profile"
+        digest = "a" * 64
+        plan = {"activationReply": encode({"result": {"grantId": "selected.grant"}}), "journalReply": b"{}"}
+        checkpoint = {
+            "serializedCheckpoint": "declared checkpoint",
+            "expectedPins": {"binding": {"paymentHash": digest},
+                             "digests": {"paymentRequirements": digest, "paymentPayload": digest}},
+        }
+        commands = [b"{}\n"] * 106
+        commands[3] = encode({"input": {"originalPayment": checkpoint}})
+        scratch = Path("/owned")
+        argv = ["runner", "--execute-candidate", str(scratch / "manifest.private.json"),
+                "--manifest-sha256", digest]
+        events = ["offer-refusal", "rpc-pins", "rpc", "provider-journal", "providerTls", "listening", "credential"]
+        cases = [(1002150, 0, "FUNDING_WINDOW", None), (1010000, 4, "FUNDING_WINDOW", None),
+                 (1010000, 0, "BUYER_EXCHANGE", "run"), (1010000, 0, "PREFLIGHT", "window"),
+                 (1010000, 0, "PREFLIGHT", "capacity"),
+                 (1010000, 0, "PREFLIGHT", "missing-query-digest"),
+                 (1010000, 0, "PREFLIGHT", "invalid-history-digest"),
+                 (1010000, 0, "PREFLIGHT", "duplicate-history-digest")]
+        for event in events:
+            cases.extend([(1010000, 0, "SPENDING_CAPACITY", event),
+                          (1010000, 0, "FUNDING_WINDOW", event),
+                          (1010000, 4, "FUNDING_WINDOW", event)])
+        for expires_at, pin_seconds, expected_stage, drift in cases:
+            with self.subTest(expires_at=expires_at, pin_seconds=pin_seconds, drift=drift, stage=expected_stage):
+                clock.now = 10
+                fixture_window = {**FUNDING_WINDOW, "purchaseExpiresAtMs": expires_at}
+                data = {key: b"{}" for key in scope["CAPS"]}
+                data.update(timing_fixture_data(encode, 100, fixture_window))
+                routes = ("/rpc/first", "/rpc/second", "/rpc/account", "/")
+                data["rpcFixture"] = encode({"transcript": {route: [{}] for route in routes}})
+                fixture_pin = pin(data["rpcFixture"])
+                manifest = {"version": 11, "node": {"path": "/selected/node", **runtime},
+                            "repository": str(HARNESS.resolve().parents[1]), "sourcePins": [],
+                            "fixturePins": {"rpcFixture": fixture_pin, "providerTls": pin(b"synthetic"),
+                                            "credential": pin(b"x" * 32)},
+                            "bootstrapMs": 100, "totalMs": 5000}
+                receipt = {
+                    "status": "PREFLIGHT_PASS", "version": 7,
+                    "spendingRequiredFreeBytes": "10737623039" if drift == "capacity" else "10737623040",
+                    "inputPins": {key: pin(value) for key, value in data.items()
+                                  if key not in ("observerPreparation", "rpcFixture")},
+                    "observerPreparationPin": pin(data["observerPreparation"]),
+                    "observerRecordIdentityMatched": True, "observerCandidateMatched": True,
+                    "rpcSelection": {"status": "RPC_SELECTION_MATCHED", "rpcFixturePin": fixture_pin,
+                                     "expectedRpcCalls": dict.fromkeys(routes, 1)},
+                    "commandFrames": 106, "runReplyFrames": 105, "afterBuyerReply": 2,
+                    "receiptCodesDeferred": True, "originalGrantQueryProofVerified": True,
+                    "serviceProofsVerified": 100, "distinctRequests": 100, "minimumProviderStateBytes": 1,
+                    "ledgerSelectionDigest": digest, "budgetSelectionDigest": digest,
+                    "signerSelectionDigest": digest, "providerSelectionDigest": digest,
+                    "expectedGrantQueryRecordSha256": digest, "expectedSignerHistoryDigest": digest,
+                    "providerReplyPins": {name: pin(reply) for name, reply in plan.items()},
+                    "predictedGrantId": "selected.grant", "fundingWindow": {
+                        **fixture_window, "maximumInitialAgeSeconds": fixture_window["maximumInitialAgeSeconds"] + int(drift == "window")},
+                    "offerRefusalProfilePin": pin(rejected),
+                    "offerRefusalMarkerPin": pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"),
+                }
+                stages = []
+                # Check an expiry that occurs during preflight rather than
+                # presenting a fixture that was already unusable at launch.
+                current_wall_ms = wall_ms - 1
+
+                def finish_preflight(*_args):
+                    nonlocal current_wall_ms
+                    current_wall_ms = wall_ms
+
+                preflight = Mock(side_effect=finish_preflight)
+                trace = []
+                buyer_credentials = []
+                volume = SimpleNamespace(f_bavail=10737623040 // 4096, f_frsize=4096, f_bsize=4096)
+
+                def advance(event):
+                    nonlocal current_wall_ms
+                    if drift != event:
+                        return
+                    if expected_stage == "SPENDING_CAPACITY":
+                        volume.f_bavail -= 1
+                    elif pin_seconds:
+                        clock.now += pin_seconds
+                    else:
+                        current_wall_ms += 3100  # attestation exceeds the maximum initial age
+
+                def exchange(_node, _repo, _outdir, name, _profile, credential, *_args, **_kwargs):
+                    trace.append(name)
+                    if name == "run":
+                        buyer_credentials.append(credential)
+                        raise RuntimeError("declared buyer boundary")
+                    advance(name)
+                    if name == "offer-refusal":
+                        return {"status": "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS", "childObservedLive": False,
+                                "credentialBytesProvided": 0, "commandFramesProvided": 0}
+                    self.assertEqual(name, "provider-journal")
+                    return {"status": "PROCESS_PROTOCOL_PASS", "childObservedLive": False}
+
+                def read(path, *_args):
+                    if path.name == "preflight.stdout.private.json":
+                        if drift == "missing-query-digest":
+                            del receipt["expectedGrantQueryRecordSha256"]
+                        elif drift == "invalid-history-digest":
+                            receipt["expectedSignerHistoryDigest"] = "invalid"
+                        elif drift == "duplicate-history-digest":
+                            return b'{"expectedSignerHistoryDigest":"invalid",' + encode(receipt)[1:]
+                        return encode(receipt)
+                    if path.name == scope["FILES"]["providerTls"]:
+                        trace.append("providerTls")
+                        return b"synthetic"
+                    self.assertEqual(path.name, scope["FILES"]["credential"])
+                    trace.append("credential")
+                    return b"x" * 32
+
+                def start_rpc(*_args, before_launch):
+                    trace.append("rpc-pins")
+                    advance("rpc-pins")
+                    before_launch()
+                    trace.append("rpc")
+
+                def start_provider(*_args):
+                    trace.append("listening")
+                    advance("listening")
+
+                provider, rpc = Mock(), Mock()
+                rpc.start.side_effect = start_rpc
+                provider.start.side_effect = start_provider
+
+                def verify_sources(*_args):
+                    # Pin verification itself can use up the remaining allowance.
+                    if trace and trace[-1] in ("rpc", "providerTls", "credential"):
+                        advance(trace[-1])
+                    elif preflight.called and drift is None:
+                        clock.now += pin_seconds
+
+                with patch.dict(main.__globals__, {
+                        "sys": SimpleNamespace(argv=argv, platform="linux"),
+                        "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12,
+                                              statvfs=lambda _: volume),
+                        "time": SimpleNamespace(monotonic=lambda: clock.now, time_ns=lambda: current_wall_ms * 1000000),
+                        "read_manifest": Mock(return_value=(manifest, {})), "binary_pin": Mock(return_value=runtime),
+                        "optional_lstat": Mock(return_value=None),
+                        "verify_sources": verify_sources, "read_fixture_inputs": Mock(return_value=(data, ())),
+                        "checked_stat": Mock(return_value=SimpleNamespace(st_dev=7)),
+                        "capture_buyer_transcript": Mock(return_value=(commands, [b"{}\n"] * 105)),
+                        "bounded_stage": preflight, "checked": read, "save": Mock(),
+                        "provider_sdk_stdout_lines": Mock(return_value=[]),
+                        "ProviderProcess": Mock(return_value=provider), "RpcFixtureProcess": Mock(return_value=rpc),
+                        "provider_plan": Mock(return_value=plan), "offer_refusal_plan": Mock(return_value=rejected),
+                        "exchange": exchange,
+                }), patch.object(Path, "mkdir"), patch.object(Path, "lstat", return_value=SimpleNamespace(
+                        st_dev=7, st_uid=12, st_mode=stat.S_IFDIR | 0o700)):
+                    if drift == "run":
+                        with self.assertRaisesRegex(RuntimeError, "declared buyer boundary"):
+                            main(stages.append)
+                    else:
+                        with self.assertRaises(ValueError):
+                            main(stages.append)
+                    self.assertEqual(stages[-1], expected_stage)
+                    if drift == "run":
+                        self.assertEqual(trace, [*events, "run"])
+                        self.assertEqual(buyer_credentials, [bytearray(32)])
+                    elif drift in events:
+                        self.assertEqual(trace, events[:events.index(drift) + 1])
+                    else:
+                        self.assertEqual(trace, [])
+                    if "listening" in trace:
+                        self.assertEqual(provider.start.call_args.args[1], bytearray(len(b"synthetic")))
+                    if "rpc-pins" in trace:
+                        for peer in (provider, rpc):
+                            peer.dispose.assert_called_once()
+                    preflight.assert_called_once()
+
     def test_funding_window_checks_purchase_expiry_and_attestation_boundaries(self):
         capture = self.harness.__globals__["capture_funding_window"]
         covers_budget = self.harness.__globals__["funding_window_covers_budget"]
@@ -1878,10 +2136,13 @@ class ExchangeTests(unittest.TestCase):
             capture({**window, "issuedAtSeconds": True})
 
     def test_funding_checks_each_partial_submit_write(self):
-        for reason, timing in (("fundingWindowRefused", {"wall_ms": 1003875}),
-                               ("fundingBudgetRefused", {"now": 4.875})):
+        # 5 - 4.999 rounds up. A remaining millisecond cannot cover a
+        # one-millisecond allowance and still leave time before the deadline.
+        for reason, timing, budget_ms in (("fundingWindowRefused", {"wall_ms": 1003875}, 125),
+                                          ("fundingBudgetRefused", {"now": 4.875}, 125),
+                                          ("fundingBudgetRefused", {"now": 4.999}, 1)):
             for chunk, written in ((SUBMIT_COMMAND[:3], 0), (SUBMIT_COMMAND[3:], 3)):
-                with self.subTest(reason=reason, written=written):
+                with self.subTest(reason=reason, written=written, budget_ms=budget_ms):
                     ports, commands, expected = dialogue(4, activate=True)
                     select = ports.select
 
@@ -1893,7 +2154,7 @@ class ExchangeTests(unittest.TestCase):
                         return ready
 
                     with patch.object(ports, "select", side_effect=select_at_limit), self.assertRaises(ValueError):
-                        ports.exchange(self.harness, commands, expected, activate=True)
+                        ports.exchange(self.harness, commands, expected, activate=True, funding_budget_ms=budget_ms)
                     self.assertEqual(ports.steps[0], ("command", chunk))
                     self.assertEqual(ports.report["fundingSubmitBytesWritten"], written)
                     self.assertTrue(ports.report[reason])
