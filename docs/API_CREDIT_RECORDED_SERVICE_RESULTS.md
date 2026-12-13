@@ -90,6 +90,16 @@ observation can supply `responseJson`. Neither field establishes delivery.
 | Backend success with no local response | `source=BACKEND_CACHE`, `cachedResult` present, `responseJson=null` | The client status is `CLIENT_RECONCILIATION_REQUIRED`, even with no retained dispatch intent or uncertainty flag. |
 | Backend success with a matching local response | `source=LOCAL_RESPONSE_AND_BACKEND_CACHE`, both result fields present | The JSON comes from the [local observation](RECOVERY_RESPONSE_PROVENANCE.md). Check `localReconciliationRequired` separately. |
 
+The read-only V6 inspector compares the pending dispatch keys twice at
+opening and checks the selected key against the linked original, intent
+and response. A stable pending intent requires reconciliation. It cannot
+authorize a fresh request or turn a missing local body into a receipt.
+The inspector exposes no submission method and writes no quarantine.
+An existing quarantine or a change in observed history still prevents
+a clean result. If the inspector detects a new inconsistency, it reports
+`PERSISTENCE_UNKNOWN` with `writeAttempted=false`. Opening the writable
+client with a pending dispatch continues to latch grant quarantine.
+
 An inconsistent record can fail inspection entirely. A failed query supplies
 no result. Inspection leaves the grant counters unchanged and grants no
 authority for payment or service dispatch. See the [operator contract](API_CREDIT_OPERATOR_CLI.md#recorded-execution-identity-binding)

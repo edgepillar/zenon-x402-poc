@@ -33,7 +33,7 @@ python3 -I -S -B scripts/test-linux-data.py
 ```
 
 The command checks the V3 capacity plan without running its 108 cases.
-It then runs nine separate JavaScript DATA suites with Node permissions
+It then runs ten separate JavaScript DATA suites with Node permissions
 enabled and SQLite and native add-ons disabled. The final Python exchange
 uses simulated processes and storage. Linux in the suite name identifies
 the target flow. The summary reports the actual platform and runtimes.
@@ -43,6 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 46 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
+| Paired payer and provider history | 6 |
 | Buyer response provenance | 40 |
 | Budget | 29 |
 | Signer history | 37 |
@@ -163,7 +164,7 @@ can also read its selected test file and the summary reporter.
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
-| Payer history and recovery | 5 | 114 |
+| Payer history and recovery | 5 | 117 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 163 |
 | Service ledger, provider admission and execution recovery | 4 | 96 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
@@ -176,7 +177,7 @@ The command checks each Node summary against its file name and minimum
 count. An extra pass in one file cannot offset a missing case in another.
 The total includes nested cases. Failed, skipped, cancelled or pending
 tests prevent a success report. The `RECOVERY_CONTRACTS_DATA` total
-excludes the nine DATA suites and the simulated exchange above. The
+excludes the ten DATA suites and the simulated exchange above. The
 selection does not run a verifier binary, open a database or establish
 restart behavior.
 
@@ -266,7 +267,7 @@ bash scripts/test-offline-integration.sh linux-behavior
 The first command prints the selected Git tree ID. Each DATA command
 checks the checkout before and after its run and releases one summary on
 success. The integration selection runs the simulated exchange with
-recovery. The Linux behavior selection covers the nine JavaScript suites.
+recovery. The Linux behavior selection covers the ten JavaScript suites.
 This runs the exchange once across both groups. The direct Python commands
 above keep their original grouping.
 
@@ -944,13 +945,16 @@ when the local response is missing. A revoked grant can still describe an
 earlier result. Service authority and chain inclusion remain unverified.
 The two stores still have separate read transactions.
 
-The standalone DATA check in
-`qualification/api-credit-recorded-funding.behavior.mjs` runs the receipt
-and funding reads on one provider handle with in-memory file and database
-ports. It checks a match, a missing local response, a different amount and
-a revision change between reads. Run this file directly with Node and
-SQLite disabled. The Node test runner adds fields to promises that the
-operator contract rejects. This check provides no native storage evidence.
+The [paired history suite](../qualification/api-credit-recorded-funding.behavior.mjs)
+runs both stores over memory ports. It writes originals, intents and any
+observed responses through the V6 payer store before opening the read-only
+client. The provider reads the receipt and funding on one handle.
+The suite retrieves a matching result, a result without a local response
+and the first result after 100 requests have consumed the grant. It
+withholds output for a different amount, a changed provider revision or
+a payer response that disappears between reads. The offline driver runs
+the suite with Node's SQLite support disabled. Grant activation, proof
+verification and transport remain declared. No physical store is opened.
 
 Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete

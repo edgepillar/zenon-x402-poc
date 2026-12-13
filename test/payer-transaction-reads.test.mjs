@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createServiceCreditCustodiedRequestOwnerV6 } from '../src/service-credit-custodied-request-owner.js';
 import {
-  createServiceCreditCustodiedHttpClientV5, createServiceCreditCustodiedHttpClientV6,
+  createServiceCreditCustodiedHistoryOwnerV6, createServiceCreditCustodiedRequestOwnerV6,
+} from '../src/service-credit-custodied-request-owner.js';
+import {
+  createServiceCreditCustodiedHistoryClientV6, createServiceCreditCustodiedHttpClientV5,
+  createServiceCreditCustodiedHttpClientV6,
 } from '../src/service-credit-custodied-http-client.js';
 import {
   createApiCreditRecordedServiceResultApplication, validateApiCreditRecordedResponseBinding,
@@ -376,6 +379,94 @@ test('V6 withholds a previously observed response that disappears on the next re
     assert.throws(() => reader.readOriginalRecoveryState(serviceKey), custodyUnknown);
     assert.equal(reader.snapshot().client.owner.counts.dispatchCalls, 0);
   } finally { await assert.rejects(reader.close(), childUnknown); }
+});
+
+test('V6 inspection reports pending dispatches without taking write authority', async () => {
+  const { clients, trace } = await fixture();
+  const { rows } = populateHistory(config, 4, 2);
+  rows.original_response_observations.shift();
+  const before = structuredClone(rows);
+  const reader = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(config));
+  try {
+    assert.equal('submitOriginal' in reader, false);
+    const state = reader.readOriginalRecoveryState(serviceKey);
+    assert.equal(state.dispatchStatus, 'POSSIBLY_ATTEMPTED');
+    assert.equal(state.responseStatus, 'NOT_OBSERVED');
+    assert.equal(state.uncertainty.submission, true);
+    assert.equal(state.authority, 'NONE');
+    assert.equal(reader.readOriginalRecoveryKeys().uncertainty.submission, true);
+    assert.throws(() => reader.readOriginal({ ...serviceKey, requestId: 'absent' }), custodyUnknown);
+    const { counts, custodyQuarantine } = reader.snapshot().client.owner;
+    assert.equal(custodyQuarantine.status, 'NOT_RECORDED');
+    assert.equal(custodyQuarantine.writeAttempted, false);
+    assert.equal(counts.quarantineWrites + counts.dispatchCalls, 0);
+  } finally { await reader.close(); }
+  assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+  assert.deepEqual(rows, before);
+
+  const writer = clients.openServiceCreditCustodiedSqliteHttpClientV6(clientOptions(config));
+  try {
+    const { counts, uncertainty } = writer.snapshot().client.owner;
+    assert.equal(uncertainty.custody, true);
+    assert.equal(counts.quarantineReadbackConfirmations, 1);
+    assert.equal(counts.dispatchCalls, 0);
+    assert.throws(() => writer.readOriginal({ ...serviceKey, requestId: 'absent' }), custodyUnknown);
+  } finally { await assert.rejects(writer.close(), childUnknown); }
+  assert.equal(rows.original_custody_quarantines.length, 1);
+
+  const reopened = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(config));
+  try {
+    assert.equal(reopened.readOriginalRecoveryState(serviceKey).uncertainty.custody, true);
+    assert.equal(reopened.snapshot().client.owner.counts.quarantineWrites, 0);
+  } finally { await assert.rejects(reopened.close(), childUnknown); }
+});
+
+test('V6 inspection withholds a response added after the pending list was witnessed', async () => {
+  const { clients, trace } = await fixture();
+  const { rows } = populateHistory(config, 4, 2);
+  const missing = rows.original_response_observations.shift();
+  const reader = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(config));
+  try {
+    rows.original_response_observations.unshift(missing);
+    assert.throws(() => reader.readOriginalRecoveryState(serviceKey), custodyUnknown);
+    assert.equal(reader.snapshot().client.owner.counts.quarantineWrites, 0);
+    assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+  } finally { await assert.rejects(reader.close(), childUnknown); }
+});
+
+test('V6 history refuses a changed pending key even at the same count', async () => {
+  const { readOnly } = await fixture();
+  const { rows } = populateHistory(config, 4, 2);
+  rows.original_response_observations.shift();
+  const reader = readOnly(config);
+  try {
+    const store = Object.create(reader);
+    for (const name of ['load', 'getOriginalRequestCustodyQuarantine']) {
+      Object.defineProperty(store, name, { value: reader[name].bind(reader) });
+    }
+    let reads = 0;
+    Object.defineProperty(store, 'listUnobservedOriginalDispatchKeys', {
+      value(scope) {
+        if (++reads % 2 === 1) return reader.listUnobservedOriginalDispatchKeys(scope);
+        return Object.freeze([Object.freeze({ grantId: scope.grantId, requestId: 'other' })]);
+      },
+    });
+    const options = { store, fundingResourceUrl: resourceUrl, custodyPolicy: policy, selectedGrantId: serviceKey.grantId };
+    const owner = createServiceCreditCustodiedHistoryOwnerV6(options);
+    assert.equal('submitOriginal' in owner, false);
+    assert.equal(owner.snapshot().uncertainty.custody, true);
+    assert.equal(owner.snapshot().counts.quarantineWrites, 0);
+    await assert.rejects(owner.close(), { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_CLOSE_FAILED' });
+
+    const client = createServiceCreditCustodiedHistoryClientV6({
+      ...options, deadlineMs: 1000, requestImpl() { assert.fail('unexpected dispatch'); },
+    });
+    assert.equal('submitOriginal' in client, false);
+    assert.equal(client.snapshot().owner.uncertainty.custody, true);
+    assert.equal(client.snapshot().owner.counts.quarantineWrites, 0);
+    await assert.rejects(client.close(), { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_CLOSE_FAILED' });
+    assert.equal(reads, 4);
+  } finally { reader.close(); }
 });
 
 test('V6 grant quarantine cannot return an ordinary miss for a new request', async () => {

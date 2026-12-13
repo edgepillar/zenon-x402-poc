@@ -9,6 +9,7 @@ import {
   createServiceCreditCustodiedRequestOwnerV4,
   createServiceCreditCustodiedRequestOwnerV5,
   createServiceCreditCustodiedRequestOwnerV6,
+  createServiceCreditCustodiedHistoryOwnerV6,
 } from './service-credit-custodied-request-owner.js';
 import {
   createServiceCreditHttpExecuteDispatch,
@@ -118,10 +119,14 @@ export function createServiceCreditCustodiedHttpClientV6(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
   return createClient(configuration, 6);
 }
-function createClient(configuration, version) {
+export function createServiceCreditCustodiedHistoryClientV6(configuration) {
+  if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
+  return createClient(configuration, 6, true);
+}
+function createClient(configuration, version, inspectionOnly = false) {
   const dispatchIntentEnabled = version >= 3;
   const responseObservationEnabled = version >= 5;
-  const createOwner = OWNER_FACTORY[version];
+  const createOwner = inspectionOnly ? createServiceCreditCustodiedHistoryOwnerV6 : OWNER_FACTORY[version];
   let config, policy, selectedKey, owner;
   try {
     config = exact(configuration, CONFIG_FIELDS);
@@ -149,7 +154,7 @@ function createClient(configuration, version) {
   const deadlineMs = config.deadlineMs;
   const selectedGrantId = selectedKey.grantId;
   const serviceResourceUrl = policy.serviceResourceUrl;
-  const OWNER_SUBMIT = owner.submitOriginal;
+  const OWNER_SUBMIT = inspectionOnly ? null : owner.submitOriginal;
   const OWNER_READ = owner.readOriginal;
   const OWNER_READ_RECOVERY_STATE = owner.readOriginalRecoveryState;
   const OWNER_READ_RECOVERY_KEYS = dispatchIntentEnabled ? owner.readOriginalRecoveryKeys : null;
@@ -288,7 +293,7 @@ function createClient(configuration, version) {
   }
 
   return FREEZE({
-    submitOriginal: FREEZE(submitOriginal),
+    ...(inspectionOnly ? {} : { submitOriginal: FREEZE(submitOriginal) }),
     readOriginal: FREEZE(readOriginal),
     readOriginalRecoveryState: FREEZE(readOriginalRecoveryState),
     ...(dispatchIntentEnabled ? { readOriginalRecoveryKeys: OWNER_READ_RECOVERY_KEYS } : {}),

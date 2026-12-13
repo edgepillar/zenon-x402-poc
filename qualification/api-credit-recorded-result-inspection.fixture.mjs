@@ -38,6 +38,39 @@ export function providerHistory(purchase, packet) {
   sourceSettlementId: 'settlement.synthetic', transactionId: 'zenontx:' + packet.transactionHash, evidenceState: 'MOMENTUM_INCLUDED',
  } };
 }
+// Build one completed execution per retained request. A full grant must
+// also be readable as a complete provider ledger, including the other 99.
+function executionHistory(model, key) {
+  const policy = F({ policyId: 'inspection.execution.fixture', policyVersion: 1, maxDurationMs: 100 });
+  const requests = model.exportState().requests;
+  let state = createServiceCreditExecutionContract({
+    ledgerId: 'inspection.execution.fixture', policy, capacity: requests.length,
+  });
+  let selected;
+  for (const row of requests) {
+    const request = {};
+    for (const name of ['modelVersion', 'grantId', 'requestId', 'requestDigest', 'method', 'routeId',
+      'canonicalBodyDigest', 'selectedContentType', 'maxCostUnits', 'costUnits']) request[name] = row[name];
+    const prepared = prepareServiceCreditExecution({
+      state, request, policy, selectedDurationMs: 100, wallClockStartMs: 0,
+    });
+    const { executionId } = prepared.execution;
+    const fenced = fenceServiceCreditExecution({
+      state: prepared.state, executionId, wallClockNowMs: 1,
+    }).fenceTransitionCandidate;
+    const resultCommitment = 'sha256:' + createHash('sha256')
+      .update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(row.cachedResult)).digest('hex');
+    const completed = completeServiceCreditExecution({
+      state: fenced.state, executionId, resultCommitment, wallClockNowMs: 2,
+    });
+    assert.equal(completed.winner, 'SUCCEEDED');
+    if (row.grantId === key.grantId && row.requestId === key.requestId) selected = completed.execution;
+    state = completed.state;
+  }
+  assert.ok(selected);
+  return { execution: selected, executionState: state };
+}
+
 export async function resultInspectionFixture(options={}){
  const setup=recordedResultFixture({requestBudget:100,providerHistory(purchase,packet){
   const history=providerHistory(purchase,packet);
@@ -60,19 +93,8 @@ export async function resultInspectionFixture(options={}){
  const r={raw,text:canonicalJson(raw),input,key,packet,model,originalCounts,local,backendHandle:{},trace:[],localClosed:false,readerClosed:false,
   epochCurrent:true,backendClosed:false,payerCloseCalls:0,backendCloseCalls:0,backendReads:0,localReads:0,checkpointReads:0,ownerReads:0,now:0n,timers:[],writes:[],channelClosed:false,channelCloses:0};
  const checkpoint=restoreOriginalPaymentCheckpoint(packet.serializedCheckpoint,packet.expectedPins);
- const ledgerRequest=model.getRequest(key),executionRequest={};
- for(const name of ['modelVersion','grantId','requestId','requestDigest','method','routeId','canonicalBodyDigest','selectedContentType','maxCostUnits','costUnits'])executionRequest[name]=ledgerRequest[name];
- // Real pure execution-contract transitions over declared memory DATA only.
- // The result commitment uses the existing store's v1 DATA byte contract.
- // This remains a declared memory fixture, not a SQL read/checksum proof.
- const policy=F({policyId:'inspection.execution.fixture',policyVersion:1,maxDurationMs:100});
- const empty=createServiceCreditExecutionContract({ledgerId:'inspection.execution.fixture',policy,capacity:1});
- const prepared=prepareServiceCreditExecution({state:empty,request:executionRequest,policy,selectedDurationMs:100,wallClockStartMs:0});
- const fenced=fenceServiceCreditExecution({state:prepared.state,executionId:prepared.execution.executionId,wallClockNowMs:1}).fenceTransitionCandidate;
- const resultCommitment='sha256:'+createHash('sha256').update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(ledgerRequest.cachedResult)).digest('hex');
- const completed=completeServiceCreditExecution({state:fenced.state,executionId:fenced.execution.executionId,resultCommitment,wallClockNowMs:2});
- assert.equal(completed.winner,'SUCCEEDED');r.execution=completed.execution;
- r.executionState=completed.state;
+ Object.assign(r, executionHistory(model, key));
+ r.history = Array.from(setup.records.values());
  r.outcome=()=>{
   const request=model.getRequest(key),status=options.backendStatus??'CACHED_SUCCESS';
   return F({status,revision:7,originalRequest:request,execution:r.execution,cachedResult:status==='CACHED_SUCCESS'?request.cachedResult:null,
@@ -85,7 +107,7 @@ export async function resultInspectionFixture(options={}){
   openBackend:F(()=>{r.trace.push('backend-open');return r.backendHandle;}),
   openPayer:F((manifest,backend)=>{
    assert.equal(backend,r.backendHandle);r.trace.push('payer-open');
-   const localClient=F({
+   const localClient=options.openLocal ? options.openLocal(manifest) : F({
     readOriginalRecoveryState:F(given=>{assert.deepEqual(given,key);r.localReads++;if(!r.epochCurrent||r.localClosed)throw Error('declared stale owner');
      if(options.readLocal)return options.readLocal(r);return options.absentOriginal?null:r.local;}),
     readOriginal:F(()=>r.local.original),readOriginalRecoveryKeys:F(()=>F([key])),

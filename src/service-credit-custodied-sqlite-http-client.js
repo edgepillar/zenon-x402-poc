@@ -20,6 +20,7 @@ import {
   createServiceCreditCustodiedHttpClientV4,
   createServiceCreditCustodiedHttpClientV5,
   createServiceCreditCustodiedHttpClientV6,
+  createServiceCreditCustodiedHistoryClientV6,
 } from './service-credit-custodied-http-client.js';
 import {
   snapshotOriginalServiceRequestCustodyPolicy,
@@ -61,6 +62,7 @@ const CREATE_CLIENT_V3 = createServiceCreditCustodiedHttpClientV3;
 const CREATE_CLIENT_V4 = createServiceCreditCustodiedHttpClientV4;
 const CREATE_CLIENT_V5 = createServiceCreditCustodiedHttpClientV5;
 const CREATE_CLIENT_V6 = createServiceCreditCustodiedHttpClientV6;
+const CREATE_HISTORY_V6 = createServiceCreditCustodiedHistoryClientV6;
 const POLICY = snapshotOriginalServiceRequestCustodyPolicy;
 const KEY = snapshotOriginalServiceRequestCustodyKey;
 const NATIVE_CLOSE_BOUNDARY = createNativeGuardedStoreCloseBoundary;
@@ -296,7 +298,7 @@ function openOwnedClient(configuration, dispatchIntentEnabled, persistentCustody
 
 function composeOwned(slot, input, policy, selectedGrantId, dispatchIntentEnabled, persistentCustody,
   responseObservationEnabled, originalPaymentCheckpointEnabled, inspectionOnly) {
-  let child = (originalPaymentCheckpointEnabled ? CREATE_CLIENT_V6
+  let child = (inspectionOnly ? CREATE_HISTORY_V6 : originalPaymentCheckpointEnabled ? CREATE_CLIENT_V6
     : responseObservationEnabled ? CREATE_CLIENT_V5 : persistentCustody ? CREATE_CLIENT_V4
     : dispatchIntentEnabled ? CREATE_CLIENT_V3 : CREATE_CLIENT)({
     store: slot.store,
@@ -306,7 +308,7 @@ function composeOwned(slot, input, policy, selectedGrantId, dispatchIntentEnable
     requestImpl: input.requestImpl,
     deadlineMs: input.deadlineMs,
   });
-  const CHILD_SUBMIT = child.submitOriginal;
+  const CHILD_SUBMIT = inspectionOnly ? null : child.submitOriginal;
   const CHILD_READ = child.readOriginal;
   const CHILD_READ_RECOVERY_STATE = child.readOriginalRecoveryState;
   const CHILD_READ_RECOVERY_KEYS = dispatchIntentEnabled ? child.readOriginalRecoveryKeys : null;
