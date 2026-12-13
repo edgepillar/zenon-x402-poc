@@ -144,6 +144,26 @@ replacement envelopes in commit order, each followed by LF, against
 the digest measured at `f2c5f0e4`. The replacement sizes above stayed
 the same.
 
+The `resultHashes` counter measures only the store's SHA-256 commitments
+over cached results. With a single writer, a confirmed read uses the
+fingerprint of the whole row to check previously validated results. A new
+completion still hashes the input and the linked ledger result independently.
+
+| Originals | [Before](https://github.com/edgepillar/zenon-x402-poc/commit/61d693e1e9314469ccb7060f468180236db8ca44) | Confirmed result links |
+| ---: | ---: | ---: |
+| 1 | 2 | 2 |
+| 10 | 155 | 20 |
+| 25 | 950 | 50 |
+| 50 | 3,775 | 100 |
+| 75 | 8,475 | 150 |
+| 100 | 15,050 | 200 |
+
+The issued provider fixture on memory ports produced the same digest of
+all 303 replacement envelopes in order at both revisions. Exact replay
+added no result hashes. The 26,679,842 cumulative replacement bytes
+remained unchanged. This counter excludes row fingerprints, envelope
+checksums and execution IDs. It does not measure SQLite time or disk I/O.
+
 At 100 originals the current value was 1.96 times as large as at 50,
 and the cumulative total was 3.80 times as large. These are logical bytes for one
 synthetic history. The figures cannot predict SQLite page writes, journal
@@ -166,7 +186,7 @@ can also read its selected test file and the summary reporter.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 121 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 167 |
-| Service ledger, provider admission and execution recovery | 4 | 105 |
+| Service ledger, provider admission and execution recovery | 4 | 107 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 75 |
@@ -575,12 +595,20 @@ results without another pricing call. This uses two existing grants and
 sequential transactions. It does not establish overlapping process behavior
 or satisfy the single-grant clean run.
 
-In a separate memory test of 100 distinct results, preparation, fencing and
-completion took 15,050 result hashes, down from 29,900. Each step checks
-all earlier successes. Completion also hashes its input and the new linked
-result independently. The count excludes replay and other kinds of hashes.
-The store still reads and rewrites a single row. SQLite throughput remains
-unmeasured.
+For each update the writer reads the entire current row, including the
+checksum. Only a matching fingerprint and a known canonical layout allow
+it to associate the newly parsed results with the previously validated
+executions. It freezes each successful result before model restoration.
+The restored ledger and any proposed write must supply the same result
+for that exact immutable execution. New executions require independent
+commitments. The temporary map lasts for this transaction only.
+
+In a separate memory test with 100 distinct results, preparation, fencing
+and completion also took 200 result hashes. A peer change, a missing layout
+or a fresh connection requires full validation. A rolled back peer read
+cannot supply links for another transaction. The two-writer test counts
+a fresh check of every earlier distinct result at each change of writer,
+including requests with the same ID on different grants.
 
 After reopening that memory ledger the writer validates the full history
 once. Reading the 100 originals in reverse order takes 100 deferred
@@ -1118,7 +1146,7 @@ excludes initialization, replay and reopen.
 and the revised code produced the same 300 envelope writes. The SHA-256 of
 the concatenated binary SHA-256 digests of those envelopes, in write order,
 was `7cab0c0b1cb06d9d3cb3a1e77f9d648308594f02f155244868f31acba267447d`.
-Both reached revision 301 with 15,050 result hashes, 300 clock calls and
+Both historical runs reached revision 301 with 15,050 result hashes, 300 clock calls and
 100 pricing calls. Both returned an unchanged replay of request 1 and
 reopened the same snapshot through memory ports. The store still parses
 the ledger and rewrites the whole row. These counts do not measure SQLite

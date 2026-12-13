@@ -1229,6 +1229,29 @@ export function committedPreparationExpiry(error) {
   return REFLECT_APPLY(WEAK_MAP_GET, COMMITTED_EXPIRIES, [error]) ?? null;
 }
 
+// Called only after matching the entire canonical row against the last
+// committed fingerprint. That row already bound each success to the frozen
+// execution in the writer view. Take its result from the fresh JSON before
+// model hydration. Neither this map nor any result body survives the transaction.
+function confirmedResultLinks(history, requests) {
+  const links = new WEAK_MAP_CONSTRUCTOR();
+  const executions = history.view.executionState.executions;
+  let index = 0;
+  for (let i = 0; i < requests.length; i++) {
+    const prior = history.requests[i];
+    if (prior.executionId === null) continue; // Legacy request without an execution.
+    const execution = executions[index++];
+    if (execution.terminalClassification !== 'SUCCEEDED') continue;
+    const request = requests[i];
+    if (prior.executionId !== execution.executionId || prior.resultCommitment !== execution.resultCommitment
+        || prior.grantId !== request.grantId || prior.requestId !== request.requestId
+        || prior.requestDigest !== request.requestDigest || request.state !== REQUEST_STATE.SUCCEEDED
+        || request.cachedResult === null) failStore('SERVICE_CREDIT_STORE_CORRUPT');
+    REFLECT_APPLY(WEAK_MAP_SET, links, [execution, OBJECT_FREEZE(request.cachedResult)]);
+  }
+  return links;
+}
+
 function assertDurableCrossLinks(configuration, ledgerState, executionState, verifiedResults = null) {
   if (executionState === null) return;
   if (executionState.capacity > configuration.maxRequests) {
@@ -1280,9 +1303,8 @@ function assertDurableCrossLinks(configuration, ledgerState, executionState, ver
       if (request.state !== REQUEST_STATE.SUCCEEDED || result === null) {
         failStore('SERVICE_CREDIT_STORE_CORRUPT');
       }
-      // An unchanged execution is the exact frozen object from this
-      // transaction's read. Its commitment was checked against that result.
-      // The newly exported ledger still has to supply the same result.
+      // Reuse requires the identical frozen execution and the result from
+      // this read. Check both the restored ledger and any proposed write.
       const verified = verifiedResults === null ? undefined
         : REFLECT_APPLY(WEAK_MAP_GET, verifiedResults, [execution]);
       if (verified !== undefined) {
@@ -2558,17 +2580,17 @@ export class ServiceCreditSqliteStore {
       const collect = !this.#readOnly && !confirmed && (updating || history?.revision !== envelope.revision);
       const requestOffsets = layout?.offsets ?? (collect && envelope.executionState !== null
         ? requestOffsetsFor(envelope.ledgerState) : null);
+      const confirmedLinks = layout === null ? null : confirmedResultLinks(history, envelope.ledgerState.requests);
       if (mode === 'fence' && layout !== null) {
         // Only a committed canonical row with an identical full fingerprint
         // reaches this path. A normal fence changes just the execution. Check
         // every link against the fresh ledger before the clock callback and
         // retain these checks only for this transaction's conditional write.
-        const verifiedResults = new WEAK_MAP_CONSTRUCTOR();
-        assertDurableCrossLinks(this.#configuration, envelope.ledgerState, envelope.executionState, verifiedResults);
+        assertDurableCrossLinks(this.#configuration, envelope.ledgerState, envelope.executionState, confirmedLinks);
         return {
           physicalEnvelope: envelope, physicalEnvelopeJson: text, ledgerStateJson: confirmedLedgerJson,
           executionState: envelope.executionState, recordJson: history.recordJson,
-          verifiedResults, requestOffsets, model: null,
+          verifiedResults: confirmedLinks, requestOffsets, model: null,
         };
       }
       const { model, normalizedState, ledgerStateJson } = this.#hydrateLedgerState(
@@ -2588,7 +2610,7 @@ export class ServiceCreditSqliteStore {
       // Keep links local to this read and its proposed write. A new
       // transaction always starts with an independent history check.
       const updatingHistory = updating && normalizedExecutionState?.executions.length;
-      const verifiedResults = updatingHistory ? new WEAK_MAP_CONSTRUCTOR() : null;
+      const verifiedResults = confirmedLinks ?? (updatingHistory ? new WEAK_MAP_CONSTRUCTOR() : null);
       assertDurableCrossLinks(
         this.#configuration,
         normalizedState,
