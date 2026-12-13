@@ -1,6 +1,5 @@
 // Unexecuted native harness entry: one fixed local HTTPS client per refusal.
 // No SDK/core/SQL/key/signature/nonce/funding capability is imported or exposed.
-import { readSync } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { TextDecoder } from 'node:util';
 import { performance } from 'node:perf_hooks';
@@ -13,7 +12,11 @@ function fail(){throw new TypeError('API_CREDIT_LINUX_NEGATIVE_PROBE_UNKNOWN');}
 try{
  if(process.versions.node!=='24.19.0'||process.platform!=='linux')fail();
  const chunks=[];let total=0;
- for(;;){const b=Buffer.alloc(Math.min(65536,9437185-total)),n=readSync(0,b);if(n===0)break;total+=n;if(total>9437184)fail();chunks.push(b.subarray(0,n));}
+ for await (const chunk of process.stdin) {
+   total += chunk.length;
+   if (total > 9437184) fail();
+   chunks.push(chunk);
+ }
  const input=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks,total)));
  if(input===null||typeof input!=='object'||Object.keys(input).length!==3||input.version!==1
    ||!Object.hasOwn(input,'selection')||!Number.isSafeInteger(input.maximumOpenMs)||input.maximumOpenMs<1||input.maximumOpenMs>120000)fail();
