@@ -8,7 +8,7 @@ import { verifyServiceCreditCapability } from '../src/service-credit-capability.
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { captureApiCreditOfferRefusalAcceptanceSelection } from './api-credit-linux-offer-refusal-contract.mjs';
-import { predictFixtureGrantIdentity, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
+import { predictFixtureGrantIdentity, replaySelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
 
 // The full acceptance codec validates these command frames first. Exact
 // replay and recovery reuse the first service proof without a new signature.
@@ -36,6 +36,7 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
   const { summary } = captureApiCreditOfferRefusalAcceptanceSelection(base);
   const { providerProfile, providerActivation } = base;
   const selected = selectObserverPreparation({ providerProfile, providerActivation, observerPreparation }, scratch, nowEpochSeconds);
+  replaySelectedObserver(selected);
   const buyer = JSON.parse(base.runProfile);
   const purchase = JSON.parse(buyer.purchaseExpectationJson);
   const { authorityRecord, request, envelope } = selected.attestation;
@@ -60,7 +61,8 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
     sha256: createHash('sha256').update(observerPreparation).digest('hex'),
   };
   return { ...summary, observerPreparationPin, predictedGrantId, minimumProviderStateBytes,
-    observerRecordIdentityMatched: true, originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
+    observerRecordIdentityMatched: true, observerCandidateMatched: true,
+    originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
     fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt } };
 }
 

@@ -13,8 +13,11 @@ import { captureVerifiedZenonIssuedFunding, captureZenonFundingResourceConfigura
   createZenonFundingEvidenceActivation, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
-import { createZenonFundingObserverState, deriveZenonFundingObserverStoreRecordKey,
+import { applyZenonFundingInclusionObservation, applyZenonFundingMomentumVersionLineage, applyZenonFundingObserverPage,
+  createZenonFundingObserverState, deriveZenonFundingObserverCandidateDigests, deriveZenonFundingObserverStoreRecordKey,
+  planZenonFundingObserverBackfill, projectZenonFundingObservationCandidate,
   projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
+import { createZenonFundingObservationProducerCore } from '../src/service-credit-zenon-funding-observation-producer-core.js';
 import { EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
 
 const MAX_FIXTURE_BYTES = 256 * 1024;
@@ -149,10 +152,11 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
   const target = deriveZenonFundingObserverTarget({
     offer, challenge, authorityProfile, transactionHash, payer: fundingSelection.holderId, resourceUrl,
   });
-  const { observerRecordId, targetBindingDigest } = createZenonFundingObserverState({
+  const initialState = createZenonFundingObserverState({
     observerPolicy, authorityGeneration, chainProfile, confirmationPolicy, target,
     checkpoint: bootstrapCheckpoint, catchUp: observerCatchUp,
   });
+  const { observerRecordId, targetBindingDigest } = initialState;
   if (request.observerRecordId !== observerRecordId || request.targetBindingDigest !== targetBindingDigest
       || recordKey !== deriveZenonFundingObserverStoreRecordKey(observerRecordId, targetBindingDigest, authority.authorityRecordDigest)) {
     throw new TypeError('FIXTURE_OBSERVER_IDENTITY_MISMATCH');
@@ -171,6 +175,7 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
       busyTimeoutMs: serviceStore.busyTimeoutMs,
       maxStateBytes: projectZenonFundingObserverStoreMaxStateBytes(serviceStore.maxStateBytes) },
     transactionId,
+    initialState,
     authorityProfile,
     sourceBinding: Object.freeze({ sourcePolicyCommitment: authority.sourcePolicyCommitment,
       authorityGeneration, chainProfile, bootstrapCheckpoint }),
@@ -179,6 +184,63 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
     attestationWindow: Object.freeze({ issuedAtSeconds: envelope.issuedAt, validUntilSeconds: envelope.validUntil,
       maximumFutureSkewSeconds: authority.maximumFutureSkewSeconds, maximumInitialAgeSeconds: authority.maximumInitialAgeSeconds }),
   };
+}
+
+// Use the same raw reply admission and ordering as the native producer.
+// This port projects observer transitions in memory and owns no outbox.
+export function replaySelectedObserver(selection) {
+  let state = selection.initialState;
+  const { request, observerRevision, outboxRevision } = selection.attestation;
+  const store = Object.freeze({
+    load() {
+      return { state, recordKey: selection.database.expectedRecordKey,
+        authorityRecordDigest: request.authorityRecordDigest, outbox: { status: 'NONE' } };
+    },
+    admitMomentumVersionLineage(input) {
+      return advance(applyZenonFundingMomentumVersionLineage({ state, ...input }));
+    },
+    planBackfill({ expectedRevision, frontier }) {
+      return advance(planZenonFundingObserverBackfill({ state, expectedRevision, ...context(), source: {
+        status: 'AVAILABLE', frontier, checkpointHash: frontier.height < state.checkpoint.height ? null : state.checkpoint.hash,
+      } }));
+    },
+    applyPage({ expectedRevision, plan, momentums }) {
+      return advance(applyZenonFundingObserverPage({ state, expectedRevision, plan: structuredClone(plan), page: {
+        pageVersion: 1, ...context(), planId: plan.planId, startCheckpoint: structuredClone(plan.startCheckpoint),
+        frontier: structuredClone(plan.frontier), entries: momentums,
+      } }));
+    },
+    applyInclusion({ expectedRevision, target, observation }) {
+      requireThat(canonicalJson(target) === canonicalJson(state.target));
+      return advance(applyZenonFundingInclusionObservation({ state, expectedRevision, ...context(), observation }));
+    },
+  });
+  function context() {
+    const { observerRecordId, targetBindingDigest, authorityGeneration, chainProfile } = state;
+    return { observerRecordId, targetBindingDigest, authorityGeneration: structuredClone(authorityGeneration),
+      chainProfile: structuredClone(chainProfile) };
+  }
+  function advance(outcome) {
+    state = outcome.state;
+    return outcome;
+  }
+  const producer = createZenonFundingObservationProducerCore(Object.freeze({
+    fundingObserverStore: store, authorityRecord: selection.database.authorityRecord, sourceBinding: selection.sourceBinding,
+    limits: Object.freeze({ maximumReplyBytes: MAX_FIXTURE_BYTES, maximumContentHeaders: 1024 }),
+  }), selected => selected === store ? store : null);
+  for (const observation of selection.observations) {
+    requireThat(producer.apply({ ...observation, sourceBinding: selection.sourceBinding }).status === 'APPLIED');
+  }
+  const candidate = projectZenonFundingObservationCandidate(state);
+  const inclusion = request.unsignedFundingEvidence.inclusionEvidence;
+  requireThat(candidate !== null && state.revision === observerRevision && outboxRevision === 1);
+  const { audienceDigest, candidateDigest } = deriveZenonFundingObserverCandidateDigests(state.target, candidate);
+  if (request.audienceDigest !== audienceDigest || request.candidateDigest !== candidateDigest
+      || request.inclusionAuthorizationId !== candidate.inclusionAuthorizationId
+      || inclusion.momentumHeight !== candidate.inclusion.momentumHeight || inclusion.momentumHash !== candidate.inclusion.momentumHash
+      || inclusion.observedConfirmations !== candidate.firstThreshold.confirmations) {
+    throw new TypeError('FIXTURE_OBSERVER_CANDIDATE_MISMATCH');
+  }
 }
 
 // The fixed CLI is the only caller supplying native ports. An unknown attempt
