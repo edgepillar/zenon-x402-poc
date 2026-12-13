@@ -132,7 +132,7 @@ alone would still pass the same JSON values to the store.
 python3 -I -S -B scripts/test-linux-data.py --recovery-contracts
 ```
 
-This selection runs 22 files in separate Node processes so their in-memory
+This selection runs 23 files in separate Node processes so their in-memory
 file and database hooks cannot affect another suite. It uses the same
 capacity plan and Node restrictions as the default command. Each process
 can also read its selected test file and the summary reporter.
@@ -143,6 +143,7 @@ can also read its selected test file and the summary reporter.
 | Payer history and recovery | 5 | 114 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 161 |
 | Service ledger, provider admission and execution recovery | 4 | 75 |
+| Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 23 |
 | Funding intake, spending and buyer outcomes | 3 | 56 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
@@ -157,8 +158,12 @@ restart behavior.
 
 The model suites restore stored requests, check exact replay with pricing
 and clock callbacks armed, and keep ambiguous outcomes on hold after an
-invalid reconciliation. They use in-memory fixtures. The process-based
-execution contract suite remains outside this selection.
+invalid reconciliation. The execution contract cases check the serialized
+history of 100 requests and their replays, recovery at capacity, and
+transitions across shared histories. The full test entry in
+`test/service-credit-execution-contract.test.js` imports these same 38 cases
+and adds a child-process test. The offline driver runs the 38 cases directly
+without granting child-process access to Node.
 
 Run `python3 -I -S -B test/linux-data-receipts.test.py` separately to
 check how the driver handles incomplete or inconsistent summaries.

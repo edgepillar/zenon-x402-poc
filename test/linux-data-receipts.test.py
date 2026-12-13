@@ -147,6 +147,18 @@ class ReceiptTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate(path, dict(result, counts=dict(counts, tests=minimum - 1, passed=minimum - 1)))
 
+    def test_execution_history_requires_the_standalone_cases_without_child_access(self):
+        suite = "qualification/service-credit-execution-contract.cases.mjs"
+        self.assertEqual(CHECKS["RECOVERY"][suite], 38)
+        self.assertNotIn("test/service-credit-execution-contract.test.js", CHECKS["RECOVERY"])
+        run = Mock(side_effect=recovery_receipts())
+        group = CHECKS["run_group"]
+        with patch.dict(group.__globals__, {"receipt": run}):
+            group(True, False)
+        command, = [call.args[0] for call in run.call_args_list if call.args[0][-1] == suite]
+        self.assertIn("--permission", command)
+        self.assertNotIn("--allow-child-process", command)
+
     def test_recovery_runs_each_selected_file_once_and_withholds_partial_results(self):
         main, suites = CHECKS["main"], CHECKS["RECOVERY"]
         results = [plan(), *recovery_receipts()]
