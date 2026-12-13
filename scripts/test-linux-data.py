@@ -22,7 +22,7 @@ RECOVERY = {
     "test/payer-v6-funding-continuity.test.mjs": 9,
     "test/payer-v6-custody-history.test.mjs": 24,
     "test/service-credit-sqlite-read-only-ownership.test.mjs": 26,
-    "test/service-credit-ledger-writes.test.mjs": 22,
+    "test/service-credit-ledger-writes.test.mjs": 23,
     "test/issued-provider-ledger-admission.test.mjs": 3,
     "test/service-credit-execution-recovery.test.mjs": 23,
     "test/service-credit-execution-preparation-transaction.test.mjs": 8,

@@ -833,12 +833,9 @@ function publicEnvelopeFor(revision, state, stateJson = canonicalJson(state)) {
   });
 }
 
-// An update reads and then replaces one physical envelope. Only the
-// contract's deeply frozen execution records can be shared across those
-// states. A sorted insertion can move a record, and a fence transition
-// can change one without changing its ID. Reuse only the same object.
-function encodeExecutionState(state, recordJson) {
-  if (state === null || recordJson === null) return canonicalJson(state);
+// Keep the same canonical object and array order when a transaction
+// can reuse individual rows. Other fields always use the full encoder.
+function encodeStateRows(state, field, encodeRow) {
   const names = OBJECT_KEYS(state);
   REFLECT_APPLY(ARRAY_SORT, names, []);
   let text = '{';
@@ -846,24 +843,48 @@ function encodeExecutionState(state, recordJson) {
     const name = names[index];
     if (index > 0) text += ',';
     text += JSON_STRINGIFY(name) + ':';
-    if (name !== 'executions') {
+    if (name !== field) {
       text += canonicalJson(state[name]);
       continue;
     }
+    const rows = state[name];
     text += '[';
-    for (let i = 0; i < state.executions.length; i += 1) {
+    for (let i = 0; i < rows.length; i += 1) {
       if (i > 0) text += ',';
-      const record = state.executions[i];
-      let encoded = REFLECT_APPLY(WEAK_MAP_GET, recordJson, [record]);
-      if (encoded === undefined) {
-        encoded = canonicalJson(record);
-        REFLECT_APPLY(WEAK_MAP_SET, recordJson, [record, encoded]);
-      }
-      text += encoded;
+      text += encodeRow(rows[i], i);
     }
     text += ']';
   }
   return text + '}';
+}
+
+// Execution records are deeply frozen. Reuse only the same object.
+function encodeExecutionState(state, recordJson) {
+  if (state === null || recordJson === null) return canonicalJson(state);
+  return encodeStateRows(state, 'executions', record => {
+    let encoded = REFLECT_APPLY(WEAK_MAP_GET, recordJson, [record]);
+    if (encoded === undefined) {
+      encoded = canonicalJson(record);
+      REFLECT_APPLY(WEAK_MAP_SET, recordJson, [record, encoded]);
+    }
+    return encoded;
+  });
+}
+
+// Each model export creates detached request objects. Match in sorted
+// order, then compare the entire request including state and cached result.
+// IDs, charge digests and array positions alone cannot establish equality.
+function encodeLedgerUpdate(state, previous) {
+  if (previous.requestJson === null) return canonicalJson(state);
+  const prior = previous.physicalEnvelope.ledgerState.requests;
+  let index = 0;
+  return encodeStateRows(state, 'requests', request => {
+    while (index < prior.length && requestSortsBefore(prior[index], request)) index++;
+    if (index < prior.length && isDeepStrictEqual(prior[index], request)) {
+      return previous.requestJson[index++];
+    }
+    return canonicalJson(request);
+  });
 }
 
 function physicalEnvelopeFor(revision, ledgerState, ledgerStateJson, executionState, recordJson = null) {
@@ -1178,7 +1199,7 @@ function receipt(value) {
   return frozenSnapshot(value);
 }
 
-function serializeLedgerState(configuration, state, stateJson) {
+function serializeLedgerState(configuration, state, stateJson, requestJson = null) {
   if (
     !exactKeys(state, ['schemaVersion', 'modelVersion', 'offers', 'grants', 'requests'])
     || !Array.isArray(state.offers)
@@ -1194,7 +1215,14 @@ function serializeLedgerState(configuration, state, stateJson) {
   ) {
     failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
   }
-  const text = stateJson ?? canonicalJson(state);
+  // Record the exact strings used for this read. They become eligible for
+  // reuse only after hydration and the complete envelope check succeed.
+  const text = stateJson ?? (requestJson === null ? canonicalJson(state)
+    : encodeStateRows(state, 'requests', (request, index) => {
+      const encoded = canonicalJson(request);
+      requestJson[index] = encoded;
+      return encoded;
+    }));
   if (Buffer.byteLength(text) > configuration.maxStateBytes) {
     failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
   }
@@ -2197,7 +2225,7 @@ export class ServiceCreditSqliteStore {
     const sameLedger = ledgerState === physicalEnvelope.ledgerState;
     let ledgerStateJson = previous.ledgerStateJson;
     if (!sameLedger) {
-      ledgerStateJson = this.#persistableStateJson(ledgerState, candidateLedgerJson);
+      ledgerStateJson = this.#persistableStateJson(ledgerState, candidateLedgerJson, previous);
       serializeLedgerState(this.#configuration, ledgerState, ledgerStateJson);
     }
     if (!sameLedger || executionState !== physicalEnvelope.executionState) {
@@ -2348,7 +2376,8 @@ export class ServiceCreditSqliteStore {
       ) {
         failStore('SERVICE_CREDIT_STORE_CORRUPT');
       }
-      const { model, normalizedState, ledgerStateJson } = this.#hydrateLedgerState(envelope.ledgerState, now);
+      const requestJson = mode === 'update' && envelope.executionState !== null ? OBJECT_CREATE(null) : null;
+      const { model, normalizedState, ledgerStateJson } = this.#hydrateLedgerState(envelope.ledgerState, now, requestJson);
       let normalizedExecutionState = null;
       if (envelope.executionState !== null) {
         normalizedExecutionState = invokeExecutionContract(
@@ -2403,6 +2432,7 @@ export class ServiceCreditSqliteStore {
         executionState: normalizedExecutionState,
         verifiedResults,
         recordJson,
+        requestJson,
         physicalEnvelope: normalizedEnvelope,
         physicalEnvelopeJson,
         model,
@@ -2475,7 +2505,7 @@ export class ServiceCreditSqliteStore {
     return text;
   }
 
-  #hydrateLedgerState(state, now = () => this.#invokeTrustedCallback(this.#configuration.now, [])) {
+  #hydrateLedgerState(state, now = () => this.#invokeTrustedCallback(this.#configuration.now, []), requestJson = null) {
     if (
       !isPlainObject(state)
       || !Object.hasOwn(state, 'schemaVersion')
@@ -2498,7 +2528,7 @@ export class ServiceCreditSqliteStore {
     ) {
       failStore('SERVICE_CREDIT_STORE_CORRUPT');
     }
-    const ledgerStateJson = serializeLedgerState(this.#configuration, state);
+    const ledgerStateJson = serializeLedgerState(this.#configuration, state, undefined, requestJson);
     let model;
     try {
       model = InMemoryServiceCreditModel.fromState({
@@ -2656,13 +2686,13 @@ export class ServiceCreditSqliteStore {
     }
   }
 
-  #persistableStateJson(state, stateJson) {
+  #persistableStateJson(state, stateJson, previous) {
     try {
       const recovered = InMemoryServiceCreditModel.fromState({
         deriveCost: this.#configuration.deriveCost,
         now: this.#configuration.now,
       }, state);
-      const text = stateJson ?? canonicalJson(state);
+      const text = stateJson ?? encodeLedgerUpdate(state, previous);
       if (!sameLedgerState(state, recovered.exportState(), text)) {
         failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
       }

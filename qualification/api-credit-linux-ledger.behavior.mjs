@@ -234,9 +234,9 @@ async function freshLedger() {
   const { serviceStore, offer, service: { execute, selectedDurationMs }, executionSetup } =
     bindIssuedProviderOperatorBootstrap(bootstrap, null, null, F(() => 2_000_000_000_000), null);
   const writes = [], row = {}, samples = [];
-  let atRead = 0, recordEncodings = 0;
+  let atRead = 0, recordEncodings = 0, requestsAtRead = 0, requestEncodings = 0;
   const trace = useDatabase({ readOnly: false, compoundWrites: true, row,
-    onRead() { atRead = encodings.records; },
+    onRead() { atRead = encodings.records; requestsAtRead = encodings.requests; },
   });
   // Count only the new UTF-8 envelope at each changed commit. Exclude the
   // initial row, reads and the previous value used for comparison.
@@ -246,7 +246,8 @@ async function freshLedger() {
     assert.equal(envelope.revision, writes.length);
     assert.equal(envelope.ledgerState.requests.length, originals);
     assert.equal(envelope.executionState.executions.length, originals);
-    samples.push({ originals, writes: writes.length, envelopeBytes: Buffer.byteLength(row.envelope), cumulativeBytes, recordEncodings });
+    samples.push({ originals, writes: writes.length, envelopeBytes: Buffer.byteLength(row.envelope),
+      cumulativeBytes, recordEncodings, requestEncodings });
   }
   const store = Store.openExisting({ ...configuration('linux-fresh', 646n), now: serviceStore.now,
     deriveCost: serviceStore.deriveCost, maxRequests: serviceStore.maxRequests,
@@ -254,6 +255,7 @@ async function freshLedger() {
       afterCommit({ operation, changed }) {
         if (!changed) return;
         recordEncodings += encodings.records - atRead;
+        requestEncodings += encodings.requests - requestsAtRead;
         writes.push(operation);
         cumulativeBytes += Buffer.byteLength(row.envelope);
       },
@@ -313,6 +315,7 @@ async function freshLedger() {
     assert.equal(final.envelopeBytes, Buffer.byteLength(row.envelope));
     assert.equal(final.cumulativeBytes, cumulativeBytes);
     assert.equal(final.recordEncodings, 15_350);
+    assert.equal(final.requestEncodings, 15_250);
     return { input, expectedExecution, codes, samples, payer, before: canonicalJson(ledger), execution: canonicalJson(execution) };
   } finally { store.close(); }
 }
