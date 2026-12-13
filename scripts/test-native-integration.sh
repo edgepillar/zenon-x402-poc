@@ -223,11 +223,15 @@ case ${1:-} in
     run_required_recovery_contracts
     ;;
   demos)
-    [[ $# == 1 ]] || usage
+    entries=(demo:service-credit-durable-loopback pilot:service-credit-durable-local-load)
+    if [[ $# == 1 ]]; then
+      entries=(demo demo:service-credit demo:service-credit-loopback "${entries[@]}" benchmark:service-credit-local)
+    elif [[ $# != 2 || $2 != --durable-only ]]; then
+      printf '%s\n' 'Usage: bash scripts/test-native-integration.sh demos [--durable-only]' >&2
+      exit 2
+    fi
     status=0
-    for entry in demo demo:service-credit demo:service-credit-loopback \
-      demo:service-credit-durable-loopback pilot:service-credit-durable-local-load \
-      benchmark:service-credit-local; do
+    for entry in "${entries[@]}"; do
       if ! run_required_demo "$entry"; then status=1; fi
     done
     exit "$status"

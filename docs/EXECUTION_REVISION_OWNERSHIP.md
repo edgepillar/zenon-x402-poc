@@ -122,6 +122,15 @@ outside that hosted selection. No installation, SDK, socket, signature, nonce,
 actual PREPARE, payment, native reopening or process interruption is authorized
 by this source candidate.
 
+For a separately authorized check of the two durable entry points, use
+`bash scripts/test-native-integration.sh demos --durable-only`. It runs
+`demo:service-credit-durable-loopback` and then
+`pilot:service-credit-durable-local-load` once each. Both must exit zero
+and emit their own exact success line. A failure in the first entry still
+allows the second to report its result and fails the overall check.
+The full `demos` selection still runs all six entries in the same order.
+Neither selection exercises the separate two-process contention cases.
+
 The launcher caps contention TAP stdout at 64 KiB before parsing and
 caps the combined diagnostic capture at 64 KiB. Either overflow fails
 the round. The launcher consumes excess bytes without retaining them.

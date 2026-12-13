@@ -188,7 +188,7 @@ test('a lost BOUND reply does not turn the observed funding status into UNKNOWN'
   assert.equal(report.exitCode, 3);
 });
 
-async function queuedFunding(result, writeError) {
+async function queuedFunding(result, writeError, nextOperation = 'submitFunding') {
   const input = new PassThrough();
   const seen = { operations: 0, clientStops: 0, lines: [] };
   const output = new Writable({ write(chunk, encoding, done) {
@@ -198,13 +198,15 @@ async function queuedFunding(result, writeError) {
   const limits = { closeWaitMs: 40 };
   const channel = createBuyerApiCreditCommandLineChannel({ input, output, limits });
   const session = funding.create({ client: declaredClient({ ...funding, result }, seen), channel, limits });
-  const frame = id => funding.encode({ version: 1, id, operation: funding.operation, input: funding.input });
-  input.end(frame('first') + frame('queued'));
+  const frame = (id, operation) => funding.encode({ version: 1, id, operation,
+    input: operation === 'prepare' ? {} : funding.input });
+  input.end(frame('first', 'submitFunding') + frame('queued', nextOperation));
   const report = await runBuyerOriginalCommandHost(session);
   assert.equal(seen.operations, 1);
   assert.equal(seen.clientStops, 1);
   assert.equal(channel.inspect().writes, 1);
   assert.equal(session.inspect().commands, 1);
+  assert.equal(session.inspect().admittedOperations, 1);
   assert.equal(seen.lines.length, 1);
   assert.equal(session.retainedResult().line, seen.lines[0]);
   const reply = JSON.parse(seen.lines[0]);
@@ -221,6 +223,22 @@ test('pending funding preserves its reply and stops before a queued second submi
   assert.equal(report.localWriteCallbackCompleted, true);
   assert.equal(report.exitCode, 3);
 });
+
+for (const [phase, fundingIntakeStatus] of [
+  ['FUNDING_INTAKE_BOUND', 'BOUND'],
+  ['FUNDING_INTAKE_REJECTED', 'PAYMENT_REJECTED'],
+  ['FUNDING_INTAKE_CONFLICT', 'PAYMENT_CONFLICT'],
+]) {
+  test(fundingIntakeStatus + ' cannot admit another funding command under a fresh ID', async () => {
+    for (const operation of ['submitFunding', 'prepare', 'commit']) {
+      const report = await queuedFunding({ phase, fundingIntakeStatus }, undefined, operation);
+      assert.equal(report.fundingOutcomeUnknown, false);
+      assert.equal(report.localWriteCallbackCompleted, true);
+      assert.equal(report.sessionHeld, true);
+      assert.equal(report.exitCode, 3);
+    }
+  });
+}
 
 test('inconsistent or unrecognized intake pairs cannot establish a funding outcome', async () => {
   for (const [phase, fundingIntakeStatus] of [
