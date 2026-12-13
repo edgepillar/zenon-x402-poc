@@ -83,6 +83,12 @@ check('service-command-replay-changes-only-the-command-correlation-id', () => {
   assert.deepEqual(parsed(again), { ...parsed(first), id: 'command.replay' });
   assert.equal(first.command.id, 'command.0'); assert.equal(replay(again, 'command.replay.2').command.input, first.command.input);
 });
+check('service-command-replay-refuses-the-original-or-immediately-preceding-id', () => {
+  const first = capture(fixture().options), again = replay(first, 'command.replay');
+  assert.throws(() => replay(first, first.command.id), /API_CREDIT_SERVICE_COMMAND/);
+  assert.throws(() => replay(again, again.command.id), /API_CREDIT_SERVICE_COMMAND/);
+  assert.throws(() => replay(again, first.command.id), /API_CREDIT_SERVICE_COMMAND/);
+});
 check('service-command-copied-or-fabricated-preparations-cannot-select-replay-input', () => {
   const r = fixture(), first = capture(r.options);
   for (const forged of [{ ...first }, JSON.parse(JSON.stringify(first)), F({ apiCreditServiceCommandVersion: 1, command: first.command, line: first.line })]) {

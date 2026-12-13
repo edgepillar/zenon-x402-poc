@@ -6,9 +6,13 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
 import { encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
+import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
+import { decodeApiCreditOriginalGrantQueryProfile } from '../src/api-credit-original-grant-query-profile.js';
+import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
+import { captureNonDpOriginalFundingSignerPreparation } from '../src/original-funding-signer-context-custody.js';
 import { apiCreditOperatorDataFixtures, closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { resultInspectionFixture } from './api-credit-recorded-result-inspection.fixture.mjs';
-import { purchasedGrantRecoveryData } from './purchased-grant-recovery.fixture.mjs';
+import { fundingGrantCustodyDataFixture } from './funding-grant-custody.behavior.mjs';
 import { retainedOriginalInputFixture } from './dynamic-plasma-retained-input.fixture.mjs';
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { captureApiCreditLinuxAcceptanceFixture as capture } from './api-credit-linux-acceptance-contract.mjs';
@@ -24,7 +28,13 @@ async function fixture() {
     const funding = profile.configuration.fundingOptions;
     funding.expectedPublicKey = funding.materialOptions.publicKey; delete funding.materialOptions; delete funding.materialWaitMs;
     const purchase = purchaseExpectationFixture(), f = retainedOriginalInputFixture({ resourceUrl: purchase.resourceUrl, paymentRequired: purchase.paymentRequired });
-    const ready = purchasedGrantRecoveryData(); assert.equal(ready.packet.serializedCheckpoint, r.packet.serializedCheckpoint);
+    f.input.plannerContext.readInput.policy = { policyVersion: 1, maxFusedPlasma: 30000, maxMomentumAdvances: 2 };
+    const ready = fundingGrantCustodyDataFixture({
+      fundingFixture: f, paymentId: profile.spending.paymentId,
+      purchase: captureApiCreditPurchaseExpectation(purchase.purchaseExpectationJson, purchase.paymentRequiredHeader, purchase.resourceUrl),
+      caBase64: Buffer.from(profile.publicCaPem, 'ascii').toString('base64'),
+    });
+    assert.equal(ready.packet.serializedCheckpoint, r.packet.serializedCheckpoint);
     const selection = copy(r.raw.selection), rawRecovery = copy(r.raw);
     rawRecovery.payerOptions.allowedRoot = profile.configuration.storeOptions.allowedRoot;
     rawRecovery.payerOptions.databasePath = profile.configuration.storeOptions.databasePath;
@@ -60,6 +70,16 @@ async function fixture() {
 function editRows(text, index, change) { const rows = text.trimEnd().split('\n'), value = JSON.parse(rows[index]); change(value); rows[index] = canonicalJson(value); return rows.join('\n') + '\n'; }
 async function refused(edit) { const f = await fixture(); edit(f); assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/); }
 
+function editReadyQuery(f, change) {
+  f.commands = editRows(f.commands, 1, c => {
+    const q = JSON.parse(c.input.originalGrantQueryProfile);
+    change(q);
+    c.input.originalGrantQueryProfile = canonicalJson(q);
+    // Each edited profile must still pass the standalone DATA codec.
+    const token = decodeApiCreditOriginalGrantQueryProfile(c.input.originalGrantQueryProfile);
+    try { assert.equal(token.originalGrantQueryVersion, 1); } finally { token.release(); }
+  });
+}
 check('real-106-command-grammar-validates-100-distinct-originals-one-replay-and-keyless-read', async () => {
   const f = await fixture(), result = capture(f); assert.equal(result.status, 'PREFLIGHT_PASS');
   assert.deepEqual([result.commandFrames, result.runReplyFrames, result.distinctRequests, result.exactReplays], [106, 105, 100, 1]);
@@ -132,6 +152,76 @@ check('committed-pins-and-submit-pins-must-be-the-same-predeclared-original', as
 });
 check('ready-query-profile-must-pass-the-existing-original-byte-contract', async () => {
   await refused(f => { f.commands = editRows(f.commands, 1, c => { c.input.originalGrantQueryProfile = '{}'; }); });
+});
+check('ready query uses the public CA selected by the buyer', async () => {
+  const f = await fixture();
+  editReadyQuery(f, q => { q.transport.caBase64 = Buffer.from('other-test-ca').toString('base64'); });
+  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+});
+check('ready query includes close grace in the buyer deadline', async () => {
+  const f = await fixture(), limit = JSON.parse(f.runProfile).configuration.serviceOptions.deadlineMs;
+  editReadyQuery(f, ({ transport }) => { transport.requestDeadlineMs = limit - transport.closeGraceMs; });
+  assert.equal(capture(f).distinctRequests, 100);
+  editReadyQuery(f, ({ transport }) => { transport.requestDeadlineMs += 1; });
+  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+});
+check('a consistent lookup for a different offer version cannot replace the purchase', async () => {
+  const f = await fixture();
+  editReadyQuery(f, q => {
+    q.originalFunding.offerVersion += 1;
+    const { request } = captureServiceCreditOriginalFundingGrantQuery({
+      queryVersion: 1, requestId: q.query.requestId, originalFunding: q.originalFunding,
+    });
+    q.query.expectedQueryDigest = request.canonicalBodyDigest;
+    q.query.proof.grantId = request.grantId;
+  });
+  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+});
+check('a valid but re-encoded prepare challenge cannot replace the selected header', async () => {
+  const f = await fixture();
+  f.commands = editRows(f.commands, 0, c => {
+    const challenge = c.input.challenge;
+    const original = JSON.parse(Buffer.from(challenge.paymentRequiredHeader, 'base64'));
+    const reordered = Object.fromEntries(Object.entries(original).reverse());
+    const header = Buffer.from(JSON.stringify(reordered)).toString('base64');
+    assert.notEqual(header, challenge.paymentRequiredHeader);
+    challenge.paymentRequiredHeader = header;
+    captureNonDpOriginalFundingSignerPreparation(c.input, challenge.resourceUrl);
+  });
+  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+});
+check('non-DP prepare refuses a policy carrying work fields', async () => {
+  const f = await fixture();
+  f.commands = editRows(f.commands, 0, c => {
+    c.input.plannerContext.readInput.policy = retainedOriginalInputFixture().input.plannerContext.readInput.policy;
+  });
+  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+});
+check('a valid preparation for a different payer cannot use the selected checkpoint', async () => {
+  const f = await fixture();
+  f.commands = editRows(f.commands, 0, c => {
+    const read = c.input.plannerContext.readInput;
+    assert.notEqual(read.payerAddress, read.accepted.payTo);
+    read.payerAddress = read.accepted.payTo;
+    captureNonDpOriginalFundingSignerPreparation(c.input, c.input.challenge.resourceUrl);
+  });
+  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+});
+check('prepare refuses inconsistent challenge data even when the header matches', async () => {
+  const f = await fixture();
+  f.commands = editRows(f.commands, 0, c => { c.input.challenge.paymentRequired.accepts[0].amount += '0'; });
+  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+});
+check('prepare cannot change the original request or context under the same checkpoint', async () => {
+  for (const change of [
+    r => { r.requestId += 'X'; }, r => { r.contextId += 'X'; },
+    r => { r.requestBodyBase64 = Buffer.from('other-body').toString('base64'); },
+    r => { r.contextBase64 = Buffer.from('other-context').toString('base64'); },
+  ]) {
+    const f = await fixture();
+    f.commands = editRows(f.commands, 0, c => change(c.input.originalRequest));
+    assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+  }
 });
 check('fresh-read-uses-the-same-checkpoint-grant-and-original-header', async () => {
   await refused(f => { const r = JSON.parse(f.recoveryProfile); r.selection.paymentRequiredHeader += 'A'; f.recoveryProfile = canonicalJson(r); });
