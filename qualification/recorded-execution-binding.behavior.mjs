@@ -2,12 +2,25 @@
 // No execution owner, SQL, proof authentication, SDK, signing or transport.
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { canonicalJson } from '../src/canonical.js';
 import { resultInspectionFixture as fixture } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { captureApiCreditRecordedResultInspection as project } from '../src/api-credit-recorded-result-inspection.js';
 
 const F = Object.freeze, checks = [];
 function check(id, run) { checks.push({ id, run }); }
 function editExecution(backend, edit) { return F({ ...backend, execution: F({ ...backend.execution, request: F({ ...backend.execution.request, ...edit }) }) }); }
+function editCharge(backend, edit) {
+  const originalRequest = F({ ...backend.originalRequest, ...edit });
+  return F({ ...editExecution(backend, edit), originalRequest });
+}
+function overCeiling(backend) {
+  const { requestId, requestDigest, cachedResult, state, ...terms } = backend.originalRequest;
+  const costUnits = terms.maxCostUnits + 1;
+  // Recompute the V1 digest so only the buyer's ceiling rules out the charge.
+  const digest = createHash('sha256').update(canonicalJson({ ...terms, costUnits })).digest('hex');
+  return editCharge(backend, { costUnits, requestDigest: 'sha256:' + digest });
+}
 async function refuses(edit) {
   const r = await fixture(), before = JSON.stringify(r.model.exportState()), observed = r.observation();
   assert.throws(() => project(F({ ...observed, backend: edit(observed.backend) }), r.manifest()));
@@ -55,6 +68,40 @@ check('execution-binding-request-commitment-must-match-the-ledger-row', async ()
 });
 check('execution-binding-charged-cost-must-match-the-ledger-row', async () => {
   await refuses(backend => editExecution(backend, { costUnits: backend.execution.request.costUnits + 1 }));
+});
+check('execution-binding-agreeing-costs-still-obey-the-original-ceiling', async () => {
+  await refuses(overCeiling);
+});
+check('execution-binding-agreeing-zero-charges-are-not-a-valid-debit', async () => {
+  await refuses(backend => editCharge(backend, { costUnits: 0 }));
+});
+check('execution-binding-agreeing-digests-must-match-the-actual-terms', async () => {
+  await refuses(backend => editCharge(backend, { requestDigest: 'sha256:' + '0'.repeat(64) }));
+});
+for (const field of ['offerId', 'offerVersion']) {
+  check('execution-binding-changed-' + field + '-invalidates-the-charge', async () => {
+    await refuses(backend => F({ ...backend, originalRequest: F({ ...backend.originalRequest,
+      [field]: field === 'offerId' ? 'other.offer' : backend.originalRequest.offerVersion + 1,
+    }) }));
+  });
+}
+for (const [field, value] of [
+  ['fencePhase', 'PREPARED'], ['terminalReason', 'DEADLINE_REACHED'], ['uncertaintyReason', 'LOST_CONTROL'],
+]) {
+  check('execution-binding-success-requires-a-consistent-' + field, async () => {
+    await refuses(backend => F({ ...backend, execution: F({ ...backend.execution, [field]: value }) }));
+  });
+}
+check('execution-binding-cache-only-overcharge-stops-the-coordinator-before-output', async () => {
+  const r = await fixture({ fullGrant: true, missingResponse: true, outcome: overCeiling });
+  const before = r.model.exportState();
+  const result = await r.coordinate();
+  assert.equal(result.exitCode, 4);
+  assert.equal(result.status, 'CLOSE_UNKNOWN');
+  assert.deepEqual([r.ownerReads, r.backendReads, r.payerCloseCalls, r.backendCloseCalls, r.channelCloses], [1, 1, 1, 1, 1]);
+  assert.equal(r.writes.length, 0);
+  assert.deepEqual(r.model.exportState(), before);
+  assert.deepEqual([r.originalCounts.funding, r.originalCounts.grants, r.originalCounts.executions], [1, 1, 100]);
 });
 check('execution-binding-missing-or-null-request-withholds-cached-success', async () => {
   await refuses(backend => { const { request, ...execution } = backend.execution; return F({ ...backend, execution: F(execution) }); });
