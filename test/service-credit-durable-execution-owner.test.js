@@ -824,6 +824,47 @@ test('deadline runtime handles early wakes, delayed control, chunking, and clock
     await owner.close();
   });
 
+  await t.test('the final revision read can exhaust the deadline before the first wake', async t => {
+    const clock = controlledDeadlineRuntime();
+    const ledger = initializedLedger(t, {
+      configuration: {
+        testHooks: {
+          afterCommit({ operation }) {
+            if (operation === 'getDurableExecutionSnapshot' && clock.scheduledCount() === 1) {
+              clock.setNowNs(1_000_000_000n);
+            }
+          },
+        },
+      },
+    });
+    let starts = 0;
+    const openOwner = store => createDurableServiceCreditExecutionOwner({
+      store,
+      deadlineRuntime: clock.runtime,
+      execute() { starts += 1; return callbackResult(); },
+    });
+    const owner = openOwner(ledger.store);
+    const input = { request: request(ledger.activeGrant.grantId), selectedDurationMs: 1_000 };
+    const unknown = { status: 'OUTCOME_UNKNOWN', cachedResult: null };
+    assert.deepEqual(await owner.run(input), unknown);
+    assert.equal(clock.scheduledCount(), 0);
+    const before = ledger.store.getDurableExecutionSnapshot();
+    assert.equal(before.executionState.executions[0].uncertaintyReason, 'DEADLINE_EXPIRED');
+    await expectRejectedCode(owner.run(input), 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
+    await owner.close();
+    ledger.store.close();
+    const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
+    t.after(() => safeClose(reopened));
+    const reader = openOwner(reopened);
+    assert.deepEqual(await reader.run(input), unknown);
+    await reader.close();
+    assert.deepEqual(reopened.getDurableExecutionSnapshot(), before);
+    assert.equal(starts, 0);
+    const grantView = reopened.getGrant(ledger.activeGrant.grantId);
+    assert.equal(grantView.heldUnits, 2);
+    assert.equal(grantView.consumedUnits, 0);
+  });
+
   await t.test('duplicate synchronous wakes are collapsed before callback start', async t => {
     const ledger = initializedLedger(t, { ledgerId: 'ledger.owner.timer.synchronous' });
     let nowNs = 0n;
