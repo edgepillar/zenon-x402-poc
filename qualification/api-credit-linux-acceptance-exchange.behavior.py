@@ -1209,7 +1209,14 @@ class ExchangeTests(unittest.TestCase):
                 **{key: selection[key] for key in ("node", "fixturePins", "bootstrapMs", "totalMs")}})
             scope["validate_manifest"](manifest)
             source_plan.assert_called_with(repo)
+            refusal = {**selection, "version": 2, "handoffRefusalSha256": "b" * 64}
+            self.assertEqual(json.loads(prepare(repo, refusal)),
+                             {**manifest, "version": 12, "handoffRefusalSha256": "b" * 64})
             for changed in (
+                {**refusal, "version": 1},
+                {**selection, "version": 2},
+                {**refusal, "handoffRefusalSha256": "B" * 64},
+                {**refusal, "fixturePins": {**selection["fixturePins"], scope["SPV_FIXTURE"]: pin(b"spv")}},
                 {**selection, "sourcePinsSha256": "0" * 64},
                 {**selection, "fixturePins": text_pins},
                 {**selection, "fixturePins": {**selection["fixturePins"], "credential": pin(b"wrong")}},
@@ -1778,6 +1785,38 @@ class ExchangeTests(unittest.TestCase):
                 self.assertTrue(provider.report["outputEOF"])
                 self.assertEqual(bytes(provider.errors), diagnostics)
 
+    def test_close_before_activation_requires_one_startup_and_only_one_close(self):
+        scope = self.harness.__globals__
+        provider = scope["ProviderProcess"]("node", Path("."), Path("."),
+                    dict(closeCommand=b"only close\n", closeReply=b"closed\n"), 100, 5, {})
+        provider.child = SimpleNamespace(pid=41, poll=lambda: None, wait=Mock(return_value=0))
+        provider.control_fd = 6
+
+        def observed(closing):
+            self.assertTrue(closing)
+            self.assertEqual(provider.writers.pop(6)["data"], b"only close\n")
+            self.assertEqual(provider.waiting, b"closed\n")
+            provider.waiting = None
+            provider.errors.extend(b"ISSUED_PROVIDER_CLOSED\n")
+            provider.report.update(repliesMatched=2, commandsWritten=1)
+
+        with patch.object(provider, "observe", side_effect=observed) as observe, \
+                patch.dict(scope, {"time": SimpleNamespace(monotonic=lambda: 0)}):
+            with self.assertRaises(ValueError):
+                provider.close_before_activation()
+            provider.report.update(repliesMatched=1, startupMatched=True)
+            with self.assertRaises(ValueError):
+                provider.close()
+            with patch.dict(provider.report, {"activationEntered": True}), self.assertRaises(ValueError):
+                provider.close_before_activation()
+            observe.assert_not_called()
+            provider.close_before_activation()
+            with self.assertRaises(ValueError):
+                provider.close_before_activation()
+            observe.assert_called_once_with(True)
+            self.assertIs(provider.report["closeMatched"], True)
+            self.assertFalse(provider.report["activationEntered"])
+
     def test_provider_bootstrap_is_capped_at_the_launch_boundary(self):
         provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
         for now, expected in ((4.96875, "31"), (4.9995, None)):
@@ -2150,6 +2189,55 @@ class ExchangeTests(unittest.TestCase):
                                  (1010000, 0, "LEDGER_BEFORE", "changed-payer-after-close"),
                                  (1010000, 0, "LEDGER_AFTER", "late-ledger")])
 
+    def test_handoff_refusal_stops_after_a_correlated_fourth_reply_and_exact_exit(self):
+        scope = self.harness.__globals__
+        marker = b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n"
+        reason = b'{"outcome":"INPUT_REFUSED","result":{"reason":"PAYMENT_HASH_MISMATCH"}}\n'
+        for code, diagnostic, reply, valid in (
+            (4, marker, reason, True), (4, scope["sqlite_warning"](1) + marker, reason, True),
+            (0, marker, reason, False), (4, CLOSED, reason, False), (4, marker, reason + b"x", False),
+            (4, marker, reason.replace(b"MISMATCH", b"UNKNOWN"), False),
+        ):
+            with self.subTest(code=code, diagnostic=diagnostic, reply=reply):
+                commands = [b"prepare\n", b"commit\n", SUBMIT_COMMAND, b"handoff\n"]
+                expected = [b"prepared\n", b"committed\n", b"bound\n", reason]
+                pins = scope["refusal_buyer_pins"](PROFILE, commands, expected)
+                steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
+                for index, command in enumerate(commands):
+                    steps.extend([("command", command), ("output", reply if index == 3 else expected[index])])
+                    if index == 2:
+                        steps.append(("checkpoint", b""))
+                ports = Transcript(steps + closed_streams(diagnostic), exit_code=code)
+                peer = SimpleNamespace(activate=Mock(), require_running=lambda: None, watch=lambda _: None)
+                def checkpoint():
+                    self.assertEqual(ports.steps.popleft(), ("checkpoint", b""))
+                def run(frames):
+                    return self.harness("node", Path("."), Path("."), "handoff-refusal", PROFILE, CREDENTIAL,
+                                        frames, expected, 100, 5, {}, peer=peer, funding_window=FUNDING_WINDOW,
+                                        funding_budget_ms=125, refusal_pins=pins, observe_funding=checkpoint)
+                with ports.patched_ports(self.harness):
+                    for bad in ([*commands, CLOSE_COMMAND], [*commands[:3], b"other\n"]):
+                        with self.assertRaises(ValueError):
+                            run(bad)
+                    self.assertEqual(ports.files_created, 0)
+                    if valid:
+                        result = run(commands)
+                        self.assertEqual(result["status"], "HANDOFF_REFUSAL_REPLY_MATCHED")
+                        self.assertEqual(result["buyerClose"], "UNKNOWN")
+                        self.assertEqual(result["commandsWritten"], 4)
+                        self.assertEqual(result["repliesMatched"], 4)
+                    else:
+                        with self.assertRaises(ValueError):
+                            run(commands)
+                        self.assertEqual(ports.report["status"], "UNKNOWN")
+                    peer.activate.assert_not_called()
+
+    def test_refusal_parent_uses_only_the_pinned_alternative_and_stopped_provider(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "refusal-ok"),
+                                 (1010000, 0, "HANDOFF_REFUSAL_INPUTS", "refusal-changed-pin"),
+                                 (1010000, 0, "LEDGER_BEFORE", "refusal-grant"),
+                                 (1010000, 0, "LEDGER_BEFORE", "refusal-pending")])
+
     def exercise_candidate(self, cases):
         events = self.STARTUP_EVENTS
         scope = runpy.run_path(str(HARNESS))
@@ -2166,7 +2254,7 @@ class ExchangeTests(unittest.TestCase):
                              "digests": {"paymentRequirements": digest, "paymentPayload": digest}},
         }
         commands = [b"{}\n"] * 106
-        commands[3] = encode({"input": {"originalPayment": checkpoint}})
+        commands[3] = encode({"version": 1, "id": "four", "operation": "handoff", "input": {"originalPayment": checkpoint}})
         scratch = Path("/owned")
         argv = ["runner", "--execute-candidate", str(scratch / "manifest.private.json"),
                 "--manifest-sha256", digest]
@@ -2226,9 +2314,34 @@ class ExchangeTests(unittest.TestCase):
                 # presenting a fixture that was already unusable at launch.
                 current_wall_ms = wall_ms - 1
 
-                def finish_preflight(*_args, peer=None):
+                alternative = str(drift).startswith("refusal-")
+                if alternative:
+                    argv[1] = scope["REFUSAL_MODE"]
+                    changed = json.loads(commands[3])
+                    changed["input"]["originalPayment"]["expectedPins"]["binding"]["paymentHash"] = "0" + digest[1:]
+                    refusal_commands = [*commands[:3], encode(changed)]
+                    refusal_replies = [b"{}\n"] * 3 + [encode(dict(version=1, id="four", operation="handoff",
+                        outcome="INPUT_REFUSED", result=dict(reason="PAYMENT_HASH_MISMATCH", authority="NONE",
+                        serviceDelivery="NOT_ESTABLISHED")))]
+                    startup = dict(ledger=pin(b"ledger"), execution=pin(b"execution"))
+                    selected = dict(version=1, referenceSelectionDigest=digest, providerSelectionDigest=digest,
+                        buyerPins=scope["refusal_buyer_pins"](data["runProfile"], refusal_commands, refusal_replies),
+                        startupPins=startup, commandFrames=4, replyFrames=4, providerActivationCommands=0,
+                        authority="NONE", differentPaymentIdentityAcceptance="NOT_ESTABLISHED")
+                    reviewed = pin(encode(selected)[:-1])["sha256"]
+                    manifest.update(version=12, handoffRefusalSha256=digest if drift == "refusal-changed-pin" else reviewed)
+                    receipt.update(selectionDigest=digest, handoffRefusal=selected, handoffRefusalSha256=reviewed)
+
+                def finish_preflight(*_args, peer=None, refusal=False):
                     nonlocal current_wall_ms
-                    if _args[-1] == "service-negatives":
+                    self.assertEqual(refusal, alternative and _args[-1] in ("preflight", "ledger-before"))
+                    if _args[-1] == "ledger-before":
+                        self.assertTrue(alternative)
+                        provider.close_before_activation.assert_called_once()
+                        provider.dispose.assert_called_once()
+                        rpc.finish.assert_called_once()
+                        trace.append("stopped")
+                    elif _args[-1] == "service-negatives":
                         self.assertIs(peer, provider)
                         clock.now += 0.0625
                     elif _args[-1] == "payer-setup":
@@ -2267,6 +2380,13 @@ class ExchangeTests(unittest.TestCase):
 
                 def exchange(_node, _repo, _outdir, name, _profile, credential, *_args, **_kwargs):
                     trace.append(name)
+                    if name == "handoff-refusal":
+                        self.assertEqual(_args[:2], (refusal_commands, refusal_replies))
+                        self.assertEqual(_kwargs["refusal_pins"], selected["buyerPins"])
+                        _kwargs["observe_funding"]()
+                        buyer_credentials.append(credential)
+                        return dict(status="HANDOFF_REFUSAL_REPLY_MATCHED", childObservedLive=False,
+                                    fundingSubmitBytesWritten=len(commands[2]), fundingObservedBeforeRefusal=True)
                     if name == "run":
                         buyer_credentials.append(credential)
                         if not complete:
@@ -2296,6 +2416,18 @@ class ExchangeTests(unittest.TestCase):
                         elif drift == "duplicate-history-digest":
                             return b'{"expectedSignerHistoryDigest":"invalid",' + encode(receipt)[1:]
                         return encode(receipt)
+                    if path.name == "ledger-before.stdout.private.json":
+                        return encode(dict(version=1, status="HANDOFF_REFUSAL_STOPPED_PROVIDER_MATCHED",
+                            providerSelectionDigest=digest, snapshotAtomicAcrossStores=False,
+                            physicalRelease="NOT_ESTABLISHED", authority="NONE",
+                            G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED",
+                            ledger=dict(revision=2, offers=1, grants=int(drift == "refusal-grant"), requests=0,
+                                        executions=0, pins=startup, atomicSnapshot=True, storeCloseReturned=True),
+                            providerIntake=dict(status="PROVIDER_ORIGINAL_INTAKE_MATCHED", originals=1,
+                                transactionHash=digest, purchaseRequirementsSha256=digest, paymentPayloadSha256=digest,
+                                boundRowDigest="sha256:" + digest, officialRecordSha256=digest,
+                                officialPhase="PENDING" if drift == "refusal-pending" else "SETTLED",
+                                atomicSnapshot=True, storeCloseReturned=True, authority="NONE")))
                     if path.name == "service-negatives.stdout.private.json":
                         return encode(dict(version=6, status="SERVICE_NEGATIVE_REPLIES_MATCHED",
                                            selectionDigest=digest, negativeRequests=3, authority="NONE",
@@ -2336,7 +2468,18 @@ class ExchangeTests(unittest.TestCase):
                 provider.start.side_effect = start_provider
                 saved = {}
 
+                databases = tuple(scratch / (name + ".sqlite") for name in ("payer", "spending", "service", "intake", "observer"))
+                if alternative:
+                    provider.report = dict(status="PROVIDER_PROCESS_PROTOCOL_PASS", childObservedLive=False,
+                                           activationEntered=False, closeMatched=True, commandsWritten=1, repliesMatched=2)
+                    rpc.report = dict(fundingCheckpointMatched=True)
+                    rpc.finish.return_value = {}
+
                 def payer_identity(paths, reserved):
+                    if alternative and len(paths) == 2:
+                        self.assertEqual(paths, (databases[2], databases[3]))
+                        self.assertEqual(reserved, (databases[3],))
+                        return (42, 43)
                     self.assertEqual(paths, (scratch / "payer.sqlite",))
                     self.assertEqual(paths, reserved)
                     replaced = drift == "replaced-payer" and "listening" in trace
@@ -2379,7 +2522,7 @@ class ExchangeTests(unittest.TestCase):
                         "read_manifest": Mock(return_value=(manifest, {})), "binary_pin": Mock(return_value=runtime),
                         "optional_lstat": Mock(return_value=None),
                         "verify_sources": verify_sources, "check_reserved_siblings": Mock(),
-                        "read_fixture_inputs": Mock(return_value=(data, (scratch / "payer.sqlite",))),
+                        "read_fixture_inputs": Mock(return_value=(data, databases)),
                         "database_identities": payer_identity,
                         "checked_stat": Mock(return_value=SimpleNamespace(st_dev=7)),
                         "capture_buyer_transcript": Mock(return_value=(commands, [b"{}\n"] * 105)),
@@ -2403,7 +2546,23 @@ class ExchangeTests(unittest.TestCase):
                             main(stages.append)
                     self.assertEqual(stages[-1], expected_stage)
                     self.assertEqual("result.private.json" in saved, expected_stage == "RESULT")
-                    if drift == "changed-payer-after-close":
+                    if alternative:
+                        provider.close.assert_not_called()
+                        provider.activate.assert_not_called()
+                        self.assertNotIn("recovery", trace)
+                        if drift == "refusal-changed-pin":
+                            self.assertEqual(trace, [])
+                            rpc.start.assert_not_called()
+                        else:
+                            self.assertEqual(trace, [*events, "handoff-refusal", "stopped"])
+                            rpc.observe_funding.assert_called_once()
+                            self.assertEqual(buyer_credentials, [bytearray(32)])
+                            if drift == "refusal-ok":
+                                result = saved["result.private.json"]
+                                self.assertEqual(result["version"], 26)
+                                self.assertEqual(result["buyerClose"], "UNKNOWN")
+                                self.assertEqual(result["G1Acceptance"], "NOT_ESTABLISHED")
+                    elif drift == "changed-payer-after-close":
                         self.assertEqual(trace[-1], "run")
                         self.assertNotIn("recovery", trace)
                     elif complete:
@@ -2445,7 +2604,7 @@ class ExchangeTests(unittest.TestCase):
                     if "rpc-pins" in trace:
                         for peer in (provider, rpc):
                             peer.dispose.assert_called_once()
-                    self.assertEqual(preflight.call_count, 1 + int(retained) + int(complete) + int("payer-setup" in trace))
+                    self.assertEqual(preflight.call_count, 1 + int(retained) + int(complete) + int("payer-setup" in trace) + int("stopped" in trace))
 
     def test_funding_window_checks_purchase_expiry_and_attestation_boundaries(self):
         capture = self.harness.__globals__["capture_funding_window"]
