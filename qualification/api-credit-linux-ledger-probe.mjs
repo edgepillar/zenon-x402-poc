@@ -5,7 +5,8 @@ import process from 'node:process';
 import { TextDecoder } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { apiCreditSignerAcceptanceLedgerOptions,
-  readApiCreditSignerAcceptanceProviderLedger, readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
+  readApiCreditSignerAcceptanceProviderLedger, readApiCreditSignerAcceptancePayerHistory,
+  readApiCreditAcceptanceSignerSpending } from './api-credit-linux-signer-contract.mjs';
 import { captureApiCreditProviderLedgerProbeEnvelope, readApiCreditProviderAcceptanceIntake } from './api-credit-linux-provider-contract.mjs';
 import { captureApiCreditOperatorUtcDay } from '../src/api-credit-operator-clock.js';
 
@@ -43,7 +44,16 @@ try {
     requireOpening();
     return snapshot;
   }));
-  // The provider stores must close successfully before acquiring the spending
+  requireOpening();
+  const { readZenonFundingPayerOriginalServiceHistoryV6 } =
+    await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
+  const payerHistory = readApiCreditSignerAcceptancePayerHistory(selection, Object.freeze(payerOptions => {
+    requireOpening();
+    const snapshot = readZenonFundingPayerOriginalServiceHistoryV6(payerOptions);
+    requireOpening();
+    return snapshot;
+  }));
+  // The ledger, intake and payer readers must close before acquiring the spending
   // owner. Use the actual four-table grant-recovery profile used by the product;
   // do not downgrade to the three-table signer-only profile.
   const { openOriginalFundingSpendingGrantRecoveryFileOwner } = await import('../src/original-funding-spending-file-owner.js');
@@ -54,9 +64,9 @@ try {
     requireOpening, readDay: Object.freeze(() => captureApiCreditOperatorUtcDay(Date.now())),
   }));
   requireOpening();
-  const observed = Object.freeze({ version: 5, status: 'LEDGER_INTAKE_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
+  const observed = Object.freeze({ version: 6, status: 'LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
     selectionDigest: selection.summary.selectionDigest, providerSelectionDigest: envelope.provider.summary.selectionDigest,
-    ledger: { ...ledger, atomicSnapshot: true }, providerIntake, spending: retained.spending, signer: retained.signer,
+    ledger: { ...ledger, atomicSnapshot: true }, providerIntake, payerHistory, spending: retained.spending, signer: retained.signer,
     snapshotAtomicAcrossStores: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   process.stdout.write(canonicalJson(observed) + '\n');
 } catch {

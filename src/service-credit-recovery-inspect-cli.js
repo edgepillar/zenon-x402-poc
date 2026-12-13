@@ -100,9 +100,12 @@ async function inspectCaptured(manifest, proof, serializedCheckpoint, requireOpe
   const { ServiceCreditSqliteStore } = await import('./service-credit-sqlite-store.js');
   const OPEN_RECORDED_BACKEND = ServiceCreditSqliteStore.openExistingReadOnly;
   requireServiceCreditRecoveryOpeningReceipt(requireOpening(), 'MODULES');
-  const { openServiceCreditCustodiedSqliteBackendRecoveryClientV6 } = await import('./service-credit-custodied-backend-recovery-client.js');
+  const { openServiceCreditCustodiedSqliteBackendRecoveryClientV6,
+    openServiceCreditCustodiedSqliteBackendRecordedResultClientV6 } = await import('./service-credit-custodied-backend-recovery-client.js');
   requireServiceCreditRecoveryOpeningReceipt(requireOpening(), 'MODULES');
   const OPEN_BACKEND = ServiceCreditSqliteStore.openExisting, CLOSE_BACKEND = ServiceCreditSqliteStore.prototype.close;
+  const openPayer = recorded ? openServiceCreditCustodiedSqliteBackendRecordedResultClientV6
+    : openServiceCreditCustodiedSqliteBackendRecoveryClientV6;
   // The inspection owner checks the receipt immediately before each opener.
   const ports = FREEZE({
     openBackend: FREEZE(function openExistingBackend(c) {
@@ -111,7 +114,7 @@ async function inspectCaptured(manifest, proof, serializedCheckpoint, requireOpe
         deriveCost: FREEZE(function inspectionCannotDeriveCost() { fail(); }), ...c.backendLimits }]);
     }),
     openPayer: FREEZE(function openExistingPayer(c, backendStore) {
-      return openServiceCreditCustodiedSqliteBackendRecoveryClientV6({ databasePath: c.payerDatabasePath, allowedRoot: c.allowedRoot,
+      return openPayer({ databasePath: c.payerDatabasePath, allowedRoot: c.allowedRoot,
         backendStore, fundingResourceUrl: c.fundingResourceUrl, custodyPolicy: c.custodyPolicy, selectedGrantId: c.selectedGrantId, deadlineMs: c.deadlineMs });
     }),
     closeBackend: FREEZE(function closeExistingBackend(store) { return APPLY(CLOSE_BACKEND, store, []); })

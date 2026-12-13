@@ -67,11 +67,17 @@ export function captureApiCreditLedgerAcceptanceSelection(input) {
     for (const r of expected.requests) if (r.request.maxCostUnits < ledger.expectedCostUnits) fail();
     const inputPins = F({ ...prior.inputPins, ledgerProfile: F({ bytes: Buffer.byteLength(c.ledgerProfile),
       sha256: createHash('sha256').update(c.ledgerProfile).digest('hex') }) });
-    const summary = F({ ...prior, version: 2, inputPins, ledgerProbeProcesses: 2, selectionDigest: digest(expected),
+    const summary = F({ ...prior, version: 2, inputPins, ledgerProbeProcesses: 2, payerHistoryConnectionsPerProbe: 1, selectionDigest: digest(expected),
       persistedLedgerAcceptance: 'NOT_EXECUTED', authority: 'NONE' });
     const token = F({ ledgerAcceptanceVersion: 1, summary });
-    STATES.set(token, { expected, readEntered: false, options: F({ ...ledger.backendOptions.limits,
-      databasePath: ledger.backendOptions.databasePath, allowedRoot: ledger.allowedRoot }) });
+    const payer = recovery.payerOptions;
+    STATES.set(token, { expected, readEntered: false, providerObserved: false, payerReadEntered: false,
+      options: F({ ...ledger.backendOptions.limits, databasePath: ledger.backendOptions.databasePath, allowedRoot: ledger.allowedRoot }),
+      payer: F({ databasePath: payer.databasePath, allowedRoot: payer.allowedRoot, resourceUrl: payer.fundingResourceUrl,
+        custodyPolicy: payer.custodyPolicy }),
+      originalRequests: F(commands.slice(4, 104).map(c => c.input.originalRequestJson)),
+      fundingCheckpointSha256: createHash('sha256').update(commands[3].input.originalPayment.serializedCheckpoint).digest('hex'),
+    });
     return token;
   } catch { fail(stage); }
 }
@@ -151,5 +157,37 @@ export function readApiCreditAcceptanceLedger(token, ports) {
   let result;
   try { result = verifyLedgerSnapshot(token, ledger, execution); }
   finally { if (p.close() !== undefined) fail(); }
+  s.providerObserved = true;
   return F({ ...result, storeCloseReturned: true });
+}
+
+/** Compare the stopped payer's read-only history with every selected original
+ * that the provider ledger just confirmed. The fixed reader closes before it returns. */
+export function readApiCreditAcceptancePayerHistory(token, readSnapshot) {
+  const stage = 'PAYER_HISTORY';
+  if (arguments.length !== 2 || typeof readSnapshot !== 'function' || types.isProxy(readSnapshot)
+      || !Object.isFrozen(readSnapshot)) fail(stage);
+  const s = state(token);
+  if (!s.providerObserved || s.payerReadEntered) fail(stage);
+  s.payerReadEntered = true;
+  const history = record(readSnapshot(s.payer), ['fundingCheckpointSha256', 'historyDigest', 'ownerEpoch', 'requests']);
+  const { requests, historyDigest, ownerEpoch, fundingCheckpointSha256 } = history;
+  if (fundingCheckpointSha256 !== s.fundingCheckpointSha256 || typeof historyDigest !== 'string'
+      || !/^sha256:[0-9a-f]{64}$/u.test(historyDigest) || !Number.isSafeInteger(ownerEpoch) || ownerEpoch < 1
+      || !Array.isArray(requests) || types.isProxy(requests) || requests.length !== s.expected.requests.length
+      || Reflect.ownKeys(requests).length !== requests.length + 1) fail(stage);
+  const byId = new Map();
+  for (let index = 0; index < requests.length; index++) {
+    const entry = Object.getOwnPropertyDescriptor(requests, String(index));
+    if (!entry?.enumerable || !Object.hasOwn(entry, 'value')) fail(stage);
+    const row = record(entry.value, ['grantId', 'requestId', 'originalRequestJson', 'resultCode']);
+    if (row.grantId !== s.expected.grantId || typeof row.requestId !== 'string' || byId.has(row.requestId)) fail(stage);
+    byId.set(row.requestId, row);
+  }
+  for (const [index, expected] of s.expected.requests.entries()) {
+    const row = byId.get(expected.request.requestId);
+    if (row === undefined || row.originalRequestJson !== s.originalRequests[index] || row.resultCode !== expected.resultCode) fail(stage);
+  }
+  return F({ status: 'PAYER_REQUEST_HISTORY_MATCHED', requests: requests.length, fundingCheckpointSha256,
+    historyDigest, ownerEpoch, storeCloseReturned: true, authority: 'NONE' });
 }
