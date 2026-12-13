@@ -297,6 +297,70 @@ test('a retry cannot fall behind the newer revision confirmed after a known refu
   assert.equal(second.snapshot().writes, 0);
 });
 
+function expiryPort({ acknowledgement, readBack, claim = false }) {
+  let revision = 10;
+  const expiry = new Error('GRANT_NOT_ACTIVE');
+  const owner = createServiceCreditExecutionPreparationOwner(Object.freeze({
+    readSnapshot: Object.freeze(() => Object.freeze({ revision, executionState: Object.freeze({}) })),
+    invoke: Object.freeze(() => {
+      if (claim && revision === 10) return Object.freeze({ disposition: 'APPLIED', revision: ++revision });
+      revision = readBack;
+      throw expiry;
+    }),
+    knownRefusal: Object.freeze(error => error === expiry && acknowledgement),
+  }));
+  owner.call('getDurableExecutionSnapshot', []);
+  if (claim) owner.call('prepareDurableExecution', [{ expectedRevision: 10 }]);
+  const attempt = (operation = 'prepareDurableExecution') =>
+    owner.call(operation, [{ expectedRevision: claim ? 11 : 10 }]);
+  return { owner, attempt, expiry, setRevision(value) { revision = value; } };
+}
+
+test('expiry on the first preparation advances the observation without acquiring ownership', () => {
+  const acknowledgement = Object.freeze({ kind: 'GRANT_EXPIRY_COMMITTED', revision: 11 });
+  for (const readBack of [11, 12]) {
+    const { owner, attempt, expiry, setRevision } = expiryPort({ acknowledgement, readBack });
+    assert.throws(attempt, error => error === expiry);
+    const snapshot = owner.snapshot();
+    assert.equal(snapshot.claimed, false);
+    assert.equal(snapshot.held, false);
+    assert.equal(snapshot.revision, null);
+    assert.equal(snapshot.writes, 1);
+    assert.equal(snapshot.knownUnchangedRefusals, 0);
+    assert.throws(owner.assertCurrent, /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
+    setRevision(readBack - 1);
+    assert.throws(() => owner.call('getDurableExecutionSnapshot', []), /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
+    assert.equal(owner.snapshot().held, true);
+  }
+});
+
+test('a claimed owner cannot adopt a foreign revision during the expiry readback', () => {
+  const acknowledgement = Object.freeze({ kind: 'GRANT_EXPIRY_COMMITTED', revision: 12 });
+  for (const readBack of [11, 13]) {
+    const { owner, attempt } = expiryPort({ acknowledgement, readBack, claim: true });
+    assert.throws(attempt, /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
+    assert.equal(owner.snapshot().held, true);
+    assert.throws(owner.assertCurrent, /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
+  }
+});
+
+test('an expiry acknowledgement must identify the next write and cannot come from a deferred read', () => {
+  const exact = { kind: 'GRANT_EXPIRY_COMMITTED', revision: 11 };
+  for (const acknowledgement of [
+    exact, Object.freeze({ ...exact, revision: 10 }), Object.freeze({ ...exact, revision: 12 }),
+    Object.freeze({ ...exact, kind: 'OTHER' }), Object.freeze({ ...exact, extra: true }),
+  ]) {
+    const { owner, attempt } = expiryPort({ acknowledgement, readBack: 11 });
+    assert.throws(attempt, /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
+    assert.equal(owner.snapshot().held, true);
+    assert.equal(owner.snapshot().writes, 0);
+  }
+  const { owner, attempt } = expiryPort({ acknowledgement: Object.freeze(exact), readBack: 11 });
+  assert.throws(() => attempt('readDurableExecutionPreparation'), /SERVICE_CREDIT_EXECUTION_REVISION_OWNER/u);
+  assert.equal(owner.snapshot().held, true);
+  assert.equal(owner.snapshot().writes, 0);
+});
+
 test('an ambiguous preparation stays held even when its revision becomes visible', () => {
   let calls = 0;
   const { first } = competingOwners({

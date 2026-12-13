@@ -321,6 +321,127 @@ test('grant expiry compares the prior envelope and preserves the charged executi
   }
 });
 
+test('a denied preparation commits expiry once before a peer or reopened writer sees an earlier clock', t => {
+  const { store, config, calls, trace, prepare, runInput, advance } = durableStore(t, 761n);
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  const before = store.getDurableLedgerSnapshot();
+  advance(10_000);
+  const denied = { code: 'GRANT_NOT_ACTIVE' };
+  assert.throws(() => prepare(1, 'late'), denied);
+  assert.deepEqual(trace.slice(-3), ['BEGIN IMMEDIATE', 'update', 'COMMIT']);
+  const after = store.getDurableLedgerSnapshot();
+  assert.equal(after.ledger.revision, 2);
+  const expected = structuredClone(before.ledger.state);
+  expected.grants[0].lifecycle = 'EXPIRED';
+  assert.deepEqual(after.ledger.state, expected);
+  assert.deepEqual(after.execution.executionState, before.execution.executionState);
+  advance(-1);
+  const submit = (writer, expectedRevision) =>
+    writer.prepareDurableExecution({ expectedRevision, ...runInput('peer') });
+  assert.equal(submit(peer, 1).disposition, 'STALE');
+  assert.deepEqual(calls, { now: 1, price: 0 });
+  assert.throws(() => submit(peer, 2), denied);
+  peer.close();
+  store.close();
+  const reopened = Store.openExisting(config);
+  t.after(() => reopened.close());
+  assert.throws(() => submit(reopened, 2), denied);
+  assert.deepEqual(reopened.getDurableLedgerSnapshot(), after);
+  assert.equal(trace.filter(event => event === 'update').length, 2); // Initialization and expiry.
+  assert.deepEqual(calls, { now: 3, price: 0 });
+});
+
+test('expiry after a charge preserves replay and leaves a different active grant usable', async t => {
+  const { createDurableServiceCreditExecutionOwner } = await import('../src/service-credit-durable-execution-owner.js');
+  const { store, runInput, calls, activation, advance } = durableStore(t, 762n);
+  const other = store.activateGrantFromTrustedRecord({
+    ...activation, holderId: 'other', payer: 'other', capabilityCommitment: 'sha256:' + 'b'.repeat(64),
+    sourceSettlementId: 'other.settlement', transactionId: 'mocktx:' + '2'.repeat(64),
+    expiresAt: activation.expiresAt + 1_000,
+  });
+  let executions = 0;
+  const owner = createDurableServiceCreditExecutionOwner({
+    store, deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
+    execute() { return Object.freeze({ resultCode: 'completed.' + ++executions }); },
+  });
+  try {
+    const input = runInput('first');
+    const first = await owner.run(input);
+    assert.equal(first.status, 'SUCCEEDED');
+    const before = store.getDurableLedgerSnapshot();
+    advance(10_000);
+    const refusal = { code: 'SERVICE_CREDIT_DURABLE_OWNER_OPERATION_FAILED' };
+    await assert.rejects(owner.run(runInput('late')), refusal);
+    const after = store.getDurableLedgerSnapshot();
+    assert.equal(after.ledger.revision, before.ledger.revision + 1);
+    assert.deepEqual(after.execution.executionState, before.execution.executionState);
+    assert.deepEqual(after.ledger.state.requests, before.ledger.state.requests);
+    advance(-1);
+    await assert.rejects(owner.run(runInput('late')), refusal);
+    assert.deepEqual(await owner.run(input), { status: 'CACHED_SUCCESS', cachedResult: first.cachedResult });
+    assert.equal(executions, 1);
+    assert.equal(calls.price, 1);
+    assert.deepEqual(store.getDurableLedgerSnapshot(), after);
+    const second = runInput('late');
+    second.request.grantId = other.grantId;
+    assert.equal((await owner.run(second)).status, 'SUCCEEDED');
+    assert.equal(executions, 2);
+    assert.equal(calls.price, 2);
+    for (const grant of store.load().state.grants) {
+      assert.equal(grant.lifecycle, grant.grantId === other.grantId ? 'ACTIVE' : 'EXPIRED');
+      assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [124, 0, 1]);
+    }
+  } finally { await owner.close(); }
+});
+
+test('a failed expiry comparison rolls back instead of acknowledging a denial', t => {
+  const { store, config, runInput, advance, calls } = durableStore(t, 763n);
+  const before = store.getDurableLedgerSnapshot();
+  store.close();
+  const trace = useDatabase({
+    readOnly: false, compoundWrites: true, state: before.ledger.state, ...before.execution, missUpdate: true,
+  });
+  const writer = Store.openExisting(config);
+  t.after(() => writer.close());
+  advance(10_000);
+  assert.throws(() => writer.prepareDurableExecution({ ...runInput('late'), expectedRevision: 1 }),
+    { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+  assert.deepEqual(writer.getDurableLedgerSnapshot(), before);
+  assert.deepEqual(calls, { now: 1, price: 0 });
+});
+
+test('an unconfirmed expiry commit holds the owner and leaves no request to resume', async t => {
+  const { createDurableServiceCreditExecutionOwner } = await import('../src/service-credit-durable-execution-owner.js');
+  const { store, config, runInput, advance, calls } = durableStore(t, 764n, {
+    afterCommit({ operation, changed }) {
+      if (operation === 'prepareDurableExecution' && changed) throw new Error('lost acknowledgement');
+    },
+  });
+  let executions = 0;
+  const owner = createDurableServiceCreditExecutionOwner({
+    store, deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
+    execute() { executions++; return Object.freeze({ resultCode: 'unexpected' }); },
+  });
+  try {
+    advance(10_000);
+    const held = { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' };
+    await assert.rejects(owner.run(runInput('late')), held);
+    advance(-1);
+    await assert.rejects(owner.run(runInput('next')), held);
+    const reopened = Store.openExisting(config);
+    t.after(() => reopened.close());
+    const { ledger, execution } = reopened.getDurableLedgerSnapshot();
+    assert.equal(ledger.revision, 2);
+    assert.equal(ledger.state.grants[0].lifecycle, 'EXPIRED');
+    assert.equal(ledger.state.requests.length, 0);
+    assert.equal(execution.executionState.executions.length, 0);
+    assert.equal(executions, 0);
+    assert.deepEqual(calls, { now: 1, price: 0 });
+  } finally { await owner.close(); }
+});
+
 const quarantined = { code: 'SERVICE_CREDIT_STORE_QUARANTINED' };
 
 function completeLive(store, expectedRevision, input, resultCode) {
