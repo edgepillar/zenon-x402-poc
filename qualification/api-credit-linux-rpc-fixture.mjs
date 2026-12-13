@@ -134,6 +134,49 @@ export function createApiCreditLinuxRpcFixture(text, expectedSha256) {
   return Object.freeze({ buyerPort, providerPort, originalTransactionHash, reply, inspect });
 }
 
+// The process owner observes only these frames. Consuming the last request
+// is insufficient while either transport still has a reply in flight.
+export function createApiCreditLinuxRpcSession(fixture, emit, abort) {
+  let state = 'STARTING', pending = 0;
+  function fail() {
+    if (state === 'UNKNOWN') return;
+    state = 'UNKNOWN';
+    abort();
+  }
+  function ready() {
+    if (state !== 'STARTING') refuse();
+    state = 'READY';
+    emit(canonicalJson({ status: 'LOOPBACK_RPC_READY', fixtureSha256: fixture.inspect().fixtureSha256 }) + '\n');
+  }
+  function respond(route, text, send) {
+    try {
+      if (state !== 'READY') refuse();
+      const reply = fixture.reply(route, text);
+      pending++;
+      let answered = false;
+      send(reply, error => {
+        if (answered || error) return fail();
+        answered = true;
+        pending--;
+        if (state !== 'READY' || pending !== 0) return;
+        const result = fixture.inspect();
+        if (!result.complete) return;
+        state = 'MATCHED';
+        emit(canonicalJson({ status: 'LOOPBACK_RPC_FUNDING_MATCHED', ...result, pendingReplies: 0 }) + '\n');
+      });
+    } catch { fail(); }
+  }
+  function close() {
+    state = state === 'MATCHED' && pending === 0 ? 'CLOSED' : 'UNKNOWN';
+  }
+  function terminal(failed) {
+    const result = fixture.inspect();
+    const complete = state === 'CLOSED' && !failed && result.complete;
+    return { ...result, complete, status: complete ? 'LOOPBACK_RPC_TRANSCRIPT_MATCHED' : 'LOOPBACK_RPC_UNKNOWN' };
+  }
+  return Object.freeze({ ready, respond, close, terminal });
+}
+
 const BUYER_ROUTES = ['/rpc/first', '/rpc/second', '/rpc/account'];
 
 async function observeBuyerReads(fixture, funding, preparation) {

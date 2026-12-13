@@ -8,7 +8,7 @@ import { canonicalJson } from '../src/canonical.js';
 import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x402-wire.js';
 import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
-import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture } from './api-credit-linux-rpc-fixture.mjs';
+import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
@@ -293,6 +293,85 @@ check('linux-clean-rpc-selection-requires-a-separate-service-port-and-the-origin
  await assert.rejects(checkCleanFundingRpcSelection(text, buyer, provider, commands,
   { ...inclusion, transactionHash: '0'.repeat(64) }));
  assert.throws(() => createApiCreditLinuxRpcFixture(text, '0'.repeat(64)));
+});
+
+function rpcSessionData(selected) {
+ const text = canonicalJson(selected);
+ const sha = createHash('sha256').update(text).digest('hex');
+ const rpc = createApiCreditLinuxRpcFixture(text, sha);
+ const frames = [], writes = [];
+ let aborted = 0;
+ const session = createApiCreditLinuxRpcSession(rpc, line => frames.push(line), () => { aborted++; });
+ function serve() {
+  for (const [route, steps] of Object.entries(selected.transcript)) {
+   for (const [id, step] of steps.entries()) {
+    const request = canonicalJson({ jsonrpc: '2.0', id, method: step.method, params: step.params });
+    session.respond(route, request, (reply, done) => writes.push({ route, reply, done }));
+   }
+  }
+ }
+ return { session, serve, frames, writes, rpc, sha, aborted: () => aborted };
+}
+
+check('linux-owned-rpc-awaits-both-transports-and-the-control-eof', async () => {
+ const { selected } = await rpcSelectionFixture();
+ const { session, serve, frames, writes, rpc, sha, aborted } = rpcSessionData(selected);
+ session.ready();
+ serve();
+ assert.equal(writes.length, 85);
+ assert.equal(writes.filter(w => w.route === '/').length, 20);
+ assert.equal(rpc.inspect().complete, true);
+ const delayed = writes.splice(writes.findIndex(w => w.route === '/rpc/account'), 1)[0];
+ for (const { done } of writes.reverse()) done();
+ assert.deepEqual(frames, [canonicalJson({ status: 'LOOPBACK_RPC_READY', fixtureSha256: sha }) + '\n']);
+ delayed.done();
+ assert.equal(frames[1], canonicalJson({ status: 'LOOPBACK_RPC_FUNDING_MATCHED',
+  ...rpc.inspect(), pendingReplies: 0 }) + '\n');
+ assert.equal(frames.length, 2);
+ assert.equal(session.terminal(false).complete, false);
+ session.close();
+ assert.equal(aborted(), 0);
+ assert.deepEqual(session.terminal(false), { ...rpc.inspect(), status: 'LOOPBACK_RPC_TRANSCRIPT_MATCHED' });
+ assert.equal(session.terminal(true).complete, false);
+});
+
+check('linux-owned-rpc-retains-unknown-after-a-partial-or-failed-write', async () => {
+ const { selected } = await rpcSelectionFixture();
+ for (const failure of ['closed', 'failed', 'duplicate']) {
+  const { session, serve, frames, writes, aborted } = rpcSessionData(selected);
+  session.ready();
+  serve();
+  const last = writes.pop();
+  for (const { done } of writes) done();
+  if (failure === 'closed') session.close();
+  if (failure === 'duplicate') writes[0].done();
+  last.done(failure === 'failed' ? new Error('declared failure') : undefined);
+  if (failure !== 'closed') session.close();
+  assert.equal(aborted(), failure === 'closed' ? 0 : 1);
+  assert.equal(frames.length, 1);
+  assert.equal(session.terminal(false).status, 'LOOPBACK_RPC_UNKNOWN');
+  assert.equal(session.terminal(false).complete, false);
+ }
+});
+
+check('linux-owned-rpc-refuses-input-outside-the-ready-interval', async () => {
+ const { selected } = await rpcSelectionFixture();
+ for (const phase of ['starting', 'early-close', 'extra']) {
+  const { session, serve, frames, writes, aborted } = rpcSessionData(selected);
+  if (phase !== 'starting') session.ready();
+  if (phase !== 'early-close') {
+   serve();
+   if (phase === 'extra') {
+    for (const { done } of writes) done();
+    serve();
+   }
+  }
+  session.close();
+  assert.equal(writes.length, phase === 'extra' ? 85 : 0);
+  assert.equal(frames.length, phase === 'starting' ? 0 : phase === 'early-close' ? 1 : 2);
+  assert.equal(aborted(), phase === 'early-close' ? 0 : 1);
+  assert.equal(session.terminal(false).complete, false);
+ }
 });
 
 export async function runLinuxOfferRefusalBehavior(){
