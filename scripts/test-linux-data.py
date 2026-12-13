@@ -1,4 +1,4 @@
-"""Run the Linux acceptance DATA cases and the simulated exchange offline."""
+"""Run offline Linux acceptance or recovery contract checks."""
 
 import json
 import os
@@ -12,6 +12,26 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_RECEIPT = 64 * 1024
 NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
         "--allow-fs-read=src", "--allow-fs-read=qualification")
+# Separate processes keep the in-memory database and file hooks local to each suite.
+REPORTER = "scripts/recovery-data-reporter.mjs"
+RECOVERY = {
+    "test/sqlite-database-open-state.test.mjs": 3,
+    "test/payer-recovery-ownership.test.mjs": 26,
+    "test/payer-transaction-reads.test.mjs": 22,
+    "test/payer-v6-submission.test.mjs": 28,
+    "test/payer-v6-funding-continuity.test.mjs": 8,
+    "test/payer-v6-custody-history.test.mjs": 24,
+    "test/service-credit-sqlite-read-only-ownership.test.mjs": 25,
+    "test/service-credit-ledger-writes.test.mjs": 22,
+    "test/issued-provider-ledger-admission.test.mjs": 3,
+    "test/service-credit-execution-recovery.test.mjs": 17,
+    "test/service-credit-execution-preparation-transaction.test.mjs": 8,
+    "test/zenon-funding-intake-official-read.test.mjs": 18,
+    "test/original-funding-spending-inspection-transaction.test.mjs": 15,
+    "test/buyer-command-outcome.test.mjs": 21,
+    "test/service-credit-execution-preparation-owner.test.mjs": 15,
+    "test/funding-spv-commitment-expectations.test.js": 71,
+}
 SUITES = {
     "acceptance": (40, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (33, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
@@ -114,6 +134,19 @@ def validate_data(name, result):
     return count
 
 
+def validate_recovery(path, result):
+    counts = result.get("counts")
+    require(result.get("file") == path and result.get("success") is True and type(counts) is dict,
+            "wrong or unsuccessful recovery suite")
+    total = counts.get("tests")
+    require(type(total) is int and total >= RECOVERY[path]
+            and type(counts.get("passed")) is int and counts["passed"] == total,
+            "incomplete recovery test count")
+    for field in ("failed", "skipped", "cancelled", "todo"):
+        require(type(counts.get(field)) is int and counts[field] == 0, f"expected zero {field}")
+    return total
+
+
 def validate_exchange(result):
     require(set(result) == {"scope", "cases", "passed", "nativeExecutions"}
             and result["scope"] == "SIMULATED_TRANSCRIPT" and result["passed"] is True
@@ -124,27 +157,36 @@ def validate_exchange(result):
 
 
 def main():
-    if len(sys.argv) != 1 or sys.version_info < (3, 10):
-        sys.exit("Use Python 3.10 or later with -I -S -B and no script arguments.")
+    if sys.argv[1:] not in ([], ["--recovery-contracts"]) or sys.version_info < (3, 10):
+        sys.exit("Usage for Python 3.10 or later: python3 -I -S -B scripts/test-linux-data.py [--recovery-contracts]")
     stage = "capacity-plan"
     try:
         plan = receipt(("sh", "scripts/test-current.sh", "--plan"))
         validate_plan(plan)
         results = {}
-        for stage in SUITES:
-            path = ("qualification/api-credit-recorded-result-inspection.behavior.mjs"
-                    if stage == "recorded-result" else f"qualification/api-credit-linux-{stage}.behavior.mjs")
-            results[stage] = validate_data(stage, receipt((*NODE, path)))
-        stage = "exchange"
-        exchange = validate_exchange(receipt((sys.executable, "-I", "-S", "-B",
-                                              "qualification/api-credit-linux-acceptance-exchange.behavior.py")))
+        extra = {}
+        recovery = sys.argv[1:] == ["--recovery-contracts"]
+        if recovery:
+            for stage in RECOVERY:
+                command = (*NODE, f"--allow-fs-read={stage}", f"--allow-fs-read={REPORTER}",
+                           f"--test-reporter=./{REPORTER}", stage)
+                results[stage] = validate_recovery(stage, receipt(command))
+        else:
+            for stage in SUITES:
+                path = ("qualification/api-credit-recorded-result-inspection.behavior.mjs"
+                        if stage == "recorded-result" else f"qualification/api-credit-linux-{stage}.behavior.mjs")
+                results[stage] = validate_data(stage, receipt((*NODE, path)))
+            stage = "exchange"
+            extra["simulatedCases"] = validate_exchange(receipt((
+                sys.executable, "-I", "-S", "-B", "qualification/api-credit-linux-acceptance-exchange.behavior.py")))
     except (OSError, ValueError) as error:
         reason = str(error) if isinstance(error, ValueError) else "producer unavailable"
         sys.exit(f"{stage} failed ({reason})")
-    print(json.dumps({"scope": "LINUX_ACCEPTANCE_DATA", "platform": sys.platform,
+    scope = "RECOVERY_CONTRACTS_DATA" if recovery else "LINUX_ACCEPTANCE_DATA"
+    print(json.dumps({"scope": scope, "platform": sys.platform,
                       "node": plan["node"], "python": sys.version.split()[0],
                       "capacityPlan": plan["result"], "suites": results, "dataCases": sum(results.values()),
-                      "simulatedCases": exchange, "nativeExecutions": 0, "productAcceptance": "NOT_ESTABLISHED"}))
+                      **extra, "nativeExecutions": 0, "productAcceptance": "NOT_ESTABLISHED"}))
 
 
 if __name__ == "__main__":
