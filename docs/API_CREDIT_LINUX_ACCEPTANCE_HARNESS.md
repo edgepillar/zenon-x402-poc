@@ -317,11 +317,29 @@ prevents the client from treating a missing key as a new request. The
 snapshot omits payment headers and checkpoint bytes. These checks do not
 provide atomicity across stores.
 
-The recorded-result test preloads 100 requests, rejects a changed cost
-limit and retrieves the original response without entering submission.
-It checks the child close separately. When the Node test runner adds
-tracking symbols to the close promise, the wrapper reports
+Both V6 read methods check the same history. A caller requesting only
+the original cannot lose track of a previously observed intent or response.
+Listing keys remembers their presence on the selected grant. The owner's
+bounded index holds keys and checksums for its lifetime.
+
+The [submission tests](../test/payer-v6-submission.test.mjs) cover the
+two additional decisions in the linked submission read. Capacity applies
+to the whole store. Pending work applies to the selected grant. A new
+submission requires a fresh insert even if a matching original appears
+after the initial check. Both the insert and the intent transaction check
+for pending work on that grant. The owner confirms the original, intent,
+quarantine and response state before invoking the callback, then checks
+the linked records before and after recording the callback result.
+
+The [replay test](../test/payer-transaction-reads.test.mjs) starts with a
+declared funding record and checkpoint. It builds 100 distinct requests
+through the owner, checks the full history after closing the writer,
+rejects a changed cost limit and reads the first response without another
+submission. It checks the child close separately. When the Node test
+runner adds tracking symbols to the close promise, the wrapper reports
 `CLOSE_UNKNOWN`. An uninstrumented close must resolve without a hold.
+Memory ports cannot establish physical durability, provider delivery,
+debit count or recovery after process restart.
 
 Both probes open the existing payer spending file read-only under the
 four-table grant-recovery profile. Each transaction checks SQLite query_only

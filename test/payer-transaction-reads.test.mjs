@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createServiceCreditCustodiedRequestOwnerV6 } from '../src/service-credit-custodied-request-owner.js';
 import {
   createServiceCreditCustodiedHttpClientV5, createServiceCreditCustodiedHttpClientV6,
 } from '../src/service-credit-custodied-http-client.js';
@@ -239,9 +240,37 @@ const childUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_SQLITE_HTTP_CLIENT_CHILD_
 
 test('the recorded-result application replays the first of 100 V6 requests without a second submission', async () => {
   const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
-  const { clients, trace } = await fixture(selected);
+  const { clients, writer, readHistory, trace } = await fixture(selected);
   const { rows, expected } = populateHistory(selected, 100);
   const before = structuredClone(rows);
+  // Keep only the declared funding and checkpoint. All 100 originals,
+  // intents and observations below must come from the submission path.
+  rows.original_service_requests.length = 0;
+  rows.original_dispatch_intents.length = 0;
+  rows.original_response_observations.length = 0;
+  const store = writer(selected);
+  const owner = createServiceCreditCustodiedRequestOwnerV6({
+    store, fundingResourceUrl: resourceUrl, custodyPolicy: selected.custodyPolicy, selectedGrantId: serviceKey.grantId,
+  });
+  const dispatched = [];
+  try {
+    trace.length = 0;
+    for (const { grantId, requestId, originalRequestJson, resultCode } of expected.requests) {
+      await owner.submitOriginal({ grantId, requestId, originalRequestJson, originalBodyBase64: '',
+        serviceResourceUrl: policy.serviceResourceUrl }, async original => {
+        dispatched.push(original.originalRequestJson);
+        return JSON.stringify({ ok: true, resultCode });
+      });
+    }
+    assert.deepEqual(dispatched, expected.requests.map(request => request.originalRequestJson));
+    assert.equal(owner.snapshot().counts.responseReadbackConfirmations, 100);
+    assert.equal(owner.snapshot().counts.quarantineWrites, 0);
+    assert.equal(boundaries(trace).filter(sql => sql === 'BEGIN IMMEDIATE').length, 300);
+    assert.deepEqual(rows, before);
+  } finally {
+    try { await owner.close(); } finally { store.close(); }
+  }
+  assert.deepEqual(readHistory(selected), { ...expected, ownerEpoch: expected.ownerEpoch + 1 });
   const reader = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(selected));
   // Only the service phase is declared. No wallet, signature or transport runs.
   const hash = JSON.parse(rows.original_payment_checkpoint[0].envelope).binding.paymentHash;
@@ -300,7 +329,7 @@ test('the recorded-result application replays the first of 100 V6 requests witho
   }
 });
 
-test('V6 binds the middle snapshot to both funding reads even when the requested key is absent', async () => {
+async function checkFundingReads(method) {
   for (const key of [serviceKey, { ...serviceKey, requestId: 'absent' }]) {
     for (const changeAfter of [1, 2]) {
       const { clients, controls, trace } = await fixture();
@@ -312,14 +341,20 @@ test('V6 binds the middle snapshot to both funding reads even when the requested
       };
       trace.length = 0;
       try {
-        assert.throws(() => reader.readOriginalRecoveryState(key), custodyUnknown);
+        assert.throws(() => reader[method](key), custodyUnknown);
         assert.equal(commits, changeAfter + 1);
         assert.equal(reader.snapshot().client.owner.uncertainty.custody, true);
         assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
       } finally { await assert.rejects(reader.close(), childUnknown); }
     }
   }
-});
+}
+
+test('V6 binds the middle snapshot to both funding reads even when the requested key is absent',
+  () => checkFundingReads('readOriginalRecoveryState'));
+
+test('V6 readOriginal withholds both a hit and a miss when funding changes between reads',
+  () => checkFundingReads('readOriginal'));
 
 test('V6 withholds a previously observed response that disappears on the next read', async () => {
   const { clients } = await fixture();
@@ -341,6 +376,7 @@ test('V6 grant quarantine cannot return an ordinary miss for a new request', asy
   finally { owner.close(); }
   const reader = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(config));
   try {
+    assert.throws(() => reader.readOriginal({ ...serviceKey, requestId: 'absent' }), custodyUnknown);
     assert.equal(reader.readOriginalRecoveryState(serviceKey).uncertainty.custody, true);
     assert.throws(() => reader.readOriginalRecoveryState({ ...serviceKey, requestId: 'absent' }), custodyUnknown);
     assert.equal(reader.snapshot().client.owner.counts.dispatchCalls, 0);
@@ -353,6 +389,8 @@ test('V6 retains historical funding uncertainty on a miss without creating a cus
   const reader = clients.openServiceCreditCustodiedSqliteHttpClientV6(clientOptions(config));
   try {
     trace.length = 0;
+    assert.throws(() => reader.readOriginal({ ...serviceKey, requestId: 'absent' }),
+      { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_FUNDING_AMBIGUITY' });
     const state = reader.readOriginalRecoveryState(serviceKey);
     assert.equal(state.funding.status, 'BOUND');
     assert.equal(state.uncertainty.declaredFundingAmbiguitySeen, true);
@@ -536,6 +574,10 @@ test('V2 through V5 keep their existing read boundaries and reject duplicate dis
       trace.length = 0;
       const { originalRequestJson } = expected.requests[0];
       assert.throws(() => owner.getOriginalRecoverySnapshotV6(serviceKey),
+        { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_NOT_ENABLED' });
+      assert.throws(() => owner.getOriginalSubmissionSnapshotV6(serviceKey),
+        { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_NOT_ENABLED' });
+      assert.throws(() => owner.retainNewOriginalRequestV6(serviceKey),
         { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_NOT_ENABLED' });
       assert.equal(owner.getOriginalRequest(serviceKey).originalRequestJson, originalRequestJson);
       if (index > 0) {
