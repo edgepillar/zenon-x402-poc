@@ -110,11 +110,24 @@ export function createOriginalFundingSpendingReservations(policyInput, backend) 
   busy = true;
   try { current = LOAD(policy.accountId); state = decode(current, policy); } catch { held = true; fail('READ_UNKNOWN'); }
   finally { busy = false; }
+  // A write checks the complete previous record in CAS. Reads and
+  // idempotent observations must also confirm that record under the
+  // current owner before reporting success. Never adopt a peer's state.
+  function confirmCurrent() {
+    let observed;
+    try { observed = LOAD(policy.accountId); }
+    catch { held = true; fail(closed ? 'CLOSED' : 'READ_UNKNOWN'); }
+    after();
+    if (observed !== current) {
+      held = true;
+      fail(observed === null || typeof observed === 'string' ? 'CONFLICT' : 'READ_UNKNOWN');
+    }
+  }
   function change(work) {
     usable(); busy = true;
     try {
       const proposed = work(state);
-      if (proposed === state) return;
+      if (proposed === state) return confirmCurrent();
       if (state.revision >= Number.MAX_SAFE_INTEGER - 1) fail('REVISION_EXHAUSTED');
       proposed.revision = state.revision + 1;
       const raw = JSON.stringify(proposed); decode(raw, policy);
@@ -168,10 +181,17 @@ export function createOriginalFundingSpendingReservations(policyInput, backend) 
       });
     },
     inspect(nowDay) {
-      if (arguments.length !== 1) fail('INPUT'); usable(); const d = selectedDay(nowDay), exposure = totals(state.reservations, d);
-      return F({ version: 1, accountId: policy.accountId, policyId: policy.policyId, revision: state.revision,
-        totalExposure: String(exposure.total), dailyExposure: String(exposure.daily), unresolved: exposure.unresolved,
-        records: state.reservations.length, lastDay: state.lastDay, held, closed, authority: 'NONE', durability: 'BACKEND_REQUIRED' });
+      if (arguments.length !== 1) fail('INPUT');
+      usable();
+      const d = selectedDay(nowDay);
+      busy = true;
+      try {
+        confirmCurrent();
+        const exposure = totals(state.reservations, d);
+        return F({ version: 1, accountId: policy.accountId, policyId: policy.policyId, revision: state.revision,
+          totalExposure: String(exposure.total), dailyExposure: String(exposure.daily), unresolved: exposure.unresolved,
+          records: state.reservations.length, lastDay: state.lastDay, held, closed, authority: 'NONE', durability: 'BACKEND_REQUIRED' });
+      } finally { busy = false; }
     },
     close() { if (arguments.length !== 0) fail('INPUT'); closed = true; },
     snapshot() { if (arguments.length !== 0) fail('INPUT'); return F({ busy, closed, held, authority: 'NONE' }); },

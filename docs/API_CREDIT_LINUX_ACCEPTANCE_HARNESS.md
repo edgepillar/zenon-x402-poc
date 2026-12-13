@@ -148,7 +148,7 @@ can also read its selected test file and the summary reporter.
 | Service ledger, provider admission and execution recovery | 4 | 96 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 26 |
-| Funding intake, spending and buyer outcomes | 3 | 61 |
+| Funding intake, spending and buyer outcomes | 3 | 71 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
 | Durable test reporter with synthetic events | 1 | 5 |
 
@@ -845,6 +845,11 @@ wrapper. That digest uses the existing codec's captured JSON bytes; the
 unrelated sorted snapshot encoding must not replace it. RESERVED, UNKNOWN,
 missing, foreign, extra or changed originals fail the clean scenario. Money
 exposure and provider service units are separate observations.
+
+The journal confirms its budget bytes on inspection. In these probes the
+journal reads the already captured bytes from a memory port. This adds no
+file reads or owner guards to the probe. A live journal instead confirms
+the bytes through its own backend and stops on a stale observation.
 
 Both probes require spending revision 2. The buyer reserves the original
 once and records SPENT when funding returns BOUND. A recovery through

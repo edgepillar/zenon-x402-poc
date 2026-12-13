@@ -2709,8 +2709,8 @@
     },
     {
       "path": "src/original-funding-spending-reservations.js",
-      "bytes": 14083,
-      "sha256": "9a0a62c9486dca438cb73d88f29860bccf5c42715a94b9d34b1f3ebdd13867af",
+      "bytes": 14763,
+      "sha256": "0e3acc415218a6900a3dff33080e1cda77ecbd74d6e8b9477890d38f92ee34a5",
       "format": "module"
     },
     {

@@ -64,15 +64,16 @@ export function spendingInspectionFixture(grantRecovery, history) {
 }
 
 // The two-table budget profile can record a spend without a signer fixture.
-export function spendingBudgetFixture() {
-  return spendingFixture(spendingStore.openOriginalFundingSpendingSqliteStore);
+export function spendingBudgetFixture(limits) {
+  return spendingFixture(spendingStore.openOriginalFundingSpendingSqliteStore, undefined, limits);
 }
 
-function spendingFixture(openWriter, history) {
+function spendingFixture(openWriter, history, limits = {}) {
   const policy = {
     version: 1, policyId: 'synthetic.policy', accountId: 'synthetic.account', network: 'synthetic.network',
-    asset: 'synthetic.asset', recipients: ['synthetic.provider'], maxPayment: '1', maxTotal: '10',
-    maxDaily: '2', maxRecords: 4,
+    asset: 'synthetic.asset', recipients: ['synthetic.provider'],
+    maxPayment: limits.maxPayment ?? '1', maxTotal: limits.maxTotal ?? '10',
+    maxDaily: limits.maxDaily ?? '2', maxRecords: 4,
   };
   const selected = history?.creation;
   const databasePath = selected?.storageProfile.databasePath ?? '/declared/spending.sqlite';
