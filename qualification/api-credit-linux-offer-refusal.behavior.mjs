@@ -9,11 +9,14 @@ import { captureOriginalFundingSpendingFileProfile } from '../src/original-fundi
 import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x402-wire.js';
 import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
+import { buyerTranscriptSelection } from './api-credit-linux-acceptance.behavior.mjs';
+import { buildApiCreditLinuxBuyerTranscript } from './api-credit-linux-acceptance-contract.mjs';
 import { prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
+import { captureApiCreditProviderAcceptanceSelection } from './api-credit-linux-provider-contract.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { captureApiCreditOfferRefusalAcceptanceSelection as capture,apiCreditOfferRefusalAcceptancePlan as plan,
  apiCreditOfferRefusalNegativeSelection as negative } from './api-credit-linux-offer-refusal-contract.mjs';
@@ -215,8 +218,63 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
  assert.deepEqual(Object.keys(prepared).sort(), ['expectedRpcCalls', 'fixturePins', 'rpcFixture']);
 });
 
+async function checkFundingAgreement(compact, deadlineMs) {
+ const buyerInput = buyerTranscriptSelection(await fixture());
+ assert.equal(buyerInput.runProfile, compact.runProfile);
+ assert.equal(buyerInput.fundingCommands, compact.fundingCommands);
+ const revise = change => {
+  const frames = compact.fundingCommands.trimEnd().split('\n').map(JSON.parse);
+  change(frames);
+  return frames.map(frame => canonicalJson(frame) + '\n').join('');
+ };
+ const deadline = extra => revise(frames => {
+  const commit = frames[1].input;
+  const query = JSON.parse(commit.originalGrantQueryProfile);
+  query.transport.requestDeadlineMs = deadlineMs - query.transport.closeGraceMs + extra;
+  commit.originalGrantQueryProfile = canonicalJson(query);
+ });
+ const fundingCommands = deadline(0);
+ assert.ok(buildApiCreditLinuxBuyerTranscript({ ...buyerInput, fundingCommands }).commands.startsWith(fundingCommands));
+ await prepareLinuxRpcFixture({ ...compact, fundingCommands });
+ for (const changed of [
+  deadline(1),
+  revise(frames => { frames[0].input.originalRequest.requestId += 'X'; }),
+  revise(frames => { frames[0].input.originalRequest.contextId += 'X'; }),
+  revise(frames => { frames[3].input.originalPayment.resourceUrl += '/other'; }),
+ ]) {
+  assert.throws(() => buildApiCreditLinuxBuyerTranscript({ ...buyerInput, fundingCommands: changed }));
+  await assert.rejects(prepareLinuxRpcFixture({ ...compact, fundingCommands: changed }));
+ }
+}
+
+async function checkProviderAgreement(compact, provider) {
+ const { negativeProfile, offerRefusalProfile, ...full } = await fixture();
+ assert.equal(full.providerProfile, compact.providerProfile);
+ assert.equal(captureApiCreditProviderAcceptanceSelection(full).summary.status, 'PREFLIGHT_PASS');
+ for (const [stage, change] of [
+  ['PROVIDER_PURCHASE', p => { p.offer.providerId = 'alternate.provider'; }],
+  ['PROVIDER_PURCHASE', p => { p.funding.terms.totalUnits++; }],
+  ['PROVIDER_PURCHASE', p => { p.funding.terms.expiresAt++; }],
+  ['PROVIDER_PURCHASE', p => {
+   p.transport.bind.port = 4445;
+   p.transport.origin = 'https://127.0.0.1:4445';
+   p.funding.resourceUrl = p.funding.resourceUrl.replace(':4443', ':4445');
+  }],
+  ['PROVIDER_WIRE_LIMITS', p => { p.transport.limits.maxHeaderCount = 4; }],
+  ['PROVIDER_WIRE_LIMITS', p => { p.transport.limits.maxHeaderBytes = 1024; }],
+ ]) {
+  const altered = structuredClone(provider);
+  change(altered);
+  const providerProfile = canonicalJson(altered);
+  assert.throws(() => captureApiCreditProviderAcceptanceSelection({ ...full, providerProfile }), { stage });
+  await assert.rejects(prepareLinuxRpcFixture({ ...compact, providerProfile }));
+ }
+}
+
 check('linux-clean-rpc-selection-refuses-wrong-ports-and-unused-or-reordered-reads', async () => {
  const { selected, provider, buyer, commands, inclusion, compact } = await rpcPreparationFixture();
+ await checkFundingAgreement(compact, buyer.configuration.serviceOptions.deadlineMs);
+ await checkProviderAgreement(compact, provider);
  const large = JSON.parse(compact.rpcCycle);
  large.transcript['/rpc/first'][0].result.data = 'x'.repeat(850000);
  await assert.rejects(prepareLinuxRpcFixture({ ...compact, rpcCycle: canonicalJson(large) }), /RPC_CYCLE/);

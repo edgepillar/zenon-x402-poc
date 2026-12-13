@@ -772,6 +772,17 @@ Supply a canonical JSON object with exactly five string fields.
 | `inclusion` | Canonical JSON containing only `transactionHash`, `momentumHeight` and `momentumHash` from the independent observer selection |
 | `rpcCycle` | Canonical version 1 RPC fixture text with one cycle each on `/rpc/first`, `/rpc/second` and `/rpc/account`, plus every provider row on `/` |
 
+The buyer and RPC preparations check the same original request, context,
+funding URL, checkpoint and grant query. The query deadline includes
+close grace. The buyer checks the transaction hash in its reviewed reply.
+RPC preparation checks the hash in the independent inclusion selection.
+Neither command derives these expectations from a running application.
+
+Before expanding the cycle, RPC preparation also matches the provider's
+offer, selection, terms and funding URL to the buyer. It checks the
+provider's header limits for funding and grant lookup. The full preflight
+still checks service headers and the provider control channel.
+
 The command repeats each buyer route five times for quote, assembly,
 validation, post-sign observation and the final read before custody. It
 preserves the entire provider route once, including any declared polls.

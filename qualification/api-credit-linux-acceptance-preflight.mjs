@@ -4,8 +4,8 @@ import { TextDecoder } from 'node:util';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
-import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
-import { buildApiCreditLinuxBuyerTranscript, captureApiCreditLinuxRpcInputs } from './api-credit-linux-acceptance-contract.mjs';
+import { buildApiCreditLinuxBuyerTranscript } from './api-credit-linux-acceptance-contract.mjs';
+import { captureLinuxRpcSelection } from './api-credit-linux-provider-contract.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, RPC_FIXTURE_MAX_BYTES } from './api-credit-linux-rpc-fixture.mjs';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
 import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-credit-zenon-funding-provider-attestation.js';
@@ -55,10 +55,7 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
 // reads and custody. Repeat the reviewed cycle independently on each route.
 export async function prepareLinuxRpcFixture(input) {
   if (arguments.length !== 1) throw new TypeError('RPC_SELECTION');
-  const { buyer, providerProfile, commands, inclusion, rpcCycle } = captureApiCreditLinuxRpcInputs(input);
-  const provider = readIssuedProviderOperatorBootstrap(decodeIssuedProviderOperatorBootstrap(providerProfile));
-  if (provider.providerBootstrapVersion !== 3 || provider.applicationMode !== 'FRESH'
-      || provider.funding.pendingObservationMode !== 'JOURNAL_ONLY') throw new TypeError('RPC_SELECTION');
+  const { buyer, provider, commands, inclusion, rpcCycle } = captureLinuxRpcSelection(input);
   createApiCreditLinuxRpcFixture(rpcCycle, sha256Hex(rpcCycle));
   const cycle = JSON.parse(rpcCycle);
   const cycles = 5;

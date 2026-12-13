@@ -80,11 +80,8 @@ export function captureApiCreditLinuxRpcInputs(input) {
       .map(row => decodeBuyerApiCreditCommand(row, maxLineBytes));
     if (commands.some((command, i) => command.operation !== operations[i])
         || new Set(commands.map(command => command.id)).size !== operations.length) fail();
-    const [, commit, submit, handoff] = commands;
-    same(commit.input.expectedPins, submit.input.expectedPins);
-    same(commit.input.expectedPins, handoff.input.originalPayment.expectedPins);
     const buyer = json(runProfile, CAPS[0]);
-    if (handoff.input.paymentRequiredHeader !== buyer.paymentRequiredHeader) fail();
+    requirePurchaseInputs(bootstrap, buyer, commands, position.transactionHash);
     return F({ buyer, providerProfile, commands: F(commands), inclusion: position, rpcCycle });
   } finally {
     bootstrap.release();
@@ -136,14 +133,21 @@ export function buildApiCreditLinuxBuyerTranscript(input) {
 
 // Check the buyer's inputs even when all declared replies agree. Both product
 // captures operate on DATA before custody, wallet work or any provider call.
-function requirePurchaseInputs(bootstrap, profile, commands, prepared, originalPayment) {
-  const preparation = commands[0].input, committed = commands[1].input;
+// The buyer selects the hash from its reviewed reply. RPC preparation
+// selects it from the independent inclusion position before expanding any rows.
+function requirePurchaseInputs(bootstrap, profile, commands, transactionHash) {
+  const preparation = commands[0].input, committed = commands[1].input, handoff = commands[3].input;
+  const { originalPayment } = handoff;
+  same(committed.expectedPins, commands[2].input.expectedPins);
+  same(committed.expectedPins, originalPayment.expectedPins);
+  if (originalPayment.resourceUrl !== profile.configuration.storeOptions.resourceUrl
+      || handoff.paymentRequiredHeader !== profile.paymentRequiredHeader) fail();
   captureNonDpOriginalFundingSignerPreparation(preparation, originalPayment.resourceUrl);
-  const { binding, originalBytes } = restoreOriginalPaymentCheckpoint(prepared.serializedCheckpoint, committed.expectedPins);
+  const { binding, originalBytes } = restoreOriginalPaymentCheckpoint(originalPayment.serializedCheckpoint, committed.expectedPins);
   const request = preparation.originalRequest;
   if (preparation.challenge.paymentRequiredHeader !== profile.paymentRequiredHeader
       || preparation.plannerContext.readInput.payerAddress !== bootstrap.expectedIdentity.expectedAddress
-      || binding.paymentHash !== prepared.transactionHash || binding.requestId !== request.requestId
+      || binding.paymentHash !== transactionHash || binding.requestId !== request.requestId
       || binding.contextId !== request.contextId || originalBytes.context !== request.contextBase64
       || originalBytes.requestBody !== request.requestBodyBase64
       || originalBytes.paymentRequirements !== profile.paymentRequiredHeader) fail();
@@ -192,14 +196,10 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
         || replies[2].result.transactionHash !== prepared.transactionHash) fail();
     shape(replies[3].result, ['phase', 'authority', 'serviceDelivery', 'grantActivation']);
     if (replies[3].result.grantActivation !== 'NOT_ESTABLISHED') fail();
-    const committed = commands[1].input, submitted = commands[2].input, handoff = commands[3].input;
-    const payerStore = profile.configuration.storeOptions;
-    same(committed.expectedPins, submitted.expectedPins); same(committed.expectedPins, prepared.candidatePins);
-    same(handoff.originalPayment.expectedPins, committed.expectedPins);
-    if (handoff.originalPayment.serializedCheckpoint !== prepared.serializedCheckpoint
-        || handoff.originalPayment.resourceUrl !== payerStore.resourceUrl
-        || handoff.paymentRequiredHeader !== profile.paymentRequiredHeader) fail();
-    requirePurchaseInputs(bootstrap, profile, commands, prepared, handoff.originalPayment);
+    const handoff = commands[3].input, payerStore = profile.configuration.storeOptions;
+    same(commands[1].input.expectedPins, prepared.candidatePins);
+    if (handoff.originalPayment.serializedCheckpoint !== prepared.serializedCheckpoint) fail();
+    requirePurchaseInputs(bootstrap, profile, commands, prepared.transactionHash);
     const service = [], requestIds = new Set();
     let firstCommand;
     for (let i = 4; i <= 104; i++) {
