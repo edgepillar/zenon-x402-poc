@@ -1,9 +1,10 @@
 // Fixed harness boundary. Not the application CLI; no credential is accepted.
-import { readSync } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { TextDecoder } from 'node:util';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
+import { canonicalJson } from '../src/canonical.js';
+import { buildApiCreditLinuxBuyerTranscript } from './api-credit-linux-acceptance-contract.mjs';
 import { checkCleanFundingRpcSelection } from './api-credit-linux-rpc-fixture.mjs';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
@@ -71,17 +72,33 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
 }
 
 async function run() {
-  if (process.versions.node !== '24.19.0' || process.platform !== 'linux') throw new TypeError('RUNTIME');
+  const args = process.argv.slice(2);
+  const prepareBuyer = args.length === 1 && args[0] === '--prepare-buyer-transcript';
+  if (!prepareBuyer && (args.length !== 0 || process.versions.node !== '24.19.0' || process.platform !== 'linux')) {
+    throw new TypeError('RUNTIME');
+  }
   const maximumBytes = 16 * 1024 * 1024;
-  const chunks = []; let total = 0;
-  for (;;) {
-    const chunk = Buffer.alloc(Math.min(65536, maximumBytes + 1 - total));
-    const count = readSync(0, chunk);
-    if (count === 0) break;
-    total += count; if (total > maximumBytes) throw new TypeError('BOUND'); chunks.push(chunk.subarray(0, count));
+  const chunks = [];
+  let total = 0;
+  // A gap between writes on the runner's input pipe is not EOF.
+  for await (const chunk of process.stdin) {
+    total += chunk.length;
+    if (total > maximumBytes) throw new TypeError('BOUND');
+    chunks.push(chunk);
   }
   const bytes = Buffer.concat(chunks, total);
-  const input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: prepareBuyer }).decode(bytes);
+  const input = JSON.parse(text);
+  if (prepareBuyer) {
+    if (input === null || typeof input !== 'object' || Array.isArray(input)
+        || Object.values(input).some(value => typeof value !== 'string')) throw new TypeError('BUYER_SELECTION');
+    const canonical = canonicalJson(input);
+    if (text !== canonical && text !== canonical + '\n') throw new TypeError('BUYER_SELECTION');
+    const prepared = buildApiCreditLinuxBuyerTranscript(input);
+    process.stdout.write(JSON.stringify({ version: 1, status: 'BUYER_TRANSCRIPT_PREPARED',
+      nativeExecutions: 0, ...prepared }) + '\n');
+    return;
+  }
   const summary = await summarizeLinuxAcceptancePreflight(input, process.env.SPV_TASK_SCRATCH, Date.now());
   process.stdout.write(JSON.stringify(summary) + '\n');
 }
