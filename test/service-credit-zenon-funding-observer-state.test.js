@@ -8,6 +8,8 @@ import {
   applyZenonFundingInclusionObservation,
   applyZenonFundingObserverPage,
   createZenonFundingObserverState,
+  deriveZenonFundingObserverStoreRecordKey,
+  projectZenonFundingObserverStoreMaxStateBytes,
   parseZenonFundingObserverState,
   planZenonFundingObserverBackfill,
   projectZenonFundingObservationCandidate,
@@ -255,6 +257,28 @@ test('observer import is inert and its dependency closure stays pure and inactiv
   );
   const imported = await import('../src/service-credit-zenon-funding-observer-state.js');
   assert.equal(typeof imported.createZenonFundingObserverState, 'function');
+});
+
+test('the v3 store key preserves the original format and binds all three identity fields', () => {
+  const derive = deriveZenonFundingObserverStoreRecordKey;
+  // Fixed vector from the original sorted v3 record fields and NUL-delimited domain.
+  const fields = [digest('1'), digest('2'), digest('3')];
+  const key = 'sha256:614081a3241b66ab80eb3971b4ef1a3e85730e59c7a3a616d5a5bb8012e56905';
+  assert.equal(derive(...fields), key);
+  for (const index of fields.keys()) {
+    assert.notEqual(derive(...fields.with(index, digest('4'))), key);
+    assert.throws(() => derive(...fields.with(index, 'invalid')), { code: 'ZENON_FUNDING_OBSERVER_INVALID_INPUT' });
+  }
+});
+
+test('observer capacity projects valid service limits and rejects malformed sizes', () => {
+  const capacity = projectZenonFundingObserverStoreMaxStateBytes;
+  for (const size of [4096, 4097, 524288, 1048575, 1048576]) assert.equal(capacity(size), size);
+  assert.equal(capacity(4095), 4096);
+  assert.equal(capacity(1048577), 1048576);
+  for (const value of [0, -1, 1.5, NaN, Infinity, 2 ** 53, '4096', null, undefined]) {
+    assert.throws(() => capacity(value), { code: 'ZENON_FUNDING_OBSERVER_INVALID_INPUT' });
+  }
 });
 
 test('state v2 is exact, canonical, detached, deeply frozen, and byte-stable', () => {

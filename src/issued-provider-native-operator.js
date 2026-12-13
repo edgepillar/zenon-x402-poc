@@ -21,6 +21,7 @@ import { captureIssuedProviderFundingResourceAdmission } from './issued-provider
 import { createFixedZenonFundingPolicy } from './service-credit-zenon-fixed-funding-policy.js';
 import { openNativeFundingTransitionWitness,NativeFundingTransitionWitness } from './native-funding-transition-witness.js';
 import { openZenonFundingObserverSqliteStore,ZenonFundingObserverSqliteStore } from './service-credit-zenon-funding-observer-sqlite-store.js';
+import { projectZenonFundingObserverStoreMaxStateBytes } from './service-credit-zenon-funding-observer-state.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply,NOW=Date.now,DATE=Date,CLOCK=hrtime.bigint,THEN=Promise.prototype.then,FAILED=new Set();
 const OBSERVER=ZenonFundingObserverSqliteStore.prototype,OCLOSE=D(OBSERVER,'close').value,LOAD=D(SettlementJournal.prototype,'load').value;
@@ -128,7 +129,8 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
     const enter=F(selected=>{
      if(frame.observer===null){if(frame.observerEntered)fail();frame.observerEntered=true;frame.observerName=selected.observerFileName;frame.observerKey=selected.recordKey;
       frame.observer=openZenonFundingObserverSqliteStore({databasePath:join(c.funding.observerRoot,selected.observerFileName),allowedRoot:c.funding.observerRoot,
-       expectedRecordKey:selected.recordKey,authorityRecord:c.funding.authorityRecord,busyTimeoutMs:c.serviceStore.busyTimeoutMs,maxStateBytes:c.serviceStore.maxStateBytes});}
+       expectedRecordKey:selected.recordKey,authorityRecord:c.funding.authorityRecord,busyTimeoutMs:c.serviceStore.busyTimeoutMs,
+       maxStateBytes:projectZenonFundingObserverStoreMaxStateBytes(c.serviceStore.maxStateBytes)});}
      if(frame.observerClosed||frame.observerName!==selected.observerFileName||frame.observerKey!==selected.recordKey)fail();return frame.observer;
     });
     enterIssuedProviderOriginalObserver(argument,F({check:guard,select:F(value=>frame.app.selectOriginalActivationObserver(value)),open:enter}));
