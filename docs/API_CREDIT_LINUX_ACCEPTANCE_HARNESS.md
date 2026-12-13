@@ -50,7 +50,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Provider | 39 |
 | Service negatives | 36 |
 | Public offer refusal | 28 |
-| Simulated exchange | 90 |
+| Simulated exchange | 92 |
 
 A zero exit and a matching receipt are required for every suite. Each
 JavaScript receipt must contain distinct passing cases, including named
@@ -1069,34 +1069,46 @@ stable metadata of the five original SQLite files and any rollback journals.
 Those observations must match immediately before and after keyless recovery
 and after the second ledger probe. WAL and SHM files are outside the selected
 DELETE journal profile. The parent opens no database for these observations.
-The ordinary version 27 result records the database count, comparison outcomes,
+The ordinary version 29 result records the database count, comparison outcomes,
 RPC checkpoint and final transcript counts.
 Metadata at these boundaries cannot prove continuous file identity or crash durability.
 
-### Compare provider resource use and file sizes
+### Compare process costs and file sizes
 
-The private clean and retained funding results (versions 27 and 28)
-add two observations. Earlier versions 24 and 25 lack these fields.
-The handoff refusal keeps version 26 and supplies neither measurement.
+The private clean and retained funding results (versions 29 and 30)
+report buyer and recovery costs separately. Versions 27 and 28 contain
+only the provider counters and file sizes. Versions 24 and 25 and the
+version 26 handoff refusal lack these measurements.
 
-* `providerWaitUsage` records the difference between two
-  [Linux child usage](https://man7.org/linux/man-pages/man2/getrusage.2.html)
-  samples taken around the provider close and wait. The parent has
-  already waited for the buyer and the negative probe. It waits for RPC
-  only after the second sample. This ordering isolates the provider's
-  lifetime counters in the current runner, including startup, service
-  and close. Other children reaped during this interval would contribute
-  to the same totals. The CPU fields `userCpuUs` and `systemCpuUs` are
-  in microseconds. Keep `ru_inblock` and `ru_oublock` as raw counters.
-  They cover the whole process and cannot isolate SQLite or measure
-  device bytes. A missing sample or a decreasing counter yields `null`
-  for the entire observation.
-* `recoveryFileBytes` lists `payer`, `spending`, `service`, `intake`
-  and `observer`. For each role, `database` and `rollbackJournal`
-  contain decimal file lengths from the same closed file observations
-  checked across recovery. An absent journal is `null`. An empty journal
-  is `"0"`. These are final logical lengths. They omit temporary peak
-  usage, allocated blocks and the sequence of full ledger replacements.
+Each row uses the change in [cumulative child usage](https://man7.org/linux/man-pages/man2/getrusage.2.html)
+across the specified wait. The counters describe the child's whole lifetime.
+Only one child may be reaped between each pair of samples for this attribution
+to hold. The parent waits for children in the following order.
+
+| Result field | Measurement boundary |
+| --- | --- |
+| `buyerWaitUsage` | After observer preparation and the complete buyer exchange, around the buyer wait. The provider and RPC fixture are still running. |
+| `providerWaitUsage` | After the buyer and service refusal probe have exited, around provider close and wait. The RPC wait follows the second sample. |
+| `recoveryWaitUsage` | Around the keyless recovery wait, between the two stopped ledger probes. Neither probe is included. |
+
+The buyer and recovery process reports also contain `waitUsage` after
+a normal wait returns. A missing sample or decreasing counter gives
+`null` for that process alone. An unfinished wait has no such field.
+Always check exit and protocol status separately. The runner deducts
+sampling time from the same execution deadline.
+
+Compare `userCpuUs` and `systemCpuUs` in microseconds with the elapsed
+times below. The buyer's elapsed time includes the required pause and
+waiting for provider replies. Its CPU counters cover its own startup,
+funding, service work and shutdown. Keep `ru_inblock` and `ru_oublock`
+as raw counters. They cannot isolate SQLite or measure device bytes.
+
+`recoveryFileBytes` lists `payer`, `spending`, `service`, `intake`
+and `observer`. For each role, `database` and `rollbackJournal`
+contain decimal file lengths from the same closed file observations
+checked across recovery. An absent journal is `null`. An empty journal
+is `"0"`. These are final logical lengths. They omit temporary peak
+usage, allocated blocks and the sequence of full ledger replacements.
 
 Use the existing elapsed times to investigate slow runs. A file size or
 CPU measurement alone cannot establish latency, throughput or release.
@@ -1624,7 +1636,7 @@ the submitted bytes, including their final newline, releases the reservation.
 The runner checks time and capacity again before starting RPC. A mismatch
 stops the run before RPC, provider startup or buyer credential access.
 
-The retained variant adds `fundingSpvObservation` to a version-28 result.
+The retained variant adds `fundingSpvObservation` to a version-30 result.
 A matching receipt has `authority: "NONE"`. Provider activation, grant
 accounting and recovery checks remain required. The combined profile has
 no native acceptance evidence.

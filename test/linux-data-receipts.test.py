@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 CHECKS = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts" / "test-linux-data.py"))
 LINUX_CASES = sum(minimum for minimum, _ in CHECKS["SUITES"].values())
+EXCHANGE_CASES = 92
 
 
 def data(name):
@@ -36,7 +37,7 @@ def plan():
 
 
 def transcript():
-    return dict(scope="SIMULATED_TRANSCRIPT", cases=90, passed=True, nativeExecutions=0)
+    return dict(scope="SIMULATED_TRANSCRIPT", cases=EXCHANGE_CASES, passed=True, nativeExecutions=0)
 
 
 def recovery_receipts():
@@ -204,7 +205,7 @@ class ReceiptTests(unittest.TestCase):
         recovery[0]["counts"]["passed"] += 1
         passed = sum(row["counts"]["passed"] for row in recovery)
         for args, results, cases, simulated in (
-                (["--recovery-contracts", "--with-exchange"], [*recovery, transcript()], passed, 90),
+                (["--recovery-contracts", "--with-exchange"], [*recovery, transcript()], passed, EXCHANGE_CASES),
                 (["--javascript-only"], [data(name) for name in CHECKS["SUITES"]], LINUX_CASES, None)):
             run = Mock(side_effect=[plan(), *results])
             with self.subTest(args=args), patch.object(sys, "argv", ["check", *args]), \
@@ -264,7 +265,7 @@ class ReceiptTests(unittest.TestCase):
                          parents=["1" * 40, "2" * 40],
                          observationSha256="c" * 64, sourceSetSha256="b" * 64, matchedInputs=252))
         self.assertEqual(result["recovery"]["dataCases"], sum(CHECKS["RECOVERY"].values()))
-        self.assertEqual(result["recovery"]["simulatedCases"], 90)
+        self.assertEqual(result["recovery"]["simulatedCases"], EXCHANGE_CASES)
         self.assertEqual(result["linux"]["dataCases"], LINUX_CASES)
         self.assertNotIn("simulatedCases", result["linux"])
         self.assertEqual(result["nativeExecutions"], 0)
@@ -318,8 +319,8 @@ class ReceiptTests(unittest.TestCase):
                 run.assert_not_called()
 
     def test_exchange_is_separate_from_javascript_data(self):
-        self.assertEqual(CHECKS["validate_exchange"](transcript()), 90)
-        for change in (dict(cases=89), dict(passed=1), dict(nativeExecutions=False),
+        self.assertEqual(CHECKS["validate_exchange"](transcript()), EXCHANGE_CASES)
+        for change in (dict(cases=EXCHANGE_CASES - 1), dict(passed=1), dict(nativeExecutions=False),
                        dict(nativeExecutions=1), dict(scope="other"), dict(extra="other")):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 CHECKS["validate_exchange"]({**transcript(), **change})
@@ -327,7 +328,7 @@ class ReceiptTests(unittest.TestCase):
     def test_exchange_rejects_skips_and_expected_failures(self):
         exchange = CHECKS["ROOT"] / "qualification" / "api-credit-linux-acceptance-exchange.behavior.py"
         for field in ("skipped", "expectedFailures"):
-            result = Mock(testsRun=90, skipped=[], expectedFailures=[])
+            result = Mock(testsRun=EXCHANGE_CASES, skipped=[], expectedFailures=[])
             result.wasSuccessful.return_value = True
             setattr(result, field, ["case"])
             with patch.object(unittest, "TextTestRunner") as runner, patch.object(sys, "stdout", io.StringIO()) as stdout:
@@ -349,7 +350,7 @@ class ReceiptTests(unittest.TestCase):
                 main()
                 report = json.loads(stdout.getvalue())
                 self.assertEqual(report["dataCases"], LINUX_CASES)
-                self.assertEqual(report["simulatedCases"], 90)
+                self.assertEqual(report["simulatedCases"], EXCHANGE_CASES)
                 self.assertEqual(report["productAcceptance"], "NOT_ESTABLISHED")
 
 
