@@ -34,7 +34,7 @@ RECOVERY = {
     "test/service-credit-execution-recovery.test.mjs": 23,
     "test/service-credit-execution-preparation-transaction.test.mjs": 8,
     "test/zenon-funding-intake-official-read.test.mjs": 18,
-    "test/original-funding-spending-inspection-transaction.test.mjs": 32,
+    "test/original-funding-spending-inspection-transaction.test.mjs": 36,
     "test/buyer-command-outcome.test.mjs": 21,
     "test/service-credit-execution-preparation-owner.test.mjs": 18,
     "test/funding-spv-commitment-expectations.test.js": 71,
@@ -86,7 +86,11 @@ REQUIRED = {
         "handoff-refusal-requires-the-selected-startup-ledger-and-one-settled-intake",
         "handoff-refusal-withholds-observation-on-drift-unknown-close-or-pending-intake",
     },
+    "budget": {
+        "an-observation-after-midnight-cannot-move-the-recorded-day-of-a-sole-spend",
+    },
     "signer": {
+        "linux-signer-historical-observation-is-stable-across-different-current-days",
         "linux-signer-both-ledger-probes-read-spent-history-under-a-declared-writer-reservation",
         "linux-signer-stopped-history-refuses-changed-context-or-grant-at-the-same-budget-revision",
         "linux-signer-spending-writer-rechecks-the-query-before-marking-a-reservation-spent",

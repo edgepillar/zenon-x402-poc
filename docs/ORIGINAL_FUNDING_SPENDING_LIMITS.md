@@ -37,6 +37,21 @@ wrapper requests the actual existing child stop and revokes the logical journal;
 it never closes a borrowed physical database. Late BOUND cannot repair a
 close-time UNKNOWN.
 
+Opening a journal requires a possible sequence of writes. Each reservation
+advances the revision once. Each SPENT or UNKNOWN row needs at least one observation
+after the reservation. Repeated UNKNOWN observations can explain extra
+revisions, including before a later SPENT observation. Repeating SPENT
+cannot advance the recorded day. These checks apply to the previous record
+even when a compare-and-swap would return the same bytes.
+
+Use `requireOriginalFundingSpendingHistory(previous, current, policy)`
+with a null previous record for a fresh read. A prior observation further
+constrains the changes that a later record can contain. The check counts
+possible events without iterating over revision numbers. It cannot recover
+unobserved intermediate writes or authenticate the stored history.
+`inspectOriginalFundingSpendingState` still checks exposure intervals
+independently of event order for arithmetic comparisons.
+
 Before reporting exposure or acknowledging an already recorded SPENT
 observation, a live journal calls `load(accountId)` once. The result must
 match the complete record it last loaded or committed, including an empty

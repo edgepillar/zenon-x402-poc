@@ -148,7 +148,7 @@ can also read its selected test file and the summary reporter.
 | Service ledger, provider admission and execution recovery | 4 | 96 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 26 |
-| Funding intake, spending and buyer outcomes | 3 | 71 |
+| Funding intake, spending and buyer outcomes | 3 | 75 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
 | Durable test reporter with synthetic events | 1 | 5 |
 
@@ -825,9 +825,11 @@ The [memory test](../qualification/api-credit-linux-signer.behavior.mjs)
 for one spend and 100 owner guards checks 100 transactions
 and 100 fresh reads of each table. It does not run the service commands or
 measure SQLite throughput. The writer discards this history on close.
-Fresh writer and inspection connections check reservation order, revision
-count and the last observation day against the events possible from an empty
-budget. Across skipped revisions a writer also preserves its confirmed prefix.
+Fresh connections, journal opens and uncertainty age checks share the
+same validation of reservation order, revision count and last observation
+day. The signer owner checks the first budget read before looking up
+signer or grant records. When a writer observes a gap in revisions, it
+also checks the records it has already confirmed.
 Extra revisions require room for UNKNOWN observations, possibly before a
 new spend. A spend already confirmed by this writer cannot explain another
 revision. Advancing beyond the dated events requires an UNKNOWN observation
@@ -857,6 +859,9 @@ UNKNOWN can also end in SPENT, but its extra write rules it out of this
 clean run. Daily and total exposure must both equal the original amount
 on the recorded spend day. The reservation can precede that day and the
 probes can run later. Reading across midnight does not change the journal.
+With one SPENT row there is no pending observation that could advance
+the last recorded day beyond the spend day. The standalone budget probe
+rejects that mismatch even if both reads are identical.
 
 The selected signer record must contain SIGNED_DATA for that same original.
 Its transaction hash, complete serialized checkpoint and all independent pins

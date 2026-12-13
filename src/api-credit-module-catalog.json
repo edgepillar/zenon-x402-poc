@@ -2691,8 +2691,8 @@
     },
     {
       "path": "src/original-funding-signer-inspection-owner.js",
-      "bytes": 14392,
-      "sha256": "803a46c21ed37e7e04068661863b2cbbff080b5d3e1d7a4700486355a92f88b9",
+      "bytes": 14402,
+      "sha256": "570782f15058f33c8a4ec1c142c461ae27fe07190dc34bcd1204141ea4cc2e50",
       "format": "module"
     },
     {
@@ -2709,8 +2709,8 @@
     },
     {
       "path": "src/original-funding-spending-reservations.js",
-      "bytes": 14763,
-      "sha256": "0e3acc415218a6900a3dff33080e1cda77ecbd74d6e8b9477890d38f92ee34a5",
+      "bytes": 17790,
+      "sha256": "d010e2b30ccfead39c81144fb71fb94dcc010db0c5c10d383e46a41c484b8bbd",
       "format": "module"
     },
     {
@@ -2721,14 +2721,14 @@
     },
     {
       "path": "src/original-funding-spending-sqlite-store.js",
-      "bytes": 23463,
-      "sha256": "f2ed2ba3ad4dea5ec10f4262ce8264c63a6d49686587edeb3fa55b8ff60811eb",
+      "bytes": 21598,
+      "sha256": "67765516fbc988aebce648f687e256d20774df09eeea4c1a9617ba405907f201",
       "format": "module"
     },
     {
       "path": "src/original-funding-uncertainty-age.js",
-      "bytes": 3625,
-      "sha256": "ab14848e5bd2342f3bb4e1150e87c5b063e9907c4623783406e87308e78ea6b3",
+      "bytes": 3635,
+      "sha256": "b7e6b8447055c0756b9755c7c4ec6ed777f90ac84f5d63e8044092f337326af6",
       "format": "module"
     },
     {

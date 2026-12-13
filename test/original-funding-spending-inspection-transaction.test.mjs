@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { checkSpendingReopens, spendingOptions } from '../qualification/sqlite-reopen.fixture.mjs';
 import { test } from 'node:test';
 import { requireOriginalFundingSpendingFileCapacity } from '../src/original-funding-spending-file-profile.js';
-import { createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
+import { inspectOriginalFundingUncertaintyAge } from '../src/original-funding-uncertainty-age.js';
+import {
+  createOriginalFundingSpendingReservations, inspectOriginalFundingSpendingState,
+  requireOriginalFundingSpendingHistory as history, requireOriginalFundingSpendingStateTransition as transition,
+} from '../src/original-funding-spending-reservations.js';
 import {
   spendingInspectionFixture as fixture, spendingBudgetFixture, files, spendingStore, spendingFileOwner,
 } from '../qualification/original-funding-spending-inspection.fixture.mjs';
@@ -284,6 +288,87 @@ test('a fresh spending connection needs enough events in day order for the retai
   }
 });
 
+function openingExamples(policy) {
+  const { reserved, unknown } = journal(policy, 'first');
+  const spent = observe(policy, reserved, 'first', 'SPENT', 2);
+  const pair = journal(policy, 'second', unknown).reserved;
+  const edit = (raw, updates) => JSON.stringify({ ...JSON.parse(raw), ...updates });
+  return {
+    impossible: [
+      edit(unknown, { revision: 1 }), edit(spent, { revision: 1 }),
+      edit(reserved, { revision: 2 }), edit(reserved, { lastDay: 2 }),
+      edit(spent, { lastDay: 3 }), edit(spent, { revision: 4, lastDay: 3 }),
+      edit(pair, { revision: 2 }), edit(pair, { reservations: JSON.parse(pair).reservations.reverse() }),
+    ],
+    possible: [null, reserved, unknown, spent, pair,
+      observe(policy, unknown, 'first', 'SPENT', 3),
+      observe(policy, pair, 'first', 'UNKNOWN', 5),
+      edit(spent, { revision: Number.MAX_SAFE_INTEGER - 1 })],
+  };
+}
+
+test('a journal refuses unreachable histories before it can write another reservation', () => {
+  const { policy } = spendingBudgetFixture().existing;
+  for (const raw of openingExamples(policy).impossible) {
+    let reads = 0, writes = 0;
+    const open = () => createOriginalFundingSpendingReservations(policy, {
+      load() { reads++; return raw; },
+      compareAndSwap() { writes++; },
+    });
+    assert.throws(open, { message: 'ORIGINAL_FUNDING_SPENDING_READ_UNKNOWN' });
+    assert.deepEqual([reads, writes], [1, 0]);
+  }
+});
+
+test('a CAS rejects an impossible starting record even when the next record is valid on its own', () => {
+  const { policy } = spendingBudgetFixture().existing;
+  for (const raw of openingExamples(policy).impossible) {
+    assert.throws(() => history(raw, raw, policy), { message: 'ORIGINAL_FUNDING_SPENDING_HISTORY' });
+    assert.throws(() => transition(raw, raw, policy), { message: 'ORIGINAL_FUNDING_SPENDING_HISTORY' });
+  }
+  const { reserved, unknown } = journal(policy, 'first');
+  // The extra revision is impossible while the only row is still RESERVED.
+  // In isolation a third revision ending UNKNOWN could be a repeated observation.
+  const before = JSON.stringify({ ...JSON.parse(reserved), revision: 2 });
+  const after = JSON.stringify({ ...JSON.parse(unknown), revision: 3 });
+  assert.equal(transition(after, after, policy).revision, 3);
+  assert.throws(() => history(before, after, policy), { message: 'ORIGINAL_FUNDING_SPENDING_HISTORY' });
+  assert.throws(() => transition(before, after, policy), { message: 'ORIGINAL_FUNDING_SPENDING_HISTORY' });
+});
+
+test('unreachable spending events cannot classify an original as resolved or overdue', () => {
+  const { policy } = spendingBudgetFixture().existing;
+  for (const raw of openingExamples(policy).impossible) {
+    assert.throws(() => inspectOriginalFundingUncertaintyAge(raw, policy, 7,
+      { version: 1, maximumUnresolvedAgeDays: 1 }), { message: 'ORIGINAL_FUNDING_SPENDING_HISTORY' });
+  }
+});
+
+test('journal and store opens agree on empty, delayed, repeated and high revision observations', () => {
+  const f = spendingBudgetFixture();
+  const { policy } = f.existing;
+  const { possible, impossible } = openingExamples(policy);
+  for (const raw of impossible) {
+    f.setState(raw);
+    assert.throws(() => f.openWriter(f.database, f.existing), { message: 'ORIGINAL_SPENDING_SQLITE_OPEN_REFUSED' });
+  }
+  for (const raw of possible) {
+    const fresh = spendingBudgetFixture();
+    if (raw !== null) fresh.setState(raw);
+    const store = fresh.openWriter(fresh.database, fresh.existing);
+    try {
+      const owner = createOriginalFundingSpendingReservations(policy, store);
+      try {
+        const state = inspectOriginalFundingSpendingState(raw, policy);
+        const view = owner.inspect(6);
+        assert.deepEqual([view.revision, view.lastDay, view.unresolved],
+          [state.revision, state.lastDay, state.reservations.filter(row => row.status !== 'SPENT').length]);
+        assert.equal(store.load(policy.accountId), raw);
+      } finally { owner.close(); }
+    } finally { store.close(); }
+  }
+});
+
 test('a previous spend cannot explain extra revisions before a new reservation', () => {
   const f = spendingBudgetFixture();
   const { policy } = f.existing;
@@ -291,6 +376,9 @@ test('a previous spend cannot explain extra revisions before a new reservation',
   const direct = observe(policy, first.reserved, 'first', 'SPENT', 2);
   const recovered = observe(policy, first.unknown, 'first', 'SPENT', 2);
   const later = journal(policy, 'second', recovered).reserved;
+  assert.equal(history(null, later, policy).revision, 4);
+  assert.equal(history(first.unknown, later, policy).revision, 4);
+  assert.throws(() => history(direct, later, policy), { message: 'ORIGINAL_FUNDING_SPENDING_HISTORY' });
   f.setState(direct);
   const writer = f.openWriter(f.database, f.existing);
   try {

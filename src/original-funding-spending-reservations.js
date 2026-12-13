@@ -5,6 +5,7 @@ const F = Object.freeze, MAX = (1n << 255n) - 1n;
 const POLICY = ['version', 'policyId', 'accountId', 'network', 'asset', 'recipients', 'maxPayment', 'maxTotal', 'maxDaily', 'maxRecords'];
 const STATE = ['version', 'policy', 'revision', 'lastDay', 'reservations'];
 const ROW = ['paymentId', 'originalDigest', 'network', 'asset', 'recipient', 'amount', 'reservedDay', 'status', 'spentDay'];
+const ORIGINAL_FIELDS = ROW.slice(0, 7);
 function fail(suffix) { const e = new TypeError('ORIGINAL_FUNDING_SPENDING_' + suffix); Object.defineProperty(e, 'stack', { value: e.message }); throw F(e); }
 function fields(value, names) {
   if (value === null || typeof value !== 'object' || types.isProxy(value) || Object.getPrototypeOf(value) !== Object.prototype
@@ -97,6 +98,58 @@ function decode(raw, policy) {
   }
   return s;
 }
+
+// Check which journal events could account for the revisions since the last
+// confirmed read, or since the empty budget on a fresh connection.
+function checkObservedHistory(previous, next) {
+  function check(valid) { if (!valid) fail('HISTORY'); }
+  check(next.lastDay >= previous.lastDay && next.reservations.length >= previous.reservations.length);
+  const revisions = next.revision - previous.revision;
+  let changes = 0, lastReservationDay = previous.lastDay, latest = previous.lastDay;
+  let canRepeatUnknown = false, retainedUnknown = false;
+  for (const [i, row] of next.reservations.entries()) {
+    const old = previous.reservations[i];
+    if (old === undefined) {
+      check(row.reservedDay >= lastReservationDay);
+      lastReservationDay = row.reservedDay;
+      latest = Math.max(latest, row.reservedDay);
+      changes++;
+    } else {
+      for (const key of ORIGINAL_FIELDS) check(row[key] === old[key]);
+      if (old.status === 'SPENT') {
+        check(row.status === 'SPENT' && row.spentDay === old.spentDay);
+        continue;
+      }
+      if (old.status === 'UNKNOWN') check(row.status !== 'RESERVED');
+    }
+    if (row.status === 'RESERVED') continue;
+    // Extra UNKNOWN observations can precede a newly recorded spend.
+    canRepeatUnknown = true;
+    if (row.status === 'SPENT') {
+      check(row.spentDay >= previous.lastDay);
+      latest = Math.max(latest, row.spentDay);
+      changes++;
+    } else if (old?.status === 'UNKNOWN') {
+      retainedUnknown = true;
+    } else {
+      // The first UNKNOWN has no stored date and can fall on the last day.
+      latest = next.lastDay;
+      changes++;
+    }
+  }
+  check(changes <= revisions && (changes === revisions || canRepeatUnknown));
+  // Advancing beyond every required event needs a separate observation.
+  check(latest === next.lastDay || (retainedUnknown && changes < revisions));
+}
+
+// The interval codec also accepts unordered, synthetic exposure data.
+// A journal must be reachable through ordered reservations and observations.
+function decodeJournal(raw, policy) {
+  const state = decode(raw, policy);
+  if (raw !== null) checkObservedHistory({ revision: 0, lastDay: 0, reservations: [] }, state);
+  return state;
+}
+
 /** Synchronous exact-CAS journal. Backend durability is a separate integration
  * requirement. No timeout, expiry, release, prune or reauthorization operation
  * exists. Reopening a reservation supplies inspection, never dispatch rights. */
@@ -108,7 +161,7 @@ export function createOriginalFundingSpendingReservations(policyInput, backend) 
   function usable() { if (busy || closed || held) fail(closed ? 'CLOSED' : held ? 'HELD' : 'BUSY'); }
   function after() { if (closed) { held = true; fail('CLOSED'); } }
   busy = true;
-  try { current = LOAD(policy.accountId); state = decode(current, policy); } catch { held = true; fail('READ_UNKNOWN'); }
+  try { current = LOAD(policy.accountId); state = decodeJournal(current, policy); } catch { held = true; fail('READ_UNKNOWN'); }
   finally { busy = false; }
   // A write checks the complete previous record in CAS. Reads and
   // idempotent observations must also confirm that record under the
@@ -202,17 +255,32 @@ function spendingStateSnapshot(state, policy) {
   return F({ ...state, policy, reservations: F(state.reservations.map(r => F({ ...r }))) });
 }
 
-/** Canonical stored DATA inspection; no authentication, I/O or dispatch rights. */
+// Exposure arithmetic alone does not establish the order or count of writes.
+// Use requireOriginalFundingSpendingHistory for a retained journal.
 export function inspectOriginalFundingSpendingState(raw, policyInput) {
   if (arguments.length !== 2) fail('INPUT');
   const policy = captureOriginalFundingSpendingPolicy(policyInput);
   return spendingStateSnapshot(decode(raw, policy), policy);
 }
+
+// Use null for a fresh observation. A previously observed budget also
+// constrains which revisions can be accounted for by later events.
+export function requireOriginalFundingSpendingHistory(previous, current, policyInput) {
+  if (arguments.length !== 3) fail('INPUT');
+  const policy = captureOriginalFundingSpendingPolicy(policyInput);
+  if (previous === null || previous === current) return spendingStateSnapshot(decodeJournal(current, policy), policy);
+  const prior = decodeJournal(previous, policy);
+  const state = decode(current, policy);
+  if (state.revision <= prior.revision) fail('HISTORY');
+  checkObservedHistory(prior, state);
+  return spendingStateSnapshot(state, policy);
+}
+
 /** The native backend uses the SAME history contract as the actual owner. */
 export function requireOriginalFundingSpendingStateTransition(expected, proposed, policyInput) {
   if (arguments.length !== 3 || proposed === null) fail('INPUT');
   const policy = captureOriginalFundingSpendingPolicy(policyInput);
-  const a = decode(expected, policy);
+  const a = decodeJournal(expected, policy);
   if (expected === proposed) return spendingStateSnapshot(a, policy);
   const b = decode(proposed, policy);
   if (b.revision !== a.revision + 1 || b.lastDay < a.lastDay) fail('TRANSITION_VERSION');
@@ -231,7 +299,7 @@ export function requireOriginalFundingSpendingStateTransition(expected, proposed
       const old = a.reservations[i], item = b.reservations[i];
       if (same(old, item)) continue;
       changed++;
-      if (!ROW.slice(0, 7).every(k => old[k] === item[k])) fail('ORIGINAL_REPLACEMENT');
+      if (!ORIGINAL_FIELDS.every(k => old[k] === item[k])) fail('ORIGINAL_REPLACEMENT');
       if (old.status === 'SPENT' || item.status === 'RESERVED') fail('DOWNGRADE');
       if (item.status === 'SPENT' && item.spentDay !== b.lastDay) fail('SPENT_DAY');
     }

@@ -187,8 +187,10 @@ check('linux-signer-historical-observation-is-stable-across-different-current-da
   }
   const later = await fixture();
   later.raw = JSON.stringify({ ...JSON.parse(later.raw), lastDay: 11 });
-  assert.equal(verifyApiCreditAcceptanceSpending(later.b.token, later.raw, later.raw).dailyExposure, '0');
-  assert.throws(later.run, { stage: 'SPENDING_ORIGINAL' });
+  assert.throws(() => verifyApiCreditAcceptanceSpending(later.b.token, later.raw, later.raw), { stage: 'SPENDING_HISTORY' });
+  assert.throws(later.run, { stage: 'SIGNER_READ' });
+  assert.deepEqual([later.calls.load, later.calls.signer, later.calls.grantQuery, later.calls.revoke, later.calls.close],
+    [1, 0, 0, 1, 1]);
 });
 check('linux-signer-output-hashes-do-not-publish-private-originals-signatures-or-paths', async () => {
   const r = await fixture(), text = JSON.stringify(r.run());
