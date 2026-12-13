@@ -527,31 +527,37 @@ function normalizeState(value, previousState) {
   ) {
     fail(code);
   }
-  const values = exactDataArray(input.executions, input.capacity, code);
-  let retained = null;
-  if (
-    previousState !== undefined
-    && REFLECT_APPLY(WEAK_SET_HAS, NORMALIZED_STATES, [previousState])
-    && input.ledgerId === previousState.ledgerId
-    && input.policy === previousState.policy
-    && input.capacity === previousState.capacity
-    && expectedGenerationId === previousState.generation.generationId
-  ) {
-    retained = new SET_CONSTRUCTOR();
-    for (let index = 0; index < previousState.executions.length; index += 1) {
-      setAdd(retained, previousState.executions[index]);
-    }
+  // External histories are captured into a detached array. Only makeState
+  // passes a predecessor and an already private, densely built array.
+  let prior = null;
+  let executions;
+  if (previousState === undefined) {
+    executions = exactDataArray(input.executions, input.capacity, code);
+  } else {
+    if (
+      !REFLECT_APPLY(WEAK_SET_HAS, NORMALIZED_STATES, [previousState])
+      || input.ledgerId !== previousState.ledgerId
+      || input.policy !== previousState.policy
+      || input.capacity !== previousState.capacity
+      || expectedGenerationId !== previousState.generation.generationId
+      || input.executions.length > input.capacity
+    ) fail(code);
+    prior = previousState.executions;
+    executions = input.executions;
   }
-  const executions = [];
   const executionIds = new SET_CONSTRUCTOR();
   let hasUnknown = false;
   let sealMatched = false;
   let priorKey = null;
-  for (let index = 0; index < values.length; index += 1) {
-    const value = values[index];
-    // An unchanged entry is the exact frozen record validated in this scope.
-    const execution = retained !== null && setHas(retained, value)
-      ? value
+  for (let index = 0; index < executions.length; index += 1) {
+    const value = executions[index];
+    // Replacements preserve position. A single sorted insertion can shift
+    // a retained row one place to the right. Always require object identity.
+    const retained = prior !== null && (
+      (index < prior.length && value === prior[index])
+      || (index > 0 && index <= prior.length && value === prior[index - 1])
+    );
+    const execution = retained ? value
       : normalizeExecution(value, input.ledgerId, expectedGenerationId, policy, code);
     const key = requestKey(execution.request);
     // Strict ordering covers both duplicate and out-of-order request keys.
@@ -569,7 +575,7 @@ function normalizeState(value, previousState) {
         sealMatched = true;
       }
     }
-    appendArrayValue(executions, execution);
+    if (!retained) setArrayValue(executions, index, execution);
     priorKey = key;
   }
   if (hasUnknown !== (generationInput.state === 'SEALED')) fail(code);
@@ -603,8 +609,6 @@ function checkedState(value) {
 }
 
 function makeState(state, executions, generation = state.generation) {
-  // Preparation inserts at its ordered position. Replacing or recovering
-  // an execution keeps its request key, and normalization checks this order.
   return normalizeState({
     contractVersion: CONTRACT_VERSION,
     ledgerId: state.ledgerId,
@@ -615,34 +619,22 @@ function makeState(state, executions, generation = state.generation) {
   }, state);
 }
 
-function replaceExecution(state, replacement, generation = state.generation) {
+function replaceExecution(state, position, replacement, generation = state.generation) {
   const executions = [];
   for (let index = 0; index < state.executions.length; index += 1) {
-    const value = state.executions[index];
-    setArrayValue(
-      executions,
-      index,
-      value.executionId === replacement.executionId ? replacement : value,
-    );
+    setArrayValue(executions, index, index === position ? replacement : state.executions[index]);
   }
   return makeState(state, executions, generation);
 }
 
-function findExecution(state, executionId) {
+function findExecutionIndex(state, executionId) {
   if (typeof executionId !== 'string' || !regexpMatches(SHA256_COMMITMENT, executionId)) {
     fail(CODE.invalidInput);
   }
   for (let index = 0; index < state.executions.length; index += 1) {
-    if (state.executions[index].executionId === executionId) return state.executions[index];
+    if (state.executions[index].executionId === executionId) return index;
   }
   fail(CODE.invalidTransition);
-}
-
-function executionOutcome(state, executionId) {
-  for (let index = 0; index < state.executions.length; index += 1) {
-    if (state.executions[index].executionId === executionId) return state.executions[index];
-  }
-  fail(CODE.invalidState);
 }
 
 function sealFor(execution, reason) {
@@ -769,7 +761,8 @@ export function fenceServiceCreditExecution(options) {
   const input = exactDataObject(options, FENCE_KEYS, CODE.invalidInput);
   const state = checkedState(input.state);
   if (!nonnegativeSafeInteger(input.wallClockNowMs)) fail(CODE.invalidInput);
-  const execution = findExecution(state, input.executionId);
+  const position = findExecutionIndex(state, input.executionId);
+  const execution = state.executions[position];
   if (execution.terminalClassification !== 'NONE' || execution.fencePhase === 'MAY_HAVE_STARTED') {
     return OBJECT_FREEZE({
       fenceTransitionCandidate: OBJECT_FREEZE({ state, execution: snapshot(execution) }),
@@ -793,11 +786,11 @@ export function fenceServiceCreditExecution(options) {
   } else {
     replacement = { ...execution, fencePhase: 'MAY_HAVE_STARTED' };
   }
-  const next = replaceExecution(state, replacement);
+  const next = replaceExecution(state, position, replacement);
   return OBJECT_FREEZE({
     fenceTransitionCandidate: OBJECT_FREEZE({
       state: next,
-      execution: snapshot(executionOutcome(next, execution.executionId)),
+      execution: snapshot(next.executions[position]),
     }),
   });
 }
@@ -835,7 +828,8 @@ export function completeServiceCreditExecution(options) {
   ) {
     fail(CODE.invalidInput);
   }
-  const execution = findExecution(state, input.executionId);
+  const position = findExecutionIndex(state, input.executionId);
+  const execution = state.executions[position];
   if (execution.terminalClassification === 'SUCCEEDED') {
     if (execution.resultCommitment !== input.resultCommitment) fail(CODE.conflict);
     return terminalReplay(state, execution);
@@ -882,10 +876,10 @@ export function completeServiceCreditExecution(options) {
     };
     winner = 'SUCCEEDED';
   }
-  const next = replaceExecution(state, replacement, generation);
+  const next = replaceExecution(state, position, replacement, generation);
   return OBJECT_FREEZE({
     state: next,
-    execution: snapshot(executionOutcome(next, execution.executionId)),
+    execution: snapshot(next.executions[position]),
     transitioned: true,
     winner,
   });
@@ -901,7 +895,8 @@ export function markServiceCreditExecutionUnknown(options) {
   ) {
     fail(CODE.invalidInput);
   }
-  const execution = findExecution(state, input.executionId);
+  const position = findExecutionIndex(state, input.executionId);
+  const execution = state.executions[position];
   if (execution.terminalClassification === 'SUCCEEDED') {
     return terminalReplay(state, execution);
   }
@@ -923,10 +918,10 @@ export function markServiceCreditExecutionUnknown(options) {
   const generation = state.generation.state === 'OPEN'
     ? sealFor(replacement, input.reason)
     : state.generation;
-  const next = replaceExecution(state, replacement, generation);
+  const next = replaceExecution(state, position, replacement, generation);
   return OBJECT_FREEZE({
     state: next,
-    execution: snapshot(executionOutcome(next, execution.executionId)),
+    execution: snapshot(next.executions[position]),
     transitioned: true,
     winner: 'OUTCOME_UNKNOWN',
   });
