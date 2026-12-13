@@ -1503,7 +1503,7 @@ class ExchangeTests(unittest.TestCase):
                          "selectionDigest": preflight["signerSelectionDigest"],
                          "budgetSelectionDigest": preflight["budgetSelectionDigest"], "authority": "NONE",
                          "records": 1, "spent": 1, "unresolved": 0, "physicalRelease": "NOT_ESTABLISHED",
-                         "totalExposure": preflight["amount"], "dailyExposure": "0",
+                         "totalExposure": preflight["amount"], "dailyExposure": preflight["amount"],
                          "atomicSnapshot": False, "daySource": "RECORDED_HISTORY_ONLY",
                          "mayPrepareFunding": False, "mayDispatchService": False},
             "signer": {"status": "SIGNED_HISTORY_OBSERVATION_MATCHED", "sharedExistingFileOwner": True,
@@ -1527,18 +1527,20 @@ class ExchangeTests(unittest.TestCase):
             def probe(name):
                 return stage(Path("/node"), Path("/repo"), Path("/out"), b"", 5, {}, name, {}, [], preflight)
 
-            for daily in ("0", preflight["amount"]):
-                receipt["spending"]["dailyExposure"] = daily
-                self.assertEqual(probe("ledger-before"), receipt)
-                self.assertEqual(probe("ledger-after"), receipt)
-            # The largest accepted decimal and counter widths must still
+            for name in ("ledger-before", "ledger-after"):
+                self.assertEqual(probe(name), receipt)
+                for change in (dict(revision=3), dict(revision=2.0), dict(dailyExposure="0")):
+                    with self.subTest(name=name, change=change), patch.dict(receipt["spending"], change):
+                        with self.assertRaises(ValueError):
+                            probe(name)
+            # The largest accepted amount, unit count and observation day must
             # fit the original private output cap, including the final LF.
             amount = str(2**255 - 1)
             units = 2**53 - 1
             with (patch.dict(preflight, amount=amount, totalUnits=units),
                   patch.dict(receipt["ledger"], totalUnits=units, availableUnits=units - 100),
                   patch.dict(receipt["spending"], totalExposure=amount, dailyExposure=amount,
-                             revision=2**53 - 2, observationDay=2**31 - 1)):
+                             observationDay=2**31 - 1)):
                 self.assertEqual(probe("ledger-after"), receipt)
             receipt["version"] = 7
             with self.assertRaises(ValueError):

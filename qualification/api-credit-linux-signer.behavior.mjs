@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
+import { createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
 import { createApiCreditFundingGrantRecoveryRecord } from '../src/api-credit-funding-grant-recovery-record.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { decodeB64Json, MAX_X402_HEADER_ENCODED_BYTES } from '../src/x402-wire.js';
@@ -12,7 +13,7 @@ import { captureOriginalFundingSignerPreparation, captureOriginalFundingSignerPr
   createOriginalFundingSignerContextIntent, completeOriginalFundingSignerContextRecord } from '../src/original-funding-signer-context-custody.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxBudgetDataFixture } from './api-credit-linux-budget.behavior.mjs';
-import { apiCreditBudgetProbeOptions } from './api-credit-linux-budget-contract.mjs';
+import { apiCreditBudgetProbeOptions, verifyApiCreditAcceptanceSpending } from './api-credit-linux-budget-contract.mjs';
 import { captureApiCreditSignerAcceptanceSelection as select, captureApiCreditSignerProbeEnvelope as envelope,
   readApiCreditAcceptanceSignerSpending as read, apiCreditSignerAcceptanceLedgerOptions as ledgerOptions } from './api-credit-linux-signer-contract.mjs';
 
@@ -158,6 +159,36 @@ check('linux-signer-expiry-after-the-signer-read-refuses-the-grant-query-read', 
 check('linux-signer-historical-observation-is-stable-across-different-current-days', async () => {
   const a = await fixture({ days: [12, 12] }), b = await fixture({ days: [13, 13] });
   assert.deepEqual(a.run(), b.run()); assert.equal(a.calls.day + b.calls.day, 4);
+  // Reserve on day 10 and spend on day 11. Only the recovered history
+  // includes a third write, even when both reads see the same SPENT row.
+  for (const recovered of [false, true]) {
+    const r = await fixture({ days: [12, 13] });
+    r.raw = r.b.reserved;
+    const journal = createOriginalFundingSpendingReservations(r.b.storage.policy, F({
+      load() { return r.raw; },
+      compareAndSwap(account, expected, proposed) {
+        assert.equal(account, r.b.storage.policy.accountId);
+        assert.equal(expected, r.raw);
+        return r.raw = proposed;
+      },
+    }));
+    if (recovered) journal.observe(r.row.paymentId, r.row.originalDigest, 'UNKNOWN', 10);
+    journal.observe(r.row.paymentId, r.row.originalDigest, 'SPENT', 11);
+    journal.close();
+    const history = verifyApiCreditAcceptanceSpending(r.b.token, r.raw, r.raw);
+    assert.equal(history.revision, recovered ? 3 : 2);
+    if (recovered) assert.throws(r.run, { stage: 'SPENDING_ORIGINAL' });
+    else {
+      const { spending } = r.run();
+      assert.equal(spending.observationDay, 11);
+      assert.equal(spending.dailyExposure, r.row.amount);
+    }
+    assert.deepEqual([r.calls.open, r.calls.load, r.calls.revoke, r.calls.close], [1, 2, 1, 1]);
+  }
+  const later = await fixture();
+  later.raw = JSON.stringify({ ...JSON.parse(later.raw), lastDay: 11 });
+  assert.equal(verifyApiCreditAcceptanceSpending(later.b.token, later.raw, later.raw).dailyExposure, '0');
+  assert.throws(later.run, { stage: 'SPENDING_ORIGINAL' });
 });
 check('linux-signer-output-hashes-do-not-publish-private-originals-signatures-or-paths', async () => {
   const r = await fixture(), text = JSON.stringify(r.run());
