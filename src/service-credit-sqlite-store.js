@@ -1,7 +1,12 @@
 import crypto from 'node:crypto';
 import {
+  findDurableExecutionByRequest,
+  findLedgerRequest,
   hasNonterminalExecution,
+  requestSortsBefore,
+  reservationMatchesLedger,
   selectServiceCreditExecutionOwnershipClaim,
+  selectServiceCreditExecutionPreparation,
 } from './service-credit-execution-revision-owner.js';
 import {
   closeSync,
@@ -788,11 +793,6 @@ function physicalEnvelopeFor(revision, ledgerState, ledgerStateJson, executionSt
   return { envelope: OBJECT_FREEZE({ ...content, checksum }), text };
 }
 
-function requestSortsBefore(left, right) {
-  return left.grantId < right.grantId
-    || (left.grantId === right.grantId && left.requestId < right.requestId);
-}
-
 function requiresExecutionLink(request) {
   return request.state === REQUEST_STATE.RESERVED
     || request.state === REQUEST_STATE.EXECUTING
@@ -814,17 +814,6 @@ function executionRequestProjection(request) {
   };
 }
 
-function reservationMatchesLedger(request, input) {
-  return request.modelVersion === input.modelVersion
-    && request.grantId === input.grantId
-    && request.requestId === input.requestId
-    && request.method === input.method
-    && request.routeId === input.routeId
-    && request.canonicalBodyDigest === input.canonicalBodyDigest
-    && request.selectedContentType === input.selectedContentType
-    && request.maxCostUnits === input.maxCostUnits;
-}
-
 function grantLifecycleUnchanged(ledgerState, grant) {
   if (grant === null) return true;
   for (let index = 0; index < ledgerState.grants.length; index += 1) {
@@ -832,31 +821,6 @@ function grantLifecycleUnchanged(ledgerState, grant) {
     if (previous.grantId === grant.grantId) return previous.lifecycle === grant.lifecycle;
   }
   return false;
-}
-
-function findRequestRecord(records, key, requestOf) {
-  let first = 0;
-  let last = records.length;
-  while (first < last) {
-    const middle = (first + last) >>> 1;
-    const record = records[middle];
-    const request = requestOf(record);
-    if (request.grantId === key.grantId && request.requestId === key.requestId) return record;
-    if (requestSortsBefore(request, key)) {
-      first = middle + 1;
-    } else {
-      last = middle;
-    }
-  }
-  return null;
-}
-
-function findLedgerRequest(ledgerState, grantId, requestId) {
-  return findRequestRecord(ledgerState.requests, { grantId, requestId }, request => request);
-}
-
-function findDurableExecutionByRequest(executionState, grantId, requestId) {
-  return findRequestRecord(executionState.executions, { grantId, requestId }, execution => execution.request);
 }
 
 function findDurableExecution(executionState, executionId) {
@@ -1408,61 +1372,23 @@ export class ServiceCreditSqliteStore {
         this.#validateDatabase();
         const previous = this.#readLedger();
         const { executionState, physicalEnvelope } = previous;
-        if (physicalEnvelope.revision !== expectedRevision) {
-          return {
-            changed: false,
-            result: receipt({
-              disposition: 'STALE',
-              revision: physicalEnvelope.revision,
-              request: null,
-              execution: null,
-            }),
-          };
-        }
-        if (executionState === null) {
-          failStore('SERVICE_CREDIT_STORE_DURABLE_EXECUTION_DISABLED');
-        }
-        const existingRequest = findLedgerRequest(
-          physicalEnvelope.ledgerState,
-          requestInput.grantId,
-          requestInput.requestId,
+        const decision = selectServiceCreditExecutionPreparation(
+          physicalEnvelope,
+          { expectedRevision, request: requestInput, selectedDurationMs: input.selectedDurationMs },
+          this.#configuration.maxRequests,
+          false,
         );
-        if (existingRequest !== null && !reservationMatchesLedger(existingRequest, requestInput)) {
-          throw fixedModelFailure('REQUEST_ID_CONFLICT');
-        }
-        const existingExecution = findDurableExecutionByRequest(
-          executionState,
-          requestInput.grantId,
-          requestInput.requestId,
-        );
-        if (existingExecution !== null) {
-          if (existingExecution.selectedDurationMs !== input.selectedDurationMs) {
-            failStore('SERVICE_CREDIT_STORE_EXECUTION_CONFLICT');
+        if (decision.disposition === 'REFUSED') {
+          if (decision.code === 'REQUEST_ID_CONFLICT' || decision.code === 'UNRESOLVED_EXECUTION') {
+            throw fixedModelFailure(decision.code);
           }
-          return {
-            changed: false,
-            result: receipt({
-              disposition: 'UNCHANGED',
-              revision: physicalEnvelope.revision,
-              request: existingRequest,
-              execution: existingExecution,
-            }),
-          };
+          failStore(decision.code);
         }
-        if (input.selectedDurationMs > executionState.policy.maxDurationMs) {
-          failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+        if (decision.disposition === 'STALE' || decision.disposition === 'UNCHANGED') {
+          return { changed: false, result: receipt(decision) };
         }
-        if (existingRequest !== null) {
-          failStore('SERVICE_CREDIT_STORE_EXECUTION_INVALID_TRANSITION');
-        }
-        if (executionState.generation.state === 'SEALED') {
-          failStore('SERVICE_CREDIT_STORE_EXECUTION_GENERATION_SEALED');
-        }
-        if (executionState.executions.length >= executionState.capacity) {
-          failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
-        }
-        if (hasNonterminalExecution(executionState)) {
-          throw fixedModelFailure('UNRESOLVED_EXECUTION');
+        if (decision.disposition !== 'FRESH') {
+          failStore('SERVICE_CREDIT_STORE_INVARIANT_VIOLATION');
         }
         const wallClockStartMs = this.#captureTrustedNow();
         if (!NUMBER_IS_SAFE_INTEGER(wallClockStartMs + input.selectedDurationMs)) {
