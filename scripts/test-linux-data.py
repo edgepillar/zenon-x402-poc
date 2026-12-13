@@ -30,6 +30,7 @@ RECOVERY = {
     "test/service-credit-sqlite-read-only-ownership.test.mjs": 26,
     "test/service-credit-ledger-writes.test.mjs": 23,
     "test/issued-provider-ledger-admission.test.mjs": 3,
+    "qualification/service-credit-execution-contract.cases.mjs": 38,
     "test/service-credit-execution-recovery.test.mjs": 23,
     "test/service-credit-execution-preparation-transaction.test.mjs": 8,
     "test/zenon-funding-intake-official-read.test.mjs": 18,

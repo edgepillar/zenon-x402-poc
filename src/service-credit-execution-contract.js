@@ -13,6 +13,7 @@ const OBJECT_KEYS = Object.keys;
 const OBJECT_PROTOTYPE = Object.prototype;
 const ARRAY_IS_ARRAY = Array.isArray;
 const ARRAY_PROTOTYPE = Array.prototype;
+const ARRAY_TO_SPLICED = ARRAY_PROTOTYPE.toSpliced;
 const NUMBER_IS_SAFE_INTEGER = Number.isSafeInteger;
 const REGEXP_EXEC = RegExp.prototype.exec;
 const STRING_INCLUDES = String.prototype.includes;
@@ -575,7 +576,8 @@ function normalizeState(value, previousState) {
         sealMatched = true;
       }
     }
-    if (!retained) setArrayValue(executions, index, execution);
+    // Both exactDataArray and our private copies own every slot.
+    if (!retained) executions[index] = execution;
     priorKey = key;
   }
   if (hasUnknown !== (generationInput.state === 'SEALED')) fail(code);
@@ -620,10 +622,9 @@ function makeState(state, executions, generation = state.generation) {
 }
 
 function replaceExecution(state, position, replacement, generation = state.generation) {
-  const executions = [];
-  for (let index = 0; index < state.executions.length; index += 1) {
-    setArrayValue(executions, index, index === position ? replacement : state.executions[index]);
-  }
+  // Only copy dense, normalized histories. toSpliced creates own data
+  // properties without consulting a caller's iterator or species.
+  const executions = REFLECT_APPLY(ARRAY_TO_SPLICED, state.executions, [position, 1, replacement]);
   return makeState(state, executions, generation);
 }
 
@@ -739,14 +740,7 @@ export function prepareServiceCreditExecution(options) {
     resultCommitment: null,
     uncertaintyReason: null,
   };
-  const executions = [];
-  for (let index = 0; index < insertion; index += 1) {
-    appendArrayValue(executions, state.executions[index]);
-  }
-  appendArrayValue(executions, execution);
-  for (let index = insertion; index < state.executions.length; index += 1) {
-    appendArrayValue(executions, state.executions[index]);
-  }
+  const executions = REFLECT_APPLY(ARRAY_TO_SPLICED, state.executions, [insertion, 0, execution]);
   const next = makeState(state, executions);
   // makeState has already detached and frozen the entire next state.
   return OBJECT_FREEZE({
@@ -936,20 +930,20 @@ export function recoverServiceCreditExecutions(options) {
   let noInvocationCount = 0;
   let outcomeUnknownCount = 0;
   let trigger = null;
-  const executions = [];
+  let executions = null;
   for (let index = 0; index < state.executions.length; index += 1) {
     const execution = state.executions[index];
-    if (execution.terminalClassification !== 'NONE') {
-      setArrayValue(executions, index, execution);
-      continue;
-    }
+    if (execution.terminalClassification !== 'NONE') continue;
+    // A terminal history needs no copy. Otherwise make one private array
+    // on the first transition, preserving all earlier terminal records.
+    executions ??= REFLECT_APPLY(ARRAY_TO_SPLICED, state.executions, []);
     if (execution.fencePhase === 'PREPARED') {
       noInvocationCount += 1;
-      setArrayValue(executions, index, {
+      executions[index] = {
         ...execution,
         terminalClassification: 'NOT_INVOKED',
         terminalReason: 'RECOVERY_PREPARED',
-      });
+      };
       continue;
     }
     let reason = 'RESTART_LOST_CONTROL';
@@ -962,9 +956,9 @@ export function recoverServiceCreditExecutions(options) {
     };
     outcomeUnknownCount += 1;
     if (trigger === null) trigger = replacement;
-    setArrayValue(executions, index, replacement);
+    executions[index] = replacement;
   }
-  if (noInvocationCount === 0 && outcomeUnknownCount === 0) {
+  if (executions === null) {
     return OBJECT_FREEZE({ state, transitioned: false, noInvocationCount: 0, outcomeUnknownCount: 0 });
   }
   const generation = state.generation.state === 'OPEN' && trigger !== null
