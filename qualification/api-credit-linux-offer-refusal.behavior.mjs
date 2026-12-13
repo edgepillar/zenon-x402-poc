@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
+import { decodeApiCreditRecoveryInspectionProfile } from '../src/api-credit-recovery-inspection-profile.js';
 import { captureOriginalFundingSpendingFileProfile } from '../src/original-funding-spending-file-profile.js';
 import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x402-wire.js';
 import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
@@ -371,6 +372,44 @@ async function checkFundingAgreement(compact, deadlineMs) {
  }
 }
 
+async function checkRecoveryStorage(initial, compact, inputs) {
+ const requestPlan = canonicalJson(requestPlanFor(inputs.serviceOriginals));
+ const payer = JSON.parse(inputs.runProfile).configuration.storeOptions;
+ const edge = { busyTimeoutMs: 5000, maxStateBytes: 1048576, maxRequests: 1024 };
+ // Compare compact admission directly with the independent recovery codec.
+ for (const change of [
+  edge, { busyTimeoutMs: 5001 }, { maxStateBytes: 1048577 }, { maxRequests: 1025 },
+  { databasePath: '/synthetic/other/ledger.sqlite', allowedRoot: '/synthetic/other' },
+  { databasePath: payer.allowedRoot + '/line\nbreak.sqlite' },
+  ...['', '-wal', '-shm', '-journal'].map(suffix => ({ databasePath: payer.databasePath + suffix })),
+ ]) {
+  const provider = JSON.parse(initial.providerProfile);
+  Object.assign(provider.serviceStore, change);
+  const providerProfile = canonicalJson(provider);
+  const recovery = JSON.parse(inputs.recoveryProfile);
+  recovery.backendOptions.databasePath = provider.serviceStore.databasePath;
+  for (const name of Object.keys(recovery.backendOptions.limits)) {
+   recovery.backendOptions.limits[name] = provider.serviceStore[name];
+  }
+  const decode = () => decodeApiCreditRecoveryInspectionProfile(canonicalJson(recovery));
+  const grant = { ...initial, providerProfile };
+  const requests = { ...grant, requestPlan };
+  const rpc = { ...compact, providerProfile };
+  if (change === edge) {
+   decode().release();
+   await planLinuxCleanGrant(grant);
+   await planLinuxCleanRequests(requests);
+   await prepareLinuxRpcFixture(rpc);
+  } else {
+   assert.throws(decode, /API_CREDIT_RECOVERY_PROFILE/u);
+   const refused = { stage: 'RECOVERY_STORAGE' };
+   await assert.rejects(planLinuxCleanGrant(grant), refused);
+   await assert.rejects(planLinuxCleanRequests(requests), refused);
+   await assert.rejects(prepareLinuxRpcFixture(rpc), refused);
+  }
+ }
+}
+
 async function checkProviderAgreement(compact, provider) {
  const { negativeProfile, offerRefusalProfile, ...full } = await fixture();
  assert.equal(full.providerProfile, compact.providerProfile);
@@ -404,6 +443,7 @@ check('linux-clean-rpc-selection-refuses-wrong-ports-and-unused-or-reordered-rea
  const initial = { runProfile: inputs.runProfile, providerProfile: inputs.providerProfile,
   originalFunding: canonicalJson(originalFunding), inclusion: inputs.inclusion };
  await checkRequestPlanRefusals(initial, inputs.serviceOriginals);
+ await checkRecoveryStorage(initial, compact, inputs);
  for (const [field, change] of [
   ['runProfile', b => { b.loopbackRead.port = provider.transport.bind.port; }],
   ['runProfile', b => { b.loopbackRead.port = selected.providerPort; }],

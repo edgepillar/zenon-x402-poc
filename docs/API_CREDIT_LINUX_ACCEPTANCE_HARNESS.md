@@ -767,6 +767,16 @@ Supply a canonical JSON object with exactly four string fields.
 | `originalFunding` | The canonical original funding identity from the reviewed grant lookup, without the proof |
 | `inclusion` | The same canonical transaction hash, Momentum height and Momentum hash object used in RPC preparation |
 
+The grant, original request and RPC planners check storage compatibility
+before the recovery profile is available. Choose the same direct parent
+directory for the payer and service ledger files. Keep the names distinct
+from each other and from the other file's SQLite journal, WAL and SHM
+names. The recovery reader limits the provider ledger to a busy timeout
+of 5,000 ms, a state limit of 1,048,576 bytes and 1,024 requests. The
+planners reject larger settings even if the provider could accept them
+alone. These checks use only declared values. The full recovery decoder
+and managed file checks remain required.
+
 The grant plan and combined preparation require three distinct unprivileged
 loopback ports for buyer reads, provider reads and HTTPS. Both check the
 provider budget of at least 109 request starts and 109 connection starts,
