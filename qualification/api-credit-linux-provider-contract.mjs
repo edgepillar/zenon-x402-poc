@@ -1,6 +1,7 @@
 // Pure provider/buyer fixture binding. No provider process, key, file or RPC.
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { dirname } from 'node:path';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
@@ -113,11 +114,28 @@ export function requireLinuxCleanRunLimits(buyer, provider) {
   if (limits.maxRequestStarts < 109 || limits.maxConnectionStarts < 109) fail();
 }
 
+// Compact selections have no recovery proof or manifest yet. The same
+// provider must later fit decodeApiCreditRecoveryInspectionProfile. Leave
+// the full selection on that independent product decoder.
+function selectCompactProvider(providerProfile, buyer) {
+  const provider = requireCleanProvider(decodeIssuedProviderOperatorBootstrap(providerProfile));
+  const origin = requireProviderPurchase(provider, buyer);
+  const store = provider.serviceStore;
+  const { allowedRoot, databasePath } = buyer.configuration.storeOptions;
+  if (store.busyTimeoutMs > 5000 || store.maxStateBytes > 1048576 || store.maxRequests > 1024
+      || allowedRoot !== store.allowedRoot || allowedRoot.length < 2 || dirname(databasePath) !== allowedRoot
+      || [databasePath, store.databasePath].some(path => /[\x00-\x1f\x7f]/u.test(path))
+      || ['', '-wal', '-shm', '-journal'].some(suffix =>
+        store.databasePath === databasePath + suffix || databasePath === store.databasePath + suffix)) {
+    fail('RECOVERY_STORAGE');
+  }
+  return { provider, origin };
+}
+
 export function captureLinuxGrantSelection(input) {
   if (arguments.length !== 1) fail();
   const { buyer, providerProfile, originalFunding, inclusion } = captureApiCreditLinuxGrantInputs(input);
-  const provider = requireCleanProvider(decodeIssuedProviderOperatorBootstrap(providerProfile));
-  requireProviderPurchase(provider, buyer);
+  const { provider } = selectCompactProvider(providerProfile, buyer);
   requireLinuxCleanRunLimits(buyer, provider);
   return F({ buyer, originalFunding, inclusion });
 }
@@ -127,8 +145,7 @@ export function captureLinuxGrantSelection(input) {
 export function captureLinuxRpcSelection(input) {
   if (arguments.length !== 1) fail();
   const { buyer, providerProfile, commands, inclusion, rpcCycle } = captureApiCreditLinuxRpcInputs(input);
-  const provider = requireCleanProvider(decodeIssuedProviderOperatorBootstrap(providerProfile));
-  const origin = requireProviderPurchase(provider, buyer);
+  const { provider, origin } = selectCompactProvider(providerProfile, buyer);
   if (!fundingWireFits(commands, origin, provider.transport.limits)) fail();
   return F({ buyer, provider, commands, inclusion, rpcCycle });
 }
