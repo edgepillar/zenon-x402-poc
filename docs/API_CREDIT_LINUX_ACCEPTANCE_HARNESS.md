@@ -365,6 +365,24 @@ An interrupted interval has no entry. Read completed entries alongside
 include scheduling, transport, processing and reply checks. They cannot
 isolate SQLite synchronization time or establish product acceptance.
 
+The same report records `commandTimingUs` for this clean buyer exchange.
+Each sample starts at the first writable event that transfers command
+bytes and ends after the complete reply matches. The four initial fields
+are `prepare`, `commit`, `submitFunding` and `handoff`. The separate
+`launchToPrepared` interval starts just before buyer process creation
+and includes the prepare command. It includes startup and application
+work together.
+
+A complete `originals` list contains 100 integer microsecond samples in
+request order. Compare entries 1 through 50 with 51 through 100 to locate
+slow requests within each batch. The mandatory pause, time waiting for
+the first writable event and the separate `exactReplay` sample stay out
+of that list. Only matched replies contribute samples. A partial run can
+therefore contain a prefix, and the unanswered close has no sample.
+Durations overlap the aggregate intervals above. Do not add them to the
+run time or interpret a slow command as a measurement of a specific SDK
+call or database operation.
+
 The parent checks the purchase expiry and the monotonic deadline after
 observer preparation and before each write of ACTIVATE, handoff and service
 commands. This includes each remaining fragment after a partial write.
