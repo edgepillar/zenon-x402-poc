@@ -3,8 +3,9 @@
 Invoke only inside an explicitly approved owned task. There is no installer,
 fixture/key generator, signal sender or automatic retry. The fixed provider
 CLI, independently selected fixture bytes and an external loopback synthetic
-RPC are prerequisites. A complete product verdict still needs authoritative ledger,
-budget, changed-offer/payment, concurrency, interruption and physical-release evidence.
+RPC serving the reviewed transcript are prerequisites. A complete product verdict
+still needs authoritative ledger, budget, changed-offer/payment, concurrency,
+interruption and physical-release evidence.
 """
 from contextlib import ExitStack
 import hashlib
@@ -21,7 +22,8 @@ import time
 CAPS = {"runProfile": 262144, "commands": 2097152, "runReplies": 2097152,
         "recoveryProfile": 65536, "recoveryReply": 4096, "ledgerProfile": 65536, "signerProfile": 16384,
         "providerProfile": 262144, "providerJournalProfile": 8192, "providerActivation": 1024,
-        "negativeProfile": 8192, "offerRefusalProfile": 8192, "observerPreparation": 262144}
+        "negativeProfile": 8192, "offerRefusalProfile": 8192, "observerPreparation": 262144,
+        "rpcFixture": 4194304}
 PRIVATE_FIXTURE_SIZES = {"credential": (32, 32), "providerTls": (1, 131080)}
 FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
          "runReplies": "run-replies.jsonl", "recoveryProfile": "recovery-profile.json",
@@ -29,7 +31,7 @@ FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
          "providerProfile": "provider-profile.json", "providerJournalProfile": "provider-journal-profile.json",
          "providerActivation": "provider-activation.json", "providerTls": "provider-tls.bin",
          "negativeProfile": "negative-profile.json", "offerRefusalProfile": "offer-refusal-profile.json",
-         "observerPreparation": "observer-preparation.json"}
+         "observerPreparation": "observer-preparation.json", "rpcFixture": "rpc-fixture.json"}
 ENTRY = "src/api-credit-cli.js"
 PROVIDER_ENTRY = "src/issued-provider-cli.js"
 ACCEPTANCE_ENTRY = "qualification/api-credit-linux-acceptance.py"
@@ -45,6 +47,7 @@ NEGATIVE_REPLY = "qualification/api-credit-linux-negative-reply.mjs"
 NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
 OBSERVER_PREPARATION = "qualification/api-credit-linux-observer-preparation.mjs"
+RPC_FIXTURE_CONTRACT = "qualification/api-credit-linux-rpc-fixture.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
 OBSERVATION_PRODUCER_CORE = "src/service-credit-zenon-funding-observation-producer-core.js"
 CATALOG_PROFILES = {
@@ -221,7 +224,7 @@ def verify_sources(repo, rows):
             admissions[name] = data
     require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
              PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
-             OBSERVER_PREPARATION, OBSERVATION_PRODUCER, OBSERVATION_PRODUCER_CORE,
+             OBSERVER_PREPARATION, RPC_FIXTURE_CONTRACT, OBSERVATION_PRODUCER, OBSERVATION_PRODUCER_CORE,
              "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
              *CATALOG_PROFILES, *admission_paths}.issubset(pins))
     for path, catalog in catalogs.items():
@@ -876,7 +879,7 @@ def read_manifest(scratch, manifest_path, expected_digest):
     manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_manifest_members)
     require(type(manifest) is dict
             and set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
-            and type(manifest["version"]) is int and manifest["version"] == 9)
+            and type(manifest["version"]) is int and manifest["version"] == 10)
     require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
     require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
     node = manifest["node"]
@@ -932,14 +935,17 @@ def main():
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     # Pure preflight precedes both TLS material and buyer credential. Its
     # text inputs are independent; no observed response selects a pin.
-    payload = json.dumps({k: v.decode("utf-8") for k, v in data.items()}, ensure_ascii=True, separators=(",", ":")).encode()
+    payload = json.dumps({k: v.decode("utf-8") for k, v in data.items()}, ensure_ascii=False, separators=(",", ":")).encode()
+    require(len(payload) <= 16 * 1024 * 1024)
     bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight")
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
-            and preflight["inputPins"] == {k: pin(v) for k, v in data.items() if k != "observerPreparation"}
+            and preflight["inputPins"] == {k: pin(v) for k, v in data.items() if k not in ("observerPreparation", "rpcFixture")}
             and preflight["observerPreparationPin"] == pin(data["observerPreparation"])
             and preflight["observerRecordIdentityMatched"] is True
-            and preflight["observerCandidateMatched"] is True)
+            and preflight["observerCandidateMatched"] is True
+            and preflight["rpcSelection"]["status"] == "RPC_SELECTION_MATCHED"
+            and preflight["rpcSelection"]["rpcFixturePin"] == manifest["fixturePins"]["rpcFixture"])
     commands = data["commands"].splitlines(keepends=True)
     expected = data["runReplies"].splitlines(keepends=True)
     max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]
@@ -1062,7 +1068,7 @@ def main():
     after = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after and recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
-    save(outdir / "result.private.json", {"version": 13, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+    save(outdir / "result.private.json", {"version": 14, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
          "recoveryFileIdentitiesMatched": True, "recoveryRollbackJournalMetadataMatched": True,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakePayerSpendingAndSignerObservation": after,
