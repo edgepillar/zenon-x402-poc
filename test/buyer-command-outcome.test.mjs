@@ -188,6 +188,69 @@ test('a lost BOUND reply does not turn the observed funding status into UNKNOWN'
   assert.equal(report.exitCode, 3);
 });
 
+async function queuedFunding(result, writeError) {
+  const input = new PassThrough();
+  const seen = { operations: 0, clientStops: 0, lines: [] };
+  const output = new Writable({ write(chunk, encoding, done) {
+    seen.lines.push(chunk.toString());
+    done(writeError);
+  } });
+  const limits = { closeWaitMs: 40 };
+  const channel = createBuyerApiCreditCommandLineChannel({ input, output, limits });
+  const session = funding.create({ client: declaredClient({ ...funding, result }, seen), channel, limits });
+  const frame = id => funding.encode({ version: 1, id, operation: funding.operation, input: funding.input });
+  input.end(frame('first') + frame('queued'));
+  const report = await runBuyerOriginalCommandHost(session);
+  assert.equal(seen.operations, 1);
+  assert.equal(seen.clientStops, 1);
+  assert.equal(channel.inspect().writes, 1);
+  assert.equal(session.inspect().commands, 1);
+  assert.equal(seen.lines.length, 1);
+  assert.equal(session.retainedResult().line, seen.lines[0]);
+  const reply = JSON.parse(seen.lines[0]);
+  assert.equal(reply.id, 'first');
+  assert.equal(reply.result.phase, result.phase);
+  assert.equal(reply.result.fundingIntakeStatus, result.fundingIntakeStatus);
+  return report;
+}
+
+test('pending funding preserves its reply and stops before a queued second submission', async () => {
+  const report = await queuedFunding({ phase: 'FUNDING_INTAKE_PENDING', fundingIntakeStatus: 'PENDING' });
+  assert.equal(report.fundingOutcomeUnknown, true);
+  assert.equal(report.outputOutcomeUnknown, false);
+  assert.equal(report.localWriteCallbackCompleted, true);
+  assert.equal(report.exitCode, 3);
+});
+
+test('inconsistent or unrecognized intake pairs cannot establish a funding outcome', async () => {
+  for (const [phase, fundingIntakeStatus] of [
+    ['FUNDING_INTAKE_BOUND', 'PAYMENT_CONFLICT'],
+    ['FUNDING_INTAKE_REJECTED', 'BOUND'],
+    ['FUNDING_INTAKE_CONFLICT', 'PAYMENT_REJECTED'],
+    ['FUNDING_INTAKE_WAITING', 'WAITING'],
+  ]) {
+    const { run, seen } = exchange({ ...funding, result: { phase, fundingIntakeStatus } }, () => undefined);
+    const report = await run;
+    assert.equal(report.fundingOutcomeUnknown, true);
+    assert.equal(report.outputOutcomeUnknown, false);
+    assert.equal(report.exitCode, 3);
+    assert.deepEqual([seen.reads, seen.operations, seen.writes], [1, 1, 1]);
+  }
+});
+
+test('a matched rejection or conflict is a known intake reply even when its local write fails', async () => {
+  for (const [phase, fundingIntakeStatus] of [
+    ['FUNDING_INTAKE_REJECTED', 'PAYMENT_REJECTED'],
+    ['FUNDING_INTAKE_CONFLICT', 'PAYMENT_CONFLICT'],
+  ]) {
+    const { run } = exchange({ ...funding, result: { phase, fundingIntakeStatus } }, () => { throw Error('declared loss'); });
+    const report = await run;
+    assert.equal(report.fundingOutcomeUnknown, false);
+    assert.equal(report.outputOutcomeUnknown, true);
+    assert.equal(report.exitCode, 3);
+  }
+});
+
 test('only an acknowledged reconciliation result selects the reconciliation exit', async () => {
   const { run, seen } = exchange(backend, () => undefined);
   const report = await run;
@@ -200,28 +263,11 @@ test('only an acknowledged reconciliation result selects the reconciliation exit
 });
 
 test('stream failure after unknown funding preserves both flags and stops the queued command', async () => {
-  const input = new PassThrough();
-  const seen = { operations: 0, clientStops: 0 };
-  const output = new Writable({ write(chunk, encoding, done) {
-    seen.line = chunk.toString();
-    done(Error('declared stream loss'));
-  } });
-  const limits = { closeWaitMs: 40 };
-  const channel = createBuyerApiCreditCommandLineChannel({ input, output, limits });
-  const session = funding.create({ client: declaredClient(funding, seen), channel, limits });
-  const frame = id => funding.encode({ version: 1, id, operation: funding.operation, input: funding.input });
-  input.end(frame('first') + frame('queued'));
-  const report = await runBuyerOriginalCommandHost(session);
+  const report = await queuedFunding(funding.result, Error('declared stream loss'));
   assert.equal(report.status, 'CLOSE_UNKNOWN');
   assert.equal(report.exitCode, 4);
   assert.equal(report.fundingOutcomeUnknown, true);
   assert.equal(report.outputOutcomeUnknown, true);
   assert.equal(report.ownersClosedObserved, false);
   assert.equal(report.localWriteCallbackCompleted, false);
-  assert.equal(session.retainedResult().line, seen.line);
-  assert.equal(JSON.parse(seen.line).id, 'first');
-  assert.equal(seen.operations, 1);
-  assert.equal(seen.clientStops, 1);
-  assert.equal(channel.inspect().writes, 1);
-  assert.equal(session.inspect().commands, 1);
 });

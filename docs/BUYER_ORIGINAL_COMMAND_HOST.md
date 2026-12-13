@@ -60,7 +60,13 @@ show SPENT or UNKNOWN and its entry stays intact. The retained line and
 `localWriteCallbackCompleted` can still describe an earlier command such
 as commit. They cannot confirm the missing reply.
 
-The session records an explicit unknown funding result or a required
+The session recognizes three terminal intake pairs. The phase must match
+the status for BOUND, PAYMENT_REJECTED or PAYMENT_CONFLICT. A PENDING,
+unknown, mismatched or unrecognized pair keeps the original reply and
+stops command admission after the one write attempt. A known rejection or
+conflict grants no permission to release a reservation or try again.
+
+The session records an unresolved funding result or a required
 reconciliation as soon as it validates the reply, before attempting the one
 local write. A failed write or an interrupt during that write can therefore
 leave both the operation flag and `outputOutcomeUnknown` set. Such a result

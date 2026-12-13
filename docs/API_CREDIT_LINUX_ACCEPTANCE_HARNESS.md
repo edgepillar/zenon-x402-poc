@@ -654,7 +654,7 @@ runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
 state, 102 for payer ownership, 62 for ledger ownership, 18 for intake,
-14 for spending, 15 for buyer command outcomes, 15 for V2 preparation and
+14 for spending, 18 for buyer command outcomes, 15 for V2 preparation and
 71 for SPV commitments. The buyer cases use declared operations and memory
 channels, including a failed stream write with another command queued.
 They check independent funding, recovery and output observations under
