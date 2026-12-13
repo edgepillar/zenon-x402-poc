@@ -341,8 +341,7 @@ test('a competing journal loses the reservation and reopening preserves unresolv
   const writer = f.openWriter(f.database, f.existing);
   const a = createOriginalFundingSpendingReservations(policy, writer);
   const b = createOriginalFundingSpendingReservations(policy, writer);
-  const input = id => ({ paymentId: id, originalDigest: 'sha256:' + id.repeat(64), network: policy.network,
-    asset: policy.asset, recipient: policy.recipients[0], amount: '1' });
+  const input = id => original(policy, id);
   try {
     a.reserveSingleOriginal(input('a'), 1);
     assert.throws(() => b.reserveSingleOriginal(input('b'), 1), { message: 'ORIGINAL_FUNDING_SPENDING_CONFLICT' });
@@ -358,6 +357,230 @@ test('a competing journal loses the reservation and reopening preserves unresolv
       { message: 'ORIGINAL_FUNDING_SPENDING_UNRESOLVED_ORIGINAL' });
     assert.equal(peer.snapshot().lastRevision, 2);
   } finally { reopened.close(); peer.close(); }
+});
+
+function original(policy, id) {
+  return {
+    paymentId: id, originalDigest: 'sha256:' + id.repeat(64),
+    network: policy.network, asset: policy.asset, recipient: policy.recipients[0], amount: '1',
+  };
+}
+
+for (const operation of ['inspect', 'repeat spend']) {
+  test(operation + ' cannot confirm an old budget after a peer reserves another original', () => {
+    const f = spendingBudgetFixture();
+    const { policy } = f.existing;
+    const first = original(policy, 'a'), second = original(policy, 'b');
+    const current = f.openWriter(f.database, f.existing);
+    const peer = createOriginalFundingSpendingReservations(policy, current);
+    peer.reserveSingleOriginal(first, 1);
+    peer.observe(first.paymentId, first.originalDigest, 'SPENT', 1);
+    const prior = f.openWriter(f.database, f.existing);
+    const stale = createOriginalFundingSpendingReservations(policy, prior);
+    try {
+      peer.reserveSingleOriginal(second, 2);
+      peer.observe(second.paymentId, second.originalDigest, 'UNKNOWN', 2);
+      const before = current.load(policy.accountId);
+      const read = operation === 'inspect' ? () => stale.inspect(3)
+        : () => stale.observe(first.paymentId, first.originalDigest, 'SPENT', 3);
+      f.statements.length = 0;
+      assert.throws(read, { message: 'ORIGINAL_FUNDING_SPENDING_CONFLICT' });
+      assert.equal(stale.snapshot().held, true);
+      assert.throws(read, { message: 'ORIGINAL_FUNDING_SPENDING_HELD' });
+      assert.throws(() => stale.reserve(original(policy, 'c'), 3), { message: 'ORIGINAL_FUNDING_SPENDING_HELD' });
+      assert.deepEqual(f.statements, ['BEGIN IMMEDIATE', 'COMMIT']);
+      assert.equal(current.load(policy.accountId), before);
+    } finally {
+      stale.close(); prior.close(); peer.close(); current.close();
+    }
+    const writer = f.openWriter(f.database, f.existing);
+    const reopened = createOriginalFundingSpendingReservations(policy, writer);
+    try {
+      const view = reopened.inspect(3);
+      assert.deepEqual([view.revision, view.totalExposure, view.dailyExposure, view.unresolved], [4, '2', '1', 1]);
+      assert.throws(() => reopened.reserveSingleOriginal(original(policy, 'c'), 3),
+        { message: 'ORIGINAL_FUNDING_SPENDING_UNRESOLVED_ORIGINAL' });
+    } finally { reopened.close(); writer.close(); }
+  });
+
+  test(operation + ' stops when the spending owner epoch changes', () => {
+    const f = spendingBudgetFixture();
+    const { policy } = f.existing;
+    const { reserved } = journal(policy, 'first');
+    const spent = observe(policy, reserved, 'first', 'SPENT', 2);
+    f.setState(spent);
+    const writer = f.openWriter(f.database, f.existing);
+    const owner = createOriginalFundingSpendingReservations(policy, writer);
+    try {
+      f.advanceEpoch();
+      f.statements.length = 0;
+      const read = operation === 'inspect' ? () => owner.inspect(3)
+        : () => owner.observe('first', 'sha256:' + 'a'.repeat(64), 'SPENT', 3);
+      assert.throws(read, { message: 'ORIGINAL_FUNDING_SPENDING_READ_UNKNOWN' });
+      assert.equal(owner.snapshot().held, true);
+      assert.equal(writer.snapshot().held, true);
+      assert.deepEqual(f.statements, ['BEGIN IMMEDIATE', 'ROLLBACK']);
+    } finally { owner.close(); writer.close(); }
+  });
+}
+
+test('budget inspection checks even an empty opening snapshot and rejects same-revision replacement', () => {
+  const { policy } = spendingBudgetFixture().existing;
+  const a = journal(policy, 'first'), b = journal(policy, 'other');
+  for (const [opening, later] of [[null, a.reserved], [a.reserved, b.reserved], [a.reserved, null]]) {
+    let loads = 0, writes = 0;
+    const owner = createOriginalFundingSpendingReservations(policy, {
+      load() { return ++loads === 1 ? opening : later; },
+      compareAndSwap() { writes++; },
+    });
+    try {
+      assert.throws(() => owner.inspect(2), { message: 'ORIGINAL_FUNDING_SPENDING_CONFLICT' });
+      assert.throws(() => owner.inspect(2), { message: 'ORIGINAL_FUNDING_SPENDING_HELD' });
+      assert.deepEqual([loads, writes], [2, 0]);
+    } finally { owner.close(); }
+  }
+});
+
+test('an opaque load result cannot confirm a budget or invoke a getter', () => {
+  const { policy } = spendingBudgetFixture().existing;
+  let loads = 0, entries = 0;
+  const value = { get then() { entries++; throw new Error('unexpected access'); } };
+  const owner = createOriginalFundingSpendingReservations(policy, {
+    load() { return ++loads === 1 ? null : value; },
+    compareAndSwap() { entries++; },
+  });
+  try {
+    assert.throws(() => owner.inspect(1), { message: 'ORIGINAL_FUNDING_SPENDING_READ_UNKNOWN' });
+    assert.equal(owner.snapshot().held, true);
+    assert.deepEqual([loads, entries], [2, 0]);
+  } finally { owner.close(); }
+});
+
+test('a read failure or close during inspection cannot return cached exposure', () => {
+  const { policy } = spendingBudgetFixture().existing;
+  for (const close of [false, true]) {
+    let loads = 0, writes = 0, reentry;
+    const owner = createOriginalFundingSpendingReservations(policy, {
+      load() {
+        if (++loads === 1) return null;
+        try { owner.reserve(original(policy, 'a'), 1); } catch (error) { reentry = error.message; }
+        if (!close) throw new Error('declared unavailable');
+        owner.close();
+        return null;
+      },
+      compareAndSwap() { writes++; },
+    });
+    try {
+      assert.throws(() => owner.inspect(1), {
+        message: close ? 'ORIGINAL_FUNDING_SPENDING_CLOSED' : 'ORIGINAL_FUNDING_SPENDING_READ_UNKNOWN',
+      });
+      assert.equal(reentry, 'ORIGINAL_FUNDING_SPENDING_BUSY');
+      assert.deepEqual([loads, writes], [2, 0]);
+      assert.deepEqual(owner.snapshot(), { busy: false, closed: close, held: true, authority: 'NONE' });
+    } finally { owner.close(); }
+  }
+});
+
+test('a matching read preserves the spend day and revision across midnight without another write', () => {
+  const { policy } = spendingBudgetFixture().existing;
+  let raw = null, loads = 0, writes = 0;
+  const owner = createOriginalFundingSpendingReservations(policy, {
+    load(account) { assert.equal(account, policy.accountId); loads++; return raw; },
+    compareAndSwap(account, expected, proposed) {
+      assert.equal(account, policy.accountId);
+      assert.equal(expected, raw);
+      writes++;
+      return raw = proposed;
+    },
+  });
+  try {
+    const first = original(policy, 'a');
+    owner.reserve(first, 1);
+    owner.observe(first.paymentId, first.originalDigest, 'SPENT', 2);
+    const committed = raw;
+    assert.equal(loads, 1);
+    assert.throws(() => owner.inspect(1), { message: 'ORIGINAL_FUNDING_SPENDING_CLOCK_ROLLBACK' });
+    assert.equal(loads, 1);
+    assert.equal(owner.inspect(2).dailyExposure, '1');
+    owner.observe(first.paymentId, first.originalDigest, 'SPENT', 3);
+    const later = owner.inspect(3);
+    assert.deepEqual([later.lastDay, later.revision, later.dailyExposure, later.totalExposure], [2, 2, '0', '1']);
+    assert.deepEqual([loads, writes, raw], [4, 2, committed]);
+  } finally { owner.close(); }
+});
+
+test('daily and lifetime limits survive reopen and late spend with a one-unit margin', () => {
+  const unit = 9007199254740993n;
+  const daily = unit + 1n, total = 2n * unit + 1n;
+  const f = spendingBudgetFixture({ maxPayment: String(unit), maxDaily: String(daily), maxTotal: String(total) });
+  const { policy } = f.existing;
+  function session(work) {
+    const writer = f.openWriter(f.database, f.existing);
+    const owner = createOriginalFundingSpendingReservations(policy, writer);
+    try { work(owner); } finally { owner.close(); writer.close(); }
+  }
+  function check(owner, day, revision, lifetime, today, unresolved) {
+    const view = owner.inspect(day);
+    assert.deepEqual([view.revision, view.totalExposure, view.dailyExposure, view.unresolved],
+      [revision, String(lifetime), String(today), unresolved]);
+  }
+  const a = { ...original(policy, 'a'), amount: String(unit) };
+  const b = original(policy, 'b');
+  const c = { ...original(policy, 'c'), amount: String(unit) };
+  session(owner => {
+    assert.throws(() => owner.reserve({ ...a, amount: String(unit + 1n) }, 10),
+      { message: 'ORIGINAL_FUNDING_SPENDING_PER_PAYMENT_LIMIT' });
+    owner.reserve(a, 10);
+    owner.observe('a', a.originalDigest, 'UNKNOWN', 10);
+  });
+  session(owner => {
+    check(owner, 11, 2, unit, unit, 1);
+    assert.throws(() => owner.reserve({ ...b, amount: '2' }, 11), { message: 'ORIGINAL_FUNDING_SPENDING_DAILY_LIMIT' });
+    owner.reserve(b, 11);
+    owner.observe('b', b.originalDigest, 'SPENT', 11);
+    check(owner, 11, 4, daily, daily, 1);
+  });
+  session(owner => {
+    check(owner, 12, 4, daily, unit, 1);
+    owner.observe('a', a.originalDigest, 'SPENT', 12);
+    check(owner, 12, 5, daily, unit, 0);
+    assert.throws(() => owner.reserveSingleOriginal(c, 12), { message: 'ORIGINAL_FUNDING_SPENDING_DAILY_LIMIT' });
+  });
+  session(owner => {
+    check(owner, 13, 5, daily, 0n, 0);
+    owner.reserveSingleOriginal(c, 13);
+    check(owner, 13, 6, total, unit, 1);
+  });
+  session(owner => {
+    check(owner, 14, 6, total, unit, 1);
+    owner.observe('c', c.originalDigest, 'SPENT', 14);
+  });
+  session(owner => {
+    check(owner, 15, 7, total, 0n, 0);
+    assert.throws(() => owner.reserveSingleOriginal(original(policy, 'd'), 15),
+      { message: 'ORIGINAL_FUNDING_SPENDING_TOTAL_LIMIT' });
+    check(owner, 15, 7, total, 0n, 0);
+  });
+});
+
+test('a failed read commit with identical budget bytes leaves the journal held', () => {
+  const f = spendingBudgetFixture();
+  const { policy } = f.existing;
+  f.setState(journal(policy, 'first').unknown);
+  const writer = f.openWriter(f.database, f.existing);
+  const owner = createOriginalFundingSpendingReservations(policy, writer);
+  const exec = f.port.exec.bind(f.port);
+  f.port.exec = sql => {
+    exec(sql);
+    if (sql === 'COMMIT') throw new Error('declared read failure');
+  };
+  try {
+    f.statements.length = 0;
+    assert.throws(() => owner.inspect(3), { message: 'ORIGINAL_FUNDING_SPENDING_READ_UNKNOWN' });
+    assert.throws(() => owner.inspect(3), { message: 'ORIGINAL_FUNDING_SPENDING_HELD' });
+    assert.deepEqual(f.statements, ['BEGIN IMMEDIATE', 'COMMIT', 'ROLLBACK']);
+    assert.equal(writer.snapshot().held, true);
+  } finally { owner.close(); writer.close(); }
 });
 
 test('an ambiguous write commit leaves the last acknowledged budget revision intact', () => {

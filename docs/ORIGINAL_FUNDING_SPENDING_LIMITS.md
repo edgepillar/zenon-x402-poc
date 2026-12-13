@@ -37,6 +37,20 @@ wrapper requests the actual existing child stop and revokes the logical journal;
 it never closes a borrowed physical database. Late BOUND cannot repair a
 close-time UNKNOWN.
 
+Before reporting exposure or acknowledging an already recorded SPENT
+observation, a live journal calls `load(accountId)` once. The result must
+match the complete record it last loaded or committed, including an empty
+budget. With the spending store backend this also checks the owner epoch
+in the transaction. A changed record or uncertain read leaves the journal
+held. The caller must open a fresh journal to inspect a later revision.
+
+A successful inspection describes the confirmed read. It provides no
+reservation and cannot prevent another writer from committing afterward.
+An inspection on a later day calculates that day's exposure without
+advancing the recorded day. Repeating SPENT preserves the original spend
+day. Both paths leave the journal bytes unchanged. New reservations and
+observations that change the record still compare and write in one CAS.
+
 The backend must implement synchronous `load(accountId)` and
 `compareAndSwap(accountId, expectedJson, proposedJson)`. Its actual transaction,
 durability, ownership and exclusive schema admission remain integration duties.
