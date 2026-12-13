@@ -5,7 +5,10 @@ import { canonicalJson } from '../src/canonical.js';
 import { Store, configuration, storedEnvelope, useDatabase } from './service-credit-ledger-memory.fixture.mjs';
 import { files, payerRecoveryFixture, populateHistory } from './payer-recovery.fixture.mjs';
 import { resultInspectionFixture } from './api-credit-recorded-result-inspection.fixture.mjs';
-import { compareFundingHistoryCases } from './compare-funding-history.cases.mjs';
+import { compareApiCreditServiceHistory } from '../src/api-credit-compare-funding-history.js';
+import { captureApiCreditRecordedResultInspection } from '../src/api-credit-recorded-result-inspection.js';
+import { compareFundingHistoryCases, fundingComparisonFrames } from './compare-funding-history.cases.mjs';
+import { compareServiceHistoryCases } from './compare-service-history.cases.mjs';
 
 async function retainHistory(fixture, lostResponse) {
   const { databasePath, allowedRoot, fundingResourceUrl, custodyPolicy } = fixture.raw.payerOptions;
@@ -35,7 +38,43 @@ async function retainHistory(fixture, lostResponse) {
   return { ...payer, rows, file };
 }
 
-const cases = await compareFundingHistoryCases();
+async function compareFullHistory(fixture, grant, lastLost) {
+  const { grantId, activationId, consumedUnits, heldUnits, availableUnits } = grant;
+  const funding = await fundingComparisonFrames('BOUND', {
+    grant(g) { Object.assign(g, { grantId, activationId, consumedUnits, heldUnits, availableUnits }); },
+  });
+  assert.equal(JSON.parse(funding.split('\n')[0]).originalPayment.serializedCheckpoint, fixture.packet.serializedCheckpoint);
+  const manifest = fixture.manifest();
+  const observed = fixture.observation();
+  const executions = new Map(fixture.executionState.executions.map(row => [row.request.requestId, row]));
+  const requests = [];
+  const results = fixture.history.map(local => {
+    const { requestId } = local.original;
+    const key = { grantId, requestId };
+    const selected = requestId === fixture.key.requestId;
+    requests.push({ requestId, resultCode: selected && lastLost ? null : local.responseObservation.resultCode });
+    // Include the exact output of the paired read. Project the other 99 from
+    // their retained originals and the corresponding terminal executions.
+    if (selected) return JSON.parse(fixture.writes[0]);
+    const originalRequest = fixture.model.getRequest(key);
+    const execution = executions.get(requestId);
+    const backend = Object.freeze({ ...observed.backend, originalRequest, execution, cachedResult: originalRequest.cachedResult });
+    return captureApiCreditRecordedResultInspection(Object.freeze({ ...observed, local, backend }),
+      Object.freeze({ ...manifest, requestKey: Object.freeze(key) }));
+  });
+  const selection = { serviceHistoryVersion: 1, grantId, requests };
+  const report = compareApiCreditServiceHistory(funding + [selection, ...results].map(canonicalJson).join('\n') + '\n');
+  const history = report.serviceHistory;
+  assert.equal(history.cachedSuccesses, 100);
+  assert.equal(history.localResponses, lastLost ? 99 : 100);
+  assert.equal(history.cacheOnly, lastLost ? 1 : 0);
+  assert.equal(history.consumptionComparison, 'NOT_COMPARABLE');
+  assert.equal(history.observations.at(-1).receiptMatch, lastLost ? 'NOT_SUPPLIED' : 'MATCHED');
+  assert.equal(history.observations.at(-1).localReconciliationRequired, true);
+  assert.equal(report.serviceDelivery, 'NOT_ESTABLISHED');
+}
+
+const cases = [...await compareFundingHistoryCases(), ...await compareServiceHistoryCases()];
 for (const scenario of ['matched', 'lost response', 'different amount', 'receipt revision changed',
   'first result after 100 requests', 'last response lost after 100 requests', 'payer response disappeared']) {
   const row = {};
@@ -145,6 +184,7 @@ for (const scenario of ['matched', 'lost response', 'different amount', 'receipt
     assert.deepEqual([fixture.originalCounts.funding, fixture.originalCounts.grants, fixture.originalCounts.executions],
       [1, 1, 100]);
     assert.deepEqual([grant.consumedUnits, grant.heldUnits, grant.availableUnits], [100, 0, 0]);
+    await compareFullHistory(fixture, grant, lastLost);
     assert.equal(payer.rows.original_service_requests.length, 100);
     assert.equal(payer.rows.original_dispatch_intents.length, 100);
     assert.equal(payer.rows.original_response_observations.length, lastLost ? 99 : 100);

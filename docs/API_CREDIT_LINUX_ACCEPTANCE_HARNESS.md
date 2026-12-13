@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 46 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 19 |
+| Paired payer and provider history | 28 |
 | Buyer response provenance | 40 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1052,6 +1052,11 @@ over declared snapshot and grant-query ports. These cases retain uncertain
 payer status, expired or revoked balances and absent records. Even matching
 query digests cannot override the amount in the original payment.
 
+Nine [service history comparisons](API_CREDIT_FUNDING_INSPECTION.md#compare-service-results-for-one-recorded-grant)
+exercise a selection of up to 100 requests against the original purchase,
+grant balances and individual inspection results. These cases use declared
+outputs, including an issued one-unit profile and unequal snapshot counts.
+
 The seven service cases run both stores over memory ports. The suite writes originals, intents and any
 observed responses through the V6 payer store before opening the read-only
 client. The provider reads the receipt and funding on one handle.
@@ -1059,6 +1064,9 @@ The suite retrieves a matching result, a result without a local response
 and the first result after 100 requests have consumed the grant. It also
 retains 100 intents and only the first 99 responses. The last result comes
 from the provider cache alone and still requires client reconciliation.
+For both full-grant cases the comparison uses one paired read and 99
+additional projections from the retained originals and executions. The
+fixture uses its own cost policy so consumption remains `NOT_COMPARABLE`.
 Neither store changes and the reader cannot submit a replacement.
 The suite withholds output for a different amount, a changed provider revision or
 a payer response that disappears between reads. The offline driver runs

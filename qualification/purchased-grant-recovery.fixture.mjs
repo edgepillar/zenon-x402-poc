@@ -22,8 +22,8 @@ export const hash=v=>createHash('sha256').update(v).digest('hex');
 export function freeze(v){if(v&&typeof v==='object'){for(const x of Object.values(v))freeze(x);F(v);}return v;}
 export function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};}
 export async function flush(){for(let i=0;i<30;i++)await Promise.resolve();}
-export function purchasedGrantRecoveryData(){
-  const p=purchaseExpectationFixture(),f=retainedOriginalInputFixture({resourceUrl:p.resourceUrl,paymentRequired:p.paymentRequired});
+export function purchasedGrantRecoveryData(p=purchaseExpectationFixture()){
+  const f=retainedOriginalInputFixture({resourceUrl:p.resourceUrl,paymentRequired:p.paymentRequired});
   const purchase=captureApiCreditPurchaseExpectation(p.purchaseExpectationJson,p.paymentRequiredHeader,p.resourceUrl);
   const d=fundingGrantCustodyDataFixture({fundingFixture:f,purchase}),policy={version:1,policyId:'synthetic.policy',accountId:purchase.holderId,
     network:d.row.network,asset:d.row.asset,recipients:[d.row.recipient],maxPayment:d.row.amount,maxTotal:d.row.amount,maxDaily:d.row.amount,maxRecords:4};
