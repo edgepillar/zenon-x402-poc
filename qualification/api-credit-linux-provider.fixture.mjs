@@ -36,16 +36,18 @@ export async function createApiCreditLinuxProviderDataFixture(){
   const purchaseText=canonicalJson(expectation),header=encodeB64Json(resource.challenge.paymentRequired);
   const purchase=captureApiCreditPurchaseExpectation(purchaseText,header,url);
   const f=retainedOriginalInputFixture({resourceUrl:url,paymentRequired:resource.challenge.paymentRequired});
+  const commands=old.commands.trimEnd().split('\n').map(JSON.parse),replies=old.runReplies.trimEnd().split('\n').map(JSON.parse);
+  f.input.plannerContext.readInput.policy=commands[0].input.plannerContext.readInput.policy;
   f.candidate.originalUnsignedBlock.chainIdentifier=Number(chain.chainIdentifier);
   // The actual custody fixture rehashes that unsigned DTO before retaining
   // its independently selected checkpoint. No signature is made or checked.
-  const d=fundingGrantCustodyDataFixture({fundingFixture:f,purchase,paymentId:run.spending.paymentId});
+  const d=fundingGrantCustodyDataFixture({fundingFixture:f,purchase,paymentId:run.spending.paymentId,
+    caBase64:Buffer.from(run.publicCaPem,'ascii').toString('base64')});
   run.purchaseExpectationJson=purchaseText;run.paymentRequiredHeader=header;
   run.configuration.storeOptions.resourceUrl=url;
   run.configuration.storeOptions.custodyPolicy.serviceResourceUrl=origin+'/service-credit/v1/execute';
   run.configuration.fundingOptions.fundingTransportOptions.resourceUrl=url;
   run.configuration.serviceOptions.transportOptions.origin=origin;
-  const commands=old.commands.trimEnd().split('\n').map(JSON.parse),replies=old.runReplies.trimEnd().split('\n').map(JSON.parse);
   commands[0].input=f.input;commands[1].input={expectedPins:d.packet.expectedPins,originalGrantQueryProfile:d.text};
   commands[2].input={expectedPins:d.packet.expectedPins};
   commands[3].input={...commands[3].input,originalPayment:copy(d.profile.originalPayment),paymentRequiredHeader:header};

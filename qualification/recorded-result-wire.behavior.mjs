@@ -27,9 +27,16 @@ check('recorded-wire-first-committed-response-refusal-stops-before-the-next-inpu
     assert.deepEqual([h.counts.stops, h.counts.walletStops], [1, 1]);
   } finally { await s.cleanup(); }
 });
-check('recorded-wire-stale-replay-reply-retains-the-original-without-another-debit', async () => {
+for (const [change, edit] of [
+  ['stale', reply => { reply.id = 'service.0'; }],
+  ['new-dispatch', reply => { reply.result.replayed = false; reply.result.newDispatchRequested = true; }],
+  ['different-receipt', reply => {
+    reply.result.resultCode = 'different';
+    reply.result.responseJson = '{"ok":true,"resultCode":"different"}';
+  }],
+]) check('recorded-wire-' + change + '-replay-reply-retains-the-original-without-another-debit', async () => {
   const s = recordedResultWireFixture({ corruptAt: 101, corruptReply(line) {
-    const reply = JSON.parse(line); reply.id = 'service.0'; return canonicalJson(reply) + '\n';
+    const reply = JSON.parse(line); edit(reply); return canonicalJson(reply) + '\n';
   } });
   try {
     const out = await s.start(), r = s.r, h = s.h;
