@@ -2,31 +2,27 @@
 
 The [retained qualification](../qualification/execution-revision-owner.actual-local-result.json) records 36 DATA cases over declared synchronous memory CAS ports and 1,813 earlier source-bound controls. The actual SQL claim, native execution-owner binding, competing processes, Linux and physical release are NOT_ESTABLISHED. G0-G5 acceptance remains OPEN.
 
-The durable runtime starts by observing the ledger revision in a read
-transaction. A separate connection holding a reserved writer lock can leave
-its committed revision visible while the snapshot is read.
-Its first successful preparation reserves the request and advances the
-revision in one transaction. An owner that loses this first comparison returns
-STALE. It neither reserves a unit nor enters the callback on that attempt.
-The winner then uses the committed revision for the fence and result writes.
-The callback still requires a committed fence and a current revision.
+The durable runtime uses `createServiceCreditExecutionPreparationOwner`.
+Its first snapshot observes a revision without claiming it. The first
+successful preparation reserves the request and advances the revision
+in a single transaction. A contender that loses this initial comparison
+returns STALE without making a reservation or calling the application.
+An exact replay can return the recorded result without advancing the
+revision, including on the first request after reopening.
 
-When the authenticated snapshot contains the requested execution, the owner
-uses a deferred transaction to check the same revision, request terms and
-selected duration against the linked prepared or terminal record. The read
-cannot reserve credit or enter the callback. When the snapshot contains
-nonterminal work for a different request, the same read transaction classifies
-the contender without taking a writer reservation. A sealed generation or
-one at its execution limit also refuses new work in a deferred read.
-The store checks for an existing original first. This preserves its cached
-result, unknown outcome or conflict even when every slot is occupied.
-If no matching execution or blocking condition exists at the expected
-revision, the inspection reports an invariant failure. A new request with
-an available slot and no pending work uses the atomic preparation path.
-Explicit restart recovery resolves a pending execution if its runtime has
-stopped. The explicit
-`claimDurableExecutionOwnership` operation remains available for legacy
-callers and is separate from the durable runtime's request path.
+A successful fresh call advances the revision three times, once each for
+preparation, the invocation fence and completion. The loopback demo and
+the local load pilot use this sequence. They still require the matching
+callback count, recorded results and grant totals.
+
+A matching execution, pending work, a sealed generation or a full history
+selects a deferred preparation read. The store checks the revision, original
+terms and duration in that transaction before classifying the request.
+An existing original takes precedence over capacity. Its recorded result,
+unknown outcome or conflict remains available even when all slots are full.
+A read cannot reserve units or invoke the application. A missing match and
+missing blocker at the expected revision indicate an invariant failure.
+Legacy callers can still use `claimDurableExecutionOwnership` separately.
 
 After successful preparation, only exact APPLIED acknowledgements advance the
 runtime's owned revision. UNCHANGED preserves it. A stale write or foreign
@@ -59,20 +55,11 @@ A later explicit request from an unclaimed contender starts from a new
 snapshot. The read can fail if the writer blocks readers. Failures inside a
 write transaction follow the existing uncertainty rules.
 
-The recorded-only reader selects the original request and linked execution
-in one deferred read transaction. Opening an existing V2 store and loading
-its committed grant index during HTTP admission also use deferred transactions.
-The native HTTP integration case checks that a fresh session can return the
-exact committed response while a peer holds a writer reservation, with one
-debit and no second callback.
-Actual mutations still reserve their writer inside their own transaction.
-An exact conflict or a missing request keeps its existing result, and the
-recorded-only read never enters preparation.
-
-The `sqlite-store` integration command runs the complete
-`test/service-credit-sqlite-store.test.js` file by itself. It requires at least
-150 passing tests and a complete report with no failures, skips, cancellations
-or TODOs. Results from other integration files cannot satisfy this count.
+Existing store validation, ledger and execution snapshots, metadata, original
+outcomes and the four history lookups use deferred reads. These cover offers,
+activations, request identities and original funding grants. A grant lookup
+can refresh its lifecycle, so it keeps a writer reservation. Deferred reads
+on a writable connection do not provide a physically read-only handle.
 
 Normal writes reuse that atomic CAS and do not add full snapshot reads before
 and after every write. Read-only request lookup is checked on both sides. The
@@ -84,10 +71,6 @@ timer cancellation, it records OUTCOME_UNKNOWN with DEADLINE_EXPIRED. A
 failed clock read or uncertain cancellation takes the LOST_CONTROL path.
 A foreign revision retires the owner without a terminal write. The units
 remain held in all three cases.
-
-Local tests cover these transitions with a controlled clock and two
-owners sharing one in-memory record. SQLite contention and process timing
-remain unverified by those tests.
 
 The claim and controller return no reusable invocation capability. Existing
 PREPARED/MAY_HAVE_STARTED transitions, deadlines, UNKNOWN reservations, terminal
@@ -102,19 +85,21 @@ from using the underlying store. Deployment must pin the supported source graph
 and exclude such writers; coexistence with older binaries is not qualified.
 Native cross-process and full OWNER_FENCING acceptance remain OPEN.
 
-The DATA entry uses the actual revision controller and pure SQL claim selector
-with declared synchronous memory CAS ports. Credit-model composition uses the
-real in-memory ledger. Neither supplies actual SQLite or native-owner evidence.
-The reserved-writer and final deadline tests in
-`test/service-credit-durable-execution-owner.test.js` require real SQLite.
-They cover replay after reopen, refusal of fresh work at capacity and expiry
-after the callback fence. On expiry, the first owner retires. A new owner
-reads the unknown result with the original debit still held.
-Those bindings require separate native qualification. The approved hosted
-108-control profile and its 22 inputs remain unchanged; new local cases are
-outside that hosted selection. No installation, SDK, socket, signature, nonce,
-actual PREPARE, payment, native reopening or process interruption is authorized
-by this source candidate.
+## Evidence
+
+The retained DATA entry exercises the legacy revision controller and its
+claim selector. The [preparation controller tests](../test/service-credit-execution-preparation-owner.test.mjs)
+and [transaction tests](../test/service-credit-execution-preparation-transaction.test.mjs)
+use synchronous in-memory ports. SQLite contention, process restart and
+both CLI programs require separate verification. The hosted 108-control
+capacity profile does not exercise the durable owner.
+
+## Native integration draft
+
+The `sqlite-store` integration command runs the complete
+`test/service-credit-sqlite-store.test.js` file by itself. It requires at least
+150 passing tests and a complete report with no failures, skips, cancellations
+or TODOs. Results from other integration files cannot satisfy this count.
 
 For a separately authorized check of the two durable entry points, use
 `bash scripts/test-native-integration.sh demos --durable-only`. It runs
