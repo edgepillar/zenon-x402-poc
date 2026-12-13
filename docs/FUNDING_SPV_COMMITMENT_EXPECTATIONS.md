@@ -77,7 +77,9 @@ An actual observer run with selected trust inputs remains open.
 
 ## Managed local bundle
 
-For the source candidate's local process owner, use
+The local observer is an optional qualification tool. Neither the payment
+application nor the Linux acceptance runner selects it automatically.
+To observe an existing commitment, use
 `observeFundingSpvCommitmentFromLocalBundle(input, configuration)` on Linux
 or macOS from an approved foreground task. Before starting the task's
 command, register `funding-spv-expectations.json` in its private scratch
@@ -122,9 +124,9 @@ existing verifier and consumer still interpret the proof. [Pinned state format](
 The owner passes only the local bundle and fixed commitment command. It
 caps each outer output stream at 1,024 bytes, captures the actual status
 and stream completion, and rejects output returned after its execution
-deadline. The Linux acceptance runner passes its remaining allowance to the
-observer command. Time spent reading stdin, checking inputs and comparing
-file identities counts against that allowance on the command's monotonic
+deadline. A caller can pass its remaining allowance to the observer
+command using `maximumOpenMs`. Reading stdin, checking inputs and comparing
+file identities count against that allowance on the command's monotonic
 clock. An exhausted allowance prohibits launch. The observer process timeout
 is capped by the time still available at launch. Retained input hashing and
 pinned JSON reads check that allowance between chunks and stop processing
@@ -144,8 +146,10 @@ these arguments. Send a single private UTF-8 document on stdin, encoded as
 
 With `maximumOpenMs`, both bundle commands accept the additional
 `commitmentMomentumHash` field as a nonzero lowercase 64-digit hexadecimal
-string. Their receipt digests cover the field when supplied. Manifest version
-8 requires this hash in the Linux acceptance selection.
+string. Their receipt digests cover the field when supplied. Select that hash
+independently when matching a particular commitment Momentum. Without it,
+the local owner does not compare the retained header to an expected hash
+at the commitment height.
 
 - `--prepare-expectations` reads the builder's `input` and returns the exact
   expectations bytes for the task owner to register privately.
@@ -170,4 +174,5 @@ string. Their receipt digests cover the field when supplied. Manifest version
   allowance of 1–120000 ms from command entry through result observation.
   With this field, the command returns version 2 and `inputSha256`, the
   SHA-256 of the exact stdin document including the terminating newline.
-  The Linux parent compares it with the input for that invocation.
+  The caller must compare the returned digest with its original input for
+  that invocation before using the observation.

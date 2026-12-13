@@ -54,3 +54,21 @@ Those bindings require separate native qualification. The approved hosted
 outside that hosted selection. No installation, SDK, socket, signature, nonce,
 actual PREPARE, payment, native reopening or process interruption is authorized
 by this source candidate.
+
+## Preparation controller
+
+`createServiceCreditExecutionPreparationOwner` offers a second controller
+for stores that can reserve the request and advance its revision together.
+The durable runtime still uses `createServiceCreditExecutionRevisionOwner`.
+
+The first read observes a revision without claiming it. Only a successful
+preparation can acquire ownership. A read-only replay leaves the revision
+unchanged. A stale comparison clears the pending target while retaining the
+newest revision observed by this instance. The same lower bound applies after
+a known refusal. A subsequent explicit request may use an equal or newer
+snapshot. A lower revision or a return to disabled execution puts the
+controller in HELD. This bound lasts only for the controller's lifetime.
+
+The [preparation tests](../test/service-credit-execution-preparation-owner.test.mjs)
+use synchronous in-memory ports. SQLite contention, restart and the durable
+runtime transition require separate evidence.

@@ -13,6 +13,21 @@ const CATALOGS = ['src/api-credit-module-catalog.json', 'src/issued-provider-mod
 const COMMIT = /^[0-9a-f]{40}$/u;
 const MAX_FILE = 1024 * 1024;
 const MAX_BYTES = 16 * MAX_FILE;
+const CATALOG_ROOT = new URL('file:///reviewed-source/');
+const STATIC_IMPORT_PARSER = `
+  import { readFileSync } from 'node:fs';
+  import { SourceTextModule } from 'node:vm';
+  const modules = JSON.parse(readFileSync(0, 'utf8'));
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const rows = modules.map(([path, base64]) => {
+    const source = decoder.decode(Buffer.from(base64, 'base64'));
+    const requested = new SourceTextModule(source).moduleRequests;
+    const relative = requested.map(({ specifier }) => specifier)
+      .filter(specifier => specifier.startsWith('./') || specifier.startsWith('../'));
+    return [path, relative];
+  });
+  process.stdout.write(JSON.stringify(rows));
+`;
 
 function git(args, input, maxBuffer = MAX_FILE) {
   return execFileSync('git', ['--no-replace-objects', '--literal-pathspecs', ...args], {
@@ -92,12 +107,48 @@ function planObservation(manifest, catalogs) {
   return plan;
 }
 
+function checkRoleStaticImports(observation, catalogs, inputs) {
+  const roles = observation.catalogs.map(({ role, path }) => {
+    const { rows } = JSON.parse(catalogs.get(path));
+    const paths = new Set(rows.map(row => row.path));
+    const modules = rows.filter(row => row.format === 'module' && row.path.startsWith('src/'))
+      .map(row => row.path);
+    return { role, paths, modules };
+  });
+  const uniqueModules = [...new Set(roles.flatMap(({ modules }) => modules))];
+  const encoded = uniqueModules.map(path => [path, inputs.get(path).toString('base64')]);
+  // Parse Git blob bytes on stdin. Never link or evaluate a candidate module.
+  const parsed = execFileSync(process.execPath, [
+    '--permission', '--experimental-vm-modules', '--no-warnings', '--input-type=module', '-e', STATIC_IMPORT_PARSER,
+  ], {
+    env: {}, input: JSON.stringify(encoded), maxBuffer: MAX_FILE, timeout: 30_000,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const requests = new Map(JSON.parse(parsed));
+  return roles.map(({ role, paths, modules }) => {
+    const missing = [];
+    let relativeImports = 0;
+    for (const importer of modules) {
+      for (const specifier of requests.get(importer)) {
+        relativeImports++;
+        const url = new URL(specifier, new URL(importer, CATALOG_ROOT));
+        const path = url.href.startsWith(CATALOG_ROOT.href) && !url.search && !url.hash
+          ? fileURLToPath(url, { windows: false }).slice(CATALOG_ROOT.pathname.length) : null;
+        if (!paths.has(path)) missing.push({ importer, specifier });
+      }
+    }
+    return { role, sourceModules: modules.length, relativeImports, missing };
+  });
+}
+
 function prepareObservation(commit) {
-  const template = readManifest(resolveCommit('HEAD'));
+  const templateCommit = resolveCommit('HEAD');
+  const template = readManifest(templateCommit);
   const observation = JSON.parse(template);
   if (!COMMIT.test(observation.sourceBaseline)) throw new Error('Invalid template baseline');
   const previous = resolveCommit(observation.sourceBaseline);
-  planObservation(template, readBlobs(previous, CATALOGS));
+  const templatePlan = planObservation(template, readBlobs(previous, CATALOGS));
+  const templatePins = JSON.stringify([observation.catalogs, observation.supplementalSources]);
 
   const catalogs = readBlobs(commit, CATALOGS);
   const supplemental = readBlobs(commit, observation.supplementalSources.map(source => source.path));
@@ -122,12 +173,26 @@ function prepareObservation(commit) {
   for (const source of observation.supplementalSources) {
     Object.assign(source, blobPin(supplemental.get(source.path)));
   }
+  const candidatePins = JSON.stringify([observation.catalogs, observation.supplementalSources]);
   observation.sourceBaseline = commit;
-  const candidate = Buffer.from(JSON.stringify(observation, null, 2) + '\n');
-  const plan = planObservation(candidate, catalogs);
-  const verified = compareCommit(commit, plan, listCurrentApiCreditSourceProfileInputPaths(plan));
-  if (verified.status !== 'BASELINE_INPUTS_MATCH') throw new Error('Candidate source drift');
-  return candidate;
+  const manifest = Buffer.from(JSON.stringify(observation, null, 2) + '\n');
+  const plan = planObservation(manifest, catalogs);
+  const inputs = readBlobs(commit, listCurrentApiCreditSourceProfileInputPaths(plan));
+  const result = compareCurrentApiCreditSourceProfile(plan, Object.freeze(path => inputs.get(path) ?? null));
+  const roleStaticImports = result.status === 'BASELINE_INPUTS_MATCH'
+    ? checkRoleStaticImports(observation, catalogs, inputs) : null;
+  const complete = roleStaticImports?.every(role => role.missing.length === 0) ?? false;
+  let status = result.status;
+  if (roleStaticImports !== null) status = complete ? 'CANDIDATE_INPUTS_MATCH' : 'CANDIDATE_ROLE_IMPORT_MISSING';
+  return {
+    manifest,
+    result,
+    status,
+    roleStaticImports,
+    templateCommit,
+    templateManifestSha256: templatePlan.profileSha256,
+    publicationRefreshRequired: complete ? candidatePins !== templatePins : null,
+  };
 }
 
 function verifyObservation(commit) {
@@ -149,10 +214,24 @@ function verifyObservation(commit) {
 
 try {
   const args = process.argv.slice(2);
-  if (args[0] === '--emit-source-observation') {
-    const [, ref] = args;
+  if (args[0] === '--emit-source-observation' || args[0] === '--check-candidate') {
+    const [mode, ref] = args;
     if (args.length !== 2 || !COMMIT.test(ref)) throw new Error('Expected an exact candidate commit');
-    process.stdout.write(prepareObservation(resolveCommit(ref)));
+    const { manifest, result, status, ...report } = prepareObservation(resolveCommit(ref));
+    if (mode === '--emit-source-observation') {
+      if (status !== 'CANDIDATE_INPUTS_MATCH') throw new Error('Candidate source drift');
+      process.stdout.write(manifest);
+    } else {
+      process.stdout.write(JSON.stringify({
+        ...result,
+        ...report,
+        kind: 'API_CREDIT_GIT_SOURCE_CANDIDATE_REPORT',
+        status,
+        publicationObservationVerified: false,
+      }) + '\n');
+      if (status === 'SOURCE_DRIFT' || status === 'CANDIDATE_ROLE_IMPORT_MISSING') process.exitCode = 2;
+      else if (status !== 'CANDIDATE_INPUTS_MATCH') process.exitCode = 1;
+    }
   } else {
     const [ref = 'HEAD', ...extra] = args;
     if (extra.length || (ref !== 'HEAD' && !COMMIT.test(ref))) throw new Error('Invalid revision');
