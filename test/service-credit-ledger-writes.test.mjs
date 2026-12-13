@@ -543,7 +543,18 @@ test('confirmed original reads preserve receipt bytes, grant scope and replay de
   assert.throws(() => store.readDurableExecutionPreparation({ ...replay, selectedDurationMs: 999 }),
     { code: 'SERVICE_CREDIT_STORE_EXECUTION_CONFLICT' });
   assert.equal(restores.callCount(), 0);
-  assert.equal(trace.filter(event => event === 'BEGIN').length, 7);
+  const key = { grantId: request.grantId, requestId: request.requestId };
+  const delivery = store.getRequest(key);
+  assert.equal(JSON.stringify(delivery), JSON.stringify(request));
+  assert.ok(Object.isFrozen(delivery) && Object.isFrozen(delivery.cachedResult));
+  assert.notEqual(delivery.cachedResult, store.getRequest(key).cachedResult);
+  assert.equal(store.getRequest({ ...key, grantId: otherGrant.grantId }), null);
+  assert.equal(store.getRequest({ ...key, requestId: 'absent' }), null);
+  assert.throws(() => store.getRequest({ ...key, extra: true }), { code: 'INVALID_INPUT' });
+  assert.equal(restores.callCount(), 0);
+  // A malformed key is a deferred domain error on a read-only transaction.
+  assert.deepEqual(trace.slice(-2), ['BEGIN', 'COMMIT']);
+  assert.equal(trace.filter(event => event === 'BEGIN').length, 12);
   assert.equal(trace.filter(event => event === 'ROLLBACK').length, 3);
   assert.ok(!trace.includes('update'));
   assert.deepEqual(calls, effects);
@@ -566,25 +577,30 @@ test('a peer row must pass validation and commit before another original read ca
   const effects = { ...calls };
   const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
   const read = () => store.getOriginalRequestExecutionSnapshot(ahead.request);
+  const byKey = () => store.getRequest({ grantId: ahead.request.grantId, requestId: ahead.request.requestId });
   const replay = () => store.readDurableExecutionPreparation({ ...input, expectedRevision: next });
   refuse = true;
   assert.throws(read, { code: 'SERVICE_CREDIT_STORE_CALLBACK_FAILED' });
   assert.deepEqual(trace.slice(-2), ['BEGIN', 'ROLLBACK']);
   refuse = false;
   assert.equal(restores.callCount(), 1);
-  assert.equal(replay().request.cachedResult.resultCode, 'result.a');
+  assert.equal(byKey().cachedResult.resultCode, 'result.b');
   assert.equal(restores.callCount(), 2);
+  assert.equal(replay().request.cachedResult.resultCode, 'result.a');
   assert.equal(read().request.cachedResult.resultCode, 'result.b');
   assert.equal(restores.callCount(), 2);
   // Changing a different request must invalidate a lookup of the original.
   const committed = row.envelope;
   row.envelope = committed.replace('result.b', 'result.c');
   assert.notEqual(row.envelope, committed);
+  assert.throws(byKey, { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.equal(restores.callCount(), 3);
   assert.throws(replay, { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
-  assert.deepEqual(trace.slice(-2), ['BEGIN', 'ROLLBACK']);
+  assert.equal(restores.callCount(), 4);
+  assert.deepEqual(trace.slice(-4), ['BEGIN', 'ROLLBACK', 'BEGIN', 'ROLLBACK']);
   row.envelope = committed;
   assert.equal(read().revision, next);
-  assert.equal(restores.callCount(), 3);
+  assert.equal(restores.callCount(), 4);
   assert.deepEqual(calls, effects);
 });
 
@@ -677,13 +693,17 @@ test('two writers preserve 100 results across matching request IDs and one grant
     const result = reader.getOriginalRequestExecutionSnapshot(request);
     assert.equal(result.request.cachedResult.resultCode, resultCode);
     assert.equal(result.execution.request.grantId, request.grantId);
+    const { grantId, requestId } = request;
+    assert.deepEqual(reader.getRequest({ grantId, requestId }), result.request);
   }
   for (const entry of originals.reverse()) verify(writers[1 - entry.user], entry);
   peer.close();
   store.close();
   const reopened = Store.openExisting(config);
   t.after(() => reopened.close());
+  const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
   for (const entry of originals) verify(reopened, entry);
+  assert.equal(restores.callCount(), 0);
   assert.deepEqual(reopened.getDurableLedgerSnapshot(), final);
   assert.deepEqual(calls, effects);
   assert.equal(calls.price, 100);
@@ -1152,6 +1172,18 @@ test('a writer that observed 100 charges cannot dispatch the last request after 
     assert.equal(before.ledger.state.grants[0].consumedUnits, 100);
     assert.equal(previous.ledgerState.grants[0].consumedUnits, 99);
     const effects = { ...calls };
+    const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
+    const committed = row.envelope;
+    trace.length = 0;
+    for (const id of [1, 50, 100]) {
+      const { grantId, requestId } = runInput(id).request;
+      const request = writer.getRequest({ grantId, requestId });
+      assert.equal(request.cachedResult.resultCode, issuedExecutionReceiptCode(started[id - 1]));
+    }
+    assert.equal(restores.callCount(), 0);
+    assert.deepEqual(trace, ['BEGIN', 'COMMIT', 'BEGIN', 'COMMIT', 'BEGIN', 'COMMIT']);
+    assert.equal(row.envelope, committed);
+    assert.deepEqual(calls, effects);
     row.envelope = storedEnvelope(previous.ledgerState, previous.executionState, before.ledger.revision + 1);
     trace.length = 0;
     const held = { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' };
