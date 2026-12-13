@@ -166,9 +166,9 @@ can also read its selected test file and the summary reporter.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 117 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 163 |
-| Service ledger, provider admission and execution recovery | 4 | 97 |
+| Service ledger, provider admission and execution recovery | 4 | 98 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
-| Execution preparation and ownership | 2 | 26 |
+| Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 75 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
 | Durable test reporter with synthetic events | 1 | 5 |
@@ -585,8 +585,8 @@ unmeasured.
 After reopening that memory ledger the writer validates the full history
 once. Reading the 100 originals in reverse order takes 100 deferred
 transactions. Each reads and hashes the full row, including the checksum.
-For an unchanged row the writer parses the available results from the
-ledger and reuses the validated executions. It skips rebuilding the model
+For an unchanged row with confirmed ranges the writer parses only the
+selected request and reuses the validated executions. It skips rebuilding the model
 and rechecking all result commitments during these lookups. This
 removed 100 model restores and 10,000 result hashes from the lookup loop.
 The 100 reads leave the 25 available units, 100 consumed units and all
@@ -596,8 +596,8 @@ the writer can reuse the new revision.
 For the same 100 originals, a separate in-memory measurement on Node
 24.22.3 counted the UTF-16 code units passed to the store's JSON parser.
 It excluded setup, opening the second writer, replay and snapshot checks.
-The reference was `c37601f7`. The writer now decodes only the ledger
-when it has a confirmed range and the entire row matches. The first
+The comparison below covers `c37601f7` and `089e7160`. The latter decoded
+only the ledger for a matching row with a confirmed range. The first
 preparation still decoded a full envelope with no executions.
 
 | Operations | Full envelope parsing | Confirmed range parsing | Execution records decoded before / after |
@@ -608,9 +608,29 @@ preparation still decoded a full envelope with no executions.
 Both runs produced the same envelope digest at revision 301 and the
 same 15,050 result hashes during updates. Changing only another execution
 under the same revision and checksum invalidates reuse for both a lookup
-and a fresh preparation. The store still reads the entire row, parses all
-requests and replaces the full envelope on a change. These counts measure
-parser input. They do not measure elapsed time or SQLite I/O.
+and a fresh preparation. Writes still parse all requests and replace the
+full envelope on a change.
+
+For an individual read, a binary search of the confirmed grant and request
+IDs now locates the request in the current row. Positions in the execution
+list can differ because some requests predate durable execution. A released
+request still occupies a ledger slot. If another writer inserts an earlier
+key, the reader must validate the changed row and commit its read before it
+can reuse the new positions.
+
+The same parser counter measured each of these loops separately after
+reopening the memory fixture. Hits used IDs 100 through 1. Misses used
+IDs 101 through 200. Each hit returned its own `completed.<id>` result.
+
+| 100 lookups | Request records decoded at 089e7160 | With single-request reads | UTF-16 code units before / after |
+| --- | ---: | ---: | ---: |
+| Original request and execution | 10,000 | 100 | 6,177,800 / 58,784 |
+| Delivery by grant and request ID | 10,000 | 100 | 6,177,800 / 58,784 |
+| Read-only preparation replay | 10,000 | 100 | 6,177,800 / 58,784 |
+| Missing original | 10,000 | 0 | 6,177,800 / 0 |
+
+The full row is still read and fingerprinted even on a miss. The figures
+measure parser input only. They do not measure elapsed time or SQLite I/O.
 
 The clean transcript uses two batches of 50 metered requests. After the
 50th metered reply is matched, the runner leaves the next buyer command
