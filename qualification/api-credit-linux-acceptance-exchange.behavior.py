@@ -636,6 +636,85 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(report["status"], "UNKNOWN")
         self.assertFalse(report["launchEntered"])
 
+    def test_manifest_preparation_binds_the_reviewed_plan_and_supplied_pins(self):
+        scope = runpy.run_path(str(HARNESS))
+        prepare, pin, encode = (scope[name] for name in ("prepare_candidate_manifest", "pin", "canonical_line"))
+        repo = Path("/reviewed")
+        text_pins = {name: pin(name.encode()) for name in scope["CAPS"]}
+        private_pins = {name: pin(bytes(minimum)) for name, (minimum, _) in scope["PRIVATE_FIXTURE_SIZES"].items()}
+        rows = [{"path": "package.json", **pin(b"source")}]
+        selection = dict(version=1, sourcePinsSha256=pin(encode(rows))["sha256"],
+                         node={"path": "/selected/node", **pin(b"node")}, fixturePins={**text_pins, **private_pins},
+                         bootstrapMs=1000, totalMs=60000)
+        source_plan = Mock(return_value=rows)
+        runtime, file_read, launch = (Mock() for _ in range(3))
+        with patch.dict(prepare.__globals__, {"source_pin_plan": source_plan, "binary_pin": runtime, "checked": file_read,
+                                             "bounded_stage": launch}):
+            raw = prepare(repo, selection)
+            self.assertEqual(raw, prepare(repo, selection))
+            manifest = json.loads(raw)
+            self.assertEqual(manifest, {"version": scope["MANIFEST_VERSION"], "repository": str(repo), "sourcePins": rows,
+                **{key: selection[key] for key in ("node", "fixturePins", "bootstrapMs", "totalMs")}})
+            scope["validate_manifest"](manifest)
+            source_plan.assert_called_with(repo)
+            for changed in (
+                {**selection, "sourcePinsSha256": "0" * 64},
+                {**selection, "fixturePins": text_pins},
+                {**selection, "fixturePins": {**selection["fixturePins"], "credential": pin(b"wrong")}},
+                {**selection, "node": {"path": "relative", **pin(b"node")}},
+                {**selection, "bootstrapMs": True},
+            ):
+                with self.subTest(keys=changed.keys()), self.assertRaises(ValueError):
+                    prepare(repo, changed)
+            source_plan.return_value = [{"path": "package.json", **pin(b"changed source")}]
+            with self.assertRaises(ValueError):
+                prepare(repo, selection)
+            for operation in (runtime, file_read, launch):
+                operation.assert_not_called()
+
+    def test_selected_file_checks_the_opened_descriptor_before_reading(self):
+        checked = runpy.run_path(str(HARNESS))["checked"]
+        path = Path("/selected/input.json")
+        metadata = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_size=2, st_uid=12, st_nlink=1,
+                                   st_ino=3, st_dev=4, st_mtime_ns=5)
+        observed = SimpleNamespace(**vars(metadata))
+        opened = Mock(return_value=99)
+        stream = Mock()
+        stream.__enter__ = Mock(return_value=stream)
+        stream.__exit__ = Mock(return_value=False)
+        stream.fileno.return_value = 99
+        stream.read.return_value = b"{}"
+        os_port = SimpleNamespace(open=opened, fstat=lambda _fd: observed, fdopen=lambda _fd, _mode: stream,
+                                  O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)
+        with patch.dict(checked.__globals__, {"os": os_port, "checked_stat": Mock(return_value=metadata)}), \
+                patch.object(Path, "lstat", return_value=metadata):
+            self.assertEqual(checked(path, 16, True), b"{}")
+            opened.assert_called_once_with(path, os_port.O_NOFOLLOW | os_port.O_NONBLOCK)
+            stream.read.reset_mock()
+            observed.st_ino += 1
+            with self.assertRaises(ValueError):
+                checked(path, 16, True)
+            stream.read.assert_not_called()
+
+    def test_manifest_preparation_checks_input_before_the_source_plan(self):
+        scope = runpy.run_path(str(HARNESS))
+        main = scope["main"]
+        build = Mock(return_value=b"prepared\n")
+        raw = b'{"version":1}\n'
+        for data, digest in ((raw, "0" * 64), (raw + b" ", scope["pin"](raw)["sha256"]),
+                             (b'{"version":1,"version":1}', None), (b'{"version":NaN}', None),
+                             (b"x" * (scope["MANIFEST_CAP"] + 1), None)):
+            digest = digest or scope["pin"](data)["sha256"]
+            args = ["runner", "--prepare-candidate-manifest", "--selection-sha256", digest]
+            output = io.BytesIO()
+            port = SimpleNamespace(argv=args, stdin=SimpleNamespace(buffer=io.BytesIO(data)),
+                                   stdout=SimpleNamespace(buffer=output))
+            with patch.dict(main.__globals__, {"sys": port, "prepare_candidate_manifest": build}):
+                with self.subTest(size=len(data)), self.assertRaises(ValueError):
+                    main()
+            self.assertEqual(output.getvalue(), b"")
+        build.assert_not_called()
+
     def simulate_rpc(self, chunks, exit_code=0):
         rpc_type = runpy.run_path(str(HARNESS))["RpcFixtureProcess"]
         fixture = rpc_type(Path("/owned"), 10, {"sha256": "a" * 64}, {"/": 3, "/rpc/first": 2})
@@ -1547,6 +1626,22 @@ class ExchangeTests(unittest.TestCase):
             pins = source_pins()
             scope["verify_sources"](Path("/repo"), pins)
             self.assertEqual(read_counts, dict.fromkeys(sources, 1))
+            read_counts.clear()
+            plan = scope["source_pin_plan"](Path("/repo"))
+            self.assertEqual(plan, sorted(pins, key=lambda pin: pin["path"]))
+            self.assertFalse(any(name.startswith("node_modules/") for name in read_counts))
+            self.assertIn(scope["RPC_FIXTURE_SERVER"], read_counts)
+
+            # A package declaration on one side cannot override the other.
+            provider_catalog = "src/issued-provider-module-catalog.json"
+            saved_package = sources[package_entry]
+            sources[package_entry] = b"other package bytes"
+            select_catalog(provider_catalog, [scope["PROVIDER_ENTRY"], *base_rows, package_scope])
+            with self.assertRaises(ValueError):
+                scope["source_pin_plan"](Path("/repo"))
+            sources[package_entry] = saved_package
+            select_catalog(provider_catalog, [scope["PROVIDER_ENTRY"], *base_rows, package_scope])
+
             for missing in (scope["ACCEPTANCE_ENTRY"], scope["OBSERVER_PREPARATION"], scope["OBSERVATION_PRODUCER"],
                             scope["OBSERVATION_PRODUCER_CORE"], scope["RPC_FIXTURE_CONTRACT"], scope["RPC_FIXTURE_SERVER"],
                             *supplements, package_entry):
