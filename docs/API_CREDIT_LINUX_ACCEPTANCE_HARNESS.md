@@ -326,6 +326,16 @@ preserves the prior view. An unexpected change stops that handle. A new
 handle starts from its own validated view and still requires independent
 caller pins for checkpoint reads.
 
+The [custody history tests](../test/payer-v6-custody-history.test.mjs)
+check that taking ownership leaves the validated request history intact.
+Read-only handles compare a digest of all four ordered custody tables
+against their opening view. Writers allow additions and retain the tagged
+checksums of committed originals, intents, responses and quarantines across
+all grants. They also remember additions seen during successful reads.
+A rollback does not register a new row. The checks reuse the existing
+table scans and retain no payloads in the comparison state. A fresh handle
+cannot infer history lost before its first observation.
+
 Both V6 read methods check the same history. A caller requesting only
 the original cannot lose track of a previously observed intent or response.
 Listing keys remembers their presence on the selected grant. The owner's

@@ -133,9 +133,16 @@ export async function payerRecoveryFixture(selection, { countDigests = false, wi
     file.tables ??= [];
     let open = true;
     let transaction = false;
-    // Only the two declared funding tables participate in this undo
-    // fixture. No file or SQLite connection backs these rows.
+    // The memory port can undo the funding pair or one custody append
+    // in a transaction. No file or SQLite connection backs these rows.
     let priorFunding = null;
+    let appended = null;
+    function append(table, row) {
+      assert.equal(appended, null);
+      const rows = (file.rows[table] ??= []);
+      appended = { rows, row };
+      rows.push(row);
+    }
     function fundingWrite() {
       assert.equal(readOnly, false);
       assert.equal(transaction, true);
@@ -158,7 +165,9 @@ export async function payerRecoveryFixture(selection, { countDigests = false, wi
         } else if (sql === 'COMMIT' || sql === 'ROLLBACK') {
           assert.equal(transaction, true);
           if (sql === 'ROLLBACK' && priorFunding) Object.assign(file.rows, priorFunding);
+          if (sql === 'ROLLBACK' && appended) assert.equal(appended.rows.pop(), appended.row);
           priorFunding = null;
+          appended = null;
           transaction = false;
           if (sql === 'COMMIT') controls.afterCommit?.();
         } else if (sql.startsWith('CREATE TABLE ')) {
@@ -222,7 +231,7 @@ export async function payerRecoveryFixture(selection, { countDigests = false, wi
         if (sql.startsWith('INSERT INTO original_custody_quarantines(')) return { run(grant_id, envelope) {
           assert.equal(readOnly, false);
           assert.equal(transaction, true);
-          (file.rows.original_custody_quarantines ??= []).push({ grant_id, funding_singleton: 1, envelope });
+          append('original_custody_quarantines', { grant_id, funding_singleton: 1, envelope });
           return { changes: 1 };
         } };
         const insert = /^INSERT INTO (original_service_requests|original_dispatch_intents|original_response_observations)\(/u.exec(sql);
@@ -235,7 +244,7 @@ export async function payerRecoveryFixture(selection, { countDigests = false, wi
             Object.assign(row, { funding_singleton: 1, payment_hash: values[0], network: values[1], service_resource_url: values[2] });
           }
           trace.push('insert ' + table);
-          file.rows[table].push(row);
+          append(table, row);
           return { changes: 1 };
         } };
         const count = /^SELECT COUNT\(\*\) AS count FROM (original_\w+)$/u.exec(sql);
