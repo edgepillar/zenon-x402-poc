@@ -68,7 +68,14 @@ function createSession(configuration, recovery, apiCredit = false) {
   let lifecycle = 'OPEN', clientLeg = 'NOT_REQUESTED', channelLeg = 'NOT_REQUESTED';
   let clientStop = null, channelStop = null, historicalClose = 'NOT_REQUESTED', closeTerminal = false;
   let commands = 0, admittedOperations = 0, outputUnknown = false, fundingUnknown = false, recoveryUnknown = false, retained = null;
-  function hold() { held = true; lifecycle = 'HELD'; }
+  let unresolvedOperation = null;
+  function hold() {
+    held = true; lifecycle = 'HELD';
+    // An interrupted client call may already have recorded an outcome. Keep
+    // the host's uncertainty even if the client eventually returns a result.
+    if (unresolvedOperation === 'submitFunding') fundingUnknown = true;
+    if (unresolvedOperation === 'readRecoveryState' || unresolvedOperation === 'reconcileOriginal') recoveryUnknown = true;
+  }
   function clientView() {
     const v = APPLY(CLIENT_VIEW, client, []);
     if (data(v, withBackend ? 'buyerOriginalBackendRecoveryClientVersion'
@@ -157,7 +164,7 @@ function createSession(configuration, recovery, apiCredit = false) {
       serviceDelivery: 'NOT_ESTABLISHED', grantActivation: 'NOT_ESTABLISHED', authority: 'NONE' });
   });
   async function execute() {
-    let failed = false;
+    let failed = false, fundingSubmitted = false;
     try {
       while (closing === null && !held) {
         activeKind = 'READ';
@@ -167,6 +174,11 @@ function createSession(configuration, recovery, apiCredit = false) {
         if (commands >= limits.maxCommands) fail('command_limit');
         const command = DECODE(line, limits.maxLineBytes);
         if (ids.has(command.id)) fail('duplicate_id');
+        // A fresh command ID cannot start another funding sequence. Reject
+        // before admission so the original intake reply remains observable.
+        if (fundingSubmitted && (command.operation === 'prepare' || command.operation === 'commit'
+            || command.operation === 'submitFunding')) fail('funding_already_submitted');
+        if (command.operation === 'submitFunding') fundingSubmitted = true;
         ids.add(command.id); commands++;
         if (command.operation === 'close') { activeKind = null; break; }
         let result, paymentHashRefused = false;
@@ -176,6 +188,7 @@ function createSession(configuration, recovery, apiCredit = false) {
             serviceDelivery: 'NOT_ESTABLISHED', authority: 'NONE' });
         } else {
           activeKind = 'EXECUTE'; admittedOperations++;
+          unresolvedOperation = command.operation;
           try {
             result = await native(APPLY(operations[command.operation], client, [command.input]));
           } catch (reason) {
@@ -185,10 +198,12 @@ function createSession(configuration, recovery, apiCredit = false) {
         }
         const resultLine = paymentHashRefused ? encodeBuyerApiCreditHandoffPaymentHashRefusal(command, limits.maxLineBytes)
           : ENCODE(command, result, limits.maxLineBytes);
-        const returnedFundingUnknown = command.operation === 'submitFunding'
-          && (/UNKNOWN/.test(data(result, 'phase')) || /UNKNOWN/.test(data(result, 'fundingIntakeStatus')));
-        const returnedRecoveryUnknown = (command.operation === 'readRecoveryState' || command.operation === 'reconcileOriginal')
+        // Keep the validated operation outcome even if the output callback
+        // rejects or close interrupts it. Still attempt the one original reply.
+        fundingUnknown ||= command.operation === 'submitFunding' && !knownIntakeOutcome(result);
+        recoveryUnknown ||= (command.operation === 'readRecoveryState' || command.operation === 'reconcileOriginal')
           && data(result, 'reconciliationRequired') === true;
+        unresolvedOperation = null;
         // Retain exact returned DATA even if the following output write fails.
         // Retrieval is read-only and never writes/resubmits the command.
         retained = F({ id: command.id, operation: command.operation, line: resultLine,
@@ -200,8 +215,7 @@ function createSession(configuration, recovery, apiCredit = false) {
         retained = F({ ...retained, writeCallbackCompleted: true });
         activeKind = null;
         if (paymentHashRefused) { hold(); break; }
-        if (returnedFundingUnknown) { fundingUnknown = true; hold(); }
-        if (returnedRecoveryUnknown) { recoveryUnknown = true; hold(); }
+        if (fundingUnknown || recoveryUnknown) hold();
       }
     } catch {
       failed = true;
@@ -212,7 +226,7 @@ function createSession(configuration, recovery, apiCredit = false) {
         hold();
       }
     } finally {
-      activeKind = null;
+      activeKind = null; unresolvedOperation = null;
       // Work-body completion is separate from the public run Promise: close
       // joins this flag and the original stop receipts, never its own waiter.
       executionDone = true;
@@ -239,6 +253,14 @@ function createSession(configuration, recovery, apiCredit = false) {
       return retained;
     }),
   });
+}
+// The wire codec accepts bounded labels. Only matching terminal pairs from
+// the original funding submission contract resolve the intake observation.
+function knownIntakeOutcome(result) {
+  const phase = data(result, 'phase'), status = data(result, 'fundingIntakeStatus');
+  return (phase === 'FUNDING_INTAKE_BOUND' && status === 'BOUND')
+    || (phase === 'FUNDING_INTAKE_REJECTED' && status === 'PAYMENT_REJECTED')
+    || (phase === 'FUNDING_INTAKE_CONFLICT' && status === 'PAYMENT_CONFLICT');
 }
 function fields(value, names) {
   if (value === null || typeof value !== 'object' || PROXY(value) || PROTO(value) !== Object.prototype
