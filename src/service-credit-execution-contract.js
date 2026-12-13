@@ -13,7 +13,6 @@ const OBJECT_KEYS = Object.keys;
 const OBJECT_PROTOTYPE = Object.prototype;
 const ARRAY_IS_ARRAY = Array.isArray;
 const ARRAY_PROTOTYPE = Array.prototype;
-const ARRAY_SORT = Array.prototype.sort;
 const NUMBER_IS_SAFE_INTEGER = Number.isSafeInteger;
 const REGEXP_EXEC = RegExp.prototype.exec;
 const STRING_INCLUDES = String.prototype.includes;
@@ -38,7 +37,7 @@ const SHA256_COMMITMENT = /^sha256:[0-9a-f]{64}$/;
 const GENERATION_DOMAIN = 'zenon-x402-service-credit-execution-generation-v1\0';
 const EXECUTION_DOMAIN = 'zenon-x402-service-credit-execution-contract-v1\0';
 const STORED_RESULT_DOMAIN = 'zenon-x402:service-credit-sqlite-result-v1\0';
-const STORED_RESULT_KEYS = OBJECT_FREEZE(['statusCode', 'contentType', 'resultCode']);
+const STORED_RESULT_KEYS = OBJECT_FREEZE(['statusCode', 'contentType', 'resultCode'].sort());
 
 const CODE = OBJECT_FREEZE({
   invalidInput: 'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_INPUT',
@@ -57,7 +56,9 @@ const ROOT_KEYS = OBJECT_FREEZE([
   'generation',
   'executions',
 ]);
-const POLICY_KEYS = OBJECT_FREEZE(['policyId', 'policyVersion', 'maxDurationMs']);
+// Sort the primitive identity fields once. Public snapshots retain their
+// existing property order, independent of the bytes used for commitments.
+const POLICY_KEYS = OBJECT_FREEZE(['policyId', 'policyVersion', 'maxDurationMs'].sort());
 const GENERATION_KEYS = OBJECT_FREEZE([
   'generationVersion',
   'generationId',
@@ -77,7 +78,7 @@ const REQUEST_KEYS = OBJECT_FREEZE([
   'selectedContentType',
   'maxCostUnits',
   'costUnits',
-]);
+].sort());
 const EXECUTION_KEYS = OBJECT_FREEZE([
   'executionVersion',
   'executionId',
@@ -188,15 +189,6 @@ function setAdd(set, value) {
   REFLECT_APPLY(SET_ADD, set, [value]);
 }
 
-function sortedCopy(value, compare) {
-  const result = [];
-  for (let index = 0; index < value.length; index += 1) {
-    setArrayValue(result, index, value[index]);
-  }
-  REFLECT_APPLY(ARRAY_SORT, result, [compare]);
-  return result;
-}
-
 function exactDataObject(value, keys, code) {
   try {
     if (
@@ -208,15 +200,15 @@ function exactDataObject(value, keys, code) {
     ) {
       fail(code);
     }
-    const observed = REFLECT_OWN_KEYS(value);
-    if (observed.length !== keys.length) fail(code);
+    // The schema keys are distinct. Matching the total count and requiring
+    // every own descriptor also excludes extra symbols and hidden fields.
+    if (REFLECT_OWN_KEYS(value).length !== keys.length) fail(code);
     const captured = OBJECT_CREATE(null);
     for (let index = 0; index < keys.length; index += 1) {
       const key = keys[index];
-      if (!arrayHas(observed, key)) fail(code);
       const descriptor = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(value, key);
       if (!descriptor?.enumerable || !OBJECT_HAS_OWN(descriptor, 'value')) fail(code);
-      defineOwnData(captured, key, descriptor.value);
+      captured[key] = descriptor.value;
     }
     return captured;
   } catch {
@@ -278,32 +270,28 @@ function snapshot(value) {
   return OBJECT_FREEZE(result);
 }
 
-function canonicalJson(value) {
-  if (value === null || typeof value !== 'object') return JSON_STRINGIFY(value);
-  if (ARRAY_IS_ARRAY(value)) {
-    let result = '[';
-    for (let index = 0; index < value.length; index += 1) {
-      if (index !== 0) result += ',';
-      result += canonicalJson(value[index]);
-    }
-    return `${result}]`;
-  }
-  const keys = sortedCopy(OBJECT_KEYS(value), undefined);
-  let result = '{';
+// Both inputs have already been reduced to the exact primitive fields.
+function sameFields(left, right, keys) {
   for (let index = 0; index < keys.length; index += 1) {
-    if (index !== 0) result += ',';
     const key = keys[index];
-    result += `${JSON_STRINGIFY(key)}:${canonicalJson(value[key])}`;
+    if (left[key] !== right[key]) return false;
   }
-  return `${result}}`;
+  return true;
 }
 
-function sameJson(left, right) {
-  return canonicalJson(left) === canonicalJson(right);
+function orderedFields(value, keys) {
+  const out = OBJECT_CREATE(null);
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index];
+    out[key] = value[key];
+  }
+  return out;
 }
 
+// Hash only private records with null prototypes and lexically ordered
+// fields at every level. No caller object or inherited toJSON is consulted.
 function sha256(domain, value) {
-  return `sha256:${cryptoHash('sha256', `${domain}${canonicalJson(value)}`, 'hex')}`;
+  return `sha256:${cryptoHash('sha256', `${domain}${JSON_STRINGIFY(value)}`, 'hex')}`;
 }
 
 function validIdentifier(value) {
@@ -373,10 +361,11 @@ function normalizeRequest(value, code) {
 
 function generationIdentity(ledgerId, policy, capacity) {
   return sha256(GENERATION_DOMAIN, {
+    __proto__: null,
+    capacity,
     contractVersion: CONTRACT_VERSION,
     ledgerId,
-    policy,
-    capacity,
+    policy: orderedFields(policy, POLICY_KEYS),
     sequence: 1,
   });
 }
@@ -384,14 +373,15 @@ function generationIdentity(ledgerId, policy, capacity) {
 function executionIdentity(ledgerId, generationId, request, policy, selectedDurationMs,
   wallClockStartMs, wallClockDeadlineMs) {
   return sha256(EXECUTION_DOMAIN, {
+    __proto__: null,
     contractVersion: CONTRACT_VERSION,
-    ledgerId,
     generationId,
-    request,
-    policy,
+    ledgerId,
+    policy: orderedFields(policy, POLICY_KEYS),
+    request: orderedFields(request, REQUEST_KEYS),
     selectedDurationMs,
-    wallClockStartMs,
     wallClockDeadlineMs,
+    wallClockStartMs,
   });
 }
 
@@ -411,12 +401,6 @@ function requestInsertionIndex(executions, key) {
     }
   }
   return first;
-}
-
-function compareExecution(left, right) {
-  const leftKey = requestKey(left.request);
-  const rightKey = requestKey(right.request);
-  return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
 }
 
 function normalizeSeal(value, code) {
@@ -440,7 +424,7 @@ function normalizeExecution(value, ledgerId, generationId, rootPolicy, code) {
   if (
     input.executionVersion !== EXECUTION_VERSION
     || input.generationId !== generationId
-    || !sameJson(policy, rootPolicy)
+    || !sameFields(policy, rootPolicy, POLICY_KEYS)
     || !positiveSafeInteger(input.selectedDurationMs)
     || input.selectedDurationMs > policy.maxDurationMs
     || !nonnegativeSafeInteger(input.wallClockStartMs)
@@ -500,12 +484,13 @@ function normalizeExecution(value, ledgerId, generationId, rootPolicy, code) {
     fail(code);
   }
 
-  return {
+  // Both nested records were rebuilt from validated primitive fields above.
+  return OBJECT_FREEZE({
     executionVersion: EXECUTION_VERSION,
     executionId: input.executionId,
     generationId,
-    request,
-    policy,
+    request: OBJECT_FREEZE(request),
+    policy: OBJECT_FREEZE(policy),
     selectedDurationMs: input.selectedDurationMs,
     wallClockStartMs: input.wallClockStartMs,
     wallClockDeadlineMs: input.wallClockDeadlineMs,
@@ -514,7 +499,7 @@ function normalizeExecution(value, ledgerId, generationId, rootPolicy, code) {
     terminalReason: input.terminalReason,
     resultCommitment: input.resultCommitment,
     uncertaintyReason: input.uncertaintyReason,
-  };
+  });
 }
 
 function normalizeState(value, previousState) {
@@ -558,9 +543,10 @@ function normalizeState(value, previousState) {
     }
   }
   const executions = [];
-  const requestKeys = new SET_CONSTRUCTOR();
   const executionIds = new SET_CONSTRUCTOR();
-  let prior = null;
+  let hasUnknown = false;
+  let sealMatched = false;
+  let priorKey = null;
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index];
     // An unchanged entry is the exact frozen record validated in this scope.
@@ -568,60 +554,49 @@ function normalizeState(value, previousState) {
       ? value
       : normalizeExecution(value, input.ledgerId, expectedGenerationId, policy, code);
     const key = requestKey(execution.request);
-    if (
-      setHas(requestKeys, key)
-      || setHas(executionIds, execution.executionId)
-      || (prior !== null && compareExecution(prior, execution) >= 0)
-    ) {
+    // Strict ordering covers both duplicate and out-of-order request keys.
+    if ((priorKey !== null && priorKey >= key) || setHas(executionIds, execution.executionId)) {
       fail(code);
     }
-    setAdd(requestKeys, key);
     setAdd(executionIds, execution.executionId);
-    appendArrayValue(executions, execution);
-    prior = execution;
-  }
-  let unknownCount = 0;
-  for (let index = 0; index < executions.length; index += 1) {
-    if (executions[index].terminalClassification === 'OUTCOME_UNKNOWN') unknownCount += 1;
-  }
-  if (unknownCount === 0 && generationInput.state !== 'OPEN') fail(code);
-  if (unknownCount > 0 && generationInput.state !== 'SEALED') fail(code);
-  if (seal !== null) {
-    let trigger = null;
-    for (let index = 0; index < executions.length; index += 1) {
-      if (executions[index].executionId === seal.executionId) {
-        trigger = executions[index];
-        break;
+    if (execution.terminalClassification === 'OUTCOME_UNKNOWN') {
+      hasUnknown = true;
+      if (
+        seal !== null
+        && execution.executionId === seal.executionId
+        && execution.uncertaintyReason === seal.reason
+      ) {
+        sealMatched = true;
       }
     }
-    if (
-      !trigger
-      || trigger.terminalClassification !== 'OUTCOME_UNKNOWN'
-      || trigger.uncertaintyReason !== seal.reason
-    ) {
-      fail(code);
-    }
+    appendArrayValue(executions, execution);
+    priorKey = key;
   }
-  const state = snapshot({
+  if (hasUnknown !== (generationInput.state === 'SEALED')) fail(code);
+  if (seal !== null && !sealMatched) fail(code);
+
+  // Freeze the new container without recursively copying the validated history.
+  const state = OBJECT_FREEZE({
     contractVersion: CONTRACT_VERSION,
     ledgerId: input.ledgerId,
-    policy,
+    policy: OBJECT_FREEZE(policy),
     capacity: input.capacity,
-    generation: {
+    generation: OBJECT_FREEZE({
       generationVersion: GENERATION_VERSION,
       generationId: expectedGenerationId,
       sequence: 1,
       state: generationInput.state,
-      seal,
-    },
-    executions,
+      seal: seal === null ? null : OBJECT_FREEZE(seal),
+    }),
+    executions: OBJECT_FREEZE(executions),
   });
   REFLECT_APPLY(WEAK_SET_ADD, NORMALIZED_STATES, [state]);
   return state;
 }
 
 function checkedState(value) {
-  // A transition can borrow the exact immutable snapshot from hydration.
+  // Only this module's immutable states can be returned unchanged on replay.
+  // External values, including frozen copies, always go through normalization.
   return REFLECT_APPLY(WEAK_SET_HAS, NORMALIZED_STATES, [value])
     ? value
     : normalizeState(value);
@@ -734,17 +709,17 @@ export function prepareServiceCreditExecution(options) {
   const existing = insertion < state.executions.length ? state.executions[insertion] : null;
   if (existing !== null && requestKey(existing.request) === key) {
     if (
-      !sameJson(existing.request, request)
-      || !sameJson(existing.policy, policy)
+      !sameFields(existing.request, request, REQUEST_KEYS)
+      || !sameFields(existing.policy, policy, POLICY_KEYS)
       || existing.selectedDurationMs !== input.selectedDurationMs
       || existing.wallClockStartMs !== input.wallClockStartMs
       || existing.wallClockDeadlineMs !== wallClockDeadlineMs
     ) {
       fail(CODE.conflict);
     }
-    return snapshot({ state, execution: existing, replayed: true });
+    return OBJECT_FREEZE({ state, execution: snapshot(existing), replayed: true });
   }
-  if (!sameJson(policy, state.policy)) fail(CODE.conflict);
+  if (!sameFields(policy, state.policy, POLICY_KEYS)) fail(CODE.conflict);
   if (state.generation.state === 'SEALED') fail(CODE.sealed);
   if (state.executions.length >= state.capacity) fail(CODE.capacity);
 
@@ -795,14 +770,9 @@ export function fenceServiceCreditExecution(options) {
   const state = checkedState(input.state);
   if (!nonnegativeSafeInteger(input.wallClockNowMs)) fail(CODE.invalidInput);
   const execution = findExecution(state, input.executionId);
-  if (execution.terminalClassification !== 'NONE') {
-    return snapshot({
-      fenceTransitionCandidate: { state, execution },
-    });
-  }
-  if (execution.fencePhase === 'MAY_HAVE_STARTED') {
-    return snapshot({
-      fenceTransitionCandidate: { state, execution },
+  if (execution.terminalClassification !== 'NONE' || execution.fencePhase === 'MAY_HAVE_STARTED') {
+    return OBJECT_FREEZE({
+      fenceTransitionCandidate: OBJECT_FREEZE({ state, execution: snapshot(execution) }),
     });
   }
   if (state.generation.state === 'SEALED') fail(CODE.sealed);
@@ -842,6 +812,15 @@ export function commitServiceCreditExecutionResult(cachedResult) {
   return sha256(STORED_RESULT_DOMAIN, result);
 }
 
+function terminalReplay(state, execution) {
+  return OBJECT_FREEZE({
+    state,
+    execution: snapshot(execution),
+    transitioned: false,
+    winner: execution.terminalClassification,
+  });
+}
+
 export function completeServiceCreditExecution(options) {
   if (arguments.length !== 1) fail(CODE.invalidInput);
   const input = exactDataObject(options, COMPLETE_KEYS, CODE.invalidInput);
@@ -859,10 +838,10 @@ export function completeServiceCreditExecution(options) {
   const execution = findExecution(state, input.executionId);
   if (execution.terminalClassification === 'SUCCEEDED') {
     if (execution.resultCommitment !== input.resultCommitment) fail(CODE.conflict);
-    return snapshot({ state, execution, transitioned: false, winner: 'SUCCEEDED' });
+    return terminalReplay(state, execution);
   }
   if (execution.terminalClassification === 'OUTCOME_UNKNOWN') {
-    return snapshot({ state, execution, transitioned: false, winner: 'OUTCOME_UNKNOWN' });
+    return terminalReplay(state, execution);
   }
   if (
     execution.terminalClassification !== 'NONE'
@@ -924,11 +903,11 @@ export function markServiceCreditExecutionUnknown(options) {
   }
   const execution = findExecution(state, input.executionId);
   if (execution.terminalClassification === 'SUCCEEDED') {
-    return snapshot({ state, execution, transitioned: false, winner: 'SUCCEEDED' });
+    return terminalReplay(state, execution);
   }
   if (execution.terminalClassification === 'OUTCOME_UNKNOWN') {
     if (execution.uncertaintyReason !== input.reason) fail(CODE.conflict);
-    return snapshot({ state, execution, transitioned: false, winner: 'OUTCOME_UNKNOWN' });
+    return terminalReplay(state, execution);
   }
   if (
     execution.terminalClassification !== 'NONE'
@@ -991,7 +970,7 @@ export function recoverServiceCreditExecutions(options) {
     setArrayValue(executions, index, replacement);
   }
   if (noInvocationCount === 0 && outcomeUnknownCount === 0) {
-    return snapshot({ state, transitioned: false, noInvocationCount: 0, outcomeUnknownCount: 0 });
+    return OBJECT_FREEZE({ state, transitioned: false, noInvocationCount: 0, outcomeUnknownCount: 0 });
   }
   const generation = state.generation.state === 'OPEN' && trigger !== null
     ? sealFor(trigger, trigger.uncertaintyReason)
