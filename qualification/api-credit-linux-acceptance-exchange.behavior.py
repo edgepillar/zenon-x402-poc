@@ -62,6 +62,8 @@ class Transcript:
         self.observer_preparations = 0
         self.now = 0
         self.wall_ms = 1001000
+        self.expected_bootstrap_ms = 100
+        self.expire_at_ready = None
 
     def pipe(self):
         reader = 3 + 2 * len(self.pipe_writers)
@@ -74,7 +76,7 @@ class Transcript:
         assert options["close_fds"] and not options["shell"]
         descriptors = dict(zip(args[2::2], args[3::2], strict=True))
         bootstrap = descriptors.pop("--bootstrap-ms")
-        assert bootstrap == "100"
+        assert bootstrap == str(self.expected_bootstrap_ms)
         assert set(map(int, descriptors.values())) == set(options["pass_fds"])
         flags = {
             "--profile-fd": "profile",
@@ -125,6 +127,8 @@ class Transcript:
         fd, events = self.channels[name]
         key = self.registered[fd]
         assert key.events == events
+        if name == self.expire_at_ready:
+            self.now = 5
         return [(key, events)]
 
     def transfer(self, fd, event):
@@ -1250,6 +1254,55 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(provider.report["status"], "UNKNOWN")
         ready.close.assert_called_once()
 
+    def test_provider_bootstrap_is_capped_at_the_launch_boundary(self):
+        provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
+        for now, expected in ((4.96875, "31"), (4.9995, None)):
+            with self.subTest(now=now):
+                plan = dict(startupReply=b"start\n", activationReply=b"active\n", closeReply=b"closed\n")
+                provider = provider_type("node", Path("."), Path("."), plan, 100, 5, {})
+                ports = Transcript([])
+                launch = Mock(side_effect=OSError("declared launch failure"))
+                with patch.dict(provider.start.__globals__, {
+                    "fresh_file": ports.open_file, "save": ports.save, "time": SimpleNamespace(monotonic=lambda: now),
+                    "os": SimpleNamespace(pipe=ports.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
+                                          close=ports.open_fds.remove),
+                    "subprocess": SimpleNamespace(Popen=launch, DEVNULL=None, PIPE=None),
+                }), self.assertRaises(ValueError if expected is None else OSError):
+                    try:
+                        provider.start(PROFILE, b"declared TLS")
+                    finally:
+                        provider.dispose()
+                self.assertFalse(ports.open_fds)
+                if expected is None:
+                    launch.assert_not_called()
+                else:
+                    self.assertEqual(launch.call_args.args[0][-2:], ["--bootstrap-ms", expected])
+                self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertIs(ports.report["launchEntered"], expected is not None)
+
+    def test_late_provider_readiness_cannot_write_a_bootstrap_fragment(self):
+        provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
+        provider = provider_type("node", Path("."), Path("."), {}, 100, 5, {})
+        profile = b"declared profile"
+        ports = Transcript([("profile", profile[:3])])
+        ports.channels = {"profile": (5, EVENT_WRITE)}
+        ports.open_fds.add(5)
+        ports.expire_at_ready = "profile"
+        provider.writers[5] = dict(data=profile, offset=0, label="profile")
+        selector = SimpleNamespace(get_map=lambda: ports.registered, unregister=ports.registered.pop,
+                                   register=lambda fd, events: ports.register(fd, events, None),
+                                   select=ports.select, close=ports.registered.clear)
+        write = Mock(side_effect=ports.write)
+        with patch.dict(provider.observe.__globals__, {
+            "time": SimpleNamespace(monotonic=lambda: ports.now), "os": SimpleNamespace(write=write),
+            "selectors": SimpleNamespace(DefaultSelector=lambda: selector, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
+        }), self.assertRaises(ValueError):
+            provider.observe(False)
+        write.assert_not_called()
+        self.assertEqual(provider.report["commandsWritten"], 0)
+        self.assertEqual(provider.writers[5]["offset"], 0)
+        self.assertEqual(provider.report["status"], "UNKNOWN")
+
     def test_provider_accepts_a_reply_only_after_a_complete_log_write(self):
         provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
         reply = b"declared startup\n"
@@ -1382,6 +1435,27 @@ class ExchangeTests(unittest.TestCase):
             self.assertFalse(report["fundingWindowRefused"])
             self.assertFalse(report["fundingBudgetRefused"])
 
+    def test_buyer_launch_budget_is_clamped_and_late_pipe_event_cannot_send(self):
+        ports, commands, expected = dialogue(1)
+        ports.now = 4.96875
+        ports.expected_bootstrap_ms = 31
+        self.assertEqual(ports.exchange(self.harness, commands, expected)["status"], "PROCESS_PROTOCOL_PASS")
+
+        ports, commands, expected = dialogue(1)
+        ports.now = 4.9995
+        with self.assertRaises(ValueError):
+            ports.exchange(self.harness, commands, expected)
+        self.assertFalse(ports.report["launchEntered"])
+        self.assertFalse(ports.open_fds)
+
+        ports, commands, expected = dialogue(1)
+        ports.expire_at_ready = "command"
+        with self.assertRaises(ValueError):
+            ports.exchange(self.harness, commands, expected)
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+        self.assertEqual(ports.report["commandsWritten"], 0)
+        self.assertEqual(ports.steps[0], ("command", commands[0][:3]))
+
     def test_full_transcript_writes_the_unanswered_close_after_105_replies(self):
         self.check_completion(105, activate=True)
 
@@ -1508,6 +1582,56 @@ class ExchangeTests(unittest.TestCase):
 
     def test_one_reply_followed_by_close_can_finish(self):
         self.check_completion(1)
+
+    def test_buyer_exit_at_deadline_cannot_confirm_success(self):
+        ports, commands, expected = dialogue(1)
+        wait = ports.wait
+
+        def finish(*, timeout):
+            ports.now = 5
+            return wait(timeout=timeout)
+
+        ports.wait = finish
+        with self.assertRaises(ValueError):
+            ports.exchange(self.harness, commands, expected)
+        self.assertEqual(ports.report["childExit"], 0)
+        self.assertFalse(ports.report["childObservedLive"])
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+
+    def test_provider_close_keeps_exit_evidence_at_deadline(self):
+        provider_type = self.harness.__globals__["ProviderProcess"]
+        for end, on_time in ((4.99, True), (5, False)):
+            with self.subTest(end=end):
+                plan = dict(closeCommand=b"close\n", closeReply=b"closed\n")
+                provider = provider_type("node", Path("."), Path("."), plan, 100, 5, {})
+                provider.control_fd = 7
+                provider.report.update(activationMatched=True, commandsWritten=1, repliesMatched=2)
+                clock = SimpleNamespace(now=4)
+
+                def observe(closing):
+                    self.assertTrue(closing)
+                    provider.writers.clear()
+                    provider.waiting = None
+                    provider.errors.extend(b"ISSUED_PROVIDER_CLOSED\n")
+                    provider.report.update(commandsWritten=2, repliesMatched=3)
+
+                def wait(*, timeout):
+                    self.assertEqual(timeout, 1)
+                    clock.now = end
+                    return 0
+
+                provider.observe = observe
+                provider.child = SimpleNamespace(poll=lambda: None, wait=wait)
+                with patch.dict(provider.close.__globals__, {"time": SimpleNamespace(monotonic=lambda: clock.now)}):
+                    if on_time:
+                        provider.close()
+                    else:
+                        with self.assertRaises(ValueError):
+                            provider.close()
+                self.assertEqual(provider.report["childExit"], 0)
+                self.assertFalse(provider.report["childObservedLive"])
+                self.assertTrue(provider.report["outputEOF"])
+                self.assertEqual(provider.report["status"], "PROVIDER_PROCESS_PROTOCOL_PASS" if on_time else "UNKNOWN")
 
     def test_buyer_close_requires_exact_terminal_diagnostics(self):
         warning = (
