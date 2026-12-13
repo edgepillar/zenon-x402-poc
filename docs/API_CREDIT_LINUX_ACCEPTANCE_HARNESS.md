@@ -424,6 +424,21 @@ python3 -I -S -B qualification/api-credit-linux-acceptance.py \
   --manifest-sha256 "$REVIEWED_MANIFEST_SHA256"
 ```
 
+The file check reports required, available and missing bytes for the
+selected spending directory. The requirement includes 10 GiB, the declared
+reservation, twice the database limit and 64 KiB. The runner takes the
+smaller of the available fragment and block totals. Check
+`spendingCapacityFitsAtCheck` separately from the file match status.
+The existing profile file can have its own mount. Its device observation
+does not predict the device of a new file.
+
+Execution requires enough space before creating evidence. When the output
+directory shares the selected device, the first new receipt must match it.
+The Node preflight must agree on the exact requirement. The runner samples
+the available space again before the public refusal check and during peer
+and buyer startup. These observations reserve no space and leave the
+storage manager and the spending file owner responsible for their checks.
+
 After separate native approval and source/dependency/runtime/resource review,
 an owned task may invoke the source candidate with the reviewed digest.
 
