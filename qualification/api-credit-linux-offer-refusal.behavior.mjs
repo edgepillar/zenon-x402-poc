@@ -307,6 +307,10 @@ async function checkRequestPlan(initial, serviceOriginals, built) {
  const expected = JSON.parse(serviceOriginals).map(row => row.originalRequestJson);
  // Measure the actual transcript independently. The DATA fixture uses
  // short invalid strings, so adjust only their encoded widths in the total.
+ const authority = new URL(JSON.parse(initial.providerProfile).transport.origin).host;
+ const serviceFrame = Buffer.byteLength(
+  `Host: ${authority}\r\nConnection: close\r\nContent-Length: 0\r\nAuthorization: \r\n\r\n`);
+ let largestService = 0;
  const sent = built.commands.trimEnd().split('\n').slice(4).map(line => {
   const { operation, input } = JSON.parse(line);
   if (operation === 'close') return Buffer.byteLength(line);
@@ -314,7 +318,9 @@ async function checkRequestPlan(initial, serviceOriginals, built) {
   const proof = Buffer.from(input.authorizationHeader.slice(prefix), 'base64url');
   const { publicKey, signature } = JSON.parse(proof);
   const width = proof.length - publicKey.length - signature.length + 43 + 86;
-  return Buffer.byteLength(line) - input.authorizationHeader.length + prefix + Math.ceil(width * 4 / 3);
+  const authorizationBytes = prefix + Math.ceil(width * 4 / 3);
+  largestService = Math.max(largestService, serviceFrame + authorizationBytes);
+  return Buffer.byteLength(line) - input.authorizationHeader.length + authorizationBytes;
  });
  const received = built.runReplies.trimEnd().split('\n').slice(4).map(line => Buffer.byteLength(line));
  const total = rows => rows.reduce((sum, bytes) => sum + bytes + 1, 0);
@@ -323,6 +329,7 @@ async function checkRequestPlan(initial, serviceOriginals, built) {
  assert.equal(received.length, 101);
  assert.deepEqual(await planLinuxCleanRequests(input), {
   predictedGrantId: CLEAN_GRANT, minimumProviderStateBytes: 169239, buyerServiceBytes, originalRequests: expected,
+  providerHeaderBytes: { fundingMinimum: 2167, grantLookupMinimum: 1858, largestService },
   authority: 'NONE', grantActivation: 'NOT_ESTABLISHED',
  });
  const challenge = Buffer.byteLength(JSON.parse(initial.runProfile).paymentRequiredHeader);
@@ -341,6 +348,15 @@ async function checkRequestPlan(initial, serviceOriginals, built) {
  const reversed = expected.slice().reverse();
  reversed[0] = JSON.stringify({ ...JSON.parse(reversed[0]), maxCostUnits: 7 });
  assert.deepEqual(reordered.originalRequests, reversed);
+ // The longest authorization can be the final original, far from replay.
+ changed.originals[99].requestId = 'r'.repeat(128);
+ const wide = await planLinuxCleanRequests({ ...initial, requestPlan: canonicalJson(changed) });
+ assert.equal(wide.providerHeaderBytes.largestService, 653);
+ assert.ok(wide.providerHeaderBytes.largestService > largestService);
+ // Six extra decimal digits occupy eight more base64url characters.
+ changed.originals[99].maxCostUnits = 1000000;
+ const higher = await planLinuxCleanRequests({ ...initial, requestPlan: canonicalJson(changed) });
+ assert.equal(higher.providerHeaderBytes.largestService, wide.providerHeaderBytes.largestService + 8);
  assert.equal(input.requestPlan, canonicalJson(plan));
 }
 
@@ -394,6 +410,7 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
  const initial = { runProfile: inputs.runProfile, providerProfile: inputs.providerProfile,
   originalFunding: canonicalJson(originalFunding), inclusion: position };
  assert.deepEqual(await planLinuxCleanGrant(initial), {
+  providerHeaderBytes: { fundingMinimum: 2167, grantLookupMinimum: 1858 },
   predictedGrantId: CLEAN_GRANT, authority: 'NONE', grantActivation: 'NOT_ESTABLISHED',
  });
  const exact = { ...initial };
@@ -564,16 +581,36 @@ async function checkCompactProviderLimits(initial, compact, inputs) {
  await planLinuxCleanRequests({ ...initial, requestPlan, providerProfile });
  await prepareLinuxRpcFixture({ ...compact, providerProfile });
  await prepareLinuxCleanFixtures({ ...inputs, providerProfile });
- // A compact plan can only bound the lookup. Its real proof and ID must
- // still fit at RPC preparation, even if the minimum fits exactly.
+ // Independently count the retained wire values. Only the four numeric
+ // fields unknown to the planner shrink to a single digit in the minimum.
  const authority = new URL(JSON.parse(providerProfile).transport.origin).host;
+ const ready = JSON.parse(JSON.parse(compact.fundingCommands.split('\n')[1]).input.originalGrantQueryProfile);
+ const { paymentPayload } = JSON.parse(ready.originalPayment.serializedCheckpoint).originalBytes;
+ const payload = Buffer.from(paymentPayload, 'base64');
+ const tx = JSON.parse(payload).payload.transaction;
+ const extraDigits = [tx.height, tx.momentumAcknowledged.height, tx.fusedPlasma, tx.difficulty]
+  .reduce((sum, number) => sum + String(number).length - 1, 0);
+ const framing = `Host: ${authority}\r\nConnection: close\r\nContent-Length: 0\r\n`;
+ const fundingFrame = Buffer.byteLength(framing + 'PAYMENT-SIGNATURE: \r\n\r\n');
+ const fundingMinimum = fundingFrame + 4 * Math.ceil((payload.length - extraDigits) / 3);
+ const actualFunding = fundingFrame + paymentPayload.length;
  const query = canonicalJson({ queryVersion: 1, requestId: 'a', originalFunding: JSON.parse(initial.originalFunding) });
- const minimum = Buffer.byteLength(
-  `Host: ${authority}\r\nConnection: close\r\nContent-Length: 0\r\n`
-  + `Original-Funding-Query: ${Buffer.from(query).toString('base64url')}\r\nAuthorization: ServiceCredit \r\n\r\n`);
+ const proof = ready.query.proof;
+ const proofWidth = Buffer.byteLength(canonicalJson(proof)) - proof.publicKey.length - proof.signature.length
+  - proof.requestId.length + 43 + 86 + 1;
+ const grantLookupMinimum = Buffer.byteLength(framing
+  + `Original-Funding-Query: ${Buffer.from(query).toString('base64url')}\r\nAuthorization: ServiceCredit \r\n\r\n`)
+  + Math.ceil(proofWidth * 4 / 3);
+ const minimum = Math.max(fundingMinimum, grantLookupMinimum);
+ assert.ok(actualFunding > minimum);
  const atMinimum = profile(exact, 5, minimum);
- await planLinuxCleanGrant({ ...initial, providerProfile: atMinimum });
+ const projected = await planLinuxCleanGrant({ ...initial, providerProfile: atMinimum });
+ assert.deepEqual(projected.providerHeaderBytes, { fundingMinimum, grantLookupMinimum });
+ await planLinuxCleanRequests({ ...initial, requestPlan, providerProfile: atMinimum });
  await assert.rejects(prepareLinuxRpcFixture({ ...compact, providerProfile: atMinimum }), { stage: 'PROVIDER_WIRE_LIMITS' });
+ await assert.rejects(prepareLinuxRpcFixture({ ...compact, providerProfile: profile(exact, 5, actualFunding - 1) }),
+  { stage: 'PROVIDER_WIRE_LIMITS' });
+ await prepareLinuxRpcFixture({ ...compact, providerProfile: profile(exact, 5, actualFunding) });
  for (const [stage, candidate] of [
   ...Object.keys(exact).map(key =>
    ['PROVIDER_CONTROL_LIMITS', profile({ ...exact, [key]: exact[key] - 1 })]),

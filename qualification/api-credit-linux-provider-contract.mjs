@@ -12,10 +12,12 @@ import { decodeIssuedProviderJournalSetup } from '../src/issued-provider-journal
 import { decodeIssuedProviderControlCommand } from '../src/issued-provider-operator-control.js';
 import { captureOfficialFundingPostCustodyContext, requireOfficialFundingPostCustodyContext } from '../src/official-funding-post-custody-record.js';
 import { captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest } from '../src/service-credit-original-grant-http-binding.js';
+import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
 import { decodeB64Json, MAX_X402_HEADER_ENCODED_BYTES } from '../src/x402-wire.js';
-import { captureApiCreditLinuxGrantInputs, captureApiCreditLinuxRpcInputs } from './api-credit-linux-acceptance-contract.mjs';
+import { captureApiCreditLinuxGrantInputs, captureApiCreditLinuxRpcInputs, captureLinuxRequestPlan,
+  projectLinuxAuthorizationBytes, projectLinuxBuyerServiceBytes } from './api-credit-linux-acceptance-contract.mjs';
 import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-signer-contract.mjs';
 
 const F=Object.freeze,STATES=new WeakMap();
@@ -36,11 +38,43 @@ function loopbackOrigin(text){const u=new URL(text);if(u.protocol!=='https:'||u.
 
 // Match the ingress owner's explicit raw header accounting. Its native
 // HTTP parser can apply additional limits.
-export function linuxProviderRequestHeadersFit(limits, authority, explicitHeaders) {
+function measureHeaders(limits, authority, explicitHeaders, projectedValueBytes) {
   const headers = [['Host', authority], ['Connection', 'close'], ...Object.entries(explicitHeaders)];
   const bytes = headers.reduce((total, [name, value]) =>
-    total + Buffer.byteLength(name) + Buffer.byteLength(value) + 4, 2);
-  return headers.length <= limits.maxHeaderCount && bytes <= limits.maxHeaderBytes;
+    total + Buffer.byteLength(name) + Buffer.byteLength(value) + 4, 2 + projectedValueBytes);
+  return headers.length <= limits.maxHeaderCount && bytes <= limits.maxHeaderBytes ? bytes : null;
+}
+
+export function linuxProviderRequestHeadersFit(limits, authority, explicitHeaders) {
+  return measureHeaders(limits, authority, explicitHeaders, 0) !== null;
+}
+
+function projectedHeaders(provider, headers, valueBytes) {
+  const { limits, origin } = provider.transport;
+  const bytes = measureHeaders(limits, new URL(origin).host, headers, valueBytes);
+  if (bytes === null) fail('PROVIDER_WIRE_LIMITS');
+  return bytes;
+}
+
+// Match the non-DP funding assembler. Count only one digit for heights
+// and plasma values that are unknown before the original is available.
+function minimumFundingValueBytes(buyer) {
+  const { x402Version, resource, accepts: [accepted] } = decodeB64Json(buyer.paymentRequiredHeader,
+    { maxDecodedBytes: 4096, maxEncodedBytes: MAX_X402_HEADER_ENCODED_BYTES });
+  const transaction = {
+    version: 1, chainIdentifier: Number(accepted.extra.zenonChain.chainIdentifier), blockType: 2,
+    hash: '', previousHash: '', height: 1, momentumAcknowledged: { hash: '', height: 1 },
+    address: buyer.configuration.fundingOptions.expectedAddress, toAddress: accepted.payTo,
+    amount: accepted.amount, tokenStandard: accepted.asset, fromBlockHash: '', data: '',
+    fusedPlasma: 0, difficulty: 0, nonce: '', publicKey: '', signature: '',
+  };
+  // Four hashes and the intent digest are 64 hex characters each, the
+  // nonce is 16. Data, public key and signature use padded base64.
+  const paddedLength = bytes => 4 * Math.ceil(bytes / 3);
+  const minBytes = Buffer.byteLength(JSON.stringify({ x402Version, resource, accepted,
+    payload: { transaction, intentDigest: '' } })) + 5 * 64 + 16 + 2 * paddedLength(32) + paddedLength(64);
+  if (minBytes > 4096) fail('PROVIDER_WIRE_LIMITS');
+  return paddedLength(minBytes);
 }
 
 function fundingWireFits(commands, origin, limits) {
@@ -200,15 +234,26 @@ function selectCompactProvider(providerProfile, buyer, transactionHash) {
 export function captureLinuxGrantSelection(input) {
   if (arguments.length !== 1) fail();
   const { buyer, providerProfile, originalFunding, inclusion } = captureApiCreditLinuxGrantInputs(input);
-  const { provider, origin } = selectCompactProvider(providerProfile, buyer, inclusion.transactionHash);
-  // Minimum query size with a one-character ID and no proof bytes yet.
-  // RPC preparation checks the actual grant query and funding headers.
-  const query = canonicalJson({ queryVersion: 1, requestId: 'a', originalFunding });
-  if (!linuxProviderRequestHeadersFit(provider.transport.limits, origin.host, {
-    'Content-Length': '0', 'Original-Funding-Query': Buffer.from(query).toString('base64url'),
-    Authorization: 'ServiceCredit ',
-  })) fail('PROVIDER_WIRE_LIMITS');
-  return F({ buyer, originalFunding, inclusion });
+  const { provider } = selectCompactProvider(providerProfile, buyer, inclusion.transactionHash);
+  // Use the shortest query ID in both the query and its authorization.
+  // RPC preparation still checks the actual funding and lookup values.
+  const { query, request } = captureServiceCreditOriginalFundingGrantQuery({ queryVersion: 1, requestId: 'a', originalFunding });
+  const fundingMinimum = projectedHeaders(provider, { 'Content-Length': '0', 'PAYMENT-SIGNATURE': '' },
+    minimumFundingValueBytes(buyer));
+  const grantLookupMinimum = projectedHeaders(provider, { 'Content-Length': '0',
+    'Original-Funding-Query': Buffer.from(canonicalJson(query)).toString('base64url'), Authorization: '',
+  }, projectLinuxAuthorizationBytes(request));
+  return F({ buyer, provider, originalFunding, inclusion, providerHeaderBytes: F({ fundingMinimum, grantLookupMinimum }) });
+}
+
+export function captureLinuxRequestSelection(input) {
+  if (arguments.length !== 1) fail();
+  const { selection, requests } = captureLinuxRequestPlan(input);
+  const grant = captureLinuxGrantSelection(selection);
+  const { largestAuthorizationBytes, ...buyerServiceBytes } = projectLinuxBuyerServiceBytes(grant.buyer, requests);
+  const largestService = projectedHeaders(grant.provider, { Authorization: '', 'Content-Length': '0' }, largestAuthorizationBytes);
+  return F({ ...grant, requests, buyerServiceBytes: F(buyerServiceBytes),
+    providerHeaderBytes: F({ ...grant.providerHeaderBytes, largestService }) });
 }
 
 // RPC selection has the four funding frames. Service headers and the
