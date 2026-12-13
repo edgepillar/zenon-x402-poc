@@ -1112,12 +1112,15 @@ function indexStoppedGrants(grants) {
   return OBJECT_FREEZE({ byTransaction: OBJECT_FREEZE(byTransaction), activations: OBJECT_FREEZE(activations) });
 }
 
-function readStoppedHistory(view, operation, input) {
+function readProjectedHistory(view, operation, input) {
   const key = captureServiceCreditHistoryKey(operation, input);
   const state = view.physicalEnvelope.ledgerState;
   switch (operation) {
-    case 'getRequest':
-      return frozenSnapshot(findLedgerRequest(state, key.grantId, key.requestId));
+    case 'getRequest': {
+      const request = findLedgerRequest(state, key.grantId, key.requestId);
+      // Confirmed writer reads parse ledger keys in canonical JSON order.
+      return request === null ? null : normalizeExportedRequest(request);
+    }
     case 'getOffer':
       return frozenSnapshot(findLedgerOffer(state, key));
     case 'getActivation':
@@ -2372,17 +2375,19 @@ export class ServiceCreditSqliteStore {
       const outcome = this.#runTransaction(operation, () => {
         this.#validateDatabase();
         const stoppedRead = this.#readOnly && readOnly;
-        const previous = stoppedRead ? this.#readProjection() : this.#readLedger(readOnly ? 'read' : 'update');
+        const mode = operation === 'getRequest' ? 'request' : readOnly ? 'read' : 'update';
+        const previous = stoppedRead ? this.#readProjection() : this.#readLedger(mode);
         const { executionState, physicalEnvelope, model, ledgerStateJson } = previous;
         if (executionState !== null && legacyRequestMutation(operation)) {
           failStore('SERVICE_CREDIT_STORE_LEGACY_EXECUTION_MUTATION_BLOCKED');
         }
         let result;
-        let exactRead = stoppedRead;
+        const projectedRead = stoppedRead || (mode === 'request' && model === undefined);
+        let exactRead = projectedRead;
         let deferredDomainError = null;
         const grantRead = operation === 'getGrant';
         try {
-          if (!stoppedRead && (grantRead || readOnly)) {
+          if (!projectedRead && (grantRead || readOnly)) {
             const prototype = REFLECT_GET_PROTOTYPE_OF(model);
             const descriptor = prototype === InMemoryServiceCreditModel.prototype
               ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(prototype, operation)
@@ -2392,7 +2397,7 @@ export class ServiceCreditSqliteStore {
               && descriptor.value === (grantRead ? MODEL_GET_GRANT : READ_ONLY_MODEL_METHODS[operation])
               && REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(model, operation) === undefined;
           }
-          result = stoppedRead ? readStoppedHistory(previous, operation, input) : model[operation](input);
+          result = projectedRead ? readProjectedHistory(previous, operation, input) : model[operation](input);
         } catch (error) {
           const code = modelErrorCode(error);
           if (code === null) throw error;

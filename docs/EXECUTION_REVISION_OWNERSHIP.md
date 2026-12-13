@@ -83,11 +83,14 @@ last confirmed transaction when the SHA-256 digest of the full text
 matches, including the checksum field. The count includes requests that
 predate execution tracking.
 
-The same comparison lets an original request lookup or a deferred
-preparation read use the confirmed execution state. The store parses the
-freshly read ledger, selects by grant and request ID and checks the
-original terms. It restores the selected request in receipt field order
-and returns a detached frozen copy. The writer retains no result bodies
+Original request lookups, deferred preparation reads and delivery reads
+by key can reuse the confirmed execution state after the same comparison.
+The store parses the freshly read ledger and selects by grant and request
+ID. Original request and preparation reads also check the request terms.
+A delivery lookup with only the key checks the linked success receipt
+before returning a recorded result. It cannot authorize execution.
+Each lookup restores the selected request in receipt field order and
+returns a detached frozen copy. The writer retains no result bodies
 between transactions. A changed row or a fresh connection requires full
 validation. A rollback discards the proposed view. All write transactions,
 including preparation under a write reservation, still rebuild the ledger.
