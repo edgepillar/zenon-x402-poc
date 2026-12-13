@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
-import { canonicalJson } from '../src/canonical.js';
+import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { createServiceCreditExecutionContract as contract, prepareServiceCreditExecution as prepare,
   fenceServiceCreditExecution as fence, markServiceCreditExecutionUnknown as unknown,
   completeServiceCreditExecution as complete, commitServiceCreditExecutionResult as commit
@@ -104,6 +104,62 @@ check('execution-setup-fixed-product-requires-its-unit-price-and-wire-request', 
     assert.equal(owner.inspect().initializationCalls, 0);
   }
 });
+check('execution-setup-reopens-100-receipts-and-refuses-a-misplaced-success', () => {
+  const p = profile();
+  p.executionSetup.capacity = 100;
+  const binding = memoryBinding(p);
+  const { offer, service, serviceStore, executionSetup } = binding.bound;
+  const { providerId, serviceId, offerId, offerVersion, costPolicyId } = offer;
+  const grant = { grantId: 'grant.single', offerId, offerVersion };
+  const { selectedDurationMs } = service;
+  const original = {
+    modelVersion: 1, grantId: grant.grantId, method: 'POST', routeId: 'service-credit.execute.v1',
+    canonicalBodyDigest: 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    selectedContentType: 'application/json',
+  };
+  let state = contract(executionSetup);
+  for (let i = 0; i < 100; i++) {
+    const requestId = 'receipt.' + String(i).padStart(3, '0');
+    const costUnits = serviceStore.deriveCost({
+      modelVersion: 1, offer: { providerId, serviceId, offerId, offerVersion, costPolicyId },
+      grant, request: { ...original, requestId },
+    });
+    assert.equal(costUnits, 1);
+    const requestDigest = 'sha256:' + sha256Hex({ ...original, offerId, offerVersion, maxCostUnits: 1, costUnits });
+    const request = { ...original, requestId, requestDigest, maxCostUnits: 1, costUnits };
+    const now = 1000 + 3 * i;
+    const started = prepare({ state, request, policy: state.policy, selectedDurationMs, wallClockStartMs: now });
+    const { executionId } = started.execution;
+    const fenced = fence({ state: started.state, executionId, wallClockNowMs: now + 1 }).fenceTransitionCandidate;
+    const { resultCode } = service.execute({ executionId, signal: new AbortController().signal });
+    assert.equal(resultCode, 'sha256:' + sha256Hex({ domain: 'zenon-x402-execution-receipt-v1', executionId }));
+    const resultCommitment = commit({ statusCode: 200, contentType: 'application/json', resultCode });
+    state = complete({ state: fenced.state, executionId, resultCommitment, wallClockNowMs: now + 2 }).state;
+  }
+  const history = clone(state);
+  assert.equal(history.executions.length, 100);
+  function reopen(expectedStatus, expectedPhase) {
+    const before = canonicalJson(history);
+    let reads = 0;
+    const read = F(() => { reads++; return F({ revision: 301, executionState: history }); });
+    const owner = create(executionSetup, 'OPEN_EXISTING', F({ read }), { costPolicyId, selectedDurationMs });
+    const result = owner.run();
+    assert.equal(result.status, expectedStatus);
+    assert.equal(result.authority, 'NONE');
+    assert.equal(owner.inspect().phase, expectedPhase);
+    assert.equal(owner.inspect().initializationCalls, 0);
+    assert.equal(reads, 1);
+    assert.equal(canonicalJson(history), before);
+  }
+  reopen('EXISTING', 'READY');
+  // Keep every ID and price intact. Only the result belongs to a different call.
+  const row = history.executions[49];
+  assert.notEqual(row.resultCommitment, history.executions[50].resultCommitment);
+  row.resultCommitment = history.executions[50].resultCommitment;
+  reopen('OFFER_MISMATCH', 'REFUSED');
+  assert.equal(binding.calls(), 0);
+});
+
 check('execution-setup-fixed-product-requires-selected-duration-even-within-policy', () => {
   const state = receiptHistory();
   assert.equal(reader(state).run().status, 'EXISTING');
