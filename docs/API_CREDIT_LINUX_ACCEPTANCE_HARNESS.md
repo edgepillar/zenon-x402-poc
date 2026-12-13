@@ -654,10 +654,12 @@ runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
 state, 102 for payer ownership, 62 for ledger ownership, 18 for intake,
-14 for spending, 18 for buyer command outcomes, 15 for V2 preparation and
+14 for spending, 21 for buyer command outcomes, 15 for V2 preparation and
 71 for SPV commitments. The buyer cases use declared operations and memory
 channels, including a failed stream write with another command queued.
-They check independent funding, recovery and output observations under
+The cases cover refusal of a second prepare, commit or submission under a
+new command ID after a bound, rejected or conflicting result. They check
+independent funding, recovery and output observations under
 the [command host exit rules](BUYER_ORIGINAL_COMMAND_HOST.md#exit-classification).
 
 The issued provider test starts with an empty memory ledger, registers the

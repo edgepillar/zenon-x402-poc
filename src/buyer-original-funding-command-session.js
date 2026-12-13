@@ -164,7 +164,7 @@ function createSession(configuration, recovery, apiCredit = false) {
       serviceDelivery: 'NOT_ESTABLISHED', grantActivation: 'NOT_ESTABLISHED', authority: 'NONE' });
   });
   async function execute() {
-    let failed = false;
+    let failed = false, fundingSubmitted = false;
     try {
       while (closing === null && !held) {
         activeKind = 'READ';
@@ -174,6 +174,11 @@ function createSession(configuration, recovery, apiCredit = false) {
         if (commands >= limits.maxCommands) fail('command_limit');
         const command = DECODE(line, limits.maxLineBytes);
         if (ids.has(command.id)) fail('duplicate_id');
+        // A fresh command ID cannot start another funding sequence. Reject
+        // before admission so the original intake reply remains observable.
+        if (fundingSubmitted && (command.operation === 'prepare' || command.operation === 'commit'
+            || command.operation === 'submitFunding')) fail('funding_already_submitted');
+        if (command.operation === 'submitFunding') fundingSubmitted = true;
         ids.add(command.id); commands++;
         if (command.operation === 'close') { activeKind = null; break; }
         let result, paymentHashRefused = false;

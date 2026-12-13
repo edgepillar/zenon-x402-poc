@@ -65,6 +65,11 @@ the status for BOUND, PAYMENT_REJECTED or PAYMENT_CONFLICT. A PENDING,
 unknown, mismatched or unrecognized pair keeps the original reply and
 stops command admission after the one write attempt. A known rejection or
 conflict grants no permission to release a reservation or try again.
+After a submission, the session refuses a new `prepare`, `commit` or
+`submitFunding` before client entry, including commands with fresh IDs.
+The earlier intake reply stays available through `retainedResult` until
+another result replaces it. Normal handoff and service commands after BOUND
+remain subject to the [original owner's checks](SDK105_FUNDING_SERVICE_KEY_LIFETIME.md#original-funding-receipt-identity).
 
 The session records an unresolved funding result or a required
 reconciliation as soon as it validates the reply, before attempting the one

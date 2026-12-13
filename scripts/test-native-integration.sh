@@ -195,7 +195,7 @@ if sys.version_info < (3, 10):
   run_recovery_suite 62 test/service-credit-sqlite-read-only-ownership.test.mjs
   run_recovery_suite 18 test/zenon-funding-intake-official-read.test.mjs
   run_recovery_suite 14 test/original-funding-spending-inspection-transaction.test.mjs
-  run_recovery_suite 18 test/buyer-command-outcome.test.mjs
+  run_recovery_suite 21 test/buyer-command-outcome.test.mjs
   run_recovery_suite 15 test/service-credit-execution-preparation-owner.test.mjs
   run_recovery_suite 71 test/funding-spv-commitment-expectations.test.js
 
@@ -384,11 +384,15 @@ case ${1:-} in
     run_required_linux_behavior
     ;;
   demos)
-    [[ $# == 1 ]] || usage
+    entries=(demo:service-credit-durable-loopback pilot:service-credit-durable-local-load)
+    if [[ $# == 1 ]]; then
+      entries=(demo demo:service-credit demo:service-credit-loopback "${entries[@]}" benchmark:service-credit-local)
+    elif [[ $# != 2 || $2 != --durable-only ]]; then
+      printf '%s\n' 'Usage: bash scripts/test-native-integration.sh demos [--durable-only]' >&2
+      exit 2
+    fi
     status=0
-    for entry in demo demo:service-credit demo:service-credit-loopback \
-      demo:service-credit-durable-loopback pilot:service-credit-durable-local-load \
-      benchmark:service-credit-local; do
+    for entry in "${entries[@]}"; do
       if ! run_required_demo "$entry"; then status=1; fi
     done
     exit "$status"
