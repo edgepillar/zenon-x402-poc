@@ -2757,8 +2757,8 @@
     },
     {
       "path": "src/service-credit-execution-revision-owner.js",
-      "bytes": 10111,
-      "sha256": "c55c67d33475f7510ff85df8f27d2ceb85bff50294e8063b525a4215fcddf219",
+      "bytes": 10449,
+      "sha256": "7fcd040fce865e71ddcacbe1e031d95511319b6957c3c4bca6039f9602d07e6c",
       "format": "module"
     },
     {
