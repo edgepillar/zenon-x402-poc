@@ -325,6 +325,37 @@ remains unqualified. A throwing or opaque read retains uncertainty without anoth
 read/close attempt. Known bounded semantic conflicts may close once and still
 withhold the result.
 
+## Prepare the buyer transcript
+
+The preparation flag assembles declared data only. It does not load a wallet,
+sign a request, send a payment or open a service. The output contains the
+original requests and proof material. Keep it in the private task capture.
+For a future managed run, use the reviewed selection as input.
+
+```sh
+node qualification/api-credit-linux-acceptance-preflight.mjs --prepare-buyer-transcript \
+  < "$SPV_TASK_SCRATCH/buyer-selection.private.json"
+```
+
+The selection is canonical JSON with six string fields. These fields are
+`runProfile`, `recoveryProfile`, `recoveryReply`, `fundingCommands`,
+`fundingReplies` and `serviceOriginals`. The funding fields contain the
+four LF-terminated prepare, commit, funding submission and handoff frames
+and their reviewed replies. `serviceOriginals` contains canonical JSON
+text with exactly 100 ordered request and proof pairs. Each pair contains
+`originalRequestJson` and `authorizationHeader` only.
+
+Use the output's exact `commands` and `runReplies` strings for the
+manifest's buyer files. The returned `fixturePins` entries contain their
+byte lengths and SHA-256 digests. The tool reads the service URL from the
+reviewed buyer profile, preserves the original request and proof bytes,
+copies the first service input for exact replay and adds the final close
+without a reply. Service receipt expectations use `sha256:` followed by 64
+zeroes. Use that same placeholder in the reviewed recovery reply so
+preflight can require the two expectations to agree. The separate native
+preflight must still check proof signatures, provider, RPC, observer,
+spending and ledger selections together.
+
 ## Future managed invocation
 
 The runner can check the selected manifest, runtime binary, source tree and

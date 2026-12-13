@@ -15,7 +15,8 @@ import { resultInspectionFixture } from './api-credit-recorded-result-inspection
 import { fundingGrantCustodyDataFixture } from './funding-grant-custody.behavior.mjs';
 import { retainedOriginalInputFixture } from './dynamic-plasma-retained-input.fixture.mjs';
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
-import { captureApiCreditLinuxAcceptanceFixture as capture } from './api-credit-linux-acceptance-contract.mjs';
+import { buildApiCreditLinuxBuyerTranscript, captureApiCreditLinuxAcceptanceFixture as capture,
+  EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
 
 const F = Object.freeze, checks = [], copy = v => JSON.parse(JSON.stringify(v));
 let original = null;
@@ -80,6 +81,87 @@ function editReadyQuery(f, change) {
     try { assert.equal(token.originalGrantQueryVersion, 1); } finally { token.release(); }
   });
 }
+function refusedByBoth(f) {
+  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+  assert.throws(() => buildApiCreditLinuxBuyerTranscript(buyerTranscriptSelection(f)), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+}
+
+export function buyerTranscriptSelection(fixture) {
+  const commands = fixture.commands.trimEnd().split('\n');
+  const originals = commands.slice(4, 104).map(line => {
+    const { originalRequestJson, authorizationHeader } = JSON.parse(line).input;
+    return { originalRequestJson, authorizationHeader };
+  });
+  const recovery = JSON.parse(fixture.recoveryReply);
+  const resultCode = EXECUTION_RECEIPT_TEMPLATE;
+  recovery.cachedResult.resultCode = resultCode;
+  recovery.responseJson = canonicalJson({ ok: true, resultCode });
+  return {
+    runProfile: fixture.runProfile,
+    fundingCommands: commands.slice(0, 4).join('\n') + '\n',
+    fundingReplies: fixture.runReplies.split('\n', 4).join('\n') + '\n',
+    serviceOriginals: canonicalJson(originals),
+    recoveryProfile: fixture.recoveryProfile,
+    recoveryReply: canonicalJson(recovery) + '\n',
+  };
+}
+
+check('prepares the clean receipt transcript without changing any original request or proof', async () => {
+  const selected = buyerTranscriptSelection(await fixture());
+  const built = buildApiCreditLinuxBuyerTranscript(selected);
+  assert.ok(built.commands.startsWith(selected.fundingCommands));
+  assert.ok(built.runReplies.startsWith(selected.fundingReplies));
+  const commands = built.commands.trimEnd().split('\n').map(JSON.parse);
+  const replies = built.runReplies.trimEnd().split('\n').map(JSON.parse);
+  const originals = JSON.parse(selected.serviceOriginals);
+  for (let i = 0; i < originals.length; i++) {
+    assert.equal(commands[i + 4].input.originalRequestJson, originals[i].originalRequestJson);
+    assert.equal(commands[i + 4].input.authorizationHeader, originals[i].authorizationHeader);
+    assert.equal(replies[i + 4].result.resultCode, EXECUTION_RECEIPT_TEMPLATE);
+    assert.equal(replies[i + 4].result.newDispatchRequested, true);
+  }
+  assert.deepEqual(commands[104].input, commands[4].input);
+  assert.notEqual(commands[104].id, commands[4].id);
+  assert.equal(replies[104].result.newDispatchRequested, false);
+  assert.equal(replies[104].result.replayed, true);
+  assert.equal(commands[105].operation, 'close');
+  const { commands: builtCommands, runReplies: builtReplies, fixturePins } = built;
+  const preflight = capture({ commands: builtCommands, runReplies: builtReplies, runProfile: selected.runProfile,
+    recoveryProfile: selected.recoveryProfile, recoveryReply: selected.recoveryReply });
+  assert.deepEqual([preflight.commandFrames, preflight.runReplyFrames, preflight.distinctRequests, preflight.exactReplays],
+    [106, 105, 100, 1]);
+  assert.deepEqual(fixturePins, { commands: preflight.inputPins.commands, runReplies: preflight.inputPins.runReplies });
+  assert.deepEqual(buildApiCreditLinuxBuyerTranscript(selected), built);
+});
+check('buyer transcript preparation refuses missing, duplicate or unreviewed request inputs', async () => {
+  const selected = buyerTranscriptSelection(await fixture());
+  for (const change of [
+    originals => { originals.pop(); },
+    originals => { originals[1] = originals[0]; },
+    originals => { originals[0].authorizationHeader += '!'; },
+    originals => { originals[0].resultCode = 'unreviewed'; },
+  ]) {
+    const originals = JSON.parse(selected.serviceOriginals);
+    change(originals);
+    assert.throws(() => buildApiCreditLinuxBuyerTranscript({ ...selected, serviceOriginals: canonicalJson(originals) }));
+  }
+});
+check('buyer transcript preparation refuses undersized budgets and unrelated recovery', async () => {
+  const selected = buyerTranscriptSelection(await fixture());
+  const runProfile = JSON.parse(selected.runProfile);
+  runProfile.limits.maxCommands = 105;
+  assert.throws(() => buildApiCreditLinuxBuyerTranscript({ ...selected, runProfile: canonicalJson(runProfile) }));
+  const built = buildApiCreditLinuxBuyerTranscript(selected);
+  const maxLineBytes = Math.max(...built.runReplies.split('\n').map(line => Buffer.byteLength(line)),
+    ...built.commands.split('\n').map(line => Buffer.byteLength(line)), 256);
+  Object.assign(runProfile.limits, { maxCommands: 106, maxLineBytes,
+    maxOutputBytes: Buffer.byteLength(built.runReplies) - 1 });
+  assert.throws(() => buildApiCreditLinuxBuyerTranscript({ ...selected, runProfile: canonicalJson(runProfile) }));
+  const recovery = JSON.parse(selected.recoveryReply);
+  recovery.requestId = 'unrelated';
+  assert.throws(() => buildApiCreditLinuxBuyerTranscript({ ...selected, recoveryReply: canonicalJson(recovery) + '\n' }));
+});
+
 check('real-106-command-grammar-validates-100-distinct-originals-one-replay-and-keyless-read', async () => {
   const f = await fixture(), result = capture(f); assert.equal(result.status, 'PREFLIGHT_PASS');
   assert.deepEqual([result.commandFrames, result.runReplyFrames, result.distinctRequests, result.exactReplays], [106, 105, 100, 1]);
@@ -156,14 +238,16 @@ check('ready-query-profile-must-pass-the-existing-original-byte-contract', async
 check('ready query uses the public CA selected by the buyer', async () => {
   const f = await fixture();
   editReadyQuery(f, q => { q.transport.caBase64 = Buffer.from('other-test-ca').toString('base64'); });
-  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+  refusedByBoth(f);
 });
 check('ready query includes close grace in the buyer deadline', async () => {
   const f = await fixture(), limit = JSON.parse(f.runProfile).configuration.serviceOptions.deadlineMs;
   editReadyQuery(f, ({ transport }) => { transport.requestDeadlineMs = limit - transport.closeGraceMs; });
   assert.equal(capture(f).distinctRequests, 100);
+  const selected = buyerTranscriptSelection(f);
+  assert.ok(buildApiCreditLinuxBuyerTranscript(selected).commands.startsWith(selected.fundingCommands));
   editReadyQuery(f, ({ transport }) => { transport.requestDeadlineMs += 1; });
-  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+  refusedByBoth(f);
 });
 check('a consistent lookup for a different offer version cannot replace the purchase', async () => {
   const f = await fixture();
@@ -175,7 +259,7 @@ check('a consistent lookup for a different offer version cannot replace the purc
     q.query.expectedQueryDigest = request.canonicalBodyDigest;
     q.query.proof.grantId = request.grantId;
   });
-  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+  refusedByBoth(f);
 });
 check('a valid but re-encoded prepare challenge cannot replace the selected header', async () => {
   const f = await fixture();
@@ -188,14 +272,14 @@ check('a valid but re-encoded prepare challenge cannot replace the selected head
     challenge.paymentRequiredHeader = header;
     captureNonDpOriginalFundingSignerPreparation(c.input, challenge.resourceUrl);
   });
-  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+  refusedByBoth(f);
 });
 check('non-DP prepare refuses a policy carrying work fields', async () => {
   const f = await fixture();
   f.commands = editRows(f.commands, 0, c => {
     c.input.plannerContext.readInput.policy = retainedOriginalInputFixture().input.plannerContext.readInput.policy;
   });
-  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+  refusedByBoth(f);
 });
 check('a valid preparation for a different payer cannot use the selected checkpoint', async () => {
   const f = await fixture();
@@ -205,12 +289,12 @@ check('a valid preparation for a different payer cannot use the selected checkpo
     read.payerAddress = read.accepted.payTo;
     captureNonDpOriginalFundingSignerPreparation(c.input, c.input.challenge.resourceUrl);
   });
-  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+  refusedByBoth(f);
 });
 check('prepare refuses inconsistent challenge data even when the header matches', async () => {
   const f = await fixture();
   f.commands = editRows(f.commands, 0, c => { c.input.challenge.paymentRequired.accepts[0].amount += '0'; });
-  assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+  refusedByBoth(f);
 });
 check('prepare cannot change the original request or context under the same checkpoint', async () => {
   for (const change of [
@@ -220,7 +304,7 @@ check('prepare cannot change the original request or context under the same chec
   ]) {
     const f = await fixture();
     f.commands = editRows(f.commands, 0, c => change(c.input.originalRequest));
-    assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+    refusedByBoth(f);
   }
 });
 check('fresh-read-uses-the-same-checkpoint-grant-and-original-header', async () => {
