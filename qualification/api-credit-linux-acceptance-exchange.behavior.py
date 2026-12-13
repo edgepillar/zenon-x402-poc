@@ -2101,7 +2101,31 @@ class ExchangeTests(unittest.TestCase):
     def test_full_transcript_writes_the_unanswered_close_after_105_replies(self):
         self.check_completion(105, activate=True)
 
+    STARTUP_EVENTS = ["offer-refusal", "rpc-pins", "rpc", "provider-journal", "providerTls", "listening", "credential"]
+
     def test_startup_stops_at_the_first_observed_capacity_or_time_shortfall(self):
+        cases = [(1002150, 0, "FUNDING_WINDOW", None), (1010000, 4, "FUNDING_WINDOW", None),
+                 (1010000, 0, "BUYER_EXCHANGE", "run"), (1010000, 0, "PREFLIGHT", "window"),
+                 (1010000, 0, "BUYER_EXCHANGE", "retained"),
+                 (1010000, 0, "RETAINED_FUNDING", "bad-receipt"),
+                 (1010000, 0, "FUNDING_WINDOW", "observer-delay"),
+                 (1010000, 0, "PREFLIGHT", "capacity"),
+                 (1010000, 0, "PREFLIGHT", "missing-query-digest"),
+                 (1010000, 0, "PREFLIGHT", "invalid-history-digest"),
+                 (1010000, 0, "PREFLIGHT", "duplicate-history-digest")]
+        for event in self.STARTUP_EVENTS:
+            cases.extend([(1010000, 0, "SPENDING_CAPACITY", event),
+                          (1010000, 0, "FUNDING_WINDOW", event),
+                          (1010000, 4, "FUNDING_WINDOW", event)])
+        self.exercise_candidate(cases)
+
+    def test_run_budget_includes_recovery_and_refuses_the_exact_deadline(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete"),
+                                 (1010000, 0, "RESULT", "retained-complete"),
+                                 (1010000, 0, "LEDGER_AFTER", "late-ledger")])
+
+    def exercise_candidate(self, cases):
+        events = self.STARTUP_EVENTS
         scope = runpy.run_path(str(HARNESS))
         main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
         clock = SimpleNamespace(now=10)
@@ -2120,25 +2144,12 @@ class ExchangeTests(unittest.TestCase):
         scratch = Path("/owned")
         argv = ["runner", "--execute-candidate", str(scratch / "manifest.private.json"),
                 "--manifest-sha256", digest]
-        events = ["offer-refusal", "rpc-pins", "rpc", "provider-journal", "providerTls", "listening", "credential"]
-        cases = [(1002150, 0, "FUNDING_WINDOW", None), (1010000, 4, "FUNDING_WINDOW", None),
-                 (1010000, 0, "BUYER_EXCHANGE", "run"), (1010000, 0, "PREFLIGHT", "window"),
-                 (1010000, 0, "BUYER_EXCHANGE", "retained"),
-                 (1010000, 0, "RETAINED_FUNDING", "bad-receipt"),
-                 (1010000, 0, "FUNDING_WINDOW", "observer-delay"),
-                 (1010000, 0, "PREFLIGHT", "capacity"),
-                 (1010000, 0, "PREFLIGHT", "missing-query-digest"),
-                 (1010000, 0, "PREFLIGHT", "invalid-history-digest"),
-                 (1010000, 0, "PREFLIGHT", "duplicate-history-digest")]
-        for event in events:
-            cases.extend([(1010000, 0, "SPENDING_CAPACITY", event),
-                          (1010000, 0, "FUNDING_WINDOW", event),
-                          (1010000, 4, "FUNDING_WINDOW", event)])
         for expires_at, pin_seconds, expected_stage, drift in cases:
             with self.subTest(expires_at=expires_at, pin_seconds=pin_seconds, drift=drift, stage=expected_stage):
                 clock.now = 10
                 fixture_window = {**FUNDING_WINDOW, "purchaseExpiresAtMs": expires_at}
-                retained = drift in ("retained", "bad-receipt", "observer-delay")
+                retained = drift in ("retained", "bad-receipt", "observer-delay", "retained-complete")
+                complete = drift in ("complete", "retained-complete", "late-ledger")
                 argv[1] = scope["SPV_MODE"] if retained else "--execute-candidate"
                 if retained:
                     fixture_window["maximumInitialAgeSeconds"] = 5
@@ -2164,6 +2175,7 @@ class ExchangeTests(unittest.TestCase):
                     "commandFrames": 106, "runReplyFrames": 105, "afterBuyerReply": 2,
                     "receiptCodesDeferred": True, "originalGrantQueryProofVerified": True,
                     "serviceProofsVerified": 100, "distinctRequests": 100, "minimumProviderStateBytes": 1,
+                    "negativeSelectionDigest": digest, "negativeRequestKinds": ["one", "two", "three"],
                     "ledgerSelectionDigest": digest, "budgetSelectionDigest": digest,
                     "signerSelectionDigest": digest, "providerSelectionDigest": digest,
                     "expectedGrantQueryRecordSha256": digest, "expectedSignerHistoryDigest": digest,
@@ -2188,9 +2200,12 @@ class ExchangeTests(unittest.TestCase):
                 # presenting a fixture that was already unusable at launch.
                 current_wall_ms = wall_ms - 1
 
-                def finish_preflight(*_args):
+                def finish_preflight(*_args, peer=None):
                     nonlocal current_wall_ms
-                    if _args[-1] == "preflight":
+                    if _args[-1] == "service-negatives":
+                        self.assertIs(peer, provider)
+                        clock.now += 0.0625
+                    elif _args[-1] == "preflight":
                         self.assertNotIn("fundingSpv", json.loads(_args[3]))
                         current_wall_ms = wall_ms
                     else:
@@ -2223,7 +2238,17 @@ class ExchangeTests(unittest.TestCase):
                     trace.append(name)
                     if name == "run":
                         buyer_credentials.append(credential)
-                        raise RuntimeError("declared buyer boundary")
+                        if not complete:
+                            raise RuntimeError("declared buyer boundary")
+                        clock.now += 1.25
+                        _kwargs["receipts"].extend(codes)
+                        return dict(status="PROCESS_PROTOCOL_PASS", childObservedLive=False,
+                                    providerObserverPreparedBeforeActivation=True, serviceAdmissionPauseMatched=True,
+                                    fundingSubmitBytesWritten=len(commands[2]))
+                    if name == "recovery":
+                        self.assertIsNone(credential)
+                        clock.now += 0.015625
+                        return dict(status="PROCESS_PROTOCOL_PASS", childObservedLive=False)
                     advance(name)
                     if name == "offer-refusal":
                         return {"status": "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS", "childObservedLive": False,
@@ -2240,6 +2265,12 @@ class ExchangeTests(unittest.TestCase):
                         elif drift == "duplicate-history-digest":
                             return b'{"expectedSignerHistoryDigest":"invalid",' + encode(receipt)[1:]
                         return encode(receipt)
+                    if path.name == "service-negatives.stdout.private.json":
+                        return encode(dict(version=6, status="SERVICE_NEGATIVE_REPLIES_MATCHED",
+                                           selectionDigest=digest, negativeRequests=3, authority="NONE",
+                                           mayDispatchFunding=False, additionalGrant=False, mayRetry=False,
+                                           physicalRelease="NOT_ESTABLISHED", observations=[
+                                               dict(kind=k, statusCode=401) for k in receipt["negativeRequestKinds"]]))
                     if path.name == "retained-funding-spv.stdout.private.json":
                         actual = pin(preflight.call_args.args[3])["sha256"]
                         response = dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE",
@@ -2260,11 +2291,32 @@ class ExchangeTests(unittest.TestCase):
 
                 def start_provider(*_args):
                     trace.append("listening")
+                    if complete:
+                        clock.now += 0.125
                     advance("listening")
 
                 provider, rpc = Mock(), Mock()
                 rpc.start.side_effect = start_rpc
                 provider.start.side_effect = start_provider
+                saved = {}
+
+                def ledger_probe(*args):
+                    clock.now += 0.03125
+                    if args[6] == "ledger-after" and drift == "late-ledger":
+                        clock.now = args[4]
+                    return {"ledger": {"receiptCodesDigest": pin(encode([c.decode() for c in codes])[:-1])["sha256"]}}
+
+                def finish_rpc():
+                    clock.now += 0.09375
+                    return {}
+
+                if complete:
+                    codes = [f"sha256:{i:064x}".encode() for i in range(1, 101)]
+                    data["recoveryReply"] = buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"])["recoveryReply"]
+                    receipt["inputPins"]["recoveryReply"] = pin(data["recoveryReply"])
+                    provider.report = dict(status="PROVIDER_PROCESS_PROTOCOL_PASS", childObservedLive=False)
+                    rpc.report = dict(fundingCheckpointMatched=True)
+                    rpc.finish.side_effect = finish_rpc
 
                 def verify_sources(*_args):
                     # Pin verification itself can use up the remaining allowance.
@@ -2283,21 +2335,40 @@ class ExchangeTests(unittest.TestCase):
                         "verify_sources": verify_sources, "read_fixture_inputs": Mock(return_value=(data, ())),
                         "checked_stat": Mock(return_value=SimpleNamespace(st_dev=7)),
                         "capture_buyer_transcript": Mock(return_value=(commands, [b"{}\n"] * 105)),
-                        "bounded_stage": preflight, "checked": read, "save": Mock(),
+                        "bounded_stage": preflight, "checked": read,
+                        "save": lambda path, value: saved.update({path.name: json.loads(encode(value))}),
+                        "ledger_stage": ledger_probe, "recovery_file_identities": lambda _: (),
                         "provider_sdk_stdout_lines": Mock(return_value=[]),
                         "ProviderProcess": Mock(return_value=provider), "RpcFixtureProcess": Mock(return_value=rpc),
                         "provider_plan": Mock(return_value=plan), "offer_refusal_plan": Mock(return_value=rejected),
                         "exchange": exchange,
                 }), patch.object(Path, "mkdir"), patch.object(Path, "lstat", return_value=SimpleNamespace(
                         st_dev=7, st_uid=12, st_mode=stat.S_IFDIR | 0o700)):
-                    if drift in ("run", "retained"):
+                    if expected_stage == "RESULT":
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            main(stages.append)
+                    elif drift in ("run", "retained"):
                         with self.assertRaisesRegex(RuntimeError, "declared buyer boundary"):
                             main(stages.append)
                     else:
                         with self.assertRaises(ValueError):
                             main(stages.append)
                     self.assertEqual(stages[-1], expected_stage)
-                    if drift in ("run", "retained"):
+                    self.assertEqual("result.private.json" in saved, expected_stage == "RESULT")
+                    if complete:
+                        self.assertEqual(trace[-2:], ["run", "recovery"])
+                        self.assertEqual(buyer_credentials, [bytearray(32)])
+                        if expected_stage == "RESULT":
+                            result = saved["result.private.json"]
+                            optional = 3_000_000 if retained else 0
+                            self.assertEqual(result["version"], 21 if retained else 20)
+                            self.assertEqual(result["runTimingUs"], dict(
+                                startup=125000 + optional, buyerExchange=1250000, serviceRefusals=62500,
+                                providerAndRpcClose=93750, ledgerBefore=31250, recovery=15625, ledgerAfter=31250,
+                                total=1609375 + optional, remaining=3390625 - optional))
+                            for gate in ("G1Acceptance", "G2Acceptance"):
+                                self.assertEqual(result[gate], "NOT_ESTABLISHED")
+                    elif drift in ("run", "retained"):
                         expected_events = [events[0], "observation", *events[1:]] if retained else events
                         self.assertEqual(trace, [*expected_events, "run"])
                         self.assertEqual(buyer_credentials, [bytearray(32)])
@@ -2314,7 +2385,7 @@ class ExchangeTests(unittest.TestCase):
                     if "rpc-pins" in trace:
                         for peer in (provider, rpc):
                             peer.dispose.assert_called_once()
-                    self.assertEqual(preflight.call_count, 2 if retained else 1)
+                    self.assertEqual(preflight.call_count, 1 + int(retained) + int(complete))
 
     def test_funding_window_checks_purchase_expiry_and_attestation_boundaries(self):
         capture = self.harness.__globals__["capture_funding_window"]

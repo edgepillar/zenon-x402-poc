@@ -45,7 +45,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Provider | 37 |
 | Service negatives | 36 |
 | Public offer refusal | 25 |
-| Simulated exchange | 86 |
+| Simulated exchange | 87 |
 
 A zero exit and a matching receipt are required for every suite. Each
 JavaScript receipt must contain distinct passing cases, including named
@@ -533,9 +533,35 @@ stable metadata of the five original SQLite files and any rollback journals.
 Those observations must match immediately before and after keyless recovery
 and after the second ledger probe. WAL and SHM files are outside the selected
 DELETE journal profile. The parent opens no database for these observations.
-The ordinary version 15 result records the database count, comparison outcomes,
+The ordinary version 20 result records the database count, comparison outcomes,
 RPC checkpoint and final transcript counts.
 Metadata at these boundaries cannot prove continuous file identity or crash durability.
+
+### Read the total run time
+
+Both result formats add `runTimingUs` in `result.private.json`. Older
+versions 15 and 19 lack this measurement. The seven durations cover the
+parent's single execution budget from the start of the deadline through
+the last successful comparison of the ledgers and file identities.
+
+| Interval | Includes |
+| --- | --- |
+| `startup` | Output reservation, preflight, public offer refusal, optional retained observation and startup through buyer admission |
+| `buyerExchange` | Buyer launch through exit and receipt checks, including activation, both batches, pause and replay |
+| `serviceRefusals` | Selection checks, three refusal observations and their validation |
+| `providerAndRpcClose` | Provider and RPC shutdown, disposal and provider exit checks |
+| `ledgerBefore` | Initial file observations, first ledger probe and receipt comparison |
+| `recovery` | Keyless recovery, source and file identity checks |
+| `ledgerAfter` | Second ledger probe and final comparisons |
+
+The runner rounds cumulative monotonic offsets to microseconds before
+subtracting them. The durations sum to `total`. Adding `remaining` gives
+the selected `totalMs` multiplied by 1,000. The buyer's service intervals
+are already part of `buyerExchange`. Setup before the deadline starts and
+writing the final result are outside the measurement. The final comparison
+must finish strictly before the unrounded deadline. A late comparison
+produces no result. The existing per-process reports can still record
+partial progress.
 
 An accepted native fixture and release evidence remain prerequisites.
 
@@ -675,7 +701,7 @@ the submitted bytes, including their final newline, releases the reservation.
 The runner checks time and capacity again before starting RPC. A mismatch
 stops the run before RPC, provider startup or buyer credential access.
 
-The retained variant adds `fundingSpvObservation` to a version-19 result.
+The retained variant adds `fundingSpvObservation` to a version-21 result.
 A matching receipt has `authority: "NONE"`. Provider activation, grant
 accounting and recovery checks remain required. The combined profile has
 no native acceptance evidence.
