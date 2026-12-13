@@ -3110,6 +3110,7 @@ class ExchangeTests(unittest.TestCase):
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ExchangeTests)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
+    passed = result.wasSuccessful() and not result.skipped and not result.expectedFailures
     print(json.dumps({"scope": "SIMULATED_TRANSCRIPT", "cases": result.testsRun,
-                      "passed": result.wasSuccessful(), "nativeExecutions": 0}))
-    raise SystemExit(0 if result.wasSuccessful() else 1)
+                      "passed": passed, "nativeExecutions": 0}))
+    raise SystemExit(0 if passed else 1)

@@ -20,6 +20,41 @@ stale-owner and physical release or controlled HELD observations. Both gates
 remain OPEN; a `PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED` report is insufficient
 to close them by itself.
 
+## Run the offline checks
+
+Use Python 3.10 or later and Node 24 from the repository root. No package
+installation or private fixtures are required.
+
+```sh
+python3 -I -S -B scripts/test-linux-data.py
+```
+
+The command checks the V3 capacity plan without running its 108 cases.
+It then runs eight separate JavaScript DATA suites with Node permissions
+enabled and SQLite and native add-ons disabled. The final Python exchange
+uses simulated processes and storage. Linux in the suite name identifies
+the target flow. The summary reports the actual platform and runtimes.
+
+| Suite | Minimum passing cases |
+| --- | ---: |
+| Acceptance | 40 |
+| Ledger | 33 |
+| Recorded result | 48 |
+| Budget | 29 |
+| Signer history | 37 |
+| Provider | 37 |
+| Service negatives | 36 |
+| Public offer refusal | 25 |
+| Simulated exchange | 84 |
+
+A zero exit and a matching receipt are required for every suite. Each
+JavaScript receipt must contain distinct passing cases, including named
+checks for spending history, recorded results and original block replay.
+The command reads at most 64 KiB plus one overflow byte per receipt.
+A failure identifies the stage on standard error and withholds the final
+summary. Inspect the individual suite for details. A passing summary
+keeps native execution, authentication and product acceptance open.
+
 ## Exact scenario
 
 An independently reviewed synthetic fixture supplies all bytes before launch:
