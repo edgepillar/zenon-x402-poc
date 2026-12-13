@@ -662,12 +662,17 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
     selection_digest = expectation["signerSelectionDigest"]
     require(type(observed) is dict and set(observed) == {
         "version", "status", "selectionDigest", "providerSelectionDigest", "snapshotAtomicAcrossStores",
-        "authority", "G1Acceptance", "G2Acceptance", "providerIntake", "ledger", "payerHistory", "spending", "signer"})
-    require(type(observed["version"]) is int and observed["version"] == 6
+        "authority", "G1Acceptance", "G2Acceptance", "providerIntake", "ledger", "fundingLookups", "payerHistory", "spending", "signer"})
+    require(type(observed["version"]) is int and observed["version"] == 7
             and observed["status"] == "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED"
             and observed["selectionDigest"] == selection_digest
             and observed["providerSelectionDigest"] == expectation["providerSelectionDigest"]
             and observed["snapshotAtomicAcrossStores"] is False and observed["authority"] == "NONE")
+    lookups = observed["fundingLookups"]
+    require(type(lookups) is dict and set(lookups) == {
+        "original", "otherTransaction", "otherIntent", "snapshotMatched", "atomicAcrossReads"})
+    require(lookups["original"] == "RECORDED" and lookups["otherTransaction"] == lookups["otherIntent"] == "NOT_RECORDED"
+            and lookups["snapshotMatched"] is True and lookups["atomicAcrossReads"] is False)
     intake = observed["providerIntake"]
     require(type(intake) is dict and set(intake) == {"status", "originals", "transactionHash", "boundRowDigest",
             "officialRecordSha256", "officialPhase", "purchaseRequirementsSha256", "paymentPayloadSha256",
@@ -2072,7 +2077,7 @@ def main(mark_stage=lambda _stage: None):
     require(matched < deadline)
     finish_phase("ledgerAfter", matched)
     mark_stage("RESULT")
-    save(outdir / "result.private.json", {"version": 21 if retained_funding else 20, **spv_observation,
+    save(outdir / "result.private.json", {"version": 23 if retained_funding else 22, **spv_observation,
          "runTimingUs": {**durations, "total": elapsed_us, "remaining": manifest["totalMs"] * 1000 - elapsed_us},
          "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,

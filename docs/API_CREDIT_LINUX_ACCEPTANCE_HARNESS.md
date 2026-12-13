@@ -294,6 +294,22 @@ probes. One original grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
 
+In each version 7 ledger probe, that same read-only connection brackets
+three original-funding lookups with matching compound snapshots. The first
+lookup must return the selected grant, activation, stored lifecycle and
+balances. Changing just the transaction ID must return no record. Changing
+just the payment intent digest must also return no record even though the
+transaction index still selects the original grant. Each change alters one
+hex digit in a local lookup key. No payment, proof or HTTP request changes.
+
+The five reads use separate deferred transactions. The two ledger and
+execution snapshots must match byte for byte. The parent requires all three
+outcomes and the snapshot comparison in both probes. A missing or opaque
+read stops the sequence without a retry or forced close. A known mismatch
+closes once and withholds the result. The observation covers historical
+lookup only. It grants no live payment or service authority and cannot
+establish rejection at a public endpoint.
+
 Both observations must show one spent funding record for the original decimal
 amount, one grant, 100 consumed units, zero held units and the exact unused
 balance. A purchase of 125 units must retain 25 after replay and recovery.
@@ -642,7 +658,7 @@ stable metadata of the five original SQLite files and any rollback journals.
 Those observations must match immediately before and after keyless recovery
 and after the second ledger probe. WAL and SHM files are outside the selected
 DELETE journal profile. The parent opens no database for these observations.
-The ordinary version 20 result records the database count, comparison outcomes,
+The ordinary version 22 result records the database count, comparison outcomes,
 RPC checkpoint and final transcript counts.
 Metadata at these boundaries cannot prove continuous file identity or crash durability.
 
@@ -933,7 +949,7 @@ the submitted bytes, including their final newline, releases the reservation.
 The runner checks time and capacity again before starting RPC. A mismatch
 stops the run before RPC, provider startup or buyer credential access.
 
-The retained variant adds `fundingSpvObservation` to a version-21 result.
+The retained variant adds `fundingSpvObservation` to a version-23 result.
 A matching receipt has `authority: "NONE"`. Provider activation, grant
 accounting and recovery checks remain required. The combined profile has
 no native acceptance evidence.

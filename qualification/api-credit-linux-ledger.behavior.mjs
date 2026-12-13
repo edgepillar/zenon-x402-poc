@@ -10,6 +10,8 @@ import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract, hydrateServiceCreditExecutionContract, prepareServiceCreditExecution,
   fenceServiceCreditExecution, completeServiceCreditExecution } from '../src/service-credit-execution-contract.js';
 import { bindIssuedProviderOperatorBootstrap, decodeIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
+import { providerLedgerPorts } from './api-credit-linux-ledger-probe.mjs';
+import { createServiceCreditOriginalFundingGrantResult } from '../src/service-credit-original-funding-grant.js';
 import { EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
 import { createApiCreditLinuxAcceptanceDataFixture } from './api-credit-linux-acceptance.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
@@ -72,10 +74,19 @@ async function fixture() {
 }
 function mutated(text, change) { const v = JSON.parse(text); change(v); if (v.state) v.checksum = hash({ schemaVersion: v.schemaVersion, revision: v.revision, state: v.state }); return canonicalJson(v); }
 async function refused(change) { const r = await fixture(); change(r); assert.throws(() => verify(r.token, r.before, r.execution, r.after, r.expectedExecution), /API_CREDIT_LINUX_LEDGER_ACCEPTANCE/); }
+export function ledgerDataFundingLookup(r) {
+  const forbidden = () => assert.fail('unexpected clock or pricing call');
+  const model = InMemoryServiceCreditModel.fromState({ now: forbidden, deriveCost: forbidden }, JSON.parse(r.before).state);
+  return identity => model.readOriginalFundingGrant(identity);
+}
+const fundingChecks = F({ original: 'RECORDED', otherTransaction: 'NOT_RECORDED', otherIntent: 'NOT_RECORDED',
+  snapshotMatched: true, atomicAcrossReads: false });
+const fullRead = ['snapshot', 'lookup', 'lookup', 'lookup', 'snapshot', 'close'];
 function ports(r, overrides = {}) {
-  const trace = [];
+  const trace = [], lookup = ledgerDataFundingLookup(r);
   return { trace, value: {
     expectedExecution: r.expectedExecution,
+    readOriginalFundingGrant(identity) { trace.push('lookup'); return lookup(identity); },
     snapshot() { trace.push('snapshot'); return { ledger: r.before, execution: r.execution }; },
     close() { trace.push('close'); },
     ...overrides,
@@ -120,6 +131,30 @@ async function comparePayerRows(r, requests, mismatch) {
   return matched;
 }
 
+// Exercise the probe adapter and the store's stopped transaction index
+// twice on declared memory ports. No database or filesystem is opened.
+async function checkStoppedLookups(r, provider, execution) {
+  const { Store, configuration, useDatabase } = await import('./service-credit-ledger-memory.fixture.mjs');
+  const config = configuration('linux-funding-lookup', 641n);
+  const forbidden = () => assert.fail('unexpected clock or pricing call');
+  const trace = useDatabase({ state: provider.state, ...execution });
+  const inspect = () => {
+    const reader = Store.openExistingReadOnly({ ...config, deriveCost: forbidden, now: forbidden });
+    const start = trace.length;
+    let checks = 0;
+    const result = read(select(r.input), providerLedgerPorts(reader, r.expectedExecution, () => { checks++; }));
+    assert.equal(checks, 5);
+    assert.deepEqual(trace.slice(start).filter(step => /^(?:BEGIN|COMMIT|ROLLBACK|close)/u.test(step)),
+      [...Array(5).fill(['BEGIN', 'COMMIT']).flat(), 'close']);
+    assert.deepEqual(result.fundingLookups, fundingChecks);
+    return result;
+  };
+  const first = inspect();
+  assert.deepEqual(inspect(), first);
+  assert.equal(trace.filter(Array.isArray).length, 2);
+  assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+}
+
 check('deferred receipts must match the real product and both durable request histories', async () => {
   const r = await fixture();
   const { input } = await createApiCreditLinuxProviderDataFixture();
@@ -155,6 +190,7 @@ check('deferred receipts must match the real product and both durable request hi
   assert.equal(read(r.token, ports(r).value).receiptCodesDigest,
     hash(originalRequestIds.map(id => codes.get(id))).slice('sha256:'.length));
 
+  await checkStoppedLookups(r, provider, execution);
   const payer = payerHistory(r);
   for (const row of payer.requests) row.resultCode = codes.get(row.requestId);
   assert.equal((await comparePayerRows(r, payer.requests, false)).status, 'PAYER_REQUEST_HISTORY_MATCHED');
@@ -182,7 +218,7 @@ check('payer-history-matches-all-100-selected-originals-after-provider-close', a
   let reads = 0;
   const reader = F(configuration => {
     reads++;
-    assert.deepEqual(portsWithTrace.trace, ['snapshot', 'close']);
+    assert.deepEqual(portsWithTrace.trace, fullRead);
     assert.deepEqual(configuration, { databasePath: selected.databasePath, allowedRoot: selected.allowedRoot,
       resourceUrl: selected.fundingResourceUrl, custodyPolicy: selected.custodyPolicy });
     return expected;
@@ -319,15 +355,83 @@ check('unknown-or-unfenced-execution-never-becomes-a-successful-run', async () =
 check('canonical-bounded-snapshot-strings-are-required', async () => {
   await refused(r => { r.before = ' ' + r.before; }); await refused(r => { r.execution = 'x'.repeat(1048577); });
 });
-check('one-owned-read-orders-compound-snapshot-and-void-close-before-output', async () => {
-  const r = await fixture(), p = ports(r), observed = read(r.token, p.value);
-  assert.deepEqual(p.trace, ['snapshot', 'close']); assert.equal(observed.storeCloseReturned, true); assert.equal(observed.physicalRelease, 'NOT_ESTABLISHED');
+check('one-owned-read-brackets-original-and-two-distinct-funding-lookups-before-close', async () => {
+  const r = await fixture(), identities = [];
+  const p = ports(r), lookup = p.value.readOriginalFundingGrant;
+  p.value.readOriginalFundingGrant = identity => { identities.push(identity); return lookup(identity); };
+  const observed = read(r.token, p.value);
+  assert.deepEqual(p.trace, fullRead);
+  assert.deepEqual(observed.fundingLookups, fundingChecks);
+  assert.equal(observed.storeCloseReturned, true);
+  assert.equal(observed.physicalRelease, 'NOT_ESTABLISHED');
+  const { originalFunding } = JSON.parse(JSON.parse(r.input.commands.split('\n')[1]).input.originalGrantQueryProfile);
+  assert.deepEqual(identities[0], originalFunding);
+  for (const [index, key] of [[1, 'transactionId'], [2, 'paymentIntentDigest']]) {
+    assert.notEqual(identities[index][key], originalFunding[key]);
+    assert.deepEqual({ ...identities[index], [key]: originalFunding[key] }, originalFunding);
+  }
+  for (const identity of identities) {
+    assert.equal(JSON.stringify(observed).includes(identity.transactionId), false);
+    assert.equal(JSON.stringify(observed).includes(identity.paymentIntentDigest), false);
+  }
+  // Status and identity can both match while balances predate the last debit.
+  const stale = ports(r), current = stale.value.readOriginalFundingGrant;
+  stale.value.readOriginalFundingGrant = query => {
+    const found = current(query), { record } = found;
+    return F({ ...found, record: F({ ...record,
+      consumedUnits: record.consumedUnits - 1, availableUnits: record.availableUnits + 1 }) });
+  };
+  assert.throws(() => read(select(r.input), stale.value), { stage: 'FUNDING_LOOKUP' });
+  assert.deepEqual(stale.trace, ['snapshot', 'lookup', 'close']);
+  for (const [index, identity] of identities.entries()) {
+    const test = ports(r);
+    const exact = test.value.readOriginalFundingGrant;
+    test.value.readOriginalFundingGrant = query => {
+      const found = exact(query);
+      if (canonicalJson(query) !== canonicalJson(identity)) return found;
+      if (index === 0) return createServiceCreditOriginalFundingGrantResult(query, null);
+      const first = lookup(identities[0]);
+      return F({ ...first, originalFunding: query, record: F({ ...first.record, transactionId: query.transactionId }) });
+    };
+    const token = select(r.input);
+    assert.throws(() => read(token, test.value), { stage: 'FUNDING_LOOKUP' });
+    assert.deepEqual(test.trace, ['snapshot', ...Array(index + 1).fill('lookup'), 'close']);
+    assert.throws(() => readPayer(token, F(() => assert.fail('unexpected payer read'))), { stage: 'PAYER_HISTORY' });
+  }
+  for (const field of ['ledger', 'execution']) {
+    const test = ports(r), snapshot = test.value.snapshot;
+    test.value.snapshot = () => {
+      const result = snapshot();
+      if (test.trace.length > 1) result[field] = mutated(result[field], v => { v.revision++; });
+      return result;
+    };
+    assert.throws(() => read(select(r.input), test.value), { stage: 'FUNDING_LOOKUP_SNAPSHOT' });
+    assert.deepEqual(test.trace, fullRead);
+  }
 });
 check('throwing-read-retains-the-owner-without-close-or-a-second-attempt', async () => {
   const r = await fixture(), p = ports(r, { snapshot() { p.trace.push('throw'); throw Error('declared read refusal'); } });
   assert.throws(() => read(r.token, p.value)); assert.deepEqual(p.trace, ['throw']); assert.throws(() => read(r.token, p.value)); assert.deepEqual(p.trace, ['throw']);
 });
 check('opaque-read-receipts-do-not-enter-then-getters-or-force-close', async () => {
+  for (const at of ['lookup', 'opaque', 'after']) {
+    const data = await fixture(), test = ports(data);
+    let accessed = false;
+    if (at !== 'after') {
+      test.value.readOriginalFundingGrant = () => {
+        test.trace.push('unknown');
+        if (at === 'lookup') throw Error('lost lookup');
+        return F({ get originalFundingGrantVersion() { accessed = true; throw Error(); } });
+      };
+    } else {
+      const snapshot = test.value.snapshot;
+      test.value.snapshot = () => test.trace.length ? null : snapshot();
+    }
+    assert.throws(() => read(data.token, test.value));
+    assert.throws(() => read(data.token, test.value));
+    assert.equal(accessed, false);
+    assert.deepEqual(test.trace, at !== 'after' ? ['snapshot', 'unknown'] : fullRead.slice(0, 4));
+  }
   const r = await fixture(); let entered = 0; const opaque = { get then() { entered++; throw Error(); } };
   const p = ports(r, { snapshot() { p.trace.push('opaque'); return opaque; } }); assert.throws(() => read(r.token, p.value)); assert.equal(entered, 0); assert.deepEqual(p.trace, ['opaque']);
 });
@@ -337,7 +441,7 @@ check('known-semantic-conflict-closes-once-and-withholds-observation', async () 
 });
 check('nonvoid-or-throwing-close-never-publishes-or-retries', async () => {
   for (const throws of [false, true]) { const r = await fixture(), p = ports(r, { close() { p.trace.push('bad-close'); if (throws) throw Error(); return true; } });
-    assert.throws(() => read(r.token, p.value)); assert.throws(() => read(r.token, p.value)); assert.deepEqual(p.trace, ['snapshot', 'bad-close']); }
+    assert.throws(() => read(r.token, p.value)); assert.throws(() => read(r.token, p.value)); assert.deepEqual(p.trace, [...fullRead.slice(0, -1), 'bad-close']); }
 });
 check('copied-tokens-and-proxy-callbacks-cannot-acquire-a-store-read', async () => {
   const r = await fixture(), p = ports(r); assert.throws(() => options({ ...r.token })); assert.throws(() => read(F({ ...r.token }), p.value));

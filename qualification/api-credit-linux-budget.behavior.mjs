@@ -7,7 +7,7 @@ import { canonicalJson } from '../src/canonical.js';
 import { captureOriginalFundingSpendingSqliteProfile } from '../src/original-funding-spending-sqlite-profile.js';
 import { createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
 import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zenon/dynamic-plasma-funding-post-preparation-input.js';
-import { createApiCreditLinuxLedgerDataFixture } from './api-credit-linux-ledger.behavior.mjs';
+import { createApiCreditLinuxLedgerDataFixture, ledgerDataFundingLookup } from './api-credit-linux-ledger.behavior.mjs';
 import { captureApiCreditBudgetAcceptanceSelection as select, apiCreditBudgetProbeOptions as options,
   verifyApiCreditAcceptanceSpending as verify, readApiCreditAcceptanceSpending as read,
   readApiCreditAcceptanceProviderLedger as readLedger } from './api-credit-linux-budget-contract.mjs';
@@ -104,6 +104,7 @@ check('provider-units-and-payer-money-are-checked-by-their-separate-real-contrac
   const r = await fixture(); let closed = 0;
   const ledger = readLedger(r.token, {
     expectedExecution: r.ledger.expectedExecution,
+    readOriginalFundingGrant: ledgerDataFundingLookup(r.ledger),
     snapshot() { return { ledger: r.ledger.before, execution: r.ledger.execution }; },
     close() { closed++; },
   });

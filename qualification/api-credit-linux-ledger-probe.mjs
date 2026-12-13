@@ -23,6 +23,24 @@ export async function readLedgerSpendingHistory(selection, requireOpening) {
   }));
 }
 
+// The same stopped reader owns the two compound snapshots and all
+// original-funding lookups. There is no writer or retry port.
+export function providerLedgerPorts(store, expectedExecution, requireOpening) {
+  return Object.freeze({
+    expectedExecution,
+    snapshot() {
+      requireOpening();
+      const { ledger, execution } = store.getDurableLedgerSnapshot();
+      return { ledger: canonicalJson(ledger), execution: canonicalJson(execution) };
+    },
+    readOriginalFundingGrant(identity) {
+      requireOpening();
+      return store.readOriginalFundingGrant(identity);
+    },
+    close: () => store.close(),
+  });
+}
+
 async function run() {
   const started = process.hrtime.bigint();
   if (process.versions.node !== '24.19.0' || process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)) throw new TypeError('RUNTIME');
@@ -42,15 +60,8 @@ async function run() {
   const options = apiCreditSignerAcceptanceLedgerOptions(selection);
   requireOpening();
   const store = ServiceCreditSqliteStore.openExistingReadOnly({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
-  const ledger = readApiCreditSignerAcceptanceProviderLedger(selection, Object.freeze({
-    expectedExecution: envelope.expectedExecution,
-    snapshot: () => {
-      requireOpening();
-      const { ledger, execution } = store.getDurableLedgerSnapshot();
-      return { ledger: canonicalJson(ledger), execution: canonicalJson(execution) };
-    },
-    close: () => store.close(),
-  }));
+  const { fundingLookups, ...ledger } = readApiCreditSignerAcceptanceProviderLedger(selection,
+    providerLedgerPorts(store, envelope.expectedExecution, requireOpening));
   requireOpening();
   const { readExistingZenonFundingIntakeOfficialSnapshot } = await import('../src/service-credit-zenon-funding-intake-sqlite-store.js');
   const providerIntake = readApiCreditProviderAcceptanceIntake(envelope.provider, Object.freeze(intakeOptions => {
@@ -71,9 +82,9 @@ async function run() {
   // Close all three readers before inspecting the four-table spending history.
   const retained = await readLedgerSpendingHistory(selection, requireOpening);
   requireOpening();
-  const observed = Object.freeze({ version: 6, status: 'LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
+  const observed = Object.freeze({ version: 7, status: 'LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
     selectionDigest: selection.summary.selectionDigest, providerSelectionDigest: envelope.provider.summary.selectionDigest,
-    ledger: { ...ledger, atomicSnapshot: true }, providerIntake, payerHistory, spending: retained.spending, signer: retained.signer,
+    ledger: { ...ledger, atomicSnapshot: true }, fundingLookups, providerIntake, payerHistory, spending: retained.spending, signer: retained.signer,
     snapshotAtomicAcrossStores: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });
   process.stdout.write(canonicalJson(observed) + '\n');
 }

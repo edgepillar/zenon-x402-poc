@@ -1456,7 +1456,9 @@ class ExchangeTests(unittest.TestCase):
             "expectedSignerHistoryDigest": "1" * 64,
         }
         receipt = {
-            "version": 6, "status": "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+            "version": 7, "status": "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+            "fundingLookups": {"original": "RECORDED", "otherTransaction": "NOT_RECORDED", "otherIntent": "NOT_RECORDED",
+                               "snapshotMatched": True, "atomicAcrossReads": False},
             "selectionDigest": preflight["signerSelectionDigest"],
             "providerSelectionDigest": preflight["providerSelectionDigest"],
             "snapshotAtomicAcrossStores": False, "authority": "NONE",
@@ -1520,6 +1522,17 @@ class ExchangeTests(unittest.TestCase):
                 receipt["spending"]["dailyExposure"] = daily
                 self.assertEqual(probe("ledger-before"), receipt)
                 self.assertEqual(probe("ledger-after"), receipt)
+            lookups = receipt.pop("fundingLookups")
+            with self.assertRaises(ValueError):
+                probe("ledger-before")
+            for field, wrong in (("original", "NOT_RECORDED"), ("otherTransaction", "RECORDED"),
+                                 ("otherIntent", "RECORDED"), ("snapshotMatched", 1),
+                                 ("atomicAcrossReads", 0), ("extra", False)):
+                receipt["fundingLookups"] = {**lookups, field: wrong}
+                for name in ("ledger-before", "ledger-after"):
+                    with self.subTest(name=name, changed=field), self.assertRaises(ValueError):
+                        probe(name)
+            receipt["fundingLookups"] = lookups
             for record, field in (("signer", "historyDigest"), ("spending", "spendingDigest"),
                                   ("spending", "revision"), ("spending", "observationDay")):
                 value = receipt[record].pop(field)
@@ -2361,7 +2374,7 @@ class ExchangeTests(unittest.TestCase):
                         if expected_stage == "RESULT":
                             result = saved["result.private.json"]
                             optional = 3_000_000 if retained else 0
-                            self.assertEqual(result["version"], 21 if retained else 20)
+                            self.assertEqual(result["version"], 23 if retained else 22)
                             self.assertEqual(result["runTimingUs"], dict(
                                 startup=125000 + optional, buyerExchange=1250000, serviceRefusals=62500,
                                 providerAndRpcClose=93750, ledgerBefore=31250, recovery=15625, ledgerAfter=31250,
