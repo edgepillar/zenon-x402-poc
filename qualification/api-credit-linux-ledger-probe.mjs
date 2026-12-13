@@ -95,18 +95,18 @@ async function run() {
     return snapshot;
   }));
   requireOpening();
-  const { readZenonFundingPayerOriginalServiceHistoryV6 } =
+  const { readZenonFundingPayerFundingAndServiceHistoryV6 } =
     await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
   const payerHistory = readApiCreditSignerAcceptancePayerHistory(selection, Object.freeze(payerOptions => {
     requireOpening();
-    const snapshot = readZenonFundingPayerOriginalServiceHistoryV6(payerOptions);
+    const snapshot = readZenonFundingPayerFundingAndServiceHistoryV6(payerOptions);
     requireOpening();
     return snapshot;
   }));
   // Close all three readers before inspecting the four-table spending history.
   const retained = await readLedgerSpendingHistory(selection, requireOpening);
   requireOpening();
-  const observed = Object.freeze({ version: 7, status: 'LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
+  const observed = Object.freeze({ version: 8, status: 'LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED',
     selectionDigest: selection.summary.selectionDigest, providerSelectionDigest: envelope.provider.summary.selectionDigest,
     ledger: { ...ledger, atomicSnapshot: true }, fundingLookups, providerIntake, payerHistory, spending: retained.spending, signer: retained.signer,
     snapshotAtomicAcrossStores: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });

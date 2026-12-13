@@ -400,7 +400,7 @@ probes. One original grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
 
-In each version 7 ledger probe, that same read-only connection brackets
+In each version 8 ledger probe, that same read-only connection brackets
 three original-funding lookups with matching compound snapshots. The first
 lookup must return the selected grant, activation, stored lifecycle and
 balances. Changing just the transaction ID must return no record. Changing
@@ -570,11 +570,19 @@ another acquisition by path or file identity. The parent compares the two
 complete observations across fresh-process recovery.
 
 The probe next opens the stopped payer V6 store read-only. It projects the
-retained original funding checkpoint, owner epoch and all original service
-requests from one committed SQLite snapshot. The verifier requires exactly
-the 100 selected request IDs, their original bytes and their exact result
-codes. It publishes only the count, epoch and digests, after verified reader
-closure. Changed, foreign or incomplete originals withhold the observation.
+retained original funding checkpoint, funding revision, ambiguity flag,
+owner epoch and all original service requests from one committed SQLite
+snapshot. The verifier requires exactly the 100 selected request IDs,
+their original bytes and their exact result codes. After the reader closes,
+the payer observation carries only counts, the ambiguity flag and digests.
+
+Both probes and the parent require funding revision three and a clear
+ambiguity flag. Preparation, the attempt fence and BOUND each advance
+the revision once. A later revision or a latched ambiguity fails this
+clean run even if all 100 receipts match. Such histories remain readable
+through the original V6 history API. The probe does not open a second
+connection to inspect funding. Version 7 lacks these fields and cannot
+establish this check.
 
 During a transaction, each payer custody scan links validated originals,
 dispatch intents and responses by grant ID and request ID. The link table
