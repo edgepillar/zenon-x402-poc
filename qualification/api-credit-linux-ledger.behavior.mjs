@@ -234,6 +234,7 @@ async function freshLedger() {
   const { serviceStore, offer, service: { execute, selectedDurationMs }, executionSetup } =
     bindIssuedProviderOperatorBootstrap(bootstrap, null, null, F(() => 2_000_000_000_000), null);
   const writes = [], row = {}, samples = [];
+  const history = createHash('sha256');
   let atRead = 0, recordEncodings = 0, requestsAtRead = 0, requestEncodings = 0;
   const trace = useDatabase({ readOnly: false, compoundWrites: true, row,
     onRead() { atRead = encodings.records; requestsAtRead = encodings.requests; },
@@ -257,6 +258,7 @@ async function freshLedger() {
         recordEncodings += encodings.records - atRead;
         requestEncodings += encodings.requests - requestsAtRead;
         writes.push(operation);
+        history.update(row.envelope).update('\n');
         cumulativeBytes += Buffer.byteLength(row.envelope);
       },
     },
@@ -311,11 +313,15 @@ async function freshLedger() {
     assert.ok(row.envelope === storedEnvelope(ledger.state, execution.executionState, execution.revision));
     const final = samples.at(-1);
     assert.equal(final.originals, 100);
+    // Ordered hash of all 303 full envelopes with LF separators from f2c5f0e4.
+    assert.equal(history.digest('hex'), '84edbd3617c49c2582084be36e0c59b2a2a5a1a1355677eef9be14ff61c8169f');
     assert.equal(final.writes, ledger.revision);
     assert.equal(final.envelopeBytes, Buffer.byteLength(row.envelope));
     assert.equal(final.cumulativeBytes, cumulativeBytes);
-    for (const point of samples) assert.equal(point.recordEncodings, point.originals * 3);
-    assert.equal(final.requestEncodings, 15_250);
+    for (const point of samples) {
+      assert.equal(point.recordEncodings, point.originals * 3);
+      assert.equal(point.requestEncodings, point.originals * 2);
+    }
     return { input, expectedExecution, codes, samples, payer, before: canonicalJson(ledger), execution: canonicalJson(execution) };
   } finally { store.close(); }
 }

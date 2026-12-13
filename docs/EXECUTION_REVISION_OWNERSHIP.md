@@ -104,6 +104,17 @@ write builds its own index from just the records it includes. Only a
 successful commit and acknowledgement replace the confirmed view.
 A new handle starts empty.
 
+For ledger requests the writer keeps the ledger boundaries in the row
+and two 32-bit string offsets per request relative to the ledger. The
+offsets count UTF-16 code units. The writer takes slices from the text
+read in the current transaction only after matching the full digest.
+When the ledger changes, it matches requests in grant and request order
+and reuses a slice only for the same frozen object from this read. A
+copy or replacement gets a fresh encoding even under the same key.
+An insertion may move a request to another position. The writer builds
+new ranges as it writes the sorted rows. A rollback leaves the previous
+ranges intact. A peer change or reopen requires a full read and rebuild.
+
 Execution records contain result commitments. The result bodies and
 their verification remain local to each transaction. The writer rechecks
 the request links and results, rebuilds the canonical envelope and checksum,

@@ -108,7 +108,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
     // The row is reread and all results rechecked. Only the new execution
     // needs encoding, even when request.10 moves request.2 and its peers.
     assert.equal(encodings.records - encodedBefore, 1);
-    assert.equal(encodings.requests - requestsBefore, earlier + 1);
+    assert.equal(encodings.requests - requestsBefore, 1);
     counts.prepare += countRestores();
     const { executionId } = prepared.execution;
     const fenced = store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
@@ -117,14 +117,14 @@ test('100 durable calls validate each read and each changed ledger once, includi
     // replace one record with a different object under the same ID.
     assert.equal(encodings.records - encodedBefore, 2);
     // A normal fence keeps the entire prior ledger, including the new request.
-    assert.equal(encodings.requests - requestsBefore, 2 * id);
+    assert.equal(encodings.requests - requestsBefore, 1);
     counts.fence += countRestores();
     const completed = store.completeDurableExecution({
       expectedRevision: fenced.revision, executionId,
       cachedResult: { statusCode: 200, contentType: 'application/json', resultCode: `completed.${id}` },
     });
     assert.equal(encodings.records - encodedBefore, 3);
-    assert.equal(encodings.requests - requestsBefore, 3 * id + 1);
+    assert.equal(encodings.requests - requestsBefore, 2);
     counts.complete += countRestores();
     assert.equal(hashes.resultHashes - start, 3 * earlier + 2);
     assert.equal(completed.winner, 'SUCCEEDED');
@@ -146,7 +146,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
   assert.equal(repeated.revision, revision);
   assert.equal(repeated.request.cachedResult.resultCode, 'completed.1');
   assert.equal(encodings.records - beforeReplay, 0);
-  assert.equal(encodings.requests - requestsBeforeReplay, 200);
+  assert.equal(encodings.requests - requestsBeforeReplay, 0);
   const replays = countRestores();
   assert.throws(() => store.completeDurableExecution({
     expectedRevision: revision, executionId: replay.execution.executionId,
@@ -167,6 +167,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
   store.close();
   countRestores();
   const beforeReopen = encodings.records;
+  const beforeRequests = encodings.requests;
   const reopened = Store.openExisting(config);
   t.after(() => reopened.close());
   assert.equal(countRestores(), 1);
@@ -174,6 +175,7 @@ test('100 durable calls validate each read and each changed ledger once, includi
   assert.equal(reopened.prepareDurableExecution({ expectedRevision: revision, ...runInput(1) }).disposition, 'UNCHANGED');
   assert.equal(encodings.records - beforeReopen, 100);
   assert.equal(countRestores(), 1);
+  assert.equal(encodings.requests - beforeRequests, 100);
   const beforeInspection = [hashes.resultHashes, encodings.records, encodings.requests];
   const readStart = trace.length;
   for (let id = 100; id > 0; id--) {
@@ -210,8 +212,8 @@ test('encoding reuse stops at an independently copied request even with identica
     const start = encodings.requests;
     assert.equal(prepare(revision, 'next').disposition, 'APPLIED');
     assert.ok(copied);
-    // One row read, then two independent rows written.
-    assert.equal(encodings.requests - start, 3);
+    // The copied row and the insertion must both be encoded.
+    assert.equal(encodings.requests - start, 2);
   } finally { exporter.mock.restore(); }
   const { grantId, requestId } = runInput('first').request;
   assert.equal(store.getRequest({ grantId, requestId }).cachedResult.resultCode, 'first');
@@ -243,8 +245,8 @@ test('a retained execution cannot authorize a changed cached result in the propo
   try {
     const encoded = encodings.requests;
     assert.throws(() => prepare(completed.revision, 'ahead'), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
-    // Read one prior request, then encode both the insertion and changed result.
-    assert.equal(encodings.requests - encoded, 3);
+    // Both the insertion and the changed result must be encoded.
+    assert.equal(encodings.requests - encoded, 2);
     assert.equal(injected, true);
     assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
   } finally { exporter.mock.restore(); }
@@ -623,6 +625,7 @@ test('a preparation rollback retains the previous committed execution view', t =
   const revision = completeLive(store, 1, runInput('first'), 'first');
   const before = store.getDurableExecutionSnapshot();
   const encoded = encodings.records;
+  const requestsBefore = encodings.requests;
   refuse = true;
   assert.throws(() => prepare(revision, 'next'), { code: 'SERVICE_CREDIT_STORE_CALLBACK_FAILED' });
   assert.deepEqual(trace.slice(-2), ['update', 'ROLLBACK']);
@@ -635,6 +638,7 @@ test('a preparation rollback retains the previous committed execution view', t =
   // cannot replace the committed row or supply the next execution.
   assert.equal(prepare(revision, 'next').disposition, 'APPLIED');
   assert.equal(encodings.records - encoded, 2);
+  assert.equal(encodings.requests - requestsBefore, 2);
 });
 
 test('live execution snapshots report the stored zero for a negative zero clock sample', t => {
@@ -647,11 +651,14 @@ test('live execution snapshots report the stored zero for a negative zero clock 
   assert.equal(writer.getOriginalRequestExecutionSnapshot(runInput('epoch').request).execution.wallClockStartMs, 0);
   assert.equal(writer.getDurableExecutionSnapshot().executionState.executions[0].wallClockStartMs, 0);
   const encoded = encodings.records;
+  const beforeRequests = encodings.requests;
   const fence = writer.persistDurableExecutionFence({
     expectedRevision: prepared.revision, executionId: prepared.execution.executionId,
   });
   assert.equal(fence.execution.wallClockStartMs, 0);
   assert.equal(encodings.records - encoded, 2);
+  // Canonicalizing the clock also forces the next update to rebuild the ranges.
+  assert.equal(encodings.requests - beforeRequests, 1);
 });
 
 test('sorted inserts preserve the two results for the same request ID on different grants', t => {
@@ -665,13 +672,13 @@ test('sorted inserts preserve the two results for the same request ID on differe
   for (const [grantId, id] of sequence) {
     const input = runInput(id);
     input.request.grantId = grantId;
-    const resultCode = 'result.' + originals.length;
+    const resultCode = 'result.' + 'x'.repeat(20 * originals.length) + originals.length;
     const start = encodings.requests;
     const executionStart = encodings.records;
     revision = completeLive(store, revision, input, resultCode);
     assert.equal(encodings.records - executionStart, 3);
     originals.push({ grantId, requestId: input.request.requestId, resultCode });
-    assert.equal(encodings.requests - start, 3 * originals.length + 1);
+    assert.equal(encodings.requests - start, 2);
     const saved = JSON.parse(row.envelope).ledgerState.requests;
     assert.equal(saved.length, originals.length);
     for (const key of originals) {
@@ -696,10 +703,12 @@ test('two writers preserve 100 results across matching request IDs and one grant
       input.request.grantId = grants[user];
       const resultCode = 'result.' + user + '.' + id;
       const encoded = encodings.records;
+      const requestsBefore = encodings.requests;
       revision = completeLive(writers[user], revision, input, resultCode);
       // Changing writers requires a fresh encoding of all prior executions.
       const historyCost = writers[user] === lastWriter ? 0 : originals.length;
       assert.equal(encodings.records - encoded, historyCost + 3);
+      assert.equal(encodings.requests - requestsBefore, historyCost + 2);
       lastWriter = writers[user];
       originals.push({ user, request: input.request, resultCode });
       if (user === 0 && id === 49) {
