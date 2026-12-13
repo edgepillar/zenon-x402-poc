@@ -2,8 +2,8 @@
 
 Invoke only inside an explicitly approved owned task. There is no installer,
 fixture/key generator, signal sender or automatic retry. The fixed provider
-CLI, independently selected fixture bytes and an external loopback synthetic
-RPC serving the reviewed transcript are prerequisites. A complete product verdict
+CLI and independently selected fixture bytes are prerequisites. The runner
+owns the synthetic loopback RPC process. A complete product verdict
 still needs authoritative ledger, budget, changed-offer/payment, concurrency,
 interruption and physical-release evidence.
 """
@@ -24,14 +24,14 @@ CAPS = {"runProfile": 262144, "commands": 2097152, "runReplies": 2097152,
         "providerProfile": 262144, "providerJournalProfile": 8192, "providerActivation": 1024,
         "negativeProfile": 8192, "offerRefusalProfile": 8192, "observerPreparation": 262144,
         "rpcFixture": 4194304}
-PRIVATE_FIXTURE_SIZES = {"credential": (32, 32), "providerTls": (1, 131080)}
+PRIVATE_FIXTURE_SIZES = {"credential": (32, 32), "providerTls": (1, 131080), "rpcTls": (1, 131080)}
 FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
          "runReplies": "run-replies.jsonl", "recoveryProfile": "recovery-profile.json",
          "recoveryReply": "recovery-reply.jsonl", "ledgerProfile": "ledger-profile.json", "signerProfile": "signer-profile.json", "credential": "credential.bin",
          "providerProfile": "provider-profile.json", "providerJournalProfile": "provider-journal-profile.json",
          "providerActivation": "provider-activation.json", "providerTls": "provider-tls.bin",
          "negativeProfile": "negative-profile.json", "offerRefusalProfile": "offer-refusal-profile.json",
-         "observerPreparation": "observer-preparation.json", "rpcFixture": "rpc-fixture.json"}
+         "observerPreparation": "observer-preparation.json", "rpcFixture": "rpc-fixture.json", "rpcTls": "rpc-tls.bin"}
 ENTRY = "src/api-credit-cli.js"
 PROVIDER_ENTRY = "src/issued-provider-cli.js"
 ACCEPTANCE_ENTRY = "qualification/api-credit-linux-acceptance.py"
@@ -48,6 +48,7 @@ NEGATIVE_PROBE = "qualification/api-credit-linux-negative-probe.mjs"
 OFFER_REFUSAL_CONTRACT = "qualification/api-credit-linux-offer-refusal-contract.mjs"
 OBSERVER_PREPARATION = "qualification/api-credit-linux-observer-preparation.mjs"
 RPC_FIXTURE_CONTRACT = "qualification/api-credit-linux-rpc-fixture.mjs"
+RPC_FIXTURE_SERVER = "qualification/api-credit-linux-rpc-server.mjs"
 OBSERVATION_PRODUCER = "src/service-credit-zenon-funding-observation-producer.js"
 OBSERVATION_PRODUCER_CORE = "src/service-credit-zenon-funding-observation-producer-core.js"
 CATALOG_PROFILES = {
@@ -224,7 +225,7 @@ def verify_sources(repo, rows):
             admissions[name] = data
     require({ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT, LEDGER_PROBE,
              PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
-             OBSERVER_PREPARATION, RPC_FIXTURE_CONTRACT, OBSERVATION_PRODUCER, OBSERVATION_PRODUCER_CORE,
+             OBSERVER_PREPARATION, RPC_FIXTURE_CONTRACT, RPC_FIXTURE_SERVER, OBSERVATION_PRODUCER, OBSERVATION_PRODUCER_CORE,
              "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
              *CATALOG_PROFILES, *admission_paths}.issubset(pins))
     for path, catalog in catalogs.items():
@@ -459,6 +460,146 @@ def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expe
             and signer["mayDispatchService"] is False and signer["physicalRelease"] == "NOT_ESTABLISHED"
             and signer["signatureValidation"] == "NOT_PERFORMED" and signer["signerResponseLoss"] == "NOT_ESTABLISHED")
     return observed
+
+
+class RpcFixtureProcess:
+    """Observe one local fixture child through startup, funding and EOF closure."""
+
+    log_caps = {"stdout": 4096, "stderr": 8192}
+
+    def __init__(self, outdir, deadline, rpc_pin, expected_calls):
+        self.outdir, self.deadline = outdir, deadline
+        self.owned = ExitStack()
+        self.child = self.report_file = None
+        self.streams = {}
+        self.stdout = bytearray()
+        status = dict(fixtureSha256=rpc_pin["sha256"])
+        counts = {route: dict(expected=count, matched=count) for route, count in expected_calls.items()}
+        self.ready = canonical_line(dict(status="LOOPBACK_RPC_READY", **status))
+        matched = dict(**status, counts=counts, complete=True, refused=False)
+        self.checkpoint = self.ready + canonical_line(dict(status="LOOPBACK_RPC_FUNDING_MATCHED", pendingReplies=0, **matched))
+        self.result = dict(status="LOOPBACK_RPC_TRANSCRIPT_MATCHED", **matched)
+        self.terminal = self.checkpoint + canonical_line(self.result)
+        require(len(self.terminal) <= self.log_caps["stdout"])
+        self.report = dict(status="UNKNOWN", **status, pid=None, childExit=None, childObservedLive=None,
+                           launchEntered=False, launchReturned=False, readyMatched=False, fundingCheckpointMatched=False,
+                           controlClosed=False, stdoutBytes=0, stderrBytes=0)
+
+    def start(self, node, repo, scratch, environment, source_pins, runtime_pin, fixtures):
+        self.report_file = self.owned.enter_context(fresh_file(self.outdir / "rpc-fixture.process.private.json"))
+        logs = {name: self.owned.enter_context(fresh_file(self.outdir / f"rpc-fixture.{name}.private.bin"))
+                for name in self.log_caps}
+        with ExitStack() as inputs:
+            descriptors = {}
+            for name, cap in (("rpcFixture", CAPS["rpcFixture"]), ("rpcTls", PRIVATE_FIXTURE_SIZES["rpcTls"][1])):
+                path = scratch / FILES[name]
+                info = checked_stat(path, cap, True)
+                require(info.st_size == fixtures[name]["bytes"] and info.st_mode & 0o7077 == 0)
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                inputs.callback(os.close, fd)
+                require(3 <= fd <= 1023 and identity(os.fstat(fd)) == identity(info))
+                descriptors[name] = fd
+            verify_sources(repo, source_pins)
+            require(binary_pin(node) == runtime_pin and time.monotonic() < self.deadline)
+            self.report["launchEntered"] = True
+            fixture_fd, tls_fd = descriptors["rpcFixture"], descriptors["rpcTls"]
+            env = dict(environment, WS_NO_BUFFER_UTIL="1", WS_NO_UTF_8_VALIDATE="1")
+            self.child = subprocess.Popen([str(node), RPC_FIXTURE_SERVER,
+                "--fixture-fd", str(fixture_fd), "--fixture-sha256", fixtures["rpcFixture"]["sha256"],
+                "--tls-fd", str(tls_fd), "--tls-sha256", fixtures["rpcTls"]["sha256"]],
+                cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                pass_fds=(fixture_fd, tls_fd), close_fds=True, shell=False)
+            self.report.update(launchReturned=True, pid=self.child.pid)
+            for stream in (self.child.stdin, self.child.stdout, self.child.stderr):
+                self.owned.callback(stream.close)
+            for name, log in logs.items():
+                fd = getattr(self.child, name).fileno()
+                os.set_blocking(fd, False)
+                self.streams[fd] = (name, log)
+        self.observe(self.ready, self.deadline, closing=False)
+        self.report["readyMatched"] = True
+
+    def require_running(self):
+        require(time.monotonic() < self.deadline and not self.report["controlClosed"]
+                and len(self.streams) == 2 and self.child.poll() is None)
+
+    def observe(self, expected, deadline, *, closing):
+        with selectors.DefaultSelector() as selector:
+            for fd in self.streams:
+                selector.register(fd, selectors.EVENT_READ)
+            while self.streams and (closing or self.stdout != expected):
+                remaining = deadline - time.monotonic()
+                require(remaining > 0)
+                for key, _ in selector.select(min(remaining, 0.05)):
+                    label, log = self.streams[key.fd]
+                    try:
+                        chunk = os.read(key.fd, 4096)
+                    except BlockingIOError:
+                        continue
+                    if not chunk:
+                        selector.unregister(key.fd)
+                        del self.streams[key.fd]
+                        continue
+                    field = label + "Bytes"
+                    accepted = chunk[:max(0, self.log_caps[label] - self.report[field])]
+                    require(log.write(accepted) == len(accepted))
+                    log.flush()
+                    self.report[field] += len(chunk)
+                    require(self.report[field] <= self.log_caps[label])
+                    if label == "stdout":
+                        self.stdout.extend(accepted)
+                if expected is not None:
+                    require(expected.startswith(self.stdout) and self.report["stderrBytes"] == 0)
+                if not closing:
+                    self.require_running()
+        if expected is not None:
+            require(self.stdout == expected and self.report["stderrBytes"] == 0)
+        if not closing:
+            self.require_running()
+
+    def observe_funding(self):
+        require(self.report["readyMatched"] and not self.report["fundingCheckpointMatched"])
+        self.observe(self.checkpoint, self.deadline, closing=False)
+        self.report["fundingCheckpointMatched"] = True
+
+    def close_control(self):
+        if not self.report["controlClosed"]:
+            self.child.stdin.close()
+            self.report["controlClosed"] = True
+
+    def wait_after_close(self, expected, deadline):
+        self.observe(expected, deadline, closing=True)
+        remaining = deadline - time.monotonic()
+        require(remaining > 0)
+        code = self.child.wait(timeout=remaining)
+        self.report.update(childExit=code, childObservedLive=False)
+        return code
+
+    def finish(self):
+        require(self.report["fundingCheckpointMatched"] and time.monotonic() < self.deadline
+                and self.child.poll() is None)
+        self.close_control()
+        require(self.wait_after_close(self.terminal, self.deadline) == 0)
+        self.report["status"] = self.result["status"]
+        return self.result
+
+    def dispose(self):
+        try:
+            if self.child is not None and self.report["status"] == "UNKNOWN":
+                try:
+                    self.close_control()
+                    self.wait_after_close(None, min(self.deadline, time.monotonic() + 1))
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    pass
+        finally:
+            try:
+                if self.report_file is not None:
+                    if self.child is not None:
+                        code = self.child.poll()
+                        self.report.update(childExit=code, childObservedLive=code is None)
+                    write_json(self.report_file, self.report)
+            finally:
+                self.owned.close()
 
 
 class ProviderProcess:
@@ -879,7 +1020,7 @@ def read_manifest(scratch, manifest_path, expected_digest):
     manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_manifest_members)
     require(type(manifest) is dict
             and set(manifest) == {"version", "node", "repository", "sourcePins", "fixturePins", "bootstrapMs", "totalMs"}
-            and type(manifest["version"]) is int and manifest["version"] == 10)
+            and type(manifest["version"]) is int and manifest["version"] == 11)
     require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
     require(type(manifest["totalMs"]) is int and 1 <= manifest["totalMs"] <= 120000)
     node = manifest["node"]
@@ -938,6 +1079,7 @@ def main():
     payload = json.dumps({k: v.decode("utf-8") for k, v in data.items()}, ensure_ascii=False, separators=(",", ":")).encode()
     require(len(payload) <= 16 * 1024 * 1024)
     bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight")
+    del payload
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True))
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
             and preflight["inputPins"] == {k: pin(v) for k, v in data.items() if k not in ("observerPreparation", "rpcFixture")}
@@ -994,23 +1136,31 @@ def main():
             and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
     require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms)
             and deadline - time.monotonic() > funding_budget_ms / 1000)
-    # Explicitly initialize only the selected new private journal. The known
-    # close/exit barrier precedes the provider's opener for that same journal.
-    verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
-    journal = exchange(node, repo, outdir, "provider-journal", data["providerJournalProfile"], None, [],
-                       [plan["journalReply"]], manifest["bootstrapMs"], deadline, environment)
-    require(journal["status"] == "PROCESS_PROTOCOL_PASS" and journal["childObservedLive"] is False)
-    tls = bytearray(checked(scratch / FILES["providerTls"], 131080, True))
+    tls = bytearray()
     credential = bytearray()
     receipts = []
     provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment)
+    expected_calls = {route: len(rows) for route, rows in json.loads(data["rpcFixture"])["transcript"].items()}
+    require(expected_calls == preflight["rpcSelection"]["expectedRpcCalls"])
+    rpc = RpcFixtureProcess(outdir, deadline, manifest["fixturePins"]["rpcFixture"], expected_calls)
 
     def prepare_observer():
+        rpc.observe_funding()
         verify_sources(repo, manifest["sourcePins"])
         require(binary_pin(node) == expected_node)
         prepare_provider_observer(node, repo, outdir, data, deadline, environment, provider)
+        rpc.require_running()
 
     try:
+        rpc.start(node, repo, scratch, environment, manifest["sourcePins"], expected_node, manifest["fixturePins"])
+        # Explicitly initialize only the selected new private journal. The known
+        # close/exit barrier precedes the provider's opener for that same journal.
+        verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+        journal = exchange(node, repo, outdir, "provider-journal", data["providerJournalProfile"], None, [],
+                           [plan["journalReply"]], manifest["bootstrapMs"], deadline, environment)
+        require(journal["status"] == "PROCESS_PROTOCOL_PASS" and journal["childObservedLive"] is False)
+        rpc.require_running()
+        tls.extend(checked(scratch / FILES["providerTls"], 131080, True))
         require(pin(tls) == manifest["fixturePins"]["providerTls"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.start(data["providerProfile"], tls)
@@ -1024,6 +1174,7 @@ def main():
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
+        rpc.require_running()
         run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
                        commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
                        receipts=receipts, prepare_observer=prepare_observer,
@@ -1047,10 +1198,14 @@ def main():
                 and negative["additionalGrant"] is False and negative["mayRetry"] is False
                 and negative["physicalRelease"] == "NOT_ESTABLISHED")
         provider.close()
+        rpc_observation = rpc.finish()
     finally:
         credential[:] = b"\0" * len(credential)
         tls[:] = b"\0" * len(tls)
-        provider.dispose()
+        try:
+            provider.dispose()
+        finally:
+            rpc.dispose()
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
     selected_files = recovery_file_identities(recovery_files)
     ledger_payload = json.dumps({k: data[k].decode("utf-8") for k in PROVIDER_INPUT}, ensure_ascii=True, separators=(",", ":")).encode()
@@ -1068,11 +1223,13 @@ def main():
     after = ledger_stage(node, repo, outdir, ledger_payload, deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after and recovery_file_identities(recovery_files) == selected_files and time.monotonic() < deadline)
-    save(outdir / "result.private.json", {"version": 14, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+    save(outdir / "result.private.json", {"version": 15, "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
          "recoveryFileIdentitiesMatched": True, "recoveryRollbackJournalMetadataMatched": True,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakePayerSpendingAndSignerObservation": after,
          "providerProcesses": 1, "journalSetupProcesses": 1, "providerActivationCommands": 1, "providerCloseBeforeLedger": True,
+         "rpcFixtureProcesses": 1, "rpcFixtureAtFundingMatched": rpc.report["fundingCheckpointMatched"],
+         "rpcFixtureObservation": rpc_observation,
          "observerPreparationProcesses": 1, "providerObserverPreparedBeforeActivation": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,
          "executionReceiptCodesDigest": receipt_digest,
