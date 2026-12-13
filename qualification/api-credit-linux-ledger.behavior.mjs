@@ -167,7 +167,7 @@ async function checkStoppedLookups(r, provider, execution) {
 // Drive the store's actual write path on declared memory ports. Start at
 // the empty row, before the offer or execution generation exists.
 async function freshLedger() {
-  const { Store, configuration, useDatabase } = await import('./service-credit-ledger-memory.fixture.mjs');
+  const { Store, configuration, useDatabase, storedEnvelope } = await import('./service-credit-ledger-memory.fixture.mjs');
   // Import the owner only after the store has been bound to memory ports.
   const { createDurableServiceCreditExecutionOwner } = await import('../src/service-credit-durable-execution-owner.js');
   const { input: selection } = await createApiCreditLinuxProviderDataFixture();
@@ -176,11 +176,28 @@ async function freshLedger() {
   const bootstrap = decodeIssuedProviderOperatorBootstrap(selection.providerProfile);
   const { serviceStore, offer, service: { execute, selectedDurationMs }, executionSetup } =
     bindIssuedProviderOperatorBootstrap(bootstrap, null, null, F(() => 2_000_000_000_000), null);
-  const writes = [];
-  const trace = useDatabase({ readOnly: false, compoundWrites: true });
+  const writes = [], row = {}, samples = [];
+  const trace = useDatabase({ readOnly: false, compoundWrites: true, row });
+  // Count only the new UTF-8 envelope at each changed commit. Exclude the
+  // initial row, reads and the previous value used for comparison.
+  let cumulativeBytes = 0;
+  function sample(originals) {
+    const envelope = JSON.parse(row.envelope);
+    assert.equal(envelope.revision, writes.length);
+    assert.equal(envelope.ledgerState.requests.length, originals);
+    assert.equal(envelope.executionState.executions.length, originals);
+    samples.push({ originals, writes: writes.length, envelopeBytes: Buffer.byteLength(row.envelope), cumulativeBytes });
+  }
   const store = Store.openExisting({ ...configuration('linux-fresh', 646n), now: serviceStore.now,
     deriveCost: serviceStore.deriveCost, maxRequests: serviceStore.maxRequests,
-    testHooks: { afterCommit({ operation, changed }) { if (changed) writes.push(operation); } } });
+    testHooks: {
+      afterCommit({ operation, changed }) {
+        if (!changed) return;
+        writes.push(operation);
+        cumulativeBytes += Buffer.byteLength(row.envelope);
+      },
+    },
+  });
   try {
     assert.equal(store.getDurableLedgerSnapshot().ledger.revision, 0);
     store.registerOffer(offer);
@@ -194,6 +211,7 @@ async function freshLedger() {
     const { expectedExecution } = ledgerProbe({ version: 1, maximumOpenMs: 8000, selection: { ...selection, ...input } });
     assert.equal(store.getDurableLedgerSnapshot().ledger.revision, 3);
     assert.deepEqual(writes, ['registerOffer', 'initializeDurableExecution', 'activateGrantFromTrustedRecord']);
+    sample(0);
     const codes = new Map();
     let calls = 0;
     const runner = createDurableServiceCreditExecutionOwner({
@@ -207,6 +225,7 @@ async function freshLedger() {
         assert.equal(result.status, 'SUCCEEDED');
         assert.deepEqual(writes.slice(start), ['prepareDurableExecution', 'persistDurableExecutionFence', 'completeDurableExecution']);
         codes.set(request.requestId, result.cachedResult.resultCode);
+        if ([1, 10, 25, 50, 75, 100].includes(codes.size)) sample(codes.size);
       }
       const replay = await runner.run({ request: requests.at(-1), selectedDurationMs });
       assert.equal(replay.status, 'CACHED_SUCCESS');
@@ -216,11 +235,17 @@ async function freshLedger() {
     const { ledger, execution } = store.getDurableLedgerSnapshot();
     assert.equal(ledger.revision, 303);
     assert.equal(trace.filter(step => step === 'update').length, 303);
-    return { input, expectedExecution, codes, before: canonicalJson(ledger), execution: canonicalJson(execution) };
+    assert.ok(row.envelope === storedEnvelope(ledger.state, execution.executionState, execution.revision));
+    const final = samples.at(-1);
+    assert.equal(final.originals, 100);
+    assert.equal(final.writes, ledger.revision);
+    assert.equal(final.envelopeBytes, Buffer.byteLength(row.envelope));
+    assert.equal(final.cumulativeBytes, cumulativeBytes);
+    return { input, expectedExecution, codes, samples, before: canonicalJson(ledger), execution: canonicalJson(execution) };
   } finally { store.close(); }
 }
 
-check('deferred receipts must match the real product and both durable request histories', async () => {
+async function checkReceiptHistory() {
   const r = await freshLedger();
   const provider = JSON.parse(r.before), execution = JSON.parse(r.execution);
   const executions = new Map(execution.executionState.executions.map(row => [row.request.requestId, row]));
@@ -260,7 +285,9 @@ check('deferred receipts must match the real product and both durable request hi
   const wrong = canonicalJson(envelope(provider.state));
   assert.throws(() => verify(select(r.input), wrong, canonicalJson(execution), wrong, r.expectedExecution),
     { stage: 'REQUEST_EXECUTION_BINDING' });
-});
+  return r.samples;
+}
+check('deferred receipts must match the real product and both durable request histories', checkReceiptHistory);
 
 check('payer-history-matches-all-100-selected-originals-after-provider-close', async () => {
   const r = await fixture(), portsWithTrace = ports(r), expected = payerHistory(r);
@@ -509,11 +536,22 @@ export const createApiCreditLinuxLedgerDataFixture = fixture;
 export const apiCreditLinuxLedgerDataCases = F(checks);
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const cases = [];
-  for (const c of checks) { try { await c.run(); cases.push({ id: c.id, status: 'PASS' }); }
-    catch (error) { cases.push({ id: c.id, status: 'FAIL', message: String(error?.message ?? error) + (typeof error?.stage === 'string' ? ':' + error.stage : '') }); break; } }
+  let ledgerWriteSamples;
+  for (const c of checks) {
+    try {
+      const result = await c.run();
+      if (c.run === checkReceiptHistory) ledgerWriteSamples = result;
+      cases.push({ id: c.id, status: 'PASS' });
+    } catch (error) {
+      const stage = typeof error?.stage === 'string' ? ':' + error.stage : '';
+      cases.push({ id: c.id, status: 'FAIL', message: String(error?.message ?? error) + stage });
+      break;
+    }
+  }
   const failed = cases.filter(c => c.status !== 'PASS').length;
   process.stdout.write(JSON.stringify({ qualification: 'G1_LINUX_LEDGER_ACCEPTANCE_DATA', passed: cases.length - failed, failed, cases,
     nativeExecutions: 0, SDK: 0, SQLite: 0, keys: 0, signatures: 0, sockets: 0, nonceSearches: 0, nodeChildren: 0, actualPrepare: 0,
+    ...(failed ? {} : { ledgerWriteSamples }),
     fixtureProvenance: 'DECLARED_MEMORY_MODEL_AND_EXECUTION_CONTRACT', LinuxAcceptance: 'NOT_ESTABLISHED', G1: 'OPEN', G2: 'OPEN' }) + '\n');
   if (failed) process.exitCode = 1;
 }

@@ -63,6 +63,40 @@ A failure identifies the stage on standard error and withholds the final
 summary. Inspect the individual suite for details. A passing summary
 keeps native execution, authentication and product acceptance open.
 
+### Measure the encoded ledger on memory ports
+
+Run the ledger suite directly to include the byte counts in its JSON result.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src --allow-fs-read=qualification \
+  qualification/api-credit-linux-ledger.behavior.mjs
+```
+
+After all checks pass, `ledgerWriteSamples` reports the UTF-8 size of the
+current envelope and the cumulative size of its replacements. The first
+sample includes the offer, execution setup and grant. Later samples follow
+completed originals. The final sample must remain unchanged after replay.
+Only the new value of each changed commit counts. The empty row, reads and
+the previous envelope used for comparison are excluded.
+
+For the fixed DATA fixture on Node 24.22.3 the measurements were as follows.
+
+| Originals | Changed commits | Current envelope (bytes) | Cumulative replacements (bytes) |
+| ---: | ---: | ---: | ---: |
+| 0 | 3 | 3,826 | 5,332 |
+| 1 | 6 | 5,515 | 21,453 |
+| 10 | 33 | 20,691 | 394,177 |
+| 25 | 78 | 46,011 | 1,926,592 |
+| 50 | 153 | 88,212 | 7,012,671 |
+| 75 | 228 | 130,412 | 15,263,771 |
+| 100 | 303 | 172,612 | 26,679,842 |
+
+At 100 originals the current value was 1.96 times as large as at 50,
+and the cumulative total was 3.80 times as large. These are logical bytes for one
+synthetic history. The figures cannot predict SQLite page writes, journal
+traffic, lock waits, commit latency or throughput. Changing journal mode
+alone would still pass the same JSON values to the store.
+
 ### Check the recovery contracts separately
 
 ```sh
