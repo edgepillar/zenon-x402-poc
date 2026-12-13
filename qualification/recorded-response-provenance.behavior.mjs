@@ -187,6 +187,78 @@ check('response-provenance-full-grant-replays-every-original-after-rebind-withou
   }
 });
 
+for (const first of ['readback', 'replay']) {
+ check('response-provenance-missing-row-after-' + first + '-cannot-resubmit', async () => {
+  const r = fixture({ nonDp: true });
+  let root;
+  try {
+   await r.start();
+   const request = r.request();
+   await r.root.submitOriginal(request);
+   root = first === 'replay' ? r.bind() : r.root;
+   if (first === 'replay') assert.equal((await root.submitOriginal(request)).replayed, true);
+   await root.submitOriginal(r.request('another'));
+   const state = JSON.stringify(r.h.model.exportState()), payment = r.h.raw();
+   const before = root.inspect().recordedServiceResults;
+   r.onRead = () => null;
+   await assert.rejects(root.submitOriginal(request), { code: 'UNKNOWN' });
+   assert.deepEqual(root.inspect().recordedServiceResults, { ...before, held: true });
+   const reads = r.reads;
+   r.onRead = null;
+   await assert.rejects(root.submitOriginal(request), { code: 'INPUT_OR_UNAVAILABLE' });
+   await assert.rejects(root.submitOriginal(r.request('third')), { code: 'INPUT_OR_UNAVAILABLE' });
+   assert.equal(r.reads, reads);
+   assert.deepEqual([r.submissions, r.reserves, r.begins, r.completes], [2, 2, 2, 2]);
+   assert.equal(JSON.stringify(r.h.model.exportState()), state);
+   assert.equal(r.h.raw(), payment);
+   await assert.rejects(root.close(), { code: 'CLOSE_UNKNOWN' });
+  } finally {
+   if (root && root !== r.root) await root.close().catch(() => {});
+   await r.cleanup();
+  }
+ });
+}
+
+for (const change of ['challenge', 'original', 'limit']) {
+ check('response-provenance-consistent-replacement-of-observed-' + change + '-holds-owner', async () => {
+  const r = await ready();
+  try {
+   const request = r.request();
+   await r.root.submitOriginal(request);
+   const old = r.records.get(request.requestId);
+   const input = change === 'original' ? r.request(request.requestId, { maxCostUnits: 2 }) : request;
+   const dispatch = change === 'challenge' ? { challengeHeader: 'other.declared.challenge' }
+    : change === 'limit' ? { maxRequests: 127 } : {};
+   const replacement = r.recordForPayment(input, old.funding.paymentHash, dispatch);
+   validateApiCreditRecordedResponseBinding(replacement.original, replacement.funding,
+    replacement.dispatchIntent, replacement.responseObservation);
+   assert.equal(replacement.responseObservation.responseJson, old.responseObservation.responseJson);
+   assert.notEqual(replacement.responseObservation.checksum, old.responseObservation.checksum);
+   r.records.set(request.requestId, replacement);
+   await assert.rejects(r.root.submitOriginal(request), { code: 'UNKNOWN' });
+   const view = r.root.inspect().recordedServiceResults;
+   assert.equal(view.held, true);
+   assert.equal(view.replaysReturned, 0);
+   assert.deepEqual([r.submissions, r.reserves, r.begins, r.completes], [1, 1, 1, 1]);
+  } finally { await r.cleanup(); }
+ });
+}
+
+check('response-provenance-full-history-keeps-the-first-replay-without-eviction', async () => {
+ const r = fixture({ nonDp: true, requestBudget: 100 });
+ try {
+  await r.start();
+  for (let i = 0; i < 100; i++) await r.root.submitOriginal(r.request('entry.' + i));
+  const reads = r.reads;
+  await assert.rejects(r.root.submitOriginal(r.request('entry.100')), { code: 'INPUT_OR_UNAVAILABLE' });
+  assert.equal(r.reads, reads);
+  assert.equal((await r.root.submitOriginal(r.request('entry.0'))).replayed, true);
+  assert.equal(r.reads, reads + 1);
+  assert.equal(r.root.inspect().recordedServiceResults.held, false);
+  assert.deepEqual([r.submissions, r.reserves, r.begins, r.completes], [100, 100, 100, 100]);
+ } finally { await r.cleanup(); }
+});
+
 check('response-provenance-owner-payment-change-during-empty-lookup-prevents-dispatch',async()=>{
  let changed=false;
  const r=fixture({onRead(value){changed=true;return value;},wrapDeclaredApplication(_s,app){

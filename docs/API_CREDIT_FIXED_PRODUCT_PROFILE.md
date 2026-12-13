@@ -86,6 +86,19 @@ ID captured at entry, including on replay. A missing or inconsistent result
 leaves the owner HELD because the service may already have consumed units.
 This check never issues a replacement request or modifies a debit.
 
+The recorded-result owner remembers the validated observation checksum for
+each grant and request pair it has seen, including results first seen on
+replay. Each replay still reads the current record. A missing row or changed
+commitment puts this owner in HELD before another submission can start.
+A conflicting caller input leaves an unchanged original available. At the
+observed custody limit, the owner refuses new pairs without evicting earlier
+ones. It keeps no response bodies or proof headers in this comparison.
+
+This comparison lasts for one owner. A new owner relies on the existing V6
+reader for its first observation. The [memory controls](../qualification/recorded-response-provenance.behavior.mjs)
+exercise missing and changed records at the application boundary. They do
+not establish physical persistence or restart behavior.
+
 The [handoff controls](../qualification/purchased-grant-handoff.behavior.mjs)
 run the 106-command sequence through both the existing DP selection and
 the non-DP V3 selection with declared in-memory dependencies. Each expects
