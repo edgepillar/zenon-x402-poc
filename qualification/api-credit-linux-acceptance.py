@@ -551,6 +551,18 @@ def prepare_probe_inputs(data, total_ms):
     return selections, maximum_bytes
 
 
+def begin_launch(report, deadline):
+    started = time.monotonic()
+    require(started < deadline)
+    report["launchEntered"] = True
+    return started
+
+
+def elapsed_since_us(started):
+    # Observations only. Keep all admission decisions on the unrounded clock.
+    return round((time.monotonic() - started) * 1_000_000)
+
+
 def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None, *, refusal=False):
     # Popen.communicate/run timeout helpers are deliberately avoided: run's
     # timeout can kill the child, and communicate accumulates complete output.
@@ -584,8 +596,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             if stage in PROBE_INPUT_CAPS:
                 remaining = int((deadline - time.monotonic()) * 1000)
                 payload = b"".join(probe_payload_parts(stage, payload, remaining))
-            require(time.monotonic() < deadline)
-            report["launchEntered"] = True
+            launch_start = begin_launch(report, deadline)
             child = subprocess.Popen([str(node), *commands[stage]], cwd=repo, env=environment,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      close_fds=True, shell=False)
@@ -643,7 +654,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             remaining = deadline - time.monotonic()
             require(remaining > 0)
             child_exit = child.wait(timeout=remaining)
-            report.update(childExit=child_exit, childObservedLive=False)
+            report.update(childExit=child_exit, childObservedLive=False, launchToExitUs=elapsed_since_us(launch_start))
             require(offset == len(payload) and not report["inputPipeClosedEarly"] and child_exit == 0)
             if stage in ("ledger-before", "ledger-after", "observer-preparation", "payer-setup"):
                 require(matches_sqlite_diagnostics(child.pid, diagnostics, b""))
@@ -846,8 +857,8 @@ class RpcFixtureProcess:
             verify_sources(repo, source_pins)
             require(binary_pin(node) == runtime_pin and time.monotonic() < self.deadline)
             before_launch()
-            self.report["launchEntered"] = True
             fixture_fd, tls_fd = descriptors["rpcFixture"], descriptors["rpcTls"]
+            launch_start = begin_launch(self.report, self.deadline)
             self.child = subprocess.Popen([str(node), RPC_FIXTURE_SERVER,
                 "--fixture-fd", str(fixture_fd), "--fixture-sha256", fixtures["rpcFixture"]["sha256"],
                 "--tls-fd", str(tls_fd), "--tls-sha256", fixtures["rpcTls"]["sha256"]],
@@ -861,7 +872,7 @@ class RpcFixtureProcess:
                 os.set_blocking(fd, False)
                 self.streams[fd] = (name, log)
         self.observe(self.ready, self.deadline, closing=False)
-        self.report["readyMatched"] = True
+        self.report.update(readyMatched=True, launchToReadyUs=elapsed_since_us(launch_start))
 
     def require_running(self):
         require(time.monotonic() < self.deadline and not self.report["controlClosed"]
@@ -1044,7 +1055,7 @@ class ProviderProcess:
             self.readers[label] = dict(stream=stream, cap=cap, size=0, fd=None)
         self.waiting = self.plan["startupReply"]
         bootstrap_ms = remaining_bootstrap_ms(self.bootstrap_ms, self.deadline)
-        self.report["launchEntered"] = True
+        launch_start = begin_launch(self.report, self.deadline)
         self.child = subprocess.Popen([str(self.node), PROVIDER_ENTRY, "--profile-fd", str(profile_fd), "--tls-fd", str(tls_fd),
             "--input-fd", str(control_read), "--output-fd", str(output_write), "--bootstrap-ms", str(bootstrap_ms)],
             cwd=self.repo, env=self.environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -1058,7 +1069,7 @@ class ProviderProcess:
             os.set_blocking(fd, False)
         self.observe(False)
         require(self.report["repliesMatched"] == 1); self.require_running()
-        self.report["startupMatched"] = True
+        self.report.update(startupMatched=True, launchToReadyUs=elapsed_since_us(launch_start))
 
     def require_running(self):
         require(time.monotonic() < self.deadline and self.child is not None
@@ -1165,13 +1176,14 @@ class ProviderProcess:
     def activate(self, window, pause_ms):
         self.require_running()
         require(self.report["repliesMatched"] == 1 and not self.report["activationEntered"] and self.waiting is None and not self.writers)
+        activation_start = time.monotonic()
         self.report["activationEntered"] = True
         self.waiting = self.plan["activationReply"]
         self.writers[self.control_fd] = dict(data=self.plan["activationCommand"], offset=0, label="command",
                                              window=window, pauseMs=pause_ms)
         self.observe(False); self.require_running()
         require(self.report["repliesMatched"] == 2 and self.report["commandsWritten"] == 1)
-        self.report["activationMatched"] = True
+        self.report.update(activationMatched=True, activationUs=elapsed_since_us(activation_start))
 
     def close(self):
         require(self.report.get("activationMatched") is True)
@@ -1482,8 +1494,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
             args += ["--profile-fd", str(profile_fd), "--key-fd", str(key_fd),
                      "--input-fd", str(command_read), "--output-fd", str(output_write)]
         args += ["--bootstrap-ms", str(remaining_bootstrap_ms(bootstrap_ms, deadline))]
-        launch_start = time.monotonic() if receipts is not None else None
-        report["launchEntered"] = True
+        launch_start = begin_launch(report, deadline)
         child = subprocess.Popen(args, cwd=repo, env=environment, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
                                  pass_fds=tuple(child_ends), shell=False)
@@ -1666,6 +1677,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         require(credential is None or report["commandsWritten"] == len(commands))
         remaining = deadline - time.monotonic(); require(remaining > 0)
         report["childExit"] = child.wait(timeout=remaining)
+        report["launchToExitUs"] = elapsed_since_us(launch_start)
         marker = (b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n" if refusal else
                   b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if offer_refusal else
                   b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n")

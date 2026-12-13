@@ -936,6 +936,28 @@ The ordinary version 24 result records the database count, comparison outcomes,
 RPC checkpoint and final transcript counts.
 Metadata at these boundaries cannot prove continuous file identity or crash durability.
 
+### Read individual process times
+
+The private process reports use the parent's monotonic clock and
+round durations to microseconds. Both launch intervals start just
+before process creation, after source and runtime checks.
+
+- `launchToReadyUs` in the RPC and provider reports ends when the
+  expected ready or listening reply matches and the child is still
+  running. The provider's separate `activationUs` starts when the
+  parent queues activation and ends after the complete reply and
+  liveness checks. It excludes observer preparation.
+- `launchToExitUs` in the probe, offer refusal, journal, buyer and
+  recovery reports ends when the normal protocol wait returns. It
+  covers parent scheduling, pipe traffic and waits such as the
+  mandatory pause in the clean buyer run. It excludes later result checks and
+  cleanup. An observed exit can still be late or unsuccessful.
+
+Missing fields mean the corresponding observation was unavailable.
+Read each duration alongside the process status and exit evidence.
+These intervals overlap the run phases below. Do not sum them or
+attribute the whole interval to SDK loading or SQLite.
+
 ### Read the total run time
 
 Both result formats add `runTimingUs` in `result.private.json`. Older
