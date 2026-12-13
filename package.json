@@ -25,6 +25,9 @@
     "preflight:gate-b-reset-epoch-policy": "node src/gate-b-reset-epoch-policy-preflight-cli.js",
     "test": "sh scripts/test-current.sh",
     "test:plan": "npm test -- --plan",
+    "check:baseline": "node --no-addons --no-experimental-sqlite scripts/check-current-api-credit-baseline.mjs",
+    "test:recovery": "python3 -I -S -B scripts/test-linux-data.py --recovery-contracts --with-exchange",
+    "test:linux-data": "python3 -I -S -B scripts/test-linux-data.py --javascript-only",
     "test:historical": "node scripts/run-current-qualification.mjs --historical"
   },
   "dependencies": {
