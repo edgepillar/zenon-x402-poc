@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkPayerReopens } from '../qualification/sqlite-reopen.fixture.mjs';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../src/canonical.js';
@@ -22,6 +23,18 @@ const closeFailed = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CLOSE_FAILED' };
 const ownerBusy = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY' };
 const held = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_API_CREDIT_OWNER_HELD' };
 const fixture = (selection = config) => payerRecoveryFixture(selection);
+
+for (const writable of [false, true]) {
+  test('two V6 reopens retain file identity and track the owner epoch with writable=' + writable, async () => {
+    const { store, trace } = await fixture();
+    const file = () => files.get(config.databasePath);
+    const epoch = file().meta.owner_epoch;
+    checkPayerReopens(store, config, writable, () => writable ? file().inode : structuredClone(file()));
+    assert.deepEqual(trace.filter(Array.isArray), Array(2).fill(['open', config.databasePath, !writable]));
+    assert.equal(trace.filter(op => op === 'close').length, 2);
+    assert.equal(file().meta.owner_epoch, epoch + (writable ? 2 : 0));
+  });
+}
 
 test('V6 history verifies 100 linked responses in one snapshot without per-row lookups', async () => {
   const selection = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };

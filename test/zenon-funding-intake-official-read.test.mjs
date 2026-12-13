@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkIntakeReopens } from '../qualification/sqlite-reopen.fixture.mjs';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 
@@ -265,11 +266,10 @@ test('a refused profile rechecks the original file after closing', () => {
 
 test('empty stopped intake is reported only after closing and rechecking the original file', () => {
   withStoppedDatabase({ officialEmpty: true }, trace => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      assert.throws(() => intake.readExistingZenonFundingIntakeOfficialSnapshot(stoppedConfiguration),
-        { code: 'ZENON_FUNDING_INTAKE_STORE_MISSING' });
-      assert.deepEqual(trace.slice(-3), ['ROLLBACK', 'close', 'isOpen']);
-    }
+    checkIntakeReopens(intake, stoppedConfiguration, () => {
+      if (trace.length) assert.deepEqual(trace.slice(-3), ['ROLLBACK', 'close', 'isOpen']);
+      return structuredClone(file);
+    });
     assert.equal(trace.filter(event => Array.isArray(event)).length, 2);
     assert.equal(trace.filter(event => event === 'close').length, 2);
   });
