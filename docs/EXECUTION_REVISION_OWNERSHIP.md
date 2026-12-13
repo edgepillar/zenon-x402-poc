@@ -76,16 +76,16 @@ or TODOs. Results from other integration files cannot satisfy this count.
 
 Normal writes reuse that atomic CAS and do not add full snapshot reads before
 and after every write. Read-only request lookup is checked on both sides. The
-fixed native owner additionally checks its revision immediately before entering
-the application callback. This reduces redundant metadata reads without using
-a newer revision to repair ambiguity. It is not a measured latency claim.
+owner verifies its revision and then reads the monotonic clock immediately
+before entering the callback. Timer scheduling and the final revision read
+can consume the remaining time before a timer wake runs. At or after the
+deadline the owner skips the callback. With a current revision and successful
+timer cancellation, it records OUTCOME_UNKNOWN with DEADLINE_EXPIRED. A
+failed clock read or uncertain cancellation takes the LOST_CONTROL path.
+A foreign revision retires the owner without a terminal write. The units
+remain held in all three cases.
 
-After arming the timer and confirming the revision, the owner samples the
-monotonic clock again. If scheduling or the final read exhausts the window,
-the service callback does not start. The ledger already records
-`MAY_HAVE_STARTED`, so the owner records `OUTCOME_UNKNOWN` and keeps the
-reservation held. An owner that loses its revision cannot settle the newer
-record. Local tests cover these transitions with a controlled clock and two
+Local tests cover these transitions with a controlled clock and two
 owners sharing one in-memory record. SQLite contention and process timing
 remain unverified by those tests.
 
