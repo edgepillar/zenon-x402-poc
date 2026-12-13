@@ -52,6 +52,23 @@ check('recovery-response-changed-custody-endpoint-cannot-reuse-the-intent',async
 check('recovery-response-missing-local-intent-withholds-local-bytes',async()=>{
  await refuse(local=>{const {dispatchIntent,...rest}=local;return F(rest);});
 });
+check('recovery-response-missing-observation-checksum-withholds-local-bytes',async()=>{
+ await refuse(local=>omitResponse(local,'checksum'));
+});
+check('recovery-response-checksum-mismatch-withholds-local-bytes-despite-matching-cache',async()=>{
+ await refuse(local=>response(local,{checksum:DIGEST}));
+});
+check('recovery-response-stale-checksum-withholds-coordinator-output-and-closes-once',async()=>{
+ const r=await fixture();
+ r.local=response(r.local,{checksum:DIGEST});
+ const before=JSON.stringify(r.model.exportState()),result=await r.coordinate();
+ assert.equal(result.status,'CLOSE_UNKNOWN');
+ assert.equal(result.exitCode,4);
+ assert.equal(r.writes.length,0);
+ assert.deepEqual([r.ownerReads,r.backendReads,r.payerCloseCalls,r.backendCloseCalls,r.channelCloses],[1,1,1,1,1]);
+ assert.deepEqual(r.trace,['backend-open','payer-open','backend-read','payer-close','backend-close']);
+ assert.equal(JSON.stringify(r.model.exportState()),before);
+});
 check('recovery-response-null-local-intent-withholds-local-bytes',async()=>{await refuse(local=>F({...local,dispatchIntent:null}));});
 check('recovery-response-invalid-intent-checksum-withholds-local-bytes',async()=>{await refuse(local=>intent(local,{checksum:DIGEST}));});
 check('recovery-response-valid-foreign-intent-under-the-same-key-is-refused',async()=>{
@@ -99,6 +116,69 @@ check('recovery-response-backend-only-history-does-not-consume-local-intent',asy
  const result=project(F({...r.observation(),local:F(local)}),r.manifest());
  assert.equal(result.resultAvailable,true);assert.equal(result.responseJson,null);assert.equal(result.source,'BACKEND_CACHE');
  assert.equal(result.localReconciliationRequired,true);assert.equal(hooks,0);noAuthority(result);
+});
+function otherPayment(local){
+ const prior=local.original,paymentHash='f'.repeat(64);
+ assert.notEqual(prior.paymentHash,paymentHash);
+ const funding=F({...local.funding,paymentHash});
+ const original=captureOriginalServiceRequestCustody({
+  originalRequestJson:prior.originalRequestJson,originalBodyBase64:prior.originalBodyBase64,serviceResourceUrl:prior.serviceResourceUrl,
+ },{paymentHash,network:funding.network,fundingResourceUrl:funding.fundingResourceUrl});
+ return F({...local,original,funding,dispatchIntent:null,dispatchStatus:'NO_INTENT_RECORDED'});
+}
+for(const missingResponse of [false,true]){
+ check('recovery-payment-pin-required-for-'+(missingResponse?'cache-only':'local-and-cache'),async()=>{
+  const r=await fixture({missingResponse}),v=r.observation(),m=r.manifest(),pins=m.expectedCheckpointPins;
+  assert.equal(pins.binding.paymentHash,v.local.original.paymentHash);
+  assert.equal(project(v,m).resultAvailable,true);
+  const binding=F({...pins.binding,paymentHash:'f'.repeat(64)});
+  assert.notEqual(binding.paymentHash,pins.binding.paymentHash);
+  assert.throws(()=>project(v,F({...m,expectedCheckpointPins:F({...pins,binding})})),/API_CREDIT_RECORDED_RESULT_INSPECTION/);
+  const rest={...m};delete rest.expectedCheckpointPins;
+  assert.throws(()=>project(v,F(rest)),/API_CREDIT_RECORDED_RESULT_INSPECTION/);
+ });
+}
+check('recovery-cache-only-rejects-a-consistent-local-history-for-another-payment',async()=>{
+ const r=await fixture({missingResponse:true}),local=otherPayment(r.local);
+ assert.equal(local.original.originalRequestJson,r.local.original.originalRequestJson);
+ assert.equal(local.funding.paymentHash,local.original.paymentHash);
+ assert.throws(()=>project(F({...r.observation(),local}),r.manifest()),/API_CREDIT_RECORDED_RESULT_INSPECTION/);
+});
+check('recovery-cache-only-requires-the-original-funding-context',async()=>{
+ const r=await fixture({missingResponse:true}),v=r.observation(),m=r.manifest();
+ assert.throws(()=>project(F({...v,local:F({...v.local,funding:null})}),m),/API_CREDIT_RECORDED_RESULT_INSPECTION/);
+ for(const delta of [{paymentHash:'f'.repeat(64)},{network:'different'},{fundingResourceUrl:'https://other.example/funding'}]){
+  const local=F({...r.local,funding:F({...r.local.funding,...delta})});
+  assert.throws(()=>project(F({...v,local}),m),/API_CREDIT_RECORDED_RESULT_INSPECTION/);
+ }
+});
+check('recovery-unknown-backend-cannot-claim-a-match-for-another-payment',async()=>{
+ const r=await fixture({missingResponse:true,backendStatus:'OUTCOME_UNKNOWN'}),m=r.manifest(),v=r.observation();
+ const valid=project(v,m);
+ assert.equal(valid.originalCheckpointPinsMatched,true);assert.equal(valid.resultAvailable,false);
+ assert.throws(()=>project(F({...v,local:otherPayment(v.local)}),m),/API_CREDIT_RECORDED_RESULT_INSPECTION/);
+});
+check('recovery-exact-read-with-another-payment-stops-before-the-backend-and-closes-once',async()=>{
+ const r=await fixture({missingResponse:true}),before=JSON.stringify(r.model.exportState());
+ r.local=otherPayment(r.local);
+ const result=await r.coordinate();
+ assert.equal(result.status,'CLOSE_UNKNOWN');assert.equal(result.exitCode,4);assert.equal(r.writes.length,0);
+ assert.deepEqual([r.checkpointReads,r.localReads,r.backendReads],[1,1,0]);
+ assert.deepEqual(r.trace,['backend-open','payer-open','payer-close','backend-close']);
+ assert.deepEqual([r.payerCloseCalls,r.backendCloseCalls,r.channelCloses],[1,1,1]);
+ assert.equal(JSON.stringify(r.model.exportState()),before);
+});
+check('recovery-pinned-reader-rejects-funding-drift-before-any-backend-read',async()=>{
+ for(const delta of [{paymentHash:'f'.repeat(64)},{network:'different'},{fundingResourceUrl:'https://other.example/funding'}]){
+  const r=await fixture({missingResponse:true}),m=r.manifest(),store=r.ports.openBackend(m),payer=await r.ports.openPayer(m,store);
+  r.local=F({...r.local,funding:F({...r.local.funding,...delta})});
+  try{
+   const read=()=>payer.readOriginalBackendRecoveryState(r.key,r.input.authorizationHeader,m.expectedCheckpointPins);
+   assert.throws(read,{code:'SERVICE_CREDIT_CUSTODIED_BACKEND_RECOVERY_CLIENT_BINDING_CHANGED'});
+   assert.throws(read,{code:'SERVICE_CREDIT_CUSTODIED_BACKEND_RECOVERY_UNAVAILABLE'});
+   assert.deepEqual([r.checkpointReads,r.localReads,r.backendReads],[1,1,0]);
+  }finally{await payer.close();r.ports.closeBackend(store);}
+ }
 });
 check('recovery-response-unknown-backend-does-not-consume-local-response',async()=>{
  const r=await fixture({backendStatus:'OUTCOME_UNKNOWN'}),local={...r.local};let hooks=0;
