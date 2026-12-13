@@ -33,7 +33,7 @@ RECOVERY = {
     "test/funding-spv-commitment-expectations.test.js": 71,
 }
 SUITES = {
-    "acceptance": (40, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
+    "acceptance": (44, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (33, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (48, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "response-provenance": (40, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
@@ -50,6 +50,12 @@ SUITE_FILES = {
 ZERO = ("failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures",
         "sockets", "nonceSearches", "nodeChildren", "actualPrepare")
 REQUIRED = {
+    "acceptance": {
+        "linux-payer-setup-creates-once-and-reopens-empty",
+        "linux-payer-setup-refuses-unbound-input-before-create",
+        "linux-payer-setup-closes-on-read-or-deadline-failure",
+        "linux-payer-setup-withholds-receipt-on-uncertain-close",
+    },
     "response-provenance": {
         "response-provenance-full-grant-replays-every-original-after-rebind-without-new-work",
         "response-provenance-input-conflict-keeps-the-unchanged-original-replay-available",

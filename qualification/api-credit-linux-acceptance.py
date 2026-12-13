@@ -38,6 +38,7 @@ ENTRY = "src/api-credit-cli.js"
 PROVIDER_ENTRY = "src/issued-provider-cli.js"
 ACCEPTANCE_ENTRY = "qualification/api-credit-linux-acceptance.py"
 PREFLIGHT = "qualification/api-credit-linux-acceptance-preflight.mjs"
+PAYER_SETUP = "qualification/api-credit-linux-payer-setup.mjs"
 CONTRACT = "qualification/api-credit-linux-acceptance-contract.mjs"
 SIGNER_CONTRACT = "qualification/api-credit-linux-signer-contract.mjs"
 BUDGET_CONTRACT = "qualification/api-credit-linux-budget-contract.mjs"
@@ -69,7 +70,7 @@ CATALOG_PROFILES = {
 }
 ADMISSION_PATHS = {admission for _, admission in CATALOG_PROFILES.values()}
 REQUIRED_SOURCES = {
-    ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
+    ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, PAYER_SETUP, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
     LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
     OBSERVER_PREPARATION, RPC_FIXTURE_CONTRACT, RPC_FIXTURE_SERVER, OBSERVATION_PRODUCER, OBSERVATION_PRODUCER_CORE,
     "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
@@ -80,6 +81,7 @@ MANIFEST_CAP = 262144
 PREFLIGHT_INPUT_CAP = 16 * 1024 * 1024
 LEDGER_PROBE_INPUT_CAP = 9 * 1024 * 1024
 PROBE_INPUT_CAPS = {
+    "payer-setup": 1024 * 1024,
     "observer-preparation": 2 * 1024 * 1024,
     "service-negatives": 9 * 1024 * 1024,
     "ledger-before": LEDGER_PROBE_INPUT_CAP,
@@ -189,6 +191,10 @@ def check_reserved_siblings(database, *, allow_journal):
 
 def recovery_file_identities(paths):
     payer, _spending, _service, intake, observer = paths
+    return database_identities(paths, (payer, intake, observer))
+
+
+def database_identities(paths, reserved):
     uid = os.getuid()
 
     def private_identity(info):
@@ -202,7 +208,7 @@ def recovery_file_identities(paths):
         for ancestor in reversed(path.parents):
             require(stat.S_ISDIR(ancestor.lstat().st_mode))
         database = private_identity(path.lstat())
-        if path in (payer, intake, observer):
+        if path in reserved:
             check_reserved_siblings(path, allow_journal=True)
         journal_info = optional_lstat(path.with_name(path.name + "-journal"))
         journal = None if journal_info is None else private_identity(journal_info)
@@ -525,6 +531,7 @@ def prepare_probe_inputs(data, total_ms):
     provider = {key: data[key].decode("utf-8") for key in PROVIDER_INPUT}
     ledger = encode_probe_selection(provider)
     selections = {
+        "payer-setup": encode_probe_selection({"runProfile": provider["runProfile"]}),
         "ledger-before": ledger,
         "ledger-after": ledger,
         "service-negatives": encode_probe_selection({**provider, "negativeProfile": data["negativeProfile"].decode("utf-8")}),
@@ -541,7 +548,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
     # timeout can kill the child, and communicate accumulates complete output.
     commands = {"preflight": (PREFLIGHT,), "ledger-before": (LEDGER_PROBE,), "ledger-after": (LEDGER_PROBE,),
                 "service-negatives": (NEGATIVE_PROBE,), "observer-preparation": (OBSERVER_PREPARATION,),
-                SPV_STAGE: (SPV_ENTRY, "--observe")}
+                "payer-setup": (PAYER_SETUP,), SPV_STAGE: (SPV_ENTRY, "--observe")}
     require(stage in commands)
     require((peer is not None) == (stage in ("service-negatives", "observer-preparation")))
     if stage == SPV_STAGE:
@@ -627,7 +634,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             child_exit = child.wait(timeout=remaining)
             report.update(childExit=child_exit, childObservedLive=False)
             require(offset == len(payload) and not report["inputPipeClosedEarly"] and child_exit == 0)
-            if stage in ("ledger-before", "ledger-after", "observer-preparation"):
+            if stage in ("ledger-before", "ledger-after", "observer-preparation", "payer-setup"):
                 require(matches_sqlite_diagnostics(child.pid, diagnostics, b""))
             else:
                 require(not diagnostics)
@@ -1983,6 +1990,27 @@ def main(mark_stage=lambda _stage: None):
         # Only a matching receipt releases the observer reservation.
         observer_budget_ms = 0
 
+    # The buyer opens an existing empty V6 file. Only this fresh candidate
+    # may create it. Recovery and check-only mode never enter this stage.
+    mark_stage("PAYER_SETUP")
+    verify_sources(repo, manifest["sourcePins"])
+    require(binary_pin(node) == expected_node)
+    payer_path = recovery_files[0]
+    check_reserved_siblings(payer_path, allow_journal=False)
+    require(optional_lstat(payer_path) is None)
+    admit_startup("PAYER_SETUP")
+    bounded_stage(node, repo, outdir, probes["payer-setup"], deadline, environment, "payer-setup")
+
+    def payer_identity():
+        return database_identities((payer_path,), (payer_path,))[0]
+
+    prepared_payer = payer_identity()
+    payer_receipt = {"payerSetupVersion": 1, "status": "EMPTY_V6_CREATED",
+                     "runProfileSha256": pin(data["runProfile"])["sha256"],
+                     "databaseDevice": str(prepared_payer[0][0]), "databaseInode": str(prepared_payer[0][1]),
+                     "storeCloseReturned": True, "authority": "NONE", "nativeAcceptance": "NOT_ESTABLISHED"}
+    require(checked(outdir / "payer-setup.stdout.private.json", 4096, True) == canonical_line(payer_receipt))
+
     admit_startup("RPC_FIXTURE")
     rpc = RpcFixtureProcess(outdir, deadline, manifest["fixturePins"]["rpcFixture"], expected_calls)
     tls = bytearray()
@@ -2029,12 +2057,14 @@ def main(mark_stage=lambda _stage: None):
         provider.require_running()
         rpc.require_running()
         admit_startup("BUYER_EXCHANGE")
+        require(payer_identity() == prepared_payer)
         credential.extend(checked(scratch / FILES["credential"], 32, True))
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
         provider.require_running()
         rpc.require_running()
         admit_startup("BUYER_EXCHANGE")
+        require(payer_identity() == prepared_payer)
         finish_phase("startup", time.monotonic())
         run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
                        commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
@@ -2076,6 +2106,7 @@ def main(mark_stage=lambda _stage: None):
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
     finish_phase("providerAndRpcClose", time.monotonic())
     selected_files = recovery_file_identities(recovery_files)
+    require(selected_files[0][0][:2] == prepared_payer[0][:2])
     before = ledger_stage(node, repo, outdir, probes["ledger-before"], deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
     receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
@@ -2098,10 +2129,11 @@ def main(mark_stage=lambda _stage: None):
     require(matched < deadline)
     finish_phase("ledgerAfter", matched)
     mark_stage("RESULT")
-    save(outdir / "result.private.json", {"version": 23 if retained_funding else 22, **spv_observation,
+    save(outdir / "result.private.json", {"version": 25 if retained_funding else 24, **spv_observation,
          "runTimingUs": {**durations, "total": elapsed_us, "remaining": manifest["totalMs"] * 1000 - elapsed_us},
          "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
+         "payerSetupProcesses": 1, "payerInitializedEmpty": True, "payerSetupIdentityMatched": True,
          "recoveryDatabaseCount": len(recovery_files),
          "recoveryFileIdentitiesMatched": True, "recoveryRollbackJournalMetadataMatched": True,
          "applicationProcesses": 3, "publicOfferRefusalProcesses": 1, "publicOfferRefusal": offer_refusal, "preflightProcesses": 1, "ledgerProbeProcesses": 2, "ledgerIntakePayerSpendingAndSignerObservation": after,

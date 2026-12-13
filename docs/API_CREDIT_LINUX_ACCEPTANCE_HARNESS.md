@@ -37,7 +37,7 @@ the target flow. The summary reports the actual platform and runtimes.
 
 | Suite | Minimum passing cases |
 | --- | ---: |
-| Acceptance | 40 |
+| Acceptance | 44 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
 | Buyer response provenance | 40 |
@@ -243,7 +243,23 @@ establish neither certificate trust nor grant issuance.
 
 After pure preflight, the parent first runs the selected public-offer refusal
 attempt described below. Its specific marker, exit and EOF barrier must match
-before the parent runs the existing fixed journal initializer
+before any new payer store can be created.
+
+After the optional retained observation and before RPC startup, one
+[payer setup process](../qualification/api-credit-linux-payer-setup.mjs)
+receives only the selected public RUN profile and its remaining time.
+It creates the absent V6 payer exclusively, checks that it is empty
+and closes it. The parent checks the profile digest, device and inode
+against the closed file. It checks the file and journal metadata again
+before reading the buyer credential and before launching the buyer.
+After the buyer closes, the database must retain that device and inode.
+The setup uses the startup budget. Neither file checks nor recovery can
+initialize a missing payer. An interrupted attempt cannot reuse its files.
+
+The four setup DATA cases use in-memory file and database ports. Native
+creation, process handoff and SQLite reopen remain unverified.
+
+After RPC startup the parent runs the fixed journal initializer
 with inherited profile/output FIFOs. The exact INITIALIZED response, EOF, zero
 exit and existing clean CLI marker must match before provider startup. The
 provider RUN child receives only its fixed profile/TLS/control/output
@@ -679,7 +695,7 @@ stable metadata of the five original SQLite files and any rollback journals.
 Those observations must match immediately before and after keyless recovery
 and after the second ledger probe. WAL and SHM files are outside the selected
 DELETE journal profile. The parent opens no database for these observations.
-The ordinary version 22 result records the database count, comparison outcomes,
+The ordinary version 24 result records the database count, comparison outcomes,
 RPC checkpoint and final transcript counts.
 Metadata at these boundaries cannot prove continuous file identity or crash durability.
 
@@ -692,7 +708,7 @@ the last successful comparison of the ledgers and file identities.
 
 | Interval | Includes |
 | --- | --- |
-| `startup` | Output reservation, preflight, public offer refusal, optional retained observation and startup through buyer admission |
+| `startup` | Output reservation, preflight, public offer refusal, optional retained observation, empty payer setup and startup through buyer admission |
 | `buyerExchange` | Buyer launch through exit and receipt checks, including activation, both batches, pause and replay |
 | `serviceRefusals` | Selection checks, three refusal observations and their validation |
 | `providerAndRpcClose` | Provider and RPC shutdown, disposal and provider exit checks |
@@ -1018,7 +1034,7 @@ the submitted bytes, including their final newline, releases the reservation.
 The runner checks time and capacity again before starting RPC. A mismatch
 stops the run before RPC, provider startup or buyer credential access.
 
-The retained variant adds `fundingSpvObservation` to a version-23 result.
+The retained variant adds `fundingSpvObservation` to a version-25 result.
 A matching receipt has `authority: "NONE"`. Provider activation, grant
 accounting and recovery checks remain required. The combined profile has
 no native acceptance evidence.
@@ -1115,8 +1131,8 @@ ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
 modules, the shared module source guard, and the service command codec. Pin
 the fixed preflight, provider, ledger, spending, and signer contracts and
 probes, the negative and offer-refusal modules, the RPC fixture contract and server,
-the observer preparation entry
-and observation producer and its shared core, and every source and package
+the payer setup and observer preparation entries,
+the observation producer and its shared core, and every source and package
 row in both catalogs, plus `package-lock.json`. The runner uses catalog rows from the bytes it just
 verified. Before launching Node it also checks each catalog's path, byte
 count and SHA-256 against its own CLI admission module. Each catalog must
@@ -1204,7 +1220,7 @@ The provider and journal setup must agree on the journal path and device
 selection must match the spending profile.
 
 Bootstrap is 1-60000 ms. One total deadline of at most 120,000 ms
-spans output creation, preflight, the RPC fixture lifetime, journal initialization,
+spans output creation, preflight, payer setup, the RPC fixture lifetime, journal initialization,
 provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider
@@ -1214,7 +1230,8 @@ ledger probes reuse the same ten input strings. The service-negative probe
 adds the negative profile. Observer preparation receives only the provider
 profile, activation and observer preparation. The file check reports
 `maximumProbePayloadBytes` for each stage, including JSON escaping and the
-longest possible opening allowance. Observer preparation permits 2 MiB.
+longest possible opening allowance. Payer setup permits 1 MiB including
+the single RUN profile. Observer preparation permits 2 MiB.
 Each ledger probe and the service-negative probe permit 9 MiB.
 
 The parent computes the remaining opening allowance after reserving
@@ -1367,8 +1384,10 @@ proof mutations, provider close and both whole-original persisted probes remain
 required. The service-negative child receives the same eleven V6 text inputs
 and its own V6 selection digest; the new V7 digest cannot replace that binding.
 There are three buyer CLI processes overall (refusal, positive RUN and keyless
-history), one provider, one journal initializer, one preflight, one service
-negative probe and two ledger probes. The same total deadline remains.
+history), one provider, one payer setup, one journal initializer, one preflight,
+one RPC fixture, one observer preparation, one service negative probe and
+two ledger probes. The retained variant adds a funding observation.
+The same total deadline remains.
 
 This is an additional fixed acceptance case, not a product retry or automatic
 repair of an unknown operation. Native execution remains disabled. The marker
