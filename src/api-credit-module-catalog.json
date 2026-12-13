@@ -3501,8 +3501,8 @@
     },
     {
       "path": "src/zenon/sdk105-spending-bounded-client.js",
-      "bytes": 9008,
-      "sha256": "1187f735240983212c3cfb53219e402894bfe51ae9cb1d276a8fd711f1124575",
+      "bytes": 9625,
+      "sha256": "16d8b385dde0e3771019716b587db0126728a6944fbaa05e07fc34d56a7be44a",
       "format": "module"
     },
     {

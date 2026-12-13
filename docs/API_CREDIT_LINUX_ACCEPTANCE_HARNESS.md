@@ -45,7 +45,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Recorded result inspection | 48 |
 | Paired payer and provider history | 7 |
 | Buyer response provenance | 40 |
-| Budget | 29 |
+| Budget | 44 |
 | Signer history | 37 |
 | Provider | 39 |
 | Service negatives | 36 |
@@ -967,6 +967,22 @@ The journal confirms its budget bytes on inspection. In these probes the
 journal reads the already captured bytes from a memory port. This adds no
 file reads or owner guards to the probe. A live journal instead confirms
 the bytes through its own backend and stops on a stale observation.
+
+The single-original buyer checks its reservation again immediately before
+entering each funding commit and submit callback. Each check adds one
+budget load. It compares the full journal with the owner's last confirmed
+bytes and requires one unresolved original. A peer can record the first
+payment as spent and reserve another, leaving the count unchanged. The
+byte comparison catches that change. A missing or unreadable record, a
+changed journal or a day before the reservation stops the call. The buyer
+leaves the stored record intact.
+
+The [admission cases](../qualification/original-funding-spending-admission.cases.mjs)
+use a shared memory backend and declared child callbacks. They check both
+entry points, a close during a read and a peer update during submission.
+The pre-call read does not lock the journal across the callback. The final
+compare-and-swap still rejects a conflicting update after entry. Service
+requests do not repeat these two funding checks.
 
 Both probes require spending revision 2. The buyer reserves the original
 once and records SPENT when funding returns BOUND. A recovery through
