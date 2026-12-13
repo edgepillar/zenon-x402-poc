@@ -56,15 +56,45 @@ const fixturePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   }
 `);
 export const { files, databasePort } = await import(fixturePortUrl);
+// Count only fixed digest domains in this store and its custody module. The actual
+// hash consumes every byte. No header or payload text enters the counters.
+const countingHashUrl = 'data:text/javascript,' + encodeURIComponent(`
+  import { createHash as hash } from 'node:crypto';
+  export const counts = { challenge: 0, payment: 0, policy: 0, original: 0, intent: 0, response: 0 };
+  export function createHash(...args) {
+    const h = hash(...args);
+    const update = h.update;
+    h.update = function (domain, ...rest) {
+      if (domain === 'zenon-x402:payer-recovery-challenge-v1') counts.challenge++;
+      if (domain === 'zenon-x402:payer-recovery-payment-v1') counts.payment++;
+      if (domain === 'zenon-x402:dispatch-intent-policy-v1') counts.policy++;
+      if (domain === 'zenon-x402:original-service-request-custody-v1') counts.original++;
+      if (domain === 'zenon-x402:original-dispatch-intent-v1') counts.intent++;
+      if (domain === 'zenon-x402:original-response-observation-v1') counts.response++;
+      return update.call(this, domain, ...rest);
+    };
+    return h;
+  }
+`);
 let fixtureNumber = 0;
 
-export async function payerRecoveryFixture(selection) {
+export async function payerRecoveryFixture(selection, { countDigests = false } = {}) {
   files.clear();
   databasePort.root = selection.allowedRoot;
   const storeUrl = new URL(storeLocation);
   storeUrl.searchParams.set('fixture', ++fixtureNumber);
+  const custodyPath = './service-credit-original-request-custody-contract.js';
+  const custodyUrl = new URL(custodyPath, storeUrl);
+  custodyUrl.search = storeUrl.search;
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (countDigests && context.parentURL === storeUrl.href && specifier === custodyPath) {
+        return { url: custodyUrl.href, shortCircuit: true };
+      }
+      if (countDigests && specifier === 'node:crypto'
+          && (context.parentURL === storeUrl.href || context.parentURL === custodyUrl.href)) {
+        return { url: countingHashUrl, shortCircuit: true };
+      }
       if (context.parentURL === storeUrl.href && ['node:sqlite', 'node:fs'].includes(specifier)) {
         return { url: fixturePortUrl, shortCircuit: true };
       }
@@ -179,6 +209,7 @@ export async function payerRecoveryFixture(selection) {
   trace.length = 0;
   return {
     store, storeUrl,
+    counts: countDigests ? (await import(countingHashUrl)).counts : null,
     create: store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
     readOnly: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
     readFunding: store.readZenonFundingPayerFundingSnapshotV6,
