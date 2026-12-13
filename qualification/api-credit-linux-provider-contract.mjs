@@ -1,7 +1,7 @@
 // Pure provider/buyer fixture binding. No provider process, key, file or RPC.
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
@@ -136,10 +136,41 @@ export function requireLinuxCleanRunLimits(buyer, provider) {
   if (limits.maxRequestStarts < 109 || limits.maxConnectionStarts < 109) fail();
 }
 
+// Mirror the name checks in fixture_paths before preparing the 100 requests.
+// Only the runner can establish that these directories exist and are private.
+function requireCleanStorageLayout(buyer, provider, transactionHash) {
+  if (typeof transactionHash !== 'string' || !/^[a-f0-9]{64}$/u.test(transactionHash)) fail('PROVIDER_STORAGE');
+  const payer = buyer.configuration.storeOptions.databasePath;
+  const spending = buyer.spendingFile.storageProfile.databasePath;
+  const intake = provider.intakeStore.databasePath;
+  const observerRoot = provider.funding.observerRoot;
+  const observer = join(observerRoot, 'funding-observer-' + transactionHash + '.sqlite');
+  const databases = [payer, spending, provider.serviceStore.databasePath, intake, observer];
+  const planned = [...databases, provider.journal.directory];
+  const names = databases.flatMap(file => ['', '-journal', '-wal', '-shm'].map(suffix => file + suffix));
+  names.push(provider.journal.directory);
+
+  // All parents must already exist, while every planned name must be absent.
+  // Three owners also reserve all siblings beginning with their name and '-'.
+  if (new Set(names).size !== names.length
+      || names.some(name => planned.some(path => path.startsWith(name + '/')))
+      || [payer, intake, observer].some(file => planned.some(path => path.startsWith(file + '-')))) {
+    fail('PROVIDER_STORAGE');
+  }
+  // Spending has exclusive use of its parent. Neither initially empty
+  // directory can contain a required subdirectory at launch.
+  const roots = planned.map(path => dirname(path));
+  const spendingRoot = buyer.spendingFile.allowedRoot;
+  if (roots.includes('/') || roots.filter(root => root === spendingRoot).length !== 1
+      || roots.some(root => root.startsWith(spendingRoot + '/') || root.startsWith(observerRoot + '/'))) {
+    fail('PROVIDER_STORAGE');
+  }
+}
+
 // Compact selections have no recovery proof or manifest yet. The same
 // provider must later fit decodeApiCreditRecoveryInspectionProfile. Leave
 // the full selection on that independent product decoder.
-function selectCompactProvider(providerProfile, buyer) {
+function selectCompactProvider(providerProfile, buyer, transactionHash) {
   const prepared = decodeIssuedProviderOperatorBootstrap(providerProfile);
   const provider = requireCleanProvider(prepared);
   const origin = requireProviderPurchase(provider, buyer);
@@ -152,6 +183,15 @@ function selectCompactProvider(providerProfile, buyer) {
         store.databasePath === databasePath + suffix || databasePath === store.databasePath + suffix)) {
     fail('RECOVERY_STORAGE');
   }
+  requireCleanStorageLayout(buyer, provider, transactionHash);
+  // No setup profile yet. Check that even the smallest operation budget
+  // can encode the selected journal and device under the setup contract.
+  try {
+    decodeIssuedProviderJournalSetup(canonicalJson({
+      providerJournalSetupVersion: 1, journal: provider.journal,
+      expectedDevice: buyer.spendingFile.filePolicy.expectedDevice, operationBudgetMs: 1,
+    }));
+  } catch { fail('PROVIDER_JOURNAL'); }
   requireLinuxCleanRunLimits(buyer, provider);
   if (!providerControlFits(projectedControlFrames(), prepared.channelLimits)) fail('PROVIDER_CONTROL_LIMITS');
   return { provider, origin };
@@ -160,7 +200,7 @@ function selectCompactProvider(providerProfile, buyer) {
 export function captureLinuxGrantSelection(input) {
   if (arguments.length !== 1) fail();
   const { buyer, providerProfile, originalFunding, inclusion } = captureApiCreditLinuxGrantInputs(input);
-  const { provider, origin } = selectCompactProvider(providerProfile, buyer);
+  const { provider, origin } = selectCompactProvider(providerProfile, buyer, inclusion.transactionHash);
   // Minimum query size with a one-character ID and no proof bytes yet.
   // RPC preparation checks the actual grant query and funding headers.
   const query = canonicalJson({ queryVersion: 1, requestId: 'a', originalFunding });
@@ -176,7 +216,7 @@ export function captureLinuxGrantSelection(input) {
 export function captureLinuxRpcSelection(input) {
   if (arguments.length !== 1) fail();
   const { buyer, providerProfile, commands, inclusion, rpcCycle } = captureApiCreditLinuxRpcInputs(input);
-  const { provider, origin } = selectCompactProvider(providerProfile, buyer);
+  const { provider, origin } = selectCompactProvider(providerProfile, buyer, inclusion.transactionHash);
   if (!fundingWireFits(commands, origin, provider.transport.limits)) fail('PROVIDER_WIRE_LIMITS');
   return F({ buyer, provider, commands, inclusion, rpcCycle });
 }
@@ -211,15 +251,16 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     const expectedExecution = F({ generationId: generation.generationId, selectedDurationMs: provider.service.selectedDurationMs });
     const limits={};for(const name of ['busyTimeoutMs','maxStateBytes','maxOffers','maxGrants','maxRequests'])limits[name]=provider.serviceStore[name];
     same({databasePath:provider.serviceStore.databasePath,limits},ledger.backendOptions);
-    if(provider.serviceStore.allowedRoot!==ledger.allowedRoot||provider.intakeStore.databasePath===run.configuration.storeOptions.databasePath
-        ||provider.intakeStore.databasePath===signed.spendingFile.storageProfile.databasePath)fail();
+    if(provider.serviceStore.allowedRoot!==ledger.allowedRoot)fail();
+    stage='PROVIDER_STORAGE';
+    const hashValue=commands[1].input.expectedPins.binding.paymentHash;
+    requireCleanStorageLayout(run, provider, hashValue);
     stage='PROVIDER_JOURNAL';
     const journal=decodeIssuedProviderJournalSetup(c.providerJournalProfile);same(journal.journal,provider.journal);
     if(journal.expectedDevice!==signed.spendingFile.filePolicy.expectedDevice)fail();
     stage='PROVIDER_ACTIVATION';
     const activation=decodeIssuedProviderControlCommand(c.providerActivation,'FRESH',1024);
     if(activation.id!=='acceptance-activate'||activation.operation!=='ACTIVATE')fail();
-    const hashValue=commands[1].input.expectedPins.binding.paymentHash;
     const grantId=commands[3].input.selectedGrantId;
     if(activation.argument.observerFileName!=='funding-observer-'+hashValue+'.sqlite')fail();
     const { serializedCheckpoint, expectedPins } = commands[3].input.originalPayment;
