@@ -1922,6 +1922,120 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(ports.report["repliesMatched"], 0)
         self.assertEqual(ports.report["status"], "UNKNOWN")
 
+    def test_first_reply_byte_requires_complete_bootstrap_and_command(self):
+        for channel, data in (("profile", PROFILE), ("credential", CREDENTIAL), ("command", b"cmd\n")):
+            with self.subTest(channel=channel):
+                inputs = [("profile", PROFILE), ("credential", CREDENTIAL), ("command", b"cmd\n")]
+                inputs.remove((channel, data))
+                ports = Transcript([*inputs, (channel, data[:-1]), ("output", b"r"), (channel, data[-1:]),
+                                    ("output", b"eply\n"), ("command", CLOSE_COMMAND), *closed_streams()])
+                with self.assertRaises(ValueError):
+                    ports.exchange(self.harness, [b"cmd\n", CLOSE_COMMAND], [b"reply\n"])
+                self.assertEqual(ports.steps[0], (channel, data[-1:]))
+                self.assertEqual(ports.files["run.output.private.bin"], b"r")
+                self.assertEqual((ports.report["status"], ports.report["repliesMatched"]), ("UNKNOWN", 0))
+                self.assertFalse(ports.open_fds)
+
+    def test_keyless_reply_cannot_start_before_profile_eof(self):
+        for phase, marker in (("recovery", CLOSED), ("provider-journal", b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n")):
+            with self.subTest(phase=phase):
+                ports = Transcript([("profile", PROFILE[:-1]), ("output", b"r"), ("profile", PROFILE[-1:]),
+                                    ("output", b"eady\n"), *closed_streams(marker)])
+                with self.assertRaises(ValueError):
+                    ports.exchange(self.harness, [], [b"ready\n"], phase=phase, credential=None)
+                self.assertEqual(ports.steps[0], ("profile", PROFILE[-1:]))
+                self.assertEqual(ports.report["repliesMatched"], 0)
+
+    def test_funding_reply_with_handoff_prefix_cannot_prepare_or_activate(self):
+        ports, commands, replies = dialogue(4, activate=True)
+        steps = list(ports.steps)
+        start = steps.index(("output", replies[2][:-1]))
+        steps[start:start + 2] = [("output", replies[2] + replies[3][:1])]
+        steps[steps.index(("output", replies[3][:-1]))] = ("output", replies[3][1:-1])
+        ports.steps = deque(steps)
+        with self.assertRaises(ValueError):
+            ports.exchange(self.harness, commands, replies, activate=True)
+        self.assertEqual((ports.observer_preparations, ports.activations), (0, 0))
+        self.assertEqual((ports.report["commandsWritten"], ports.report["repliesMatched"]), (3, 2))
+        self.assertEqual(ports.files["run.output.private.bin"], b"".join(replies[:3]) + replies[3][:1])
+
+    def test_control_eof_cannot_authorize_unanswered_close(self):
+        ports = Transcript([("profile", PROFILE), ("credential", CREDENTIAL), ("command", b"cmd\n"),
+                            ("output", b"reply\n"), ("output", b""), ("command", CLOSE_COMMAND),
+                            *closed_streams()[1:]])
+        with self.assertRaises(ValueError):
+            ports.exchange(self.harness, [b"cmd\n", CLOSE_COMMAND], [b"reply\n"])
+        self.assertEqual(ports.steps[0], ("command", CLOSE_COMMAND))
+        self.assertEqual(ports.report["commandsWritten"], 1)
+
+    def test_already_readable_reply_precedes_simultaneous_write_readiness(self):
+        ports = Transcript([("profile", PROFILE), ("credential", CREDENTIAL), ("output", b"reply\n")])
+        select = ports.select
+
+        def write_listed_first(timeout):
+            ready = select(timeout)
+            if ports.steps[0][0] == "output":
+                fd, events = ports.channels["command"]
+                ready.insert(0, (ports.registered[fd], events))
+            return ready
+
+        with patch.object(ports, "select", side_effect=write_listed_first), self.assertRaises(ValueError):
+            ports.exchange(self.harness, [b"cmd\n", CLOSE_COMMAND], [b"reply\n"])
+        self.assertEqual(ports.files["run.output.private.bin"], b"reply\n")
+        self.assertEqual(ports.report["commandsWritten"], 0)
+
+    def test_ready_provider_refusal_precedes_buyer_funding_reply(self):
+        ports, commands, replies = dialogue(4, activate=True)
+        peer = Mock()
+        peer.pump_read.side_effect = ValueError("provider stopped")
+        select = ports.select
+
+        def buyer_listed_first(timeout):
+            ready = select(timeout)
+            if ports.steps[0] == ("output", b"\n") and ports.steps[1][0] == "prepare-observer":
+                ready.append((SimpleNamespace(fd=102, data=peer), EVENT_READ))
+            return ready
+
+        with patch.object(ports, "select", side_effect=buyer_listed_first), ports.patched_ports(self.harness):
+            with self.assertRaisesRegex(ValueError, "provider stopped"):
+                self.harness("node", Path("."), Path("."), "run", PROFILE, CREDENTIAL, commands, replies,
+                             100, 5, {}, peer, None, ports.prepare_observer, FUNDING_WINDOW, 125)
+        self.assertEqual((ports.report["repliesMatched"], ports.observer_preparations), (2, 0))
+        peer.activate.assert_not_called()
+
+    def test_provider_first_byte_requires_startup_and_operation_writes(self):
+        provider_type = self.harness.__globals__["ProviderProcess"]
+        plan = dict(startupReply=b"started\n", activationCommand=b"activate\n", activationReply=b"activated\n",
+                    closeCommand=b"close\n", closeReply=b"closed\n")
+        for at, (channel, data, reply) in enumerate((
+                ("tls", b"test", plan["startupReply"]),
+                ("command", plan["activationCommand"], plan["activationReply"]),
+                ("command", plan["closeCommand"], plan["closeReply"]))):
+            with self.subTest(at=at):
+                steps = [("profile", PROFILE)]
+                if at >= 1:
+                    steps += [("tls", b"test"), ("output", b"sta"), ("output", b"rted\n")]
+                if at >= 2:
+                    steps += [("command", plan["activationCommand"]), ("output", plan["activationReply"])]
+                ports = Transcript([*steps, (channel, data[:-1]), ("output", reply[:1]),
+                                    (channel, data[-1:]), ("output", reply[1:]),
+                                    *closed_streams(b"ISSUED_PROVIDER_CLOSED\n")])
+                provider = provider_type("node", Path("."), Path("."), plan, 100, 5, {})
+                with ports.patched_ports(provider.start):
+                    try:
+                        with self.assertRaises(ValueError):
+                            provider.start(PROFILE, b"test")
+                            if at >= 1:
+                                provider.activate(FUNDING_WINDOW, 1050)
+                            if at >= 2:
+                                provider.close()
+                    finally:
+                        provider.dispose()
+                self.assertEqual(ports.steps[0], (channel, data[-1:]))
+                self.assertEqual((ports.report["status"], ports.report["repliesMatched"]), ("UNKNOWN", at))
+                self.assertTrue(ports.files["provider.output.private.bin"].endswith(reply[:1]))
+                self.assertFalse(ports.open_fds)
+
     def test_broken_bootstrap_keeps_diagnostics_even_when_exit_matches(self):
         for phase, credential, channel, code, marker in (
             ("run", CREDENTIAL, "profile", 4, b"API_CREDIT_OPERATOR_BOOTSTRAP_REFUSED\n"),
