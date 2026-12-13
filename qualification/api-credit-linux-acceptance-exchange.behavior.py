@@ -100,8 +100,17 @@ class Transcript:
         assert fd not in self.registered
         self.registered[fd] = SimpleNamespace(fd=fd, events=events, data=data)
 
-    def select(self, _timeout):
-        name, _payload = self.steps[0]
+    def select(self, timeout):
+        name, payload = self.steps[0]
+        if name == "service-pause":
+            fd, _ = self.channels["command"]
+            assert fd not in self.registered and timeout > 0
+            elapsed = min(timeout, payload - self.now)
+            self.now += elapsed
+            self.wall_ms += round(elapsed * 1000)
+            if self.now >= payload:
+                self.steps.popleft()
+            return []
         fd, events = self.channels[name]
         key = self.registered[fd]
         assert key.events == events
@@ -122,7 +131,8 @@ class Transcript:
         assert len(payload) <= limit
         return payload
 
-    def activate(self):
+    def activate(self, window, pause_ms):
+        assert window == FUNDING_WINDOW and pause_ms in (0, 1050)
         assert self.steps.popleft() == ("activate", b"")
         self.activations += 1
 
@@ -376,6 +386,33 @@ class ExchangeTests(unittest.TestCase):
                 self.assertFalse(report["outputEOF"])
                 self.assertTrue(report["childObservedLive"])
 
+    def test_provider_rechecks_purchase_time_between_activation_fragments(self):
+        provider_type = self.harness.__globals__["ProviderProcess"]
+        plan = {"activationCommand": b"activate\n", "activationReply": b"ready\n"}
+        provider = provider_type("node", Path("."), Path("."), plan, 100, 5, {})
+        provider.child = SimpleNamespace(poll=lambda: None)
+        provider.control_fd = 7
+        provider.report["repliesMatched"] = 1
+        ready = Mock()
+        key = SimpleNamespace(fd=provider.control_fd)
+        ready.get_map.return_value = {key.fd: key}
+        ready.select.return_value = [(key, EVENT_WRITE)]
+        cutoff = FUNDING_WINDOW["purchaseExpiresAtMs"] - 1050
+        clock = SimpleNamespace(monotonic=lambda: 0, time_ns=Mock(side_effect=[(cutoff - 1) * 1000000, cutoff * 1000000]))
+        write = Mock(return_value=3)
+        with patch.dict(provider.observe.__globals__, {
+            "selectors": SimpleNamespace(DefaultSelector=lambda: ready, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
+            "time": clock, "os": SimpleNamespace(write=write),
+        }), self.assertRaises(ValueError):
+            provider.activate(FUNDING_WINDOW, 1050)
+        write.assert_called_once()
+        self.assertEqual(provider.report["commandsWritten"], 0)
+        self.assertEqual(provider.report["serviceWindowRefusal"], dict(
+            stage="ACTIVATE", frameBytesWritten=3, requiredPauseMs=1050,
+            purchaseTimeRefused=True, deadlineRefused=False))
+        self.assertEqual(provider.report["status"], "UNKNOWN")
+        ready.close.assert_called_once()
+
     def test_provider_accepts_a_reply_only_after_a_complete_log_write(self):
         provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
         reply = b"declared startup\n"
@@ -524,6 +561,9 @@ class ExchangeTests(unittest.TestCase):
         short_purchase = {**window, "purchaseExpiresAtMs": 1000225}
         self.assertTrue(covers_budget(short_purchase, 1000099, 125))
         self.assertFalse(covers_budget(short_purchase, 1000100, 125))
+        with_pause = {**window, "purchaseExpiresAtMs": 1001275}
+        self.assertTrue(covers_budget(with_pause, 1000099, 125, 1050))
+        self.assertFalse(covers_budget(with_pause, 1000100, 125, 1050))
         with self.assertRaises(ValueError):
             capture({**window, "issuedAtSeconds": True})
 
@@ -566,8 +606,33 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(ports.activations, 0)
         self.assertEqual(ports.report["commandsWritten"], 3)
         self.assertEqual(ports.report["repliesMatched"], 3)
-        self.assertTrue(ports.report["purchaseExpiredBeforeActivation"])
+        self.assertTrue(ports.report["serviceWindowRefusal"]["purchaseTimeRefused"])
+        self.assertEqual(ports.report["serviceWindowRefusal"]["stage"], "ACTIVATE")
         self.assertEqual(ports.report["status"], "UNKNOWN")
+
+
+    def test_expired_purchase_stops_each_handoff_write_after_activation(self):
+        for written in (0, 3):
+            with self.subTest(written=written):
+                ports, commands, expected = dialogue(4, activate=True)
+                select = ports.select
+                fragment = commands[3][written:] if written else commands[3][:3]
+
+                def expire_on_ready(timeout):
+                    ready = select(timeout)
+                    if ports.activations and ports.steps[0] == ("command", fragment):
+                        ports.wall_ms = FUNDING_WINDOW["purchaseExpiresAtMs"]
+                    return ready
+
+                with patch.object(ports, "select", side_effect=expire_on_ready), self.assertRaises(ValueError):
+                    ports.exchange(self.harness, commands, expected, activate=True)
+                self.assertEqual(ports.steps[0], ("command", fragment))
+                self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertEqual(ports.report["commandsWritten"], 3)
+                self.assertEqual(ports.report["repliesMatched"], 3)
+                self.assertTrue(ports.report["providerActivationMatchedBeforeHandoff"])
+                self.assertEqual(ports.report["serviceWindowRefusal"]["frameBytesWritten"], written)
+                self.assertFalse(ports.open_fds)
 
     def test_unknown_observer_preparation_stops_at_the_bound_reply(self):
         ports, commands, expected = dialogue(4, activate=True)
@@ -694,9 +759,14 @@ class ExchangeTests(unittest.TestCase):
         replies = expected[:4] + [line.replace(placeholder, code)
                                    for line, code in zip(expected[4:], [*codes, codes[0]], strict=True)]
 
-        def exchange_with(replies):
+        pause_before = 54
+        pause_seconds = self.harness.__globals__["BUYER_SERVICE_PAUSE_SECONDS"]
+
+        def exchange_with(replies, during_pause=None):
             steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
             for index, (command, reply) in enumerate(zip(commands[:-1], replies, strict=True)):
+                if index == pause_before:
+                    steps.extend(during_pause if during_pause is not None else [("service-pause", pause_seconds)])
                 steps.extend((("command", command), ("output", reply)))
                 if index == 2:
                     steps.extend((("prepare-observer", b""), ("activate", b"")))
@@ -711,6 +781,47 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(report["commandsWritten"], 106)
         self.assertEqual(report["repliesMatched"], 105)
         self.assertEqual(received, codes)
+        self.assertTrue(report["serviceAdmissionPauseEntered"])
+        self.assertTrue(report["serviceAdmissionPauseMatched"])
+        self.assertEqual(ports.now, 1.05)
+
+        # The second batch and replay must not reserve the pause a second time.
+        ports, received = exchange_with(replies)
+        activate = ports.activate
+
+        def late_activation(window, pause_ms):
+            activate(window, pause_ms)
+            ports.wall_ms = window["purchaseExpiresAtMs"] - pause_ms - 1
+
+        with patch.object(ports, "activate", side_effect=late_activation):
+            report = ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+        self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
+        self.assertEqual(ports.wall_ms, FUNDING_WINDOW["purchaseExpiresAtMs"] - 1)
+        self.assertEqual(received, codes)
+
+        for index in (3, 4, pause_before - 1):
+            for clock, cutoff in (("now", 3.95), ("wall_ms", FUNDING_WINDOW["purchaseExpiresAtMs"] - 1050)):
+                with self.subTest(before_pause=index, clock=clock):
+                    ports, received = exchange_with(replies)
+                    select = ports.select
+
+                    def consume_required_pause(timeout):
+                        ready = select(timeout)
+                        if ports.steps[0] == ("command", commands[index]):
+                            setattr(ports, clock, cutoff)
+                        return ready
+
+                    with patch.object(ports, "select", side_effect=consume_required_pause), self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+                    self.assertEqual(ports.report["commandsWritten"], index)
+                    self.assertEqual(ports.report["repliesMatched"], index)
+                    self.assertEqual(ports.steps[0], ("command", commands[index]))
+                    self.assertEqual(ports.report["serviceWindowRefusal"], dict(
+                        stage="HANDOFF" if index == 3 else "SERVICE", frameBytesWritten=0, requiredPauseMs=1050,
+                        purchaseTimeRefused=clock == "wall_ms", deadlineRefused=clock == "now"))
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                    self.assertFalse(ports.open_fds)
+
         for index, changed in (
             (4, expected[4]),
             (4, replies[4].replace(codes[0], codes[1], 1)),
@@ -727,6 +838,29 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(ports.report["repliesMatched"], index)
                 self.assertEqual(ports.report["commandsWritten"], index + 1)
                 self.assertEqual(ports.report["status"], "UNKNOWN")
+
+        for reason in ("deadline", "expired grant", "buyer output EOF"):
+            with self.subTest(pause_refusal=reason):
+                during_pause = [("output", b"")] if reason == "buyer output EOF" else None
+                ports, received = exchange_with(replies, during_pause)
+                select = ports.select
+
+                def select_at_boundary(timeout):
+                    ready = select(timeout)
+                    if reason == "deadline" and ports.steps[0] == ("output", replies[pause_before - 1]):
+                        ports.now = 4.5
+                    if reason == "expired grant" and ports.steps[0] == ("service-pause", pause_seconds):
+                        ports.wall_ms = FUNDING_WINDOW["purchaseExpiresAtMs"]
+                    return ready
+
+                with patch.object(ports, "select", side_effect=select_at_boundary), self.assertRaises(ValueError):
+                    ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+                self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertTrue(ports.report["serviceAdmissionPauseEntered"])
+                self.assertFalse(ports.report["serviceAdmissionPauseMatched"])
+                self.assertEqual(ports.report["commandsWritten"], pause_before)
+                self.assertEqual(ports.report["repliesMatched"], pause_before)
+                self.assertEqual(received, codes[:50])
 
     def test_keyless_recorded_result_needs_no_command(self):
         reply = b"recorded\n"
