@@ -48,7 +48,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Signer history | 37 |
 | Provider | 39 |
 | Service negatives | 36 |
-| Public offer refusal | 27 |
+| Public offer refusal | 28 |
 | Simulated exchange | 90 |
 
 A zero exit and a matching receipt are required for every suite. Each

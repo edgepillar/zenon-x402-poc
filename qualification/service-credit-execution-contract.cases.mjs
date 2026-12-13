@@ -272,7 +272,13 @@ test('history validation rejects misplaced or repeated keys and equal-size field
   assert.notEqual(duplicate.execution.executionId, rows[0].executionId);
   assert.deepEqual(rows.map(row => row.request.grantId), ['g', 'g', 'g.1']);
   assert.equal(JSON.stringify(hydrateServiceCreditExecutionContract(JSON.parse(original))), original);
+  let slotReads = 0;
   for (const mutate of [
+    entries => { delete entries[1]; },
+    entries => { Object.defineProperty(entries, '1', { enumerable: false }); },
+    entries => { Object.defineProperty(entries, '1', {
+      enumerable: true, get() { slotReads += 1; return rows[1]; },
+    }); },
     entries => { entries.reverse(); },
     entries => { entries[1] = duplicate.execution; },
     entries => { entries[1] = entries[0]; },
@@ -285,6 +291,7 @@ test('history validation rejects misplaced or repeated keys and equal-size field
     mutate(restored.executions);
     errorCode(() => hydrateServiceCreditExecutionContract(restored), 'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_STATE');
   }
+  assert.equal(slotReads, 0);
 });
 
 test('generation and execution identities are deterministic and domain separated', () => {
@@ -566,6 +573,11 @@ test('recovery at capacity preserves the original outcome for each grant sharing
 
   const restored = hydrateServiceCreditExecutionContract(JSON.parse(JSON.stringify(state)));
   const recovered = recoverServiceCreditExecutions({ state: restored, wallClockNowMs: 10_500 });
+  assert.notEqual(recovered.state.executions, restored.executions);
+  for (const [index, row] of restored.executions.entries()) {
+    const retained = recovered.state.executions[index] === row;
+    assert.equal(retained, row.terminalClassification !== 'NONE');
+  }
   assert.equal(recovered.noInvocationCount, 1);
   assert.equal(recovered.outcomeUnknownCount, 1);
   assert.equal(recovered.state.generation.state, 'SEALED');
@@ -581,6 +593,7 @@ test('recovery at capacity preserves the original outcome for each grant sharing
   }
   const idle = recoverServiceCreditExecutions({ state, wallClockNowMs: 11_000 });
   assert.equal(idle.transitioned, false);
+  assert.equal(idle.state, state);
   capture(idle);
   history.update(JSON.stringify(hydrateServiceCreditExecutionContract(state)));
   assert.equal(history.digest('hex'), 'de5a2fd14983b01c073ce993160241a7a3b4c78d987841d8ce3df5faf0a28330');
