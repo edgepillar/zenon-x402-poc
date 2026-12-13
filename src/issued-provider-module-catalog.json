@@ -2781,8 +2781,8 @@
     },
     {
       "path": "src/service-credit-model.js",
-      "bytes": 57600,
-      "sha256": "2cf7ce59e91a2cba050e66f93698062f8dc5f1cef76904bd8996cfbbb269f433",
+      "bytes": 57539,
+      "sha256": "41fd20256cd1923ea8fa64ac185b0d55d2a70eed23fd642ece2ce729c65854a9",
       "format": "module"
     },
     {

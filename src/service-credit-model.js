@@ -541,6 +541,12 @@ function normalizeRequest(input) {
     'selectedContentType',
     'maxCostUnits',
   ]);
+  return Object.freeze(validatedRequestFields(value));
+}
+
+// Both callers capture their exact input shape first. Check the shared
+// scalars here so a stored request needs only one descriptor pass.
+function validatedRequestFields(value) {
   if (value.modelVersion !== SERVICE_CREDIT_MODEL_VERSION) fail('INVALID_INPUT');
   assertIdentifier(value.grantId);
   assertIdentifier(value.requestId);
@@ -550,7 +556,7 @@ function normalizeRequest(input) {
   assertContentType(value.selectedContentType);
   assertPositiveSafeInteger(value.maxCostUnits);
 
-  return deepFreeze({
+  return {
     modelVersion: SERVICE_CREDIT_MODEL_VERSION,
     grantId: value.grantId,
     requestId: value.requestId,
@@ -559,7 +565,7 @@ function normalizeRequest(input) {
     canonicalBodyDigest: value.canonicalBodyDigest,
     selectedContentType: value.selectedContentType,
     maxCostUnits: value.maxCostUnits,
-  });
+  };
 }
 
 function normalizeReference(input) {
@@ -793,16 +799,7 @@ function normalizeExportedRequest(input) {
     'state',
     'cachedResult',
   ]);
-  const normalized = normalizeRequest({
-    modelVersion: value.modelVersion,
-    grantId: value.grantId,
-    requestId: value.requestId,
-    method: value.method,
-    routeId: value.routeId,
-    canonicalBodyDigest: value.canonicalBodyDigest,
-    selectedContentType: value.selectedContentType,
-    maxCostUnits: value.maxCostUnits,
-  });
+  const normalized = validatedRequestFields(value);
   assertIdentifier(value.offerId);
   assertPositiveSafeInteger(value.offerVersion);
   assertCommitment(value.requestDigest);
