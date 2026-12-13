@@ -41,9 +41,14 @@ lifetime of the controller and does not persist across restarts.
 
 Normal writes reuse that atomic CAS and do not add full snapshot reads before
 and after every write. Read-only request lookup is checked on both sides. The
-fixed native owner additionally checks its revision immediately before entering
-the application callback. This reduces redundant metadata reads without using
-a newer revision to repair ambiguity. It is not a measured latency claim.
+owner verifies its revision and then reads the monotonic clock immediately
+before entering the callback. Timer scheduling and the final revision read
+can consume the remaining time before a timer wake runs. At or after the
+deadline the owner skips the callback. With a current revision and successful
+timer cancellation, it records OUTCOME_UNKNOWN with DEADLINE_EXPIRED. A
+failed clock read or uncertain cancellation takes the LOST_CONTROL path.
+A foreign revision retires the owner without a terminal write. The units
+remain held in all three cases.
 
 The claim and controller return no reusable invocation capability. Existing
 PREPARED/MAY_HAVE_STARTED transitions, deadlines, UNKNOWN reservations, terminal
