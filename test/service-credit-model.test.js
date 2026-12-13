@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import {
   GRANT_LIFECYCLE,
   InMemoryServiceCreditModel,
+  captureServiceCreditHistoryKey,
   computeServiceCreditRequestDigest,
   REQUEST_STATE,
   SERVICE_CREDIT_ACTIVATION_VERSION,
@@ -1908,7 +1909,33 @@ test('plain-data normalization captures descriptors once and never invokes input
   const registered = model.registerOffer(proxiedOffer);
 
   assert.deepEqual(registered, offer());
-  assert.equal([...descriptorCalls.values()].every(count => count === 1), true);
+  assert.deepEqual([...descriptorCalls.keys()], Object.keys(offer()));
+  assert.ok([...descriptorCalls.values()].every(count => count === 1));
+
+  // A history key exposes the captured copy directly. Preserve input order
+  // and return an independent, frozen record even for writable fields.
+  const input = Object.assign(Object.create(null), { offerVersion: 1, offerId: registered.offerId });
+  const key = captureServiceCreditHistoryKey('getOffer', input);
+  assert.equal(Object.getPrototypeOf(key), null);
+  assert.deepEqual(Object.keys(key), ['offerVersion', 'offerId']);
+  assert.ok(Object.isFrozen(key));
+  input.offerVersion = 2;
+  assert.equal(key.offerVersion, 1);
+  assert.equal(key.offerId, registered.offerId);
+
+  // The optional clock cannot replace the required pricing function.
+  // Reject invalid shapes before reading even one field descriptor.
+  for (const options of [{ now: assert.fail }, { deriveCost: assert.fail, [Symbol()]: 1 }]) {
+    let reads = 0;
+    const invalid = new Proxy(options, {
+      getOwnPropertyDescriptor(target, name) {
+        reads++;
+        return Reflect.getOwnPropertyDescriptor(target, name);
+      },
+    });
+    expectCode(() => new InMemoryServiceCreditModel(invalid), 'INVALID_INPUT');
+    assert.equal(reads, 0);
+  }
 });
 
 test('a get trap cannot substitute a synthetic sensitive marker into stored state', () => {
