@@ -58,6 +58,17 @@ try {
 const { DatabaseSync, files } = await import(portUrl);
 
 export function spendingInspectionFixture(grantRecovery, history) {
+  const openWriter = grantRecovery ? spendingStore.openOriginalFundingSpendingGrantRecoverySqliteStore
+    : spendingStore.openOriginalFundingSpendingSignerContextSqliteStore;
+  return spendingFixture(openWriter, history);
+}
+
+// The two-table budget profile can record a spend without a signer fixture.
+export function spendingBudgetFixture() {
+  return spendingFixture(spendingStore.openOriginalFundingSpendingSqliteStore);
+}
+
+function spendingFixture(openWriter, history) {
   const policy = {
     version: 1, policyId: 'synthetic.policy', accountId: 'synthetic.account', network: 'synthetic.network',
     asset: 'synthetic.asset', recipients: ['synthetic.provider'], maxPayment: '1', maxTotal: '10',
@@ -163,8 +174,6 @@ export function spendingInspectionFixture(grantRecovery, history) {
     },
   };
   const database = new DatabaseSync(port);
-  const openWriter = grantRecovery ? spendingStore.openOriginalFundingSpendingGrantRecoverySqliteStore
-    : spendingStore.openOriginalFundingSpendingSignerContextSqliteStore;
   openWriter(database, create).close();
   function setState(raw) {
     state = { singleton: 1, revision: JSON.parse(raw).revision, state_json: raw };
