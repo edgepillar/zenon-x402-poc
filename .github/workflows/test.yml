@@ -44,8 +44,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          test -z "$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching)"
-          printf 'source-head=%s\nsource-tree=%s\n' "$EXPECTED_SHA" "$(git rev-parse 'HEAD^{tree}')"
+          worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching)
+          test -z "$worktree"
+          tree=$(git rev-parse 'HEAD^{tree}')
+          printf 'source-head=%s\nsource-tree=%s\n' "$EXPECTED_SHA" "$tree"
 
       # Run the same closed, dependency-free selection as the local test command.
       - name: Run only the reviewed current capacity profile V3
@@ -59,4 +61,5 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          test -z "$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching)"
+          worktree=$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignored=matching)
+          test -z "$worktree"

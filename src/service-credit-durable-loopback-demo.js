@@ -1071,9 +1071,6 @@ export async function runDurableServiceCreditLoopbackDemo() {
       capacity: 8,
     }]);
     expect(initialized.disposition === 'APPLIED' && initialized.revision === 3);
-    // Preparation, the fence, and completion each advance a fresh execution.
-    const writesPerExecution = 3;
-    let expectedRevision = initialized.revision;
 
     const requestA = signedServiceRequest(capability, activated.grant, 'request.durable.loopback.demo.a');
     const requestB = signedServiceRequest(capability, activated.grant, 'request.durable.loopback.demo.b');
@@ -1095,14 +1092,13 @@ export async function runDurableServiceCreditLoopbackDemo() {
     phaseOne.loopback = createServiceCreditLoopbackServer({ handler: phaseOne.session.handle });
     const firstRoute = captureRoute(await phaseOne.loopback.start());
     const firstA = await exchangeOnce(firstRoute, requestA.authorization);
-    expectedRevision += writesPerExecution;
-    expect(apply(STORE_GET_METADATA, initialStore, []).revision === expectedRevision);
+    expect(apply(STORE_GET_METADATA, initialStore, []).revision === 6);
     const replayA = await exchangeOnce(firstRoute, requestA.authorization);
-    expect(apply(STORE_GET_METADATA, initialStore, []).revision === expectedRevision);
+    expect(apply(STORE_GET_METADATA, initialStore, []).revision === 6);
     const firstB = await exchangeOnce(firstRoute, requestB.authorization);
-    expectedRevision += writesPerExecution;
+    expect(apply(STORE_GET_METADATA, initialStore, []).revision === 9);
     expect(apply(BUFFER_EQUALS, responseBytes(firstA), [responseBytes(replayA)]));
-    validateState(initialStore, activated.grant.grantId, 2, expectedRevision, executionCount);
+    validateState(initialStore, activated.grant.grantId, 2, 9, executionCount);
 
     phaseOneClosed = await closePhase(phaseOne);
     expect(phaseOneClosed);
@@ -1120,11 +1116,11 @@ export async function runDurableServiceCreditLoopbackDemo() {
     const reopenedB = await exchangeOnce(secondRoute, requestB.authorization);
     expect(apply(BUFFER_EQUALS, responseBytes(reopenedA), [responseBytes(firstA)]));
     expect(apply(BUFFER_EQUALS, responseBytes(reopenedB), [responseBytes(firstB)]));
-    expect(apply(STORE_GET_METADATA, reopenedStore, []).revision === expectedRevision && executionCount === 2);
+    expect(apply(STORE_GET_METADATA, reopenedStore, []).revision === 9 && executionCount === 2);
     const firstC = await exchangeOnce(secondRoute, requestC.authorization);
     expect(apply(BUFFER_EQUALS, firstC.body, [SUCCESS_BODY]));
-    expectedRevision += writesPerExecution;
-    validateState(reopenedStore, activated.grant.grantId, 3, expectedRevision, executionCount);
+    expect(apply(STORE_GET_METADATA, reopenedStore, []).revision === 12);
+    validateState(reopenedStore, activated.grant.grantId, 3, 12, executionCount);
     expect(
       settlementCalls === 1
       && activationCalls === 1

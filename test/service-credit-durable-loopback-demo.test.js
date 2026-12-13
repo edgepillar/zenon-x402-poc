@@ -1334,7 +1334,6 @@ test('post-import store and mock lifecycle replacements never reach runner dispa
         [ServiceCreditSqliteStore.prototype, 'getMetadata'],
         [ServiceCreditSqliteStore.prototype, 'initializeDurableExecution'],
         [ServiceCreditSqliteStore.prototype, 'prepareDurableExecution'],
-        [ServiceCreditSqliteStore.prototype, 'readDurableExecutionPreparation'],
         [ServiceCreditSqliteStore.prototype, 'persistDurableExecutionFence'],
         [ServiceCreditSqliteStore.prototype, 'completeDurableExecution'],
         [ServiceCreditSqliteStore.prototype, 'markDurableExecutionUnknown'],

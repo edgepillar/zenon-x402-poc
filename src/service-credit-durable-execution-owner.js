@@ -1,12 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { types as utilTypes } from 'node:util';
-import {
-  createServiceCreditExecutionPreparationOwner,
-  hasNonterminalExecution,
-} from './service-credit-execution-revision-owner.js';
+import { createServiceCreditExecutionRevisionOwner } from './service-credit-execution-revision-owner.js';
 
 import {
-  findDurableExecutionByRequest,
   ServiceCreditSqliteStore,
   ServiceCreditSqliteStoreError,
 } from './service-credit-sqlite-store.js';
@@ -142,8 +138,8 @@ const ABORT_REASON = 'SERVICE_CREDIT_DURABLE_EXECUTION_OUTCOME_UNKNOWN';
 
 const STORE_METHOD_NAMES = OBJECT_FREEZE([
   'getDurableExecutionSnapshot',
+  'claimDurableExecutionOwnership',
   'prepareDurableExecution',
-  'readDurableExecutionPreparation',
   'persistDurableExecutionFence',
   'completeDurableExecution',
   'markDurableExecutionUnknown',
@@ -585,14 +581,14 @@ export function createDurableServiceCreditExecutionOwner(options) {
     return REFLECT_APPLY(STORE_METHODS[name], store, args);
   }
 
-  const revisionOwner = createServiceCreditExecutionPreparationOwner(OBJECT_FREEZE({
+  const revisionOwner = createServiceCreditExecutionRevisionOwner(OBJECT_FREEZE({
     readSnapshot: OBJECT_FREEZE(() => rawCallStore('getDurableExecutionSnapshot', [])),
+    claim: OBJECT_FREEZE(input => rawCallStore('claimDurableExecutionOwnership', [input])),
     invoke: OBJECT_FREEZE((name, args) => rawCallStore(name, args)),
     knownRefusal: OBJECT_FREEZE(error => {
       if (errorCode(error, ServiceCreditModelError.prototype) !== null) return true;
       const code = errorCode(error, ServiceCreditSqliteStoreError.prototype);
       return code === 'SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT'
-        || code === 'SERVICE_CREDIT_STORE_PREPARATION_BUSY'
         || code === 'SERVICE_CREDIT_STORE_EXECUTION_CONFLICT'
         || code === 'SERVICE_CREDIT_STORE_EXECUTION_GENERATION_SEALED'
         || code === 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED'
@@ -610,7 +606,6 @@ export function createDurableServiceCreditExecutionOwner(options) {
     const modelCode = errorCode(error, ServiceCreditModelError.prototype);
     if (
       modelCode === 'UNRESOLVED_EXECUTION'
-      || storeCode === 'SERVICE_CREDIT_STORE_PREPARATION_BUSY'
       || storeCode === 'SERVICE_CREDIT_STORE_EXECUTION_GENERATION_SEALED'
       || storeCode === 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED'
       || storeCode === 'SERVICE_CREDIT_STORE_DURABLE_EXECUTION_DISABLED'
@@ -1209,13 +1204,7 @@ export function createDurableServiceCreditExecutionOwner(options) {
         ]);
       }
 
-      // A replay or a request blocked by pending work needs no writer
-      // reservation. The selected transaction checks the same revision again.
-      const readOnlyPreparation = findDurableExecutionByRequest(
-        snapshot.executionState, input.request.grantId, input.request.requestId,
-      ) !== null || hasNonterminalExecution(snapshot.executionState);
-      const preparationOperation = readOnlyPreparation ? 'readDurableExecutionPreparation' : 'prepareDurableExecution';
-      const preparedValue = invokeStore(preparationOperation, [{
+      const preparedValue = invokeStore('prepareDurableExecution', [{
         expectedRevision: snapshot.revision,
         request: input.request,
         selectedDurationMs: input.selectedDurationMs,

@@ -35,7 +35,34 @@ Exit 0 reports matched baseline inputs, exit 2 reports observed drift and
 exit 1 reports an incomplete or refused observation. The comparison opens
 no installed package files and runs no application or qualification program.
 
-## Prepare a source observation for review
+## Check an intermediate source commit
+
+Pass the full commit ID of an intermediate stack revision to check its Git
+blobs using the committed source observation at `HEAD` as the template.
+
+```sh
+node scripts/check-current-api-credit-baseline.mjs --check-candidate CANDIDATE_COMMIT
+```
+
+The command checks the candidate catalogs, admission declarations and
+selected sources. It uses Node 24's module parser to read static relative
+imports and re-exports from catalogued application ESM files. Every such
+target must appear in the consuming role's own catalog. The parser reads
+Git blob bytes and performs no linking or evaluation. Dynamic imports,
+CommonJS resolution and installed packages still require their runtime checks.
+
+The JSON report binds the candidate, template and prospective observation
+digest. `roleStaticImports` reports the two catalog checks separately.
+Exit 0 reports a match. Exit 2 reports source drift or a missing role
+dependency. Exit 1 reports an incomplete or refused check.
+
+Keep the published observation through the intermediate stack.
+`publicationRefreshRequired` reports whether the selected pins changed.
+Review and commit the updated observation at the final integration step
+when the pins change. The candidate report covers Git source bytes and
+leaves the committed publication and runtime qualification open.
+
+## Prepare a source observation for publication
 
 After reviewing the candidate source and its two catalogs, pass the full
 candidate commit ID to the Git verifier in observation mode.
@@ -45,7 +72,8 @@ node scripts/check-current-api-credit-baseline.mjs --emit-source-observation CAN
 ```
 
 The command emits the source-only observation JSON to stdout after checking
-the catalog admission pins and every selected source blob in that commit.
+the catalog admission pins, role imports and every selected source blob in
+that commit.
 It keeps the runtime selection and open acceptance gates from the existing
 observation. Commit the reviewed JSON with the updated manifest digest in
 `STATUS.md`, then run the same verifier without arguments to check the
