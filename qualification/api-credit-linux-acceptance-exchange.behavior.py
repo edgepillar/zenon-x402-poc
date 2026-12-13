@@ -473,6 +473,38 @@ class ExchangeTests(unittest.TestCase):
             for operation in (check_runtime, check_sources, check_fixtures, launch):
                 operation.assert_not_called()
 
+    def test_spending_capacity_accounts_for_the_selected_reservation_and_database_limit(self):
+        scope = runpy.run_path(str(HARNESS))
+        project = scope["spending_required_bytes"]
+        policy = {"reservedBytes": "0", "maxDatabaseBytes": 65536}
+        self.assertEqual(project(policy), 10737614848)
+        self.assertEqual(project({"reservedBytes": "8000000", "maxDatabaseBytes": 4194304}), 10753872384)
+        for value in (True, 65535, 65537, 4198400):
+            with self.subTest(limit=value), self.assertRaises(ValueError):
+                project({**policy, "maxDatabaseBytes": value})
+        for value in (0, "01", "-1", "1\n", "9223372036854775807"):
+            with self.subTest(reserved=value), self.assertRaises(ValueError):
+                project({**policy, "reservedBytes": value})
+
+    def test_spending_space_uses_the_smaller_block_size_and_validates_the_directory(self):
+        measure = runpy.run_path(str(HARNESS))["spending_available_bytes"]
+        selected = {"allowedRoot": "/owned/spending", "filePolicy": {"expectedDevice": "7"}}
+        directory = SimpleNamespace(st_uid=12, st_dev=7, st_mode=stat.S_IFDIR | 0o700)
+        space = SimpleNamespace(f_bavail=10, f_frsize=4096, f_bsize=4096)
+        system = SimpleNamespace(statvfs=Mock(return_value=space), getuid=lambda: 12)
+        with patch.dict(measure.__globals__, {"os": system}), patch.object(Path, "lstat", return_value=directory):
+            self.assertEqual(measure(selected), 40960)
+            system.statvfs.assert_called_once_with(Path(selected["allowedRoot"]))
+            for field in ("f_frsize", "f_bsize"):
+                with patch.object(space, field, 2048):
+                    self.assertEqual(measure(selected), 20480)
+            for obj, field, value in ((directory, "st_dev", 8), (directory, "st_uid", 13),
+                                      (directory, "st_mode", stat.S_IFDIR | 0o755), (directory, "st_mode", stat.S_IFREG | 0o700),
+                                      (space, "f_bavail", -1), (space, "f_frsize", 0), (space, "f_bsize", 0),
+                                      (space, "f_bavail", 2**51)):
+                with self.subTest(field=field, value=value), patch.object(obj, field, value), self.assertRaises(ValueError):
+                    measure(selected)
+
     def test_check_candidate_reuses_execute_inputs_without_opening_secrets_or_writing(self):
         scope = runpy.run_path(str(HARNESS))
         main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
@@ -482,7 +514,9 @@ class ExchangeTests(unittest.TestCase):
         files = scope["FILES"]
         text_inputs = {name: name.encode() for name in scope["CAPS"]}
         text_inputs.update(buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]))
-        text_inputs["runProfile"] = encode({"limits": {}})
+        text_inputs["runProfile"] = encode({"limits": {}, "spendingFile": {
+            "allowedRoot": "/owned/spending", "filePolicy": {
+                "expectedDevice": "7", "reservedBytes": "8192", "maxDatabaseBytes": 65536}}})
         contents = {files[name]: value for name, value in text_inputs.items()}
         private_sizes = {"credential.bin": 32, "provider-tls.bin": 55, "rpc-tls.bin": 64}
         pins = {name: pin(value) for name, value in text_inputs.items()}
@@ -498,21 +532,38 @@ class ExchangeTests(unittest.TestCase):
         read = Mock(side_effect=lambda path, *_: contents[path.name])
         sizes = {**private_sizes, files["rpcFixture"]: len(text_inputs["rpcFixture"])}
         modes = dict.fromkeys(sizes, stat.S_IFREG | 0o600)
-        stat_file = Mock(side_effect=lambda path, *_: SimpleNamespace(st_size=sizes[path.name], st_mode=modes[path.name]))
+        volume = SimpleNamespace(f_bavail=10737623040 // 4096, f_frsize=4096, f_bsize=4096)
+        directory = SimpleNamespace(st_uid=12, st_mode=stat.S_IFDIR | 0o700, st_dev=7)
+        profile, receipt = SimpleNamespace(st_dev=7), SimpleNamespace(st_dev=7)
+
+        def fixture_stat(path, *_):
+            if path.name == files["runProfile"]:
+                return profile
+            if path.name == "inputs.private.json":
+                return receipt
+            return SimpleNamespace(st_size=sizes[path.name], st_mode=modes[path.name])
+
+        stat_file = Mock(side_effect=fixture_stat)
+        selected_sys = SimpleNamespace(argv=argv, platform="darwin")
         check_paths, check_sources, launch, save = (Mock() for _ in range(4))
         stdout = io.StringIO()
         with patch.dict(main.__globals__, {
-                "sys": SimpleNamespace(argv=argv, platform="darwin"),
-                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12),
+                "sys": selected_sys,
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12, statvfs=lambda root: volume),
                 "checked": read, "checked_stat": stat_file, "binary_pin": Mock(return_value=runtime),
                 "verify_sources": check_sources, "fixture_paths": check_paths, "bounded_stage": launch, "save": save,
         }), patch.object(Path, "is_dir", return_value=True), \
-                patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=12, st_mode=0o700)), \
+                patch.object(Path, "stat", return_value=directory), \
                 patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", stdout):
             main()
             report = json.loads(stdout.getvalue())
             self.assertEqual(report["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
             self.assertEqual(report["manifestPin"], pin(raw))
+            self.assertEqual(report["spendingRequiredFreeBytes"], "10737623040")
+            self.assertEqual(report["spendingAvailableFreeBytes"], "10737623040")
+            self.assertEqual(report["spendingShortfallBytes"], "0")
+            self.assertIs(report["spendingCapacityFitsAtCheck"], True)
+            self.assertEqual(report["spendingFixtureDeviceObservation"], "MATCH")
             self.assertEqual(report["sourcePinsSha256"], pin(encode(rows[::-1]))["sha256"])
             self.assertEqual(report["checkedTextFixtures"], len(text_inputs))
             self.assertEqual((report["buyerCommandFrames"], report["buyerReplyFrames"]), (106, 105))
@@ -520,7 +571,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(report["applicationProgramsExecuted"], 0)
             self.assertTrue(report["privateFixtureMetadataChecked"])
             self.assertFalse(report["privateFixtureContentsChecked"])
-            self.assertEqual({call.args[0].name for call in stat_file.call_args_list}, set(sizes))
+            self.assertEqual({call.args[0].name for call in stat_file.call_args_list}, {*sizes, files["runProfile"]})
             self.assertEqual({call.args[0].name for call in read.call_args_list}, set(contents))
             check_sources.assert_called_once_with(repo, rows)
             check_paths.assert_called_once_with(scratch, text_inputs)
@@ -586,6 +637,29 @@ class ExchangeTests(unittest.TestCase):
                 main()
             for operation in (mkdir, save, launch):
                 operation.assert_not_called()
+            contents["manifest.private.json"] = raw
+            argv[-1] = pin(raw)["sha256"]
+            for delta in (-1, 1):
+                with patch.object(volume, "f_bavail", volume.f_bavail + delta), patch("sys.stdout", io.StringIO()) as out:
+                    main()
+                    result = json.loads(out.getvalue())
+                    self.assertIs(result["spendingCapacityFitsAtCheck"], delta == 1)
+                    self.assertEqual(result["spendingAvailableFreeBytes"], str(10737623040 + delta * 4096))
+                    self.assertEqual(result["spendingShortfallBytes"], "4096" if delta == -1 else "0")
+            with patch.object(profile, "st_dev", 8), patch("sys.stdout", io.StringIO()) as out:
+                main()
+                self.assertEqual(json.loads(out.getvalue())["spendingFixtureDeviceObservation"], "FILE_DEVICE_DIFFERS")
+            selected_sys.platform = "linux"
+            argv[1] = "--execute-candidate"
+            with patch.object(volume, "f_bavail", volume.f_bavail - 1), self.assertRaises(ValueError):
+                main()
+            for operation in (mkdir, save, launch):
+                operation.assert_not_called()
+            with patch.object(receipt, "st_dev", 8), self.assertRaises(ValueError):
+                main()
+            mkdir.assert_called_once_with(mode=0o700)
+            save.assert_called_once()
+            launch.assert_not_called()
 
     def test_preflight_wire_limit_counts_encoded_bytes(self):
         encode_payload = runpy.run_path(str(HARNESS))["encode_preflight_payload"]

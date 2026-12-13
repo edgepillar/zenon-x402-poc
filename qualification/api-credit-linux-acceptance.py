@@ -462,6 +462,41 @@ def fixture_paths(scratch, data):
     return databases
 
 
+def spending_required_bytes(policy):
+    # The file-only check cannot launch Node. Compare this projection with
+    # the product's captured file profile in the subsequent preflight.
+    limit, reserved = policy["maxDatabaseBytes"], policy["reservedBytes"]
+    require(type(limit) is int and 65536 <= limit <= 4194304 and limit % 4096 == 0)
+    require(type(reserved) is str and re.fullmatch(r"0|[1-9][0-9]{0,18}", reserved) is not None)
+    required = 10 * 1024**3 + int(reserved) + 2 * limit + 65536
+    require(required <= 2**63 - 1)
+    return required
+
+
+def spending_available_bytes(spending):
+    # fixture_paths has already confined this directory to the selected task.
+    root = Path(spending["allowedRoot"])
+    info = root.lstat()
+    require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
+            and info.st_uid == os.getuid() and str(info.st_dev) == spending["filePolicy"]["expectedDevice"])
+    space = os.statvfs(root)
+    # statvfs counts fragments. The Node owner uses statfs block size.
+    # When they differ, require both measurements to cover the selection.
+    require(space.f_frsize > 0 and space.f_bsize > 0 and space.f_bavail >= 0)
+    require(space.f_bavail * space.f_bsize <= 2**63 - 1)
+    return space.f_bavail * min(space.f_frsize, space.f_bsize)
+
+
+def spending_device_observation(path, cap, expected_device):
+    directory = path.parent.lstat()
+    require(stat.S_ISDIR(directory.st_mode))
+    if str(directory.st_dev) != expected_device:
+        return "OTHER_DIRECTORY_DEVICE"
+    if checked_stat(path, cap, True).st_dev != directory.st_dev:
+        return "FILE_DEVICE_DIFFERS"
+    return "MATCH"
+
+
 def encode_probe_selection(selection):
     return json.dumps(selection, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
@@ -1613,8 +1648,20 @@ def main():
     source_rows = sorted(manifest["sourcePins"], key=lambda row: row["path"])
     input_selection = {"version": 1, "manifestVersion": manifest["version"], "manifestPin": manifest_pin,
                        "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
+    spending = run_profile["spendingFile"]
+    required_bytes = spending_required_bytes(spending["filePolicy"])
+    available_bytes = spending_available_bytes(spending)
+    expected_device = spending["filePolicy"]["expectedDevice"]
     if check_only:
+        # An existing input may itself be mounted. Report the observation
+        # separately from capacity and never infer how a new file will behave.
+        fixture_device = spending_device_observation(scratch / FILES["runProfile"], CAPS["runProfile"], expected_device)
         print(canonical_line({**input_selection, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
+                              "spendingRequiredFreeBytes": str(required_bytes),
+                              "spendingAvailableFreeBytes": str(available_bytes),
+                              "spendingShortfallBytes": str(max(0, required_bytes - available_bytes)),
+                              "spendingCapacityFitsAtCheck": available_bytes >= required_bytes,
+                              "spendingFixtureDeviceObservation": fixture_device,
                               "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
                               "buyerCommandFrames": len(commands), "buyerReplyFrames": len(expected),
                               "preflightPayloadBytes": len(payload),
@@ -1622,8 +1669,13 @@ def main():
                               "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
                               "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
         return
+    require(available_bytes >= required_bytes)
     outdir = scratch / "linux-cli-acceptance"; outdir.mkdir(mode=0o700)
-    save(outdir / "inputs.private.json", input_selection)
+    input_receipt = outdir / "inputs.private.json"
+    save(input_receipt, input_selection)
+    # Reuse the first new regular file as a device observation. A receipt
+    # on another volume says nothing about the selected store's mount.
+    require(spending_device_observation(input_receipt, 65536, expected_device) in ("MATCH", "OTHER_DIRECTORY_DEVICE"))
     environment = acceptance_child_environment(node, scratch)
     deadline = time.monotonic() + manifest["totalMs"] / 1000
     # Pure preflight precedes both TLS material and buyer credential. Its
@@ -1632,6 +1684,7 @@ def main():
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True),
                           object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
+            and preflight["spendingRequiredFreeBytes"] == str(required_bytes)
             and preflight["inputPins"] == {k: pin(v) for k, v in data.items() if k not in ("observerPreparation", "rpcFixture")}
             and preflight["observerPreparationPin"] == pin(data["observerPreparation"])
             and preflight["observerRecordIdentityMatched"] is True
@@ -1678,6 +1731,7 @@ def main():
     require(pin(rejected_profile) == preflight["offerRefusalProfilePin"]
             and pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n") == preflight["offerRefusalMarkerPin"])
     verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+    require(spending_available_bytes(spending) >= required_bytes)
     offer_refusal = exchange(node, repo, outdir, "offer-refusal", rejected_profile, b"", [], [],
                              manifest["bootstrapMs"], deadline, environment)
     require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
@@ -1685,6 +1739,7 @@ def main():
 
     def admit_startup():
         # Recheck the budget after source reads and each peer startup.
+        require(spending_available_bytes(spending) >= required_bytes)
         require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms,
                                             BUYER_SERVICE_PAUSE_MS)
                 and deadline - time.monotonic() > (funding_budget_ms + BUYER_SERVICE_PAUSE_MS) / 1000)
