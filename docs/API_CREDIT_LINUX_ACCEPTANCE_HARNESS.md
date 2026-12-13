@@ -192,6 +192,30 @@ inside that transaction. Offer and grant changes use the same conditional
 update as execution changes. A missing match for the previous envelope
 causes a rollback.
 
+A writable connection also remembers the revision and checksum of its
+last successful transaction. The same revision must have the same
+validated checksum. A newer revision can include a peer's work, even when
+new keys sort before the original. The writer compares the ordered request
+keys and charge digests with its previous snapshot. It checks that the
+execution generation and recorded execution IDs persist, started work
+cannot revert to preparation, and terminal results and reasons stay fixed.
+The legacy model can still reconcile an unlinked unknown before durable
+execution is initialized.
+
+This comparison uses one entry per request. Linked successes reuse the
+result commitments checked in the current transaction. For older successes
+without an execution the writer computes the commitment from the cached
+result. It keeps no result bodies in the comparison entries and issues no
+additional SQL. Only a confirmed transaction advances the snapshot. An
+inconsistent committed history rolls back the operation and quarantines
+the connection. A fresh connection has no previous snapshot to compare.
+
+In the issued receipt memory fixture, a writer opens with 100 charges and
+then reads the earlier 99-request history at a higher revision. Two attempts
+to submit the missing request leave both the pricing and execution counts
+at 100. The fixture uses a shared memory row and establishes no native
+concurrency or restart behavior.
+
 In a separate memory test of 100 distinct results, preparation, fencing and
 completion took 15,050 result hashes, down from 29,900. Each step checks
 all earlier successes. Completion also hashes its input and the new linked
@@ -603,7 +627,7 @@ Run the seven contract suites and the simulated exchange with
 runs each Node suite in a separate process with SQLite disabled. Each suite
 has its own minimum passing count, so additional tests in one suite cannot
 mask a missing group in another. The counts are 3 for mock SQLite open
-state, 102 for payer ownership, 46 for ledger ownership, 18 for intake,
+state, 102 for payer ownership, 59 for ledger ownership, 18 for intake,
 14 for spending, 15 for V2 preparation and 71 for SPV commitments.
 The issued provider test starts with an empty memory ledger, registers the
 offer, initializes the execution policy and applies a synthetic activation
