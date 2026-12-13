@@ -53,7 +53,7 @@ test('V6 opening requires exactly one committed epoch advance', async () => {
   }
 });
 
-test('V6 live reads validate 100 responses once per call on both kinds of owner', async () => {
+test('V6 live reads scan all four tables once per call on both kinds of owner with 100 responses', async () => {
   const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
   const { writer, readOnly, trace } = await fixture(selected);
   const { expected } = populateHistory(selected, 100, 2);
@@ -100,6 +100,38 @@ test('V6 original reads refuse changed checkpoints, owner epochs and unrelated i
       assert.throws(() => owner.getOriginalResponseObservation(serviceKey),
         { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_QUARANTINED' });
     } finally { owner.close(); }
+  }
+});
+
+test('V6 stopped reads bind unselected columns, field boundaries and row order even on a miss', async () => {
+  for (const mutate of [
+    rows => { rows.original_service_requests.at(-1).funding_singleton = '1'; },
+    rows => { rows.original_service_requests.at(-1).payment_hash = '0'.repeat(64); },
+    rows => { rows.original_service_requests.at(-1).network += 'x'; },
+    rows => { rows.original_service_requests.at(-1).service_resource_url += '/'; },
+    rows => { rows.original_service_requests.at(-1).envelope += ' '; },
+    rows => {
+      const row = rows.original_dispatch_intents.at(-1);
+      row.grant_id += row.request_id[0];
+      row.request_id = row.request_id.slice(1);
+    },
+    rows => { rows.original_dispatch_intents.at(-1).envelope += ' '; },
+    rows => { rows.original_response_observations.at(-1).request_id = 'item.009'; },
+    rows => { rows.original_response_observations.pop(); },
+    rows => { rows.original_response_observations.reverse(); },
+  ]) {
+    const { readOnly, trace } = await fixture();
+    const { rows } = populateHistory(config, 4, 2);
+    const reader = readOnly(config);
+    try {
+      const absent = { ...serviceKey, requestId: 'missing' };
+      assert.equal(reader.getOriginalRecoverySnapshotV6(absent).original, null);
+      mutate(rows);
+      trace.length = 0;
+      assert.throws(() => reader.getOriginalRecoverySnapshotV6(absent), corrupt);
+      assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
+      assert.throws(() => reader.load(), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_QUARANTINED' });
+    } finally { reader.close(); }
   }
 });
 

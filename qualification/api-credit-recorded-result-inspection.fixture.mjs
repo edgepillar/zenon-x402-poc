@@ -76,8 +76,15 @@ export async function resultInspectionFixture(options={}){
   const history=providerHistory(purchase,packet);
   if(options.editProvider)options.editProvider(history);
   return history;
- }});await setup.start();const input=setup.request();await setup.root.submitOriginal(input);
- if(options.fullGrant)for(let i=1;i<100;i++)await setup.root.submitOriginal(setup.request('item.'+i));
+ }});
+ await setup.start();
+ let input=setup.request();
+ await setup.root.submitOriginal(input);
+ if(options.fullGrant)for(let i=1;i<100;i++){
+  const next=setup.request('item.'+i);
+  await setup.root.submitOriginal(next);
+  if(options.selectLast)input=next;
+ }
  const packet=setup.h.packet,key=F({grantId:input.grantId,requestId:input.requestId});
  const saved=options.dispatch
   ? setup.recordForPayment(input,packet.expectedPins.binding.paymentHash,options.dispatch)

@@ -17,7 +17,7 @@ REPORTER = "scripts/recovery-data-reporter.mjs"
 RECOVERY = {
     "test/sqlite-database-open-state.test.mjs": 3,
     "test/payer-recovery-ownership.test.mjs": 31,
-    "test/payer-transaction-reads.test.mjs": 25,
+    "test/payer-transaction-reads.test.mjs": 26,
     "test/payer-v6-submission.test.mjs": 28,
     "test/payer-v6-funding-continuity.test.mjs": 9,
     "test/payer-v6-custody-history.test.mjs": 24,
@@ -44,7 +44,7 @@ SUITES = {
     "acceptance": (46, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (33, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (48, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
-    "recorded-funding": (6, "RECORDED_FUNDING_MEMORY"),
+    "recorded-funding": (7, "RECORDED_FUNDING_MEMORY"),
     "response-provenance": (40, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (29, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
@@ -104,7 +104,7 @@ REQUIRED = {
     },
     "recorded-funding": {
         "matched", "lost response", "different amount", "receipt revision changed",
-        "first result after 100 requests", "payer response disappeared",
+        "first result after 100 requests", "last response lost after 100 requests", "payer response disappeared",
     },
     "recorded-result": {
         "recorded-inspection-rejects-a-rebuilt-intent-with-another-challenge-header",
