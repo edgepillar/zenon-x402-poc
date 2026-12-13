@@ -91,6 +91,9 @@ function createRevisionController(port, claimOnRead) {
  for(const fn of Object.values(p))if(typeof fn!=='function'||types.isProxy(fn)||!Object.isFrozen(fn))fail();
  if(new Set(Object.values(p)).size!==Object.keys(p).length)fail();
  let claimed=false,held=false,busy=false,at=null,reads=0,claims=0,calls=0,writes=0,refusals=0;
+ // An unclaimed contender can forget its CAS target without forgetting
+ // the newest committed revision it has already observed.
+ let observedRevision = null;
  const retained=[];
  function hold(value){held=true;if(value!==undefined){retained.push(value);discard(value);}fail();}
  function live(){if(held)fail();if(busy||!invariant())hold();}
@@ -101,12 +104,20 @@ function createRevisionController(port, claimOnRead) {
   }catch{hold(raw);}if(held)fail();if(!invariant())hold();return raw;
  }
  function current(){const raw=read();if(own(raw,'revision')!==at||own(raw,'executionState')===null)hold(raw);return raw;}
+ function observePreparation() {
+  const snapshot = read();
+  const next = own(snapshot, 'executionState') === null ? null : own(snapshot, 'revision');
+  if (observedRevision !== null && (next === null || next < observedRevision)) hold(snapshot);
+  observedRevision = next;
+  return snapshot;
+ }
  function initial(){
-  const before=read();
   if (!claimOnRead) {
-   at = own(before, 'executionState') === null ? null : own(before, 'revision');
+   const before = observePreparation();
+   at = observedRevision;
    return before;
   }
+  const before=read();
   if(own(before,'executionState')===null)return before;
   const expected=own(before,'revision');if(expected===Number.MAX_SAFE_INTEGER)hold();
   let raw;claims++;try{raw=A(p.claim,undefined,[F({expectedRevision:expected})]);}catch(error){hold(error);}
@@ -143,10 +154,7 @@ function createRevisionController(port, claimOnRead) {
     if (firstPrepare) {
      // This transaction refused the request before granting ownership. The
      // current owner can advance the ledger while this contender reads back.
-     const afterRefusal = read();
-     if (own(afterRefusal, 'revision') < at || own(afterRefusal, 'executionState') === null) {
-      hold(afterRefusal);
-     }
+     observePreparation();
      at = null;
     } else {
      current();
@@ -159,6 +167,7 @@ function createRevisionController(port, claimOnRead) {
     let disposition,next;try{disposition=own(value,'disposition');next=revision(own(value,'revision'));
      if (firstPrepare && disposition === 'STALE' && next > at
          && own(value, 'request') === null && own(value, 'execution') === null) {
+      observedRevision = next;
       at = null;
       return value;
      }
