@@ -435,6 +435,19 @@ python3 -I -S -B qualification/api-credit-linux-acceptance.py \
   --manifest-sha256 "$REVIEWED_MANIFEST_SHA256"
 ```
 
+The runner derives the purchase expiry and attestation window from
+the pinned buyer, provider and observer inputs. Both modes reject a
+funding allowance that cannot fit even at the earliest permitted start.
+The total deadline must exceed the funding allowance plus the mandatory
+1,050 ms pause. Only the purchase and total deadline must cover the pause.
+The attestation must cover the funding allowance.
+
+A structurally valid candidate may be too early or expired. Inspect
+`fundingWindowFitsAtCheck` for the observed wall clock. Execution samples
+the clocks again before creating output, before Node preflight and before
+starting each peer and buyer. Preflight must return the same five window
+fields. These checks give no guarantee about I/O latency or completion.
+
 The file check reports required, available and missing bytes for the
 selected spending directory. The requirement includes 10 GiB, the declared
 reservation, twice the database limit and 64 KiB. The runner takes the
@@ -560,8 +573,8 @@ inspection selects the original spending path, device and file limits.
 The provider and journal setup must agree on the journal path and device
 selection must match the spending profile.
 
-Bootstrap is 1-60000 ms. One total deadline greater than 1,050 ms
-and at most 120,000 ms spans preflight, the RPC fixture lifetime, journal initialization,
+Bootstrap is 1-60000 ms. One total deadline of at most 120,000 ms
+spans output creation, preflight, the RPC fixture lifetime, journal initialization,
 provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider

@@ -1223,6 +1223,20 @@ def capture_funding_window(window):
     return window
 
 
+def read_fixture_funding_window(terms, provider_profile, observer_preparation):
+    authority = json.loads(provider_profile["funding"]["authorityRecord"], object_pairs_hook=unique_json_members,
+                           parse_constant=reject_json_constant)
+    observer = json.loads(observer_preparation, object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+    envelope = observer["attestation"]["envelope"]
+    return capture_funding_window({
+        "purchaseExpiresAtMs": terms["expiresAt"],
+        "issuedAtSeconds": envelope["issuedAt"],
+        "validUntilSeconds": envelope["validUntil"],
+        "maximumFutureSkewSeconds": authority["maximumFutureSkewSeconds"],
+        "maximumInitialAgeSeconds": authority["maximumInitialAgeSeconds"],
+    })
+
+
 def funding_window_covers_budget(window, now_ms, budget_ms, service_pause_ms=0):
     now_seconds = now_ms // 1000
     through_ms = now_ms + budget_ms
@@ -1231,6 +1245,12 @@ def funding_window_covers_budget(window, now_ms, budget_ms, service_pause_ms=0):
             and through_seconds < window["validUntilSeconds"]
             and window["issuedAtSeconds"] - now_seconds <= window["maximumFutureSkewSeconds"]
             and through_seconds - window["issuedAtSeconds"] <= window["maximumInitialAgeSeconds"])
+
+
+def funding_budget_fits(deadline, required_ms):
+    # Compare the projected end with the deadline. Subtracting two
+    # timestamps can round a boundary up to more than the allowed time.
+    return time.monotonic() + required_ms / 1000 < deadline
 
 
 def require_service_window(window, deadline, pause_ms, report, stage, offset):
@@ -1368,7 +1388,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                         extra_ms = BUYER_SERVICE_PAUSE_MS if pause_before is not None else 0
                         report["fundingWindowRefused"] = not funding_window_covers_budget(
                             funding_window, now_ms, funding_budget_ms, extra_ms)
-                        report["fundingBudgetRefused"] = deadline - time.monotonic() <= (funding_budget_ms + extra_ms) / 1000
+                        report["fundingBudgetRefused"] = not funding_budget_fits(deadline, funding_budget_ms + extra_ms)
                         require(not report["fundingWindowRefused"] and not report["fundingBudgetRefused"])
                     if peer is not None and writer is command_writer and FUNDING_SUBMIT_INDEX < command_index < len(expected):
                         require(output_read in selector.get_map() and child.poll() is None)
@@ -1652,7 +1672,19 @@ def main(mark_stage=lambda _stage: None):
     data, recovery_files = read_fixture_inputs(scratch, manifest["fixturePins"])
     mark_stage("FIXTURE_INPUTS")
     run_profile = json.loads(data["runProfile"], object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
-    require(type(run_profile) is dict)
+    provider_profile = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members,
+                                  parse_constant=reject_json_constant)
+    require(type(run_profile) is dict and type(provider_profile) is dict)
+    funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
+    require(type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
+    reserved_ms = funding_budget_ms + BUYER_SERVICE_PAUSE_MS
+    require(manifest["totalMs"] > reserved_ms)
+    terms = read_fixture_purchase_terms(run_profile)
+    funding_window = read_fixture_funding_window(terms, provider_profile, data["observerPreparation"])
+    # Even the first permitted start must leave time for the full funding
+    # allowance and the service pause. Later starts can only reduce it.
+    earliest_ms = max(0, funding_window["issuedAtSeconds"] - funding_window["maximumFutureSkewSeconds"]) * 1000
+    require(funding_window_covers_budget(funding_window, earliest_ms, funding_budget_ms, BUYER_SERVICE_PAUSE_MS))
     commands, expected = capture_buyer_transcript(data, run_profile.get("limits"))
     payload = encode_preflight_payload(data)
     probes, maximum_probe_bytes = prepare_probe_inputs(data, manifest["totalMs"])
@@ -1677,6 +1709,8 @@ def main(mark_stage=lambda _stage: None):
                               "spendingShortfallBytes": str(max(0, required_bytes - available_bytes)),
                               "spendingCapacityFitsAtCheck": available_bytes >= required_bytes,
                               "spendingFixtureDeviceObservation": fixture_device,
+                              "fundingWindowFitsAtCheck": funding_window_covers_budget(
+                                  funding_window, time.time_ns() // 1000000, funding_budget_ms, BUYER_SERVICE_PAUSE_MS),
                               "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
                               "buyerCommandFrames": len(commands), "buyerReplyFrames": len(expected),
                               "preflightPayloadBytes": len(payload),
@@ -1685,6 +1719,22 @@ def main(mark_stage=lambda _stage: None):
                               "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
         return
     require(available_bytes >= required_bytes)
+    deadline = time.monotonic() + manifest["totalMs"] / 1000
+
+    def require_funding_admission():
+        mark_stage("FUNDING_WINDOW")
+        require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms,
+                                             BUYER_SERVICE_PAUSE_MS)
+                and funding_budget_fits(deadline, reserved_ms))
+
+    def admit_startup(stage):
+        # Source reads, evidence writes and peer startup consume the same budget.
+        mark_stage("SPENDING_CAPACITY")
+        require(spending_available_bytes(spending) >= required_bytes)
+        require_funding_admission()
+        mark_stage(stage)
+
+    require_funding_admission()
     mark_stage("OUTPUT_RESERVATION")
     outdir.mkdir(mode=0o700)
     input_receipt = outdir / "inputs.private.json"
@@ -1694,11 +1744,11 @@ def main(mark_stage=lambda _stage: None):
     mark_stage("STORAGE_DEVICE")
     require(spending_device_observation(input_receipt, 65536, expected_device) in ("MATCH", "OTHER_DIRECTORY_DEVICE"))
     environment = acceptance_child_environment(node, scratch)
-    deadline = time.monotonic() + manifest["totalMs"] / 1000
     # Pure preflight precedes both TLS material and buyer credential. Its
     # text inputs are independent; no observed response selects a pin.
-    mark_stage("PREFLIGHT")
+    admit_startup("PREFLIGHT")
     bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight")
+    del payload
     preflight = json.loads(checked(outdir / "preflight.stdout.private.json", 8192, True),
                           object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
@@ -1708,7 +1758,7 @@ def main(mark_stage=lambda _stage: None):
             and preflight["observerRecordIdentityMatched"] is True
             and preflight["observerCandidateMatched"] is True)
     expected_calls = require_rpc_selection(data["rpcFixture"], preflight.get("rpcSelection"))
-    max_provider_state = json.loads(data["providerProfile"])["serviceStore"]["maxStateBytes"]
+    max_provider_state = provider_profile["serviceStore"]["maxStateBytes"]
     require(preflight["commandFrames"] == len(commands)
             and preflight["runReplyFrames"] == len(expected)
             and preflight["afterBuyerReply"] == FUNDING_SUBMIT_INDEX
@@ -1724,7 +1774,6 @@ def main(mark_stage=lambda _stage: None):
         require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
     original = json.loads(commands[3])["input"]["originalPayment"]
     original_pins = original["expectedPins"]
-    terms = read_fixture_purchase_terms(run_profile)
     ledger_expectation = dict(totalUnits=terms["totalUnits"], amount=terms["requirement"]["amount"],
                               ledgerSelectionDigest=preflight["ledgerSelectionDigest"],
                               signerSelectionDigest=preflight["signerSelectionDigest"],
@@ -1739,10 +1788,7 @@ def main(mark_stage=lambda _stage: None):
     plan = provider_plan(data)
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
-    funding_window = capture_funding_window(preflight["fundingWindow"])
-    funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
-    require(funding_window["purchaseExpiresAtMs"] == terms["expiresAt"]
-            and type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
+    require(capture_funding_window(preflight["fundingWindow"]) == funding_window)
     # The real fixed CLI must reject the changed public offer before the
     # provider starts and before this parent reads TLS or credential material.
     mark_stage("OFFER_REFUSAL_INPUTS")
@@ -1750,23 +1796,11 @@ def main(mark_stage=lambda _stage: None):
     require(pin(rejected_profile) == preflight["offerRefusalProfilePin"]
             and pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n") == preflight["offerRefusalMarkerPin"])
     verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
-    mark_stage("SPENDING_CAPACITY")
-    require(spending_available_bytes(spending) >= required_bytes)
-    mark_stage("OFFER_REFUSAL")
+    admit_startup("OFFER_REFUSAL")
     offer_refusal = exchange(node, repo, outdir, "offer-refusal", rejected_profile, b"", [], [],
                              manifest["bootstrapMs"], deadline, environment)
     require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
             and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
-
-    def admit_startup(stage):
-        # Recheck the budget after source reads and each peer startup.
-        mark_stage("SPENDING_CAPACITY")
-        require(spending_available_bytes(spending) >= required_bytes)
-        mark_stage("FUNDING_WINDOW")
-        require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000, funding_budget_ms,
-                                            BUYER_SERVICE_PAUSE_MS)
-                and deadline - time.monotonic() > (funding_budget_ms + BUYER_SERVICE_PAUSE_MS) / 1000)
-        mark_stage(stage)
 
     admit_startup("RPC_FIXTURE")
     rpc = RpcFixtureProcess(outdir, deadline, manifest["fixturePins"]["rpcFixture"], expected_calls)
