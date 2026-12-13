@@ -2470,22 +2470,30 @@ export class ServiceCreditSqliteStore {
       const history = this.#writerHistory;
       const confirmed = (mode === 'execution' || mode === 'request' || mode === 'update')
         && history?.view && envelopeFingerprint(text) === history.fingerprint;
-      if (confirmed && mode !== 'update') {
-        if (mode === 'execution') return history.view;
-        // Only deferred request reads use this projection. Get the ledger
-        // from the confirmed bytes without retaining any cached results.
-        const { executionState } = history.view;
-        const physicalEnvelope = JSON_PARSE(text);
-        physicalEnvelope.executionState = executionState;
-        return { physicalEnvelope, executionState };
-      }
+      if (confirmed && mode === 'execution') return history.view;
       const fingerprint = this.#readOnly ? envelopeFingerprint(text) : null;
       if (this.#stoppedView !== null) {
         if (fingerprint !== this.#stoppedView.fingerprint) failStore('SERVICE_CREDIT_STORE_CORRUPT');
         if (mode === 'execution') return executionView(this.#stoppedView.physicalEnvelope);
         if (mode === 'projection' || mode === 'request') return this.#stoppedView;
       }
-      const envelope = JSON_PARSE(text);
+      // The range belongs to a committed canonical envelope. Match the
+      // entire live row before reusing its immutable execution records.
+      // Result bodies still come from the ledger in this transaction.
+      const layout = confirmed ? history.layout : null;
+      const confirmedLedgerJson = layout === null ? undefined
+        : REFLECT_APPLY(STRING_SLICE, text, [layout.start, layout.end]);
+      const envelope = layout === null ? JSON_PARSE(text) : {
+        physicalVersion: SERVICE_CREDIT_SQLITE_SCHEMA_VERSION,
+        revision: history.revision,
+        ledgerState: JSON_PARSE(confirmedLedgerJson),
+        executionState: history.view.executionState,
+        checksum: history.checksum,
+      };
+      if (confirmed && mode === 'request') {
+        if (layout === null) envelope.executionState = history.view.executionState;
+        return { physicalEnvelope: envelope, executionState: envelope.executionState };
+      }
       if (!exactKeys(envelope, [
         'physicalVersion',
         'revision',
@@ -2505,12 +2513,8 @@ export class ServiceCreditSqliteStore {
       ) {
         failStore('SERVICE_CREDIT_STORE_CORRUPT');
       }
-      // Only a full fingerprint match can locate the ledger in the live
-      // row. A cold read or a peer change builds new ranges from scratch.
+      // A cold read or a peer change builds new ranges from scratch.
       const collect = !this.#readOnly && !confirmed && (mode === 'update' || history?.revision !== envelope.revision);
-      const layout = confirmed ? history.layout : null;
-      const confirmedLedgerJson = layout === null ? undefined
-        : REFLECT_APPLY(STRING_SLICE, text, [layout.start, layout.end]);
       const requestOffsets = layout?.offsets ?? (collect && envelope.executionState !== null
         ? requestOffsetsFor(envelope.ledgerState) : null);
       const { model, normalizedState, ledgerStateJson } = this.#hydrateLedgerState(
@@ -2550,8 +2554,9 @@ export class ServiceCreditSqliteStore {
       const { envelope: normalizedEnvelope, text: physicalEnvelopeJson, recordJson } = encoded;
       if (
         normalizedEnvelope.checksum !== envelope.checksum
-        // Exact bytes from the canonical builder already prove the layout.
-        || (physicalEnvelopeJson !== text && canonicalJson(envelope) !== text)
+        // A reconstructed envelope must match the entire row. Only an
+        // independently parsed envelope can establish a different layout.
+        || (physicalEnvelopeJson !== text && (layout !== null || canonicalJson(envelope) !== text))
       ) {
         failStore('SERVICE_CREDIT_STORE_CORRUPT');
       }

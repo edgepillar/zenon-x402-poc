@@ -571,6 +571,41 @@ test('confirmed original reads preserve receipt bytes, grant scope and replay de
   assert.deepEqual(calls, effects);
 });
 
+test('a change confined to a sibling execution blocks original reads and fresh writes', t => {
+  const row = {};
+  const { store, runInput, calls, trace, prepare } = durableStore(t, 655n, {}, { row });
+  const first = runInput('first');
+  const afterFirst = completeLive(store, 1, first, 'result.a');
+  const revision = completeLive(store, afterFirst, runInput('second'), 'result.b');
+  const original = store.getOriginalRequestExecutionSnapshot(first.request);
+  const { grantId, requestId } = first.request;
+  const effects = { ...calls };
+  const committed = row.envelope;
+  const changed = JSON.parse(committed);
+  assert.equal(JSON.stringify(changed), committed);
+  const sibling = changed.executionState.executions.find(entry => entry.request.requestId === 'request.second');
+  sibling.selectedDurationMs++;
+  row.envelope = JSON.stringify(changed);
+  assert.equal(row.envelope.length, committed.length);
+  assert.notEqual(row.envelope, committed);
+  trace.length = 0;
+  for (const read of [
+    () => store.getOriginalRequestExecutionSnapshot(first.request),
+    () => store.getRequest({ grantId, requestId }),
+    () => store.readDurableExecutionPreparation({ expectedRevision: revision, ...first }),
+  ]) {
+    assert.throws(read, { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    assert.deepEqual(trace.slice(-2), ['BEGIN', 'ROLLBACK']);
+  }
+  assert.throws(() => prepare(revision, 'third'), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+  assert.ok(!trace.includes('update'));
+  assert.deepEqual(calls, effects);
+  row.envelope = committed;
+  assert.deepEqual(store.getOriginalRequestExecutionSnapshot(first.request), original);
+  assert.equal(prepare(revision, 'third').revision, revision + 1);
+});
+
 test('a peer row must pass validation and commit before another original read can reuse it', t => {
   const row = {};
   let refuse = false;
