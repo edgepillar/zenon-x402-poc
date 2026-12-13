@@ -145,7 +145,7 @@ can also read its selected test file and the summary reporter.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 114 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 163 |
-| Service ledger, provider admission and execution recovery | 4 | 85 |
+| Service ledger, provider admission and execution recovery | 4 | 96 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 26 |
 | Funding intake, spending and buyer outcomes | 3 | 61 |
@@ -522,7 +522,16 @@ cannot revert to preparation, and terminal results and reasons stay fixed.
 The legacy model can still reconcile an unlinked unknown before durable
 execution is initialized.
 
-This comparison uses one entry per request. Linked successes reuse the
+The writer also keeps the frozen terms of each offer version and one
+lifecycle per grant ID. Hydration verifies each ID against the original
+activation. A peer can add offers and grants, including earlier keys in
+sort order. Existing terms and grant IDs must persist. Once a writer has
+observed expiry or revocation, the grant must keep that state and cannot
+gain new requests. A reservation can still be released, and already started
+work can finish. When a writer first observes closure it may also see work
+the peer started between snapshots.
+
+The request comparison uses one entry per request. Linked successes reuse the
 result commitments checked in the current transaction. For older successes
 without an execution the writer computes the commitment from the cached
 result. It keeps no result bodies in the comparison entries and issues no
@@ -536,6 +545,14 @@ at a higher revision. Two attempts to submit the missing request leave
 both the pricing and execution counts at 100. This exercise uses the
 execution owner and a shared memory row with declared time and execution
 callbacks. Native concurrency and restart behavior remain unmeasured.
+
+In another memory test, two writers alternate requests for different
+holders using the same 50 request IDs. The first grant is revoked before
+the second holder submits the last request. Each holder consumes 50 units.
+The peer and the reopened memory store must each return the correct 100
+results without another pricing call. This uses two existing grants and
+sequential transactions. It does not establish overlapping process behavior
+or satisfy the single-grant clean run.
 
 In a separate memory test of 100 distinct results, preparation, fencing and
 completion took 15,050 result hashes, down from 29,900. Each step checks
