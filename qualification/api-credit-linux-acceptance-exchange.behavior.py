@@ -386,6 +386,11 @@ class ExchangeTests(unittest.TestCase):
             with_journal = observe(paths)
             self.assertNotEqual(with_journal, baseline)
             self.assertEqual(observe(paths), with_journal)
+            sizes = observe.__globals__["recovery_file_bytes"]
+            self.assertEqual(sizes(with_journal)["payer"], dict(database="4096", rollbackJournal="4096"))
+            self.assertEqual(sizes(baseline)["payer"], dict(database="4096", rollbackJournal=None))
+            with patch.object(files[journal], "st_size", 0):
+                self.assertEqual(sizes(observe(paths))["payer"]["rollbackJournal"], "0")
             with patch.object(files[journal], "st_ctime_ns", 300):
                 self.assertNotEqual(observe(paths), with_journal)
             for field, bad in (("st_ino", 10), ("st_dev", 2), ("st_nlink", 2), ("st_mode", stat.S_IFLNK | 0o777)):
@@ -2243,6 +2248,10 @@ class ExchangeTests(unittest.TestCase):
     def test_run_budget_includes_recovery_and_refuses_the_exact_deadline(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete"),
                                  (1010000, 0, "RESULT", "retained-complete"),
+                                 (1010000, 0, "RESULT", "usage-unavailable"),
+                                 (1010000, 0, "RESULT", "usage-no-baseline"),
+                                 (1010000, 0, "RECOVERY", "journal-size-change"),
+                                 (1010000, 0, "RESULT", "usage-regressed"),
                                  (1010000, 0, "LEDGER_BEFORE", "changed-payer-after-close"),
                                  (1010000, 0, "LEDGER_AFTER", "late-ledger")])
 
@@ -2320,7 +2329,9 @@ class ExchangeTests(unittest.TestCase):
                 clock.now = 10
                 fixture_window = {**FUNDING_WINDOW, "purchaseExpiresAtMs": expires_at}
                 retained = drift in ("retained", "bad-receipt", "observer-delay", "retained-complete")
-                complete = drift in ("complete", "retained-complete", "late-ledger", "changed-payer-after-close")
+                complete = drift in ("complete", "retained-complete", "late-ledger", "changed-payer-after-close",
+                                     "usage-unavailable", "usage-no-baseline", "usage-regressed",
+                                     "journal-size-change")
                 argv[1] = scope["SPV_MODE"] if retained else "--execute-candidate"
                 if retained:
                     fixture_window["maximumInitialAgeSeconds"] = 5
@@ -2549,9 +2560,31 @@ class ExchangeTests(unittest.TestCase):
                     replaced = drift == "replaced-payer" and "listening" in trace
                     return (((7, 43 if replaced else 42, 0), None),)
 
-                def closed_files(_paths):
+                def closed_files(paths):
+                    self.assertEqual(paths, databases)
                     inode = 43 if drift == "changed-payer-after-close" else 42
-                    return (((7, inode, 1), None),)
+                    size = 1024 if drift == "journal-size-change" and "recovery" in trace else 512
+                    journal = (7, 51, 12, 0o600, size, 100, 200)
+                    return tuple(((7, inode + i, 12, 0o600, 4096 * (i + 1), 100, 200),
+                                  journal if i == 2 else None) for i in range(5))
+
+                samples = []
+
+                def getrusage(who):
+                    self.assertEqual(who, -1)
+                    self.assertEqual(preflight.call_args.args[-1], "service-negatives")
+                    rpc.finish.assert_not_called()
+                    samples.append(provider.close.called)
+                    if drift == "usage-no-baseline" and not provider.close.called:
+                        raise OSError("no baseline")
+                    if not provider.close.called:
+                        return SimpleNamespace(ru_utime=4, ru_stime=2, ru_inblock=9, ru_oublock=16)
+                    if drift == "usage-unavailable":
+                        raise OSError("counters unavailable")
+                    return SimpleNamespace(ru_utime=4.125, ru_stime=2.000012, ru_inblock=9,
+                                           ru_oublock=15 if drift == "usage-regressed" else 48)
+
+                resource = SimpleNamespace(getrusage=getrusage, RUSAGE_CHILDREN=-1)
 
                 def ledger_probe(*args):
                     clock.now += 0.03125
@@ -2578,7 +2611,7 @@ class ExchangeTests(unittest.TestCase):
                     elif preflight.called and drift is None:
                         clock.now += pin_seconds
 
-                with patch.dict(main.__globals__, {
+                with patch.dict("sys.modules", {"resource": resource}), patch.dict(main.__globals__, {
                         "sys": SimpleNamespace(argv=argv, platform="linux"),
                         "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12,
                                               statvfs=lambda _: volume),
@@ -2610,6 +2643,7 @@ class ExchangeTests(unittest.TestCase):
                             main(stages.append)
                     self.assertEqual(stages[-1], expected_stage)
                     self.assertEqual("result.private.json" in saved, expected_stage == "RESULT")
+                    self.assertEqual(samples, [False, True] if complete else [])
                     if alternative:
                         provider.close.assert_not_called()
                         provider.activate.assert_not_called()
@@ -2624,6 +2658,8 @@ class ExchangeTests(unittest.TestCase):
                             if drift == "refusal-ok":
                                 result = saved["result.private.json"]
                                 self.assertEqual(result["version"], 26)
+                                self.assertNotIn("providerWaitUsage", result)
+                                self.assertNotIn("recoveryFileBytes", result)
                                 self.assertEqual(result["buyerClose"], "UNKNOWN")
                                 self.assertEqual(result["G1Acceptance"], "NOT_ESTABLISHED")
                     elif drift == "changed-payer-after-close":
@@ -2635,7 +2671,17 @@ class ExchangeTests(unittest.TestCase):
                         if expected_stage == "RESULT":
                             result = saved["result.private.json"]
                             optional = 3_000_000 if retained else 0
-                            self.assertEqual(result["version"], 25 if retained else 24)
+                            self.assertEqual(result["version"], 28 if retained else 27)
+                            expected_usage = dict(userCpuUs=125000, systemCpuUs=12, ru_inblock=0, ru_oublock=32)
+                            self.assertEqual(result["providerWaitUsage"],
+                                             None if drift.startswith("usage-") else expected_usage)
+                            self.assertEqual(result["recoveryFileBytes"], {
+                                "payer": dict(database="4096", rollbackJournal=None),
+                                "spending": dict(database="8192", rollbackJournal=None),
+                                "service": dict(database="12288", rollbackJournal="512"),
+                                "intake": dict(database="16384", rollbackJournal=None),
+                                "observer": dict(database="20480", rollbackJournal=None),
+                            })
                             self.assertEqual(result["payerSetupProcesses"], 1)
                             self.assertIs(result["payerInitializedEmpty"], True)
                             self.assertIs(result["payerSetupIdentityMatched"], True)

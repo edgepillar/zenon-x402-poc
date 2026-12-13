@@ -202,6 +202,14 @@ def recovery_file_identities(paths):
     return database_identities(paths, (payer, intake, observer))
 
 
+def recovery_file_bytes(identities):
+    # Use only the five observations already compared across recovery. The
+    # fifth field of identity() is st_size. Keep absent and empty distinct.
+    roles = ("payer", "spending", "service", "intake", "observer")
+    return {role: dict(database=str(database[4]), rollbackJournal=None if journal is None else str(journal[4]))
+            for role, (database, journal) in zip(roles, identities, strict=True)}
+
+
 def database_identities(paths, reserved):
     uid = os.getuid()
 
@@ -556,6 +564,24 @@ def begin_launch(report, deadline):
     require(started < deadline)
     report["launchEntered"] = True
     return started
+
+
+def waited_child_usage():
+    # Only the Linux execution path needs these optional counters.
+    try:
+        import resource
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return dict(userCpuUs=round(usage.ru_utime * 1_000_000), systemCpuUs=round(usage.ru_stime * 1_000_000),
+                    ru_inblock=usage.ru_inblock, ru_oublock=usage.ru_oublock)
+    except (ImportError, OSError, AttributeError, ValueError, OverflowError):
+        return None
+
+
+def usage_delta(before, after):
+    if before is None or after is None:
+        return None
+    delta = {key: after[key] - value for key, value in before.items()}
+    return delta if all(value >= 0 for value in delta.values()) else None
 
 
 def elapsed_since_us(started):
@@ -2251,7 +2277,11 @@ def main(mark_stage=lambda _stage: None):
         if refusal:
             provider.close_before_activation()
         else:
+            # The buyer and probes have already been waited for. Only the
+            # provider is reaped here. Sample again before waiting for RPC.
+            before_provider_wait = waited_child_usage()
             provider.close()
+            provider_usage = usage_delta(before_provider_wait, waited_child_usage())
         rpc_observation = rpc.finish()
     finally:
         credential[:] = b"\0" * len(credential)
@@ -2309,7 +2339,8 @@ def main(mark_stage=lambda _stage: None):
     require(matched < deadline)
     finish_phase("ledgerAfter", matched)
     mark_stage("RESULT")
-    save(outdir / "result.private.json", {"version": 25 if retained_funding else 24, **spv_observation,
+    save(outdir / "result.private.json", {"version": 28 if retained_funding else 27, **spv_observation,
+         "providerWaitUsage": provider_usage, "recoveryFileBytes": recovery_file_bytes(selected_files),
          "runTimingUs": {**durations, "total": elapsed_us, "remaining": manifest["totalMs"] * 1000 - elapsed_us},
          "status": "PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
          "inputSelection": input_selection, "preflight": preflight,
