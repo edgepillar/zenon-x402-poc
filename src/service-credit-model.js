@@ -827,6 +827,22 @@ export function normalizeExportedRequest(input) {
   return requestRow(value, value.state, cachedResult);
 }
 
+// A store validates its proposed write by restoring the model again. Only
+// rows produced by a prior restore can skip field capture. Their sole nested
+// value is a frozen result. Caller inputs, receipts and transitioned rows
+// never enter this set. Keep the new model detached even on a match.
+const RESTORED_REQUESTS = new WeakSet();
+const ADD_RESTORED = WeakSet.prototype.add;
+const HAS_RESTORED = WeakSet.prototype.has;
+
+function restoreRequestRow(input) {
+  const record = APPLY(HAS_RESTORED, RESTORED_REQUESTS, [input])
+    ? requestSnapshot(input)
+    : normalizeExportedRequest(input);
+  APPLY(ADD_RESTORED, RESTORED_REQUESTS, [record]);
+  return record;
+}
+
 function assertCachedResultRepresentation(cachedResult, selectedContentType) {
   if (cachedResult.contentType !== selectedContentType) fail('INVALID_INPUT');
 }
@@ -1031,7 +1047,9 @@ export class InMemoryServiceCreditModel {
       let lastDigestInput = null;
       let expectedDigest = null;
       for (const input of requests) {
-        const record = normalizeExportedRequest(input);
+        // Order, grant links, charge digests and balances belong to this
+        // snapshot. Check them for every row, including restored ones.
+        const record = restoreRequestRow(input);
         if (
           priorRequest !== null
           && (

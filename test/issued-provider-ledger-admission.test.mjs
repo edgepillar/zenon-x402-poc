@@ -159,15 +159,18 @@ test('recorded funding must match the grant even when its own ledger is internal
   assert.throws(() => match(undefined), refusal);
 });
 
-test('issued receipt pricing and execution charge 100 originals once and verify history on reopen', async t => {
+test('issued pricing charges 100 originals once and a new owner replays every receipt on reopen', async t => {
   const fixture = await issuedLedgerFixture(273n);
   const { issued, admission: selection } = fixture;
   const { store, runInput, calls, trace, config, activation } = durableStore(t, 273n, fixture);
   const started = [];
-  const owner = createOwner({
-    store, deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
-    execute(identity) { started.push(identity.executionId); return issued.service.execute(identity); },
-  });
+  function bindOwner(ledgerStore) {
+    return createOwner({
+      store: ledgerStore, deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
+      execute(identity) { started.push(identity.executionId); return issued.service.execute(identity); },
+    });
+  }
+  const owner = bindOwner(store);
   t.after(() => owner.close());
   const results = new Map();
   for (let id = 1; id <= 100; id++) {
@@ -222,11 +225,32 @@ test('issued receipt pricing and execution charge 100 originals once and verify 
   store.close();
   const reopened = Store.openExisting(config);
   const start = trace.length;
-  try { assert.equal(admitRecordedIssuedProviderStore(reopened, selection, read), reopened); }
-  finally { reopened.close(); }
-  fixture.match(recordedGrant);
-  assert.equal(recordedGrant.grantId, grant.grantId);
-  assert.deepEqual(trace.slice(start), ['BEGIN', 'COMMIT', 'close']);
+  try {
+    assert.equal(admitRecordedIssuedProviderStore(reopened, selection, read), reopened);
+    fixture.match(recordedGrant);
+    assert.equal(recordedGrant.grantId, grant.grantId);
+    assert.deepEqual(trace.slice(start), ['BEGIN', 'COMMIT']);
+
+    // Bind a new owner to the exhausted grant. Replay every original in
+    // reverse order, including IDs whose lexical and numeric order differ.
+    const recovered = bindOwner(reopened);
+    try {
+      for (let id = 100; id >= 1; id--) {
+        const original = runInput(id);
+        assert.deepEqual(await recovered.run(original), {
+          status: 'CACHED_SUCCESS', cachedResult: results.get(original.request.requestId),
+        });
+      }
+      assert.deepEqual(reopened.getDurableLedgerSnapshot(), before);
+      assert.deepEqual(calls, effects);
+      assert.equal(started.length, 100);
+    } finally {
+      await recovered.close();
+    }
+  } finally {
+    reopened.close();
+  }
+  assert.equal(trace.at(-1), 'close');
   assert.deepEqual(trace.slice(offset).filter(sql => sql === 'BEGIN IMMEDIATE' || sql === 'update'), []);
 
   // Both the stored response and the execution commitment refer to the
