@@ -9,7 +9,9 @@ import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand, d
 import { decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
   releaseApiCreditRecoveryInspectionProfile } from '../src/api-credit-recovery-inspection-profile.js';
 import { captureApiCreditRecordedResultInspectionOutput } from '../src/api-credit-recorded-result-inspection.js';
-import { decodeApiCreditOriginalGrantQueryProfile, releaseApiCreditOriginalGrantQueryProfile } from '../src/api-credit-original-grant-query-profile.js';
+import { captureApiCreditPurchasedGrantQuery } from '../src/api-credit-purchased-grant-handoff.js';
+import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
+import { captureNonDpOriginalFundingSignerPreparation } from '../src/original-funding-signer-context-custody.js';
 
 const F = Object.freeze;
 const NAMES = ['runProfile', 'commands', 'runReplies', 'recoveryProfile', 'recoveryReply'];
@@ -104,13 +106,33 @@ export function buildApiCreditLinuxBuyerTranscript(input) {
   }
 }
 
+// Check the buyer's inputs even when all declared replies agree. Both product
+// captures operate on DATA before custody, wallet work or any provider call.
+function requirePurchaseInputs(bootstrap, profile, commands, prepared, originalPayment) {
+  const preparation = commands[0].input, committed = commands[1].input;
+  captureNonDpOriginalFundingSignerPreparation(preparation, originalPayment.resourceUrl);
+  const { binding, originalBytes } = restoreOriginalPaymentCheckpoint(prepared.serializedCheckpoint, committed.expectedPins);
+  const request = preparation.originalRequest;
+  if (preparation.challenge.paymentRequiredHeader !== profile.paymentRequiredHeader
+      || preparation.plannerContext.readInput.payerAddress !== bootstrap.expectedIdentity.expectedAddress
+      || binding.paymentHash !== prepared.transactionHash || binding.requestId !== request.requestId
+      || binding.contextId !== request.contextId || originalBytes.context !== request.contextBase64
+      || originalBytes.requestBody !== request.requestBodyBase64
+      || originalBytes.paymentRequirements !== profile.paymentRequiredHeader) fail();
+  captureApiCreditPurchasedGrantQuery(bootstrap.product.purchase, committed.originalGrantQueryProfile,
+    originalPayment, F({
+      caBase64: Buffer.from(profile.publicCaPem, 'ascii').toString('base64'),
+      maxTotalMs: profile.configuration.serviceOptions.deadlineMs,
+    }));
+}
+
 /** All expectations are supplied BEFORE launch. In particular, a prepare
  * response cannot become independent pins, a grant, a proof or a retry plan.
  * The returned digests are private fixture bindings, not authenticity proof. */
 export function captureApiCreditLinuxAcceptanceFixture(input) {
   if (arguments.length !== 1) fail();
   const texts = captureTexts(input, NAMES, CAPS);
-  let bootstrap = null, recovery = null, query = null;
+  let bootstrap = null, recovery = null;
   try {
     bootstrap = decodeNonDpApiCreditOperatorBootstrap(texts.runProfile);
     const profile = json(texts.runProfile, CAPS[0]), limits = bootstrap.limits;
@@ -143,22 +165,22 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
     shape(replies[3].result, ['phase', 'authority', 'serviceDelivery', 'grantActivation']);
     if (replies[3].result.grantActivation !== 'NOT_ESTABLISHED') fail();
     const committed = commands[1].input, submitted = commands[2].input, handoff = commands[3].input;
-    if (typeof committed.originalGrantQueryProfile !== 'string') fail();
-    query = decodeApiCreditOriginalGrantQueryProfile(committed.originalGrantQueryProfile);
-    if (query.originalGrantQueryVersion !== 1 || query.paymentHash !== prepared.transactionHash) fail();
-    const readyQuery = json(committed.originalGrantQueryProfile, 65536);
     const payerStore = profile.configuration.storeOptions;
-    same(readyQuery.originalPayment, handoff.originalPayment);
     same(committed.expectedPins, submitted.expectedPins); same(committed.expectedPins, prepared.candidatePins);
     same(handoff.originalPayment.expectedPins, committed.expectedPins);
     if (handoff.originalPayment.serializedCheckpoint !== prepared.serializedCheckpoint
         || handoff.originalPayment.resourceUrl !== payerStore.resourceUrl
         || handoff.paymentRequiredHeader !== profile.paymentRequiredHeader) fail();
+    requirePurchaseInputs(bootstrap, profile, commands, prepared, handoff.originalPayment);
     const service = [], requestIds = new Set();
+    let firstCommand;
     for (let i = 4; i <= 104; i++) {
-      const c = commands[i], captured = captureApiCreditServiceCommand({ id: c.id,
-        serviceResourceUrl: c.input.serviceResourceUrl, originalRequestJson: c.input.originalRequestJson,
-        authorizationHeader: c.input.authorizationHeader, maxLineBytes: limits.maxLineBytes });
+      const c = commands[i];
+      const captured = i === 104 ? captureApiCreditServiceReplayCommand(firstCommand, c.id)
+        : captureApiCreditServiceCommand({ id: c.id,
+          serviceResourceUrl: c.input.serviceResourceUrl, originalRequestJson: c.input.originalRequestJson,
+          authorizationHeader: c.input.authorizationHeader, maxLineBytes: limits.maxLineBytes });
+      if (i === 4) firstCommand = captured;
       same(c, captured.command);
       if (c.input.grantId !== handoff.selectedGrantId || c.input.serviceResourceUrl !== bootstrap.product.serviceResourceUrl) fail();
       const result = decodeApiCreditServiceCommandResult(captured, replyRows[i] + '\n');
@@ -197,6 +219,5 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
   } catch { fail(); }
   finally {
     if (bootstrap !== null) bootstrap.release(); if (recovery !== null) releaseApiCreditRecoveryInspectionProfile(recovery);
-    if (query !== null) releaseApiCreditOriginalGrantQueryProfile(query);
   }
 }
