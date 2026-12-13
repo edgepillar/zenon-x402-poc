@@ -1,0 +1,252 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { registerHooks } from 'node:module';
+import { canonicalJson } from '../src/canonical.js';
+import {
+  captureOriginalServiceDispatchIntent, captureOriginalServiceRequestCustody,
+  serializeOriginalServiceDispatchIntent, serializeOriginalServiceRequestCustody,
+} from '../src/service-credit-original-request-custody-contract.js';
+import { fundingPostPreparationInputFixture } from './dynamic-plasma-funding-post-input.fixture.mjs';
+
+// The payer module receives only in-memory file and database ports.
+const storeLocation = new URL('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js', import.meta.url);
+const fixturePortUrl = 'data:text/javascript,' + encodeURIComponent(`
+  export const files = new Map();
+  export const databasePort = {};
+  export const constants = { O_RDONLY: 0, O_NOFOLLOW: 1, O_RDWR: 2, O_CREAT: 4, O_EXCL: 8, O_DIRECTORY: 16 };
+  export const realpathSync = path => path;
+  export const readdirSync = () => Array.from(files.keys(), path => path.slice(databasePort.root.length + 1));
+  export function lstatSync(path) {
+    const directory = path === databasePort.root;
+    const inode = directory ? 1n : files.get(path)?.inode;
+    if (inode === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    return {
+      dev: 1n, ino: inode, uid: BigInt(process.getuid()), nlink: 1n,
+      mode: directory ? 0o700n : 0o600n, size: 4096n, mtimeNs: 1n, ctimeNs: 1n,
+      isDirectory: () => directory, isFile: () => !directory, isSymbolicLink: () => false,
+    };
+  }
+  export function openSync(path, flags) {
+    if (flags & constants.O_CREAT) {
+      if (files.has(path)) throw new Error('file already exists');
+      files.set(path, { inode: 2n });
+    }
+    lstatSync(path);
+    return path;
+  }
+  export const fstatSync = lstatSync;
+  export function readSync(path, buffer) {
+    buffer.write('SQLite format 3\0', 'ascii');
+    buffer.writeUInt32BE(files.get(path).version, 60);
+    buffer.writeUInt32BE(files.get(path).application, 68);
+    return buffer.length;
+  }
+  export function fchmodSync() {}
+  export function fsyncSync(path) { databasePort.fsync?.(path); }
+  export function closeSync() {}
+  export class DatabaseSync {
+    constructor(path, options) {
+      const database = databasePort.open(path, options);
+      Object.setPrototypeOf(database, DatabaseSync.prototype);
+      Object.defineProperty(database, 'isOpen', {
+        get() { return this.observeOpen(); }, enumerable: true, configurable: false,
+      });
+      return database;
+    }
+  }
+`);
+export const { files, databasePort } = await import(fixturePortUrl);
+let fixtureNumber = 0;
+
+export async function payerRecoveryFixture(selection) {
+  files.clear();
+  databasePort.root = selection.allowedRoot;
+  const storeUrl = new URL(storeLocation);
+  storeUrl.searchParams.set('fixture', ++fixtureNumber);
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL === storeUrl.href && ['node:sqlite', 'node:fs'].includes(specifier)) {
+        return { url: fixturePortUrl, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  let store;
+  try {
+    store = await import(storeUrl.href);
+  } finally {
+    hook.deregister();
+  }
+  const trace = [];
+  const controls = { failAt: [], close: null };
+  const settings = {
+    'PRAGMA journal_mode': { journal_mode: 'delete' },
+    'PRAGMA journal_mode = DELETE': { journal_mode: 'delete' },
+    'PRAGMA busy_timeout': { timeout: 0 },
+    'PRAGMA synchronous': { synchronous: 2 },
+    'PRAGMA foreign_keys': { foreign_keys: 1 },
+    'PRAGMA trusted_schema': { trusted_schema: 0 },
+    'PRAGMA recursive_triggers': { recursive_triggers: 0 },
+    'PRAGMA locking_mode': { locking_mode: 'exclusive' },
+    'PRAGMA fullfsync': { fullfsync: 1 },
+    'PRAGMA integrity_check': { integrity_check: 'ok' },
+  };
+  databasePort.open = (path, { readOnly }) => {
+    trace.push(['open', path, readOnly]);
+    const file = files.get(path);
+    file.tables ??= [];
+    let open = true;
+    let transaction = false;
+    const observeOpen = () => controls.observeOpen ? controls.observeOpen() : open;
+    return {
+      observeOpen,
+      get isTransaction() { return transaction; },
+      exec(sql) {
+        trace.push(sql);
+        if (readOnly) assert.ok(['BEGIN', 'COMMIT', 'ROLLBACK', 'PRAGMA trusted_schema = OFF'].includes(sql), sql);
+        if (controls.failAt.includes(sql)) throw new Error('declared statement failure');
+        if (sql === 'BEGIN' || sql === 'BEGIN IMMEDIATE') transaction = true;
+        else if (sql === 'COMMIT' || sql === 'ROLLBACK') transaction = false;
+        else if (sql.startsWith('CREATE TABLE ')) {
+          assert.equal(readOnly, false);
+          file.tables.push({ type: 'table', name: sql.split(/[ (]/u)[2], sql });
+        } else if (sql.startsWith('PRAGMA application_id = ')) file.application = Number(sql.split(' = ')[1]);
+        else if (sql.startsWith('PRAGMA user_version = ')) file.version = Number(sql.split(' = ')[1]);
+        else assert.ok(sql.startsWith('PRAGMA '), sql);
+      },
+      prepare(sql) {
+        if (readOnly) assert.match(sql, /^(?:SELECT |PRAGMA )/u);
+        if (controls.failAt.includes(sql)) throw new Error('declared read failure');
+        if (Object.hasOwn(settings, sql)) return { get: () => settings[sql] };
+        if (sql === 'PRAGMA application_id') return { get: () => ({ application_id: file.application }) };
+        if (sql === 'PRAGMA user_version') return { get: () => ({ user_version: file.version }) };
+        if (sql.startsWith('SELECT type,name,sql FROM sqlite_master')) {
+          return { all: () => [...file.tables].sort((a, b) => a.name.localeCompare(b.name, 'en')) };
+        }
+        if (sql.startsWith('INSERT INTO payer_recovery_meta')) return { run: url => {
+          file.meta = { singleton: 1, resource_url: url, owner_epoch: 0 };
+        } };
+        if (sql.startsWith('INSERT INTO original_request_custody_policy')) return { run: (version, max, service) => {
+          file.policy = { singleton: 1, policy_version: version, max_requests: max, service_resource_url: service };
+        } };
+        if (sql.startsWith('UPDATE payer_recovery_meta')) return { run: () => {
+          file.meta.owner_epoch += 1;
+          return { changes: 1 };
+        } };
+        if (sql.startsWith('SELECT singleton,resource_url,owner_epoch FROM payer_recovery_meta')) {
+          return { all: () => [file.meta] };
+        }
+        if (sql.startsWith('SELECT singleton,policy_version,max_requests,service_resource_url')) {
+          return { all: () => [file.policy] };
+        }
+        const count = /^SELECT COUNT\(\*\) AS count FROM (original_\w+)$/u.exec(sql);
+        if (count) return { get: () => ({ count: file.rows?.[count[1]]?.length ?? 0 }) };
+        if (sql === 'SELECT i.grant_id,i.request_id FROM original_dispatch_intents AS i'
+            + ' LEFT JOIN original_response_observations AS r ON r.grant_id=i.grant_id AND r.request_id=i.request_id'
+            + ' WHERE i.grant_id=? AND r.grant_id IS NULL ORDER BY i.grant_id,i.request_id LIMIT ?') {
+          return { all(grant, limit) {
+            return file.rows.original_dispatch_intents.filter(row => row.grant_id === grant
+              && !file.rows.original_response_observations.some(response => response.grant_id === grant
+                && response.request_id === row.request_id)).slice(0, limit)
+              .map(({ grant_id, request_id }) => ({ grant_id, request_id }));
+          } };
+        }
+        const select = /^SELECT (?:\*|singleton,envelope) FROM (original_\w+|payer_recovery_state)\b/u.exec(sql);
+        if (select) {
+          const rows = file.rows?.[select[1]] ?? [];
+          if (sql === 'SELECT * FROM payer_recovery_state'
+              || sql === 'SELECT singleton,envelope FROM original_payment_checkpoint WHERE singleton=1') return { get: () => rows[0], all: () => rows.slice() };
+          if (sql.endsWith(' WHERE grant_id=?')) return { get: grant => rows.find(row => row.grant_id === grant) };
+          if (sql.endsWith(' WHERE grant_id=? AND request_id=?')) return {
+            get(grant, request) {
+              trace.push(transaction ? 'snapshot lookup' : 'live lookup');
+              return rows.find(row => row.grant_id === grant && row.request_id === request);
+            },
+          };
+          return { all: limit => rows.slice(0, limit) };
+        }
+        assert.fail(sql);
+      },
+      close() {
+        trace.push('close');
+        const release = () => { open = false; };
+        if (controls.close) return controls.close(release);
+        release();
+      },
+    };
+  };
+  store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(selection).close();
+  trace.length = 0;
+  return {
+    store, storeUrl,
+    create: store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
+    readOnly: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
+    readFunding: store.readZenonFundingPayerFundingSnapshotV6,
+    readHistory: store.readZenonFundingPayerOriginalServiceHistoryV6,
+    writer: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
+    controls, trace,
+  };
+}
+
+// Construct independent declared rows for the real reader. The payment bytes
+// are the unsigned DATA fixture and all statements use the memory port above.
+const sha = value => createHash('sha256').update(value).digest('hex');
+const digest = (domain, value) => 'sha256:' + sha('zenon-x402:' + domain + '-v1\0'
+  + (typeof value === 'string' ? value : canonicalJson(value)));
+export function populateHistory(selection, count, grants = 1, transcript = null) {
+  const { resourceUrl } = selection;
+  const custodyPolicy = selection.custodyPolicy;
+  const { serviceResourceUrl } = custodyPolicy;
+  const { serializedCheckpoint } = transcript ?? fundingPostPreparationInputFixture({ resourceUrl }).checkpoint();
+  const { binding, originalBytes } = JSON.parse(serializedCheckpoint);
+  const { paymentPayload: paymentHeader, paymentRequirements: challengeHeader } = originalBytes;
+  const state = { schemaVersion: 1, revision: 3, status: 'BOUND', ambiguityLatched: false,
+    resourceUrl, challengeHeader, paymentHeader };
+  const envelope = canonicalJson({ ...state, checksum: digest('payer-recovery-envelope', state) });
+  const challengeDigest = digest('payer-recovery-challenge', challengeHeader);
+  const paymentDigest = digest('payer-recovery-payment', paymentHeader);
+  const funding = { fundingResourceUrl: resourceUrl, paymentHash: binding.paymentHash, network: 'zenon:testnet' };
+  const intentBinding = { fundingRevision: 3, challengeDigest, paymentDigest, custodyPolicy };
+  const rows = {
+    payer_recovery_state: [{ singleton: 1, revision: 3, status: 'BOUND', ambiguity_latched: 0,
+      challenge_digest: challengeDigest, payment_digest: paymentDigest, envelope }],
+    original_payment_checkpoint: [{ singleton: 1, envelope: serializedCheckpoint }],
+    original_service_requests: [], original_dispatch_intents: [], original_response_observations: [],
+  };
+  const requests = [], responses = [];
+  const perGrant = count / grants;
+  for (let i = 0; i < count; i++) {
+    // Each grant starts at the same request ID to exercise both parts of the key.
+    const row = transcript?.requests[i];
+    const grantId = row?.grantId ?? 'grant.' + Math.floor(i / perGrant);
+    const requestId = row?.requestId ?? 'item.' + String(i % perGrant).padStart(3, '0');
+    const key = { grant_id: grantId, request_id: requestId };
+    const originalRequestJson = row?.originalRequestJson ?? JSON.stringify({ modelVersion: 1, grantId, requestId, method: 'POST',
+      routeId: 'service-credit.execute.v1', canonicalBodyDigest: 'sha256:' + sha(''),
+      selectedContentType: 'application/json', maxCostUnits: 1 });
+    const original = captureOriginalServiceRequestCustody({
+      originalRequestJson, originalBodyBase64: '', serviceResourceUrl,
+    }, funding);
+    const originalText = serializeOriginalServiceRequestCustody(original);
+    const intentText = serializeOriginalServiceDispatchIntent(captureOriginalServiceDispatchIntent(original, intentBinding));
+    const resultCode = row?.resultCode ?? 'result.' + i;
+    const response = { responseObservationVersion: 1, scope: 'LOCAL_DECLARED_HTTP_SUCCESS_RESPONSE',
+      grantId, requestId, ...funding, ...intentBinding,
+      originalDigest: digest('response-observation-original', originalText),
+      dispatchIntentDigest: digest('response-observation-intent', intentText),
+      responseJson: JSON.stringify({ ok: true, resultCode }), resultCode, status: 'DECLARED_SUCCESS_RESPONSE_OBSERVED',
+      authority: 'NONE', mayStartPayment: false, maySignPayment: false, mayDispatchService: false,
+      deliveryConfirmed: false, serviceDelivery: 'NOT_ESTABLISHED' };
+    const checksum = digest('original-response-observation', response);
+    rows.original_service_requests.push({ ...key, funding_singleton: 1, payment_hash: funding.paymentHash,
+      network: funding.network, service_resource_url: serviceResourceUrl, envelope: originalText });
+    rows.original_dispatch_intents.push({ ...key, envelope: intentText });
+    rows.original_response_observations.push({ ...key, envelope: canonicalJson({ ...response, checksum }) });
+    requests.push({ grantId, requestId, originalRequestJson, resultCode });
+    responses.push(checksum);
+  }
+  const file = files.get(selection.databasePath);
+  file.rows = rows;
+  return { rows, expected: { requests, ownerEpoch: file.meta.owner_epoch, fundingCheckpointSha256: sha(serializedCheckpoint),
+    historyDigest: digest('v6-original-service-history', { state: envelope, serializedCheckpoint, responses }) } };
+}
