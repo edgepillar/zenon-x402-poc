@@ -1295,6 +1295,22 @@ def record_buyer_timing(timings, index, launched, started, matched):
         timings["originals"].append(elapsed)
 
 
+def summarize_original_timings(samples):
+    """Nearest ranks of matched command durations, with one-based request positions."""
+    def distribution(values, offset):
+        ordered = sorted(values)
+        count = len(ordered)
+        maximum = ordered[-1]
+        return {"count": count, "p50Us": ordered[(50 * count - 1) // 100],
+                "p95Us": ordered[(95 * count - 1) // 100], "maxUs": maximum,
+                "slowestOrdinal": offset + values.index(maximum) + 1}
+
+    split = BUYER_SERVICE_BATCH_SIZE
+    return {"firstBatch": distribution(samples[:split], 0),
+            "secondBatch": distribution(samples[split:], split),
+            "allOriginals": distribution(samples, 0)}
+
+
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
              peer=None, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
@@ -1568,6 +1584,11 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                 report.update(status="UNKNOWN", cleanupOutcomeUnknown=True)
                 raise
             finally:
+                # Compute once after the exchange. Keep partial lists as raw observations only.
+                if pause_before is not None:
+                    samples = report["commandTimingUs"]["originals"]
+                    if len(samples) == DISTINCT_SERVICE_REQUESTS:
+                        report["originalTimingSummary"] = summarize_original_timings(samples)
                 write_json(report_file, report)
 
 

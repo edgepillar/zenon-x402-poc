@@ -399,6 +399,19 @@ Durations overlap the aggregate intervals above. Do not add them to the
 run time or interpret a slow command as a measurement of a specific SDK
 call or database operation.
 
+After the buyer exchange ends, the private process report includes
+`originalTimingSummary` only if all 100 original replies matched. The
+`firstBatch`, `secondBatch` and `allOriginals` entries summarize the
+original command samples alone. Each reports `count`, `p50Us`, `p95Us`,
+`maxUs` and `slowestOrdinal`. Percentiles use the nearest rank, rounded
+up without interpolation. For 50 requests the ranks are 25 and 48.
+The slowest ordinal is the first request attaining the maximum, numbered
+from 1 through 100 across both batches. The raw list stays in request order.
+
+Compare both batches before attributing any change to storage. A summary
+can survive a later replay or close failure. Check the process status and
+the separate recovery observations before interpreting the run.
+
 The parent checks the purchase expiry and the monotonic deadline after
 observer preparation and before each write of ACTIVATE, handoff and service
 commands. This includes each remaining fragment after a partial write.
