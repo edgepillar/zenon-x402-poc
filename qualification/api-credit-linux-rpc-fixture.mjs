@@ -4,7 +4,9 @@ import { Buffer } from 'node:buffer';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x402-wire.js';
-import { normalizeConfirmationDetail } from '../src/zenon-payment.js';
+import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
+import { assertAssetExists, assertNoConflictingUnconfirmedBlocks, assertZenonNodeReady,
+  normalizeConfirmationDetail, validateAccountBlockJson } from '../src/zenon-payment.js';
 import { createDynamicPlasmaJsonRpcReadTransport } from '../src/zenon/dynamic-plasma-json-rpc-read-transport.js';
 import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zenon/dynamic-plasma-funding-post-preparation-input.js';
 import { createNonDpObservedOriginalReadAdapter } from '../src/zenon/non-dp-observed-user-send-read-adapter.js';
@@ -162,34 +164,117 @@ async function observeBuyerReads(fixture, funding, preparation) {
   return reader.inspect().cycles;
 }
 
-function matchProviderOriginal(rows, original, minimumConfirmations, inclusion) {
-  const selected = canonicalJson(original);
-  const publication = rows.findIndex(row => row.method === 'ledger.publishRawTransaction');
-  if (publication === -1 || canonicalJson(rows[publication].params[0]) !== selected) refuse();
-  let absentBeforePublication = false;
-  let confirmedLookups = 0;
-  for (const [index, step] of rows.entries()) {
-    if (step.method !== 'ledger.getAccountBlockByHash') continue;
-    if (index < publication) {
-      if (step.result !== null) refuse();
-      absentBeforePublication = true;
-      continue;
-    }
-    if (step.result === null) continue;
-    const projected = Object.fromEntries(Object.keys(original).map(name => [name, step.result[name]]));
-    if (canonicalJson(projected) !== selected) refuse();
-    if (step.result.confirmationDetail == null) continue;
-    const observed = normalizeConfirmationDetail(step.result.confirmationDetail);
-    if (observed.momentumHeight !== inclusion.momentumHeight || observed.momentumHash !== inclusion.momentumHash) refuse();
-    if (observed.numConfirmations >= minimumConfirmations) confirmedLookups++;
+// These scalar values are from the package bytes selected by the provider
+// catalog. The preflight uses them without loading an SDK or opening a client.
+const SDK_READINESS_VALUES = Object.freeze({
+  SyncState: Object.freeze({ SyncDone: 2 }),
+  ZNN_ZTS: 'zts1znnxxxxxxxxxxxxx9z4ulx',
+  QSR_ZTS: 'zts1qsrxxxxxxxxxxxxxmrhjll',
+});
+
+function requireProviderBalance(account, original) {
+  const entry = account?.balanceInfoMap?.[original.tokenStandard];
+  const token = entry?.token;
+  if (account?.address !== original.address || account.accountHeight !== original.height - 1
+      || account.accountHeight <= 0 || token?.tokenStandard !== original.tokenStandard
+      || typeof token.owner !== 'string' || !/^z1[0-9a-z]{38}$/u.test(token.owner)) refuse();
+  for (const amount of [entry.balance, token.totalSupply, token.maxSupply]) {
+    if ((typeof amount !== 'string' && !Number.isSafeInteger(amount))
+        || !/^(?:0|[1-9][0-9]{0,77})$/u.test(String(amount))) refuse();
   }
-  if (!absentBeforePublication || confirmedLookups === 0) refuse();
-  return confirmedLookups;
+  if (BigInt(entry.balance) < BigInt(original.amount)) refuse();
+}
+
+async function observeProviderReads(fixture, chain, { payload, accepted }, inclusion) {
+  const original = payload.transaction;
+  validateAccountBlockJson(original);
+  const signedText = canonicalJson(original);
+  const { chainProfile, operatorTrustedChainPolicy } = captureIssuedProviderChainSelection(chain, accepted);
+  let id = 0;
+  function exchange(method, params) {
+    return JSON.parse(fixture.reply('/', canonicalJson({ jsonrpc: '2.0', id: ++id, method, params })));
+  }
+  function read(method, params = []) {
+    const response = exchange(method, params);
+    if (!Object.hasOwn(response, 'result')) refuse();
+    return response.result;
+  }
+  const zenon = {
+    stats: {
+      networkInfo: () => read('stats.networkInfo'),
+      syncInfo: () => read('stats.syncInfo'),
+    },
+    ledger: {
+      getFrontierMomentum() {
+        // The real policy expects either the SDK instance or its closed plain
+        // projection. Preserve only the observed fields used by that policy.
+        const { chainIdentifier, hash, height } = read('ledger.getFrontierMomentum');
+        return { chainIdentifier, hash, height };
+      },
+      getMomentumsByHeight(height, count) {
+        const raw = read('ledger.getMomentumsByHeight', [height, count]);
+        if (!Array.isArray(raw?.list) || raw.list.length !== 1) refuse();
+        const { chainIdentifier, hash, height: observedHeight, previousHash, version } = raw.list[0];
+        return { count: raw.count, list: [{ chainIdentifier, hash, height: observedHeight, previousHash, version }] };
+      },
+      getUnconfirmedBlocksByAddress: (address, page, limit) => read('ledger.getUnconfirmedBlocksByAddress', [address, page, limit]),
+    },
+    embedded: { token: { getByZts: asset => read('embedded.token.getByZts', [asset]) } },
+  };
+  async function readiness() {
+    await assertZenonNodeReady(zenon, SDK_READINESS_VALUES, undefined, chainProfile, { operatorTrustedChainPolicy });
+    await assertAssetExists(zenon, SDK_READINESS_VALUES, original.tokenStandard);
+  }
+  async function frontier() {
+    const block = read('ledger.getFrontierAccountBlock', [original.address]);
+    const matches = block === null
+      ? original.height === 1 && original.previousHash === '0'.repeat(64)
+      : Number.isSafeInteger(block.height) && block.height >= 1
+        && block.height + 1 === original.height && block.hash === original.previousHash;
+    if (!matches) refuse();
+    await assertNoConflictingUnconfirmedBlocks({
+      ledger: zenon.ledger, address: original.address, transactionHash: original.hash,
+    });
+  }
+  let lookupCalls = 0;
+  function lookup() {
+    lookupCalls++;
+    const block = read('ledger.getAccountBlockByHash', [original.hash]);
+    if (block !== null && canonicalJson(Object.fromEntries(Object.keys(original).map(name => [name, block[name]]))) !== signedText) {
+      refuse();
+    }
+    return block;
+  }
+
+  // Fresh verification checks frontier and unconfirmed blocks. The separate
+  // settlement session repeats chain readiness before inspecting this hash.
+  await readiness();
+  await frontier();
+  await readiness();
+  if (lookup() !== null) refuse();
+  const account = read('ledger.getAccountInfoByAddress', [original.address]);
+  if (lookup() !== null) refuse();
+  requireProviderBalance(account, original);
+  await frontier();
+
+  // This clean fixture selects the SDK's polling fallback with one declared
+  // ordinary subscription refusal. It requires no server notifications.
+  const subscription = exchange('ledger.subscribe', ['accountBlocksByAddress', original.address]);
+  if (subscription.error?.code !== -32601) refuse();
+  if (read('ledger.publishRawTransaction', [original]) !== null) refuse();
+  let observed = lookup();
+  while (observed?.confirmationDetail == null) observed = lookup();
+  const confirmation = normalizeConfirmationDetail(observed.confirmationDetail);
+  if (confirmation.numConfirmations < effectiveMinimumMomentumConfirmations(accepted)
+      || confirmation.momentumHeight !== inclusion.momentumHeight || confirmation.momentumHash !== inclusion.momentumHash) refuse();
+  const provider = fixture.inspect().counts['/'];
+  if (provider.matched !== provider.expected) refuse();
+  return lookupCalls;
 }
 
 // Validate the independently reviewed clean transcript before either application
 // process starts. The buyer uses its normal read codecs with memory exchanges.
-// Provider rows are compared to the retained payment and observer inclusion.
+// Provider reads must follow the clean sequence and match the retained payment and inclusion.
 export async function checkCleanFundingRpcSelection(text, buyer, provider, commands, inclusion) {
   const fixture = createApiCreditLinuxRpcFixture(text, sha256Hex(text));
   const runPort = provider.transport.bind.port;
@@ -205,13 +290,12 @@ export async function checkCleanFundingRpcSelection(text, buyer, provider, comma
       || runPort === fixture.buyerPort || runPort === fixture.providerPort
       || original.hash !== fixture.originalTransactionHash || original.publicKey !== fundingOptions.expectedPublicKey
       || inclusion.transactionHash !== original.hash) refuse();
-  const rows = JSON.parse(text).transcript['/'];
-  const providerConfirmedLookups = matchProviderOriginal(rows, original,
-    effectiveMinimumMomentumConfirmations(payload.accepted), inclusion);
+  const providerLookupCalls = await observeProviderReads(fixture, provider.chain, payload, inclusion);
   const buyerReadCycles = await observeBuyerReads(fixture, fundingOptions, commands[0].input);
   const { fixtureSha256, counts } = fixture.inspect();
   return { status: 'RPC_SELECTION_MATCHED', rpcFixturePin: { bytes: Buffer.byteLength(text), sha256: fixtureSha256 },
-    buyerReadCycles, providerConfirmedLookups, expectedRpcCalls: Object.fromEntries(
+    buyerReadCycles, providerReadinessSessions: 2, providerLookupCalls, providerConfirmedLookups: 1,
+    expectedRpcCalls: Object.fromEntries(
       Object.entries(counts).map(([route, count]) => [route, count.expected]),
     ) };
 }
