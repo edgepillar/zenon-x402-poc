@@ -306,11 +306,10 @@ function appendCustodyKey(keys, original) {
   keys.push(key);
 }
 
-// A stopped V6 reader validates every row when it opens. On subsequent
-// transactions compare every column, including the keys and funding fields
-// outside the envelopes. Lengths count UTF-16 code units, so neither field
-// boundaries nor distinct JS strings can collapse during encoding.
-function hashStoppedCustodyRow(hash, tag, row) {
+// Compare every column, including the keys and funding fields outside
+// the envelopes. Lengths count UTF-16 code units so field boundaries
+// and distinct JS strings survive encoding.
+function hashCustodyRow(hash, tag, row) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   function field(value) {
     if (typeof value !== 'string' || value.length > MAX_RECORD_BYTES) fail(code);
@@ -328,15 +327,79 @@ function hashStoppedCustodyRow(hash, tag, row) {
   field(row.envelope);
 }
 
+function newWriterHistory() {
+  return { checksums: new Set(), completed: new Map() };
+}
+
+// Only a fully validated original, intent and response can be reused.
+// The original fingerprint indexes a candidate. Re-read all three rows
+// and match their combined fingerprint before counting any of them as
+// present. A missing row then also fails the committed checksum check.
+// Raw keys and incremental hashes live only for this transaction.
+function writerCustodyScan(previous, next, selection, requestKeys, remember) {
+  const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
+  const pairs = new Map();
+  function include(tag, row) {
+    if (tag === 'Q') return true;
+    let key;
+    try { key = CUSTODY_KEY({ grantId: row.grant_id, requestId: row.request_id }); }
+    catch { fail(code); }
+    const id = custodyLinkKey(key);
+    if (tag === 'O') {
+      if (pairs.has(id)) fail(code);
+      const hash = createHash('sha256').update('zenon-x402:v6-writer-result-v1\0');
+      hashCustodyRow(hash, tag, row);
+      const index = hash.copy().digest('hex');
+      const selected = selection !== null && selection.key.grantId === key.grantId
+        && selection.key.requestId === key.requestId;
+      // Always rebuild records that can escape the transaction. Completed
+      // siblings still count against capacity but cannot be pending.
+      const prior = selected ? undefined : previous?.get(index);
+      pairs.set(id, { hash, index, prior, stage: 'O', checksums: prior ? null : {} });
+      if (prior && requestKeys !== null) appendCustodyKey(requestKeys, key);
+      return !prior;
+    }
+    const pair = pairs.get(id);
+    if (!pair || pair.stage !== (tag === 'I' ? 'O' : 'I')) fail(code);
+    hashCustodyRow(pair.hash, tag, row);
+    pair.stage = tag;
+    if (!pair.prior) return true;
+    if (tag === 'R') {
+      if (pair.hash.digest('hex') !== pair.prior.fingerprint) fail(code);
+      for (const kind of ['O', 'I', 'R']) remember(kind, pair.prior[kind]);
+      next.set(pair.index, pair.prior);
+      pairs.delete(id);
+    }
+    return false;
+  }
+  function validated(tag, record) {
+    if (tag === 'Q') return;
+    const id = custodyLinkKey(record);
+    const pair = pairs.get(id);
+    if (!pair || pair.stage !== tag || pair.prior) fail(code);
+    pair.checksums[tag] = record.checksum;
+    if (tag === 'R') {
+      next.set(pair.index, { ...pair.checksums, fingerprint: pair.hash.digest('hex') });
+      pairs.delete(id);
+    }
+  }
+  return { include, validated };
+}
+
 function validateCustodyRows(database, config, current, {
   captureServiceHistory = false, requestKeys = null, selection = null, unobserved = null,
-  compareCustody = false, writerHistory = null, inspection = null,
+  compareCustody = false, writerHistory = null, previousCompleted = null, inspection = null,
 } = {}, headerDigests = null) {
   const { policy, parse } = custodyParserForScan(database, config);
-  if (inspection !== null && (!originalPaymentCheckpointEnabled(config) || database.isTransaction !== true
-      || captureServiceHistory || compareCustody || writerHistory !== null)) {
-    fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
+  if (inspection !== null || writerHistory !== null) {
+    if (!originalPaymentCheckpointEnabled(config) || database.isTransaction !== true || captureServiceHistory
+        || (inspection !== null && (compareCustody || writerHistory !== null))
+        || (compareCustody && previousCompleted !== null)) {
+      fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
+    }
   }
+  const writer = writerHistory === null ? null
+    : writerCustodyScan(previousCompleted, writerHistory.completed, selection, requestKeys, remember);
   const stoppedHash = inspection === null ? null
     : createHash('sha256').update('zenon-x402:v6-stopped-custody-rows-v1\0');
   // Lists need all links. Single reads need only the selected pair and its
@@ -344,8 +407,9 @@ function validateCustodyRows(database, config, current, {
   // before releasing any result, including an empty selection or a miss.
   const selectOnly = inspection === 'READ' && requestKeys === null && unobserved === null;
   function include(tag, row) {
+    if (writer !== null) return writer.include(tag, row);
     if (stoppedHash === null) return true;
-    hashStoppedCustodyRow(stoppedHash, tag, row);
+    hashCustodyRow(stoppedHash, tag, row);
     if (!selectOnly) return true;
     return selection !== null && row.grant_id === selection.key.grantId
       && (tag === 'Q' || row.request_id === selection.key.requestId);
@@ -360,8 +424,8 @@ function validateCustodyRows(database, config, current, {
     const entry = tag + checksum;
     custodyHash?.update(entry);
     if (writerHistory !== null) {
-      if (writerHistory.has(entry)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
-      writerHistory.add(entry);
+      if (writerHistory.checksums.has(entry)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
+      writerHistory.checksums.add(entry);
     }
   }
   const count = database.prepare(
@@ -379,11 +443,15 @@ function validateCustodyRows(database, config, current, {
   // bounded links local to this validation, including for a writable owner.
   // Live reads outside a transaction still fetch each dependency afresh.
   const links = dispatchIntentEnabled(config) && database.isTransaction === true ? new Map() : null;
-  const scan = { links, headerDigests, remember, selection, captureServiceHistory, include };
+  function validated(tag, record) {
+    remember(tag, record.checksum);
+    writer?.validated(tag, record);
+  }
+  const scan = { links, headerDigests, validated, selection, captureServiceHistory, include };
   for (const row of rows) {
     if (!include('O', row)) continue;
     const original = custodyRecordFromRow(row, current, config, parse);
-    remember('O', original.checksum);
+    validated('O', original);
     if (requestKeys !== null) appendCustodyKey(requestKeys, original);
     if (links !== null) {
       const key = custodyLinkKey(original);
@@ -501,7 +569,7 @@ function responseObservationForRow(row, database, config, current, captureServic
 }
 
 function validateResponseObservations(database, config, current, policy, {
-  captureServiceHistory, links, selection, remember, include,
+  captureServiceHistory, links, selection, validated, include,
 }) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   const count = database.prepare('SELECT COUNT(*) AS count FROM original_response_observations').get()?.count;
@@ -515,7 +583,7 @@ function validateResponseObservations(database, config, current, policy, {
   for (const row of rows) {
     if (!include('R', row)) continue;
     const observed = responseObservationForRow(row, database, config, current, captureServiceHistory, links);
-    remember('R', observed.checksum);
+    validated('R', observed);
     if (captureServiceHistory) history.push(observed);
     else if (selection !== null && selection.key.grantId === observed.grantId
         && selection.key.requestId === observed.requestId) selection.response = observed;
@@ -562,7 +630,7 @@ function custodyQuarantineForRow(row, current, config, headerDigests) {
   } catch { fail(code); }
 }
 
-function validateCustodyQuarantines(database, config, current, policy, { selection, headerDigests, remember, include }) {
+function validateCustodyQuarantines(database, config, current, policy, { selection, headerDigests, validated, include }) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   const count = database.prepare('SELECT COUNT(*) AS count FROM original_custody_quarantines').get()?.count;
   if (!Number.isSafeInteger(count) || count < 0 || count > policy.maxRequests
@@ -574,7 +642,7 @@ function validateCustodyQuarantines(database, config, current, policy, { selecti
   for (const row of rows) {
     if (!include('Q', row)) continue;
     const record = custodyQuarantineForRow(row, current, config, headerDigests);
-    remember('Q', record.checksum);
+    validated('Q', record);
     if (selection !== null && selection.key.grantId === record.grantId) selection.quarantine = record;
   }
   return count;
@@ -614,7 +682,7 @@ function dispatchIntentForRow(row, database, config, current, links = null, bind
     return expected;
   } catch { fail(code); }
 }
-function validateDispatchIntentRows(database, config, current, policy, { links, headerDigests, remember, include }) {
+function validateDispatchIntentRows(database, config, current, policy, { links, headerDigests, validated, include }) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   const count = database.prepare('SELECT COUNT(*) AS count FROM original_dispatch_intents').get()?.count;
   if (!Number.isSafeInteger(count) || count < 0 || count > policy.maxRequests
@@ -630,7 +698,7 @@ function validateDispatchIntentRows(database, config, current, policy, { links, 
     for (const row of rows) {
       if (!include('I', row)) continue;
       const intent = dispatchIntentForRow(row, database, config, current, links, binding);
-      remember('I', intent.checksum);
+      validated('I', intent);
     }
   }
   return count;
@@ -1420,7 +1488,7 @@ function openDatabase(config, identity, creating, storeAdmission = null) {
     transaction = false;
     validateConnection(database);
     // Read the committed owner and custody history in a fresh snapshot.
-    const writerHistory = v6 ? new Set() : null;
+    const writerHistory = v6 ? newWriterHistory() : null;
     if (v6) {
       runV6ReadTransaction(database, () => {
         const committed = validateDatabase(database, config, { compareCustody: !creating, writerHistory });
@@ -1621,7 +1689,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
     return this.#write(name, snapshot => {
       if (selection !== null && snapshot === null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
       const record = operation(snapshot, selection);
-      this.#pendingHistory?.add(tag + record.checksum);
+      this.#pendingHistory?.checksums.add(tag + record.checksum);
       return record;
     }, { selection, unobserved });
   }
@@ -1637,6 +1705,8 @@ export class ZenonFundingPayerRecoverySqliteStore {
       next = v6OwnerWitness(snapshot.ownerEpoch, current, checkpoint ?? snapshot.serializedCheckpoint);
       return current;
     });
+    // A completion is tied to the funding view that validated its links.
+    this.#writerHistory?.completed.clear();
     this.#v6Witness = next;
     return result;
   }
@@ -2029,9 +2099,12 @@ export class ZenonFundingPayerRecoverySqliteStore {
 
   #validateDispatchProfile(options) {
     try {
-      const writerHistory = this.#writerHistory === null ? null : new Set();
+      const writerHistory = this.#writerHistory === null ? null : newWriterHistory();
       const { ownerEpoch, current, count, serializedCheckpoint, custodyDigest } = validateDatabase(
-        this.#database, this.#configuration, { ...options, writerHistory, inspection: this.#inspection === null ? null : 'READ' },
+        this.#database, this.#configuration, {
+          ...options, writerHistory, previousCompleted: this.#writerHistory?.completed,
+          inspection: this.#inspection === null ? null : 'READ',
+        },
       );
       if (originalPaymentCheckpointEnabled(this.#configuration)
           && (v6OwnerWitness(ownerEpoch, current, serializedCheckpoint) !== this.#v6Witness
@@ -2039,8 +2112,8 @@ export class ZenonFundingPayerRecoverySqliteStore {
         fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
       }
       if (writerHistory !== null) {
-        for (const entry of this.#writerHistory) {
-          if (!writerHistory.has(entry)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
+        for (const entry of this.#writerHistory.checksums) {
+          if (!writerHistory.checksums.has(entry)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
         }
         this.#pendingHistory = writerHistory;
       }

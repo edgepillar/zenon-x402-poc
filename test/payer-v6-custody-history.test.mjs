@@ -212,3 +212,88 @@ test('V6 remembers additional completed requests observed by a successful read',
     assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
   } finally { store.close(); }
 });
+
+test('V6 writer rebuilds the selected and pending pairs but still counts all completed originals', async () => {
+  const { writer, counts } = await payerRecoveryFixture(config, { countDigests: true });
+  const { rows, expected } = populateHistory(config, 4, 2);
+  const pending = rows.original_response_observations.splice(1, 1)[0];
+  const store = writer(config);
+  const rebuilt = () => [counts.original, counts.intent, counts.response];
+  try {
+    counts.original = counts.intent = counts.response = 0;
+    const first = store.getOriginalSubmissionSnapshotV6(serviceKey);
+    assert.equal(first.atCapacity, true);
+    assert.equal(first.otherDispatchPending, true);
+    assert.equal(first.responseObservation.resultCode, 'result.0');
+    assert.deepEqual(rebuilt(), [2, 2, 1]);
+    const other = store.getOriginalSubmissionSnapshotV6({ ...serviceKey, grantId: 'grant.1' });
+    assert.equal(other.atCapacity, true);
+    assert.equal(other.otherDispatchPending, false);
+    assert.equal(other.responseObservation.resultCode, 'result.2');
+    assert.deepEqual(store.listOriginalRequestKeys(),
+      expected.requests.map(({ grantId, requestId }) => ({ grantId, requestId })));
+    assert.deepEqual(store.listUnobservedOriginalDispatchKeys({ grantId: serviceKey.grantId }),
+      [{ grantId: serviceKey.grantId, requestId: pending.request_id }]);
+
+    rows.original_response_observations.splice(1, 0, pending);
+    counts.original = counts.intent = counts.response = 0;
+    assert.equal(store.getOriginalSubmissionSnapshotV6(serviceKey).otherDispatchPending, false);
+    assert.deepEqual(rebuilt(), [2, 2, 2]);
+    counts.original = counts.intent = counts.response = 0;
+    assert.equal(store.load().status, 'BOUND');
+    assert.deepEqual(rebuilt(), [0, 0, 0]);
+    rows.original_response_observations.splice(1, 1);
+    assert.throws(() => store.load(), corrupt);
+  } finally { store.close(); }
+});
+
+test('V6 writer checks every completed sibling before permitting a new insert', async () => {
+  for (const change of [
+    rows => { rows.original_service_requests[1].service_resource_url += '/'; },
+    rows => { rows.original_dispatch_intents[1].envelope += ' '; },
+    rows => { rows.original_dispatch_intents[1].request_id = 'item.000'; },
+    rows => { rows.original_response_observations[1].envelope =
+      rows.original_response_observations[1].envelope.replace('result.1', 'result.9'); },
+    rows => { rows.original_response_observations[1].request_id = 'item.000'; },
+    rows => { rows.original_response_observations.pop(); },
+  ]) {
+    const { writer, trace } = await fixture();
+    const { rows, expected } = populateHistory(config, 3);
+    const { grantId, requestId, originalRequestJson } = expected.requests[2];
+    rows.original_service_requests.pop();
+    rows.original_dispatch_intents.pop();
+    rows.original_response_observations.pop();
+    const store = writer(config);
+    try {
+      change(rows);
+      trace.length = 0;
+      assert.throws(() => store.retainNewOriginalRequestV6({
+        grantId, requestId, originalRequestJson, originalBodyBase64: '', serviceResourceUrl: policy.serviceResourceUrl,
+      }), corrupt);
+      assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+      assert.equal(trace.includes('insert original_service_requests'), false);
+      assert.equal(store.inspectFundingOriginalLifecycle().quarantined, true);
+    } finally { store.close(); }
+  }
+});
+
+test('V6 writer discards candidate completions when a write rolls back', async () => {
+  const { writer, trace, counts } = await payerRecoveryFixture(config, { countDigests: true });
+  const { rows } = populateHistory(config, 2);
+  const added = rows.original_response_observations.pop();
+  const store = writer({ ...config, testHooks: {
+    beforeCommit() { throw new Error('declared rollback'); },
+  } });
+  try {
+    rows.original_response_observations.push(added);
+    trace.length = 0;
+    assert.throws(() => store.latchOriginalRequestCustodyQuarantine({ grantId: 'grant.2' }),
+      { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_TRANSACTION_FAILED' });
+    assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+    counts.original = counts.intent = counts.response = 0;
+    assert.equal(store.load().status, 'BOUND');
+    assert.deepEqual([counts.original, counts.intent, counts.response], [1, 1, 1]);
+    assert.equal(store.load().status, 'BOUND');
+    assert.deepEqual([counts.original, counts.intent, counts.response], [1, 1, 1]);
+  } finally { store.close(); }
+});
