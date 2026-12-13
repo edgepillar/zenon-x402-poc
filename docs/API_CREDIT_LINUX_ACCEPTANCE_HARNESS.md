@@ -184,7 +184,7 @@ can also read its selected test file and the summary reporter.
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
-| Payer history and recovery | 5 | 121 |
+| Payer history and recovery | 5 | 122 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 167 |
 | Service ledger, provider admission and execution recovery | 4 | 107 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
@@ -879,6 +879,27 @@ The full history after closing the writer matched in both runs. These
 counters exclude the new fingerprint work. Every operation still reads
 the tables, so cumulative scan volume can grow quadratically. Physical
 reopen, elapsed time on Linux and SQLite contention remain unmeasured.
+
+The writer and stopped reader now send one bounded row per fingerprint
+update. In the two handle-local digest domains, the tag, decimal length
+prefixes and field values all use UTF-16LE. A separate check still requires
+the integer singleton where applicable. This changes no stored record,
+checkpoint, owner witness or exported history digest.
+
+The same memory fixture counted calls to `hash.update` after the writer
+fingerprint domain, excluding record checksums and finalization.
+
+| Operation | [Per field](https://github.com/edgepillar/zenon-x402-poc/commit/9d40e1b3de16668beb850fc5935130e0e10287ff) | Per row |
+| --- | ---: | ---: |
+| Submit 100 originals | 1,890,400 | 209,800 |
+| Read 100 results in reverse order | 270,000 | 30,000 |
+
+The first operation visits 70,300 original rows, 70,000 intents and
+69,500 responses. The earlier code made 13, 7 and 7 updates per row,
+respectively. The new code still visits every row. A two-grant check
+moves a character across adjacent funding fields while preserving their
+concatenation. Both handle types roll back and refuse the next read.
+The counters exclude byte volumes and native throughput.
 
 The V6 client reads a request in three transactions. Two funding reads
 surround a single snapshot of the original, intent, response and grant
