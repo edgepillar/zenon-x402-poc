@@ -1945,18 +1945,39 @@ test('process death during callback leaves explicit restart recovery outside the
 });
 
 const PROCESS_RACE_SOURCE = String.raw`
+  import { existsSync, writeFileSync } from 'node:fs';
   import { ServiceCreditSqliteStore } from './src/service-credit-sqlite-store.js';
   import { createDurableServiceCreditExecutionOwner } from './src/service-credit-durable-execution-owner.js';
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  let store;
   let owner;
   let input;
-  process.on('message', message => {
+  let callbackCalls = 0;
+  let snapshotBarrierPassed = false;
+  process.on('message', async message => {
     if (message.type === 'initialize') {
-      const store = ServiceCreditSqliteStore.openExisting({
+      let firstSnapshot = true;
+      store = ServiceCreditSqliteStore.openExisting({
         databasePath: message.databasePath,
         allowedRoot: message.allowedRoot,
         busyTimeoutMs: 10000,
         now: () => message.now,
         deriveCost: () => message.cost,
+        testHooks: {
+          afterCommit({ operation }) {
+            if (operation !== 'getDurableExecutionSnapshot' || !firstSnapshot) return;
+            firstSnapshot = false;
+            // The snapshot transaction released its lock. Both owners must
+            // observe the same revision before either can try to prepare.
+            writeFileSync(message.marker, '', { flag: 'wx', mode: 0o600 });
+            const deadline = process.hrtime.bigint() + 10_000_000_000n;
+            while (!existsSync(message.peerMarker)) {
+              if (process.hrtime.bigint() >= deadline) throw new Error('snapshot barrier timeout');
+              Atomics.wait(pause, 0, 0, 10);
+            }
+            snapshotBarrierPassed = true;
+          },
+        },
       });
       owner = createDurableServiceCreditExecutionOwner({
         store,
@@ -1965,58 +1986,88 @@ const PROCESS_RACE_SOURCE = String.raw`
           schedule: () => Object.freeze({}),
           cancel: () => undefined,
         },
-        execute: () => ({ resultCode: 'owner.process' }),
+        execute: () => {
+          callbackCalls += 1;
+          return { resultCode: message.resultCode };
+        },
       });
       input = message.input;
       process.send({ type: 'ready' });
       return;
     }
     if (message.type !== 'go') return;
-    owner.run(input).then(
-      value => process.send({ type: 'done', status: value.status }, () => process.disconnect()),
-      () => process.send({ type: 'done', status: 'REJECTED' }, () => process.disconnect()),
-    );
+    let outcome;
+    try {
+      outcome = await owner.run(input);
+    } catch (error) {
+      const code = typeof error?.code === 'string' && /^[A-Z_]{1,100}$/.test(error.code)
+        ? error.code : 'UNCLASSIFIED';
+      outcome = { status: 'REJECTED', cachedResult: null, code };
+    }
+    await owner.close();
+    store.close();
+    process.send({ type: 'done', outcome, callbackCalls, snapshotBarrierPassed }, error => {
+      if (error) process.exitCode = 1;
+      if (process.connected) process.disconnect();
+    });
   });
 `;
 
-function processRace(config, input) {
+function processRace(config, inputs, signal) {
   return new Promise((resolveRace, rejectRace) => {
+    signal.throwIfAborted();
     const children = [0, 1].map(() => spawn(process.execPath, [
       '--input-type=module',
       '--eval',
       PROCESS_RACE_SOURCE,
     ], {
-      cwd: process.cwd(),
+      cwd: new URL('..', import.meta.url),
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     }));
-    const statuses = new Array(children.length);
-    let ready = 0;
-    let done = 0;
-    let settled = false;
-    const timer = setTimeout(() => finish(new Error('race timeout')), 15_000);
-    function finish(error) {
-      if (settled) return;
-      settled = true;
+    const outcomes = new Array(children.length);
+    const ready = new Set();
+    let closed = 0;
+    let failure;
+    const timer = setTimeout(() => abortRace(new Error('race timeout')), 15_000);
+    const onAbort = () => abortRace(new Error('race cancelled'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    function abortRace(error) {
+      if (failure) return;
+      failure = error;
       clearTimeout(timer);
       for (const child of children) {
-        if (child.connected) child.disconnect();
-        if (error && child.exitCode === null) child.kill('SIGKILL');
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       }
-      if (error) rejectRace(error);
-      else resolveRace(statuses);
     }
     children.forEach((child, index) => {
-      child.on('error', finish);
+      child.on('error', abortRace);
+      child.once('close', (code, exitSignal) => {
+        if (code !== 0 || exitSignal !== null || !outcomes[index]) {
+          abortRace(new Error(`race child ${index} exited without a complete result`));
+        }
+        closed += 1;
+        if (closed !== children.length) return;
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        if (failure) rejectRace(failure);
+        else resolveRace(outcomes);
+      });
       child.on('message', message => {
+        if (failure) return;
         if (message?.type === 'ready') {
-          ready += 1;
-          if (ready === children.length) {
-            for (const candidate of children) candidate.send({ type: 'go' });
+          if (ready.has(index)) return abortRace(new Error('duplicate race readiness'));
+          ready.add(index);
+          if (ready.size === children.length) {
+            for (const candidate of children) {
+              candidate.send({ type: 'go' }, error => { if (error) abortRace(error); });
+            }
           }
         } else if (message?.type === 'done') {
-          statuses[index] = message.status;
-          done += 1;
-          if (done === children.length) finish();
+          if (outcomes[index]) return abortRace(new Error('duplicate race result'));
+          if (message.snapshotBarrierPassed !== true || ready.size !== children.length) {
+            return abortRace(new Error('race result without both workers at the snapshot barrier'));
+          }
+          outcomes[index] = { ...message.outcome, callbackCalls: message.callbackCalls };
         }
       });
       child.send({
@@ -2025,8 +2076,11 @@ function processRace(config, input) {
         allowedRoot: config.allowedRoot,
         now: NOW,
         cost: 2,
-        input,
-      });
+        resultCode: `owner.process.${index}`,
+        input: inputs[index],
+        marker: join(config.allowedRoot, `snapshot-${index}`),
+        peerMarker: join(config.allowedRoot, `snapshot-${1 - index}`),
+      }, error => { if (error) abortRace(error); });
     });
   });
 }
@@ -2235,26 +2289,77 @@ test('a SQLite reserved writer preserves V2 in-flight recovery and conflict resu
   assert.deepEqual(attempted, ['prepareDurableExecution', ...Array(9).fill('readDurableExecutionPreparation')]);
 });
 
-test('real-process SQLite contention admits at most one fresh callback fence winner', async t => {
-  const ledger = initializedLedger(t);
-  ledger.store.close();
-  const statuses = await processRace(ledger.config, {
-    request: request(ledger.activeGrant.grantId),
-    selectedDurationMs: 1_000,
-  });
-  assert.equal(statuses.filter(status => status === 'SUCCEEDED').length, 1);
-  assert.equal(
-    statuses.filter(status => (
-      status === 'RECOVERY_REQUIRED'
-      || status === 'CACHED_SUCCESS'
-      || status === 'STALE'
-    )).length,
-    1,
-  );
-  const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
-  t.after(() => safeClose(reopened));
-  assert.equal(reopened.getRequest({
-    grantId: ledger.activeGrant.grantId,
-    requestId: 'request.owner.1',
-  }).state, REQUEST_STATE.SUCCEEDED);
+test('real-process SQLite contention admits exactly one fresh callback fence winner', async t => {
+  for (const sameRequest of [true, false]) {
+    await t.test(sameRequest ? 'same original' : 'distinct originals', async child => {
+      const ledger = initializedLedger(child);
+      ledger.store.close();
+      const grantId = ledger.activeGrant.grantId;
+      const inputs = ['request.owner.1', sameRequest ? 'request.owner.1' : 'request.owner.2']
+        .map(requestId => ({
+          request: request(grantId, { requestId }),
+          selectedDurationMs: 1_000,
+        }));
+      const outcomes = await processRace(ledger.config, inputs, child.signal);
+      const winnerIndex = outcomes.findIndex(({ status }) => status === 'SUCCEEDED');
+      assert.ok(winnerIndex >= 0, `no successful worker: ${JSON.stringify(outcomes)}`);
+      const expectedResult = { statusCode: 200, contentType: 'application/json', resultCode: `owner.process.${winnerIndex}` };
+      assert.deepEqual(outcomes[winnerIndex], { status: 'SUCCEEDED', callbackCalls: 1, cachedResult: expectedResult });
+      assert.deepEqual(outcomes[1 - winnerIndex], { status: 'STALE', callbackCalls: 0, cachedResult: null });
+      const original = inputs[winnerIndex];
+      const reopened = ServiceCreditSqliteStore.openExisting(ledger.config);
+      child.after(() => safeClose(reopened));
+      const snapshot = reopened.getDurableExecutionSnapshot();
+      assert.equal(snapshot.revision, ledger.initialized.revision + 3);
+      assert.equal(snapshot.executionState.executions.length, 1);
+      assert.equal(snapshot.executionState.executions[0].request.requestId, original.request.requestId);
+      const grantView = reopened.getGrant(grantId);
+      assert.equal(grantView.availableUnits, 98);
+      assert.equal(grantView.heldUnits, 0);
+      assert.equal(grantView.consumedUnits, 2);
+      const winnerKey = { grantId, requestId: original.request.requestId };
+      const persisted = reopened.getRequest(winnerKey);
+      assert.equal(persisted.state, REQUEST_STATE.SUCCEEDED);
+      assert.deepEqual(persisted.cachedResult, expectedResult);
+
+      let replayCallbacks = 0;
+      const replayOwner = createDurableServiceCreditExecutionOwner({
+        store: reopened,
+        execute: () => {
+          replayCallbacks += 1;
+          return callbackResult('owner.process.retry');
+        },
+      });
+      try {
+        assert.deepEqual(await replayOwner.run(original), { status: 'CACHED_SUCCESS', cachedResult: expectedResult });
+        assert.equal(replayCallbacks, 0);
+        assert.deepEqual(reopened.getDurableExecutionSnapshot(), snapshot);
+
+        if (!sameRequest) {
+          const loser = inputs[1 - winnerIndex];
+          const loserKey = { grantId, requestId: loser.request.requestId };
+          assert.equal(reopened.getRequest(loserKey), null);
+
+          const retryResult = { statusCode: 200, contentType: 'application/json', resultCode: 'owner.process.retry' };
+          assert.deepEqual(await replayOwner.run(loser), { status: 'SUCCEEDED', cachedResult: retryResult });
+          assert.equal(replayCallbacks, 1);
+          assert.deepEqual(reopened.getRequest(winnerKey), persisted);
+          const loserRecord = reopened.getRequest(loserKey);
+          assert.equal(loserRecord.state, REQUEST_STATE.SUCCEEDED);
+          assert.deepEqual(loserRecord.cachedResult, retryResult);
+          const retriedSnapshot = reopened.getDurableExecutionSnapshot();
+          assert.equal(retriedSnapshot.revision, snapshot.revision + 3);
+          assert.equal(retriedSnapshot.executionState.executions.length, 2);
+          const retriedGrant = reopened.getGrant(grantId);
+          assert.deepEqual([retriedGrant.availableUnits, retriedGrant.heldUnits, retriedGrant.consumedUnits], [96, 0, 4]);
+
+          assert.deepEqual(await replayOwner.run(loser), { status: 'CACHED_SUCCESS', cachedResult: retryResult });
+          assert.equal(replayCallbacks, 1);
+          assert.deepEqual(reopened.getDurableExecutionSnapshot(), retriedSnapshot);
+        }
+      } finally {
+        await replayOwner.close();
+      }
+    });
+  }
 });

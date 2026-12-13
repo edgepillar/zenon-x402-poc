@@ -208,6 +208,80 @@ test('pre-start cancellation failure keeps the debit held across replay by a new
   assert.deepEqual([starts, cancellations, calls.price], [0, 1, 1]);
 });
 
+for (const sameRequest of [true, false]) {
+  test('two owners read the same revision for ' + (sameRequest ? 'one original' : 'distinct originals'), async t => {
+    let winningRun;
+    const { store, config, runInput, calls, trace } = durableStore(t, sameRequest ? 273n : 274n, {
+      afterCommit({ operation }) {
+        // Keep the contender's first snapshot while the other handle prepares
+        // and fences the winner. No transaction is open across the two reads.
+        if (operation === 'getDurableExecutionSnapshot' && !winningRun) {
+          winningRun = winner.run(original);
+        }
+      },
+    });
+    const independent = { ...config, testHooks: {} };
+    const other = Store.openExisting(independent);
+    t.after(() => other.close());
+    const original = runInput(1);
+    const contenderInput = sameRequest ? original : runInput(2);
+    const starts = [];
+    const deadlineRuntime = { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} };
+    const winner = createOwner({
+      store: other, deadlineRuntime,
+      execute() { starts.push('winner'); return { resultCode: 'winner' }; },
+    });
+    const contender = createOwner({
+      store, deadlineRuntime,
+      execute() { starts.push('contender'); return { resultCode: 'contender' }; },
+    });
+    const lost = await contender.run(contenderInput);
+    const done = await winningRun;
+    assert.deepEqual(lost, { status: 'STALE', cachedResult: null });
+    assert.equal(done.status, 'SUCCEEDED');
+    assert.equal(done.cachedResult.resultCode, 'winner');
+    assert.deepEqual(starts, ['winner']);
+    assert.equal(calls.price, 1);
+    await contender.close();
+    await winner.close();
+    store.close();
+    other.close();
+
+    const reopened = Store.openExisting(independent);
+    t.after(() => reopened.close());
+    const reader = createOwner({
+      store: reopened, deadlineRuntime,
+      execute() { starts.push('retry'); return { resultCode: 'retry' }; },
+    });
+    t.after(() => reader.close());
+    const before = reopened.getDurableLedgerSnapshot();
+    const [grant] = before.ledger.state.grants;
+    assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [124, 0, 1]);
+    assert.equal(before.ledger.revision, 4);
+    assert.equal(before.ledger.state.requests.length, 1);
+    assert.equal(before.ledger.state.requests[0].requestId, original.request.requestId);
+    const replay = { status: 'CACHED_SUCCESS', cachedResult: done.cachedResult };
+    assert.deepEqual(await reader.run(original), replay);
+    assert.deepEqual(reopened.getDurableLedgerSnapshot(), before);
+    assert.deepEqual(starts, ['winner']);
+    if (!sameRequest) {
+      const retry = await reader.run(contenderInput);
+      assert.equal(retry.status, 'SUCCEEDED');
+      assert.equal(retry.cachedResult.resultCode, 'retry');
+      assert.deepEqual(await reader.run(contenderInput), { status: 'CACHED_SUCCESS', cachedResult: retry.cachedResult });
+      assert.deepEqual(await reader.run(original), replay);
+      const { ledger } = reopened.getDurableLedgerSnapshot();
+      const [charged] = ledger.state.grants;
+      assert.deepEqual([charged.availableUnits, charged.heldUnits, charged.consumedUnits], [123, 0, 2]);
+      assert.equal(ledger.state.requests.length, 2);
+      assert.equal(ledger.revision, 7);
+      assert.deepEqual(starts, ['winner', 'retry']);
+    }
+    assert.equal(calls.price, sameRequest ? 1 : 2);
+    assert.equal(trace.filter(event => event === 'update').length, sameRequest ? 4 : 7);
+  });
+}
+
 async function overlap(t, twoHolders) {
   const { store, config, runInput, trace, calls, otherGrant } =
     durableStore(t, twoHolders ? 271n : 267n, {}, { twoHolders });

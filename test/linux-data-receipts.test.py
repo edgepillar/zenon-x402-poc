@@ -126,7 +126,7 @@ class ReceiptTests(unittest.TestCase):
             report = json.loads(out.getvalue())
             self.assertEqual(report["scope"], "RECOVERY_CONTRACTS_DATA")
             self.assertEqual(report["suites"], suites)
-            self.assertEqual(report["dataCases"], 335)
+            self.assertEqual(report["dataCases"], 337)
             self.assertNotIn("simulatedCases", report)
             self.assertEqual(report["productAcceptance"], "NOT_ESTABLISHED")
 
@@ -135,7 +135,7 @@ class ReceiptTests(unittest.TestCase):
         recovery = [dict(file=path, success=True, counts=dict(
             tests=n, passed=n, failed=0, cancelled=0, skipped=0, todo=0)) for path, n in CHECKS["RECOVERY"].items()]
         for args, results, cases, simulated in (
-                (["--recovery-contracts", "--with-exchange"], [*recovery, transcript()], 335, 87),
+                (["--recovery-contracts", "--with-exchange"], [*recovery, transcript()], 337, 87),
                 (["--javascript-only"], [data(name) for name in CHECKS["SUITES"]], 285, None)):
             run = Mock(side_effect=[plan(), *results])
             with self.subTest(args=args), patch.object(sys, "argv", ["check", *args]), \
