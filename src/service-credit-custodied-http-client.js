@@ -8,6 +8,7 @@ import {
   createServiceCreditCustodiedRequestOwnerV3,
   createServiceCreditCustodiedRequestOwnerV4,
   createServiceCreditCustodiedRequestOwnerV5,
+  createServiceCreditCustodiedRequestOwnerV6,
 } from './service-credit-custodied-request-owner.js';
 import {
   createServiceCreditHttpExecuteDispatch,
@@ -30,10 +31,13 @@ const NativePromise = Promise;
 const JSON_PARSE = JSON.parse;
 const POLICY = snapshotOriginalServiceRequestCustodyPolicy;
 const KEY = snapshotOriginalServiceRequestCustodyKey;
-const CREATE_OWNER = createServiceCreditCustodiedRequestOwner;
-const CREATE_OWNER_V3 = createServiceCreditCustodiedRequestOwnerV3;
-const CREATE_OWNER_V4 = createServiceCreditCustodiedRequestOwnerV4;
-const CREATE_OWNER_V5 = createServiceCreditCustodiedRequestOwnerV5;
+const OWNER_FACTORY = FREEZE({
+  2: createServiceCreditCustodiedRequestOwner,
+  3: createServiceCreditCustodiedRequestOwnerV3,
+  4: createServiceCreditCustodiedRequestOwnerV4,
+  5: createServiceCreditCustodiedRequestOwnerV5,
+  6: createServiceCreditCustodiedRequestOwnerV6,
+});
 const CREATE_DISPATCH = createServiceCreditHttpExecuteDispatch;
 const CREATE_DISPATCH_V2 = createServiceCreditHttpExecuteDispatchV2;
 const PREFIX = 'SERVICE_CREDIT_CUSTODIED_HTTP_CLIENT_';
@@ -79,11 +83,11 @@ const INPUT_FIELDS = FREEZE([
  */
 export function createServiceCreditCustodiedHttpClient(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
-  return createClient(configuration, false);
+  return createClient(configuration, 2);
 }
 export function createServiceCreditCustodiedHttpClientV3(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
-  return createClient(configuration, true);
+  return createClient(configuration, 3);
 }
 /**
  * Explicit V4 binding to the existing persistent grant-quarantine owner.
@@ -95,7 +99,7 @@ export function createServiceCreditCustodiedHttpClientV3(configuration) {
  */
 export function createServiceCreditCustodiedHttpClientV4(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
-  return createClient(configuration, true, true);
+  return createClient(configuration, 4);
 }
 /**
  * Explicit V5 binding: the strict V2 dispatcher passes its validated canonical
@@ -107,11 +111,17 @@ export function createServiceCreditCustodiedHttpClientV4(configuration) {
  */
 export function createServiceCreditCustodiedHttpClientV5(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
-  return createClient(configuration, true, true, true);
+  return createClient(configuration, 5);
 }
-function createClient(configuration, dispatchIntentEnabled, persistentCustody = false,
-  responseObservationEnabled = false) {
-
+/** V6 uses the same submission contract and reads linked recovery records together. */
+export function createServiceCreditCustodiedHttpClientV6(configuration) {
+  if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
+  return createClient(configuration, 6);
+}
+function createClient(configuration, version) {
+  const dispatchIntentEnabled = version >= 3;
+  const responseObservationEnabled = version >= 5;
+  const createOwner = OWNER_FACTORY[version];
   let config, policy, selectedKey, owner;
   try {
     config = exact(configuration, CONFIG_FIELDS);
@@ -125,8 +135,7 @@ function createClient(configuration, dispatchIntentEnabled, persistentCustody = 
       grantId: config.selectedGrantId,
       requestId: 'scope',
     });
-    owner = (responseObservationEnabled ? CREATE_OWNER_V5 : persistentCustody ? CREATE_OWNER_V4
-      : dispatchIntentEnabled ? CREATE_OWNER_V3 : CREATE_OWNER)({
+    owner = createOwner({
       store: config.store,
       fundingResourceUrl: config.fundingResourceUrl,
       custodyPolicy: policy,
