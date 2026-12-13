@@ -114,22 +114,24 @@ check('historical-deterministic-interval-matrix-matches-an-independent-reference
   agrees(fixture(rows,{payment:'3',daily:String(3+next()%80),total:'1000',lastDay:60}));
  }
 });
+// Live reopens need one revision per reservation and one per observation.
+// The interval-only reference vectors above do not model journal writes.
 check('historical-reopen-check-is-read-only-and-preserves-the-canonical-record',()=>{
- const f=fixture([row(0,0,1,'5'),row(1,2,3,'5')],{payment:'5',daily:'5'}),db=memory(f.raw);
+ const f=fixture([row(0,0,1,'5'),row(1,2,3,'5')],{payment:'5',daily:'5',revision:4}),db=memory(f.raw);
  const s=createOriginalFundingSpendingReservations(f.policy,db.backend);assert.equal(db.writes(),0);assert.equal(db.read(),f.raw);
  assert.equal(s.inspect(4).totalExposure,'10');assert.equal(s.inspect(4).dailyExposure,'0');s.close();assert.equal(db.read(),f.raw);
 });
 check('historical-reopen-rejects-a-past-overage-before-any-cas-write',()=>{
- const f=fixture([row(0,0,0,'5'),row(1,0,0,'1')],{payment:'5',daily:'5',lastDay:10}),db=memory(f.raw);
+ const f=fixture([row(0,0,0,'5'),row(1,0,10,'1')],{payment:'5',daily:'5',lastDay:10,revision:4}),db=memory(f.raw);
  assert.throws(()=>createOriginalFundingSpendingReservations(f.policy,db.backend));assert.equal(db.writes(),0);assert.equal(db.read(),f.raw);
 });
 check('historical-unknown-reopen-cannot-free-the-next-day-budget',()=>{
- const f=fixture([row(0,0,null,'5')],{payment:'5',daily:'5',lastDay:10}),db=memory(f.raw),s=createOriginalFundingSpendingReservations(f.policy,db.backend);
+ const f=fixture([row(0,0,null,'5')],{payment:'5',daily:'5',lastDay:10,revision:2}),db=memory(f.raw),s=createOriginalFundingSpendingReservations(f.policy,db.backend);
  const r=row(1,11,null,'1');const {paymentId,originalDigest,network,asset,recipient,amount}=r;
  assert.throws(()=>s.reserve({paymentId,originalDigest,network,asset,recipient,amount},11));assert.equal(db.writes(),0);assert.equal(db.read(),f.raw);s.close();
 });
 check('historical-single-original-reopen-retains-the-unresolved-owner-stop',()=>{
- const f=fixture([row(0,0,null,'1')],{daily:'5',lastDay:10}),db=memory(f.raw),s=createOriginalFundingSpendingReservations(f.policy,db.backend);
+ const f=fixture([row(0,0,null,'1')],{daily:'5',lastDay:10,revision:2}),db=memory(f.raw),s=createOriginalFundingSpendingReservations(f.policy,db.backend);
  const {paymentId,originalDigest,network,asset,recipient,amount}=row(1,11,null,'1');
  assert.throws(()=>s.reserveSingleOriginal({paymentId,originalDigest,network,asset,recipient,amount},11));
  assert.equal(s.snapshot().held,true);assert.equal(db.writes(),0);assert.equal(db.read(),f.raw);s.close();

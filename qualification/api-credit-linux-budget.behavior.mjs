@@ -92,9 +92,15 @@ check('policy-mutation-and-budget-overflow-are-rejected-by-the-actual-decoder', 
 check('changed-canonical-revision-between-reads-is-not-a-stable-observation', async () => {
   const r = await fixture(), changed = mutate(r.raw, v => { v.revision++; }); assert.throws(() => verify(r.token, r.raw, changed));
 });
-check('a-recorded-later-day-does-not-refund-total-exposure-or-read-the-clock', async () => {
-  const r = await fixture(), later = mutate(r.raw, v => { v.lastDay++; v.revision++; }), v = verify(r.token, later, later);
-  assert.equal(v.totalExposure, r.row.amount); assert.equal(v.dailyExposure, '0'); assert.equal(v.observationDay, 11); assert.equal(v.mayPrepareFunding, false);
+check('an-observation-after-midnight-cannot-move-the-recorded-day-of-a-sole-spend', async () => {
+  const r = await fixture();
+  for (const revision of [2, 3]) {
+    const later = mutate(r.raw, v => { v.lastDay++; v.revision = revision; });
+    assert.throws(() => verify(r.token, later, later), { stage: 'SPENDING_HISTORY' });
+  }
+  const v = verify(r.token, r.raw, r.raw);
+  assert.equal(v.totalExposure, r.row.amount); assert.equal(v.dailyExposure, r.row.amount);
+  assert.equal(v.observationDay, 10); assert.equal(v.mayPrepareFunding, false);
 });
 check('observations-do-not-publish-payment-owner-account-path-or-proof-data', async () => {
   const r = await fixture(), out = JSON.stringify(verify(r.token, r.raw, r.raw));

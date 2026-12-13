@@ -1,5 +1,5 @@
 import { types } from 'node:util';
-import { inspectOriginalFundingSpendingState } from './original-funding-spending-reservations.js';
+import { requireOriginalFundingSpendingHistory } from './original-funding-spending-reservations.js';
 
 const F = Object.freeze;
 function fail() { throw new TypeError('ORIGINAL_FUNDING_UNCERTAINTY_AGE'); }
@@ -31,7 +31,7 @@ export function captureOriginalFundingUncertaintyAgeLimits(input) {
 export function inspectOriginalFundingUncertaintyAge(raw, policy, observedDay, ageLimits) {
   if (arguments.length !== 4) fail();
   const selected = captureOriginalFundingUncertaintyAgeLimits(ageLimits), today = day(observedDay);
-  const state = inspectOriginalFundingSpendingState(raw, policy);
+  const state = requireOriginalFundingSpendingHistory(null, raw, policy);
   if (today < state.lastDay) fail();
   let reserved = 0, unknown = 0, spent = 0, oldestUnresolved = null, oldestUnknown = null;
   for (const row of state.reservations) {

@@ -5,7 +5,7 @@ import { captureApiCreditSignerInspectionExpected } from './api-credit-signer-in
 import { decodeOriginalFundingSignerContextRecord, projectOriginalFundingSignerContextRecord } from './original-funding-signer-context-custody.js';
 import { restoreOriginalPaymentCheckpoint, encodeOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
 import { captureOriginalFundingSpendingFileProfile } from './original-funding-spending-file-profile.js';
-import { inspectOriginalFundingSpendingState } from './original-funding-spending-reservations.js';
+import { requireOriginalFundingSpendingHistory } from './original-funding-spending-reservations.js';
 import { captureOriginalFundingUncertaintyAgeLimits, inspectOriginalFundingUncertaintyAge } from './original-funding-uncertainty-age.js';
 
 const F = Object.freeze, DESC = Object.getOwnPropertyDescriptor, OWN = Object.hasOwn, PP = Promise.prototype, THEN = DESC(PP, 'then');
@@ -153,7 +153,7 @@ function run(configuration, withAge) {
     }
     if (withAge) {
       frame.stage = 'SPENDING_READ'; before = spendingRead();
-      spending = inspectOriginalFundingSpendingState(before, file.storageProfile.policy);
+      spending = requireOriginalFundingSpendingHistory(null, before, file.storageProfile.policy);
       if (firstDay < spending.lastDay) fail('CLOCK_ROLLBACK');
     }
     frame.stage = 'READ';

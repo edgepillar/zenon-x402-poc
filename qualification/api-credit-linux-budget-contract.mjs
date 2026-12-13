@@ -5,7 +5,7 @@ import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { captureOriginalFundingSpendingFileProfile } from '../src/original-funding-spending-file-profile.js';
 import { captureOriginalFundingSpendingSqliteProfile } from '../src/original-funding-spending-sqlite-profile.js';
-import { inspectOriginalFundingSpendingState, createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
+import { requireOriginalFundingSpendingHistory, createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
 import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zenon/dynamic-plasma-funding-post-preparation-input.js';
 import { captureApiCreditLedgerAcceptanceSelection, apiCreditLedgerProbeOptions,
   readApiCreditAcceptanceLedger, readApiCreditAcceptancePayerHistory } from './api-credit-linux-ledger-contract.mjs';
@@ -83,18 +83,18 @@ export function verifyApiCreditAcceptanceSpending(token, beforeText, afterText) 
   try {
     const s = state(token), raw = text(beforeText); text(afterText); if (raw !== afterText) fail();
     stage = 'SPENDING_HISTORY';
-    const decoded = inspectOriginalFundingSpendingState(raw, s.options.storageProfile.policy);
+    const decoded = requireOriginalFundingSpendingHistory(null, raw, s.options.storageProfile.policy);
     if (decoded.revision < 2 || decoded.reservations.length !== 1) fail();
     const row = decoded.reservations[0];
     for (const k of Object.keys(s.original)) if (row[k] !== s.original[k]) fail();
-    if (row.status !== 'SPENT') fail();
+    if (row.status !== 'SPENT' || row.spentDay !== decoded.lastDay) fail();
     stage = 'SPENDING_ARITHMETIC';
     const journal = createOriginalFundingSpendingReservations(decoded.policy, F({ load() { return raw; }, compareAndSwap() { fail('UNSELECTED_WRITE'); } }));
     let observed;
     try { observed = journal.inspect(decoded.lastDay); }
     finally { journal.close(); }
     if (observed.totalExposure !== s.original.amount || observed.unresolved !== 0 || observed.records !== 1 || observed.held || observed.closed
-        || observed.dailyExposure !== (row.spentDay === decoded.lastDay ? s.original.amount : '0')) fail();
+        || observed.dailyExposure !== s.original.amount) fail();
     return F({ spendingAcceptanceVersion: 1, status: 'SPENDING_OBSERVATION_MATCHED', selectionDigest: token.summary.selectionDigest,
       spendingDigest: hash(raw), revision: decoded.revision, records: 1, spent: 1, unresolved: 0,
       totalExposure: observed.totalExposure, dailyExposure: observed.dailyExposure, observationDay: decoded.lastDay,

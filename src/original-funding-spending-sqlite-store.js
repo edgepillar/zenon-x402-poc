@@ -3,7 +3,8 @@ import { createApiCreditFundingGrantRecoveryRecord, inspectApiCreditFundingGrant
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { types } from 'node:util';
-import { inspectOriginalFundingSpendingState, requireOriginalFundingSpendingStateTransition } from './original-funding-spending-reservations.js';
+import { inspectOriginalFundingSpendingState, requireOriginalFundingSpendingHistory,
+  requireOriginalFundingSpendingStateTransition } from './original-funding-spending-reservations.js';
 import { captureOriginalFundingSpendingSqliteProfile, requireOriginalFundingSpendingSqliteOwnership,
   nextOriginalFundingSpendingSqliteOwnership } from './original-funding-spending-sqlite-profile.js';
 import { createOriginalFundingSignerIntent, inspectOriginalFundingSignerRecord, completeOriginalFundingSignerRecord,
@@ -50,50 +51,6 @@ function intentDigest(validatedResult) {
   intent.phase = 'INTENT';
   intent.signedBlockJson = null;
   return recordDigest(JSON.stringify(intent));
-}
-
-// Check which journal events could account for the revisions since the last
-// confirmed read, or since the empty budget on a fresh connection.
-function checkObservedHistory(previous, next) {
-  check(next.lastDay >= previous.lastDay && next.reservations.length >= previous.reservations.length);
-  const revisions = next.revision - previous.revision;
-  let changes = 0, earliest = previous.lastDay, latest = previous.lastDay;
-  let canRepeatUnknown = false, retainedUnknown = false;
-  for (const [i, row] of next.reservations.entries()) {
-    const old = previous.reservations[i];
-    if (old === undefined) {
-      check(row.reservedDay >= earliest);
-      earliest = row.reservedDay;
-      latest = Math.max(latest, row.reservedDay);
-      changes++;
-    } else {
-      for (const key of ['paymentId', 'originalDigest', 'network', 'asset', 'recipient', 'amount', 'reservedDay']) {
-        check(row[key] === old[key]);
-      }
-      if (old.status === 'SPENT') {
-        check(row.status === 'SPENT' && row.spentDay === old.spentDay);
-        continue;
-      }
-      if (old.status === 'UNKNOWN') check(row.status !== 'RESERVED');
-    }
-    if (row.status === 'RESERVED') continue;
-    // Extra UNKNOWN observations can precede a newly recorded spend.
-    canRepeatUnknown = true;
-    if (row.status === 'SPENT') {
-      check(row.spentDay >= previous.lastDay);
-      latest = Math.max(latest, row.spentDay);
-      changes++;
-    } else if (old?.status === 'UNKNOWN') {
-      retainedUnknown = true;
-    } else {
-      // The first UNKNOWN has no stored date and can fall on the last day.
-      latest = next.lastDay;
-      changes++;
-    }
-  }
-  check(changes <= revisions && (changes === revisions || canRepeatUnknown));
-  // Advancing beyond every required event needs a separate observation.
-  check(latest === next.lastDay || (retainedUnknown && changes < revisions));
 }
 
 /** Borrow a dedicated, already configured connection. The caller owns physical
@@ -192,16 +149,17 @@ function openStore(database, profileInput, signerCustodyEnabled, signerContextEn
     check(typeof journal === 'string');
     const raw = journal === 'null' ? null : journal;
     const changed = !inspectionOnly && lastRevision !== null && raw !== confirmedBudget;
-    const adjacent = changed && r.revision === lastRevision + 1;
-    const state = adjacent ? requireOriginalFundingSpendingStateTransition(confirmedBudget, raw, policy)
-      : inspectOriginalFundingSpendingState(raw, policy);
-    check(r.revision === state.revision);
-    if (lastRevision === null && raw !== null) {
-      checkObservedHistory({ revision: 0, lastDay: 0, reservations: [] }, state);
-    } else if (changed && !adjacent) {
-      check(state.revision > lastRevision);
-      checkObservedHistory(inspectOriginalFundingSpendingState(confirmedBudget, policy), state);
+    let state;
+    if (changed && r.revision === lastRevision + 1) {
+      state = requireOriginalFundingSpendingStateTransition(confirmedBudget, raw, policy);
+    } else if (lastRevision === null || changed) {
+      state = requireOriginalFundingSpendingHistory(confirmedBudget, raw, policy);
+    } else {
+      // The writer already confirmed these bytes. A read-only connection
+      // separately checks the complete opening fingerprint below.
+      state = inspectOriginalFundingSpendingState(raw, policy);
     }
+    check(r.revision === state.revision);
     requireOriginalFundingSpendingSqliteOwnership(token, { version: 1, storeId: m.store_id, accountId: policy.accountId,
       ownerId: m.owner_id, epoch: m.owner_epoch, minimumRevision: state.revision }, policy);
     const signerRecords = signerCustodyEnabled ? readRecords(signerTable) : new Map();
