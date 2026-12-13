@@ -70,7 +70,7 @@ can also read its selected test file and the summary reporter.
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 114 |
-| Service ledger, provider admission and execution recovery | 4 | 68 |
+| Service ledger, provider admission and execution recovery | 4 | 70 |
 | Execution preparation and ownership | 2 | 23 |
 | Funding intake, spending and buyer outcomes | 3 | 56 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
@@ -80,6 +80,12 @@ summary. Failed, skipped, cancelled or pending tests prevent a success
 report. The `RECOVERY_CONTRACTS_DATA` total excludes the eight DATA suites
 and the simulated exchange above. The selection does not run a verifier
 binary, open a database or establish restart behavior.
+
+The execution recovery suite interleaves two owners after the first
+snapshot read in memory. It checks that only one owner starts work at
+that revision. Replaying the winner returns its result, and a distinct
+request needs an explicit retry. The separate SQLite process tests
+require native execution to establish lock and scheduling behavior.
 
 The [payer inspection case](../qualification/api-credit-recorded-payer-readonly.fixture.mjs)
 creates one unsigned PREPARED checkpoint and closes its writer. Four readers
