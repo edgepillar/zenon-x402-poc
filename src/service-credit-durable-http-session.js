@@ -236,17 +236,17 @@ function responseDescriptor(statusCode, body, extraHeaderName = null, extraHeade
 }
 
 const RESPONSE = OBJECT_FREEZE({
-  badRequest: responseDescriptor(400, { error: 'invalid_request' }),
+  badRequest: responseDescriptor(400, { __proto__: null, error: 'invalid_request' }),
   unauthorized: responseDescriptor(
     401,
-    { error: 'unauthorized' },
+    { __proto__: null, error: 'unauthorized' },
     'WWW-Authenticate',
     'ServiceCredit',
   ),
-  notFound: responseDescriptor(404, { error: 'not_found' }),
-  methodNotAllowed: responseDescriptor(405, { error: 'method_not_allowed' }, 'Allow', 'POST'),
-  conflict: responseDescriptor(409, { error: 'request_unavailable' }),
-  unavailable: responseDescriptor(503, { error: 'service_unavailable' }),
+  notFound: responseDescriptor(404, { __proto__: null, error: 'not_found' }),
+  methodNotAllowed: responseDescriptor(405, { __proto__: null, error: 'method_not_allowed' }, 'Allow', 'POST'),
+  conflict: responseDescriptor(409, { __proto__: null, error: 'request_unavailable' }),
+  unavailable: responseDescriptor(503, { __proto__: null, error: 'service_unavailable' }),
 });
 
 function successfulResponse(value) {
@@ -408,7 +408,10 @@ export function createDurableServiceCreditHttpSession(options) {
   ) {
     let descriptor = RESPONSE.unavailable;
     try {
-      if (!admissionClosed && extra.length === 0) {
+      // Apply the execution owner's serialization invariant before admission
+      // can consult the ledger. No execution has started on this path.
+      if (!admissionClosed && extra.length === 0
+          && GET_OWN_PROPERTY_DESCRIPTOR(OBJECT_PROTOTYPE, 'toJSON') === undefined) {
         const decision = responseForAdmission(REFLECT_APPLY(admit, undefined, [request]));
         if (decision.descriptor !== null) {
           descriptor = decision.descriptor;
