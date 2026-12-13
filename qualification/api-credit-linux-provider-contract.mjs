@@ -13,6 +13,7 @@ import { captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
 import { decodeB64Json, MAX_X402_HEADER_ENCODED_BYTES } from '../src/x402-wire.js';
+import { captureApiCreditLinuxRpcInputs } from './api-credit-linux-acceptance-contract.mjs';
 import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-signer-contract.mjs';
 
 const F=Object.freeze,STATES=new WeakMap();
@@ -40,7 +41,7 @@ export function linuxProviderRequestHeadersFit(limits, authority, explicitHeader
   return headers.length <= limits.maxHeaderCount && bytes <= limits.maxHeaderBytes;
 }
 
-function providerWireFits(commands, origin, limits) {
+function fundingWireFits(commands, origin, limits) {
   const ready = JSON.parse(commands[1].input.originalGrantQueryProfile);
   const { resourceUrl, serializedCheckpoint, expectedPins } = ready.originalPayment;
   const route = captureOriginalFundingGrantRoute(resourceUrl, ready.originalFunding.paymentResourceDigest);
@@ -51,7 +52,11 @@ function providerWireFits(commands, origin, limits) {
   const fundingHeaders = { 'Content-Length': '0', 'PAYMENT-SIGNATURE': checkpoint.originalBytes.paymentPayload };
   // Allow for the larger of the two supported empty POST framings.
   return linuxProviderRequestHeadersFit(limits, origin.host, fundingHeaders)
-    && linuxProviderRequestHeadersFit(limits, route.authority, grantRequest.headers)
+    && linuxProviderRequestHeadersFit(limits, route.authority, grantRequest.headers);
+}
+
+function providerWireFits(commands, origin, limits) {
+  return fundingWireFits(commands, origin, limits)
     && commands.slice(4, -2).every(({ input }) =>
       linuxProviderRequestHeadersFit(limits, origin.host, { Authorization: input.authorizationHeader, 'Content-Length': '0' }));
 }
@@ -65,6 +70,40 @@ function providerControlFits(plan, limits) {
     && input.reduce((sum, size) => sum + size, 0) <= limits.maxInputBytes
     && output.reduce((sum, size) => sum + size, 0) <= limits.maxOutputBytes
     && Math.max(...input, ...output) - 1 <= limits.maxLineBytes;
+}
+
+function requireCleanProvider(prepared) {
+  const provider = readIssuedProviderOperatorBootstrap(prepared);
+  if (provider.providerBootstrapVersion !== 3 || provider.applicationMode !== 'FRESH'
+      || provider.funding.pendingObservationMode !== 'JOURNAL_ONLY') fail();
+  return provider;
+}
+
+function requireProviderPurchase(provider, run) {
+  const purchase = JSON.parse(run.purchaseExpectationJson);
+  same(provider.offer, purchase.offer);
+  same(provider.funding.selection, purchase.selection);
+  same(provider.funding.terms, purchase.terms);
+  if (provider.offer.costPolicyId !== 'execution-receipt-unit-v1'
+      || provider.service.productId !== 'execution-receipt-v1'
+      || provider.funding.resourceUrl !== run.configuration.storeOptions.resourceUrl) fail();
+  const origin = loopbackOrigin(provider.transport.origin);
+  if (provider.transport.bind.host !== '127.0.0.1'
+      || provider.transport.bind.port !== Number(origin.port || 443)) fail();
+  const selectedChain = captureIssuedProviderChainSelection(provider.chain, provider.funding.terms.requirement);
+  if (selectedChain.boundRpcUrl !== undefined || selectedChain.environment.ZENON_RPC_URL !== provider.chain.rpcUrl) fail();
+  return origin;
+}
+
+// The compact selection only has the four funding frames. Service headers
+// and the provider control channel still require the full selection.
+export function captureLinuxRpcSelection(input) {
+  if (arguments.length !== 1) fail();
+  const { buyer, providerProfile, commands, inclusion, rpcCycle } = captureApiCreditLinuxRpcInputs(input);
+  const provider = requireCleanProvider(decodeIssuedProviderOperatorBootstrap(providerProfile));
+  const origin = requireProviderPurchase(provider, buyer);
+  if (!fundingWireFits(commands, origin, provider.transport.limits)) fail();
+  return F({ buyer, provider, commands, inclusion, rpcCycle });
 }
 
 /** The same existing V4 scenario stays intact. The additional provider profile,
@@ -82,17 +121,10 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       if(typeof c[name]!=='string'||Buffer.byteLength(c[name])>cap||Buffer.from(c[name]).toString('utf8')!==c[name])fail();
     stage='PROVIDER_PROFILE';
     const prepared = decodeIssuedProviderOperatorBootstrap(c.providerProfile);
-    const provider = readIssuedProviderOperatorBootstrap(prepared);
-    if(provider.providerBootstrapVersion!==3||provider.applicationMode!=='FRESH'||provider.funding.pendingObservationMode!=='JOURNAL_ONLY')fail();
-    const run=JSON.parse(c.runProfile),purchase=JSON.parse(run.purchaseExpectationJson),ledger=JSON.parse(c.ledgerProfile),signed=JSON.parse(c.signerProfile);
+    const provider = requireCleanProvider(prepared);
+    const run=JSON.parse(c.runProfile),ledger=JSON.parse(c.ledgerProfile),signed=JSON.parse(c.signerProfile);
     stage='PROVIDER_PURCHASE';
-    same(provider.offer,purchase.offer);same(provider.funding.selection,purchase.selection);same(provider.funding.terms,purchase.terms);
-    if(provider.offer.costPolicyId!=='execution-receipt-unit-v1'||provider.service.productId!=='execution-receipt-v1'
-        ||provider.funding.resourceUrl!==run.configuration.storeOptions.resourceUrl)fail();
-    const origin=loopbackOrigin(provider.transport.origin);
-    if(provider.transport.bind.host!=='127.0.0.1'||provider.transport.bind.port!==Number(origin.port||443))fail();
-    const selectedChain = captureIssuedProviderChainSelection(provider.chain, provider.funding.terms.requirement);
-    if (selectedChain.boundRpcUrl !== undefined || selectedChain.environment.ZENON_RPC_URL !== provider.chain.rpcUrl) fail();
+    const origin = requireProviderPurchase(provider, run);
     stage='PROVIDER_WIRE_LIMITS';
     const commands=c.commands.trimEnd().split('\n').map(JSON.parse);
     if (!providerWireFits(commands, origin, provider.transport.limits)) fail();
