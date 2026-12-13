@@ -783,6 +783,36 @@ transaction was included, the threshold was reached or a grant was issued.
 Any change of position requires a new comparison. Keep the original inputs
 unchanged. Never substitute a projected value into a signed request.
 
+## Plan the 100 original service requests
+
+Before collecting the service proofs, check the selected grant, request
+order and provider capacity together. This optional step runs the same
+in-memory execution and storage projection used by combined preparation.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src --allow-fs-read=qualification \
+  qualification/api-credit-linux-acceptance-preflight.mjs --plan-clean-requests \
+  < "$SPV_TASK_SCRATCH/request-selection.private.json"
+```
+
+Keep the four grant selection strings and add a fifth string, `requestPlan`.
+Its value is canonical JSON of at most 32,768 bytes containing only
+`selectedGrantId` and `originals`. Select the grant independently. Supply
+exactly 100 ordered entries, each with a distinct `requestId` and an explicit
+positive safe integer `maxCostUnits`. The receipt product charges one unit
+per original. The ceiling does not set the price.
+
+A `CLEAN_REQUESTS_PLANNED` result contains `predictedGrantId`,
+`minimumProviderStateBytes` and an ordered `originalRequests` array. Each
+string is the exact bodyless POST request descriptor for the corresponding
+`originalRequestJson`. Preserve the field order inside each string. Sorting
+the nested keys changes the wire bytes. Do not append replay or close here.
+
+A grant mismatch or insufficient configured state capacity produces no
+requests. The projection estimates serialized state only. This step accepts
+no proofs or credentials. It cannot issue a grant, authorize service, check
+proof-dependent transport limits or measure physical storage.
+
 ## Prepare the buyer transcript
 
 The preparation flag assembles declared data only. It does not load a wallet,

@@ -11,7 +11,7 @@ import { createZenonUserSendObservationInput } from '../src/zenon/transaction-pl
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { buyerTranscriptSelection } from './api-credit-linux-acceptance.behavior.mjs';
 import { buildApiCreditLinuxBuyerTranscript } from './api-credit-linux-acceptance-contract.mjs';
-import { linuxCleanPurchaseWindowFits, planLinuxCleanGrant, prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
+import { linuxCleanPurchaseWindowFits, planLinuxCleanGrant, planLinuxCleanRequests, prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
@@ -233,6 +233,60 @@ async function cleanFixtureInputs(compact) {
  return selection;
 }
 
+function requestPlanFor(serviceOriginals) {
+ const originals = JSON.parse(serviceOriginals).map(({ originalRequestJson }) => {
+  const { requestId, maxCostUnits } = JSON.parse(originalRequestJson);
+  return { requestId, maxCostUnits };
+ });
+ return { selectedGrantId: CLEAN_GRANT, originals };
+}
+
+async function checkRequestPlan(initial, serviceOriginals) {
+ const plan = requestPlanFor(serviceOriginals);
+ const input = { ...initial, requestPlan: canonicalJson(plan) };
+ const expected = JSON.parse(serviceOriginals).map(row => row.originalRequestJson);
+ // The combined buyer and provider codecs independently consume these bytes.
+ assert.deepEqual(await planLinuxCleanRequests(input), {
+  predictedGrantId: CLEAN_GRANT, minimumProviderStateBytes: 169239, originalRequests: expected,
+  authority: 'NONE', grantActivation: 'NOT_ESTABLISHED',
+ });
+ const changed = structuredClone(plan);
+ changed.originals.reverse();
+ changed.originals[0].maxCostUnits = 7;
+ const reordered = await planLinuxCleanRequests({ ...initial, requestPlan: canonicalJson(changed) });
+ const reversed = expected.slice().reverse();
+ reversed[0] = JSON.stringify({ ...JSON.parse(reversed[0]), maxCostUnits: 7 });
+ assert.deepEqual(reordered.originalRequests, reversed);
+ assert.equal(input.requestPlan, canonicalJson(plan));
+}
+
+async function checkRequestPlanRefusals(initial, serviceOriginals) {
+ const plan = requestPlanFor(serviceOriginals);
+ const input = { ...initial, requestPlan: canonicalJson(plan) };
+ for (const change of [
+  p => { p.originals.pop(); },
+  p => { p.originals.push({ requestId: 'extra', maxCostUnits: 1 }); },
+  p => { p.originals[99].requestId = p.originals[0].requestId; },
+  p => { p.originals[50].requestId = 'not an identifier'; },
+  p => { p.originals[0].maxCostUnits = 0; },
+  p => { p.originals[0].maxCostUnits = '1'; },
+  p => { p.originals[0].authorizationHeader = 'unexpected'; },
+  p => { p.originals[1].grantId = CLEAN_GRANT; },
+ ]) {
+  const candidate = structuredClone(plan);
+  change(candidate);
+  await assert.rejects(planLinuxCleanRequests({ ...initial, requestPlan: canonicalJson(candidate) }));
+ }
+ await assert.rejects(planLinuxCleanRequests({ ...input, requestPlan: input.requestPlan + ' ' }));
+ await assert.rejects(planLinuxCleanRequests({ ...input, credential: 'unexpected' }));
+ const moved = JSON.parse(initial.inclusion);
+ moved.momentumHeight++;
+ await assert.rejects(planLinuxCleanRequests({ ...input, inclusion: canonicalJson(moved) }), /SELECTED_GRANT_MISMATCH/u);
+ const limited = { ...input };
+ edit(limited, 'providerProfile', p => { p.serviceStore.maxStateBytes = 169238; });
+ await assert.rejects(planLinuxCleanRequests(limited), /FIXTURE_PROVIDER_STATE_CAPACITY/u);
+}
+
 check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-retained-original', async () => {
  const { selected, provider, buyer, commands, inclusion, compact } = await rpcPreparationFixture();
  const rpc = canonicalJson(selected);
@@ -273,6 +327,7 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
  assert.notEqual((await planLinuxCleanGrant({ ...initial, inclusion: canonicalJson(moved) })).predictedGrantId, CLEAN_GRANT);
  await assert.rejects(planLinuxCleanGrant({ ...initial, originalFunding: canonicalJson({ ...originalFunding,
   paymentIntentDigest: 'sha256:' + '0'.repeat(64) }) }));
+ await checkRequestPlan(initial, serviceOriginals);
  const assembled = await prepareLinuxCleanFixtures(inputs);
  const built = buildApiCreditLinuxBuyerTranscript({ runProfile: inputs.runProfile, fundingCommands, fundingReplies,
   serviceOriginals, recoveryProfile: inputs.recoveryProfile, recoveryReply: inputs.recoveryReply });
@@ -348,6 +403,7 @@ check('linux-clean-rpc-selection-refuses-wrong-ports-and-unused-or-reordered-rea
  const originalFunding = JSON.parse(commands[1].input.originalGrantQueryProfile).originalFunding;
  const initial = { runProfile: inputs.runProfile, providerProfile: inputs.providerProfile,
   originalFunding: canonicalJson(originalFunding), inclusion: inputs.inclusion };
+ await checkRequestPlanRefusals(initial, inputs.serviceOriginals);
  for (const [field, change] of [
   ['runProfile', b => { b.loopbackRead.port = provider.transport.bind.port; }],
   ['runProfile', b => { b.loopbackRead.port = selected.providerPort; }],
