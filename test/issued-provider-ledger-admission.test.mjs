@@ -1,0 +1,287 @@
+// Exercise real admission, execution and close logic with declared memory ports.
+// No provider listener, SQL connection, signed authority or live grant.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import { canonicalJson } from '../src/canonical.js';
+import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
+import { createIssuedProviderExecutionSetupOwner } from '../src/issued-provider-execution-setup.js';
+import { Store, configuration, useDatabase } from '../qualification/service-credit-ledger-memory.fixture.mjs';
+
+const { createDurableServiceCreditExecutionOwner: createOwner } =
+  await import('../src/service-credit-durable-execution-owner.js');
+const quarantined = { code: 'SERVICE_CREDIT_STORE_QUARANTINED' };
+
+function durableStore(t, inode, { issued, issuedActivation: activation }) {
+  const start = 2_000_000_000_000;
+  const { offer, serviceStore } = issued;
+  const { costPolicyId } = offer;
+  const price = serviceStore.deriveCost;
+  const model = new InMemoryServiceCreditModel({ deriveCost: price, now: () => start });
+  model.registerOffer(offer);
+  const expectedGrant = model.activateGrantFromTrustedRecord(activation);
+  const { grantId } = expectedGrant;
+  const trace = useDatabase({ readOnly: false, compoundWrites: true });
+  const calls = { now: 0, price: 0 };
+  const config = {
+    ...serviceStore,
+    ...configuration(`durable-${inode}`, inode),
+    now() { calls.now++; return start; },
+    deriveCost(context) { calls.price++; return price(context); },
+  };
+  const store = Store.openExisting(config);
+  t.after(() => store.close());
+  // Start at an empty memory row. Register the offer and initialize the
+  // execution policy before accepting the declared activation record.
+  assert.deepEqual(store.registerOffer(offer), offer);
+  const setup = createIssuedProviderExecutionSetupOwner(issued.executionSetup, 'CREATE_NEW', Object.freeze({
+    read: Object.freeze(() => store.getDurableExecutionSnapshot()),
+    initialize: Object.freeze(input => store.initializeDurableExecution(input)),
+  }), Object.freeze({ costPolicyId, selectedDurationMs: issued.service.selectedDurationMs }));
+  assert.deepEqual(setup.run(), { status: 'INITIALIZED', revision: 2, generationState: 'OPEN', authority: 'NONE' });
+  assert.deepEqual(store.activateGrantFromTrustedRecord(activation), expectedGrant);
+  const initial = store.load();
+  assert.equal(initial.revision, 3);
+  assert.deepEqual(initial.state, model.exportState());
+  function runInput(id) {
+    const request = {
+      modelVersion: SERVICE_CREDIT_MODEL_VERSION, grantId, requestId: `request.${id}`,
+      method: 'POST', routeId: 'service-credit.execute.v1',
+      canonicalBodyDigest: 'sha256:' + createHash('sha256').update('').digest('hex'),
+      selectedContentType: 'application/json', maxCostUnits: 1,
+    };
+    return { request, selectedDurationMs: issued.service.selectedDurationMs };
+  }
+  return { store, trace, calls, runInput, config, activation };
+}
+
+async function issuedLedgerFixture(inode) {
+  const { createApiCreditLinuxProviderProfile } = await import('../qualification/api-credit-linux-provider.fixture.mjs');
+  const { purchaseExpectationFixture } = await import('../qualification/api-credit-purchase-expectation.fixture.mjs');
+  const { decodeIssuedProviderOperatorBootstrap, bindIssuedProviderOperatorBootstrap } =
+    await import('../src/issued-provider-operator-bootstrap.js');
+  const { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } =
+    await import('../src/service-credit-zenon-funding-evidence.js');
+  const { issuedFundingGrantBoundRowDigest } = await import('../src/x402-issued-funding-grant-recovery.js');
+  const { admitRetainedIssuedProviderFundingResource } = await import('../src/issued-provider-funding-resource-admission.js');
+  const { encodeB64Json } = await import('../src/x402-wire.js');
+  const { provider, expectation, url } = createApiCreditLinuxProviderProfile(purchaseExpectationFixture().purchaseExpectationJson, {
+    allowedRoot: '/declared', databasePath: `/declared/durable-${inode}.sqlite`,
+    busyTimeoutMs: 5000, maxStateBytes: 1048576, maxOffers: 1, maxGrants: 1, maxRequests: 100,
+  });
+  const issued = bindIssuedProviderOperatorBootstrap(decodeIssuedProviderOperatorBootstrap(canonicalJson(provider)),
+    null, null, Object.freeze(() => 0), null);
+  // Use the public purchase terms and the provider's fixed policy. The
+  // transaction, inclusion digest and authority are unauthenticated DATA.
+  const { authorityProfile, offer, selection } = expectation;
+  const resource = {
+    offer, selection, resourceUrl: url, deriveFundingTerms: issued.funding.intake.deriveFundingTerms, authorityProfile,
+  };
+  const { challenge } = captureZenonFundingResourceConfiguration(resource);
+  const paymentHash = '1'.repeat(64);
+  const { settlement, ...target } = deriveZenonFundingObserverTarget({
+    offer, challenge, authorityProfile, resourceUrl: url, transactionHash: paymentHash, payer: selection.holderId,
+  });
+  assert.equal(settlement, 'account-block');
+  const issuedActivation = {
+    ...target, activationVersion: 2, evidenceVersion: 1, inclusionAuthorizationDigest: 'sha256:' + 'e'.repeat(64),
+    authorityProfileId: authorityProfile.profileId, authorityProfileVersion: authorityProfile.profileVersion,
+    verifierVersion: authorityProfile.verifierVersion, authorityRecordDigest: authorityProfile.recordDigest,
+    confirmationPolicy: authorityProfile.confirmationPolicy, chainProfile: authorityProfile.chainProfile,
+    sourceSettlementId: 'acceptance.synthetic', holderId: selection.holderId, evidenceState: 'MOMENTUM_INCLUDED',
+  };
+  const admission = Object.freeze({
+    offer: issued.offer, serviceSelection: issued.funding.intake.selection,
+    executionSetup: issued.executionSetup, selectedDurationMs: issued.service.selectedDurationMs,
+  });
+  const { authorityRecord } = issued.funding.intake;
+  const row = {
+    status: 'BOUND', binding: { transactionHash: paymentHash },
+    issue: {
+      authorityRecord, authorityRecordDigest: authorityProfile.recordDigest, selection, resourceUrl: url,
+      challenge, frame: { paymentRequiredHeader: encodeB64Json(challenge.paymentRequired) },
+    },
+  };
+  const pins = { boundRowDigest: issuedFundingGrantBoundRowDigest(row), outcomeRecordDigest: 'sha256:' + 'b'.repeat(64) };
+  function match(grant, applicationMode = 'RECORDED') {
+    let reads = 0;
+    const result = admitRetainedIssuedProviderFundingResource({ applicationMode, ...resource }, pins, authorityRecord,
+      Object.freeze(() => { reads++; return [row]; }), grant);
+    assert.equal(reads, 2);
+    assert.equal(result.authority, 'NONE');
+    assert.equal(result.clockEligibilityChecked, false);
+    assert.equal(result.outcomeRecordChecked, false);
+    assert.equal(result.mayDispatchService, false);
+  }
+  return { issued, issuedActivation, admission, match };
+}
+
+test('issued provider refuses a different holder or capability before reopening intake', async t => {
+  const fixture = await issuedLedgerFixture(275n);
+  const { config, store, calls } = durableStore(t, 275n, fixture);
+  const { ledger, execution } = store.getDurableLedgerSnapshot();
+  store.close();
+  const effects = { ...calls };
+  const { admission } = fixture;
+  for (const changed of [{ holderId: 'another.holder' }, { capabilityCommitment: 'sha256:' + 'f'.repeat(64) }]) {
+    const serviceSelection = Object.freeze({ ...admission.serviceSelection, ...changed });
+    assert.notDeepEqual(serviceSelection, admission.serviceSelection);
+    const reads = useDatabase({ readOnly: false, state: ledger.state, ...execution });
+    await checkReceiptRefusal(config, Object.freeze({ ...admission, serviceSelection }),
+      Object.freeze(reader => reader.getDurableLedgerSnapshot()), reads, true);
+    assert.deepEqual(calls, effects);
+  }
+});
+
+test('recorded funding must match the grant even when its own ledger is internally consistent', async () => {
+  const { issued, issuedActivation, match } = await issuedLedgerFixture(276n);
+  function grantWith(change) {
+    const model = new InMemoryServiceCreditModel({ now: () => 2_000_000_000_000, deriveCost: () => 1 });
+    model.registerOffer(issued.offer);
+    return model.activateGrantFromTrustedRecord({ ...issuedActivation, ...change });
+  }
+  for (const mode of ['RECORDED', 'JOURNAL', 'WITNESSED']) {
+    match(null, mode);
+    match(grantWith({}), mode);
+  }
+  const refusal = { name: 'TypeError', message: 'ISSUED_PROVIDER_FUNDING_RESOURCE_ADMISSION' };
+  for (const change of [
+    { transactionId: 'zenontx:' + '2'.repeat(64) }, { totalUnits: 101 }, { expiresAt: issuedActivation.expiresAt + 1 },
+    { authorityProfileVersion: 2 }, { chainProfile: { ...issuedActivation.chainProfile, chainIdentifier: '12345' } },
+    { authorityRecordDigest: 'sha256:' + '9'.repeat(64) }, { amount: '31' }, { payee: 'another.payee' },
+    { paymentIntentDigest: 'sha256:' + '8'.repeat(64) }, { grantFundingCommitment: 'sha256:' + '7'.repeat(64) },
+  ]) {
+    const other = grantWith(change);
+    for (const mode of ['RECORDED', 'JOURNAL', 'WITNESSED']) {
+      assert.throws(() => match(other, mode), refusal, mode + ' ' + Object.keys(change)[0]);
+    }
+  }
+  assert.throws(() => match(undefined), refusal);
+});
+
+test('issued receipt pricing and execution charge 100 originals once and verify history on reopen', async t => {
+  const fixture = await issuedLedgerFixture(273n);
+  const { issued, admission: selection } = fixture;
+  const { store, runInput, calls, trace, config, activation } = durableStore(t, 273n, fixture);
+  const started = [];
+  const owner = createOwner({
+    store, deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
+    execute(identity) { started.push(identity.executionId); return issued.service.execute(identity); },
+  });
+  t.after(() => owner.close());
+  const results = new Map();
+  for (let id = 1; id <= 100; id++) {
+    const original = runInput(id);
+    const result = await owner.run(original);
+    assert.equal(result.status, 'SUCCEEDED');
+    results.set(original.request.requestId, result.cachedResult);
+  }
+  const before = store.getDurableLedgerSnapshot();
+  assert.equal(before.ledger.revision, 303);
+  assert.equal(before.ledger.state.requests.length, 100);
+  assert.equal(before.execution.executionState.executions.length, 100);
+  for (const row of before.execution.executionState.executions) {
+    const { executionId, request } = row;
+    const resultCode = 'sha256:' + createHash('sha256')
+      .update(canonicalJson({ domain: 'zenon-x402-execution-receipt-v1', executionId })).digest('hex');
+    assert.deepEqual(results.get(request.requestId), { statusCode: 200, contentType: 'application/json', resultCode });
+    assert.equal(request.costUnits, 1);
+  }
+  const [grant] = before.ledger.state.grants;
+  assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [0, 0, 100]);
+  const effects = { ...calls };
+  const repeatedGrant = store.activateGrantFromTrustedRecord(activation);
+  assert.equal(repeatedGrant.grantId, grant.grantId);
+  assert.equal(repeatedGrant.availableUnits, 0);
+  assert.equal(repeatedGrant.consumedUnits, 100);
+  assert.throws(() => store.activateGrantFromTrustedRecord({ ...activation, totalUnits: 101 }),
+    { code: 'GRANT_IDENTITY_CONFLICT' });
+  assert.equal(trace.filter(event => event === 'update').length, 303);
+  assert.deepEqual(store.getDurableLedgerSnapshot(), before);
+  const offset = trace.length;
+  assert.deepEqual(await owner.run(runInput(101)), { status: 'RECOVERY_REQUIRED', cachedResult: null });
+  const changed = runInput(1);
+  changed.request.maxCostUnits = 2;
+  await assert.rejects(owner.run(changed), { code: 'SERVICE_CREDIT_DURABLE_OWNER_CONFLICT' });
+  assert.deepEqual(await owner.run(runInput(1)), {
+    status: 'CACHED_SUCCESS', cachedResult: results.get('request.1'),
+  });
+  assert.equal(calls.price, 100);
+  assert.deepEqual(calls, effects);
+  assert.equal(started.length, 100);
+  assert.equal(new Set(started).size, 100);
+  assert.deepEqual(store.getDurableLedgerSnapshot(), before);
+  const { admitRecordedIssuedProviderStore } = await import('../src/issued-provider-store-owner.js');
+  let recordedGrant;
+  const read = Object.freeze(reader => {
+    const snapshot = reader.getDurableLedgerSnapshot();
+    recordedGrant = snapshot.ledger.state.grants[0];
+    return snapshot;
+  });
+  await owner.close();
+  store.close();
+  const reopened = Store.openExisting(config);
+  const start = trace.length;
+  try { assert.equal(admitRecordedIssuedProviderStore(reopened, selection, read), reopened); }
+  finally { reopened.close(); }
+  fixture.match(recordedGrant);
+  assert.equal(recordedGrant.grantId, grant.grantId);
+  assert.deepEqual(trace.slice(start), ['BEGIN', 'COMMIT', 'close']);
+  assert.deepEqual(trace.slice(offset).filter(sql => sql === 'BEGIN IMMEDIATE' || sql === 'update'), []);
+
+  // Both the stored response and the execution commitment refer to the
+  // first receipt. The ordinary store verifies their agreement on open.
+  const { ledger, execution } = structuredClone(before);
+  const history = execution.executionState.executions;
+  const requests = ledger.state.requests;
+  assert.equal(requests.at(-1).requestId, history.at(-1).request.requestId);
+  requests.at(-1).cachedResult = { ...requests[0].cachedResult };
+  history.at(-1).resultCommitment = history[0].resultCommitment;
+  for (const confirmedClose of [true, false]) {
+    const reads = useDatabase({
+      readOnly: false, state: ledger.state, ...execution, onClose: confirmedClose ? undefined : () => {},
+    });
+    await checkReceiptRefusal(config, selection, read, reads, confirmedClose);
+    assert.deepEqual(calls, effects);
+    assert.equal(started.length, 100);
+  }
+});
+
+async function checkReceiptRefusal(config, selection, read, reads, confirmedClose) {
+  const { admitRecordedIssuedProviderStore, createIssuedProviderStoreOwner, startIssuedProviderForControl } =
+    await import('../src/issued-provider-store-owner.js');
+  const { issuedProviderCliDataFixture } = await import('../qualification/issued-provider-cli.behavior.mjs');
+  const F = Object.freeze;
+  const stores = createIssuedProviderStoreOwner({
+    methods: F(['inspectOriginalCommittedServiceGrant']),
+    port: F({
+      claim: F(() => 'CLAIMED'),
+      openServiceStore: F(() => admitRecordedIssuedProviderStore(Store.openExisting(config), selection, read)),
+      openIntakeStore: F(() => assert.fail('unexpected intake')),
+      openProvider: F(() => assert.fail('unexpected provider')),
+      closeIntakeStore: F(() => assert.fail('unexpected intake close')),
+      closeServiceStore: F(reader => reader.close()),
+      release: F(() => { reads.push('release'); }),
+    }),
+  });
+  const control = issuedProviderCliDataFixture({
+    mode: 'RECORDED',
+    start: () => startIssuedProviderForControl(stores, F(() => {})),
+    providerView: () => stores.snapshot(), closeProvider: () => stores.close(),
+  });
+  const refusal = await control.owner.run();
+  assert.equal(refusal.status, confirmedClose ? 'INPUT_REFUSED' : 'HELD');
+  assert.equal(refusal.exitCode, confirmedClose ? 1 : 4);
+  assert.deepEqual(control.s.trace, confirmedClose
+    ? ['start', 'provider-close', 'aux-close', 'channel-close']
+    : ['start', 'provider-close', 'channel-close']);
+  assert.deepEqual(control.s.writes, []);
+  assert.equal(stores.snapshot().intakeOpenCalls, 0);
+  assert.equal(stores.snapshot().providerOpenCalls, 0);
+  assert.equal(stores.snapshot().held, !confirmedClose);
+  assert.equal(stores.snapshot().released, confirmedClose);
+  if (!confirmedClose) assert.throws(() => Store.openExisting(config), quarantined);
+  // Open validation, one compound read, one close attempt, no retry or write.
+  assert.deepEqual(reads.filter(event => !String(event).startsWith('PRAGMA ')),
+    [['open', config.databasePath], 'BEGIN', 'COMMIT', 'BEGIN', 'COMMIT', 'close', ...(confirmedClose ? ['release'] : [])]);
+}

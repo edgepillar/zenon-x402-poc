@@ -163,12 +163,25 @@ Previously this entry omitted initialization, although the real HTTP session
 requires it when admitting the grant. An initialization error or lost result is
 HELD; there is no retry, rollback, file replacement or implicit adoption.
 
-RECORDED/JOURNAL/WITNESSED only read the existing execution contract and compare
-ledger, policy, capacity and original generation identity. They never receive an
-initializer port, reset units/executions or reopen a sealed generation. This
-check provides no grant, dispatch or recovery authority. Actual store ownership,
-HTTP session admission and original recovery rules remain in their existing
-owners. The SQLite methods and their transaction contracts are unchanged.
+RECORDED, JOURNAL and WITNESSED use one `getDurableLedgerSnapshot()` read
+after the store's separate open validation. The provider compares the entire
+selected offer and checks the execution ledger, policy, capacity, generation
+and receipt history at that same revision. The snapshot describes the read
+transaction only. It does not exclude later writes by another process.
+
+On provider restart, the service ledger can be empty of grants when payment
+binding preceded activation. If a grant exists, the provider checks its offer,
+holder and capability commitment alongside the execution history before
+opening intake. It then compares that same grant with the transaction in the
+pinned intake row and the original challenge, including the purchased units,
+expiry and authority profile. A mismatch stops startup before the listener
+opens. These checks neither renew the grant nor authorize a service call.
+The two stores are read separately. The comparison provides no cross-store
+transaction or proof of an actual restart.
+
+These modes receive no initializer port. They preserve units, executions and
+sealed generations. Grant admission, dispatch and recovery remain separate.
+The SQLite methods and their transaction contracts are unchanged.
 
 The new setup owner and configuration seams are tested with declared memory
 ports. Actual SQL initialization/readback, Linux startup, the native 100-call
@@ -265,10 +278,19 @@ execution's selected duration, request format and unit charge. For each
 success it derives the expected receipt from that execution ID and compares
 the commitment of the expected status, content type and result code with
 the stored commitment.
+The store independently checks that the cached result matches that commitment.
+The provider never invokes the executor to validate history. Pending requests,
+requests that expired before invocation and unknown outcomes retain their
+original classifications.
 
-A mismatch refuses startup before intake opens. This check uses the existing
-execution snapshot. It does not establish that every grant or cached response
-matches the payment. The 100-call readback test uses memory only.
+If the offer is missing, differs from the original, or the recorded receipts
+disagree with this product, the provider closes the service store before
+opening intake. Only a confirmed close and release allow `INPUT_REFUSED`
+(exit 1). A failed read, inconsistent revisions, a malformed execution contract
+or an uncertain close leave the owner `HELD` (exit 4). Neither path emits
+`LISTENING` or accepts commands. Memory-backed tests cover both close outcomes
+with a 100-request history and a mismatched receipt whose cache commitment
+matches the stored bytes. Native startup and release still need separate evidence.
 
 This is a deterministic receipt API source candidate, with no external business
 effect or provider signature. It is not evidence that a production API product

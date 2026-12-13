@@ -7,11 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
 import { createFixedZenonFundingPolicy as policy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { prepareZenonFundingResource as fresh, captureZenonFundingResourceConfiguration as configuration } from '../src/service-credit-zenon-funding-evidence.js';
-import { captureIssuedProviderFundingResourceAdmission as capture, admitRetainedIssuedProviderFundingResource as admit } from '../src/issued-provider-funding-resource-admission.js';
+import { captureIssuedProviderFundingResourceAdmission as capture, admitRetainedIssuedProviderFundingResource as admitGrant } from '../src/issued-provider-funding-resource-admission.js';
 import { issuedFundingGrantBoundRowDigest as rowDigest } from '../src/x402-issued-funding-grant-recovery.js';
 
 const F=Object.freeze,clone=v=>JSON.parse(JSON.stringify(v)),checks=[];
 function check(id,run){checks.push({id,run});}
+// These cases exercise the interval between payment binding and activation.
+const admit = (input, expected, authority, read) => admitGrant(input, expected, authority, read, null);
 function data(){
   const resourceUrl='https://service.example/funding',resourceId='receipt.original';
   const offer={modelVersion:1,providerId:'provider.reference',serviceId:'service.reference',resourceId,

@@ -23,13 +23,41 @@ import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-si
 
 const F=Object.freeze,copy=v=>JSON.parse(JSON.stringify(v));
 function frozen(v){if(v&&typeof v==='object'){Object.values(v).forEach(frozen);F(v);}return v;}
-export async function createApiCreditLinuxProviderDataFixture(){
-  const old=await createApiCreditLinuxAcceptanceDataFixture(),run=JSON.parse(old.runProfile),origin='https://127.0.0.1:4443',url=origin+'/funding';
-  const expectation=JSON.parse(run.purchaseExpectationJson),chain=copy(OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE);
+// Build the same public profile without entering the buyer's asynchronous
+// spending fixture when only the provider's receipt product is under test.
+export function createApiCreditLinuxProviderProfile(purchaseExpectationJson, serviceStore) {
+  const origin='https://127.0.0.1:4443',url=origin+'/funding';
+  const expectation=JSON.parse(purchaseExpectationJson),chain=copy(OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE);
   expectation.offer.costPolicyId='execution-receipt-unit-v1';
   expectation.offer.resourceBinding='sha256:'+createHash('sha256').update('zenon-x402-service-credit-resource-binding-v1\0')
     .update(canonicalJson({resourceId:expectation.offer.resourceId,resourceUrl:url})).digest('hex');
   expectation.authorityProfile.chainProfile=chain;expectation.terms.requirement.extra.zenonChain=copy(chain);
+  const provider={providerBootstrapVersion:3,applicationMode:'FRESH',
+    serviceStore,
+    intakeStore:{databasePath:'/synthetic/provider/intake.sqlite',allowedRoot:'/synthetic/provider',ledgerDomain:'provider.once',maxChallenges:1},
+    offer:copy(expectation.offer),funding:{authorityRecord:'declared unauthenticated public authority DATA',terms:copy(expectation.terms),
+      selection:copy(expectation.selection),resourceUrl:url,pendingObservationMode:'JOURNAL_ONLY',observerRoot:'/synthetic/provider/observers',
+      observerCatchUp:{maximumPageEntries:1,maximumBackfillSpan:1,maximumMembersPerMomentum:1},maxPendingReconciliations:2,maxIntakeAttempts:1,closeBudgetMs:1000},
+    service:{productId:'execution-receipt-v1',selectedDurationMs:100},
+    transport:{origin,generation:{generationId:'provider.once',generationVersion:1},bind:{host:'127.0.0.1',port:4443,exclusive:true},
+      limits:{maxHeaderBytes:16384,maxHeaderCount:64,maxConcurrentSockets:8,maxConnectionStarts:128,maxConcurrentRequests:8,maxRequestStarts:128,
+        tlsHandshakeDeadlineMs:50,headerDeadlineMs:50,requestResponseDeadlineMs:100,idleSocketDeadlineMs:100,startDeadlineMs:100,closeGraceMs:200,metricsCounterLimit:1000}},
+    journal:{directory:'/synthetic/provider/journal',allowedRoot:'/synthetic/provider',maxRecords:1,maxFileBytes:4194304},
+    chain:{selection:{profileName:OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME,operatorTrustAcknowledgement:OPERATOR_TRUST_ACKNOWLEDGEMENT,
+      liveAcknowledgement:TESTNET_LIVE_ACKNOWLEDGEMENT},rpcUrl:'ws://127.0.0.1:35997/',rpcTimeoutMs:1000},recovery:null,witness:null,
+    executionSetup:{ledgerId:'acceptance.synthetic',policy:{policyId:'acceptance.synthetic',policyVersion:1,maxDurationMs:1000},capacity:100},
+    control:{maxCommands:2,maxLineBytes:16384,maxInputBytes:1048576,maxOutputBytes:1048576,closeWaitMs:100,operationBudgetMs:1000}};
+  return { provider, expectation, chain, origin, url };
+}
+
+export async function createApiCreditLinuxProviderDataFixture(){
+  const old=await createApiCreditLinuxAcceptanceDataFixture(),run=JSON.parse(old.runProfile);
+  const recovery=JSON.parse(old.recoveryProfile);
+  recovery.backendOptions.limits.maxOffers=1;recovery.backendOptions.limits.maxGrants=1;recovery.backendOptions.limits.maxStateBytes=1048576;
+  const ledger={ledgerAcceptanceVersion:1,backendOptions:recovery.backendOptions,allowedRoot:recovery.payerOptions.allowedRoot,expectedCostUnits:1};
+  const {provider,expectation,chain,origin,url}=createApiCreditLinuxProviderProfile(run.purchaseExpectationJson,{
+    ...recovery.backendOptions.limits,databasePath:recovery.backendOptions.databasePath,allowedRoot:ledger.allowedRoot,
+  });
   const deriveFundingTerms=createFixedZenonFundingPolicy({offer:expectation.offer,selection:expectation.selection,terms:expectation.terms});
   const resource=captureZenonFundingResourceConfiguration({offer:expectation.offer,selection:expectation.selection,resourceUrl:url,
     deriveFundingTerms,authorityProfile:expectation.authorityProfile});
@@ -61,32 +89,15 @@ export async function createApiCreditLinuxProviderDataFixture(){
   recovered.cachedResult.resultCode = EXECUTION_RECEIPT_TEMPLATE;
   recovered.responseJson = responseJson;
   for(const command of commands.slice(4,105))command.input.serviceResourceUrl=origin+'/service-credit/v1/execute';
-  const recovery=JSON.parse(old.recoveryProfile);recovery.selection=copy(commands[3].input);
+  recovery.selection=copy(commands[3].input);
   recovery.payerOptions.fundingResourceUrl=url;
   recovery.payerOptions.custodyPolicy.serviceResourceUrl=origin+'/service-credit/v1/execute';
-  recovery.backendOptions.limits.maxOffers=1;recovery.backendOptions.limits.maxGrants=1;recovery.backendOptions.limits.maxStateBytes=1048576;
-  const ledger={ledgerAcceptanceVersion:1,backendOptions:recovery.backendOptions,allowedRoot:recovery.payerOptions.allowedRoot,expectedCostUnits:1};
   const originalFile=captureOriginalFundingSpendingFileProfile(run.spendingFile),storage=captureOriginalFundingSpendingSqliteProfile(originalFile.storageProfile);
   const spendingFile={storageProfile:{version:1,mode:'OPEN_EXISTING',databasePath:storage.databasePath,policy:storage.policy,ownerToken:storage.ownerToken},
     allowedRoot:originalFile.allowedRoot,filePolicy:originalFile.filePolicy};
   const signer={signerInspectionVersion:3,spendingStoreProfile:'GRANT_RECOVERY_V1',spendingFile,
     expectedOriginal:{paymentId:run.spending.paymentId,originalDigest:d.row.originalDigest,fundingResourceUrl:url},
     uncertaintyAgeLimits:{version:1,maximumUnresolvedAgeDays:1}};
-  const provider={providerBootstrapVersion:3,applicationMode:'FRESH',
-    serviceStore:{...recovery.backendOptions.limits,databasePath:recovery.backendOptions.databasePath,allowedRoot:ledger.allowedRoot},
-    intakeStore:{databasePath:'/synthetic/provider/intake.sqlite',allowedRoot:'/synthetic/provider',ledgerDomain:'provider.once',maxChallenges:1},
-    offer:copy(expectation.offer),funding:{authorityRecord:'declared unauthenticated public authority DATA',terms:copy(expectation.terms),
-      selection:copy(expectation.selection),resourceUrl:url,pendingObservationMode:'JOURNAL_ONLY',observerRoot:'/synthetic/provider/observers',
-      observerCatchUp:{maximumPageEntries:1,maximumBackfillSpan:1,maximumMembersPerMomentum:1},maxPendingReconciliations:2,maxIntakeAttempts:1,closeBudgetMs:1000},
-    service:{productId:'execution-receipt-v1',selectedDurationMs:100},
-    transport:{origin,generation:{generationId:'provider.once',generationVersion:1},bind:{host:'127.0.0.1',port:4443,exclusive:true},
-      limits:{maxHeaderBytes:16384,maxHeaderCount:64,maxConcurrentSockets:8,maxConnectionStarts:128,maxConcurrentRequests:8,maxRequestStarts:128,
-        tlsHandshakeDeadlineMs:50,headerDeadlineMs:50,requestResponseDeadlineMs:100,idleSocketDeadlineMs:100,startDeadlineMs:100,closeGraceMs:200,metricsCounterLimit:1000}},
-    journal:{directory:'/synthetic/provider/journal',allowedRoot:'/synthetic/provider',maxRecords:1,maxFileBytes:4194304},
-    chain:{selection:{profileName:OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME,operatorTrustAcknowledgement:OPERATOR_TRUST_ACKNOWLEDGEMENT,
-      liveAcknowledgement:TESTNET_LIVE_ACKNOWLEDGEMENT},rpcUrl:'ws://127.0.0.1:35997/',rpcTimeoutMs:1000},recovery:null,witness:null,
-    executionSetup:{ledgerId:'acceptance.synthetic',policy:{policyId:'acceptance.synthetic',policyVersion:1,maxDurationMs:1000},capacity:100},
-    control:{maxCommands:2,maxLineBytes:16384,maxInputBytes:1048576,maxOutputBytes:1048576,closeWaitMs:100,operationBudgetMs:1000}};
   const journal={providerJournalSetupVersion:1,journal:copy(provider.journal),expectedDevice:spendingFile.filePolicy.expectedDevice,operationBudgetMs:1000};
   const activation={version:1,id:'acceptance-activate',operation:'ACTIVATE',argument:{
     observerFileName:'funding-observer-'+d.packet.transactionHash+'.sqlite',recordKey:'sha256:'+'b'.repeat(64)}};
