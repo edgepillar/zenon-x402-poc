@@ -293,6 +293,24 @@ run_linux_behavior_suite() {
 }
 
 run_required_linux_behavior() {
+  # The application catalogs and the main capacity job pin different inputs.
+  # Check the separate capacity manifest here without running its test suite.
+  sh scripts/test-current.sh --plan | python3 -I -S -B -c '
+import json
+import sys
+
+raw = sys.stdin.buffer.read(65537)
+if len(raw) > 65536:
+    sys.exit("Capacity plan exceeded the receipt limit.")
+plan = json.loads(raw.decode("utf-8"))
+if (plan["result"] != "PLAN_ONLY_NOT_EXECUTED"
+        or plan["profileId"] != "p0-current-p2-capacity-node24-v3"
+        or plan["executionRuntime"] != "24.19.0"
+        or plan["sourceFiles"] != 22 or plan["selectedCases"] != 108
+        or plan["installedDependencies"] is not False):
+    sys.exit("Expected the current V3 capacity plan.")
+print("V3 capacity plan matched 22 sources. The 108 selected tests were not run.")
+'
   run_linux_behavior_suite acceptance 40 G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA
   run_linux_behavior_suite ledger 32 G1_LINUX_LEDGER_ACCEPTANCE_DATA
   run_linux_behavior_suite recorded-result 48 G1_G2_RECORDED_RESULT_INSPECTION_DATA

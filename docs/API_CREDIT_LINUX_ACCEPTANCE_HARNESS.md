@@ -661,8 +661,14 @@ The launcher checks that Python is at least 3.10 before starting any suite.
 Use the Node version specified by the selected workflow when reproducing hosted evidence.
 
 Run the Linux behavior checks with
-`bash scripts/test-native-integration.sh linux-behavior`. They use declared
-data for CLI preflight (40 cases), ledger (32), recorded result recovery
+`bash scripts/test-native-integration.sh linux-behavior`. The command first
+checks the main capacity job's separate V3 manifest with
+`sh scripts/test-current.sh --plan`. Changes to the buyer custody modules
+must match both the application catalog and the V3 source pins. Plan inspection
+reads 22 inputs and selects 108 cases without running or counting them.
+
+The Linux checks use declared data for CLI preflight (40 cases), ledger
+(32), recorded result recovery
 (48), spending (29), signer
 history (37), provider lifecycle (37), service refusal (36) and public
 offer refusal (21). Each suite must exit successfully and report at least

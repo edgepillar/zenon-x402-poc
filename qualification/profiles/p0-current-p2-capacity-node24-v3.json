@@ -257,15 +257,15 @@
     },
     {
       "path": "src/service-credit-original-request-custody-contract.js",
-      "bytes": 15152,
-      "LF": 379,
-      "sha256": "192fff9e01bf421fb6d3e317aff2028a3f48f4eb022ecc50f9ca2692cde8d7f4"
+      "bytes": 15976,
+      "LF": 398,
+      "sha256": "524a3f47e3ab8f8401e4eaacf4420c281f9fee3365d11c800119cf081d053350"
     },
     {
       "path": "src/service-credit-custodied-http-client.js",
-      "bytes": 12646,
-      "LF": 324,
-      "sha256": "35997f41c9a5162fe29ed56776181a1691c0a0a69c7dbdfe8b61785af3998145"
+      "bytes": 12874,
+      "LF": 333,
+      "sha256": "d729046f4c913dfdb3891a64a6a389839520cd493a3bb6fe79a775417791e6d2"
     },
     {
       "path": "src/service-credit-custodied-sequential-runner-core.js",
@@ -275,9 +275,9 @@
     },
     {
       "path": "src/service-credit-custodied-request-owner.js",
-      "bytes": 55232,
-      "LF": 1362,
-      "sha256": "4845ae137713b0c02db6e1bdeab6c1e2ba4c5b921480728c04a0047cd87edd2e"
+      "bytes": 62715,
+      "LF": 1502,
+      "sha256": "c1b9e4b48f903d6eb9d0d5ce5a8c0082a6914cc9021e027c59da443f5bab17ea"
     },
     {
       "path": "src/service-credit-capacity-native-observation-data.js",
