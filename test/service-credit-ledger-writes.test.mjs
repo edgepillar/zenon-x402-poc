@@ -1,69 +1,12 @@
 // Real store code with declared in-memory file and database ports.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
+import { issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
 import { captureOriginalServiceRequestCustody } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditRecordedResultInspection } from '../src/api-credit-recorded-result-inspection.js';
 import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
-import { Store, hashes, deriveCost, ledgerState, configuration, storedEnvelope, useDatabase }
+import { Store, hashes, durableStore, ledgerState, configuration, storedEnvelope, useDatabase }
   from '../qualification/service-credit-ledger-memory.fixture.mjs';
-
-function durableStore(t, inode, testHooks = {}, { capacity = 100, row, receipt = false } = {}) {
-  const start = 2_000_000_000_000;
-  const digest = value => 'sha256:' + value.repeat(64);
-  const offer = {
-    modelVersion: SERVICE_CREDIT_MODEL_VERSION, costPolicyId: receipt ? ISSUED_RECEIPT_COST_POLICY : 'fixed',
-    providerId: 'provider', serviceId: 'service', resourceId: 'resource',
-    resourceBinding: digest('e'), offerId: 'offer', offerVersion: 1,
-    fundingPolicyId: 'funding', fundingPolicyVersion: 1,
-  };
-  const { modelVersion, costPolicyId, ...scope } = offer;
-  const model = new InMemoryServiceCreditModel({ deriveCost, now: () => start });
-  model.registerOffer(offer);
-  const activation = {
-    ...scope, activationVersion: 1, authorityProfileId: 'authority.mock.reference',
-    authorityProfileVersion: 1, verifierVersion: 1, authorityRecordDigest: digest('d'),
-    sourceSettlementId: 'settlement', transactionId: 'mocktx:' + '1'.repeat(64),
-    holderId: 'holder', capabilityCommitment: digest('a'), totalUnits: receipt ? 100 : 125, expiresAt: start + 10_000,
-    scheme: 'exact', paymentFlow: 'upfront', network: 'zenon:mock',
-    chainProfile: { version: 1, chainIdentifier: String(Number.MAX_SAFE_INTEGER), genesisMomentumHash: '0'.repeat(64) },
-    asset: 'zts1mockasset', amount: '1', payee: 'payee', payer: 'holder',
-    paymentResourceDigest: digest('4'), paymentRequirementDigest: digest('2'),
-    paymentIntentDigest: digest('1'), grantFundingCommitment: digest('3'),
-    evidenceState: 'MOMENTUM_INCLUDED',
-    confirmationPolicy: { policyId: 'mock.momentum-included', policyVersion: 1, minimumConfirmations: 1 },
-  };
-  const expectedGrant = model.activateGrantFromTrustedRecord(activation);
-  const { grantId } = expectedGrant;
-
-  const trace = useDatabase({ readOnly: false, state: model.exportState(), compoundWrites: true, row });
-  const calls = { now: 0, price: 0 };
-  let time = start;
-  const config = {
-    ...configuration('durable-' + inode, inode),
-    testHooks,
-    now() { calls.now++; return time; },
-    deriveCost(context) { calls.price++; return deriveCost(context); },
-  };
-  const store = Store.openExisting(config);
-  t.after(() => store.close());
-  store.initializeDurableExecution({
-    expectedRevision: 0, ledgerId: 'ledger.local', capacity,
-    policy: { policyId: 'execution.fixed', policyVersion: 1, maxDurationMs: 5_000 },
-  });
-  function runInput(id) {
-    const request = {
-      modelVersion: SERVICE_CREDIT_MODEL_VERSION, grantId, requestId: `request.${id}`,
-      method: 'POST', routeId: 'service-credit.execute.v1',
-      canonicalBodyDigest: 'sha256:' + createHash('sha256').update('').digest('hex'),
-      selectedContentType: 'application/json', maxCostUnits: 1,
-    };
-    return { request, selectedDurationMs: 1_000 };
-  }
-  const prepare = (expectedRevision, id) => store.prepareDurableExecution({ expectedRevision, ...runInput(id) });
-  return { store, trace, calls, prepare, runInput, config, activation, advance(ms) { time += ms; } };
-}
 
 // Use the actual committed request and execution from the in-memory store.
 // Payer history and backend admission are declared, with no local response.
