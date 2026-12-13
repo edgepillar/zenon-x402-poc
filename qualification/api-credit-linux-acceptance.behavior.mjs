@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import process from 'node:process';
+import { createHash } from 'node:crypto';
+import { capturePayerSetup, initializeEmptyPayer } from './api-credit-linux-payer-setup.mjs';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
 import { encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
@@ -344,6 +346,87 @@ check('non-dp-public-bootstrap-keeps-work-fields-out-of-the-product-run', async 
 });
 check('configured-byte-limits-are-not-raised-for-the-harness', async () => {
   await refused(f => { const r = JSON.parse(f.runProfile); r.limits = { maxLineBytes: 256 }; f.runProfile = canonicalJson(r); });
+});
+
+async function payerSetupFixture() {
+  const profile = JSON.parse((await fixture()).runProfile);
+  profile.operatorBootstrapVersion = 3;
+  profile.productProfileVersion = 3;
+  profile.loopbackRead = { profile: 'LOOPBACK_QUALIFICATION_V1', port: 4444 };
+  const endpoint = path => ({ route: { hostname: 'localhost', ipv4Address: '127.0.0.1', path },
+    timeoutMs: 200, closeGraceMs: 100 });
+  profile.configuration.fundingOptions.readSessionOptions = {
+    endpoints: [endpoint('/rpc/first'), endpoint('/rpc/second')], accountEndpoint: endpoint('/rpc/account'),
+  };
+  const scratch = '/synthetic', allowedRoot = scratch + '/payer';
+  Object.assign(profile.configuration.storeOptions, { allowedRoot, databasePath: allowedRoot + '/payer.sqlite' });
+  const selection = { runProfile: canonicalJson(profile) };
+  const frame = { version: 1, maximumOpenMs: 5000, selection };
+  const bytes = Buffer.from(JSON.stringify(frame));
+  return { bytes, frame, scratch, selected: capturePayerSetup(bytes, scratch) };
+}
+
+check('linux-payer-setup-creates-once-and-reopens-empty', async () => {
+  const { selected, frame } = await payerSetupFixture();
+  const { payerRecoveryFixture, files } = await import('./payer-recovery.fixture.mjs');
+  const { options } = selected, { create, writer, trace } = await payerRecoveryFixture(options, { initialize: false });
+  const stat = (path, flags) => {
+    assert.equal(flags.bigint, true);
+    return { dev: 1n, ino: files.get(path).inode, nlink: 1n, mode: 0o600n, isFile: () => true };
+  };
+  const initialize = () => initializeEmptyPayer(selected, create, stat, () => {});
+  assert.equal(files.size, 0);
+  assert.deepEqual(initialize(), { payerSetupVersion: 1, status: 'EMPTY_V6_CREATED',
+    runProfileSha256: createHash('sha256').update(frame.selection.runProfile).digest('hex'),
+    databaseDevice: '1', databaseInode: '2', storeCloseReturned: true,
+    authority: 'NONE', nativeAcceptance: 'NOT_ESTABLISHED' });
+  const file = files.get(options.databasePath);
+  assert.equal(file.meta.owner_epoch, 1);
+  assert.throws(initialize);
+  assert.equal(files.get(options.databasePath), file);
+  assert.equal(file.meta.owner_epoch, 1);
+  const buyer = writer(options);
+  try { assert.equal(buyer.load(), null); }
+  finally { buyer.close(); }
+  assert.equal(file.meta.owner_epoch, 2);
+  assert.deepEqual(trace.filter(Array.isArray), Array(2).fill(['open', options.databasePath, false]));
+  assert.equal(trace.filter(x => x === 'close').length, 2);
+});
+check('linux-payer-setup-refuses-unbound-input-before-create', async () => {
+  const { frame, bytes, scratch } = await payerSetupFixture();
+  for (const root of ['/', '/synth', '/synthetic/payer', '/synthetic/../synthetic']) {
+    assert.throws(() => capturePayerSetup(bytes, root));
+  }
+  for (const change of [{ version: 2 }, { maximumOpenMs: 0 }, { maximumOpenMs: 120001 },
+    { selection: { ...frame.selection, commands: '' } }, { selection: { runProfile: (await fixture()).runProfile } }]) {
+    assert.throws(() => capturePayerSetup(Buffer.from(JSON.stringify({ ...frame, ...change })), scratch));
+  }
+  assert.throws(() => capturePayerSetup(Buffer.from(bytes.toString().replace('{"version"', '{"version":1,"version"')), scratch));
+});
+check('linux-payer-setup-closes-on-read-or-deadline-failure', async () => {
+  const { selected } = await payerSetupFixture();
+  for (const stop of ['before', 'during', 'nonempty', 'read']) {
+    const trace = [];
+    const create = () => {
+      trace.push('create');
+      return { load() { if (stop === 'read') throw Error('read'); return {}; }, close() { trace.push('close'); } };
+    };
+    assert.throws(() => initializeEmptyPayer(selected, create, null, () => {
+      if (stop === 'before' || (stop === 'during' && trace.length)) throw Error('expired');
+    }), stop === 'read' ? /read/ : stop === 'nonempty' ? /PAYER_SETUP_UNKNOWN/ : /expired/);
+    assert.deepEqual(trace, stop === 'before' ? [] : ['create', 'close']);
+  }
+});
+check('linux-payer-setup-withholds-receipt-on-uncertain-close', async () => {
+  const { selected } = await payerSetupFixture();
+  const stat = () => ({ dev: 1n, ino: 2n, nlink: 1n, mode: 0o600n, isFile: () => true });
+  for (const drift of [{ closed: false }, { active: true }, { databaseOpen: true }, { quarantined: true }]) {
+    const create = () => ({ load: () => null, close() {}, inspectFundingOriginalLifecycle: () => ({
+      payerFundingInspectionLifecycleVersion: 1, authority: 'NONE', closed: true, active: false,
+      databaseOpen: false, quarantined: false, ...drift,
+    }) });
+    assert.throws(() => initializeEmptyPayer(selected, create, stat, () => {}), /PAYER_SETUP_UNKNOWN/);
+  }
 });
 
 export const createApiCreditLinuxAcceptanceDataFixture = fixture;

@@ -670,7 +670,8 @@ class ExchangeTests(unittest.TestCase):
             provider_keys = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply",
                              "ledgerProfile", "signerProfile", "providerProfile", "providerJournalProfile",
                              "providerActivation")
-            selections = {"ledger-before": provider_keys, "ledger-after": provider_keys,
+            selections = {"payer-setup": ("runProfile",),
+                          "ledger-before": provider_keys, "ledger-after": provider_keys,
                           "service-negatives": (*provider_keys, "negativeProfile"),
                           "observer-preparation": ("providerProfile", "providerActivation", "observerPreparation")}
             self.assertEqual(probe_sizes, {
@@ -1683,6 +1684,8 @@ class ExchangeTests(unittest.TestCase):
         for name, diagnostics, accepted in (
             (scope["SPV_STAGE"], b"", True),
             (scope["SPV_STAGE"], warning, False),
+            ("payer-setup", warning, True),
+            ("payer-setup", scope["sqlite_warning"](42), False),
             ("ledger-before", b"", True),
             ("ledger-after", warning, True),
             ("observer-preparation", warning, True),
@@ -2114,7 +2117,7 @@ class ExchangeTests(unittest.TestCase):
     def test_full_transcript_writes_the_unanswered_close_after_105_replies(self):
         self.check_completion(105, activate=True)
 
-    STARTUP_EVENTS = ["offer-refusal", "rpc-pins", "rpc", "provider-journal", "providerTls", "listening", "credential"]
+    STARTUP_EVENTS = ["offer-refusal", "payer-setup", "rpc-pins", "rpc", "provider-journal", "providerTls", "listening", "credential"]
 
     def test_startup_stops_at_the_first_observed_capacity_or_time_shortfall(self):
         cases = [(1002150, 0, "FUNDING_WINDOW", None), (1010000, 4, "FUNDING_WINDOW", None),
@@ -2122,6 +2125,8 @@ class ExchangeTests(unittest.TestCase):
                  (1010000, 0, "BUYER_EXCHANGE", "retained"),
                  (1010000, 0, "RETAINED_FUNDING", "bad-receipt"),
                  (1010000, 0, "FUNDING_WINDOW", "observer-delay"),
+                 (1010000, 0, "PAYER_SETUP", "bad-payer"),
+                 (1010000, 0, "BUYER_EXCHANGE", "replaced-payer"),
                  (1010000, 0, "PREFLIGHT", "capacity"),
                  (1010000, 0, "PREFLIGHT", "missing-query-digest"),
                  (1010000, 0, "PREFLIGHT", "invalid-history-digest"),
@@ -2135,6 +2140,7 @@ class ExchangeTests(unittest.TestCase):
     def test_run_budget_includes_recovery_and_refuses_the_exact_deadline(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete"),
                                  (1010000, 0, "RESULT", "retained-complete"),
+                                 (1010000, 0, "LEDGER_BEFORE", "changed-payer-after-close"),
                                  (1010000, 0, "LEDGER_AFTER", "late-ledger")])
 
     def exercise_candidate(self, cases):
@@ -2162,7 +2168,7 @@ class ExchangeTests(unittest.TestCase):
                 clock.now = 10
                 fixture_window = {**FUNDING_WINDOW, "purchaseExpiresAtMs": expires_at}
                 retained = drift in ("retained", "bad-receipt", "observer-delay", "retained-complete")
-                complete = drift in ("complete", "retained-complete", "late-ledger")
+                complete = drift in ("complete", "retained-complete", "late-ledger", "changed-payer-after-close")
                 argv[1] = scope["SPV_MODE"] if retained else "--execute-candidate"
                 if retained:
                     fixture_window["maximumInitialAgeSeconds"] = 5
@@ -2218,6 +2224,11 @@ class ExchangeTests(unittest.TestCase):
                     if _args[-1] == "service-negatives":
                         self.assertIs(peer, provider)
                         clock.now += 0.0625
+                    elif _args[-1] == "payer-setup":
+                        self.assertIsNone(peer)
+                        self.assertEqual(json.loads(_args[3]), {"runProfile": data["runProfile"].decode()})
+                        trace.append("payer-setup")
+                        advance("payer-setup")
                     elif _args[-1] == "preflight":
                         self.assertNotIn("fundingSpv", json.loads(_args[3]))
                         current_wall_ms = wall_ms
@@ -2284,6 +2295,11 @@ class ExchangeTests(unittest.TestCase):
                                            mayDispatchFunding=False, additionalGrant=False, mayRetry=False,
                                            physicalRelease="NOT_ESTABLISHED", observations=[
                                                dict(kind=k, statusCode=401) for k in receipt["negativeRequestKinds"]]))
+                    if path.name == "payer-setup.stdout.private.json":
+                        return encode(dict(payerSetupVersion=1, status="EMPTY_V6_CREATED",
+                                           runProfileSha256=pin(data["runProfile"])["sha256"],
+                                           databaseDevice="7", databaseInode="41" if drift == "bad-payer" else "42",
+                                           storeCloseReturned=True, authority="NONE", nativeAcceptance="NOT_ESTABLISHED"))
                     if path.name == "retained-funding-spv.stdout.private.json":
                         actual = pin(preflight.call_args.args[3])["sha256"]
                         response = dict(version=2, status="CONTENT_INCLUSION_OBSERVED", authority="NONE",
@@ -2312,6 +2328,16 @@ class ExchangeTests(unittest.TestCase):
                 rpc.start.side_effect = start_rpc
                 provider.start.side_effect = start_provider
                 saved = {}
+
+                def payer_identity(paths, reserved):
+                    self.assertEqual(paths, (scratch / "payer.sqlite",))
+                    self.assertEqual(paths, reserved)
+                    replaced = drift == "replaced-payer" and "listening" in trace
+                    return (((7, 43 if replaced else 42, 0), None),)
+
+                def closed_files(_paths):
+                    inode = 43 if drift == "changed-payer-after-close" else 42
+                    return (((7, inode, 1), None),)
 
                 def ledger_probe(*args):
                     clock.now += 0.03125
@@ -2345,12 +2371,14 @@ class ExchangeTests(unittest.TestCase):
                         "time": SimpleNamespace(monotonic=lambda: clock.now, time_ns=lambda: current_wall_ms * 1000000),
                         "read_manifest": Mock(return_value=(manifest, {})), "binary_pin": Mock(return_value=runtime),
                         "optional_lstat": Mock(return_value=None),
-                        "verify_sources": verify_sources, "read_fixture_inputs": Mock(return_value=(data, ())),
+                        "verify_sources": verify_sources, "check_reserved_siblings": Mock(),
+                        "read_fixture_inputs": Mock(return_value=(data, (scratch / "payer.sqlite",))),
+                        "database_identities": payer_identity,
                         "checked_stat": Mock(return_value=SimpleNamespace(st_dev=7)),
                         "capture_buyer_transcript": Mock(return_value=(commands, [b"{}\n"] * 105)),
                         "bounded_stage": preflight, "checked": read,
                         "save": lambda path, value: saved.update({path.name: json.loads(encode(value))}),
-                        "ledger_stage": ledger_probe, "recovery_file_identities": lambda _: (),
+                        "ledger_stage": ledger_probe, "recovery_file_identities": closed_files,
                         "provider_sdk_stdout_lines": Mock(return_value=[]),
                         "ProviderProcess": Mock(return_value=provider), "RpcFixtureProcess": Mock(return_value=rpc),
                         "provider_plan": Mock(return_value=plan), "offer_refusal_plan": Mock(return_value=rejected),
@@ -2368,13 +2396,19 @@ class ExchangeTests(unittest.TestCase):
                             main(stages.append)
                     self.assertEqual(stages[-1], expected_stage)
                     self.assertEqual("result.private.json" in saved, expected_stage == "RESULT")
-                    if complete:
+                    if drift == "changed-payer-after-close":
+                        self.assertEqual(trace[-1], "run")
+                        self.assertNotIn("recovery", trace)
+                    elif complete:
                         self.assertEqual(trace[-2:], ["run", "recovery"])
                         self.assertEqual(buyer_credentials, [bytearray(32)])
                         if expected_stage == "RESULT":
                             result = saved["result.private.json"]
                             optional = 3_000_000 if retained else 0
-                            self.assertEqual(result["version"], 23 if retained else 22)
+                            self.assertEqual(result["version"], 25 if retained else 24)
+                            self.assertEqual(result["payerSetupProcesses"], 1)
+                            self.assertIs(result["payerInitializedEmpty"], True)
+                            self.assertIs(result["payerSetupIdentityMatched"], True)
                             self.assertEqual(result["runTimingUs"], dict(
                                 startup=125000 + optional, buyerExchange=1250000, serviceRefusals=62500,
                                 providerAndRpcClose=93750, ledgerBefore=31250, recovery=15625, ledgerAfter=31250,
@@ -2389,6 +2423,12 @@ class ExchangeTests(unittest.TestCase):
                         self.assertEqual(trace, ["offer-refusal", "observation"])
                         rpc.start.assert_not_called()
                         provider.start.assert_not_called()
+                    elif drift == "bad-payer":
+                        self.assertEqual(trace, events[:2])
+                        rpc.start.assert_not_called()
+                    elif drift == "replaced-payer":
+                        self.assertEqual(trace, events[:-1])
+                        self.assertEqual(buyer_credentials, [])
                     elif drift in events:
                         self.assertEqual(trace, events[:events.index(drift) + 1])
                     else:
@@ -2398,7 +2438,7 @@ class ExchangeTests(unittest.TestCase):
                     if "rpc-pins" in trace:
                         for peer in (provider, rpc):
                             peer.dispose.assert_called_once()
-                    self.assertEqual(preflight.call_count, 1 + int(retained) + int(complete))
+                    self.assertEqual(preflight.call_count, 1 + int(retained) + int(complete) + int("payer-setup" in trace))
 
     def test_funding_window_checks_purchase_expiry_and_attestation_boundaries(self):
         capture = self.harness.__globals__["capture_funding_window"]
@@ -3171,7 +3211,7 @@ class ExchangeTests(unittest.TestCase):
     def test_reviewed_sources_include_the_runner_and_dependencies_outside_both_catalogs(self):
         scope = runpy.run_path(str(HARNESS))
         names = [scope[key] for key in (
-            "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PREFLIGHT", "CONTRACT", "LEDGER_CONTRACT",
+            "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PREFLIGHT", "PAYER_SETUP", "CONTRACT", "LEDGER_CONTRACT",
             "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
             "OBSERVER_PREPARATION", "RPC_FIXTURE_CONTRACT", "RPC_FIXTURE_SERVER", "OBSERVATION_PRODUCER", "OBSERVATION_PRODUCER_CORE",
@@ -3249,7 +3289,7 @@ class ExchangeTests(unittest.TestCase):
             sources[package_entry] = saved_package
             select_catalog(provider_catalog, [scope["PROVIDER_ENTRY"], *base_rows, package_scope])
 
-            for missing in (scope["ACCEPTANCE_ENTRY"], scope["OBSERVER_PREPARATION"], scope["OBSERVATION_PRODUCER"],
+            for missing in (scope["ACCEPTANCE_ENTRY"], scope["PAYER_SETUP"], scope["OBSERVER_PREPARATION"], scope["OBSERVATION_PRODUCER"],
                             scope["OBSERVATION_PRODUCER_CORE"], scope["RPC_FIXTURE_CONTRACT"], scope["RPC_FIXTURE_SERVER"],
                             *supplements, package_entry):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
