@@ -2469,8 +2469,8 @@
     },
     {
       "path": "src/api-credit-funding-inspection-owner.js",
-      "bytes": 12388,
-      "sha256": "ba5d14be5ba6887133fdd612dadaca6e1de5ba24c64bdccbe7e12047c107befa",
+      "bytes": 14462,
+      "sha256": "216a5ad7a857d18625fa3f62df55bf11864c87dd4d1c009c32517590403e217a",
       "format": "module"
     },
     {
@@ -2757,8 +2757,8 @@
     },
     {
       "path": "src/service-credit-custodied-backend-recovery-client.js",
-      "bytes": 25033,
-      "sha256": "c588141db56295a4770f0b1392a7c5b541b9b01bd8140fd036c8d883f98128a7",
+      "bytes": 25560,
+      "sha256": "6bcb7740346edbafb4d95503032b0bd1c81333f1e3099c35c54913d5133d467d",
       "format": "module"
     },
     {
@@ -2799,8 +2799,8 @@
     },
     {
       "path": "src/service-credit-custodied-sqlite-http-client.js",
-      "bytes": 26255,
-      "sha256": "1f2c12f79e84cd95acafcb1266dc9592b798232232bcb0460bb6ba38febcaa35",
+      "bytes": 26841,
+      "sha256": "0c851994e5aaf10d2d1d3a64a29818018272b5c956ceefb970c226c2e7553790",
       "format": "module"
     },
     {
@@ -2919,8 +2919,8 @@
     },
     {
       "path": "src/service-credit-recovery-inspect-cli.js",
-      "bytes": 16697,
-      "sha256": "b8765f1a220523aadc96ec4c048954028db90c67a50eff8148aac13a650c9978",
+      "bytes": 16874,
+      "sha256": "05711f05197668d842286633acb9b632ace0db40c13c510e097231b0ce6435d4",
       "format": "module"
     },
     {
@@ -2961,8 +2961,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js",
-      "bytes": 87000,
-      "sha256": "716f58fc025443bca511b5ba990febe05f7b49de908bbeb45c614d4622f9865e",
+      "bytes": 97434,
+      "sha256": "403a928207981246b88c37aa4f28962682eb8fb6dd1881124dd69188ed85f03d",
       "format": "module"
     },
     {
@@ -3309,8 +3309,8 @@
     },
     {
       "path": "src/zenon/native-api-credit-funding-inspection.js",
-      "bytes": 1790,
-      "sha256": "59af0c6c382e68dc10b5c7218f96991c7e8acf26db4f6c3889619026dbc1d206",
+      "bytes": 1325,
+      "sha256": "7f1b3224281955592d26f9a1fea7974705803828e06e3cda82a5f889d5167e73",
       "format": "module"
     },
     {

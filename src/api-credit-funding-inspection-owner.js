@@ -4,11 +4,16 @@ import { canonicalJson } from './canonical.js';
 import { encodeOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
 
 const F = Object.freeze, D = Object.getOwnPropertyDescriptor, OWN = Object.hasOwn, USED = new WeakSet(), HELD = new Set();
+const HELD_SNAPSHOT_RECEIPTS = new Set();
 const NP = Promise, PP = NP.prototype, THEN = PP.then;
 const APPLY = Reflect.apply, PROTOTYPE = Object.getPrototypeOf, KEYS = Reflect.ownKeys;
 const OBJECT_PROTOTYPE = Object.prototype, IS_PROXY = types.isProxy, IS_PROMISE = types.isPromise;
 const THEN_DESCRIPTOR = D(PP, 'then'), CONSTRUCTOR_DESCRIPTOR = D(PP, 'constructor'), SPECIES_DESCRIPTOR = D(NP, Symbol.species);
 const STATUSES = F(['PREPARED', 'ATTEMPT_FENCED', 'OUTCOME_UNKNOWN', 'BOUND', 'PAYMENT_REJECTED', 'PAYMENT_CONFLICT']);
+const PROFILE = F(['databasePath', 'allowedRoot', 'custodyPolicy', 'fundingResourceUrl', 'serializedCheckpoint',
+  'expectedPins', 'paymentHash', 'challengeHeader', 'paymentHeader']);
+const SNAPSHOT = F(['status', 'revision', 'ambiguityLatched', 'challengeHeader', 'paymentHeader',
+  'serializedCheckpoint', 'serviceRecordsAbsent']);
 const RESULT = ['apiCreditFundingInspectionVersion', 'fundingResourceUrl', 'paymentHash', 'recordPresent', 'localStatus', 'revision',
   'ambiguityLatched', 'originalCheckpointMatched', 'serializedCheckpoint', 'historicalObservation', 'reconciliationRequired',
   'mayStartPayment', 'maySignPayment', 'maySubmitFunding', 'mayDispatchService', 'mayActivateGrant', 'fundingAcknowledgement',
@@ -23,13 +28,17 @@ function data(value, name) {
   if (value === null || typeof value !== 'object' || types.isProxy(value) || !Object.isFrozen(value) || Object.getPrototypeOf(value) !== Object.prototype) fail();
   const d = D(value, name); if (!d?.enumerable || !OWN(d, 'value')) fail(); return d.value;
 }
+function fundingState(c, profile) {
+  if (!Number.isSafeInteger(c.revision) || c.revision < 1 || !STATUSES.includes(c.status) || typeof c.ambiguityLatched !== 'boolean'
+      || c.status === 'OUTCOME_UNKNOWN' && !c.ambiguityLatched || ['PREPARED', 'PAYMENT_REJECTED', 'PAYMENT_CONFLICT'].includes(c.status) && c.ambiguityLatched
+      || c.challengeHeader !== profile.challengeHeader || c.paymentHeader !== profile.paymentHeader) fail();
+  return F({ revision: c.revision, status: c.status, ambiguityLatched: c.ambiguityLatched });
+}
 function state(raw, profile) {
   if (raw === null) return null;
   const c = fields(raw, ['revision', 'status', 'ambiguityLatched', 'resourceUrl', 'challengeHeader', 'paymentHeader', 'paymentRequired', 'paymentPayload', 'requirement']);
-  if (!Number.isSafeInteger(c.revision) || c.revision < 1 || !STATUSES.includes(c.status) || typeof c.ambiguityLatched !== 'boolean'
-      || c.status === 'OUTCOME_UNKNOWN' && !c.ambiguityLatched || ['PREPARED', 'PAYMENT_REJECTED', 'PAYMENT_CONFLICT'].includes(c.status) && c.ambiguityLatched
-      || c.resourceUrl !== profile.fundingResourceUrl || c.challengeHeader !== profile.challengeHeader || c.paymentHeader !== profile.paymentHeader) fail();
-  return F({ revision: c.revision, status: c.status, ambiguityLatched: c.ambiguityLatched });
+  if (c.resourceUrl !== profile.fundingResourceUrl) fail();
+  return fundingState(c, profile);
 }
 function view(raw, closed, allowQuarantine = false) {
   const quarantined = data(raw, 'quarantined');
@@ -72,13 +81,60 @@ function discard(value) {
     APPLY(THEN, bridge, [() => {}, () => {}]);
   } catch {}
 }
+
+function inspectionResult(profile, observed) {
+  const recordPresent = observed !== null;
+  return F({ apiCreditFundingInspectionVersion: 1, fundingResourceUrl: profile.fundingResourceUrl, paymentHash: profile.paymentHash,
+    recordPresent, localStatus: observed?.status ?? 'ABSENT', revision: observed?.revision ?? null,
+    ambiguityLatched: observed?.ambiguityLatched ?? false, originalCheckpointMatched: recordPresent,
+    serializedCheckpoint: recordPresent ? profile.serializedCheckpoint : null,
+    historicalObservation: true, reconciliationRequired: true, mayStartPayment: false, maySignPayment: false, maySubmitFunding: false,
+    mayDispatchService: false, mayActivateGrant: false, fundingAcknowledgement: 'NOT_ESTABLISHED', providerFundingStatus: 'NOT_QUERIED',
+    grantActivation: 'NOT_ESTABLISHED', serviceDelivery: 'NOT_ESTABLISHED', spendingReservation: 'UNCHANGED', storeCloseObserved: true,
+    nativeResourceRelease: 'NOT_ESTABLISHED', authority: 'NONE' });
+}
+
+/** The fixed snapshot reader returns only after its read transaction closes.
+ * Compare that observation with independent original bytes before output. */
+export function runApiCreditFundingSnapshotInspection(configuration) {
+  if (arguments.length !== 1 || HELD_SNAPSHOT_RECEIPTS.size >= 16) fail();
+  const c = fields(configuration, ['profile', 'readSnapshot', 'requireOpening']);
+  const profile = fields(c.profile, PROFILE);
+  for (const fn of [c.readSnapshot, c.requireOpening]) {
+    if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail();
+  }
+  if (USED.has(c.profile)) fail();
+  USED.add(c.profile);
+  const retain = value => {
+    HELD_SNAPSHOT_RECEIPTS.add({ profile: c.profile, value });
+    discard(value);
+    fail();
+  };
+  const guard = () => {
+    const receipt = c.requireOpening();
+    if (receipt !== undefined) retain(receipt);
+  };
+  guard();
+  const raw = c.readSnapshot(c.profile);
+  if (IS_PROXY(raw) || IS_PROMISE(raw)) retain(raw);
+  const observed = fields(raw, SNAPSHOT);
+  guard();
+  if (typeof observed.serviceRecordsAbsent !== 'boolean') fail();
+  if (observed.status === 'ABSENT') {
+    if (observed.revision !== null || observed.ambiguityLatched !== false || observed.challengeHeader !== null
+        || observed.paymentHeader !== null || observed.serializedCheckpoint !== null || !observed.serviceRecordsAbsent) fail();
+    return captureApiCreditFundingInspectionOutput(inspectionResult(profile, null));
+  }
+  if (observed.serializedCheckpoint !== profile.serializedCheckpoint) fail();
+  return captureApiCreditFundingInspectionOutput(inspectionResult(profile, fundingState(observed, profile)));
+}
+
 /** Synchronous existing-V6 owner: four bounded reads, same external pins and
  * exact original bytes before/after. No restart normalization, writer, SDK,
  * grant/proof query or transport exists in its fixed native ports. */
 export function runApiCreditFundingInspectionOwner(configuration) {
   if (arguments.length !== 1 || HELD.size >= 16) fail();
-  const c = fields(configuration, ['profile', 'ports', 'requireOpening']), profile = fields(c.profile,
-    ['databasePath', 'allowedRoot', 'custodyPolicy', 'fundingResourceUrl', 'serializedCheckpoint', 'expectedPins', 'paymentHash', 'challengeHeader', 'paymentHeader']);
+  const c = fields(configuration, ['profile', 'ports', 'requireOpening']), profile = fields(c.profile, PROFILE);
   const p = fields(c.ports, ['openExisting', 'readState', 'readCheckpoint', 'inspectStore', 'closeStore']);
   for (const fn of [...Object.values(p), c.requireOpening]) if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail();
   if (USED.has(c.profile)) fail(); USED.add(c.profile);
@@ -131,14 +187,7 @@ export function runApiCreditFundingInspectionOwner(configuration) {
     if (canonicalJson(before) !== canonicalJson(after)) fail();
     if (before === null ? firstCheckpoint !== null || lastCheckpoint !== null
       : checkpoint(firstCheckpoint) !== profile.serializedCheckpoint || checkpoint(lastCheckpoint) !== profile.serializedCheckpoint) fail();
-    result = F({ apiCreditFundingInspectionVersion: 1, fundingResourceUrl: profile.fundingResourceUrl, paymentHash: profile.paymentHash,
-      recordPresent: before !== null, localStatus: before?.status ?? 'ABSENT', revision: before?.revision ?? null,
-      ambiguityLatched: before?.ambiguityLatched ?? false, originalCheckpointMatched: before !== null,
-      serializedCheckpoint: before === null ? null : profile.serializedCheckpoint,
-      historicalObservation: true, reconciliationRequired: true, mayStartPayment: false, maySignPayment: false, maySubmitFunding: false,
-      mayDispatchService: false, mayActivateGrant: false, fundingAcknowledgement: 'NOT_ESTABLISHED', providerFundingStatus: 'NOT_QUERIED',
-      grantActivation: 'NOT_ESTABLISHED', serviceDelivery: 'NOT_ESTABLISHED', spendingReservation: 'UNCHANGED', storeCloseObserved: true,
-      nativeResourceRelease: 'NOT_ESTABLISHED', authority: 'NONE' });
+    result = inspectionResult(profile, before);
     guard();
   } catch { failed = true; }
   finally {
