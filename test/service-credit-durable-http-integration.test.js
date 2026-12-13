@@ -6,6 +6,7 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import { canonicalJson } from '../src/canonical.js';
 import {
@@ -940,6 +941,78 @@ test('two durable HTTP sessions converge an overlapping identical request throug
   await firstSession.close();
   await secondSession.close();
   secondStore.close();
+});
+
+test('a fresh durable HTTP session replays the committed response during a peer writer reservation', async t => {
+  const ledger = await fundedLedger(t, { label: 'replay-with-writer' });
+  const grantId = ledger.activated.grant.grantId;
+  const signed = signedRequest(ledger.capability, grantId, 'request.integration.replay-with-writer');
+  const next = signedRequest(ledger.capability, grantId, 'request.integration.after-writer');
+  let executions = 0;
+  const execute = () => {
+    executions += 1;
+    const resultCode = executions === 1
+      ? 'service.integration.replay-with-writer'
+      : 'service.integration.after-writer';
+    return { resultCode };
+  };
+
+  const firstSession = createSession(ledger.store, execute);
+  t.after(() => firstSession.close());
+  const first = await startDirectExchange(firstSession.handle, signed.authorization).done;
+  assert.equal(first.statusCode, 200);
+  assert.deepEqual(parsed(first), { ok: true, resultCode: 'service.integration.replay-with-writer' });
+  await firstSession.close();
+  const accounting = assertAccounting(ledger.store, grantId, { availableUnits: 5, consumedUnits: 2 });
+  const execution = ledger.store.getDurableExecutionSnapshot();
+  ledger.store.close();
+
+  const blocker = new DatabaseSync(ledger.cleanConfiguration.databasePath);
+  try {
+    blocker.exec('BEGIN IMMEDIATE');
+    const reopened = ServiceCreditSqliteStore.openExisting({
+      ...ledger.cleanConfiguration,
+      busyTimeoutMs: 20,
+    });
+    try {
+      const replaySession = createSession(reopened, execute);
+      const send = input => startDirectExchange(replaySession.handle, input.authorization).done;
+      try {
+        const replay = await send(signed);
+        assert.deepEqual(replay, first);
+        // A busy writer blocks a fresh reservation, never the committed replay.
+        const blocked = await send(next);
+        assert.equal(blocked.statusCode, 503);
+        assertPrivateJson(blocked);
+        assert.deepEqual(parsed(blocked), { error: 'service_unavailable' });
+        assert.deepEqual(await send(signed), first);
+        assert.equal(executions, 1);
+        assert.equal(blocker.isTransaction, true);
+        assert.deepEqual(reopened.load(), accounting.snapshot);
+        assert.deepEqual(reopened.getDurableExecutionSnapshot(), execution);
+
+        // Keep the same session. Only an explicit retry can start the next request.
+        blocker.exec('ROLLBACK');
+        const resumed = await send(next);
+        assert.equal(resumed.statusCode, 200);
+        assert.deepEqual(parsed(resumed), { ok: true, resultCode: 'service.integration.after-writer' });
+        const after = assertAccounting(reopened, grantId, { availableUnits: 3, consumedUnits: 4 });
+        assert.equal(after.snapshot.revision, execution.revision + 3);
+        assert.equal(after.requests.length, 2);
+        assert.deepEqual(await send(signed), first);
+        assert.deepEqual(await send(next), resumed);
+        assert.deepEqual(reopened.load(), after.snapshot);
+        assert.equal(executions, 2);
+      } finally {
+        await replaySession.close();
+      }
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    if (blocker.isTransaction) blocker.exec('ROLLBACK');
+    blocker.close();
+  }
 });
 
 test('callback-context close rejects before an already-pending external close can be reused', async t => {

@@ -3,6 +3,7 @@ import { types as utilTypes } from 'node:util';
 import { createServiceCreditExecutionPreparationOwner } from './service-credit-execution-revision-owner.js';
 
 import {
+  canReadDurableExecutionPreparation,
   ServiceCreditSqliteStore,
   ServiceCreditSqliteStoreError,
 } from './service-credit-sqlite-store.js';
@@ -139,6 +140,7 @@ const ABORT_REASON = 'SERVICE_CREDIT_DURABLE_EXECUTION_OUTCOME_UNKNOWN';
 const STORE_METHOD_NAMES = OBJECT_FREEZE([
   'getDurableExecutionSnapshot',
   'prepareDurableExecution',
+  'readDurableExecutionPreparation',
   'persistDurableExecutionFence',
   'completeDurableExecution',
   'markDurableExecutionUnknown',
@@ -587,6 +589,7 @@ export function createDurableServiceCreditExecutionOwner(options) {
       if (errorCode(error, ServiceCreditModelError.prototype) !== null) return true;
       const code = errorCode(error, ServiceCreditSqliteStoreError.prototype);
       return code === 'SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT'
+        || code === 'SERVICE_CREDIT_STORE_PREPARATION_BUSY'
         || code === 'SERVICE_CREDIT_STORE_EXECUTION_CONFLICT'
         || code === 'SERVICE_CREDIT_STORE_EXECUTION_GENERATION_SEALED'
         || code === 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED'
@@ -604,6 +607,7 @@ export function createDurableServiceCreditExecutionOwner(options) {
     const modelCode = errorCode(error, ServiceCreditModelError.prototype);
     if (
       modelCode === 'UNRESOLVED_EXECUTION'
+      || storeCode === 'SERVICE_CREDIT_STORE_PREPARATION_BUSY'
       || storeCode === 'SERVICE_CREDIT_STORE_EXECUTION_GENERATION_SEALED'
       || storeCode === 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED'
       || storeCode === 'SERVICE_CREDIT_STORE_DURABLE_EXECUTION_DISABLED'
@@ -1232,7 +1236,9 @@ export function createDurableServiceCreditExecutionOwner(options) {
         ]);
       }
 
-      const preparedValue = invokeStore('prepareDurableExecution', [{
+      const readOnlyPreparation = canReadDurableExecutionPreparation(snapshot.executionState, input.request);
+      const preparationOperation = readOnlyPreparation ? 'readDurableExecutionPreparation' : 'prepareDurableExecution';
+      const preparedValue = invokeStore(preparationOperation, [{
         expectedRevision: snapshot.revision,
         request: input.request,
         selectedDurationMs: input.selectedDurationMs,
