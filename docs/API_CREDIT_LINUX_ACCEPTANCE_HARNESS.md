@@ -7,7 +7,8 @@ The harness has not been executed. Native execution remains disabled by the
 current user decision. Do not interpret its DATA preflight results as Linux,
 SDK/core, SQLite, HTTPS, signer, restart or release qualification.
 
-Manifest version 10 binds four RPC routes to the original payment. The clean
+Manifest version 11 binds four RPC routes to the original payment and pins
+a separate TLS frame for the local RPC server. The clean
 scenario uses one funding, one grant and 100 requests. The runner checks
 a changed offer before credentials are supplied. It also checks the provider
 journal, startup, activation and close, and three service refusals. It compares the
@@ -74,6 +75,8 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
     record ID, target binding and SQLite record key with the attestation. It
     verifies the public envelope against the selected authority. Preparation
     repeats the identity check before opening the observer store.
+15. The selected RPC transcript and a separate private RPC TLS frame for
+    the loopback buyer listener. These files use distinct descriptors.
 
 Before funding, the same observation decoder and transition ordering used by
 the SQLite-backed producer replay the retained replies against the initial
@@ -298,11 +301,11 @@ stable metadata of the five original SQLite files and any rollback journals.
 Those observations must match immediately before and after keyless recovery
 and after the second ledger probe. WAL and SHM files are outside the selected
 DELETE journal profile. The parent opens no database for these observations.
-The version 14 result records the database count and comparison outcomes.
+The version 15 result records the database count, comparison outcomes,
+RPC checkpoint and final transcript counts.
 Metadata at these boundaries cannot prove continuous file identity or crash durability.
 
-An accepted native fixture,
-externally managed synthetic RPC and release evidence remain prerequisites.
+An accepted native fixture and release evidence remain prerequisites.
 
 The accompanying provider fixture is pure codec DATA with deliberately invalid
 signature-shaped bytes, synthetic authority text and a declared CA. It is not
@@ -361,7 +364,7 @@ spending and ledger selections together.
 The runner can check the selected manifest, runtime binary, source tree and
 text fixtures before native execution. Supply the manifest digest retained
 from the independent review. The check reads only file metadata for the buyer
-credential and provider TLS bundle. It launches no application and writes
+credential and both TLS bundles. It launches no application and writes
 no evidence files.
 
 Both modes read the same pinned text bytes and check the buyer transcript
@@ -394,14 +397,14 @@ launcher supplies `SPV_TASK_SCRATCH`, its lease, quota, mounted-volume identity,
 global reservations, ten-GiB floor and foreground process-group supervision.
 This harness neither creates/adopts a storage root nor supplies an OS sandbox.
 
-The private manifest has exactly `version: 10`, `node`, `repository`,
+The private manifest has exactly `version: 11`, `node`, `repository`,
 `sourcePins`, `fixturePins`, `bootstrapMs` and `totalMs`. `node` has an absolute
 path plus exact `bytes` and `sha256`; `repository` is the reviewed absolute
 ordinary source tree. `sourcePins` lists unique relative `path`, `bytes` and
 `sha256` rows, including this runner, both CLIs, their catalogs and admission
 modules, the shared module source guard, and the service command codec. Pin
 the fixed preflight, provider, ledger, spending, and signer contracts and
-probes, the negative and offer-refusal modules, the RPC fixture contract,
+probes, the negative and offer-refusal modules, the RPC fixture contract and server,
 the observer preparation entry
 and observation producer and its shared core, and every source and package
 row in both catalogs, plus `package-lock.json`. The runner uses catalog rows from the bytes it just
@@ -417,7 +420,7 @@ opening the binary or fixture files and refuses duplicate JSON keys. It
 saves the manifest digest, source selection digest and runtime pin in `inputs.private.json`
 before launch and includes the same selection in the completed result.
 
-`fixturePins` binds sixteen fixed names in the owned scratch directory.
+`fixturePins` binds seventeen fixed names in the owned scratch directory.
 
 | Key | File | Maximum bytes |
 | --- | --- | ---: |
@@ -437,6 +440,7 @@ before launch and includes the same selection in the completed result.
 | `credential` | `credential.bin` | exactly 32 |
 | `observerPreparation` | `observer-preparation.json` | 262144 |
 | `rpcFixture` | `rpc-fixture.json` | 4194304 |
+| `rpcTls` | `rpc-tls.bin` | 131080 |
 
 The RPC fixture is canonical JSON without a trailing LF. Its version 1
 record binds `buyerPort`, `providerPort`, `originalTransactionHash` and
@@ -449,17 +453,23 @@ codecs. On the provider route `/` it checks two readiness sessions, both
 absent lookups, the original publication row and confirmation at the
 selected observer position. The parent compares each route count and
 the fixture digest before the offer refusal or either application.
-This validates the selected expectations. It does not establish that
-an external RPC server served those rows during a Linux run.
+The runner starts one fixed `qualification/api-credit-linux-rpc-server.mjs`
+child after the offer refusal. This entry remains unexecuted. It receives
+only two selected regular file descriptors in addition to its standard
+streams and rechecks the transcript and TLS digests. Its HTTPS buyer and
+WebSocket provider listeners bind numeric loopback. Both catalogs must
+cover the WebSocket wrapper and its package manifest. All children share
+the same fixed environment with optional WebSocket accelerators disabled.
 
-The separate server entry in `qualification/api-credit-linux-rpc-server.mjs`
-is an unexecuted candidate for the managed Linux run. Its HTTPS buyer and
-WebSocket provider transports share the same pinned transcript. It emits
-readiness after both loopback listeners start. It reports funding only
-after every route is exhausted and all reply callbacks have succeeded.
-An early control EOF or a failed write leaves the exchange UNKNOWN even
-if every requested row was read. The in-memory checks exercise the shared
-state transitions without listening on any port.
+The parent checks readiness before journal initialization and provider
+startup. After BOUND, every selected route must match with zero pending
+reply writes before observer preparation and grant activation. After
+provider close, the parent closes the control pipe and requires the exact
+terminal record, EOF on both output streams, empty stderr and exit zero
+before ledger observation or recovery. The RPC stdout and stderr capture
+limits are 4096 and 8192 bytes. Failure keeps an UNKNOWN process report.
+No RPC process is launched in check-only mode. In-memory checks exercise
+the protocol without listening on any port.
 
 The observer preparation fixture is canonical JSON plus LF with `version: 2`,
 an `observations` array of `expectedRevision` and recorded `reply` pairs, and
