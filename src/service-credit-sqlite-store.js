@@ -915,10 +915,12 @@ function physicalEnvelopeFor(revision, ledgerState, ledgerStateJson, executionSt
   return { envelope: OBJECT_FREEZE({ ...content, checksum }), text };
 }
 
-function preservesRequest(previous, next) {
+function preservesRequest(previous, next, grantClosed) {
   if (previous.requestDigest !== next.requestDigest || previous.executionId !== next.executionId) return false;
   if (previous.fencePhase === 'MAY_HAVE_STARTED' && next.fencePhase !== 'MAY_HAVE_STARTED') return false;
-  if (previous.state === REQUEST_STATE.RESERVED) return true;
+  if (previous.state === REQUEST_STATE.RESERVED) {
+    return !grantClosed || next.state === REQUEST_STATE.RESERVED || next.state === REQUEST_STATE.FAILED_RELEASED;
+  }
   if (previous.state === REQUEST_STATE.EXECUTING) return next.state !== REQUEST_STATE.RESERVED;
   // Only a legacy, unlinked unknown can still be reconciled by the model.
   if (previous.state === REQUEST_STATE.OUTCOME_UNKNOWN && previous.executionId === null) {
@@ -939,6 +941,38 @@ function executionView({ revision, executionState, ledgerState }) {
   return { revision, executionState, requestCount: ledgerState.requests.length };
 }
 
+// The model exports frozen offers ordered by ID and numeric version.
+// New keys may appear anywhere, but an existing version has fixed terms.
+function preservesOffers(prior, offers) {
+  if (offers.length < prior.length) return false;
+  let retained = 0;
+  for (let i = 0; i < offers.length && retained < prior.length; i++) {
+    const old = prior[retained];
+    const offer = offers[i];
+    if (offer.offerId !== old.offerId || offer.offerVersion !== old.offerVersion) continue;
+    if (!isDeepStrictEqual(old, offer)) return false;
+    retained++;
+  }
+  return retained === prior.length;
+}
+
+// Hydration checks unique grant IDs against the full activation and
+// derives balances from the requests. Retain only the lifecycle per ID.
+function advanceGrantHistory(previous, grants) {
+  const lifecycles = OBJECT_CREATE(null);
+  let retained = 0;
+  for (let i = 0; i < grants.length; i++) {
+    const { grantId, lifecycle } = grants[i];
+    const old = previous?.lifecycles[grantId];
+    if (old !== undefined) {
+      if (old !== GRANT_LIFECYCLE.ACTIVE && old !== lifecycle) return null;
+      retained++;
+    }
+    lifecycles[grantId] = lifecycle;
+  }
+  return retained === (previous?.grantCount ?? 0) ? lifecycles : null;
+}
+
 // Each input has already passed hydration and the execution link checks.
 // A peer can advance several revisions and insert keys anywhere in sort
 // order. Merge the two histories without retaining models or result bodies.
@@ -950,6 +984,10 @@ function advanceWriterHistory(previous, envelope, text) {
     if (revision < previous.revision || ledgerState.requests.length < previous.requests.length
         || (previous.generationId !== null && previous.generationId !== generationId)) return null;
   }
+  const { offers, grants } = ledgerState;
+  if (previous !== null && !preservesOffers(previous.offers, offers)) return null;
+  const lifecycles = advanceGrantHistory(previous, grants);
+  if (lifecycles === null) return null;
   const prior = previous?.requests ?? [];
   const executions = executionState?.executions ?? [];
   const requests = [];
@@ -977,20 +1015,22 @@ function advanceWriterHistory(previous, envelope, text) {
       resultCommitment: execution !== null ? execution.resultCommitment
         : request.cachedResult === null ? null : durableResultCommitmentFor(request.cachedResult),
     };
-    if (oldIndex < prior.length) {
-      const old = prior[oldIndex];
-      // A new key can precede the next retained key but cannot skip it.
-      if (requestSortsBefore(old, next)) return null;
-      if (old.grantId === grantId && old.requestId === requestId) {
-        if (!preservesRequest(old, next)) return null;
-        oldIndex++;
-      }
-    }
+    // A peer may have started work and closed the grant between reads.
+    // Only an earlier observation of closure rules out a new request.
+    const priorLifecycle = previous?.lifecycles[grantId];
+    const closed = priorLifecycle !== undefined && priorLifecycle !== GRANT_LIFECYCLE.ACTIVE;
+    const old = oldIndex < prior.length ? prior[oldIndex] : null;
+    // A new key can precede the next retained key but cannot skip it.
+    if (old !== null && requestSortsBefore(old, next)) return null;
+    if (old?.grantId === grantId && old.requestId === requestId) {
+      if (!preservesRequest(old, next, closed)) return null;
+      oldIndex++;
+    } else if (closed) return null;
     requests[index] = next;
   }
   if (oldIndex !== prior.length || executionIndex !== executions.length) return null;
   return {
-    revision, checksum, generationId, requests,
+    revision, checksum, generationId, offers, lifecycles, grantCount: grants.length, requests,
     fingerprint: reusable ? envelopeFingerprint(text) : null,
     view: reusable ? executionView(envelope) : null,
   };

@@ -641,6 +641,54 @@ test('sorted inserts preserve the two results for the same request ID on differe
   }
 });
 
+test('two writers preserve 100 results across matching request IDs and one grant closure', t => {
+  const { store, config, runInput, otherGrant, calls } = durableStore(t, 808n, {}, { twoHolders: true });
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  const writers = [store, peer];
+  const grants = [runInput(0).request.grantId, otherGrant.grantId];
+  const originals = [];
+  let revision = 1;
+  for (let id = 0; id < 50; id++) {
+    for (let user = 0; user < 2; user++) {
+      const input = runInput(id);
+      input.request.grantId = grants[user];
+      const resultCode = 'result.' + user + '.' + id;
+      revision = completeLive(writers[user], revision, input, resultCode);
+      originals.push({ user, request: input.request, resultCode });
+      if (user === 0 && id === 49) {
+        // The other user still has one original left to submit.
+        peer.revokeGrant({ grantId: grants[0] });
+        revision++;
+        assert.equal(store.getGrant(grants[0]).lifecycle, 'REVOKED');
+      }
+    }
+  }
+  const final = store.getDurableLedgerSnapshot();
+  assert.deepEqual(peer.getDurableLedgerSnapshot(), final);
+  assert.equal(final.ledger.revision, 302);
+  assert.equal(new Set(final.execution.executionState.executions.map(e => e.executionId)).size, 100);
+  for (const grant of final.ledger.state.grants) {
+    assert.equal(grant.lifecycle, grant.grantId === grants[0] ? 'REVOKED' : 'ACTIVE');
+    assert.deepEqual([grant.consumedUnits, grant.heldUnits, grant.availableUnits], [50, 0, 75]);
+  }
+  const effects = { ...calls };
+  function verify(reader, { request, resultCode }) {
+    const result = reader.getOriginalRequestExecutionSnapshot(request);
+    assert.equal(result.request.cachedResult.resultCode, resultCode);
+    assert.equal(result.execution.request.grantId, request.grantId);
+  }
+  for (const entry of originals.reverse()) verify(writers[1 - entry.user], entry);
+  peer.close();
+  store.close();
+  const reopened = Store.openExisting(config);
+  t.after(() => reopened.close());
+  for (const entry of originals) verify(reopened, entry);
+  assert.deepEqual(reopened.getDurableLedgerSnapshot(), final);
+  assert.deepEqual(calls, effects);
+  assert.equal(calls.price, 100);
+});
+
 test('live and stopped receipt lookup select the exact offer ID and numeric version', t => {
   const otherOffers = [['alpha', 10], ['offer', 1], ['offer', 2], ['offer', 11], ['zulu', 10]]
     .map(([offerId, offerVersion]) => ({ offerId, offerVersion, costPolicyId: ISSUED_RECEIPT_COST_POLICY }));
@@ -789,6 +837,171 @@ test('live writers accept a peer insert before the original and remember the pee
   assert.throws(() => replay(second + 1), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
   assert.deepEqual(trace, ['BEGIN IMMEDIATE', 'ROLLBACK']);
   assert.deepEqual(calls, effects);
+});
+
+for (const closed of ['REVOKED', 'EXPIRED']) {
+  test('a live writer rejects an active revision after observing ' + closed, t => {
+    const row = {};
+    const { store, config, runInput, trace, advance, calls } = durableStore(t, 801n, {}, { row });
+    const peer = Store.openExisting(config);
+    t.after(() => peer.close());
+    const active = JSON.parse(row.envelope);
+    const { grantId } = runInput('late').request;
+    if (closed === 'REVOKED') peer.revokeGrant({ grantId });
+    else {
+      advance(10_000);
+      peer.getGrant(grantId);
+      advance(-1);
+    }
+    assert.equal(store.load().state.grants[0].lifecycle, closed);
+    const effects = { ...calls };
+    row.envelope = storedEnvelope(active.ledgerState, active.executionState, 3);
+    trace.length = 0;
+    assert.throws(() => store.prepareDurableExecution({ ...runInput('late'), expectedRevision: 3 }),
+      { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    assert.deepEqual(trace, ['BEGIN IMMEDIATE', 'ROLLBACK']);
+    assert.deepEqual(calls, effects);
+    assert.throws(() => store.load(), quarantined);
+  });
+}
+
+for (const change of ['replacement grant', 'changed price policy', 'missing offer version', 'different terminal state']) {
+  test('a live writer refuses inconsistent funding history with a ' + change, t => {
+    const row = {};
+    const { store, config, trace, calls, runInput } = durableStore(t, 802n, {}, {
+      row, twoHolders: true, otherOffers: [{ offerVersion: 2 }],
+    });
+    const { grantId } = runInput('first').request;
+    store.revokeGrant({ grantId });
+    const effects = { ...calls };
+    const { ledgerState, executionState } = JSON.parse(row.envelope);
+    if (change === 'replacement grant') {
+      // Lose the unused second grant without reducing the number of grants.
+      const model = InMemoryServiceCreditModel.fromState({
+        deriveCost: () => 1, now: () => 2_000_000_000_000,
+      }, {
+        ...ledgerState,
+        grants: ledgerState.grants.filter(grant => grant.grantId === grantId),
+      });
+      const { activationId, ...original } = ledgerState.grants.find(g => g.grantId !== grantId).activation;
+      model.activateGrantFromTrustedRecord({ ...original, totalUnits: original.totalUnits + 1 });
+      ledgerState.grants = model.exportState().grants;
+    } else if (change === 'changed price policy') ledgerState.offers[0].costPolicyId = 'replacement';
+    else if (change === 'missing offer version') ledgerState.offers[1].offerVersion = 3;
+    else ledgerState.grants.find(g => g.grantId === grantId).lifecycle = 'EXPIRED';
+    row.envelope = storedEnvelope(ledgerState, executionState, 3);
+    // The row alone is well formed. Only an existing writer knows its predecessor.
+    const fresh = Store.openExisting(config);
+    fresh.close();
+    trace.length = 0;
+    assert.throws(() => store.getDurableExecutionSnapshot(), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    assert.deepEqual(trace, ['BEGIN', 'ROLLBACK']);
+    assert.deepEqual(calls, effects);
+    assert.throws(() => store.load(), quarantined);
+  });
+}
+
+test('an already revoked grant cannot gain another debit while staying revoked', t => {
+  const row = {};
+  const { store, runInput, trace, calls } = durableStore(t, 803n, {}, { row });
+  const input = runInput('late');
+  store.revokeGrant({ grantId: input.request.grantId });
+  const other = {};
+  const alternate = durableStore(t, 804n, {}, { row: other });
+  completeLive(alternate.store, 1, input, 'other');
+  alternate.store.revokeGrant({ grantId: input.request.grantId });
+  row.envelope = other.envelope;
+  trace.length = 0;
+  assert.throws(() => store.getOriginalRequestExecutionSnapshot(input.request),
+    { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.deepEqual(trace, ['BEGIN', 'ROLLBACK']);
+  assert.equal(calls.price, 0);
+  assert.throws(() => store.load(), quarantined);
+});
+
+test('a peer may insert offers and grants and finish work started before revocation', t => {
+  const { store, config, activation, runInput } = durableStore(t, 805n, {}, { offerVersion: 10 });
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  const input = runInput('early');
+  const { grantId } = input.request;
+  const { execution, revision } = peer.prepareDurableExecution({ expectedRevision: 1, ...input });
+  const { executionId } = execution;
+  const fenced = peer.persistDurableExecutionFence({ expectedRevision: revision, executionId });
+  peer.revokeGrant({ grantId });
+  assert.equal(store.load().state.grants[0].lifecycle, 'REVOKED');
+  const outcome = peer.completeDurableExecution({
+    expectedRevision: fenced.revision + 1, executionId,
+    cachedResult: { statusCode: 200, contentType: 'application/json', resultCode: 'early' },
+  });
+  assert.equal(outcome.winner, 'SUCCEEDED');
+  const offer = peer.getOffer({ offerId: 'offer', offerVersion: 10 });
+  peer.registerOffer({ ...offer, offerVersion: 2 });
+  peer.registerOffer({ ...offer, offerId: 'another' });
+  const second = peer.activateGrantFromTrustedRecord({
+    ...activation, offerVersion: 2, holderId: 'second', payer: 'second',
+    sourceSettlementId: 'next', transactionId: 'mocktx:' + '2'.repeat(64),
+    capabilityCommitment: 'sha256:' + 'b'.repeat(64),
+  });
+  const before = store.load();
+  assert.deepEqual(before.state.offers.map(o => o.offerVersion), [10, 2, 10]);
+  assert.equal(before.state.grants.find(g => g.grantId === grantId).consumedUnits, 1);
+  assert.equal(store.getOriginalRequestExecutionSnapshot(input.request).request.cachedResult.resultCode, 'early');
+  const next = runInput('other');
+  next.request.grantId = second.grantId;
+  completeLive(store, before.revision, next, 'second');
+  assert.equal(peer.getGrant(second.grantId).consumedUnits, 1);
+});
+
+test('a rolled-back revocation does not hide a later peer debit and closure', t => {
+  let refuse = true;
+  const { store, config, runInput, trace } = durableStore(t, 807n, {
+    beforeCommit({ operation }) {
+      if (refuse && operation === 'revokeGrant') throw new Error('declared rollback');
+    },
+  });
+  const input = runInput('middle');
+  const { grantId } = input.request;
+  assert.throws(() => store.revokeGrant({ grantId }), { code: 'SERVICE_CREDIT_STORE_CALLBACK_FAILED' });
+  assert.deepEqual(trace.slice(-2), ['update', 'ROLLBACK']);
+  refuse = false;
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  completeLive(peer, 1, input, 'done');
+  peer.revokeGrant({ grantId });
+  const after = store.load();
+  assert.equal(after.revision, 5);
+  assert.equal(after.state.grants[0].lifecycle, 'REVOKED');
+  assert.equal(after.state.grants[0].consumedUnits, 1);
+  assert.equal(store.getOriginalRequestExecutionSnapshot(input.request).request.cachedResult.resultCode, 'done');
+});
+
+test('revocation permits releasing a legacy reservation but prevents starting it', t => {
+  const { store, config, runInput } = durableStore(t, 806n);
+  const state = store.load().state;
+  store.close();
+  const row = {};
+  const trace = useDatabase({ state, row, readOnly: false, compoundWrites: true });
+  const writer = Store.openExisting(config);
+  t.after(() => writer.close());
+  const { request } = runInput('reserved');
+  const key = { grantId: request.grantId, requestId: request.requestId };
+  writer.reserveRequest(request);
+  const prior = writer.load().state;
+  writer.revokeGrant({ grantId: key.grantId });
+  const existing = Store.openExisting(config);
+  t.after(() => existing.close());
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  assert.equal(peer.releaseBeforeExecution(key).transitioned, true);
+  assert.equal(writer.getGrant(key.grantId).heldUnits, 0);
+  const alternate = InMemoryServiceCreditModel.fromState({ deriveCost: () => 1, now: config.now }, prior);
+  assert.equal(alternate.beginExecution(key).executionAuthorized, true);
+  alternate.revokeGrant({ grantId: key.grantId });
+  row.envelope = storedEnvelope(alternate.exportState(), null, 3);
+  trace.length = 0;
+  assert.throws(() => existing.getRequest(key), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.deepEqual(trace, ['BEGIN', 'ROLLBACK']);
 });
 
 test('a live ledger retains its execution generation before the first request', t => {
