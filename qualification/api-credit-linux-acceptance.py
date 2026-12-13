@@ -1308,7 +1308,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
               "commandsWritten": 0, "repliesMatched": 0, "signalsSent": 0, "retries": 0,
               "launchEntered": False, "launchReturned": False}
     if pause_before is not None:
-        report.update(serviceAdmissionPauseEntered=False, serviceAdmissionPauseMatched=False)
+        report.update(serviceAdmissionPauseEntered=False, serviceAdmissionPauseMatched=False, serviceTimingUs={})
     if peer is not None:
         report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
@@ -1368,6 +1368,14 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
             os.set_blocking(fd, False); selector.register(fd, selectors.EVENT_READ, None)
         command_writer = next((w for w in writers if w["label"] == "command" and w["data"]), None)
         resume_service_at = None
+        service_start = None
+
+        def finish_interval(label, now):
+            # These observations never grant time or advance the command stream.
+            nonlocal service_start
+            report["serviceTimingUs"][label] = round((now - service_start) * 1_000_000)
+            service_start = now
+
         while any(key.data is not peer or peer is None for key in selector.get_map().values()):
             now = time.monotonic()
             require(now < deadline)
@@ -1381,6 +1389,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                     selector.register(command_writer["fd"], selectors.EVENT_WRITE, command_writer)
                     resume_service_at = None
                     report["serviceAdmissionPauseMatched"] = True
+                    finish_interval("admissionPause", time.monotonic())
                 else:
                     timeout = min(timeout, resume_service_at - now)
             for key, events in reads_before_writes(selector.select(timeout), peer):
@@ -1467,6 +1476,16 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                 require(line == receipt_reply(template, code) and code not in receipts)
                                 receipts.append(code)
                             report["repliesMatched"] += 1
+                            if receipts is not None:
+                                if at == FIRST_SERVICE_REPLY - 1:
+                                    service_start = time.monotonic()
+                                elif at + 1 == FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS:
+                                    finish_interval("secondBatch", time.monotonic())
+                                elif at == len(expected) - 1:
+                                    matched = time.monotonic()
+                                    finish_interval("exactReplay", matched)
+                                    report["serviceTimingUs"]["remainingAtReplay"] = max(
+                                        0, round((deadline - matched) * 1_000_000))
                             if command_writer is not None and at + 1 < len(commands):
                                 if peer is not None and at == FUNDING_SUBMIT_INDEX:
                                     # BOUND provisions the original observer. Only
@@ -1481,7 +1500,9 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                     report["providerActivationMatchedBeforeHandoff"] = True
                                 command_index = at + 1; command_writer["data"] = commands[command_index]; command_writer["offset"] = 0
                                 if command_index == pause_before:
-                                    resume_service_at = time.monotonic() + BUYER_SERVICE_PAUSE_SECONDS
+                                    pause_start = time.monotonic()
+                                    resume_service_at = pause_start + BUYER_SERVICE_PAUSE_SECONDS
+                                    finish_interval("firstBatch", pause_start)
                                     report["serviceAdmissionPauseEntered"] = True
                                     require(resume_service_at < deadline and time.time_ns() // 1000000 + BUYER_SERVICE_PAUSE_MS
                                             < funding_window["purchaseExpiresAtMs"])

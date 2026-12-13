@@ -45,7 +45,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Provider | 37 |
 | Service negatives | 36 |
 | Public offer refusal | 25 |
-| Simulated exchange | 84 |
+| Simulated exchange | 86 |
 
 A zero exit and a matching receipt are required for every suite. Each
 JavaScript receipt must contain distinct passing cases, including named
@@ -260,6 +260,23 @@ admission window, which permits 64 starts. The second batch and its exact
 replay leave room for the three later refusal probes. The selector keeps
 observing the processes during the pause. The grant expiry and run deadline
 remain in effect throughout, and an early buyer EOF leaves the run unknown.
+
+The private buyer report (`run.process.private.json`) records completed
+intervals in `serviceTimingUs`. These are parent observations in rounded
+microseconds using the same monotonic clock as the deadline.
+
+| Field | Interval |
+| --- | --- |
+| `firstBatch` | Matched handoff to matched reply 50 |
+| `admissionPause` | End of the first batch until the next command is eligible to write |
+| `secondBatch` | End of the pause to matched reply 100 |
+| `exactReplay` | Matched reply 100 to the matched replay of request 1 |
+| `remainingAtReplay` | Remaining total budget at replay, floored at zero |
+
+An interrupted interval has no entry. Read completed entries alongside
+`status` and `repliesMatched` even if close later fails. The intervals
+include scheduling, transport, processing and reply checks. They cannot
+isolate SQLite synchronization time or establish product acceptance.
 
 The parent checks the purchase expiry and the monotonic deadline after
 observer preparation and before each write of ACTIVATE, handoff and service
