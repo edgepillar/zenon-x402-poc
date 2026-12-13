@@ -104,9 +104,6 @@ class Transcript:
         self.files_created += 1
         return io.BytesIO()
 
-    def save(self, _path, report):
-        self.report = dict(report)
-
     def register(self, fd, events, data):
         assert (fd, events) in self.channels.values()
         assert fd in self.open_fds or fd in (100, 101)
@@ -157,6 +154,12 @@ class Transcript:
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
                  prepare_observer=None):
+        write_json = harness.__globals__["write_json"]
+
+        def capture_report(stream, report):
+            write_json(stream, report)
+            self.report = dict(report)
+
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -174,7 +177,7 @@ class Transcript:
                                                         EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
             "subprocess": process,
             "time": SimpleNamespace(monotonic=lambda: self.now, time_ns=lambda: self.wall_ms * 1000000),
-            "fresh_file": self.open_file, "save": self.save,
+            "fresh_file": self.open_file, "write_json": capture_report,
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
                            commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
@@ -1254,6 +1257,92 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(provider.report["status"], "UNKNOWN")
         ready.close.assert_called_once()
 
+    def test_successful_probes_require_stage_specific_terminal_diagnostics(self):
+        scope = runpy.run_path(str(HARNESS))
+        stage = scope["bounded_stage"]
+        warning = scope["sqlite_warning"](41)
+        for name, diagnostics, accepted in (
+            ("ledger-before", b"", True),
+            ("ledger-after", warning, True),
+            ("observer-preparation", warning, True),
+            ("service-negatives", b"", True),
+            ("ledger-before", b"API_CREDIT_LINUX_LEDGER_UNKNOWN\n", False),
+            ("ledger-after", scope["sqlite_warning"](42), False),
+            ("observer-preparation", warning * 2, False),
+            ("service-negatives", warning, False),
+            ("preflight", b"unexpected diagnostic\n", False),
+        ):
+            with self.subTest(name=name, accepted=accepted):
+                files, registered = {}, {}
+                result = b'{"status":"declared"}\n'
+                reads = {5: iter((result, b"")), 6: iter((diagnostics, b""))}
+                pipes = tuple(SimpleNamespace(fileno=lambda fd=fd: fd, close=Mock()) for fd in (4, 5, 6))
+
+                def fd_for(member):
+                    return member if type(member) is int else member.fileno()
+
+                def register(member, mode):
+                    fd = fd_for(member)
+                    registered[fd] = (SimpleNamespace(fd=fd, fileobj=member, data=None), mode)
+
+                selector = SimpleNamespace(register=register, unregister=lambda member: registered.pop(fd_for(member)),
+                                           get_map=lambda: registered, select=lambda _: [next(iter(registered.values()))],
+                                           close=registered.clear)
+                child = SimpleNamespace(pid=41, stdin=pipes[0], stdout=pipes[1], stderr=pipes[2],
+                                        wait=Mock(return_value=0), poll=Mock(return_value=0))
+                peer = None
+                if name in ("observer-preparation", "service-negatives"):
+                    peer = SimpleNamespace(require_running=Mock(), watch=Mock(), read_fds=lambda: set())
+                with patch.dict(stage.__globals__, {
+                    "subprocess": SimpleNamespace(Popen=Mock(return_value=child), PIPE=None),
+                    "selectors": SimpleNamespace(DefaultSelector=lambda: selector, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
+                    "os": SimpleNamespace(set_blocking=lambda *_: None, read=lambda fd, _: next(reads[fd]),
+                                          write=lambda _, remaining: len(remaining)),
+                    "time": SimpleNamespace(monotonic=lambda: 0),
+                    "fresh_file": lambda path: capture_file(files, path.name),
+                }), contextlib.nullcontext() if accepted else self.assertRaises(ValueError):
+                    stage("node", Path("/repo"), Path("/out"), b"{}", 5, {}, name, peer)
+                report = json.loads(files[name + ".process.private.json"])
+                self.assertEqual(report["status"], "BOUNDED_STAGE_PROCESS_PASS" if accepted else "UNKNOWN")
+                self.assertEqual(report["childExit"], 0)
+                self.assertTrue(report["outputEOF"])
+                self.assertEqual(files[name + ".stderr.private.bin"], diagnostics)
+                self.assertEqual(files[name + ".stdout.private.json"], result)
+                child.wait.assert_called_once()
+
+    def test_provider_close_accepts_only_its_marker_and_one_matching_sqlite_warning(self):
+        scope = runpy.run_path(str(HARNESS))
+        marker = b"ISSUED_PROVIDER_CLOSED\n"
+        warning = scope["sqlite_warning"](41)
+        for diagnostics, accepted in (
+            (marker, True), (warning + marker, True), (scope["sqlite_warning"](42) + marker, False),
+            (warning * 2 + marker, False), (marker + warning, False), (b"ISSUED_PROVIDER_HELD\n", False),
+        ):
+            with self.subTest(accepted=accepted, diagnostics=diagnostics):
+                provider = scope["ProviderProcess"]("node", Path("."), Path("."), {
+                    "closeCommand": b"declared close\n", "closeReply": b"declared closed\n",
+                }, 100, 5, {})
+                provider.child = SimpleNamespace(pid=41, poll=lambda: None, wait=Mock(return_value=0))
+                provider.report.update(activationMatched=True, repliesMatched=2, commandsWritten=1)
+                provider.control_fd = 6
+
+                def observed(closing):
+                    self.assertTrue(closing)
+                    self.assertEqual(provider.waiting, provider.plan["closeReply"])
+                    self.assertEqual(provider.writers.pop(6)["data"], provider.plan["closeCommand"])
+                    provider.waiting = None
+                    provider.errors.extend(diagnostics)
+                    provider.report.update(repliesMatched=3, commandsWritten=2)
+
+                with patch.object(provider, "observe", side_effect=observed), \
+                        patch.dict(provider.close.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0)}), \
+                        contextlib.nullcontext() if accepted else self.assertRaises(ValueError):
+                    provider.close()
+                self.assertEqual(provider.report["status"], "PROVIDER_PROCESS_PROTOCOL_PASS" if accepted else "UNKNOWN")
+                self.assertEqual(provider.report["childExit"], 0)
+                self.assertTrue(provider.report["outputEOF"])
+                self.assertEqual(bytes(provider.errors), diagnostics)
+
     def test_provider_bootstrap_is_capped_at_the_launch_boundary(self):
         provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
         for now, expected in ((4.96875, "31"), (4.9995, None)):
@@ -1261,9 +1350,10 @@ class ExchangeTests(unittest.TestCase):
                 plan = dict(startupReply=b"start\n", activationReply=b"active\n", closeReply=b"closed\n")
                 provider = provider_type("node", Path("."), Path("."), plan, 100, 5, {})
                 ports = Transcript([])
+                files = {}
                 launch = Mock(side_effect=OSError("declared launch failure"))
                 with patch.dict(provider.start.__globals__, {
-                    "fresh_file": ports.open_file, "save": ports.save, "time": SimpleNamespace(monotonic=lambda: now),
+                    "fresh_file": lambda path: capture_file(files, path.name), "time": SimpleNamespace(monotonic=lambda: now),
                     "os": SimpleNamespace(pipe=ports.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                           close=ports.open_fds.remove),
                     "subprocess": SimpleNamespace(Popen=launch, DEVNULL=None, PIPE=None),
@@ -1277,8 +1367,52 @@ class ExchangeTests(unittest.TestCase):
                     launch.assert_not_called()
                 else:
                     self.assertEqual(launch.call_args.args[0][-2:], ["--bootstrap-ms", expected])
-                self.assertEqual(ports.report["status"], "UNKNOWN")
-                self.assertIs(ports.report["launchEntered"], expected is not None)
+                report = json.loads(files["provider.process.private.json"])
+                self.assertEqual(report["status"], "UNKNOWN")
+                self.assertIs(report["launchEntered"], expected is not None)
+
+    def test_provider_report_collision_precedes_pipe_and_process_acquisition(self):
+        provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
+        provider = provider_type("node", Path("."), Path("."), {}, 100, 5, {})
+        pipe, launch, save = Mock(), Mock(), Mock()
+        with patch.dict(provider.start.__globals__, {
+            "fresh_file": Mock(side_effect=FileExistsError), "save": save,
+            "time": SimpleNamespace(monotonic=lambda: 0), "os": SimpleNamespace(pipe=pipe),
+            "subprocess": SimpleNamespace(Popen=launch),
+        }), self.assertRaises(FileExistsError):
+            try:
+                provider.start(PROFILE, b"declared TLS")
+            finally:
+                provider.dispose()
+        for operation in (pipe, launch, save):
+            operation.assert_not_called()
+        self.assertFalse(provider.report["launchEntered"])
+
+    def test_provider_retains_observed_exit_when_closing_a_log_fails(self):
+        provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
+        provider = provider_type("node", Path("."), Path("."), {}, 100, 5, {})
+        files = {}
+        provider.report_reservation_entered = True
+        provider.report_file = capture_file(files, "provider.process.private.json")
+        provider.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", launchEntered=True, launchReturned=True)
+        log = SimpleNamespace(close=Mock(side_effect=OSError("declared log close failure")))
+        other_log = SimpleNamespace(close=Mock())
+        provider.logs = [other_log, log]
+        provider.fds.add(5)
+        child_stdout, child_stderr = SimpleNamespace(close=Mock()), SimpleNamespace(close=Mock())
+        provider.child = SimpleNamespace(poll=lambda: 0, stdout=child_stdout, stderr=child_stderr)
+        fd_close = Mock()
+        with patch.dict(provider.dispose.__globals__, {"os": SimpleNamespace(close=fd_close)}), \
+                self.assertRaises(OSError):
+            provider.dispose()
+        fd_close.assert_called_once_with(5)
+        for stream in (log, other_log, child_stdout, child_stderr):
+            stream.close.assert_called_once_with()
+        report = json.loads(files["provider.process.private.json"])
+        self.assertEqual(report["status"], "UNKNOWN")
+        self.assertTrue(report["cleanupOutcomeUnknown"])
+        self.assertEqual(report["childExit"], 0)
+        self.assertFalse(report["childObservedLive"])
 
     def test_late_provider_readiness_cannot_write_a_bootstrap_fragment(self):
         provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
@@ -1366,6 +1500,56 @@ class ExchangeTests(unittest.TestCase):
                     self.assertFalse(report["launchEntered"])
                     self.assertFalse(report["launchReturned"])
                     self.assertIsNone(report["childExit"])
+
+    def test_exchange_reserves_process_report_before_acquiring_pipes(self):
+        for collision in ("process.private.json", "output.private.bin", "stdout.private.bin", "stderr.private.bin"):
+            with self.subTest(collision=collision):
+                ports, commands, expected = dialogue(1)
+                files = {}
+
+                def fresh(path):
+                    if path.name == "run." + collision:
+                        raise FileExistsError()
+                    return capture_file(files, path.name)
+
+                with patch.object(ports, "open_file", side_effect=fresh), patch.object(ports, "pipe") as pipe, \
+                        patch.object(ports, "spawn") as spawn, self.assertRaises(FileExistsError):
+                    ports.exchange(self.harness, commands, expected)
+                pipe.assert_not_called()
+                spawn.assert_not_called()
+                if collision == "process.private.json":
+                    self.assertEqual(files, {})
+                else:
+                    report = json.loads(files["run.process.private.json"])
+                    self.assertEqual(report["status"], "UNKNOWN")
+                    self.assertFalse(report["launchEntered"])
+                    self.assertFalse(report["launchReturned"])
+                    self.assertIsNone(report["childObservedLive"])
+
+    def test_exchange_retains_observed_exit_when_a_log_close_fails(self):
+        ports, commands, expected = dialogue(1)
+        files = {}
+
+        def fresh(path):
+            stream = capture_file(files, path.name)
+            if path.name == "run.stderr.private.bin":
+                close = stream.close
+
+                def fail_close():
+                    close()
+                    raise OSError("declared close failure")
+
+                stream.close = fail_close
+            return stream
+
+        with patch.object(ports, "open_file", side_effect=fresh), self.assertRaises(OSError):
+            ports.exchange(self.harness, commands, expected)
+        self.assertEqual(files["run.output.private.bin"], expected[0])
+        report = json.loads(files["run.process.private.json"])
+        self.assertEqual(report["status"], "UNKNOWN")
+        self.assertTrue(report["cleanupOutcomeUnknown"])
+        self.assertEqual(report["childExit"], 0)
+        self.assertFalse(report["childObservedLive"])
 
     def test_bounded_stage_keeps_diagnostics_after_partial_input_and_early_close(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
@@ -1621,7 +1805,7 @@ class ExchangeTests(unittest.TestCase):
                     return 0
 
                 provider.observe = observe
-                provider.child = SimpleNamespace(poll=lambda: None, wait=wait)
+                provider.child = SimpleNamespace(pid=41, poll=lambda: None, wait=wait)
                 with patch.dict(provider.close.__globals__, {"time": SimpleNamespace(monotonic=lambda: clock.now)}):
                     if on_time:
                         provider.close()
