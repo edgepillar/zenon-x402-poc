@@ -317,6 +317,15 @@ prevents the client from treating a missing key as a new request. The
 snapshot omits payment headers and checkpoint bytes. These checks do not
 provide atomicity across stores.
 
+The [funding continuity tests](../test/payer-v6-funding-continuity.test.mjs)
+exercise the payer store through in-memory rows. Each open V6 handle
+compares the owner epoch, funding revision, status, ambiguity flag and
+original payment checkpoint to its last committed view. A funding write
+advances this view only after readback and commit. A rolled-back write
+preserves the prior view. An unexpected change stops that handle. A new
+handle starts from its own validated view and still requires independent
+caller pins for checkpoint reads.
+
 Both V6 read methods check the same history. A caller requesting only
 the original cannot lose track of a previously observed intent or response.
 Listing keys remembers their presence on the selected grant. The owner's

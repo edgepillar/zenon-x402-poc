@@ -342,7 +342,12 @@ async function checkFundingReads(method) {
       trace.length = 0;
       try {
         assert.throws(() => reader[method](key), custodyUnknown);
-        assert.equal(commits, changeAfter + 1);
+        // The first scan that sees the changed funding now rolls back
+        // inside the store, before the owner can consume that snapshot.
+        assert.equal(commits, changeAfter);
+        assert.deepEqual(boundaries(trace), [
+          ...Array.from({ length: changeAfter }, () => ['BEGIN', 'COMMIT']).flat(), 'BEGIN', 'ROLLBACK',
+        ]);
         assert.equal(reader.snapshot().client.owner.uncertainty.custody, true);
         assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
       } finally { await assert.rejects(reader.close(), childUnknown); }
