@@ -43,6 +43,7 @@ async function run() {
   requireOpening();
   const store = ServiceCreditSqliteStore.openExistingReadOnly({ ...options, deriveCost() { throw new TypeError('NO_PRICING'); } });
   const ledger = readApiCreditSignerAcceptanceProviderLedger(selection, Object.freeze({
+    expectedExecution: envelope.expectedExecution,
     snapshot: () => {
       requireOpening();
       const { ledger, execution } = store.getDurableLedgerSnapshot();
