@@ -6,7 +6,7 @@ import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/s
 import { captureOriginalServiceRequestCustody } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditRecordedResultInspection } from '../src/api-credit-recorded-result-inspection.js';
 import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
-import { Store, hashes, deriveCost, configuration, storedEnvelope, useDatabase }
+import { Store, hashes, deriveCost, ledgerState, configuration, storedEnvelope, useDatabase }
   from '../qualification/service-credit-ledger-memory.fixture.mjs';
 
 function durableStore(t, inode, testHooks = {}, { capacity = 100, row, receipt = false } = {}) {
@@ -62,7 +62,7 @@ function durableStore(t, inode, testHooks = {}, { capacity = 100, row, receipt =
     return { request, selectedDurationMs: 1_000 };
   }
   const prepare = (expectedRevision, id) => store.prepareDurableExecution({ expectedRevision, ...runInput(id) });
-  return { store, trace, calls, prepare, runInput, config, advance(ms) { time += ms; } };
+  return { store, trace, calls, prepare, runInput, config, activation, advance(ms) { time += ms; } };
 }
 
 // Use the actual committed request and execution from the in-memory store.
@@ -92,6 +92,57 @@ function inspectStoredResponse(store, request) {
     expectedCheckpointPins: Object.freeze({ binding: Object.freeze({ paymentHash: funding.paymentHash }) }),
   }));
 }
+
+test('the maximum offer count rolls back excess admission and preserves replay', () => {
+  const config = { ...configuration('full-offers', 250n), maxOffers: 10_000 };
+  const offers = Array.from({ length: config.maxOffers }, (_, index) => ({
+    modelVersion: SERVICE_CREDIT_MODEL_VERSION,
+    providerId: 'provider', serviceId: 'service', resourceId: 'resource',
+    resourceBinding: 'sha256:' + 'a'.repeat(64),
+    offerId: 'offer', offerVersion: index + 1,
+    costPolicyId: 'cost', fundingPolicyId: 'funding', fundingPolicyVersion: 1,
+  }));
+  const row = {};
+  const trace = useDatabase({ readOnly: false, compoundWrites: true, row, state: { ...ledgerState, offers } });
+  const original = row.envelope;
+  const store = Store.openExisting(config);
+  try {
+    const last = offers.at(-1);
+    const start = trace.length;
+    assert.throws(() => store.registerOffer({ ...last, offerVersion: config.maxOffers + 1 }),
+      { code: 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED' });
+    assert.deepEqual(store.registerOffer(last), last);
+    assert.equal(row.envelope, original);
+    assert.ok(!trace.includes('update'));
+    assert.deepEqual(trace.slice(start).filter(value => /^(?:BEGIN|COMMIT|ROLLBACK)/u.test(value)),
+      ['BEGIN IMMEDIATE', 'ROLLBACK', 'BEGIN IMMEDIATE', 'COMMIT']);
+  } finally {
+    store.close();
+  }
+});
+
+test('a configured grant limit preserves the original grant and conflict result', t => {
+  const { config, store, trace, activation } = durableStore(t, 252n);
+  const before = store.getDurableLedgerSnapshot();
+  const grant = store.getGrant(before.ledger.state.grants[0].grantId);
+  store.close();
+  const full = Store.openExisting({ ...config, maxGrants: 1 });
+  try {
+    const start = trace.length;
+    assert.throws(() => full.activateGrantFromTrustedRecord({
+      ...activation, sourceSettlementId: 'another', transactionId: 'mocktx:' + '2'.repeat(64),
+      capabilityCommitment: 'sha256:' + 'b'.repeat(64),
+    }), { code: 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED' });
+    assert.deepEqual(trace.slice(start), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+    assert.throws(() => full.activateGrantFromTrustedRecord({ ...activation, totalUnits: 101 }),
+      { code: 'GRANT_IDENTITY_CONFLICT' });
+    assert.deepEqual(full.activateGrantFromTrustedRecord(activation), grant);
+    assert.deepEqual(full.getDurableLedgerSnapshot(), before);
+    assert.ok(!trace.slice(start).includes('update'));
+  } finally {
+    full.close();
+  }
+});
 
 test('100 durable calls validate each read and each changed ledger once, including exact replay', t => {
   const { store, calls, prepare, runInput, trace, config } = durableStore(t, 251n);
