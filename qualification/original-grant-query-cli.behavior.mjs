@@ -88,7 +88,10 @@ check('grant-query-cli-requires-the-existing-plain-runtime-profile', () => {
   const plain = { execArgv: [], nodeOptions: undefined, nodePath: undefined, preserveSymlinks: undefined };
   assert.equal(context(argv(), '24.19.0', 'node', 'linux', 'x64', plain).mode, 'ORIGINAL_GRANT_QUERY');
   assert.equal(context(argv(), '24.19.0', 'node', 'darwin', 'arm64', { ...plain, execArgv: ['--import=x'] }).mode, 'EXECUTION_CONTEXT_REFUSED');
-  assert.equal(context(argv(), '24.18.0', 'node', 'linux', 'x64', plain).mode, 'RUNTIME_REFUSED');
+  assert.equal(context(argv(), '24.18.0', 'node', 'linux', 'x64', plain).mode, 'ORIGINAL_GRANT_QUERY');
+  for (const version of ['23.18.0', '24.18.0-rc.1', '25.0.0']) {
+    assert.deepEqual(context(argv(), version, 'node', 'linux', 'x64', plain), { mode: 'RUNTIME_REFUSED' });
+  }
 });
 check('grant-query-profile-is-one-use-and-exposes-no-proof-or-ca', () => {
   const p = decode(canonicalJson(envelope())); assert.equal(Object.hasOwn(p, 'proof'), false); assert.equal(Object.hasOwn(p, 'transport'), false);
