@@ -388,7 +388,14 @@ candidate file check and later execution.
 
 The runner can check the selected manifest, runtime binary, source tree and
 text fixtures before native execution. Supply the manifest digest retained
-from the independent review. The check reads only file metadata for the buyer
+from the independent review. Both file-check and execution modes check the
+owner-execute bit on the selected Node binary and read its ELF header during
+the full digest pass. The RPC server and ledger probe require little-endian
+ELF64 for x86-64 or ARM64. On Linux the target must match the host. An
+offline file check on another system accepts either target. These checks
+cannot establish the Node version or verify dynamic library availability.
+
+The check reads only file metadata for the buyer
 credential and both TLS bundles. It launches no application and writes
 no evidence files.
 

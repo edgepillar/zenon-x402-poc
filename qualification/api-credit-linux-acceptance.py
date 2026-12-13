@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 import re
 import selectors
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -86,6 +87,10 @@ BUYER_SERVICE_PAUSE_MS = 1050
 BUYER_SERVICE_PAUSE_SECONDS = BUYER_SERVICE_PAUSE_MS / 1000
 FUNDING_SUBMIT_INDEX = 2
 SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
+ELF_RUNTIME_TARGETS = {
+    "x86_64": 62,
+    "aarch64": 183,
+}
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
 PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation")
@@ -213,16 +218,34 @@ def pin(data):
     return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
+def check_runtime_elf_header(header, size):
+    # The RPC server and ledger probe require x64 or arm64 Node on Linux.
+    # Both use little-endian ELF64, including for position-independent binaries.
+    require(len(header) >= 16 and header[:7] == b"\x7fELF\x02\x01\x01" and header[7] in (0, 3))
+    layout = struct.Struct("<HHIQQQIHHHHHH")
+    header_size = 16 + layout.size
+    require(len(header) >= header_size)
+    file_type, machine, version, entry, program_offset, _, _, declared_header_size, entry_size, entry_count, *_ = (
+        layout.unpack_from(header, 16))
+    require(file_type in (2, 3) and machine in ELF_RUNTIME_TARGETS.values() and version == 1 and entry > 0
+            and declared_header_size == header_size and entry_size == 56
+            and entry_count > 0 and header_size <= program_offset
+            and program_offset + entry_size * entry_count <= size)
+    if sys.platform == "linux":
+        require(machine == ELF_RUNTIME_TARGETS.get(os.uname().machine))
+
+
 def binary_pin(path):
     # Do not materialize the complete runtime binary or create another copy.
-    for parent in (path, *path.parents):
-        require(not stat.S_ISLNK(parent.lstat().st_mode))
-    s = path.lstat()
-    require(path.is_absolute() and stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid()
-            and s.st_nlink == 1 and s.st_size <= 268435456)
-    digest = hashlib.sha256(); size = 0
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+    s = checked_stat(path, 268435456, False)
+    require(s.st_mode & stat.S_IXUSR)
+    digest = hashlib.sha256()
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         require(identity(os.fstat(stream.fileno())) == identity(s))
+        header = stream.read(64)
+        check_runtime_elf_header(header, s.st_size)
+        digest.update(header)
+        size = len(header)
         while True:
             chunk = stream.read(65536)
             if not chunk:
