@@ -455,6 +455,8 @@ class ExchangeTests(unittest.TestCase):
             "purchaseRequirementsSha256": "6" * 64,
             "paymentPayloadSha256": "7" * 64,
             "fundingCheckpointSha256": "a" * 64,
+            "expectedGrantQueryRecordSha256": "e" * 64,
+            "expectedSignerHistoryDigest": "d" * 64,
         }
         receipt = {
             "version": 6, "status": "LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
@@ -487,6 +489,8 @@ class ExchangeTests(unittest.TestCase):
                          "atomicSnapshot": False, "daySource": "RECORDED_HISTORY_ONLY",
                          "mayPrepareFunding": False, "mayDispatchService": False},
             "signer": {"status": "SIGNED_HISTORY_OBSERVATION_MATCHED", "sharedExistingFileOwner": True,
+                       "signerAcceptanceVersion": 1, "historyDigest": preflight["expectedSignerHistoryDigest"],
+                       "grantQueryRecordSha256": preflight["expectedGrantQueryRecordSha256"],
                        "storeCloseReturned": True, "existingFileProfile": "GRANT_RECOVERY_V1",
                        "agePolicyCheckedByOwner": True, "authority": "NONE", "mayStartPayment": False,
                        "automaticRetry": False, "maySignPayment": False, "mayDispatchFunding": False,
@@ -509,6 +513,9 @@ class ExchangeTests(unittest.TestCase):
                 ("payerHistory", "requests", 99),
                 ("payerHistory", "ownerEpoch", True),
                 ("payerHistory", "storeCloseReturned", False),
+                ("signer", "grantQueryRecordSha256", "f" * 64),
+                ("signer", "historyDigest", "f" * 64),
+                ("signer", "signerAcceptanceVersion", True),
             ):
                 with self.subTest(record=record, field=field):
                     expected = receipt[record][field]
@@ -516,6 +523,14 @@ class ExchangeTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         stage(*inputs)
                     receipt[record][field] = expected
+            after = (*inputs[:6], "ledger-after", *inputs[7:])
+            self.assertEqual(stage(*after), receipt)
+            duplicate = json.dumps(receipt).replace('"historyDigest": "d', '"historyDigest": "other", "historyDigest": "d')
+            with patch.dict(stage.__globals__, {"checked": lambda *_: duplicate.encode()}), self.assertRaises(ValueError):
+                stage(*after)
+            del receipt["signer"]["grantQueryRecordSha256"]
+            with self.assertRaises(ValueError):
+                stage(*after)
 
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
