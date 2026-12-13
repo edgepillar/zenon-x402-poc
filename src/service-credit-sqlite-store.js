@@ -30,6 +30,7 @@ import {
 } from './service-credit-original-funding-grant.js';
 import {
   captureServiceCreditHistoryKey,
+  GRANT_LIFECYCLE,
   InMemoryServiceCreditModel,
   normalizeExportedRequest,
   REQUEST_STATE,
@@ -1120,6 +1121,13 @@ const WEAK_MAP_CONSTRUCTOR = WeakMap;
 const WEAK_MAP_GET = WeakMap.prototype.get;
 const WEAK_MAP_SET = WeakMap.prototype.set;
 
+// Keep public model failures unchanged. Only the error created after a
+// confirmed expiry write carries an acknowledgement for the revision owner.
+const COMMITTED_EXPIRIES = new WEAK_MAP_CONSTRUCTOR();
+export function committedPreparationExpiry(error) {
+  return REFLECT_APPLY(WEAK_MAP_GET, COMMITTED_EXPIRIES, [error]) ?? null;
+}
+
 function assertDurableCrossLinks(configuration, ledgerState, executionState, verifiedResults = null) {
   if (executionState === null) return;
   if (executionState.capacity > configuration.maxRequests) {
@@ -1776,7 +1784,19 @@ export class ServiceCreditSqliteStore {
           failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
         }
         const { model } = previous;
-        const reserved = model.reserveRequest(requestInput);
+        let reserved;
+        try {
+          reserved = model.reserveRequest(requestInput);
+        } catch (error) {
+          // The model can observe expiry while rejecting a fresh request.
+          // Preserve that transition even if a later clock sample regresses.
+          if (modelErrorCode(error) !== 'GRANT_NOT_ACTIVE') throw error;
+          const grant = model.getGrant(requestInput.grantId);
+          if (grant?.lifecycle !== GRANT_LIFECYCLE.EXPIRED
+              || grantLifecycleUnchanged(physicalEnvelope.ledgerState, grant)) throw error;
+          const next = this.#persistCompound(previous, model.exportState(), executionState);
+          return { changed: true, expiredRevision: next.revision };
+        }
         const began = model.beginExecution({
           grantId: reserved.request.grantId,
           requestId: reserved.request.requestId,
@@ -1812,7 +1832,15 @@ export class ServiceCreditSqliteStore {
         return recorded.result;
       }
       try {
-        return this.#runTransaction('prepareDurableExecution', () => prepare(false)).result;
+        const outcome = this.#runTransaction('prepareDurableExecution', () => prepare(false));
+        if (OBJECT_HAS_OWN(outcome, 'expiredRevision')) {
+          const error = fixedModelFailure('GRANT_NOT_ACTIVE');
+          REFLECT_APPLY(WEAK_MAP_SET, COMMITTED_EXPIRIES, [error, OBJECT_FREEZE({
+            kind: 'GRANT_EXPIRY_COMMITTED', revision: outcome.expiredRevision,
+          })]);
+          throw error;
+        }
+        return outcome.result;
       } catch (error) {
         if (storeErrorCode(error) !== 'SERVICE_CREDIT_STORE_PREPARATION_BUSY') throw error;
         // BEGIN IMMEDIATE failed before any write. Use the committed

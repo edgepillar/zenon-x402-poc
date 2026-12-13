@@ -238,7 +238,22 @@ function createRevisionController(port, claimOnRead) {
    let value;try{value=A(p.invoke,undefined,[name,selected]);}
    catch(error){
     if(held)fail();let known;try{known=A(p.knownRefusal,undefined,[error]);}catch(other){hold(other);}
-    if(known!==true)hold(known===false?error:known);
+    if (held || !invariant()) hold(known);
+    if (known === false) hold(error);
+    if (known !== true) {
+     if (claimOnRead || name !== 'prepareDurableExecution') hold(known);
+     // A confirmed grant expiry is a write but never a reservation. Keep a
+     // contender unclaimed and require an existing owner to verify its CAS.
+     let next;
+     try {
+      const ack = fields(known, ['kind', 'revision']);
+      next = revision(ack.revision);
+      if (ack.kind !== 'GRANT_EXPIRY_COMMITTED' || next !== at + 1) fail();
+     } catch { hold(known); }
+     writes++;
+     if (firstPrepare) observedRevision = next;
+     else at = next;
+    }
     if (firstPrepare) {
      // This transaction refused the request before granting ownership. The
      // current owner can advance the ledger while this contender reads back.
@@ -247,7 +262,7 @@ function createRevisionController(port, claimOnRead) {
     } else {
      current();
     }
-    refusals++;
+    if (known === true) refusals++;
     throw error;
    }
    if(held)fail();if(!invariant())hold();

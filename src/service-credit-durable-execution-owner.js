@@ -4,6 +4,7 @@ import { createServiceCreditExecutionPreparationOwner } from './service-credit-e
 
 import {
   canReadDurableExecutionPreparation,
+  committedPreparationExpiry,
   ServiceCreditSqliteStore,
   ServiceCreditSqliteStoreError,
 } from './service-credit-sqlite-store.js';
@@ -586,7 +587,9 @@ export function createDurableServiceCreditExecutionOwner(options) {
     readSnapshot: OBJECT_FREEZE(() => rawCallStore('getDurableExecutionSnapshot', [])),
     invoke: OBJECT_FREEZE((name, args) => rawCallStore(name, args)),
     knownRefusal: OBJECT_FREEZE(error => {
-      if (errorCode(error, ServiceCreditModelError.prototype) !== null) return true;
+      if (errorCode(error, ServiceCreditModelError.prototype) !== null) {
+        return committedPreparationExpiry(error) ?? true;
+      }
       const code = errorCode(error, ServiceCreditSqliteStoreError.prototype);
       return code === 'SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT'
         || code === 'SERVICE_CREDIT_STORE_PREPARATION_BUSY'

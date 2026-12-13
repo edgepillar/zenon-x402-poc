@@ -24,7 +24,7 @@ A read cannot reserve units or invoke the application. A missing match and
 missing blocker at the expected revision indicate an invariant failure.
 Legacy callers can still use `claimDurableExecutionOwnership` separately.
 
-After successful preparation, only exact APPLIED acknowledgements advance the
+After successful preparation, exact APPLIED acknowledgements advance the
 runtime's owned revision. UNCHANGED preserves it. A stale write or foreign
 snapshot then retires the controller into HELD. A malformed receipt, lost
 acknowledgement or unknown write error also keeps the controller held. It
@@ -41,6 +41,22 @@ reads a fresh snapshot. An equal or higher revision allows another comparison.
 A lower revision or disabled execution state puts the contender in HELD
 before it can submit another preparation. This check applies during the
 lifetime of the controller and does not persist across restarts.
+
+Grant expiry is the one preparation refusal that can commit a change.
+If the reservation observes an active grant at or past its expiry, the
+store commits the expired lifecycle with the original balances and
+execution history. It then reports `GRANT_NOT_ACTIVE`. Even an earlier
+clock reading after reopen cannot restore the grant. An already expired
+or revoked grant causes no additional write. An exact original can still
+return its recorded outcome without pricing or invoking the application.
+
+The store associates the confirmed revision with that specific error
+only after commit and acknowledgement. The controller accepts the next
+revision only for a write preparation. A contender records the revision
+as an observation and acquires no ownership. An existing owner must read
+back that exact revision before continuing. A foreign revision or lost
+acknowledgement leaves the owner held. No expiry acknowledgement permits
+a callback or counts as an unchanged refusal.
 
 If SQLite returns BUSY at preparation's `BEGIN IMMEDIATE`, the store
 checks that no transaction started and the original file is still selected.

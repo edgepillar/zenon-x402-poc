@@ -28,7 +28,7 @@ RECOVERY = {
     "test/service-credit-model-succeeded-original-reserve-replay-callback-boundary.test.js": 1,
     "test/service-credit-model-unknown-reconciliation-denial-recovery-once.test.js": 2,
     "test/service-credit-sqlite-read-only-ownership.test.mjs": 26,
-    "test/service-credit-ledger-writes.test.mjs": 29,
+    "test/service-credit-ledger-writes.test.mjs": 33,
     "test/issued-provider-ledger-admission.test.mjs": 3,
     "qualification/service-credit-execution-contract.cases.mjs": 38,
     "test/service-credit-execution-recovery.test.mjs": 23,
@@ -36,7 +36,7 @@ RECOVERY = {
     "test/zenon-funding-intake-official-read.test.mjs": 18,
     "test/original-funding-spending-inspection-transaction.test.mjs": 22,
     "test/buyer-command-outcome.test.mjs": 21,
-    "test/service-credit-execution-preparation-owner.test.mjs": 15,
+    "test/service-credit-execution-preparation-owner.test.mjs": 18,
     "test/funding-spv-commitment-expectations.test.js": 71,
     "test/durable-integration-reporter.test.mjs": 5,
 }
