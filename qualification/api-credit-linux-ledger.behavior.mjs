@@ -224,7 +224,8 @@ async function runPayer(commands, selection, dispatch) {
 // Drive the store's actual write path on declared memory ports. Start at
 // the empty row, before the offer or execution generation exists.
 async function freshLedger() {
-  const { Store, configuration, useDatabase, storedEnvelope, encodings } = await import('./service-credit-ledger-memory.fixture.mjs');
+  const { Store, configuration, useDatabase, storedEnvelope, encodings, hashes } =
+    await import('./service-credit-ledger-memory.fixture.mjs');
   // Import the owner only after the store has been bound to memory ports.
   const { createDurableServiceCreditExecutionOwner } = await import('../src/service-credit-durable-execution-owner.js');
   const { input: selection } = await createApiCreditLinuxProviderDataFixture();
@@ -242,13 +243,14 @@ async function freshLedger() {
   // Count only the new UTF-8 envelope at each changed commit. Exclude the
   // initial row, reads and the previous value used for comparison.
   let cumulativeBytes = 0;
+  const initialResultHashes = hashes.resultHashes;
   function sample(originals) {
     const envelope = JSON.parse(row.envelope);
     assert.equal(envelope.revision, writes.length);
     assert.equal(envelope.ledgerState.requests.length, originals);
     assert.equal(envelope.executionState.executions.length, originals);
     samples.push({ originals, writes: writes.length, envelopeBytes: Buffer.byteLength(row.envelope),
-      cumulativeBytes, recordEncodings, requestEncodings });
+      cumulativeBytes, recordEncodings, requestEncodings, resultHashes: hashes.resultHashes - initialResultHashes });
   }
   const store = Store.openExisting({ ...configuration('linux-fresh', 646n), now: serviceStore.now,
     deriveCost: serviceStore.deriveCost, maxRequests: serviceStore.maxRequests,
@@ -305,6 +307,7 @@ async function freshLedger() {
       assert.equal(replay.status, 'CACHED_SUCCESS');
       assert.equal(replay.cachedResult.resultCode, codes.get(request.requestId));
       assert.equal(replay.cachedResult.resultCode, payer.firstCode);
+      assert.equal(hashes.resultHashes - initialResultHashes, samples.at(-1).resultHashes);
       assert.equal(calls, 100);
     } finally { await runner.close(); }
     const { ledger, execution } = store.getDurableLedgerSnapshot();
@@ -321,6 +324,7 @@ async function freshLedger() {
     for (const point of samples) {
       assert.equal(point.recordEncodings, point.originals * 3);
       assert.equal(point.requestEncodings, point.originals * 2);
+      assert.equal(point.resultHashes, point.originals * 2);
     }
     return { input, expectedExecution, codes, samples, payer, before: canonicalJson(ledger), execution: canonicalJson(execution) };
   } finally { store.close(); }

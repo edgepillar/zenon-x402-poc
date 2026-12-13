@@ -106,9 +106,8 @@ test('100 durable calls validate execution links without restoring the model for
     const start = hashes.resultHashes;
     const encodedBefore = encodings.records;
     const requestsBefore = encodings.requests;
-    const earlier = id - 1;
     const prepared = prepare(revision, id);
-    assert.equal(hashes.resultHashes - start, earlier);
+    assert.equal(hashes.resultHashes, start);
     // The row is reread and all results rechecked. Only the new execution
     // needs encoding, even when request.10 moves request.2 and its peers.
     assert.equal(encodings.records - encodedBefore, 1);
@@ -117,7 +116,7 @@ test('100 durable calls validate execution links without restoring the model for
     recordWrite();
     const { executionId } = prepared.execution;
     const fenced = store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
-    assert.equal(hashes.resultHashes - start, 2 * earlier);
+    assert.equal(hashes.resultHashes, start);
     // Fence and completion each read the full current history and
     // replace one record with a different object under the same ID.
     assert.equal(encodings.records - encodedBefore, 2);
@@ -133,16 +132,16 @@ test('100 durable calls validate execution links without restoring the model for
     assert.equal(encodings.requests - requestsBefore, 2);
     counts.complete += countRestores();
     recordWrite();
-    assert.equal(hashes.resultHashes - start, 3 * earlier + 2);
+    assert.equal(hashes.resultHashes - start, 2);
     assert.equal(completed.winner, 'SUCCEEDED');
     revision = completed.revision;
   }
   assert.equal(revision, 301);
   // All 300 envelopes in order, measured before the fence change at 6d4d417d.
   assert.equal(writes.digest('hex'), '7cab0c0b1cb06d9d3cb3a1e77f9d648308594f02f155244868f31acba267447d');
-  // Three fresh reads per original. Each validates every earlier success.
-  // Completion also hashes its input and the new linked result independently.
-  assert.equal(hashes.resultHashes - initialHashes, 3 * 100 * 99 / 2 + 2 * 100);
+  // Each read checks the full row. Only completion needs new result
+  // commitments, for the input and the new linked result independently.
+  assert.equal(hashes.resultHashes - initialHashes, 2 * 100);
   const beforeReplay = encodings.records;
   const requestsBeforeReplay = encodings.requests;
   const replay = prepare(revision, 1);
@@ -175,16 +174,19 @@ test('100 durable calls validate execution links without restoring the model for
   assert.deepEqual({ ...counts, replays }, { prepare: 200, fence: 0, complete: 200, replays: 2 });
   store.close();
   countRestores();
+  const hashesBeforeOpen = hashes.resultHashes;
   const beforeReopen = encodings.records;
   const beforeRequests = encodings.requests;
   const reopened = Store.openExisting(config);
   t.after(() => reopened.close());
+  assert.equal(hashes.resultHashes - hashesBeforeOpen, 100);
   assert.equal(countRestores(), 1);
   assert.equal(encodings.records - beforeReopen, 100);
   assert.equal(reopened.prepareDurableExecution({ expectedRevision: revision, ...runInput(1) }).disposition, 'UNCHANGED');
   assert.equal(encodings.records - beforeReopen, 100);
   assert.equal(countRestores(), 1);
   assert.equal(encodings.requests - beforeRequests, 100);
+  assert.equal(hashes.resultHashes - hashesBeforeOpen, 100);
   const beforeInspection = [hashes.resultHashes, encodings.records, encodings.requests];
   const readStart = trace.length;
   for (let id = 100; id > 0; id--) {
@@ -226,6 +228,58 @@ test('encoding reuse stops at an independently copied request even with identica
   } finally { exporter.mock.restore(); }
   const { grantId, requestId } = runInput('first').request;
   assert.equal(store.getRequest({ grantId, requestId }).cachedResult.resultCode, 'first');
+});
+
+test('a peer result requires a committed validation before reuse by another writer', t => {
+  let refuse = false;
+  const { store, prepare, trace, config, runInput, calls } = durableStore(t, 864n, {
+    beforeCommit({ operation }) {
+      if (refuse && operation === 'prepareDurableExecution') throw Error('declared rollback');
+    },
+  }, { legacyRelease: true });
+  // The earlier released request has no execution and sorts between these keys.
+  const first = completeLive(store, 1, runInput('middle'), 'kept');
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  const revision = completeLive(peer, first, runInput('ahead'), 'added');
+  const effects = { ...calls };
+  const start = hashes.resultHashes;
+  refuse = true;
+  assert.throws(() => prepare(revision, 'middle'), { code: 'SERVICE_CREDIT_STORE_CALLBACK_FAILED' });
+  assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+  assert.equal(hashes.resultHashes - start, 2);
+  refuse = false;
+  assert.equal(prepare(revision, 'middle').request.cachedResult.resultCode, 'kept');
+  assert.equal(hashes.resultHashes - start, 4);
+  assert.equal(prepare(revision, 'ahead').request.cachedResult.resultCode, 'added');
+  assert.equal(hashes.resultHashes - start, 4);
+  assert.deepEqual(calls, effects);
+});
+
+test('the restored result must still match the fresh committed bytes before pricing', t => {
+  const row = {};
+  const { store, runInput, calls, trace, prepare } = durableStore(t, 865n, {}, { row });
+  const first = completeLive(store, 1, runInput('one'), 'first');
+  const revision = completeLive(store, first, runInput('two'), 'second');
+  const committed = row.envelope;
+  const before = { ...calls };
+  const restore = InMemoryServiceCreditModel.fromState;
+  // Simulate a different but otherwise valid ledger at the model boundary.
+  // Change the parsed input and the resulting model together so comparing
+  // those two alone cannot detect the difference.
+  const injected = t.mock.method(InMemoryServiceCreditModel, 'fromState', (options, input) => {
+    input.requests[0].cachedResult = { ...input.requests[1].cachedResult };
+    return restore(options, input);
+  });
+  try {
+    assert.throws(() => prepare(revision, 'three'), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    assert.equal(injected.mock.callCount(), 1);
+    assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+    assert.equal(row.envelope, committed);
+    assert.deepEqual(calls, before);
+  } finally { injected.mock.restore(); }
+  assert.equal(prepare(revision, 'one').request.cachedResult.resultCode, 'first');
+  assert.equal(prepare(revision, 'two').request.cachedResult.resultCode, 'second');
 });
 
 test('a retained execution cannot authorize a changed cached result in the proposed write', t => {
@@ -324,7 +378,7 @@ test('grant expiry compares the prior envelope and preserves the charged executi
         continue;
       }
       assert.equal(writer.getGrant(grantId).lifecycle, 'EXPIRED');
-      assert.equal(hashes.resultHashes - start, 1);
+      assert.equal(hashes.resultHashes, start);
       assert.deepEqual(trace.slice(-3), ['BEGIN IMMEDIATE', 'update', 'COMMIT']);
       const after = writer.getDurableLedgerSnapshot();
       assert.equal(after.ledger.revision, before.ledger.revision + 1);
@@ -933,11 +987,13 @@ test('two writers preserve 100 results across matching request IDs and one grant
       const resultCode = 'result.' + user + '.' + id;
       const encoded = encodings.records;
       const requestsBefore = encodings.requests;
+      const hashesBefore = hashes.resultHashes;
       revision = completeLive(writers[user], revision, input, resultCode);
       // Changing writers requires a fresh encoding of all prior executions.
       const historyCost = writers[user] === lastWriter ? 0 : originals.length;
       assert.equal(encodings.records - encoded, historyCost + 3);
       assert.equal(encodings.requests - requestsBefore, historyCost + 2);
+      assert.equal(hashes.resultHashes - hashesBefore, historyCost + 2);
       lastWriter = writers[user];
       originals.push({ user, request: input.request, resultCode });
       if (user === 0 && id === 49) {
