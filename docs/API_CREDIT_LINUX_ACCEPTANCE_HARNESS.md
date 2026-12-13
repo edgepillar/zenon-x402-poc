@@ -150,6 +150,25 @@ probes. One original grant, 100 distinct successful request/execution
 cross-links, exact response commitments and purchased/consumed/held/remaining
 units must match the same independent purchase and original command transcript.
 
+The clean transcript uses two batches of 50 metered requests. After the
+50th metered reply is matched, the runner leaves the next buyer command
+unwritten for at least 1,050 ms. This crosses the provider's 1,000 ms
+admission window, which permits 64 starts. The second batch and its exact
+replay leave room for the three later refusal probes. The selector keeps
+observing the processes during the pause. The grant expiry and run deadline
+remain in effect throughout, and an early buyer EOF leaves the run unknown.
+
+The parent checks the purchase expiry and the monotonic deadline after
+observer preparation and before each write of ACTIVATE, handoff and service
+commands. This includes each remaining fragment after a partial write.
+Through the first batch, both clocks must leave more than 1,050 ms for
+the mandatory pause. After that pause, the second batch and replay only
+require both windows to remain open. The check reserves no time for I/O.
+If this check refuses a write, the process outcome stays UNKNOWN and the
+parent sends no more commands. The private `serviceWindowRefusal` entry
+records the stage, bytes already sent in this frame, required pause and
+which clock limits failed.
+
 Before opening the ledger, each probe derives the expected execution
 generation from the selected provider's ledger ID, policy and capacity.
 The stored generation must match, and all 100 executions must use the
@@ -356,8 +375,8 @@ ancestors. Every payer, spending, provider intake, observer, journal and recover
 root must remain beneath this task's own scratch; operator data directories
 are refused. The four explicit FRESH database paths must be distinct and absent;
 the journal directory must be absent and the selected private observer root
-empty. Bootstrap is 1-60000 ms; one total deadline of 1-120000 ms spans
-preflight, journal initialization, provider lifetime, observer preparation, both buyer application
+empty. Bootstrap is 1-60000 ms. One total deadline greater than 1,050 ms
+and at most 120,000 ms spans preflight, journal initialization, provider lifetime, observer preparation, both buyer application
 processes, the one public-offer refusal attempt, the one fixed service-negative
 probe and the two fixed ledger probes. The separately bounded provider
 command/execution/start/close allowances do not renew this parent deadline.
