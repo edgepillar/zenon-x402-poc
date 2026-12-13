@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import {
+  admitRecordedIssuedProviderStore as admitRecorded,
   createIssuedProviderStoreOwner as create,
-  ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH,
   isIssuedProviderServiceOfferRefusal,
+  startIssuedProviderForControl as startForControl,
 } from '../src/issued-provider-store-owner.js';
+import { createServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { captureIssuedProviderOwnedConfiguration as capture } from '../src/issued-provider-owned-configuration.js';
 import { officialOutcomeCustodyDataFixture } from './official-outcome-custody.behavior.mjs';
 import { issuedProviderRecoveryDataFixture as recorded,issuedProviderRecoveryDataFlush as flush } from './issued-provider-recovery.behavior.mjs';
@@ -94,15 +96,109 @@ check('owned-provider-actual-recorded-controller-and-reference-ledger-preserve-1
 
 check('owned-provider-partial-ingress-metrics-never-substitute-for-release-proof',async()=>{const f=fixture({view(s){return s.rootClosed?F({...view(s),ingress:F({phase:'CLOSED'})}):view(s);}});await f.owner.start();await assert.rejects(f.owner.close());assert.equal(f.owner.snapshot().held,true);assert.equal(f.owner.snapshot().intakeCloseCalls+f.owner.snapshot().serviceCloseCalls,0);assert.equal(f.s.claimed,true);});
 
-function mismatchedOffer(service) {
-  return F({ [ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH]: service });
+function recordedStore(change = () => {}) {
+  const { offer, funding } = configuration().c;
+  const serviceSelection = funding.intake.selection;
+  const executionSetup = {
+    ledgerId: 'ledger.test', capacity: 100,
+    policy: { policyId: 'fixed', policyVersion: 1, maxDurationMs: 100 },
+  };
+  const selection = deep({ offer, serviceSelection, executionSetup, selectedDurationMs: 50 });
+  const snapshot = {
+    ledger: { revision: 7, state: { offers: [{ ...offer }], grants: [] } },
+    execution: { revision: 7, executionState: createServiceCreditExecutionContract(executionSetup) },
+  };
+  change(snapshot, serviceSelection);
+  deep(snapshot);
+  return ({ service, trace }) => admitRecorded(service, selection, F(reader => {
+    assert.equal(reader, service);
+    trace.push('compound-read');
+    return snapshot;
+  }));
 }
 
+check('owned-provider-recorded-service-needs-one-compound-read-before-intake', async () => {
+  const f = fixture({ service: recordedStore() });
+  const result = await startForControl(f.owner, F(() => { f.s.trace.push('check'); }));
+  assert.deepEqual(result, { status: 'LISTENING' });
+  assert.deepEqual(f.s.trace, ['check', 'claim', 'service-open', 'compound-read', 'intake-open', 'provider-open', 'start']);
+  await f.owner.close();
+  assert.equal(f.owner.snapshot().phase, 'CLOSED');
+});
+
+check('owned-provider-same-selection-preserves-exhausted-or-revoked-history', async () => {
+  for (const lifecycle of ['ACTIVE', 'REVOKED']) {
+    const f = fixture({ service: recordedStore((s, selected) => {
+      s.ledger.state.grants.push({ ...selected, activation: { ...selected }, lifecycle, availableUnits: 0 });
+    }) });
+    await f.owner.start();
+    assert.deepEqual(f.s.trace, ['claim', 'service-open', 'compound-read', 'intake-open', 'provider-open', 'start']);
+    assert.equal(f.s.operatorCalls, 0);
+    await f.owner.close();
+  }
+});
+
+check('owned-provider-foreign-grant-selection-closes-service-before-intake', async () => {
+  for (const changed of [
+    { offerId: 'another.offer' }, { offerVersion: 7 }, { holderId: 'another.holder' },
+    { capabilityCommitment: 'sha256:' + 'f'.repeat(64) },
+  ]) {
+    const f = fixture({ service: recordedStore((s, selected) => {
+      const activation = { ...selected, ...changed };
+      assert.notDeepEqual(activation, selected);
+      s.ledger.state.grants.push({ ...activation, activation });
+    }) });
+    await assert.rejects(f.owner.start(), isIssuedProviderServiceOfferRefusal);
+    await f.owner.close();
+    assert.deepEqual(f.s.trace, ['claim', 'service-open', 'compound-read', 'service-close', 'release']);
+  }
+});
+
+check('owned-provider-startup-guard-failure-precedes-store-entry-and-cannot-claim-refusal', async () => {
+  const error = new TypeError('ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH');
+  const f = fixture({ service: recordedStore() });
+  await assert.rejects(startForControl(f.owner, F(() => { throw error; })), e => e === error);
+  await assert.rejects(startForControl(f.owner, F(() => false)));
+  assert.deepEqual(f.s.trace, []);
+  await f.owner.close();
+});
+
+check('owned-provider-mixed-revisions-and-malformed-snapshots-retain-ownership', async () => {
+  for (const change of [
+    s => { s.execution.revision++; },
+    s => { s.execution.revision = s.ledger.revision = -1; },
+    s => { s.execution.executionState = null; },
+    s => { s.ledger.state.offers.push(s.ledger.state.offers[0]); },
+    s => { delete s.ledger.state.offers[0].resourceBinding; },
+    s => { delete s.ledger.state.grants; },
+    s => { s.ledger.state.grants = [null]; },
+    s => { s.ledger.state.grants = [{}, {}]; },
+    (s, selected) => { s.ledger.state.grants = [{ ...selected, activation: { ...selected, holderId: 'other' } }]; },
+  ]) {
+    const f = fixture({ service: recordedStore(change) });
+    await heldStart(f);
+    assert.deepEqual(f.s.trace, ['claim', 'service-open', 'compound-read']);
+    assert.equal(f.owner.snapshot().claimed, true);
+  }
+});
+
+check('owned-provider-missing-offer-or-changed-offer-version-never-opens-intake', async () => {
+  for (const change of [s => { s.ledger.state.offers = []; }, s => { s.ledger.state.offers[0].offerVersion++; }]) {
+    const f = fixture({ service: recordedStore(change) });
+    await assert.rejects(f.owner.start(), isIssuedProviderServiceOfferRefusal);
+    await f.owner.close();
+    assert.deepEqual(f.s.trace, ['claim', 'service-open', 'compound-read', 'service-close', 'release']);
+  }
+});
+
+// Keep the same ID and version but change another part of the offer.
+const mismatchedOffer = recordedStore(s => { s.ledger.state.offers[0].resourceBinding = 'sha256:' + 'b'.repeat(64); });
+
 check('owned-provider-offer-mismatch-closes-the-open-service-before-releasing', async () => {
-  const f = fixture({ service: ({ service }) => mismatchedOffer(service) });
+  const f = fixture({ service: mismatchedOffer });
   assert.equal(isIssuedProviderServiceOfferRefusal(new TypeError('ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH')), false);
   await assert.rejects(f.owner.start(), isIssuedProviderServiceOfferRefusal);
-  assert.deepEqual(f.s.trace, ['claim', 'service-open', 'service-close', 'release']);
+  assert.deepEqual(f.s.trace, ['claim', 'service-open', 'compound-read', 'service-close', 'release']);
   assert.equal(f.owner.snapshot().phase, 'REFUSED');
   assert.equal(f.owner.snapshot().held, false);
   assert.equal(f.owner.snapshot().claimed, false);
@@ -115,27 +211,27 @@ check('owned-provider-offer-mismatch-closes-the-open-service-before-releasing', 
 
 check('owned-provider-offer-mismatch-with-uncertain-close-keeps-the-claim', async () => {
   for (const closeService of [() => { throw Error('declared close loss'); }, () => true]) {
-    const f = fixture({ service: ({ service }) => mismatchedOffer(service), closeService });
+    const f = fixture({ service: mismatchedOffer, closeService });
     await assert.rejects(f.owner.start(), error => !isIssuedProviderServiceOfferRefusal(error));
     await assert.rejects(f.owner.close());
     assert.equal(f.owner.snapshot().held, true);
     assert.equal(f.owner.snapshot().claimed, true);
     assert.equal(f.owner.snapshot().released, false);
-    assert.deepEqual(f.s.trace, ['claim', 'service-open', 'service-close']);
+    assert.deepEqual(f.s.trace, ['claim', 'service-open', 'compound-read', 'service-close']);
   }
 });
 
 check('owned-provider-offer-mismatch-release-reentry-gets-no-second-release', async () => {
   let close;
   const f = fixture({
-    service: ({ service }) => mismatchedOffer(service),
+    service: mismatchedOffer,
     release(_state, owner) { close = owner.close(); },
   });
   await assert.rejects(f.owner.start(), error => !isIssuedProviderServiceOfferRefusal(error));
   await assert.rejects(close);
   assert.equal(f.owner.snapshot().held, true);
   assert.equal(f.owner.snapshot().releaseCalls, 1);
-  assert.deepEqual(f.s.trace, ['claim', 'service-open', 'service-close', 'release']);
+  assert.deepEqual(f.s.trace, ['claim', 'service-open', 'compound-read', 'service-close', 'release']);
 });
 
 export const createIssuedProviderStoreOwnerDataFixture=fixture;

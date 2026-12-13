@@ -1,4 +1,5 @@
 import { captureApiCreditPurchasedGrantQuery, requireApiCreditPurchasedGrantHandoff } from './api-credit-purchased-grant-handoff.js';
+import { captureApiCreditRecordedServiceResult } from './api-credit-recorded-service-result.js';
 import { captureApiCreditOriginalGrantQueryOutput } from './api-credit-original-grant-query-owner.js';
 import { captureOriginalFundingServiceHandoffRequest } from './zenon/dynamic-plasma-original-funding-service-handoff-request.js';
 import { restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
@@ -76,6 +77,7 @@ function createApplication(configuration,purchased,nonDp=false){
   let custodyActive=false,custodyUnknown=false,childCloseRequested=false,childCloseConfirmed=false;
   let childViewDepth=0,childViewUnknown=false;
   let fundingReturned=false,handoffClaimed=false,querySelection=null,queryReceipt=null,queryActive=false,queryUnknown=false,queryClosed=false,purchaseMatched=false;
+  let serviceGrantId=null;
   const opaque=new Set(),retainedFrame=F(()=>[c,childClose,prepared,retained,selected,querySelection,queryReceipt,opaque]);
   function hold(){held=true;HELD.add(retainedFrame);}
   function keep(value){opaque.add(value);try{if(safe(value))observe(value,()=>{},()=>{});}catch{}}
@@ -169,7 +171,12 @@ function createApplication(configuration,purchased,nonDp=false){
     const pins=captureApiCreditFundingGrantRecoveryProfile(selected.profileJson,F({resourceUrl:c.fundingResourceUrl,serializedCheckpoint:prepared,expectedPins:args.expectedPins})).expectedPins;
     submissionClaimed=true;
     try{read();return delegate('submitOriginalFunding',F({expectedPins:pins}),value=>{
-      if(data(value,'phase')!=='FUNDING_INTAKE_BOUND'||data(value,'fundingIntakeStatus')!=='BOUND')hold();else fundingReturned=true;return value;
+      if(data(value,'phase')!=='FUNDING_INTAKE_BOUND'||data(value,'fundingIntakeStatus')!=='BOUND')hold();
+      else {
+        if(purchased&&data(value,'transactionHash')!==selected.transactionHash)fail();
+        fundingReturned=true;
+      }
+      return value;
     });}catch{hold();fail();}
   }
   function handoff(input){
@@ -208,15 +215,31 @@ function createApplication(configuration,purchased,nonDp=false){
           requireApiCreditPurchasedGrantHandoff(querySelection,request.selectedGrantId,observation);purchaseMatched=true;
           if(closed||held||closing!==null||!invariant())fail();read();
           observe(delegate('handoffToService',request,value=>{
-            if(data(value,'phase')!=='SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED'||data(value,'selectedGrantId')!==request.selectedGrantId)fail();return value;
+            if(data(value,'phase')!=='SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED'||data(value,'selectedGrantId')!==request.selectedGrantId)fail();
+            serviceGrantId=request.selectedGrantId;return value;
           }),out.resolve,bad);
         }catch{bad();}
       },bad);
     }catch{keep(queryReceipt);bad();}
     return out.promise;
   }
+  function service(input){
+    if(!purchased)return delegate('submitOriginal',input);
+    // A matched query alone does not establish a service handoff. Reject a
+    // foreign grant before the child borrows history or starts a submission.
+    if(serviceGrantId===null||data(input,'grantId')!==serviceGrantId)fail();
+    const requestId=data(input,'requestId');
+    if(typeof requestId!=='string')fail();
+    return delegate('submitOriginal',input,value=>{
+      // A mismatch after child entry may follow an actual debit. The delegate
+      // holds the owner and never issues a second submission.
+      const result=captureApiCreditRecordedServiceResult(value);
+      if(result.grantId!==serviceGrantId||result.requestId!==requestId)fail();
+      return result;
+    });
+  }
   const out={};const work={prepareOriginalFunding:prepare,commitOriginalFunding:commit,submitOriginalFunding:submit,
-    handoffToService:handoff,submitOriginal:input=>delegate('submitOriginal',input)};
+    handoffToService:handoff,submitOriginal:service};
   for(const name of OPS)out[name]=F(function(input){return start(work[name],arguments.length,input);});
   out.inspect=F(function inspect(){
     if(arguments.length!==0)fail();

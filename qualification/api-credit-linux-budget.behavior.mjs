@@ -103,6 +103,7 @@ check('observations-do-not-publish-payment-owner-account-path-or-proof-data', as
 check('provider-units-and-payer-money-are-checked-by-their-separate-real-contracts', async () => {
   const r = await fixture(); let closed = 0;
   const ledger = readLedger(r.token, {
+    expectedExecution: r.ledger.expectedExecution,
     snapshot() { return { ledger: r.ledger.before, execution: r.ledger.execution }; },
     close() { closed++; },
   });

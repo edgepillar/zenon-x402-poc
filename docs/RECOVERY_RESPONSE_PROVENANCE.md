@@ -7,6 +7,15 @@ intent from its funding revision, challenge/payment commitments and custody
 policy, compare the serialized intent, and match the response original/intent
 digests to those exact bytes.
 
+First readback, exact replay and recorded-result recovery also rebuild the
+complete V6 response observation. They compare the original payment hash,
+network and funding URL with the funding record, validate the bounded result
+body and code, then verify the stored checksum over the canonical fields.
+The checksum uses the existing `zenon-x402:original-response-observation-v1`
+domain. Field order can change without changing the checksum. Missing fields,
+extra fields and a changed body with its old checksum all withhold the result.
+This detects inconsistent local data. It provides no proof of who wrote it.
+
 The recorded-result projection already compares the original request with the
 backend ledger and terminal execution, checks cached-result agreement, and
 keeps all payment, signing and dispatch authority false. The additional check
@@ -20,12 +29,15 @@ observed. It returns no response JSON and does not consume a local dispatch
 intent. An unknown backend returns no cache or local body. Neither outcome
 clears client reconciliation or supplies current service authority.
 
-The existing owned V6 SQL reader already validates stored records. This source
-change is a shared product output check, not evidence of a native reader
-bypass, independent provider authentication, signature validation or durable
-persistence. The SQL reader, query grammar, output schema, budgets and close
-ordering are unchanged. The shared validator returns no new authority or
-dispatchable input.
+The V6 SQL reader already validates stored records. The additional check
+applies at the product output boundary. It leaves the SQL reader, query
+grammar, output schema, budgets and close ordering unchanged. The shared
+validator returns no new authority or dispatchable input.
+
+The V6 ownership test writes a response, closes the writer and reads the
+same record through a fresh read-only owner using in-memory file and database
+ports. The product validator accepts the record with its fields reordered
+and rejects a different payment or a stale response checksum.
 
 The controls compose the actual product, pure original/intent codecs, reference
 ledger, recorded-result read owner and coordinator over declared memory SQL,

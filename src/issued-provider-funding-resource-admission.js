@@ -4,7 +4,8 @@ import { canonicalJson } from './canonical.js';
 import { decodeB64Json, validatePaymentRequired } from './x402-wire.js';
 import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-post-application-binding.js';
 import { captureIssuedFundingGrantRecoveryExpectation, captureIssuedFundingGrantRecoveryRows } from './x402-issued-funding-grant-recovery.js';
-import { prepareZenonFundingResource, captureZenonFundingResourceConfiguration } from './service-credit-zenon-funding-evidence.js';
+import { prepareZenonFundingResource, captureZenonFundingResourceConfiguration,
+  deriveZenonFundingObserverTarget } from './service-credit-zenon-funding-evidence.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply;
 const RESTORED=F(['RECORDED','JOURNAL','WITNESSED']);
@@ -31,11 +32,50 @@ export function captureIssuedProviderFundingResourceAdmission(input){
     clockEligibilityChecked:c.applicationMode==='FRESH',mayIssueFunding:false,mayActivateGrant:false,authority:'NONE'});
 }
 
+function stored(record, name) {
+  if (!record || typeof record !== 'object' || types.isProxy(record) || !Object.isFrozen(record)) fail();
+  const d = D(record, name);
+  if (!d?.enumerable || !Object.hasOwn(d, 'value')) fail();
+  return d.value;
+}
+
+// The ledger was validated independently of intake. Recompute the original
+// target with the stored authority fields: any change must still reproduce
+// the selected challenge commitment. No time, policy or observer callback.
+function matchRetainedGrant(grant, selected, binding) {
+  const activation = stored(grant, 'activation');
+  const authorityProfile = {
+    profileId: stored(activation, 'authorityProfileId'),
+    profileVersion: stored(activation, 'authorityProfileVersion'),
+    verifierVersion: stored(activation, 'verifierVersion'),
+    recordDigest: stored(activation, 'authorityRecordDigest'),
+    network: stored(activation, 'network'),
+    chainProfile: stored(activation, 'chainProfile'),
+    confirmationPolicy: stored(activation, 'confirmationPolicy'),
+  };
+  if (authorityProfile.recordDigest !== selected.authorityRecordDigest) fail();
+  let target;
+  try {
+    target = deriveZenonFundingObserverTarget({
+      offer: selected.offer, challenge: selected.challenge, resourceUrl: selected.resourceUrl,
+      payer: selected.selection.holderId, transactionHash: stored(binding, 'transactionHash'), authorityProfile,
+    });
+  } catch { fail(); }
+  // Settlement is a requirement field, not a field of the model activation.
+  for (const key of Object.keys(target)) {
+    if (key !== 'settlement' && stored(activation, key) !== target[key]) fail();
+  }
+  if (stored(activation, 'holderId') !== selected.selection.holderId) fail();
+  for (const key of ['transactionId', 'totalUnits', 'expiresAt']) {
+    if (stored(grant, key) !== target[key]) fail();
+  }
+}
+
 /** Rebind the same original persisted challenge and raw authority record before
  * a restored provider is constructed. Independent history pins and two exact
  * bound-row reads remain mandatory. This never refreshes terms or repairs rows. */
-export function admitRetainedIssuedProviderFundingResource(input,expectation,authorityRecord,readRows){
-  if(arguments.length!==4||typeof authorityRecord!=='string'||!authorityRecord.length||Buffer.byteLength(authorityRecord)>65536
+export function admitRetainedIssuedProviderFundingResource(input,expectation,authorityRecord,readRows,recordedGrant){
+  if(arguments.length!==5||typeof authorityRecord!=='string'||!authorityRecord.length||Buffer.byteLength(authorityRecord)>65536
       ||typeof readRows!=='function'||types.isProxy(readRows)||!Object.isFrozen(readRows))fail();
   if(input===null||typeof input!=='object'||types.isProxy(input))fail();
   const mode=D(input,'applicationMode');if(!mode||!Object.hasOwn(mode,'value')||!RESTORED.includes(mode.value))fail();
@@ -48,6 +88,7 @@ export function admitRetainedIssuedProviderFundingResource(input,expectation,aut
   const required=decodeB64Json(issue.frame?.paymentRequiredHeader,{maxEncodedBytes:5464,maxDecodedBytes:4096});
   validatePaymentRequired(required);
   if(canonicalJson(required)!==canonicalJson(selected.challenge.paymentRequired))fail();
+  if (recordedGrant !== null) matchRetainedGrant(recordedGrant, selected, first.row.binding);
   const last=captureIssuedFundingGrantRecoveryRows(A(readRows,undefined,[]),selected.selection,selected.resourceUrl,expected);
   if(last.rowJson!==first.rowJson)fail();
   return F({applicationMode:selected.applicationMode,rowJson:first.rowJson,boundRowDigest:expected.boundRowDigest,

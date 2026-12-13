@@ -163,12 +163,15 @@ Previously this entry omitted initialization, although the real HTTP session
 requires it when admitting the grant. An initialization error or lost result is
 HELD; there is no retry, rollback, file replacement or implicit adoption.
 
-RECORDED/JOURNAL/WITNESSED only read the existing execution contract and compare
-ledger, policy, capacity and original generation identity. They never receive an
-initializer port, reset units/executions or reopen a sealed generation. This
-check provides no grant, dispatch or recovery authority. Actual store ownership,
-HTTP session admission and original recovery rules remain in their existing
-owners. The SQLite methods and their transaction contracts are unchanged.
+RECORDED, JOURNAL and WITNESSED use one `getDurableLedgerSnapshot()` read
+after the store's separate open validation. The provider compares the entire
+selected offer and checks the execution ledger, policy, capacity, generation
+and receipt history at that same revision. The snapshot describes the read
+transaction only. It does not exclude later writes by another process.
+
+These modes receive no initializer port. They preserve units, executions and
+sealed generations. Grant admission, dispatch and recovery remain separate.
+The SQLite methods and their transaction contracts are unchanged.
 
 The new setup owner and configuration seams are tested with declared memory
 ports. Actual SQL initialization/readback, Linux startup, the native 100-call
@@ -188,9 +191,16 @@ All top-level fields are required:
   databasePath/allowedRoot, ledgerDomain and maxChallenges. Database paths are
   canonical absolute direct children. Admission reserves the service database
   and its SQLite companions, plus the intake database and every sibling starting
-  with its filename followed by a hyphen. The process-local owner checks these
-  same names against other active providers before either store opens. Actual
-  native owners repeat path, private ownership and format admission.
+  with its filename followed by a hyphen. The observer root, journal directory
+  and selected witness directory must stay clear of those names. For example,
+  an intake database named `funding` cannot share its parent with the observer.
+  Its reserved `funding-` prefix would include the observer created during
+  funding. The check covers the derived `funding-observer-<64 lowercase hex>.sqlite`
+  names and their hyphen-prefixed companions before a transaction is selected.
+  The process-local owner also checks each provider's two owned stores against
+  the other provider's stores and observer names before opening either store.
+  This comparison does not grant exclusive ownership of an observer directory.
+  Native owners repeat path, private ownership and format admission.
 - `offer` is the existing complete model-v1 fixed offer. `funding` contains the
   public authorityRecord, complete five-field fixed terms, observerRoot,
   observerCatchUp, exact offer/holder/capability selection, resourceUrl,
@@ -258,10 +268,19 @@ execution's selected duration, request format and unit charge. For each
 success it derives the expected receipt from that execution ID and compares
 the commitment of the expected status, content type and result code with
 the stored commitment.
+The store independently checks that the cached result matches that commitment.
+The provider never invokes the executor to validate history. Pending requests,
+requests that expired before invocation and unknown outcomes retain their
+original classifications.
 
-A mismatch refuses startup before intake opens. This check uses the existing
-execution snapshot. It does not establish that every grant or cached response
-matches the payment. The 100-call readback test uses memory only.
+If the offer is missing, differs from the original, or the recorded receipts
+disagree with this product, the provider closes the service store before
+opening intake. Only a confirmed close and release allow `INPUT_REFUSED`
+(exit 1). A failed read, inconsistent revisions, a malformed execution contract
+or an uncertain close leave the owner `HELD` (exit 4). Neither path emits
+`LISTENING` or accepts commands. Memory-backed tests cover both close outcomes
+with a 100-request history and a mismatched receipt whose cache commitment
+matches the stored bytes. Native startup and release still need separate evidence.
 
 This is a deterministic receipt API source candidate, with no external business
 effect or provider signature. It is not evidence that a production API product

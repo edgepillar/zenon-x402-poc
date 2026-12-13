@@ -2457,8 +2457,8 @@
     },
     {
       "path": "src/api-credit-funding-grant-recovery-application.js",
-      "bytes": 19556,
-      "sha256": "3689859e42a4c21178e871b4ceeb924aa62c6af36039c3d615e90964fa34770c",
+      "bytes": 20595,
+      "sha256": "fb50bbc104335bd035a46d178a82ea40c49ab36481ff50412a7262d2862b8945",
       "format": "module"
     },
     {
@@ -2493,8 +2493,8 @@
     },
     {
       "path": "src/api-credit-operator-bootstrap.js",
-      "bytes": 10200,
-      "sha256": "54c7c35cea82a46a8b593e07cf120bbc84301a16ae796a0b7d88c0266cba69ff",
+      "bytes": 10992,
+      "sha256": "28dc4f84611c37f4a5cef2356fc871da41bafe0eb994a9bb0a0f683580582baa",
       "format": "module"
     },
     {
@@ -2721,8 +2721,8 @@
     },
     {
       "path": "src/original-funding-spending-sqlite-store.js",
-      "bytes": 17988,
-      "sha256": "a6cc2356f1bdbcdeb54ffd236468dc3aec0b13df66abbfb0d447ce65ae929075",
+      "bytes": 22638,
+      "sha256": "f70a276791284ae470c87924d441d034c3b7640d3de662eaa454c9b5e272b905",
       "format": "module"
     },
     {
@@ -2769,8 +2769,8 @@
     },
     {
       "path": "src/service-credit-custodied-http-client.js",
-      "bytes": 12646,
-      "sha256": "35997f41c9a5162fe29ed56776181a1691c0a0a69c7dbdfe8b61785af3998145",
+      "bytes": 12874,
+      "sha256": "d729046f4c913dfdb3891a64a6a389839520cd493a3bb6fe79a775417791e6d2",
       "format": "module"
     },
     {
@@ -2787,8 +2787,8 @@
     },
     {
       "path": "src/service-credit-custodied-request-owner.js",
-      "bytes": 55232,
-      "sha256": "4845ae137713b0c02db6e1bdeab6c1e2ba4c5b921480728c04a0047cd87edd2e",
+      "bytes": 62715,
+      "sha256": "c1b9e4b48f903d6eb9d0d5ce5a8c0082a6914cc9021e027c59da443f5bab17ea",
       "format": "module"
     },
     {
@@ -2799,8 +2799,8 @@
     },
     {
       "path": "src/service-credit-custodied-sqlite-http-client.js",
-      "bytes": 26841,
-      "sha256": "0c851994e5aaf10d2d1d3a64a29818018272b5c956ceefb970c226c2e7553790",
+      "bytes": 27002,
+      "sha256": "9b09df98b0918306af9e6ebc9c503c466489d62ddb0e5fe538fa10a14509c415",
       "format": "module"
     },
     {
@@ -2819,6 +2819,12 @@
       "path": "src/service-credit-execution-contract.js",
       "bytes": 32701,
       "sha256": "b7617c8c5006ba820cbaf41e05308974345253410d6de995db132d3814da23bd",
+      "format": "module"
+    },
+    {
+      "path": "src/service-credit-execution-receipt.js",
+      "bytes": 1496,
+      "sha256": "3985b83d9eb0ed1c581cc87e8ffab311110a6f2b6c79efb65b1352e71099c5be",
       "format": "module"
     },
     {
@@ -2895,8 +2901,8 @@
     },
     {
       "path": "src/service-credit-original-request-custody-contract.js",
-      "bytes": 15152,
-      "sha256": "192fff9e01bf421fb6d3e317aff2028a3f48f4eb022ecc50f9ca2692cde8d7f4",
+      "bytes": 15976,
+      "sha256": "524a3f47e3ab8f8401e4eaacf4420c281f9fee3365d11c800119cf081d053350",
       "format": "module"
     },
     {
@@ -2919,20 +2925,20 @@
     },
     {
       "path": "src/service-credit-recovery-inspect-cli.js",
-      "bytes": 16874,
-      "sha256": "05711f05197668d842286633acb9b632ace0db40c13c510e097231b0ce6435d4",
+      "bytes": 17133,
+      "sha256": "233af44374bb05cb21bf25bb95a35ef90b25ef60cf2fc920c9bd2fab8377c32f",
       "format": "module"
     },
     {
       "path": "src/service-credit-recovery-inspection-owner.js",
-      "bytes": 13353,
-      "sha256": "b1433531d1a795a2b7ac8a2ba6151f64902c2e84e0007eedd41aac45a1be66ac",
+      "bytes": 19563,
+      "sha256": "c92236a219b3d7852213f7a9562e71eef309d186dae587cce875405da6692313",
       "format": "module"
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 95274,
-      "sha256": "deecb71cb4d00e5ebf726157dac16a8f7f36de6e87cf5fb74486e893e4230ec4",
+      "bytes": 106093,
+      "sha256": "b77b770638ba47ff3ba3dc22475e453192b7c8eda4eb998924f9bbe46d7d189d",
       "format": "module"
     },
     {
@@ -2961,8 +2967,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js",
-      "bytes": 95954,
-      "sha256": "989927ea4195829526d418cbd369e2d038468600e6f0d4e2154cb9b45d6249d4",
+      "bytes": 110824,
+      "sha256": "f2f01110c1149c7cf8d718828de8de6e00bf3d2e6e9751323058747b158c18cc",
       "format": "module"
     },
     {
@@ -3447,8 +3453,8 @@
     },
     {
       "path": "src/zenon/sdk105-api-credit-application-lifecycle.js",
-      "bytes": 7045,
-      "sha256": "e71d3bbadeb9810c155d86d521517ff0b362dc23ac0a0064d95583830a2e88b2",
+      "bytes": 7886,
+      "sha256": "acbf7bba3392c95f1de231693eaedc1f54cf125897e16856896ed2d3caab1a1c",
       "format": "module"
     },
     {

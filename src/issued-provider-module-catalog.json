@@ -2511,8 +2511,8 @@
     },
     {
       "path": "src/issued-provider-chain-selection.js",
-      "bytes": 3561,
-      "sha256": "271435d2a6a58bb1d764e546a7ea0d51a902b07c8a42f55e6362594b05169450",
+      "bytes": 4145,
+      "sha256": "892ee6f3db1f06d44c1d2d300f97dea69c0c2defaa1b83f477bce08cee805398",
       "format": "module"
     },
     {
@@ -2535,8 +2535,8 @@
     },
     {
       "path": "src/issued-provider-database-paths.js",
-      "bytes": 1002,
-      "sha256": "ed64677be5b01c4bc579f13611b7c2e630d2fc930fbabd9fc6fb977924b56d42",
+      "bytes": 2239,
+      "sha256": "9cc7b44ccbbf5a168a9202ac491d4b89a05a381a23f5db96e71e0ed4695312a3",
       "format": "module"
     },
     {
@@ -2547,8 +2547,8 @@
     },
     {
       "path": "src/issued-provider-funding-resource-admission.js",
-      "bytes": 4690,
-      "sha256": "d07adb3426645893d1cc6cbf8e0948d31daf70e5c0e90768637579c8375450f8",
+      "bytes": 6659,
+      "sha256": "96b738a66ae9ebf0b0785b3f7e440a84d7c3fcb8ff4156bddbf21eaaa6376386",
       "format": "module"
     },
     {
@@ -2559,8 +2559,8 @@
     },
     {
       "path": "src/issued-provider-native-funding-roles.js",
-      "bytes": 5947,
-      "sha256": "6a7133c9fa8d5245e99321636cc891fef9c43b695d0e8561a0edf4da57d78e09",
+      "bytes": 5952,
+      "sha256": "9c3aa50aca51379822c27ec83d16da27f9e43ff8f1f715aa36ab7ecb0fb63ae5",
       "format": "module"
     },
     {
@@ -2571,8 +2571,8 @@
     },
     {
       "path": "src/issued-provider-native-operator.js",
-      "bytes": 15914,
-      "sha256": "c240ca5ad750f1f409bd5249eab31cc64d8f17def1664e076e13cea1e880bcd6",
+      "bytes": 15752,
+      "sha256": "23a4ebb8bbd50a26633de2baae02defebc27638ba66560d85d89c77abd547f24",
       "format": "module"
     },
     {
@@ -2583,8 +2583,8 @@
     },
     {
       "path": "src/issued-provider-operator-bootstrap.js",
-      "bytes": 13181,
-      "sha256": "f009d6fa398bdd08e5ba5abb3bdd7bab1ddc37acb8255d7a3203261de7c9d644",
+      "bytes": 13376,
+      "sha256": "0f41fa60f9609ebc8ae950b61982ba62810cb27c8aa1add781dc587c79d31272",
       "format": "module"
     },
     {
@@ -2601,8 +2601,8 @@
     },
     {
       "path": "src/issued-provider-owned-configuration.js",
-      "bytes": 8596,
-      "sha256": "266ed11b078879ad13814fb3847c4a0a9ce4e981d614408bc7a3533fbb579416",
+      "bytes": 8612,
+      "sha256": "d92fdabd6fcd1ebbe89583990db3a984b0017f083a551c7ae668924a9ff58189",
       "format": "module"
     },
     {
@@ -2619,8 +2619,8 @@
     },
     {
       "path": "src/issued-provider-store-owner.js",
-      "bytes": 11752,
-      "sha256": "396edf46b37ac19e8b5ad0fa16aaeb3d35f40b8d144cf7f4c4f5e2c8ab4cadae",
+      "bytes": 14878,
+      "sha256": "61ec0e59dac351521b4506cf939f72d07fb0f99da924be80b7be13ab4b831581",
       "format": "module"
     },
     {
@@ -2829,8 +2829,8 @@
     },
     {
       "path": "src/service-credit-original-request-custody-contract.js",
-      "bytes": 15152,
-      "sha256": "192fff9e01bf421fb6d3e317aff2028a3f48f4eb022ecc50f9ca2692cde8d7f4",
+      "bytes": 15976,
+      "sha256": "524a3f47e3ab8f8401e4eaacf4420c281f9fee3365d11c800119cf081d053350",
       "format": "module"
     },
     {
@@ -2841,8 +2841,8 @@
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 95274,
-      "sha256": "deecb71cb4d00e5ebf726157dac16a8f7f36de6e87cf5fb74486e893e4230ec4",
+      "bytes": 106093,
+      "sha256": "b77b770638ba47ff3ba3dc22475e453192b7c8eda4eb998924f9bbe46d7d189d",
       "format": "module"
     },
     {
@@ -2949,8 +2949,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-owned-native-application.js",
-      "bytes": 7821,
-      "sha256": "4dcb04ea382ca5ed0da297b0ce1eae231784e401efb34da591e73b8c7409f32c",
+      "bytes": 7995,
+      "sha256": "aa19c94edd6ed896d2b870c73e0916aa4f72de4a01a97abb422ef22b6def4ba1",
       "format": "module"
     },
     {

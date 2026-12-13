@@ -4,13 +4,14 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
+import { createServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { decodeIssuedProviderJournalSetup } from '../src/issued-provider-journal-setup.js';
 import { decodeIssuedProviderControlCommand } from '../src/issued-provider-operator-control.js';
-import { inspectOfficialFundingPostCustodyRecord } from '../src/official-funding-post-custody-record.js';
+import { captureOfficialFundingPostCustodyContext, requireOfficialFundingPostCustodyContext } from '../src/official-funding-post-custody-record.js';
 import { captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest } from '../src/service-credit-original-grant-http-binding.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
-import { decodeB64Json } from '../src/x402-wire.js';
+import { decodeB64Json, MAX_X402_HEADER_ENCODED_BYTES } from '../src/x402-wire.js';
 import { captureApiCreditSignerAcceptanceSelection } from './api-credit-linux-signer-contract.mjs';
 
 const F=Object.freeze,STATES=new WeakMap();
@@ -95,6 +96,10 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     const commands=c.commands.trimEnd().split('\n').map(JSON.parse);
     if (!providerWireFits(commands, origin, provider.transport.limits)) fail();
     stage='PROVIDER_LEDGER';
+    // The product's generation ID commits to the ledger ID, policy and capacity.
+    // The per-request duration is selected separately from the policy maximum.
+    const { generation } = createServiceCreditExecutionContract(provider.executionSetup);
+    const expectedExecution = F({ generationId: generation.generationId, selectedDurationMs: provider.service.selectedDurationMs });
     const limits={};for(const name of ['busyTimeoutMs','maxStateBytes','maxOffers','maxGrants','maxRequests'])limits[name]=provider.serviceStore[name];
     same({databasePath:provider.serviceStore.databasePath,limits},ledger.backendOptions);
     if(provider.serviceStore.allowedRoot!==ledger.allowedRoot||provider.intakeStore.databasePath===run.configuration.storeOptions.databasePath
@@ -111,8 +116,18 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     const { serializedCheckpoint, expectedPins } = commands[3].input.originalPayment;
     const checkpoint = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
     const requirements = decodeB64Json(checkpoint.originalBytes.paymentRequirements, { maxDecodedBytes: 4096, maxEncodedBytes: 5464 });
-    const intake = F({ options: provider.intakeStore, selection: canonicalJson(provider.funding.selection),
-      resourceUrl: provider.funding.resourceUrl, issuedHeader: Buffer.from(canonicalJson(requirements)).toString('base64'), checkpoint });
+    stage='PROVIDER_INTAKE';
+    const issuedFrame = { status: 402, body: 'Payment Required',
+      paymentRequiredHeader: Buffer.from(canonicalJson(requirements)).toString('base64') };
+    const custody = captureOfficialFundingPostCustodyContext({ issuedFrame, resourceUrl: provider.funding.resourceUrl,
+      serviceSelection: provider.funding.selection, maximumPendingReconciliations: provider.funding.maxPendingReconciliations });
+    const bound = F({ status: 'BOUND', transactionHash: hashValue,
+      observerRecordKey: activation.argument.recordKey, observerFileName: activation.argument.observerFileName });
+    const payment = decodeB64Json(checkpoint.originalBytes.paymentPayload, { maxDecodedBytes: 4096, maxEncodedBytes: 5464 });
+    const receipt = canonicalJson({ success: true, payer: provider.funding.selection.holderId,
+      transaction: checkpoint.binding.paymentHash, network: requirements.accepts[0].network });
+    const intake = F({ options: provider.intakeStore, authorityRecord: provider.funding.authorityRecord,
+      custody, bound, checkpoint, receipt, payment: canonicalJson(payment), requirement: canonicalJson(requirements.accepts[0]) });
     const plan=F({
       journalReply:line({providerJournalSetupResultVersion:1,status:'INITIALIZED',exitCode:0,records:0,revision:0,authority:'NONE',physicalRelease:'NOT_ESTABLISHED',nativeAcceptance:'NOT_ESTABLISHED'}),
       startupReply:reply('startup','START',{status:'LISTENING'}),
@@ -133,7 +148,7 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       buyerReadRoutesIsolation:'NOT_ESTABLISHED',nativeFixtureAcceptance:'NOT_ESTABLISHED',
       selectedBuyerReadProfile:run.operatorBootstrapVersion===3?'LOOPBACK_QUALIFICATION_V1':'PUBLIC_PINNED_READS',
       buyerPublicReadFallback:false,publicReadRoutePolicyChanged:false});
-    const token=F({providerAcceptanceVersion:1,summary});STATES.set(token,{plan,signer,intake,intakeReadEntered:false});return token;
+    const token=F({providerAcceptanceVersion:1,summary});STATES.set(token,{plan,signer,intake,expectedExecution,intakeReadEntered:false});return token;
   }catch{fail(stage);}
 }
 export function apiCreditProviderAcceptancePlan(token){if(arguments.length!==1)fail();return state(token).plan;}
@@ -144,7 +159,29 @@ export function captureApiCreditProviderLedgerProbeEnvelope(input) {
   const { version, maximumOpenMs, selection } = fields(input, ['version', 'maximumOpenMs', 'selection']);
   if (version !== 1 || !Number.isSafeInteger(maximumOpenMs) || maximumOpenMs < 1 || maximumOpenMs > 120000) fail();
   const provider = captureApiCreditProviderAcceptanceSelection(selection);
-  return F({ maximumOpenMs, provider, selection: apiCreditProviderAcceptanceSignerSelection(provider) });
+  return F({ maximumOpenMs, provider, selection: apiCreditProviderAcceptanceSignerSelection(provider),
+    expectedExecution: state(provider).expectedExecution });
+}
+
+function requireFirstSettlement(outcome, intake) {
+  const record = requireOfficialFundingPostCustodyContext(outcome, intake.custody);
+  // The custody reader unwraps expired funding to its original SETTLED record.
+  // Clean G1 admits only the original bytes and never issues a RESUME command.
+  if (canonicalJson(record) !== outcome || record.phase !== 'SETTLED' || record.observations !== 0
+      || record.boundJson !== canonicalJson(intake.bound)
+      || record.transactionHash !== intake.checkpoint.binding.paymentHash
+      || record.originalHeader !== intake.checkpoint.originalBytes.paymentPayload) fail('INTAKE');
+  // Core 2.23 echoes the upfront result alongside its encoded response.
+  const { type, settlement } = fields(JSON.parse(record.outcomeJson).official, ['type', 'settlement']);
+  const { headers, requirements, ...receipt } = settlement;
+  const encoded = fields(headers, ['PAYMENT-RESPONSE'])['PAYMENT-RESPONSE'];
+  const wire = decodeB64Json(encoded, {
+    maxDecodedBytes: MAX_X402_HEADER_ENCODED_BYTES, maxEncodedBytes: MAX_X402_HEADER_ENCODED_BYTES,
+  });
+  if (type !== 'settled' || canonicalJson(requirements) !== intake.requirement
+      || canonicalJson(receipt) !== intake.receipt || canonicalJson(wire) !== intake.receipt
+      || Buffer.from(JSON.stringify(wire)).toString('base64') !== encoded) fail('INTAKE');
+  return record;
 }
 
 /** Project the independently selected original after the fixed intake reader closes. */
@@ -159,14 +196,16 @@ export function readApiCreditProviderAcceptanceIntake(token, readSnapshot) {
   if (!Array.isArray(rows) || types.isProxy(rows) || rows.length !== 1 || Reflect.ownKeys(rows).length !== 2) fail('INTAKE');
   const row = Object.getOwnPropertyDescriptor(rows, '0')?.value;
   const boundRowDigest = issuedFundingGrantBoundRowDigest(row);
-  const record = inspectOfficialFundingPostCustodyRecord(outcome);
-  const { checkpoint } = intake;
-  if (row.status !== 'BOUND' || record.phase !== 'SETTLED'
-      || row.issue.resourceUrl !== intake.resourceUrl || canonicalJson(row.issue.selection) !== intake.selection
-      || row.binding?.transactionHash !== checkpoint.binding.paymentHash
-      || row.issue.frame.paymentRequiredHeader !== intake.issuedHeader
-      || record.transactionHash !== checkpoint.binding.paymentHash
-      || record.originalHeader !== checkpoint.originalBytes.paymentPayload) fail('INTAKE');
+  const { checkpoint, custody, bound } = intake;
+  let record;
+  try { record = requireFirstSettlement(outcome, intake); }
+  catch { fail('INTAKE'); }
+  if (row.status !== bound.status || row.binding?.transactionHash !== bound.transactionHash
+      || row.binding.observerRecordKey !== bound.observerRecordKey || row.binding.observerFileName !== bound.observerFileName
+      || canonicalJson(row.binding.publication?.paymentPayload) !== intake.payment
+      || row.issue?.authorityRecord !== intake.authorityRecord || row.issue.resourceUrl !== custody.resourceUrl
+      || canonicalJson(row.issue.selection) !== custody.serviceSelectionJson
+      || canonicalJson(row.issue.frame) !== custody.issuedFrameJson) fail('INTAKE');
   return F({ status: 'PROVIDER_ORIGINAL_INTAKE_MATCHED', originals: 1,
     transactionHash: row.binding.transactionHash, boundRowDigest,
     officialRecordSha256: hash(outcome), officialPhase: record.phase,

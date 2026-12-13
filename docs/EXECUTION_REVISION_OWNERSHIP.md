@@ -105,6 +105,12 @@ Native cross-process and full OWNER_FENCING acceptance remain OPEN.
 The DATA entry uses the actual revision controller and pure SQL claim selector
 with declared synchronous memory CAS ports. Credit-model composition uses the
 real in-memory ledger. Neither supplies actual SQLite or native-owner evidence.
+The in-memory store tests overlap two holders using the same request ID on
+separate grants. The second holder must explicitly retry after the first
+finishes. Each grant then has one debit and replays its own result. The
+sealed and full cases check that fresh work attempts no writer reservation
+and leaves both balances intact.
+
 The reserved-writer and final deadline tests in
 `test/service-credit-durable-execution-owner.test.js` require real SQLite.
 They cover replay after reopen, refusal of fresh work at capacity and expiry

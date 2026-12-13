@@ -303,6 +303,15 @@ acceptance and does not expand history or payment authority.
 
 ## Recorded execution identity binding
 
+Before returning a cached success, the buyer recomputes the V1 request
+digest from the retained request, recorded offer ID, offer version and
+charged units. The charge must be a positive safe integer within the
+original ceiling. The request ID is compared separately because the digest
+covers the terms shared by requests. The reader never asks for a new price.
+Success also requires the durable `MAY_HAVE_STARTED` fence and no refusal or
+uncertainty reason. These checks apply even if the local response is missing.
+The ledger remains responsible for verifying the grant's offer and balance.
+
 The existing `--recorded-result-fd` projection releases a cached result only when the ledger request and execution request identify the same retained original. Both records must match the original model version, grant and request IDs, method, route, body digest, content type and cost ceiling. The execution request commitment and charged cost must also match the ledger row. These comparisons precede cache and local-response projection. Missing, foreign, accessor or proxy execution request data withholds the result.
 
 The existing success classification, ledger/cache agreement, exact checkpoint witnesses, no-authority output and payer-before-backend close ordering remain. An unknown backend still yields no cache or response. No query retry, new debit, execution, payment, signing or grant authority is added. The SQL snapshot reader, backend reader, combined read core and pure execution-contract implementation are unchanged. This projection compares their request fields; it does not independently authenticate execution IDs, generations, SQL checksums or provider funding.
@@ -327,7 +336,9 @@ Qualification used three serialized successful tasks with 4, 9 and 16 commands u
 
 Keyless bootstrap now checks command count and line/input/output byte budgets against conservative lower bounds for four funding-stage commands, 100 distinct service calls, one exact replay and close: 106 consumed commands and 105 result frames. The selected challenge header and service URL contribute their actual encoded lengths. The current command/result codecs calculate the wire lengths; framing LF counts toward aggregate input/output but not the line-body limit. Close consumes a command without returning a close result frame.
 
-The calculation uses empty checkpoint/pin/proof strings and one-character identifiers only to underestimate lengths. It returns numbers and booleans, never those arithmetic frames, a proof, a credential or a dispatchable command plan. The floor is a necessary bound, not a promise that every larger configuration can finish the scenario. Real checkpoint/query/proof/result data and unique IDs consume more bytes; ordinary limits can still refuse work at runtime. No configured limit is padded, raised or defaulted differently.
+The calculation includes the 70-character purchased grant ID in the handoff, service commands and recorded results. All 101 service commands include the escaped original request and the minimum authorization header width, including the prefix and unpadded base64url expansion. The replay uses the local recorded result but still consumes a full input frame.
+
+The calculation uses empty checkpoint and pin placeholders, one-character command and request IDs, and the shortest nonempty metadata strings. It returns only numbers and booleans. Actual checkpoint, query, proof and result data and distinct IDs can require more space. Passing the floor cannot guarantee completion. The operator leaves configured limits and defaults unchanged.
 
 A shortfall is rejected before the prepared credential state is published and before credential/key/session acquisition. Existing RUN package preflight remains separate. Generic small command selections, the actual codecs/channel/session, signer, spending policy and native launch bindings are unchanged. Rejection does not begin preparation, signing, funding or service work. It does not relax UNKNOWN, original-only recovery or close behavior.
 

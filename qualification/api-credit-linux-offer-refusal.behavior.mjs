@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
+import { captureOriginalFundingSpendingFileProfile } from '../src/original-funding-spending-file-profile.js';
 import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x402-wire.js';
 import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
@@ -24,15 +25,16 @@ async function fixture(){
   run.operatorBootstrapVersion=3;run.productProfileVersion=3;run.loopbackRead={profile:'LOOPBACK_QUALIFICATION_V1',port:4444};
   const endpoint=path=>({route:{hostname:'localhost',ipv4Address:'127.0.0.1',path},timeoutMs:200,closeGraceMs:100});
   run.configuration.fundingOptions.readSessionOptions={endpoints:[endpoint('/rpc/first'),endpoint('/rpc/second')],accountEndpoint:endpoint('/rpc/account')};
-  const selected={...input,runProfile:canonicalJson(run),negativeProfile:canonicalJson({negativeAcceptanceVersion:1,foreignGrantId:'acceptance.foreign',changedRequestId:'acceptance.tampered',changedMaxCostUnits:request.maxCostUnits+1}),
+  saved={...input,runProfile:canonicalJson(run),negativeProfile:canonicalJson({negativeAcceptanceVersion:1,foreignGrantId:'acceptance.foreign',changedRequestId:'acceptance.tampered',changedMaxCostUnits:request.maxCostUnits+1}),
    offerRefusalProfile:canonicalJson({offerRefusalVersion:1,offerVersion:JSON.parse(run.purchaseExpectationJson).offer.offerVersion+1})};
-  saved = selected;
  }
  return {...saved};
 }
 function edit(input,name,fn){const value=JSON.parse(input[name]);fn(value);input[name]=canonicalJson(value);}
 check('linux-offer-refusal-retains-the-whole-v6-and-existing-original-transcript',async()=>{
  const input=await fixture(),t=capture(input);assert.equal(t.summary.version,7);assert.equal(negative(t).summary.version,6);assert.equal(t.summary.negativeSelectionDigest,negative(t).summary.selectionDigest);
+ const spending=captureOriginalFundingSpendingFileProfile(JSON.parse(input.runProfile).spendingFile);
+ assert.equal(t.summary.spendingRequiredFreeBytes,spending.requiredFreeBytes);
  assert.equal(t.summary.commandFrames,106);assert.equal(t.summary.distinctRequests,100);assert.equal(t.summary.exactReplays,1);assert.equal(t.summary.negativeServiceRequests,3);assert.equal(Object.keys(t.summary.inputPins).length,12);
 });
 check('linux-offer-refusal-changes-only-the-preselected-public-purchase-offer-version',async()=>{
@@ -62,7 +64,8 @@ check('linux-offer-refusal-does-not-adopt-or-repair-an-invalid-positive-purchase
 });
 check('linux-offer-refusal-retains-the-same-signer-ledger-and-provider-selection-digests',async()=>{
  const t=capture(await fixture()),n=negative(t);
- for(const key of ['ledgerSelectionDigest','signerSelectionDigest','budgetSelectionDigest','providerSelectionDigest']){
+ for(const key of ['ledgerSelectionDigest','signerSelectionDigest','budgetSelectionDigest','providerSelectionDigest',
+   'expectedGrantQueryRecordSha256','expectedSignerHistoryDigest']){
   assert.match(t.summary[key],/^[a-f0-9]{64}$/u);
   assert.equal(t.summary[key],n.summary[key]);
  }
@@ -253,6 +256,9 @@ check('linux-clean-provider-keeps-polling-the-selected-hash-until-inclusion', as
 
 check('linux-owned-rpc-keeps-the-transcript-closed-after-its-last-declared-reply', async () => {
  const { selected } = await rpcSelectionFixture();
+ const tokenStandard = 'zts1synthetic';
+ selected.transcript['/'].push({ method: 'embedded.token.getByZts', params: [tokenStandard],
+  result: { tokenStandard } });
  const text = canonicalJson(selected);
  const rpc = createApiCreditLinuxRpcFixture(text, createHash('sha256').update(text).digest('hex'));
  for (const [route, steps] of Object.entries(selected.transcript)) {

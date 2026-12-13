@@ -77,8 +77,8 @@ An actual observer run with selected trust inputs remains open.
 
 ## Managed local bundle
 
-The local observer is an optional qualification tool. Neither the payment
-application nor the Linux acceptance runner selects it automatically.
+The local observer is an optional qualification tool. The payment
+application and the ordinary Linux acceptance mode do not select it.
 To observe an existing commitment, use
 `observeFundingSpvCommitmentFromLocalBundle(input, configuration)` on Linux
 or macOS from an approved foreground task. Before starting the task's
@@ -176,3 +176,13 @@ at the commitment height.
   SHA-256 of the exact stdin document including the terminating newline.
   The caller must compare the returned digest with its original input for
   that invocation before using the observation.
+
+### Linux acceptance
+
+The [retained funding variant](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#clean-acceptance-with-retained-funding-spv)
+requires a version 11 manifest with a pinned `fundingSpv` selection. Before
+starting the observer, the runner compares the original transaction hash
+and the commitment Momentum height and hash with the provider attestation.
+It passes the remaining observation budget as `maximumOpenMs` and checks
+the exact version 2 receipt, including the input digest. A matching receipt
+does not authorize grant activation.

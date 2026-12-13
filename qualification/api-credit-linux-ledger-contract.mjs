@@ -85,14 +85,22 @@ export function apiCreditLedgerProbeOptions(token) {
   if (arguments.length !== 1) fail(); return state(token).options;
 }
 
-/** Compare retained or declared snapshots with matching bracketing reads. */
-export function verifyApiCreditAcceptanceLedger(token, beforeText, executionText, afterText) {
-  if (arguments.length !== 4) fail();
-  if (beforeText !== afterText) fail('SNAPSHOT_INPUT');
-  return verifyLedgerSnapshot(token, beforeText, executionText);
+function captureExecutionExpectation(value) {
+  const selected = record(value, ['generationId', 'selectedDurationMs']);
+  if (typeof selected.generationId !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(selected.generationId)
+      || !Number.isSafeInteger(selected.selectedDurationMs) || selected.selectedDurationMs < 1
+      || selected.selectedDurationMs > 60000) fail('EXECUTION_SELECTION');
+  return F(selected);
 }
 
-function verifyLedgerSnapshot(token, ledgerText, executionText) {
+/** Compare retained or declared snapshots with matching bracketing reads. */
+export function verifyApiCreditAcceptanceLedger(token, beforeText, executionText, afterText, expectedExecution) {
+  if (arguments.length !== 5) fail();
+  if (beforeText !== afterText) fail('SNAPSHOT_INPUT');
+  return verifyLedgerSnapshot(token, beforeText, executionText, captureExecutionExpectation(expectedExecution));
+}
+
+function verifyLedgerSnapshot(token, ledgerText, executionText, expectedExecution) {
   let stage = 'SNAPSHOT_INPUT';
   try {
     const s = state(token), envelope = record(json(ledgerText), ['schemaVersion', 'revision', 'state', 'checksum']);
@@ -106,6 +114,9 @@ function verifyLedgerSnapshot(token, ledgerText, executionText) {
     stage = 'EXECUTION_HYDRATION';
     const ledger = envelope.state, execution = hydrateServiceCreditExecutionContract(durable.executionState);
     same(execution, durable.executionState);
+    stage = 'EXECUTION_SELECTION';
+    if (execution.generation.generationId !== expectedExecution.generationId
+        || execution.executions.some(row => row.selectedDurationMs !== expectedExecution.selectedDurationMs)) fail();
     stage = 'COUNTS';
     if (ledger.offers.length !== 1 || ledger.grants.length !== 1 || ledger.requests.length !== 100
         || execution.executions.length !== 100 || execution.generation.state !== 'OPEN') fail();
@@ -156,13 +167,14 @@ function verifyLedgerSnapshot(token, ledgerText, executionText) {
  * No unknown close is retried and no observation is published before close. */
 export function readApiCreditAcceptanceLedger(token, ports) {
   if (arguments.length !== 2) fail(); const s = state(token); if (s.readEntered) fail();
-  const p = record(ports, ['snapshot', 'close']);
-  if (Object.values(p).some(fn => typeof fn !== 'function' || types.isProxy(fn))) fail();
+  const p = record(ports, ['snapshot', 'close', 'expectedExecution']);
+  if ([p.snapshot, p.close].some(fn => typeof fn !== 'function' || types.isProxy(fn))) fail();
+  const expected = captureExecutionExpectation(p.expectedExecution);
   s.readEntered = true;
   const snapshot = record(p.snapshot(), ['ledger', 'execution']);
   const ledger = text(snapshot.ledger, 1048576), execution = text(snapshot.execution, 1048576);
   let result;
-  try { result = verifyLedgerSnapshot(token, ledger, execution); }
+  try { result = verifyLedgerSnapshot(token, ledger, execution, expected); }
   finally { if (p.close() !== undefined) fail(); }
   s.providerObserved = result;
   return F({ ...result, storeCloseReturned: true });
