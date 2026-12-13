@@ -17,6 +17,9 @@ PROFILE = b"synthetic profile"
 CREDENTIAL = b"synthetic input"
 CLOSED = b"API_CREDIT_OPERATOR_CLOSED\n"
 CLOSE_COMMAND = b'{"id":"close","input":{},"operation":"close","version":1}\n'
+SUBMIT_COMMAND = b'{"id":"submit","input":{},"operation":"submitFunding","version":1}\n'
+FUNDING_WINDOW = dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUntilSeconds=1006,
+                      maximumFutureSkewSeconds=2, maximumInitialAgeSeconds=3)
 
 
 def capture_file(files, name, *, incomplete=None):
@@ -45,6 +48,9 @@ class Transcript:
         self.files_created = 0
         self.report = None
         self.activations = 0
+        self.observer_preparations = 0
+        self.now = 0
+        self.wall_ms = 1001000
 
     def pipe(self):
         reader = 3 + 2 * len(self.pipe_writers)
@@ -120,7 +126,12 @@ class Transcript:
         assert self.steps.popleft() == ("activate", b"")
         self.activations += 1
 
-    def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None):
+    def prepare_observer(self):
+        assert self.steps.popleft() == ("prepare-observer", b"")
+        self.observer_preparations += 1
+
+    def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
+                 prepare_observer=None):
         os_port = SimpleNamespace(pipe=self.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                   close=self.open_fds.remove, set_blocking=lambda fd, value: None,
                                   write=self.write, read=self.read)
@@ -131,14 +142,18 @@ class Transcript:
         peer = None
         if activate:
             peer = SimpleNamespace(activate=self.activate, require_running=lambda: None, watch=lambda _: None)
+            if prepare_observer is None:
+                prepare_observer = self.prepare_observer
         with patch.dict(harness.__globals__, {
             "os": os_port, "selectors": SimpleNamespace(DefaultSelector=lambda: selector,
                                                         EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
-            "subprocess": process, "time": SimpleNamespace(monotonic=lambda: 0),
+            "subprocess": process,
+            "time": SimpleNamespace(monotonic=lambda: self.now, time_ns=lambda: self.wall_ms * 1000000),
             "fresh_file": self.open_file, "save": self.save,
         }):
             return harness("node", Path("."), Path("."), phase, PROFILE, credential,
-                           commands, expected, 100, 5, {}, peer, receipts)
+                           commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
+                           FUNDING_WINDOW if activate else None, 125 if activate else None)
 
 
 def closed_streams(marker=CLOSED):
@@ -147,19 +162,105 @@ def closed_streams(marker=CLOSED):
 
 def dialogue(reply_count, activate=False, *, marker=CLOSED):
     commands = [f"command {index:03d}\n".encode() for index in range(reply_count)]
+    if activate:
+        commands[2] = SUBMIT_COMMAND
     expected = [f"reply {index:03d}\n".encode() for index in range(reply_count)]
     steps = [("profile", PROFILE), ("credential", CREDENTIAL)]
     for index, (command, reply) in enumerate(zip(commands, expected, strict=True)):
         steps.extend((("command", command[:3]), ("command", command[3:]),
                       ("output", reply[:-1]), ("output", reply[-1:])))
         if activate and index == 2:
-            steps.append(("activate", b""))
+            steps.extend((("prepare-observer", b""), ("activate", b"")))
     commands.append(CLOSE_COMMAND)
     steps.extend((("command", CLOSE_COMMAND[:3]), ("command", CLOSE_COMMAND[3:])))
     return Transcript(steps + closed_streams(marker)), commands, expected
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_manifest_digest_precedes_source_fixture_and_process_admission(self):
+        main = runpy.run_path(str(HARNESS))["main"]
+        read = Mock(return_value=b'{"version":9}\n')
+        check_runtime, check_sources, check_fixtures, launch = (Mock() for _ in range(4))
+        argv = ["runner", "--execute-candidate", "/owned/manifest.private.json"]
+        with patch.dict(main.__globals__, {
+                "sys": SimpleNamespace(argv=argv, platform="linux"),
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": "/owned"}, getuid=lambda: 12),
+                "checked": read, "binary_pin": check_runtime, "verify_sources": check_sources,
+                "read_fixture_inputs": check_fixtures, "bounded_stage": launch,
+        }), patch.object(Path, "is_dir", return_value=True), \
+                patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=12, st_mode=0o700)):
+            with self.assertRaises(ValueError):
+                main()
+            read.assert_not_called()
+            argv += ["--manifest-sha256", "0" * 64]
+            with self.assertRaises(ValueError):
+                main()
+            read.assert_called_once_with(Path("/owned/manifest.private.json"), 262144, True)
+            for operation in (check_runtime, check_sources, check_fixtures, launch):
+                operation.assert_not_called()
+
+    def test_check_candidate_reuses_execute_inputs_without_opening_secrets_or_writing(self):
+        scope = runpy.run_path(str(HARNESS))
+        main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
+        scratch = Path("/owned")
+        repo = HARNESS.resolve().parents[1]
+        node = Path("/selected/node")
+        files = scope["FILES"]
+        text_inputs = {name: name.encode() for name in scope["CAPS"]}
+        contents = {files[name]: value for name, value in text_inputs.items()}
+        private_sizes = {"credential.bin": 32, "provider-tls.bin": 55}
+        pins = {name: pin(value) for name, value in text_inputs.items()}
+        for name in ("credential", "providerTls"):
+            pins[name] = {"bytes": private_sizes[files[name]], "sha256": "b" * 64}
+        rows = [{"path": "z", **pin(b"z")}, {"path": "a", **pin(b"a")}]
+        runtime = pin(b"runtime")
+        raw = encode({"version": 9, "node": {"path": str(node), **runtime}, "repository": str(repo),
+                      "sourcePins": rows, "fixturePins": pins, "bootstrapMs": 1000, "totalMs": 5000})
+        contents["manifest.private.json"] = raw
+        argv = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
+                "--manifest-sha256", pin(raw)["sha256"]]
+        read = Mock(side_effect=lambda path, *_: contents[path.name])
+        stat_file = Mock(side_effect=lambda path, *_: SimpleNamespace(st_size=private_sizes[path.name]))
+        check_paths, check_sources, launch, save = (Mock() for _ in range(4))
+        stdout = io.StringIO()
+        with patch.dict(main.__globals__, {
+                "sys": SimpleNamespace(argv=argv, platform="darwin"),
+                "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12),
+                "checked": read, "checked_stat": stat_file, "binary_pin": Mock(return_value=runtime),
+                "verify_sources": check_sources, "fixture_paths": check_paths, "bounded_stage": launch, "save": save,
+        }), patch.object(Path, "is_dir", return_value=True), \
+                patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=12, st_mode=0o700)), \
+                patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", stdout):
+            main()
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
+            self.assertEqual(report["manifestPin"], pin(raw))
+            self.assertEqual(report["sourcePinsSha256"], pin(encode(rows[::-1]))["sha256"])
+            self.assertEqual(report["checkedTextFixtures"], len(text_inputs))
+            self.assertEqual(report["applicationProgramsExecuted"], 0)
+            self.assertTrue(report["privateFixtureMetadataChecked"])
+            self.assertFalse(report["privateFixtureContentsChecked"])
+            self.assertEqual({call.args[0].name for call in stat_file.call_args_list}, set(private_sizes))
+            self.assertEqual({call.args[0].name for call in read.call_args_list}, set(contents))
+            check_sources.assert_called_once_with(repo, rows)
+            check_paths.assert_called_once_with(scratch, text_inputs)
+
+            contents[files["commands"]] = b"changed"
+            with self.assertRaises(ValueError):
+                main()
+            contents[files["commands"]] = text_inputs["commands"]
+            private_sizes["credential.bin"] -= 1
+            with self.assertRaises(ValueError):
+                main()
+            private_sizes["credential.bin"] += 1
+            duplicate = b'{"version":9,' + raw[1:]
+            contents["manifest.private.json"] = duplicate
+            argv[-1] = pin(duplicate)["sha256"]
+            with self.assertRaises(ValueError):
+                main()
+            for operation in (mkdir, save, launch):
+                operation.assert_not_called()
+
     def test_ledger_stage_binds_ledger_intake_and_payer_to_the_selected_original(self):
         stage = runpy.run_path(str(HARNESS))["ledger_stage"]
         preflight = {
@@ -399,10 +500,96 @@ class ExchangeTests(unittest.TestCase):
         self.assertTrue(report["outputEOF"])
         self.assertFalse(report["childObservedLive"])
         self.assertEqual(ports.activations, int(activate))
+        self.assertEqual(ports.observer_preparations, int(activate))
         self.assertEqual(report.get("providerActivationMatchedBeforeHandoff", False), activate)
+        self.assertEqual(report.get("providerObserverPreparedBeforeActivation", False), activate)
+        if activate:
+            self.assertEqual(report["fundingSubmitBytesWritten"], len(SUBMIT_COMMAND))
+            self.assertFalse(report["fundingWindowRefused"])
+            self.assertFalse(report["fundingBudgetRefused"])
 
     def test_full_transcript_writes_the_unanswered_close_after_105_replies(self):
         self.check_completion(105, activate=True)
+
+    def test_funding_window_checks_purchase_expiry_and_attestation_boundaries(self):
+        capture = self.harness.__globals__["capture_funding_window"]
+        covers_budget = self.harness.__globals__["funding_window_covers_budget"]
+        window = capture(FUNDING_WINDOW)
+        for now, accepted in ((-1, False), (997999, False), (998000, True), (1003874, True), (1003875, False)):
+            with self.subTest(now=now):
+                self.assertEqual(covers_budget(window, now, 125), accepted)
+        valid_age = {**window, "maximumInitialAgeSeconds": 20}
+        self.assertTrue(covers_budget(valid_age, 1005874, 125))
+        self.assertFalse(covers_budget(valid_age, 1005875, 125))
+        short_purchase = {**window, "purchaseExpiresAtMs": 1000225}
+        self.assertTrue(covers_budget(short_purchase, 1000099, 125))
+        self.assertFalse(covers_budget(short_purchase, 1000100, 125))
+        with self.assertRaises(ValueError):
+            capture({**window, "issuedAtSeconds": True})
+
+    def test_funding_checks_each_partial_submit_write(self):
+        for reason, timing in (("fundingWindowRefused", {"wall_ms": 1003875}),
+                               ("fundingBudgetRefused", {"now": 4.875})):
+            for chunk, written in ((SUBMIT_COMMAND[:3], 0), (SUBMIT_COMMAND[3:], 3)):
+                with self.subTest(reason=reason, written=written):
+                    ports, commands, expected = dialogue(4, activate=True)
+                    select = ports.select
+
+                    def select_at_limit(timeout):
+                        ready = select(timeout)
+                        if ports.steps[0] == ("command", chunk):
+                            for clock, value in timing.items():
+                                setattr(ports, clock, value)
+                        return ready
+
+                    with patch.object(ports, "select", side_effect=select_at_limit), self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, expected, activate=True)
+                    self.assertEqual(ports.steps[0], ("command", chunk))
+                    self.assertEqual(ports.report["fundingSubmitBytesWritten"], written)
+                    self.assertTrue(ports.report[reason])
+                    self.assertEqual(ports.report["commandsWritten"], 2)
+                    self.assertEqual(ports.report["repliesMatched"], 2)
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                    self.assertEqual(ports.observer_preparations, 0)
+                    self.assertEqual(ports.activations, 0)
+
+    def test_unknown_observer_preparation_stops_at_the_bound_reply(self):
+        ports, commands, expected = dialogue(4, activate=True)
+
+        def prepare_observer():
+            ports.prepare_observer()
+            raise ValueError("declared observation refusal")
+
+        with self.assertRaisesRegex(ValueError, "declared observation refusal"):
+            ports.exchange(self.harness, commands, expected, activate=True, prepare_observer=prepare_observer)
+        self.assertEqual(ports.observer_preparations, 1)
+        self.assertEqual(ports.activations, 0)
+        self.assertEqual(ports.report["commandsWritten"], 3)
+        self.assertEqual(ports.report["repliesMatched"], 3)
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+        self.assertNotIn("providerObserverPreparedBeforeActivation", ports.report)
+        self.assertEqual(ports.steps[0], ("activate", b""))
+
+    def test_observer_preparation_requires_exact_receipt_and_only_selected_inputs(self):
+        prepare = runpy.run_path(str(HARNESS))["prepare_provider_observer"]
+        data = {"providerProfile": b"profile", "providerActivation": b"activation",
+                "observerPreparation": b"evidence", "credential": b"excluded"}
+        marker = b'{"authority":"NONE","status":"RETAINED_OBSERVER_READY","version":1}\n'
+        stage = Mock()
+        read = Mock(return_value=marker)
+        provider = object()
+        outdir = Path("/declared/output")
+        with patch.dict(prepare.__globals__, {"bounded_stage": stage, "checked": read}):
+            prepare("node", Path("/repo"), outdir, data, 5, {}, provider)
+            self.assertEqual(json.loads(stage.call_args.args[3]), {
+                "providerProfile": "profile", "providerActivation": "activation", "observerPreparation": "evidence",
+            })
+            self.assertEqual(stage.call_args.args[6], "observer-preparation")
+            self.assertEqual(stage.call_args.kwargs, {"peer": provider})
+            read.assert_called_once_with(outdir / "observer-preparation.stdout.private.json", 4096, True)
+            read.return_value = marker.replace(b"READY", b"PREPARED")
+            with self.assertRaises(ValueError):
+                prepare("node", Path("/repo"), outdir, data, 5, {}, provider)
 
     def test_one_reply_followed_by_close_can_finish(self):
         self.check_completion(1)
@@ -483,6 +670,7 @@ class ExchangeTests(unittest.TestCase):
         codes = [b"sha256:" + sha256(bytes([i])).hexdigest().encode() for i in range(100)]
         frames = 105
         commands = [f"command {i:03d}\n".encode() for i in range(frames)] + [CLOSE_COMMAND]
+        commands[2] = SUBMIT_COMMAND
         expected = [f"reply {i:03d}\n".encode() for i in range(4)]
         for index in [*range(100), 0]:
             expected.append(b'{"body":"' + placeholder + b'","code":"' + placeholder
@@ -495,7 +683,7 @@ class ExchangeTests(unittest.TestCase):
             for index, (command, reply) in enumerate(zip(commands[:-1], replies, strict=True)):
                 steps.extend((("command", command), ("output", reply)))
                 if index == 2:
-                    steps.append(("activate", b""))
+                    steps.extend((("prepare-observer", b""), ("activate", b"")))
             steps.append(("command", CLOSE_COMMAND))
             ports = Transcript(steps + closed_streams())
             received = []
@@ -546,8 +734,9 @@ class ExchangeTests(unittest.TestCase):
             "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PREFLIGHT", "CONTRACT", "LEDGER_CONTRACT",
             "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
+            "OBSERVER_PREPARATION", "OBSERVATION_PRODUCER",
         )]
-        supplements = ["src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
+        supplements = ["package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
         names.extend(supplements)
         sources = {name: name.encode() for name in names}
         sources["package.json"] = b'{"type":"module"}'
@@ -593,7 +782,8 @@ class ExchangeTests(unittest.TestCase):
             pins = source_pins()
             scope["verify_sources"](Path("/repo"), pins)
             self.assertEqual(read_counts, dict.fromkeys(sources, 1))
-            for missing in (scope["ACCEPTANCE_ENTRY"], *supplements, package_entry):
+            for missing in (scope["ACCEPTANCE_ENTRY"], scope["OBSERVER_PREPARATION"], scope["OBSERVATION_PRODUCER"],
+                            *supplements, package_entry):
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
                     scope["verify_sources"](Path("/repo"), [row for row in pins if row["path"] != missing])
 
