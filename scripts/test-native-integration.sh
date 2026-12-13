@@ -199,7 +199,7 @@ if sys.version_info < (3, 10):
   run_recovery_suite 71 test/funding-spv-commitment-expectations.test.js
 
   python3 -I -S -B qualification/api-credit-linux-acceptance-exchange.behavior.py |
-    check_behavior_receipt exchange 67 SIMULATED_TRANSCRIPT
+    check_behavior_receipt exchange 74 SIMULATED_TRANSCRIPT
 }
 
 check_behavior_receipt() {
