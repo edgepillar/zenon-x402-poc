@@ -277,7 +277,8 @@ const childUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_SQLITE_HTTP_CLIENT_CHILD_
 
 test('the recorded-result application replays the first of 100 V6 requests without a second submission', async () => {
   const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
-  const { clients, writer, readHistory, trace } = await fixture(selected);
+  const { clients, writer, readHistory, trace, counts } = await payerRecoveryFixture(selected,
+    { withClients: true, countDigests: true });
   const { rows, expected } = populateHistory(selected, 100);
   const before = structuredClone(rows);
   // Keep only the declared funding and checkpoint. All 100 originals,
@@ -290,15 +291,19 @@ test('the recorded-result application replays the first of 100 V6 requests witho
     store, fundingResourceUrl: resourceUrl, custodyPolicy: selected.custodyPolicy, selectedGrantId: serviceKey.grantId,
   });
   const dispatched = [];
+  const rebuilt = () => [counts.original, counts.intent, counts.response];
   try {
     trace.length = 0;
+    counts.original = counts.intent = counts.response = 0;
     for (const { grantId, requestId, originalRequestJson, resultCode } of expected.requests) {
       await owner.submitOriginal({ grantId, requestId, originalRequestJson, originalBodyBase64: '',
         serviceResourceUrl: policy.serviceResourceUrl }, async original => {
         dispatched.push(original.originalRequestJson);
         return JSON.stringify({ ok: true, resultCode });
       });
+      if (dispatched.length === 50) assert.deepEqual(rebuilt(), [750, 600, 200]);
     }
+    assert.deepEqual(rebuilt(), [1500, 1200, 400]);
     assert.deepEqual(dispatched, expected.requests.map(request => request.originalRequestJson));
     assert.equal(owner.snapshot().counts.responseReadbackConfirmations, 100);
     assert.equal(owner.snapshot().counts.quarantineWrites, 0);
@@ -306,6 +311,17 @@ test('the recorded-result application replays the first of 100 V6 requests witho
     // Per request, read back the original (1), intent with original (2),
     // and response with both dependencies and the intent's original (4).
     assert.deepEqual(pointReads(trace), Array(700).fill('snapshot lookup'));
+    assert.equal(custodyScans(trace).length, 5600);
+    // Read every result on the live writer, including the most recent one.
+    trace.length = 0;
+    counts.original = counts.intent = counts.response = 0;
+    for (const { grantId, requestId, resultCode } of expected.requests.toReversed()) {
+      const snapshot = store.getOriginalRecoverySnapshotV6({ grantId, requestId });
+      assert.equal(snapshot.responseObservation.resultCode, resultCode);
+    }
+    assert.deepEqual(rebuilt(), [100, 100, 100]);
+    assert.equal(custodyScans(trace).length, 400);
+    assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
     assert.deepEqual(rows, before);
   } finally {
     try { await owner.close(); } finally { store.close(); }

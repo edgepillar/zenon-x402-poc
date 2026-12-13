@@ -164,7 +164,7 @@ can also read its selected test file and the summary reporter.
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
-| Payer history and recovery | 5 | 118 |
+| Payer history and recovery | 5 | 121 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 163 |
 | Service ledger, provider admission and execution recovery | 4 | 98 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
@@ -822,6 +822,35 @@ for the response, all after insertion. The counts exclude full scans and
 funding reads. They measure neither SQLite latency nor disk traffic.
 The tests also cover missing dependencies, duplicate IDs across grants,
 conflicting records, commit failures and caller pin mismatches.
+
+While a V6 writer stays open, it also retains fingerprints for completed
+requests. An original row identifies a possible match. A match requires
+all three rows, including every column of the intent and response, in
+the same transaction. The writer still rebuilds selected records, new
+and incomplete pairs, and quarantines. Completed originals count towards
+capacity on every grant. A changed or missing committed row blocks the
+operation. Only a committed scan can publish a new fingerprint. A funding
+transition clears the index. The next owner validates the entire history.
+
+The following comparison uses the same one-grant memory fixture at
+[the previous revision](https://github.com/edgepillar/zenon-x402-poc/commit/6ebfe5ef57664f501f0450472db1d4fea3ded8da)
+and with the writer index. Each cell counts record checksums rebuilt by
+the store and its custody module, before / after. The first row is a
+checkpoint within the second. The last row reads the same 100 completed
+results from that writer in reverse order without another submission.
+
+| Operation | Originals | Intents | Responses |
+| --- | ---: | ---: | ---: |
+| First 50 submissions | 17,900 / 750 | 17,750 / 600 | 17,350 / 200 |
+| All 100 submissions | 70,800 / 1,500 | 70,500 / 1,200 | 69,700 / 400 |
+| 100 result lookups | 10,000 / 100 | 10,000 / 100 | 10,000 / 100 |
+
+Both submission runs made 100 callbacks and used 1,100 read transactions,
+300 write transactions, 5,600 ordered table scans and 700 point reads.
+The full history after closing the writer matched in both runs. These
+counters exclude the new fingerprint work. Every operation still reads
+the tables, so cumulative scan volume can grow quadratically. Physical
+reopen, elapsed time on Linux and SQLite contention remain unmeasured.
 
 The V6 client reads a request in three transactions. Two funding reads
 surround a single snapshot of the original, intent, response and grant
