@@ -9,8 +9,8 @@ import { createApiCreditModuleSourceGuard } from './api-credit-module-source-gua
 
 const F = Object.freeze, HASH = v => createHash('sha256').update(v).digest('hex');
 const CATALOG = 'src/issued-provider-module-catalog.json';
-const CATALOG_BYTES = 105018; // Generated from the reviewed source selection.
-const CATALOG_SHA256 = '54e2a6396ea6062ebededc51b25f0a7e28095a89df07a289c5343de5d75d075b';
+const CATALOG_BYTES = 105218; // Generated from the reviewed source selection.
+const CATALOG_SHA256 = 'ae45a0d336a07a4254616c2749f4e4a8b477613e384467d194141c74e4eea160';
 const REFUSED = F({ mode: 'REFUSED' }), UNKNOWN = F({ mode: 'UNKNOWN' });
 const HELD = new Set(), DIRECTORIES = new Map();
 const rootUrl = new URL('../', import.meta.url).href, root = fileURLToPath(rootUrl);
