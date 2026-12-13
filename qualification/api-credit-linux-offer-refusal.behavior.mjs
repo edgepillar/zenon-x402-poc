@@ -11,7 +11,7 @@ import { createZenonUserSendObservationInput } from '../src/zenon/transaction-pl
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { buyerTranscriptSelection } from './api-credit-linux-acceptance.behavior.mjs';
 import { buildApiCreditLinuxBuyerTranscript } from './api-credit-linux-acceptance-contract.mjs';
-import { prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
+import { prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
@@ -200,6 +200,16 @@ export async function rpcPreparationFixture() {
  return { ...data, compact };
 }
 
+async function cleanFixtureInputs(compact) {
+ const full = await fixture();
+ const { commands, runReplies, ...profiles } = full;
+ const buyer = buyerTranscriptSelection(full);
+ assert.ok(commands.startsWith(compact.fundingCommands));
+ assert.ok(runReplies.startsWith(buyer.fundingReplies));
+ assert.equal(buyer.runProfile, compact.runProfile);
+ return { ...profiles, ...buyer, inclusion: compact.inclusion, rpcCycle: compact.rpcCycle };
+}
+
 check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-retained-original', async () => {
  const { selected, provider, buyer, commands, inclusion, compact } = await rpcPreparationFixture();
  const rpc = canonicalJson(selected);
@@ -216,6 +226,19 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
  assert.deepEqual(prepared.fixturePins, { rpcFixture: observed.rpcFixturePin });
  assert.deepEqual(prepared.expectedRpcCalls, observed.expectedRpcCalls);
  assert.deepEqual(Object.keys(prepared).sort(), ['expectedRpcCalls', 'fixturePins', 'rpcFixture']);
+ const inputs = await cleanFixtureInputs(compact);
+ const assembled = await prepareLinuxCleanFixtures(inputs);
+ const original = await fixture();
+ const built = buildApiCreditLinuxBuyerTranscript(buyerTranscriptSelection(original));
+ const retained = { ...original, recoveryReply: inputs.recoveryReply,
+  commands: built.commands, runReplies: built.runReplies, rpcFixture: rpc };
+ const fixturePins = {};
+ for (const [name, text] of Object.entries(retained)) {
+  fixturePins[name] = { bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') };
+ }
+ assert.equal(Object.keys(fixturePins).length, 13);
+ assert.deepEqual(assembled, { commands: built.commands, runReplies: built.runReplies, rpcFixture: rpc,
+  fixturePins, expectedRpcCalls: observed.expectedRpcCalls });
 });
 
 async function checkFundingAgreement(compact, deadlineMs) {
@@ -275,6 +298,18 @@ check('linux-clean-rpc-selection-refuses-wrong-ports-and-unused-or-reordered-rea
  const { selected, provider, buyer, commands, inclusion, compact } = await rpcPreparationFixture();
  await checkFundingAgreement(compact, buyer.configuration.serviceOptions.deadlineMs);
  await checkProviderAgreement(compact, provider);
+ const inputs = await cleanFixtureInputs(compact);
+ const otherActivation = JSON.parse(inputs.providerActivation);
+ otherActivation.argument.observerFileName = 'funding-observer-' + '0'.repeat(64) + '.sqlite';
+ for (const change of [
+  { providerActivation: canonicalJson(otherActivation) },
+  { offerRefusalProfile: canonicalJson({ offerRefusalVersion: 1, offerVersion: provider.offer.offerVersion }) },
+  { inclusion: canonicalJson({ ...inclusion, momentumHeight: inclusion.momentumHeight + 1 }) },
+  { serviceOriginals: canonicalJson(JSON.parse(inputs.serviceOriginals).slice(1)) },
+  { commands: inputs.fundingCommands },
+  { runReplies: inputs.fundingReplies },
+  { credential: 'unexpected' },
+ ]) await assert.rejects(prepareLinuxCleanFixtures({ ...inputs, ...change }));
  const large = JSON.parse(compact.rpcCycle);
  large.transcript['/rpc/first'][0].result.data = 'x'.repeat(850000);
  await assert.rejects(prepareLinuxRpcFixture({ ...compact, rpcCycle: canonicalJson(large) }), /RPC_CYCLE/);
