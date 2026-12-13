@@ -4,7 +4,7 @@ import { TextDecoder } from 'node:util';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
-import { buildApiCreditLinuxBuyerTranscript, captureLinuxRequestPlan } from './api-credit-linux-acceptance-contract.mjs';
+import { buildApiCreditLinuxBuyerTranscript, captureLinuxRequestPlan, projectLinuxBuyerServiceBytes } from './api-credit-linux-acceptance-contract.mjs';
 import { captureLinuxGrantSelection, captureLinuxRpcSelection } from './api-credit-linux-provider-contract.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, RPC_FIXTURE_MAX_BYTES } from './api-credit-linux-rpc-fixture.mjs';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
@@ -117,9 +117,10 @@ export async function planLinuxCleanRequests(input) {
   const { selection, requests } = captureLinuxRequestPlan(input);
   const { buyer, originalFunding, inclusion } = captureLinuxGrantSelection(selection);
   const purchase = JSON.parse(buyer.purchaseExpectationJson);
+  const buyerServiceBytes = projectLinuxBuyerServiceBytes(buyer, requests);
   const workload = grantWorkload(JSON.parse(selection.providerProfile), requests);
   const { grantId, minimumProviderStateBytes } = await projectReadyGrant(buyer, purchase, originalFunding, inclusion, workload);
-  return { predictedGrantId: grantId, minimumProviderStateBytes,
+  return { predictedGrantId: grantId, minimumProviderStateBytes, buyerServiceBytes,
     originalRequests: requests.map(request => JSON.stringify(request)),
     authority: 'NONE', grantActivation: 'NOT_ESTABLISHED' };
 }
