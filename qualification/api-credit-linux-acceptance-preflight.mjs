@@ -3,20 +3,66 @@ import { readSync } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { TextDecoder } from 'node:util';
 import process from 'node:process';
+import { createHash } from 'node:crypto';
+import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
+import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { captureApiCreditOfferRefusalAcceptanceSelection } from './api-credit-linux-offer-refusal-contract.mjs';
+import { captureLinuxFixtureProofInputs, predictFixtureGrantIdentity, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
 
-try {
+export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs) {
+  const nowEpochSeconds = Math.floor(nowMs / 1000);
+  const { observerPreparation, ...base } = input;
+  const { summary } = captureApiCreditOfferRefusalAcceptanceSelection(base);
+  const { providerProfile, providerActivation } = base;
+  const selected = selectObserverPreparation({ providerProfile, providerActivation, observerPreparation }, scratch, nowEpochSeconds);
+  const buyer = JSON.parse(base.runProfile);
+  const purchase = JSON.parse(buyer.purchaseExpectationJson);
+  const { authorityRecord, request, envelope } = selected.attestation;
+  verifyZenonFundingProviderAttestationEnvelope({
+    authorityRecord, request, envelope, nowEpochSeconds, replayMode: 'INITIAL',
+  });
+  const commands = base.commands.trimEnd().split('\n').map(JSON.parse);
+  const { originalFunding, originalGrantQuery, service } = captureLinuxFixtureProofInputs(
+    commands, purchase.selection.capabilityCommitment,
+  );
+  const { serviceStore, executionSetup, service: serviceConfiguration } = JSON.parse(providerProfile);
+  const workload = { serviceStore, executionSetup, service: serviceConfiguration, requests: service.map(({ request }) => request) };
+  const { grantId: predictedGrantId, minimumProviderStateBytes } = await predictFixtureGrantIdentity(
+    selected, purchase, buyer.configuration.storeOptions.resourceUrl, nowMs, originalFunding,
+    workload,
+  );
+  if (predictedGrantId !== commands[3].input.selectedGrantId) throw new TypeError('SELECTED_GRANT_MISMATCH');
+  verifyServiceCreditCapability(originalGrantQuery);
+  for (const proofInput of service) verifyServiceCreditCapability(proofInput);
+  const observerPreparationPin = {
+    bytes: Buffer.byteLength(observerPreparation),
+    sha256: createHash('sha256').update(observerPreparation).digest('hex'),
+  };
+  return { ...summary, observerPreparationPin, predictedGrantId, minimumProviderStateBytes,
+    observerRecordIdentityMatched: true, originalGrantQueryProofVerified: true, serviceProofsVerified: service.length,
+    fundingWindow: { ...selected.attestationWindow, purchaseExpiresAtMs: purchase.terms.expiresAt } };
+}
+
+async function run() {
   if (process.versions.node !== '24.19.0' || process.platform !== 'linux') throw new TypeError('RUNTIME');
+  const maximumBytes = 10 * 1024 * 1024;
   const chunks = []; let total = 0;
   for (;;) {
-    const chunk = Buffer.alloc(Math.min(65536, 9437185 - total));
+    const chunk = Buffer.alloc(Math.min(65536, maximumBytes + 1 - total));
     const count = readSync(0, chunk);
     if (count === 0) break;
-    total += count; if (total > 9437184) throw new TypeError('BOUND'); chunks.push(chunk.subarray(0, count));
+    total += count; if (total > maximumBytes) throw new TypeError('BOUND'); chunks.push(chunk.subarray(0, count));
   }
   const bytes = Buffer.concat(chunks, total);
   const input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-  process.stdout.write(JSON.stringify(captureApiCreditOfferRefusalAcceptanceSelection(input).summary) + '\n');
-} catch {
-  process.stderr.write('API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT_REFUSED\n'); process.exitCode = 1;
+  const summary = await summarizeLinuxAcceptancePreflight(input, process.env.SPV_TASK_SCRATCH, Date.now());
+  process.stdout.write(JSON.stringify(summary) + '\n');
+}
+
+if (import.meta.main) {
+  try {
+    await run();
+  } catch {
+    process.stderr.write('API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT_REFUSED\n'); process.exitCode = 1;
+  }
 }
