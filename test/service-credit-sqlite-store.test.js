@@ -1504,9 +1504,20 @@ test('a competing writer times out without partial mutation and a later attempt 
     store.registerOffer(offer());
     const activeGrant = store.activateGrantFromTrustedRecord(grant());
     const before = store.load();
+    const metadata = store.getMetadata();
+    const key = { offerId: activeGrant.offerId, offerVersion: activeGrant.offerVersion };
+    const existingOffer = store.getOffer(key);
+    const activation = store.getActivation(activeGrant.activationId);
+    assert.ok(existingOffer && activation);
     const blocker = new DatabaseSync(configuration.databasePath, { timeout: 20 });
     blocker.exec('BEGIN IMMEDIATE');
     try {
+      assert.deepEqual(store.load(), before);
+      assert.deepEqual(store.getMetadata(), metadata);
+      assert.deepEqual(store.getOffer(key), existingOffer);
+      assert.deepEqual(store.getActivation(activeGrant.activationId), activation);
+      // Unlike historical lookups, a grant read can persist a lifecycle change.
+      expectCode(() => store.getGrant(activeGrant.grantId), 'SERVICE_CREDIT_STORE_TRANSACTION_FAILED');
       expectCode(
         () => store.reserveRequest(request(activeGrant.grantId)),
         'SERVICE_CREDIT_STORE_TRANSACTION_FAILED',
