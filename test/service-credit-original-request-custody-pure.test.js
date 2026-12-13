@@ -21,6 +21,7 @@ const {
   snapshotOriginalServiceRequestCustodyPolicy: policy,
   snapshotOriginalServiceRequestCustodyKey: key,
   captureOriginalServiceRequestCustody: capture,
+  createOriginalServiceRequestCustodyParser: parser,
   validateOriginalServiceRequestCustody: validate,
   serializeOriginalServiceRequestCustody: serialize,
   parseOriginalServiceRequestCustody: parse,
@@ -208,6 +209,7 @@ const scenarios = [
     for (const serviceResourceUrl of badService) {
       throws(() => capture(input({ serviceResourceUrl }), BINDING), rejected);
       throws(() => policy({ ...selectedPolicy(), serviceResourceUrl }, FUNDING), rejected);
+      throws(() => parser({ ...selectedPolicy(), serviceResourceUrl }, FUNDING), rejected);
     }
     for (const fundingResourceUrl of [
       'http://declared.invalid/funding', 'https://user:pass@declared.invalid/funding',
@@ -218,6 +220,7 @@ const scenarios = [
     ]) {
       throws(() => capture(input(), { ...BINDING, fundingResourceUrl }), rejected);
       throws(() => policy(selectedPolicy(), fundingResourceUrl), rejected);
+      throws(() => parser(selectedPolicy(), fundingResourceUrl), rejected);
     }
     const alternateFunding = 'https://declared.invalid:8443/funding';
     const alternateService = 'https://declared.invalid:8443/service-credit/v1/execute';
@@ -226,6 +229,35 @@ const scenarios = [
     });
     q(alternate.serviceResourceUrl, alternateService);
     q(alternate.fundingResourceUrl, alternateFunding);
+
+    const source = selectedPolicy();
+    const scan = parser(source, FUNDING);
+    const other = parser({ ...source, serviceResourceUrl: alternateService }, alternateFunding);
+    source.serviceResourceUrl = alternateService;
+    q(scan.policy.serviceResourceUrl, SERVICE);
+    ok(Object.isFrozen(scan) && Object.isFrozen(scan.parse) && Object.isFrozen(scan.policy));
+    const original = capture(input(), BINDING);
+    const text = serialize(original);
+    same(scan.parse(text), original);
+    same(other.parse(serialize(alternate)), alternate);
+    throws(() => other.parse(text), rejected);
+    throws(() => scan.parse(serialize(alternate)), rejected);
+    const otherPath = capture(input(), { ...BINDING, fundingResourceUrl: FUNDING + '/other' });
+    same(parse(serialize(otherPath)), otherPath);
+    throws(() => scan.parse(serialize(otherPath)), rejected);
+    for (const change of [
+      { serviceResourceUrl: SERVICE + '/' }, { fundingResourceUrl: FUNDING + '?' },
+      { originalBodyBase64: 'AA==' }, { originalRequestJson: original.originalRequestJson + ' ' },
+      { paymentHash: 'invalid' }, { network: '' }, { requestId: 'other' },
+    ]) {
+      const value = { ...original, ...change };
+      value.checksum = declaredChecksum(value);
+      throws(() => scan.parse(JSON.stringify(value)), rejected);
+    }
+    throws(() => scan.parse(text + ' '), rejected);
+    throws(() => scan.parse(text, undefined), rejected);
+    throws(() => parser(selectedPolicy(), FUNDING, undefined), rejected);
+    same(scan.parse(text), original);
     const changed = { ...capture(input(), BINDING), fundingResourceUrl: FUNDING + '/redirect' };
     throws(() => validate(changed), rejected);
   }],
@@ -389,6 +421,7 @@ const scenarios = [
     same(Object.keys(contract).sort(), [
       'captureOriginalServiceDispatchIntent',
       'captureOriginalServiceRequestCustody',
+      'createOriginalServiceRequestCustodyParser',
       'parseOriginalServiceDispatchIntent',
       'parseOriginalServiceRequestCustody',
       'serializeOriginalServiceDispatchIntent',

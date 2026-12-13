@@ -220,6 +220,8 @@ test('V6 checks the funding binding even for a canonical original with no intent
   for (const change of [
     { paymentHash: 'f'.repeat(64) }, { network: 'zenon:other' },
     { fundingResourceUrl: 'https://payer.synthetic.invalid/other' },
+    { fundingResourceUrl: 'https://other.invalid/funding',
+      serviceResourceUrl: 'https://other.invalid/service-credit/v1/execute' },
   ]) {
     const { rows } = populateHistory(config, 4, 2);
     rows.original_response_observations.pop();
@@ -228,9 +230,11 @@ test('V6 checks the funding binding even for a canonical original with no intent
     const row = rows.original_service_requests.at(-1);
     const { originalRequestJson, originalBodyBase64, serviceResourceUrl,
       fundingResourceUrl, paymentHash, network } = JSON.parse(row.envelope);
+    const { serviceResourceUrl: selectedService = serviceResourceUrl, ...binding } = change;
     const other = captureOriginalServiceRequestCustody({
-      originalRequestJson, originalBodyBase64, serviceResourceUrl,
-    }, { fundingResourceUrl, paymentHash, network, ...change });
+      originalRequestJson, originalBodyBase64, serviceResourceUrl: selectedService,
+    }, { fundingResourceUrl, paymentHash, network, ...binding });
+    row.service_resource_url = other.serviceResourceUrl;
     row.envelope = serializeOriginalServiceRequestCustody(other);
     row.payment_hash = other.paymentHash;
     row.network = other.network;

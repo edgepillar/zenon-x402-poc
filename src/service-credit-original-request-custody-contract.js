@@ -83,13 +83,11 @@ export function snapshotOriginalServiceRequestCustodyPolicy(input, fundingResour
   if (p.policyVersion !== 1) reject();
   positive(p.maxRequests);
   if (p.maxRequests > 1024) reject();
-  const service = canonicalUrl(p.serviceResourceUrl, true);
-  const funding = canonicalUrl(fundingResourceUrl, false);
-  if (service.origin !== funding.origin) reject();
+  checkRoutes(p.serviceResourceUrl, fundingResourceUrl);
   const policy = freeze({
     policyVersion: 1,
     maxRequests: p.maxRequests,
-    serviceResourceUrl: service.href,
+    serviceResourceUrl: p.serviceResourceUrl,
   });
   // Null marks a validated policy that has not yet been used for an intent.
   apply(weakSet, policyDigests, [policy, null]);
@@ -121,12 +119,31 @@ export function serializeOriginalServiceRequestCustody(input) {
   return apply(weakGet, originalTexts, [validateRecord(input)]);
 }
 
+// A scan has one checked pair of canonical URLs. Keep the two strings
+// private to this parser and require exact equality for every envelope.
+export function createOriginalServiceRequestCustodyParser(input, fundingResourceUrl) {
+  if (arguments.length !== 2) reject();
+  const policy = snapshotOriginalServiceRequestCustodyPolicy(input, fundingResourceUrl);
+  const routes = freeze({ serviceResourceUrl: policy.serviceResourceUrl, fundingResourceUrl });
+  return freeze({
+    policy,
+    parse: freeze(function parseRow(text) {
+      if (arguments.length !== 1) reject();
+      return parseCustody(text, routes);
+    }),
+  });
+}
+
 export function parseOriginalServiceRequestCustody(text) {
   if (arguments.length !== 1) reject();
+  return parseCustody(text);
+}
+
+function parseCustody(text, routes) {
   bounded(text, 16384);
   let decoded;
   try { decoded = parse(text); } catch { reject(); }
-  const result = validateRecord(decoded);
+  const result = validateRecord(decoded, routes);
   if (apply(weakGet, originalTexts, [result]) !== text) reject();
   return result;
 }
@@ -182,7 +199,11 @@ function canonicalUrl(value, service) {
       || apply(byteLength, Buffer, [parsed.pathname, 'utf8']) > 4096
       || !test(REQUEST_TARGET, parsed.pathname) || test(DOT_SEGMENT, parsed.pathname)
       || (service && parsed.pathname !== '/service-credit/v1/execute')) reject();
-  return freeze({ href: value, origin: parsed.origin });
+  return parsed.origin;
+}
+
+function checkRoutes(serviceResourceUrl, fundingResourceUrl) {
+  if (canonicalUrl(serviceResourceUrl, true) !== canonicalUrl(fundingResourceUrl, false)) reject();
 }
 
 function requestFromJson(text) {
@@ -211,38 +232,29 @@ function requestFromJson(text) {
   return freeze(canonical);
 }
 
-function snapshotBinding(input) {
-  const b = record(input, BINDING_FIELDS);
-  const funding = canonicalUrl(b.fundingResourceUrl, false);
-  bounded(b.paymentHash, 64);
-  bounded(b.network, 256);
-  if (b.paymentHash.length !== 64 || !test(HASH, b.paymentHash)) reject();
-  return freeze({
-    fundingResourceUrl: funding.href,
-    paymentHash: b.paymentHash,
-    network: b.network,
-    origin: funding.origin,
-  });
-}
-
 function checksum(core) {
   return 'sha256:' + CREATE_HASH('sha256')
     .update(DOMAIN).update('\0').update(stringify(core), 'utf8').digest('hex');
 }
 
-function capture(input, bindingInput) {
+function capture(input, bindingInput, routes) {
   const v = record(input, INPUT_FIELDS);
-  const b = snapshotBinding(bindingInput);
+  const b = record(bindingInput, BINDING_FIELDS);
+  if (routes === undefined) {
+    checkRoutes(v.serviceResourceUrl, b.fundingResourceUrl);
+  } else if (v.serviceResourceUrl !== routes.serviceResourceUrl
+      || b.fundingResourceUrl !== routes.fundingResourceUrl) reject();
+  bounded(b.paymentHash, 64);
+  bounded(b.network, 256);
+  if (b.paymentHash.length !== 64 || !test(HASH, b.paymentHash)) reject();
   if (v.originalBodyBase64 !== '') reject();
   const request = requestFromJson(v.originalRequestJson);
-  const service = canonicalUrl(v.serviceResourceUrl, true);
-  if (service.origin !== b.origin) reject();
   const core = {
     custodyVersion: 1,
     profile: PROFILE,
     originalRequestJson: v.originalRequestJson,
     originalBodyBase64: '',
-    serviceResourceUrl: service.href,
+    serviceResourceUrl: v.serviceResourceUrl,
     fundingResourceUrl: b.fundingResourceUrl,
     paymentHash: b.paymentHash,
     network: b.network,
@@ -257,7 +269,7 @@ function capture(input, bindingInput) {
   return result;
 }
 
-function validateRecord(input) {
+function validateRecord(input, routes) {
   const r = record(input, RECORD_FIELDS);
   if (r.custodyVersion !== 1 || r.profile !== PROFILE) reject();
   const expected = capture({
@@ -268,7 +280,7 @@ function validateRecord(input) {
     fundingResourceUrl: r.fundingResourceUrl,
     paymentHash: r.paymentHash,
     network: r.network,
-  });
+  }, routes);
   if (r.grantId !== expected.grantId || r.requestId !== expected.requestId
       || r.checksum !== expected.checksum) reject();
   return expected;

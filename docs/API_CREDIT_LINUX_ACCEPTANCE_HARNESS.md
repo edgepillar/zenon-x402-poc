@@ -604,6 +604,13 @@ holds at most the policy's request limit and lasts for one validation.
 Every scan rebuilds the bindings and compares the stored envelopes. Reads
 outside a transaction still fetch the referenced rows individually.
 
+At the start of each scan the reader checks the stored policy against
+the configured policy and validates the canonical service and funding
+URLs together. Each original must contain the exact two strings. Another
+funding path on the same origin fails even when its checksum is correct.
+The parser keeps no requests or responses. Standalone reads and insert
+readbacks continue to parse both URLs independently.
+
 The reader compares the two funding header digests with the stored columns
 and checks the policy against its configuration on each scan. It reconstructs
 the intent for each validated original and compares every byte with the
