@@ -6,6 +6,9 @@ import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { capturePayerSetup, initializeEmptyPayer } from './api-credit-linux-payer-setup.mjs';
 import { fileURLToPath } from 'node:url';
+import { purchasedGrantHandoffFixture } from './purchased-grant-handoff.fixture.mjs';
+import { createBuyerApiCreditFundingCommandSession } from '../src/buyer-original-funding-command-session.js';
+import { bindSdk105ApiCreditProductLifecycle } from '../src/zenon/sdk105-api-credit-product-profile.js';
 import { canonicalJson } from '../src/canonical.js';
 import { encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
 import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
@@ -13,12 +16,12 @@ import { decodeApiCreditOriginalGrantQueryProfile } from '../src/api-credit-orig
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { captureNonDpOriginalFundingSignerPreparation } from '../src/original-funding-signer-context-custody.js';
 import { apiCreditOperatorDataFixtures, closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
-import { resultInspectionFixture } from './api-credit-recorded-result-inspection.fixture.mjs';
+import { providerHistory, resultInspectionFixture } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { fundingGrantCustodyDataFixture } from './funding-grant-custody.behavior.mjs';
 import { retainedOriginalInputFixture } from './dynamic-plasma-retained-input.fixture.mjs';
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { buildApiCreditLinuxBuyerTranscript, captureApiCreditLinuxAcceptanceFixture as capture,
-  EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
+  EXECUTION_RECEIPT_TEMPLATE, planLinuxHandoffRefusal } from './api-credit-linux-acceptance-contract.mjs';
 
 const F = Object.freeze, checks = [], copy = v => JSON.parse(JSON.stringify(v));
 let original = null;
@@ -348,7 +351,7 @@ check('configured-byte-limits-are-not-raised-for-the-harness', async () => {
   await refused(f => { const r = JSON.parse(f.runProfile); r.limits = { maxLineBytes: 256 }; f.runProfile = canonicalJson(r); });
 });
 
-async function payerSetupFixture() {
+async function loopbackBuyerProfile() {
   const profile = JSON.parse((await fixture()).runProfile);
   profile.operatorBootstrapVersion = 3;
   profile.productProfileVersion = 3;
@@ -358,6 +361,11 @@ async function payerSetupFixture() {
   profile.configuration.fundingOptions.readSessionOptions = {
     endpoints: [endpoint('/rpc/first'), endpoint('/rpc/second')], accountEndpoint: endpoint('/rpc/account'),
   };
+  return profile;
+}
+
+async function payerSetupFixture() {
+  const profile = await loopbackBuyerProfile();
   const scratch = '/synthetic', allowedRoot = scratch + '/payer';
   Object.assign(profile.configuration.storeOptions, { allowedRoot, databasePath: allowedRoot + '/payer.sqlite' });
   const selection = { runProfile: canonicalJson(profile) };
@@ -365,6 +373,97 @@ async function payerSetupFixture() {
   const bytes = Buffer.from(JSON.stringify(frame));
   return { bytes, frame, scratch, selected: capturePayerSetup(bytes, scratch) };
 }
+
+async function refusalSelection() {
+  const { fundingCommands, fundingReplies } = buyerTranscriptSelection(await fixture());
+  return { runProfile: canonicalJson(await loopbackBuyerProfile()), fundingCommands, fundingReplies };
+}
+
+check('linux-handoff-refusal-matches-the-non-dp-buyer-session-and-stops-before-lookup', async () => {
+  const selected = await refusalSelection(), original = { ...selected };
+  const profile = JSON.parse(selected.runProfile);
+  const plan = planLinuxHandoffRefusal(selected);
+  assert.deepEqual(selected, original);
+  assert.equal(plan.authority, 'NONE');
+  assert.equal(plan.differentPaymentIdentityAcceptance, 'NOT_ESTABLISHED');
+  const originalHandoff = selected.fundingCommands.split('\n')[3];
+  const clean = JSON.parse(originalHandoff), changed = JSON.parse(plan.handoffCommand);
+  const binding = changed.input.originalPayment.expectedPins.binding;
+  const hash = clean.input.originalPayment.expectedPins.binding.paymentHash;
+  assert.match(binding.paymentHash, /^[a-f0-9]{64}$/);
+  assert.notEqual(binding.paymentHash[0], hash[0]);
+  assert.equal(binding.paymentHash.slice(1), hash.slice(1));
+  binding.paymentHash = hash;
+  assert.deepEqual(changed, clean);
+  assert.equal(plan.expectedRefusal, canonicalJson({ version: 1, id: clean.id, operation: 'handoff',
+    outcome: 'INPUT_REFUSED', result: { reason: 'PAYMENT_HASH_MISMATCH', authority: 'NONE',
+      serviceDelivery: 'NOT_ESTABLISHED' } }) + '\n');
+  const prefix = text => text.split('\n', 3).join('\n') + '\n';
+  const commands = prefix(selected.fundingCommands) + plan.handoffCommand;
+  const pin = text => ({ bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
+  const lookupPolicy = F({ caBase64: Buffer.from(profile.publicCaPem, 'ascii').toString('base64'),
+    maxTotalMs: profile.configuration.serviceOptions.deadlineMs });
+  // Independent memory owners start from the same declared payment. Only
+  // the positive control may consume the trailing close and open a query.
+  async function run(transcript, refused) {
+    const f = purchasedGrantHandoffFixture({ nonDp: true, lookupPolicy, providerHistory });
+    try {
+      const client = bindSdk105ApiCreditProductLifecycle(f.root, f.r.profile);
+      let reads = 0, closed = false;
+      const writes = [], input = transcript.slice(0, -1).split('\n');
+      input.push(canonicalJson(command('close', 'close')));
+      const channel = F({
+        readCommand: F(async () => input[reads++] ?? null),
+        writeResult: F(async line => { writes.push(line); }),
+        inspect: F(() => F({ buyerCommandLineChannelVersion: 1, lifecycle: closed ? 'CLOSED' : 'OPEN',
+          held: false, reading: false, writing: false })),
+        close: F(async () => { closed = true; }),
+      });
+      const session = createBuyerApiCreditFundingCommandSession({ client, channel, limits: profile.limits });
+      if (refused) await assert.rejects(session.run(), /command_session_run_unknown/);
+      else await session.run();
+      const state = session.inspect();
+      assert.equal(state.lifecycle, refused ? 'HELD' : 'CLOSED');
+      assert.equal(state.outputOutcomeUnknown, false);
+      assert.equal(state.fundingOutcomeUnknown, false);
+      assert.equal(state.currentOwnersClosed, true);
+      assert.equal(closed, true);
+      assert.equal(reads, refused ? 4 : 5);
+      assert.equal(writes.length, 4);
+      assert.equal(canonicalJson(f.h.handoff()), canonicalJson(clean.input));
+      assert.equal(f.h.counts.funding, 1);
+      assert.equal(f.queries, refused ? 0 : 1);
+      assert.equal(f.opens, refused ? 0 : 1);
+      assert.equal(f.handoffs, refused ? 0 : 1);
+      assert.equal(f.h.counts.executions, 0);
+      return writes.join('');
+    } finally { await f.cleanup(); }
+  }
+  assert.equal(await run(selected.fundingCommands, false), selected.fundingReplies);
+  const replies = await run(commands, true);
+  assert.equal(replies, prefix(selected.fundingReplies) + plan.expectedRefusal);
+  assert.deepEqual(plan.fixturePins, { runProfile: pin(selected.runProfile),
+    commands: pin(commands), runReplies: pin(replies) });
+});
+
+check('linux-handoff-refusal-requires-the-exact-clean-funding-exchange-first', async () => {
+  const selected = await refusalSelection();
+  const wrongHash = editRows(selected.fundingCommands, 3, c => {
+    const binding = c.input.originalPayment.expectedPins.binding;
+    binding.paymentHash = (binding.paymentHash[0] === '0' ? '1' : '0') + binding.paymentHash.slice(1);
+  });
+  for (const change of [
+    { runProfile: (await fixture()).runProfile },
+    { fundingCommands: wrongHash },
+    { fundingCommands: editRows(selected.fundingCommands, 3, c => { c.input.originalPayment.expectedPins.digests.context = 'x'; }) },
+    { fundingCommands: selected.fundingCommands + selected.fundingCommands.split('\n')[3] + '\n' },
+    { fundingCommands: selected.fundingCommands.slice(0, -1) },
+    { fundingReplies: editRows(selected.fundingReplies, 2, r => { r.result.fundingIntakeStatus = 'UNKNOWN'; }) },
+    { fundingReplies: editRows(selected.fundingReplies, 3, r => { r.id = 'other'; }) },
+    { fundingReplies: editRows(selected.fundingReplies, 3, r => { r.outcome = 'INPUT_REFUSED'; }) },
+    { serviceOriginals: '[]' },
+  ]) assert.throws(() => planLinuxHandoffRefusal({ ...selected, ...change }));
+});
 
 check('linux-payer-setup-creates-once-and-reopens-empty', async () => {
   const { selected, frame } = await payerSetupFixture();

@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
 import { captureBuyerApiCreditCommandLimits, decodeBuyerApiCreditCommand,
-  encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
+  encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult,
+  encodeBuyerApiCreditHandoffPaymentHashRefusal } from '../src/buyer-original-funding-command.js';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { snapshotOriginalServiceRequestCustodyKey } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
@@ -12,12 +13,14 @@ import { decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspe
   releaseApiCreditRecoveryInspectionProfile } from '../src/api-credit-recovery-inspection-profile.js';
 import { captureApiCreditRecordedResultInspectionOutput } from '../src/api-credit-recorded-result-inspection.js';
 import { captureApiCreditPurchasedGrantQuery } from '../src/api-credit-purchased-grant-handoff.js';
+import { captureOriginalFundingServiceHandoffRequest } from '../src/zenon/dynamic-plasma-original-funding-service-handoff-request.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { captureNonDpOriginalFundingSignerPreparation } from '../src/original-funding-signer-context-custody.js';
 
 const F = Object.freeze;
 const NAMES = ['runProfile', 'commands', 'runReplies', 'recoveryProfile', 'recoveryReply'];
 const CAPS = [262144, 2097152, 2097152, 65536, 4096];
+const FUNDING_OPERATIONS = ['prepare', 'commit', 'submitFunding', 'handoff'];
 const EXPECTED_PHASES = ['AWAITING_INDEPENDENT_PINS', 'LOCAL_STORE_READBACK_MATCHED',
   'FUNDING_INTAKE_BOUND', 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED'];
 export const EXECUTION_RECEIPT_TEMPLATE = 'sha256:' + '0'.repeat(64);
@@ -123,7 +126,7 @@ export function captureApiCreditLinuxRpcInputs(input) {
   const bootstrap = decodeNonDpApiCreditOperatorBootstrap(runProfile);
   try {
     const { maxInputBytes, maxLineBytes } = bootstrap.limits;
-    const operations = ['prepare', 'commit', 'submitFunding', 'handoff'];
+    const operations = FUNDING_OPERATIONS;
     const commands = lines(fundingCommands, maxInputBytes, operations.length, maxLineBytes)
       .map(row => decodeBuyerApiCreditCommand(row, maxLineBytes));
     if (commands.some((command, i) => command.operation !== operations[i])
@@ -247,6 +250,86 @@ function requirePurchaseInputs(bootstrap, profile, commands, transactionHash) {
     }));
 }
 
+function requireExchange(command, reply, operation) {
+  shape(reply, ['version', 'id', 'operation', 'outcome', 'result']);
+  if (command.operation !== operation || reply.version !== 1 || reply.id !== command.id
+      || reply.operation !== operation || reply.outcome !== 'CALLBACK_RETURNED') fail();
+  noAuthority(reply.result);
+}
+
+function requireFundingExchange(bootstrap, profile, commands, replies) {
+  if (new Set(commands.map(c => c.id)).size !== commands.length) fail();
+  FUNDING_OPERATIONS.forEach((operation, i) => {
+    requireExchange(commands[i], replies[i], operation);
+    if (replies[i].result.phase !== EXPECTED_PHASES[i]) fail();
+  });
+  const prepared = replies[0].result;
+  shape(prepared, ['phase', 'authority', 'serviceDelivery', 'serializedCheckpoint', 'paymentRequiredHeader',
+    'candidatePins', 'independentPinsRequired', 'persistence', 'transactionHash']);
+  if (prepared.independentPinsRequired !== true || prepared.persistence !== 'NOT_PERFORMED'
+      || prepared.paymentRequiredHeader !== profile.paymentRequiredHeader) fail();
+  shape(replies[1].result, ['phase', 'authority', 'serviceDelivery', 'publication']);
+  if (replies[1].result.publication !== 'NOT_PERFORMED') fail();
+  shape(replies[2].result, ['phase', 'authority', 'serviceDelivery', 'fundingIntakeStatus', 'chainPublication', 'inclusion', 'grant', 'transactionHash']);
+  if (replies[2].result.fundingIntakeStatus !== 'BOUND' || replies[2].result.chainPublication !== 'NOT_ESTABLISHED'
+      || replies[2].result.inclusion !== 'NOT_ESTABLISHED' || replies[2].result.grant !== 'NOT_ESTABLISHED'
+      || replies[2].result.transactionHash !== prepared.transactionHash) fail();
+  shape(replies[3].result, ['phase', 'authority', 'serviceDelivery', 'grantActivation']);
+  if (replies[3].result.grantActivation !== 'NOT_ESTABLISHED') fail();
+  const handoff = commands[3].input;
+  same(commands[1].input.expectedPins, prepared.candidatePins);
+  if (handoff.originalPayment.serializedCheckpoint !== prepared.serializedCheckpoint) fail();
+  requirePurchaseInputs(bootstrap, profile, commands, prepared.transactionHash);
+  return prepared;
+}
+
+function textPin(text) {
+  return F({ bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
+}
+
+// Separate alternative for a fresh selection. Return only the fourth pair,
+// never a second funding prefix or any service or recovery commands.
+export function planLinuxHandoffRefusal(input) {
+  if (arguments.length !== 1) fail();
+  const { runProfile, fundingCommands, fundingReplies } = captureTexts(input,
+    ['runProfile', 'fundingCommands', 'fundingReplies'], CAPS.slice(0, 3));
+  const bootstrap = decodeNonDpApiCreditOperatorBootstrap(runProfile);
+  try {
+    const { maxInputBytes, maxOutputBytes, maxLineBytes } = bootstrap.limits;
+    if (bootstrap.operatorBootstrapVersion !== 3) fail();
+    const profile = json(runProfile, CAPS[0]);
+    const rows = lines(fundingCommands, maxInputBytes, FUNDING_OPERATIONS.length, maxLineBytes);
+    const output = lines(fundingReplies, maxOutputBytes, FUNDING_OPERATIONS.length, maxLineBytes);
+    const commands = rows.map(row => decodeBuyerApiCreditCommand(row, maxLineBytes));
+    const replies = output.map(row => json(row, maxLineBytes));
+    const prepared = requireFundingExchange(bootstrap, profile, commands, replies);
+    const retained = { resourceUrl: profile.configuration.storeOptions.resourceUrl,
+      serializedCheckpoint: prepared.serializedCheckpoint, paymentRequiredHeader: prepared.paymentRequiredHeader };
+    captureOriginalFundingServiceHandoffRequest(commands[3].input, retained);
+    const different = JSON.parse(rows[3]);
+    const binding = different.input.originalPayment.expectedPins.binding;
+    if (!/^[0-9a-f]{64}$/u.test(binding.paymentHash)) fail();
+    binding.paymentHash = (binding.paymentHash[0] === '0' ? '1' : '0') + binding.paymentHash.slice(1);
+    const handoffCommand = encodeBuyerApiCreditCommand(different, maxLineBytes);
+    const expectedRefusal = encodeBuyerApiCreditHandoffPaymentHashRefusal(different, maxLineBytes);
+    const replaceLast = (frames, last) => frames.slice(0, 3).join('\n') + '\n' + last;
+    const commandsPin = textPin(replaceLast(rows, handoffCommand));
+    const repliesPin = textPin(replaceLast(output, expectedRefusal));
+    if (commandsPin.bytes > maxInputBytes || repliesPin.bytes > maxOutputBytes) fail();
+    try {
+      captureOriginalFundingServiceHandoffRequest(different.input, retained);
+    } catch (error) {
+      if (error?.code !== 'original_funding_service_handoff_request_rejected') throw error;
+      return F({ handoffCommand, expectedRefusal,
+        fixturePins: F({ runProfile: textPin(runProfile), commands: commandsPin, runReplies: repliesPin }),
+        authority: 'NONE', differentPaymentIdentityAcceptance: 'NOT_ESTABLISHED' });
+    }
+    fail();
+  } finally {
+    bootstrap.release();
+  }
+}
+
 /** All expectations are supplied BEFORE launch. In particular, a prepare
  * response cannot become independent pins, a grant, a proof or a retry plan.
  * The returned digests are private fixture bindings, not authenticity proof. */
@@ -261,34 +344,10 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
     const replyRows = lines(texts.runReplies, limits.maxOutputBytes, 105, limits.maxLineBytes);
     const commands = commandRows.map(row => decodeBuyerApiCreditCommand(row, limits.maxLineBytes));
     const replies = replyRows.map(row => json(row, limits.maxLineBytes));
-    if (new Set(commands.map(c => c.id)).size !== 106) fail();
-    for (let i = 0; i < commands.length; i++) {
-      const expected = i < 4 ? ['prepare', 'commit', 'submitFunding', 'handoff'][i] : i === 105 ? 'close' : 'submitService';
-      if (commands[i].operation !== expected) fail();
-      if (i < 105) {
-        const r = replies[i]; shape(r, ['version', 'id', 'operation', 'outcome', 'result']);
-        if (r.version !== 1 || r.id !== commands[i].id || r.operation !== expected || r.outcome !== 'CALLBACK_RETURNED') fail();
-        noAuthority(r.result);
-      }
-    }
-    for (let i = 0; i < 4; i++) if (replies[i].result.phase !== EXPECTED_PHASES[i]) fail();
-    const prepared = replies[0].result;
-    shape(prepared, ['phase', 'authority', 'serviceDelivery', 'serializedCheckpoint', 'paymentRequiredHeader',
-      'candidatePins', 'independentPinsRequired', 'persistence', 'transactionHash']);
-    if (prepared.independentPinsRequired !== true || prepared.persistence !== 'NOT_PERFORMED'
-        || prepared.paymentRequiredHeader !== profile.paymentRequiredHeader) fail();
-    shape(replies[1].result, ['phase', 'authority', 'serviceDelivery', 'publication']);
-    if (replies[1].result.publication !== 'NOT_PERFORMED') fail();
-    shape(replies[2].result, ['phase', 'authority', 'serviceDelivery', 'fundingIntakeStatus', 'chainPublication', 'inclusion', 'grant', 'transactionHash']);
-    if (replies[2].result.fundingIntakeStatus !== 'BOUND' || replies[2].result.chainPublication !== 'NOT_ESTABLISHED'
-        || replies[2].result.inclusion !== 'NOT_ESTABLISHED' || replies[2].result.grant !== 'NOT_ESTABLISHED'
-        || replies[2].result.transactionHash !== prepared.transactionHash) fail();
-    shape(replies[3].result, ['phase', 'authority', 'serviceDelivery', 'grantActivation']);
-    if (replies[3].result.grantActivation !== 'NOT_ESTABLISHED') fail();
+    const prepared = requireFundingExchange(bootstrap, profile, commands, replies);
     const handoff = commands[3].input, payerStore = profile.configuration.storeOptions;
-    same(commands[1].input.expectedPins, prepared.candidatePins);
-    if (handoff.originalPayment.serializedCheckpoint !== prepared.serializedCheckpoint) fail();
-    requirePurchaseInputs(bootstrap, profile, commands, prepared.transactionHash);
+    for (let i = 4; i < 105; i++) requireExchange(commands[i], replies[i], 'submitService');
+    if (commands[105].operation !== 'close') fail();
     const service = [], requestIds = new Set();
     let firstCommand;
     for (let i = 4; i <= 104; i++) {
@@ -328,7 +387,7 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
         || recovered.responseJson !== service[0].responseJson || recovered.cachedResult.resultCode !== service[0].resultCode
         || recovered.grantId !== commands[4].input.grantId || recovered.requestId !== commands[4].input.requestId) fail();
     const inputs = {};
-    for (const name of NAMES) inputs[name] = F({ bytes: Buffer.byteLength(texts[name]), sha256: createHash('sha256').update(texts[name]).digest('hex') });
+    for (const name of NAMES) inputs[name] = textPin(texts[name]);
     return F({ version: 1, status: 'PREFLIGHT_PASS', inputPins: F(inputs), commandFrames: 106, runReplyFrames: 105,
       distinctRequests: 100, exactReplays: 1, freshReadProcesses: 1, credentialProcesses: 1,
       receiptCodesDeferred: receiptTemplates === service.length,

@@ -4,7 +4,8 @@ import { TextDecoder } from 'node:util';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
-import { buildApiCreditLinuxBuyerTranscript, captureLinuxRequestPlan, projectLinuxBuyerServiceBytes } from './api-credit-linux-acceptance-contract.mjs';
+import { buildApiCreditLinuxBuyerTranscript, captureLinuxRequestPlan, planLinuxHandoffRefusal,
+  projectLinuxBuyerServiceBytes } from './api-credit-linux-acceptance-contract.mjs';
 import { captureLinuxGrantSelection, captureLinuxRpcSelection } from './api-credit-linux-provider-contract.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, RPC_FIXTURE_MAX_BYTES } from './api-credit-linux-rpc-fixture.mjs';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
@@ -153,6 +154,7 @@ export async function prepareLinuxCleanFixtures(input) {
 const preparations = new Map([
   ['--plan-clean-grant', ['CLEAN_GRANT_PROJECTED', planLinuxCleanGrant]],
   ['--plan-clean-requests', ['CLEAN_REQUESTS_PLANNED', planLinuxCleanRequests]],
+  ['--plan-handoff-refusal', ['HANDOFF_REFUSAL_PLANNED', planLinuxHandoffRefusal]],
   ['--prepare-buyer-transcript', ['BUYER_TRANSCRIPT_PREPARED', buildApiCreditLinuxBuyerTranscript]],
   ['--prepare-rpc-fixture', ['RPC_FIXTURE_PREPARED', prepareLinuxRpcFixture]],
   ['--prepare-clean-fixtures', ['CLEAN_FIXTURES_PREPARED', prepareLinuxCleanFixtures]],
