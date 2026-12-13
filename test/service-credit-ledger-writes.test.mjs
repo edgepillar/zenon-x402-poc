@@ -2,17 +2,18 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
 import { captureOriginalServiceRequestCustody } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditRecordedResultInspection } from '../src/api-credit-recorded-result-inspection.js';
 import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
 import { Store, hashes, deriveCost, configuration, storedEnvelope, useDatabase }
   from '../qualification/service-credit-ledger-memory.fixture.mjs';
 
-function durableStore(t, inode, testHooks = {}, { capacity = 100, row } = {}) {
+function durableStore(t, inode, testHooks = {}, { capacity = 100, row, receipt = false } = {}) {
   const start = 2_000_000_000_000;
   const digest = value => 'sha256:' + value.repeat(64);
   const offer = {
-    modelVersion: SERVICE_CREDIT_MODEL_VERSION, costPolicyId: 'fixed',
+    modelVersion: SERVICE_CREDIT_MODEL_VERSION, costPolicyId: receipt ? ISSUED_RECEIPT_COST_POLICY : 'fixed',
     providerId: 'provider', serviceId: 'service', resourceId: 'resource',
     resourceBinding: digest('e'), offerId: 'offer', offerVersion: 1,
     fundingPolicyId: 'funding', fundingPolicyVersion: 1,
@@ -24,7 +25,7 @@ function durableStore(t, inode, testHooks = {}, { capacity = 100, row } = {}) {
     ...scope, activationVersion: 1, authorityProfileId: 'authority.mock.reference',
     authorityProfileVersion: 1, verifierVersion: 1, authorityRecordDigest: digest('d'),
     sourceSettlementId: 'settlement', transactionId: 'mocktx:' + '1'.repeat(64),
-    holderId: 'holder', capabilityCommitment: digest('a'), totalUnits: 125, expiresAt: start + 10_000,
+    holderId: 'holder', capabilityCommitment: digest('a'), totalUnits: receipt ? 100 : 125, expiresAt: start + 10_000,
     scheme: 'exact', paymentFlow: 'upfront', network: 'zenon:mock',
     chainProfile: { version: 1, chainIdentifier: String(Number.MAX_SAFE_INTEGER), genesisMomentumHash: '0'.repeat(64) },
     asset: 'zts1mockasset', amount: '1', payee: 'payee', payer: 'holder',
@@ -276,4 +277,251 @@ test('grant expiry compares the prior envelope and preserves the charged executi
       assert.equal(calls.price, 1);
     } finally { writer.close(); }
   }
+});
+
+const quarantined = { code: 'SERVICE_CREDIT_STORE_QUARANTINED' };
+
+function completeLive(store, expectedRevision, input, resultCode) {
+  const prepared = store.prepareDurableExecution({ expectedRevision, ...input });
+  assert.equal(prepared.disposition, 'APPLIED');
+  const { executionId } = prepared.execution;
+  const fenced = store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
+  const done = store.completeDurableExecution({
+    expectedRevision: fenced.revision, executionId,
+    cachedResult: { statusCode: 200, contentType: 'application/json', resultCode },
+  });
+  assert.equal(done.winner, 'SUCCEEDED');
+  return done.revision;
+}
+
+for (const revision of [1, 4, 5]) {
+  test('a live ledger cannot charge a forgotten original again at revision ' + revision, t => {
+    const row = {};
+    const { store, runInput, calls, trace } = durableStore(t, 310n + BigInt(revision), {}, { row });
+    const empty = JSON.parse(row.envelope);
+    const input = runInput('first');
+    assert.equal(completeLive(store, 1, input, 'paid'), 4);
+    const charged = row.envelope;
+    const effects = { ...calls };
+    // No intervening lookup. The completed write itself must protect the debit.
+    row.envelope = storedEnvelope(empty.ledgerState, empty.executionState, revision);
+    trace.length = 0;
+    assert.throws(() => store.prepareDurableExecution({ expectedRevision: revision, ...input }),
+      { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    assert.deepEqual(trace, ['BEGIN IMMEDIATE', 'ROLLBACK']);
+    assert.deepEqual(calls, effects);
+    row.envelope = charged;
+    assert.throws(() => store.load(), quarantined);
+  });
+}
+
+for (const change of ['same revision', 'different result', 'different key', 'different execution']) {
+  test('a live ledger refuses an independently valid replacement with ' + change, t => {
+    const row = {};
+    const { store, config, runInput, trace, calls } = durableStore(t, 320n, {}, { row });
+    const input = runInput('first');
+    const revision = completeLive(store, 1, input, 'original');
+    const writer = Store.openExisting(config);
+    t.after(() => writer.close());
+    const other = {};
+    const alternate = durableStore(t, 321n, {}, { row: other });
+    if (change === 'different execution') alternate.advance(1);
+    const request = change === 'different key' ? alternate.runInput('second') : input;
+    const code = change === 'different execution' ? 'original' : 'replacement';
+    assert.equal(completeLive(alternate.store, 1, request, code), revision);
+    const next = change === 'same revision' ? revision : revision + 1;
+    if (next !== revision) alternate.store.claimDurableExecutionOwnership({ expectedRevision: revision });
+    assert.equal(alternate.store.getDurableLedgerSnapshot().ledger.revision, next);
+    // Each row and all of its internal links pass a new writer's checks.
+    const effects = { ...calls };
+    row.envelope = other.envelope;
+    trace.length = 0;
+    assert.throws(() => writer.getOriginalRequestExecutionSnapshot(input.request),
+      { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+    assert.deepEqual(trace, ['BEGIN', 'ROLLBACK']);
+    assert.deepEqual(calls, effects);
+    assert.throws(() => writer.getDurableExecutionSnapshot(), quarantined);
+  });
+}
+
+test('live writers accept a peer insert before the original and remember the peer debit', t => {
+  const row = {};
+  const { store, config, runInput, calls, trace } = durableStore(t, 322n, {}, { row });
+  const original = runInput('middle');
+  const first = completeLive(store, 1, original, 'first');
+  const earlier = JSON.parse(row.envelope);
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  const second = completeLive(peer, first, runInput('ahead'), 'second');
+  const effects = { ...calls };
+  const replay = expectedRevision => store.prepareDurableExecution({ ...original, expectedRevision });
+  assert.equal(replay(first).disposition, 'STALE');
+  assert.equal(replay(second).request.cachedResult.resultCode, 'first');
+  const { ledger } = store.getDurableLedgerSnapshot();
+  assert.deepEqual(ledger.state.requests.map(r => r.requestId), ['request.ahead', 'request.middle']);
+  assert.equal(ledger.state.grants[0].consumedUnits, 2);
+  row.envelope = storedEnvelope(earlier.ledgerState, earlier.executionState, second + 1);
+  trace.length = 0;
+  assert.throws(() => replay(second + 1), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.deepEqual(trace, ['BEGIN IMMEDIATE', 'ROLLBACK']);
+  assert.deepEqual(calls, effects);
+});
+
+test('a live ledger retains its execution generation before the first request', t => {
+  const row = {};
+  const { store, trace } = durableStore(t, 327n, {}, { row });
+  const other = durableStore(t, 328n, {}, { capacity: 99 });
+  const { ledger, execution } = other.store.getDurableLedgerSnapshot();
+  assert.notEqual(execution.executionState.generation.generationId,
+    store.getDurableExecutionSnapshot().executionState.generation.generationId);
+  row.envelope = storedEnvelope(ledger.state, execution.executionState, execution.revision + 1);
+  trace.length = 0;
+  assert.throws(() => store.getDurableExecutionSnapshot(), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.deepEqual(trace, ['BEGIN', 'ROLLBACK']);
+});
+
+test('a live ledger only remembers the result that committed after a rolled-back completion', t => {
+  let refuse = true;
+  const { store, prepare, trace, calls } = durableStore(t, 329n, {
+    beforeCommit({ operation }) {
+      if (refuse && operation === 'completeDurableExecution') throw new Error('declared rollback');
+    },
+  });
+  const prepared = prepare(1, 'once');
+  const { executionId } = prepared.execution;
+  const { revision: expectedRevision } = store.persistDurableExecutionFence({
+    expectedRevision: prepared.revision, executionId,
+  });
+  const finish = resultCode => store.completeDurableExecution({
+    expectedRevision, executionId, cachedResult: { statusCode: 200, contentType: 'application/json', resultCode },
+  });
+  assert.throws(() => finish('aborted'), { code: 'SERVICE_CREDIT_STORE_CALLBACK_FAILED' });
+  assert.deepEqual(trace.slice(-2), ['update', 'ROLLBACK']);
+  refuse = false;
+  const committed = finish('confirmed');
+  assert.equal(committed.winner, 'SUCCEEDED');
+  assert.equal(committed.revision, expectedRevision + 1);
+  const replay = prepare(committed.revision, 'once');
+  assert.equal(replay.disposition, 'UNCHANGED');
+  assert.equal(replay.request.cachedResult.resultCode, 'confirmed');
+  assert.equal(store.load().state.grants[0].consumedUnits, 1);
+  assert.equal(calls.price, 1);
+});
+
+test('a live ledger cannot release a started request by recovering a previous preparation', t => {
+  const row = {};
+  const { store, prepare, calls, trace } = durableStore(t, 323n, {}, { row });
+  const prepared = prepare(1, 'pending');
+  const prior = JSON.parse(row.envelope);
+  const fenced = store.persistDurableExecutionFence({
+    expectedRevision: prepared.revision, executionId: prepared.execution.executionId,
+  });
+  const effects = { ...calls };
+  const expectedRevision = fenced.revision + 1;
+  row.envelope = storedEnvelope(prior.ledgerState, prior.executionState, expectedRevision);
+  trace.length = 0;
+  assert.throws(() => store.recoverDurableExecutionsAfterRestart({ expectedRevision }),
+    { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.deepEqual(trace, ['BEGIN IMMEDIATE', 'ROLLBACK']);
+  assert.deepEqual(calls, effects);
+});
+
+test('a live ledger keeps a durable unknown sealed even when a peer row shows a success', t => {
+  const row = {};
+  const { store, prepare, runInput, calls, trace } = durableStore(t, 324n, {}, { row });
+  const prepared = prepare(1, 'uncertain');
+  const { executionId } = prepared.execution;
+  const fenced = store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
+  const held = store.markDurableExecutionUnknown({
+    expectedRevision: fenced.revision, executionId, reason: 'LOST_CONTROL',
+  });
+  const { ledger } = store.getDurableLedgerSnapshot();
+  assert.equal(ledger.state.grants[0].heldUnits, 1);
+  const alternate = durableStore(t, 325n);
+  const revision = completeLive(alternate.store, 1, runInput('uncertain'), 'different');
+  assert.equal(revision, held.revision);
+  const replacement = alternate.store.getDurableLedgerSnapshot();
+  assert.equal(replacement.execution.executionState.executions[0].executionId, executionId);
+  row.envelope = storedEnvelope(replacement.ledger.state, replacement.execution.executionState, revision + 1);
+  trace.length = 0;
+  assert.throws(() => store.getDurableLedgerSnapshot(), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.deepEqual(trace, ['BEGIN', 'ROLLBACK']);
+  assert.equal(calls.price, 1);
+});
+
+test('a live ledger allows legacy reconciliation but keeps its result after durable initialization', t => {
+  const { store, config, runInput } = durableStore(t, 326n);
+  const state = store.load().state;
+  store.close();
+  const row = {};
+  const trace = useDatabase({ readOnly: false, compoundWrites: true, state, row });
+  const writer = Store.openExisting(config);
+  t.after(() => writer.close());
+  const { request } = runInput('before');
+  const key = { grantId: request.grantId, requestId: request.requestId };
+  const cachedResult = { statusCode: 200, contentType: 'application/json', resultCode: 'legacy' };
+  writer.reserveRequest(request);
+  writer.beginExecution(key);
+  writer.markOutcomeUnknown(key);
+  writer.reconcileRequest({ ...key, outcome: 'SUCCEEDED', cachedResult });
+  const initialized = writer.initializeDurableExecution({
+    expectedRevision: writer.load().revision, ledgerId: 'ledger.local', capacity: 100,
+    policy: { policyId: 'execution.fixed', policyVersion: 1, maxDurationMs: 5_000 },
+  });
+  completeLive(writer, initialized.revision, runInput('after'), 'linked');
+  assert.deepEqual(writer.getRequest(key).cachedResult, cachedResult);
+  const current = JSON.parse(row.envelope);
+  const legacy = current.ledgerState.requests.find(item => item.requestId === key.requestId);
+  legacy.cachedResult.resultCode = 'changed';
+  row.envelope = storedEnvelope(current.ledgerState, current.executionState, current.revision + 1);
+  trace.length = 0;
+  assert.throws(() => writer.getRequest(key), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.deepEqual(trace, ['BEGIN', 'ROLLBACK']);
+});
+
+test('a writer that observed 100 charges cannot dispatch the last request after a newer row loses it', async t => {
+  // Load the owner after the memory fixture has captured both store ports.
+  const { createDurableServiceCreditExecutionOwner } = await import('../src/service-credit-durable-execution-owner.js');
+  const row = {};
+  const { store, runInput, config, calls, trace } = durableStore(t, 330n, {}, { row, receipt: true });
+  const started = [];
+  function ownerFor(connection) {
+    return createDurableServiceCreditExecutionOwner({
+      store: connection,
+      deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
+      execute({ executionId }) {
+        started.push(executionId);
+        return Object.freeze({ resultCode: issuedExecutionReceiptCode(executionId) });
+      },
+    });
+  }
+  const original = ownerFor(store);
+  let previous;
+  try {
+    for (let id = 1; id <= 100; id++) {
+      if (id === 100) previous = JSON.parse(row.envelope);
+      assert.equal((await original.run(runInput(id))).status, 'SUCCEEDED');
+    }
+    assert.equal((await original.run(runInput(100))).status, 'CACHED_SUCCESS');
+    assert.equal(started.length, 100);
+    assert.equal(new Set(started).size, 100);
+    assert.equal(calls.price, 100);
+  } finally { await original.close(); store.close(); }
+
+  const writer = Store.openExisting(config);
+  const attached = ownerFor(writer);
+  try {
+    const before = writer.getDurableLedgerSnapshot();
+    assert.equal(before.ledger.state.grants[0].consumedUnits, 100);
+    assert.equal(previous.ledgerState.grants[0].consumedUnits, 99);
+    const effects = { ...calls };
+    row.envelope = storedEnvelope(previous.ledgerState, previous.executionState, before.ledger.revision + 1);
+    trace.length = 0;
+    const held = { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' };
+    await assert.rejects(attached.run(runInput(100)), held);
+    await assert.rejects(attached.run(runInput(100)), held);
+    assert.deepEqual(trace, ['BEGIN', 'ROLLBACK']);
+    assert.equal(started.length, 100);
+    assert.deepEqual(calls, effects);
+  } finally { await attached.close(); writer.close(); }
 });

@@ -857,6 +857,66 @@ function physicalEnvelopeFor(revision, ledgerState, ledgerStateJson, executionSt
   return { envelope: OBJECT_FREEZE({ ...content, checksum }), text };
 }
 
+function preservesRequest(previous, next) {
+  if (previous.requestDigest !== next.requestDigest || previous.executionId !== next.executionId) return false;
+  if (previous.fencePhase === 'MAY_HAVE_STARTED' && next.fencePhase !== 'MAY_HAVE_STARTED') return false;
+  if (previous.state === REQUEST_STATE.RESERVED) return true;
+  if (previous.state === REQUEST_STATE.EXECUTING) return next.state !== REQUEST_STATE.RESERVED;
+  // Only a legacy, unlinked unknown can still be reconciled by the model.
+  if (previous.state === REQUEST_STATE.OUTCOME_UNKNOWN && previous.executionId === null) {
+    return next.state === REQUEST_STATE.OUTCOME_UNKNOWN || next.state === REQUEST_STATE.SUCCEEDED
+      || next.state === REQUEST_STATE.FAILED_RELEASED;
+  }
+  return previous.state === next.state && previous.reason === next.reason
+    && previous.resultCommitment === next.resultCommitment;
+}
+
+// Each input has already passed hydration and the execution link checks.
+// A peer can advance several revisions and insert keys anywhere in sort
+// order. Merge the two histories without retaining models or result bodies.
+function advanceWriterHistory(previous, { revision, checksum, ledgerState, executionState }) {
+  const generationId = executionState?.generation.generationId ?? null;
+  if (previous !== null) {
+    if (revision === previous.revision) return checksum === previous.checksum ? previous : null;
+    if (revision < previous.revision || ledgerState.requests.length < previous.requests.length
+        || (previous.generationId !== null && previous.generationId !== generationId)) return null;
+  }
+  const prior = previous?.requests ?? [];
+  const executions = executionState?.executions ?? [];
+  const requests = [];
+  let oldIndex = 0;
+  let executionIndex = 0;
+  for (let index = 0; index < ledgerState.requests.length; index++) {
+    const request = ledgerState.requests[index];
+    const { grantId, requestId, requestDigest, state } = request;
+    const candidate = executionIndex < executions.length ? executions[executionIndex] : null;
+    const execution = candidate !== null && candidate.request.grantId === grantId && candidate.request.requestId === requestId
+      ? candidate : null;
+    if (execution !== null) executionIndex++;
+    const next = {
+      grantId, requestId, requestDigest, state,
+      executionId: execution?.executionId ?? null,
+      fencePhase: execution?.fencePhase ?? null,
+      reason: execution?.terminalReason ?? execution?.uncertaintyReason ?? null,
+      // A successful request predating durable execution has no linked commitment.
+      resultCommitment: execution !== null ? execution.resultCommitment
+        : request.cachedResult === null ? null : durableResultCommitmentFor(request.cachedResult),
+    };
+    if (oldIndex < prior.length) {
+      const old = prior[oldIndex];
+      // A new key can precede the next retained key but cannot skip it.
+      if (requestSortsBefore(old, next)) return null;
+      if (old.grantId === grantId && old.requestId === requestId) {
+        if (!preservesRequest(old, next)) return null;
+        oldIndex++;
+      }
+    }
+    requests[index] = next;
+  }
+  if (oldIndex !== prior.length || executionIndex !== executions.length) return null;
+  return { revision, checksum, generationId, requests };
+}
+
 function requiresExecutionLink(request) {
   return request.state === REQUEST_STATE.RESERVED
     || request.state === REQUEST_STATE.EXECUTING
@@ -1190,6 +1250,8 @@ export class ServiceCreditSqliteStore {
   #identity;
   #readOnly;
   #stoppedView = null;
+  #writerHistory = null;
+  #pendingHistory = null;
   #ownership;
   #closed = false;
   #quarantined = false;
@@ -2085,6 +2147,15 @@ export class ServiceCreditSqliteStore {
     return released.request;
   }
 
+  #stageWriterHistory(envelope, persisted) {
+    const next = advanceWriterHistory(this.#pendingHistory ?? this.#writerHistory, envelope);
+    if (next === null) {
+      if (persisted) this.#quarantined = true;
+      failStore('SERVICE_CREDIT_STORE_CORRUPT');
+    }
+    this.#pendingHistory = next;
+  }
+
   #persistCompound(previous, ledgerState, executionState, candidateLedgerJson) {
     const { physicalEnvelope, physicalEnvelopeJson } = previous;
     // The frozen ledger from this transaction's read can survive a fence
@@ -2108,6 +2179,7 @@ export class ServiceCreditSqliteStore {
       executionState,
     );
     assertPhysicalEnvelopeSize(this.#configuration, text);
+    this.#stageWriterHistory(next, false);
     const updated = this.#database.prepare(
       `UPDATE ${TABLE_NAME} SET envelope = ? WHERE singleton = 1 AND envelope = ?`,
     ).run(text, physicalEnvelopeJson);
@@ -2269,7 +2341,9 @@ export class ServiceCreditSqliteStore {
         failStore('SERVICE_CREDIT_STORE_CORRUPT');
       }
       assertPhysicalEnvelopeSize(this.#configuration, physicalEnvelopeJson);
-      if (this.#readOnly && this.#stoppedView === null) {
+      if (!this.#readOnly) {
+        this.#stageWriterHistory(normalizedEnvelope, true);
+      } else if (this.#stoppedView === null) {
         // Retain only immutable data. Operations requiring a model still
         // hydrate it afresh. Writers never use this view.
         this.#stoppedView = OBJECT_FREEZE({
@@ -2492,6 +2566,9 @@ export class ServiceCreditSqliteStore {
       committed = true;
       this.#refreshIdentity();
       this.#invokeHook('afterCommit', operation, changed);
+      // A read can observe a peer's commit. A successful local write also
+      // protects its new result before the next lookup on this connection.
+      if (this.#pendingHistory !== null) this.#writerHistory = this.#pendingHistory;
       return value;
     } catch (error) {
       if (transactionStarted && this.#database?.isTransaction) {
@@ -2513,6 +2590,7 @@ export class ServiceCreditSqliteStore {
       const storeCode = storeErrorCode(error);
       throw storeFailure(storeCode ?? 'SERVICE_CREDIT_STORE_TRANSACTION_FAILED');
     } finally {
+      this.#pendingHistory = null;
       let transactionStillActive = transactionStarted;
       if (!this.#closed && !transactionStillActive) {
         try {
@@ -2635,6 +2713,7 @@ export class ServiceCreditSqliteStore {
   #closeConnection() {
     this.#closed = true;
     this.#stoppedView = null;
+    this.#writerHistory = null;
     try {
       closeLedgerConnection(this.#ownership, this.#database);
     } catch (error) {
