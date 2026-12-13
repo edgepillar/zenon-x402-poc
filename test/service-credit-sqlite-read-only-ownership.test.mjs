@@ -140,6 +140,19 @@ function assertBlocked(config) {
   }
 }
 
+test('read-only inspection projects both histories through one committed transaction', () => {
+  const config = configuration('snapshot', 11n);
+  const trace = useDatabase();
+  const reader = Store.openExistingReadOnly(config);
+  const start = trace.length;
+  const snapshot = reader.getDurableLedgerSnapshot();
+  assert.deepEqual(snapshot.ledger.state, ledgerState);
+  assert.equal(snapshot.ledger.revision, snapshot.execution.revision);
+  assert.ok(Object.isFrozen(snapshot.ledger) && Object.isFrozen(snapshot.execution));
+  assert.deepEqual(trace.slice(start).filter(value => /^(?:BEGIN|COMMIT|ROLLBACK)/u.test(value)), ['BEGIN', 'COMMIT']);
+  reader.close();
+});
+
 test('a confirmed read-only close releases the ledger for a new owner', () => {
   const config = configuration('released', 10n);
   const trace = useDatabase();

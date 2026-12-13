@@ -157,6 +157,43 @@ def dialogue(count, activate=False, *, marker=CLOSED):
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_ledger_stage_binds_the_nested_observation_to_preflight(self):
+        stage = runpy.run_path(str(HARNESS))["ledger_stage"]
+        preflight = {
+            "signerSelectionDigest": "1" * 64,
+            "budgetSelectionDigest": "2" * 64,
+            "ledgerSelectionDigest": "3" * 64,
+        }
+        receipt = {
+            "version": 4, "status": "LEDGER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED",
+            "selectionDigest": preflight["signerSelectionDigest"],
+            "snapshotAtomicAcrossStores": False, "authority": "NONE",
+            "ledger": {"status": "LEDGER_OBSERVATION_MATCHED",
+                       "selectionDigest": preflight["ledgerSelectionDigest"], "storeCloseReturned": True,
+                       "authority": "NONE", "grants": 1, "requests": 100, "successfulExecutions": 100,
+                       "physicalRelease": "NOT_ESTABLISHED", "atomicSnapshot": True},
+            "spending": {"status": "SPENDING_OBSERVATION_MATCHED", "storeCloseReturned": True,
+                         "selectionDigest": preflight["signerSelectionDigest"],
+                         "budgetSelectionDigest": preflight["budgetSelectionDigest"], "authority": "NONE",
+                         "records": 1, "spent": 1, "unresolved": 0, "physicalRelease": "NOT_ESTABLISHED",
+                         "atomicSnapshot": False, "daySource": "RECORDED_HISTORY_ONLY",
+                         "mayPrepareFunding": False, "mayDispatchService": False},
+            "signer": {"status": "SIGNED_HISTORY_OBSERVATION_MATCHED", "sharedExistingFileOwner": True,
+                       "storeCloseReturned": True, "existingFileProfile": "GRANT_RECOVERY_V1",
+                       "agePolicyCheckedByOwner": True, "authority": "NONE", "mayStartPayment": False,
+                       "automaticRetry": False, "maySignPayment": False, "mayDispatchFunding": False,
+                       "mayDispatchService": False, "physicalRelease": "NOT_ESTABLISHED",
+                       "signatureValidation": "NOT_PERFORMED", "signerResponseLoss": "NOT_ESTABLISHED"},
+        }
+        ports = {"verify_sources": Mock(), "binary_pin": Mock(return_value={}),
+                 "bounded_stage": Mock(), "checked": lambda *_: json.dumps(receipt).encode()}
+        with patch.dict(stage.__globals__, ports):
+            inputs = (Path("/node"), Path("/repo"), Path("/out"), b"", 5, {}, "ledger-before", {}, [], preflight)
+            self.assertEqual(stage(*inputs), receipt)
+            receipt["ledger"]["selectionDigest"] = "4" * 64
+            with self.assertRaises(ValueError):
+                stage(*inputs)
+
     def test_bounded_stage_refuses_incomplete_capture_after_pipe_backpressure(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
         for incomplete in ("short", "blocked"):

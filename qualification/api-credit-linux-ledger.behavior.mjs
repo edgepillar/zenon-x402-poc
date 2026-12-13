@@ -65,8 +65,12 @@ async function fixture() {
 function mutated(text, change) { const v = JSON.parse(text); change(v); if (v.state) v.checksum = hash({ schemaVersion: v.schemaVersion, revision: v.revision, state: v.state }); return canonicalJson(v); }
 async function refused(change) { const r = await fixture(); change(r); assert.throws(() => verify(r.token, r.before, r.execution, r.after), /API_CREDIT_LINUX_LEDGER_ACCEPTANCE/); }
 function ports(r, overrides = {}) {
-  const trace = [], values = [r.before, r.after];
-  return { trace, value: { load() { trace.push('load'); return values.shift(); }, executions() { trace.push('executions'); return r.execution; }, close() { trace.push('close'); }, ...overrides } };
+  const trace = [];
+  return { trace, value: {
+    snapshot() { trace.push('snapshot'); return { ledger: r.before, execution: r.execution }; },
+    close() { trace.push('close'); },
+    ...overrides,
+  } };
 }
 check('one-original-grant-100-real-model-debits-and-execution-contract-results-match', async () => {
   const r = await fixture(), observed = verify(r.token, r.before, r.execution, r.after);
@@ -109,25 +113,25 @@ check('unknown-or-unfenced-execution-never-becomes-a-successful-run', async () =
 check('canonical-bounded-snapshot-strings-are-required', async () => {
   await refused(r => { r.before = ' ' + r.before; }); await refused(r => { r.execution = 'x'.repeat(1048577); });
 });
-check('one-owned-read-orders-ledger-execution-ledger-and-void-close-before-output', async () => {
+check('one-owned-read-orders-compound-snapshot-and-void-close-before-output', async () => {
   const r = await fixture(), p = ports(r), observed = read(r.token, p.value);
-  assert.deepEqual(p.trace, ['load', 'executions', 'load', 'close']); assert.equal(observed.storeCloseReturned, true); assert.equal(observed.physicalRelease, 'NOT_ESTABLISHED');
+  assert.deepEqual(p.trace, ['snapshot', 'close']); assert.equal(observed.storeCloseReturned, true); assert.equal(observed.physicalRelease, 'NOT_ESTABLISHED');
 });
 check('throwing-read-retains-the-owner-without-close-or-a-second-attempt', async () => {
-  const r = await fixture(), p = ports(r, { executions() { p.trace.push('throw'); throw Error('declared read refusal'); } });
-  assert.throws(() => read(r.token, p.value)); assert.deepEqual(p.trace, ['load', 'throw']); assert.throws(() => read(r.token, p.value)); assert.deepEqual(p.trace, ['load', 'throw']);
+  const r = await fixture(), p = ports(r, { snapshot() { p.trace.push('throw'); throw Error('declared read refusal'); } });
+  assert.throws(() => read(r.token, p.value)); assert.deepEqual(p.trace, ['throw']); assert.throws(() => read(r.token, p.value)); assert.deepEqual(p.trace, ['throw']);
 });
 check('opaque-read-receipts-do-not-enter-then-getters-or-force-close', async () => {
   const r = await fixture(); let entered = 0; const opaque = { get then() { entered++; throw Error(); } };
-  const p = ports(r, { load() { p.trace.push('opaque'); return opaque; } }); assert.throws(() => read(r.token, p.value)); assert.equal(entered, 0); assert.deepEqual(p.trace, ['opaque']);
+  const p = ports(r, { snapshot() { p.trace.push('opaque'); return opaque; } }); assert.throws(() => read(r.token, p.value)); assert.equal(entered, 0); assert.deepEqual(p.trace, ['opaque']);
 });
 check('known-semantic-conflict-closes-once-and-withholds-observation', async () => {
-  const r = await fixture(); r.after = mutated(r.after, v => { v.revision++; }); const p = ports(r);
-  assert.throws(() => read(r.token, p.value)); assert.deepEqual(p.trace, ['load', 'executions', 'load', 'close']); assert.throws(() => read(r.token, p.value)); assert.equal(p.trace.length, 4);
+  const r = await fixture(); r.execution = mutated(r.execution, v => { v.revision++; }); const p = ports(r);
+  assert.throws(() => read(r.token, p.value)); assert.deepEqual(p.trace, ['snapshot', 'close']); assert.throws(() => read(r.token, p.value)); assert.equal(p.trace.length, 2);
 });
 check('nonvoid-or-throwing-close-never-publishes-or-retries', async () => {
   for (const throws of [false, true]) { const r = await fixture(), p = ports(r, { close() { p.trace.push('bad-close'); if (throws) throw Error(); return true; } });
-    assert.throws(() => read(r.token, p.value)); assert.throws(() => read(r.token, p.value)); assert.deepEqual(p.trace, ['load', 'executions', 'load', 'bad-close']); }
+    assert.throws(() => read(r.token, p.value)); assert.throws(() => read(r.token, p.value)); assert.deepEqual(p.trace, ['snapshot', 'bad-close']); }
 });
 check('copied-tokens-and-proxy-callbacks-cannot-acquire-a-store-read', async () => {
   const r = await fixture(), p = ports(r); assert.throws(() => options({ ...r.token })); assert.throws(() => read(F({ ...r.token }), p.value));
