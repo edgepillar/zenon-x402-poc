@@ -1177,9 +1177,7 @@ test('owner never initializes or automatically recovers null, prepared, fenced, 
         phase === 'OUTCOME_UNKNOWN' ? 'OUTCOME_UNKNOWN' : 'RECOVERY_REQUIRED',
       );
       const after = reopened.getDurableExecutionSnapshot();
-      // An idle terminal record permits one ownership claim. A pending fence
-      // keeps its revision and requires explicit recovery.
-      assert.equal(after.revision, revision + (phase === 'OUTCOME_UNKNOWN' ? 1 : 0));
+      assert.equal(after.revision, revision);
       assert.deepEqual(after.executionState, before.executionState);
       assert.deepEqual(reopened.getRequest(requestKey), storedRequest);
       assert.equal(calls, 0);
@@ -1188,10 +1186,9 @@ test('owner never initializes or automatically recovers null, prepared, fenced, 
   }
 });
 
-test('a foreign revision after ownership readback quarantines the stale prepare', async t => {
+test('a foreign revision after the first observation rejects the stale prepare without reserving', async t => {
   let competingStore;
   let armed = false;
-  let claimCommitted = false;
   let competingRevision;
   let prepareAttempts = 0;
   let activeGrantId;
@@ -1201,10 +1198,8 @@ test('a foreign revision after ownership readback quarantines the stale prepare'
         beforeBegin({ operation }) {
           if (armed && operation === 'prepareDurableExecution') prepareAttempts += 1;
         },
-        afterCommit({ operation, changed }) {
-          if (armed && operation === 'claimDurableExecutionOwnership' && changed) claimCommitted = true;
-          if (armed && claimCommitted && competingRevision === undefined
-            && operation === 'getDurableExecutionSnapshot') {
+        afterCommit({ operation }) {
+          if (armed && competingRevision === undefined && operation === 'getDurableExecutionSnapshot') {
             competingStore.revokeGrant({ grantId: activeGrantId });
             competingRevision = competingStore.getMetadata().revision;
           }
@@ -1222,11 +1217,9 @@ test('a foreign revision after ownership readback quarantines the stale prepare'
   });
   const input = { request: request(activeGrantId), selectedDurationMs: 1_000 };
   armed = true;
-  await expectRejectedCode(owner.run(input), 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
-  await expectRejectedCode(owner.run(input), 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
+  assert.deepEqual(await owner.run(input), { status: 'STALE', cachedResult: null });
   armed = false;
-  assert.equal(claimCommitted, true);
-  assert.equal(competingRevision, ledger.initialized.revision + 2);
+  assert.equal(competingRevision, ledger.initialized.revision + 1);
   assert.equal(prepareAttempts, 1);
   assert.equal(ledger.store.getMetadata().revision, competingRevision);
   assert.deepEqual(ledger.store.getDurableExecutionSnapshot().executionState.executions, []);
@@ -1556,11 +1549,11 @@ test('before-commit failure invokes no callback and owner remains fail-closed', 
     selectedDurationMs: 1_000,
   }), 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED');
   armed = false;
-  assert.equal(ownershipClaims, 1);
+  assert.equal(ownershipClaims, 0);
   assert.equal(attempts, 1);
   assert.equal(callbackCalls, 0);
   const after = ledger.store.load();
-  assert.equal(after.revision, before.revision + 1);
+  assert.equal(after.revision, before.revision);
   assert.deepEqual(after.state, before.state);
   assert.deepEqual(ledger.store.getDurableExecutionSnapshot(), {
     revision: after.revision,
