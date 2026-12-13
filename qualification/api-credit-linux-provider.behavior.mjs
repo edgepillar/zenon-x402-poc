@@ -5,10 +5,14 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
+import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnteredRecord,
   createOfficialFundingPostExpiredRecord, createOfficialFundingPostObservationRecord,
   createOfficialFundingPostOutcomeRecord, inspectOfficialFundingPostCustodyRecord } from '../src/official-funding-post-custody-record.js';
+import { captureLinuxFixtureProofInputs, predictFixtureGrantIdentity,
+  prepareSelectedObserver } from './api-credit-linux-observer-preparation.mjs';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
@@ -20,6 +24,76 @@ function check(id,run){checks.push(F({id,run}));}
 async function fixture(){if(saved===null)saved=await createApiCreditLinuxProviderDataFixture();return {...saved.input};}
 function edit(input,key,change){const value=JSON.parse(input[key]);change(value);input[key]=canonicalJson(value);}
 async function refused(key,change){const input=await fixture();edit(input,key,change);assert.throws(()=>capture(input),/API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/);}
+
+check('fixture-proof-selection-covers-the-exact-originals-and-the-grant-query-scope', async () => {
+  const input = await fixture();
+  capture(input);
+  const commands = input.commands.trimEnd().split('\n').map(JSON.parse);
+  const purchase = JSON.parse(JSON.parse(input.runProfile).purchaseExpectationJson);
+  const commitment = purchase.selection.capabilityCommitment;
+  const { originalFunding, originalGrantQuery, service } = captureLinuxFixtureProofInputs(commands, commitment);
+  const profile = JSON.parse(commands[1].input.originalGrantQueryProfile);
+  assert.deepEqual(originalFunding, profile.originalFunding);
+  assert.deepEqual(originalGrantQuery.proof, profile.query.proof);
+  assert.equal(originalGrantQuery.request.canonicalBodyDigest, profile.query.expectedQueryDigest);
+  assert.notEqual(originalGrantQuery.grant.grantId, service[0].grant.grantId);
+  assert.equal(service.length, 100);
+  assert.equal(new Set(service.map(({ request }) => request.requestId)).size, 100);
+  for (const [index, candidate] of service.entries()) {
+    const { originalRequestJson, authorizationHeader, requestId } = commands[index + 4].input;
+    assert.equal(JSON.stringify(candidate.request), originalRequestJson);
+    assert.equal(candidate.proof.requestId, requestId);
+    assert.equal('ServiceCredit ' + Buffer.from(JSON.stringify(candidate.proof)).toString('base64url'), authorizationHeader);
+    assert.deepEqual(candidate.grant, { grantId: commands[3].input.selectedGrantId, capabilityCommitment: commitment });
+  }
+  assert.throws(() => captureLinuxFixtureProofInputs(commands, 'sha256:' + '0'.repeat(64)),
+    /FIXTURE_QUERY_COMMITMENT_MISMATCH/u);
+});
+
+check('fixture-grant-prediction-requires-the-exact-original-query-and-space-for-the-workload', async () => {
+  const input = await fixture();
+  const run = JSON.parse(input.runProfile);
+  const purchase = JSON.parse(run.purchaseExpectationJson);
+  const { offer, terms, selection, authorityProfile } = purchase;
+  const { resourceUrl } = run.configuration.storeOptions;
+  const commands = input.commands.trimEnd().split('\n').map(JSON.parse);
+  const { originalFunding, service } = captureLinuxFixtureProofInputs(commands, selection.capabilityCommitment);
+  const transactionHash = originalFunding.transactionId.slice('zenontx:'.length);
+  const { challenge } = captureZenonFundingResourceConfiguration({ offer, selection, resourceUrl, authorityProfile,
+    deriveFundingTerms: createFixedZenonFundingPolicy({ offer, selection, terms }) });
+  const target = deriveZenonFundingObserverTarget({ offer, challenge, authorityProfile, resourceUrl,
+    transactionHash, payer: selection.holderId });
+  const { providerId, serviceId, resourceId, scheme, paymentFlow, settlement, ...payment } = target;
+  const evidence = { ...payment, evidenceVersion: 1, evidenceType: 'zenon-authenticated-funding-evidence',
+    authorityProfileId: authorityProfile.profileId, authorityProfileVersion: authorityProfile.profileVersion,
+    verifierVersion: authorityProfile.verifierVersion, authorityRecordDigest: authorityProfile.recordDigest,
+    chainProfile: authorityProfile.chainProfile, confirmationPolicy: authorityProfile.confirmationPolicy,
+    inclusionEvidence: { state: 'MOMENTUM_INCLUDED', transactionHash, momentumHeight: 21,
+      momentumHash: 'd'.repeat(64), observedConfirmations: authorityProfile.confirmationPolicy.minimumConfirmations } };
+  const selected = { transactionId: originalFunding.transactionId, authorityProfile,
+    attestation: { request: { unsignedFundingEvidence: evidence } } };
+  const beforeExpiry = terms.expiresAt - 2000;
+  const { grantId } = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding);
+  assert.match(grantId, /^grant_[a-f0-9]{64}$/u);
+  assert.deepEqual(await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry + 1000, originalFunding), { grantId });
+  await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, terms.expiresAt, originalFunding));
+  for (const field of ['paymentIntentDigest', 'capabilityCommitment', 'grantFundingCommitment']) {
+    await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry,
+      { ...originalFunding, [field]: 'sha256:' + '0'.repeat(64) }), /FIXTURE_ORIGINAL_GRANT_MISMATCH/u);
+  }
+  const { service: configuration, executionSetup, serviceStore } = JSON.parse(input.providerProfile);
+  const workload = { service: configuration, executionSetup, serviceStore,
+    requests: service.map(({ request }) => ({ ...request, grantId })) };
+  const measured = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding, workload);
+  assert.equal(measured.grantId, grantId);
+  assert.ok(measured.minimumProviderStateBytes > 65536);
+  assert.ok(measured.minimumProviderStateBytes <= serviceStore.maxStateBytes);
+  serviceStore.maxStateBytes = measured.minimumProviderStateBytes;
+  assert.deepEqual(await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding, workload), measured);
+  serviceStore.maxStateBytes -= 1;
+  await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding, workload),
+    /FIXTURE_PROVIDER_STATE_CAPACITY/u);
+});
 
 check('provider-ingress-limits-fit-the-original-funding-and-grant-lookup-frames', async () => {
   const input = await fixture();
@@ -61,6 +135,61 @@ check('provider-control-limits-fit-the-complete-start-activate-close-transcript'
   for (const name of Object.keys(limits)) {
     assert.throws(() => capture(withLimits({ ...limits, [name]: limits[name] - 1 })),
       { stage: 'PROVIDER_CONTROL_LIMITS' }, name);
+  }
+});
+
+check('linux-observer-preparation-requires-the-exact-request-and-known-close', () => {
+  const request = { attestationId: 'declared-attestation', funding: 'original-funding' };
+  const selected = {
+    database: { expectedRecordKey: 'original-observer' },
+    transactionId: 'original-transaction',
+    sourceBinding: Object.freeze({}),
+    observations: [{ expectedRevision: 0, reply: 'declared-observation' }],
+    attestation: { observerRevision: 2, outboxRevision: 1, request,
+      envelope: { attestationId: request.attestationId } },
+  };
+  for (const mode of ['ready', 'changed-request', 'refused-commit', 'uncertain-close']) {
+    const calls = [];
+    const store = {
+      load() {
+        const prepared = calls.includes('apply');
+        return { recordKey: selected.database.expectedRecordKey,
+          state: { target: { transactionId: selected.transactionId }, revision: prepared ? 2 : 0 },
+          outbox: { status: prepared ? 'PREPARED' : 'NONE', revision: prepared ? 1 : 0 } };
+      },
+      peekPreparedAttestation() {
+        calls.push('peek');
+        return mode === 'changed-request' ? { ...request, funding: 'different-funding' } : request;
+      },
+      commitAuthenticatedEnvelope(input) {
+        calls.push('commit');
+        assert.deepEqual(input, { expectedObserverRevision: 2, expectedOutboxRevision: 1,
+          attestationId: request.attestationId, envelope: selected.attestation.envelope, nowEpochSeconds: 10 });
+        return { disposition: mode === 'refused-commit' ? 'EQUIVOCATED' : 'READY' };
+      },
+      close() {
+        calls.push('close');
+        if (mode === 'uncertain-close') throw Error('declared close uncertainty');
+      },
+    };
+    const prepare = () => prepareSelectedObserver(selected, {
+      open(options) { assert.equal(options, selected.database); calls.push('open'); return store; },
+      createProducer({ fundingObserverStore }) {
+        assert.equal(fundingObserverStore, store);
+        return { apply(observation) {
+          assert.deepEqual(observation, { ...selected.observations[0], sourceBinding: selected.sourceBinding });
+          calls.push('apply');
+          return { status: 'APPLIED' };
+        } };
+      },
+      check() {},
+      nowEpochSeconds: () => 10,
+    });
+    if (mode === 'ready') assert.deepEqual(prepare(), { version: 1, status: 'RETAINED_OBSERVER_READY', authority: 'NONE' });
+    else assert.throws(prepare);
+    assert.deepEqual(calls, mode === 'changed-request'
+      ? ['open', 'apply', 'peek', 'close']
+      : ['open', 'apply', 'peek', 'commit', 'close']);
   }
 });
 
