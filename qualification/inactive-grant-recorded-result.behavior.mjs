@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { computeServiceCreditRequestDigest } from '../src/service-credit-model.js';
 import { createIssuedRecordedResultGrantBinding as binding } from '../src/issued-recorded-result-grant-binding.js';
 import { createIssuedFundingPostApplicationBinding as freshBinding } from '../src/x402-issued-funding-post-application-binding.js';
 import { createServiceCreditRecordedHttpSessionCore as session } from '../src/service-credit-recorded-http-session-core.js';
@@ -10,18 +11,22 @@ import { issuedOriginalGrantAdmissionDataFixture as fixture } from './issued-ori
 import { issuedProviderRecoveryDataFlush as flush } from './issued-provider-recovery.behavior.mjs';
 
 const F = Object.freeze, checks = [], clone = v => JSON.parse(JSON.stringify(v));
-const GRANT = 'grant_' + 'a'.repeat(64), DIGEST = 'sha256:' + 'b'.repeat(64);
+const GRANT = 'grant_' + 'a'.repeat(64);
 function check(id, run) { checks.push({ id, run }); }
 function deep(v) { if (v !== null && typeof v === 'object') { for (const x of Object.values(v)) deep(x); F(v); } return v; }
 function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function result(status = 'CACHED_SUCCESS') {
   const cached = F({ statusCode: 200, contentType: 'application/json', resultCode: 'result.fixed' });
+  const original = { modelVersion: 1, grantId: GRANT, requestId: 'original', method: 'POST', routeId: 'api.fixed',
+    canonicalBodyDigest: 'sha256:' + sha256Hex(''), selectedContentType: 'application/json', maxCostUnits: 3 };
+  const charge = { offerId: 'offer.fixed', offerVersion: 1, costUnits: 2 };
+  const requestDigest = computeServiceCreditRequestDigest(original, charge);
   return deep({ status, revision: status === 'CLOSED' ? null : 7,
-    originalRequest: status === 'CACHED_SUCCESS' ? { grantId: GRANT, requestId: 'original', requestDigest: DIGEST, state: 'SUCCEEDED', cachedResult: cached } : null,
+    originalRequest: status === 'CACHED_SUCCESS' ? { ...original, ...charge, requestDigest, state: 'SUCCEEDED', cachedResult: cached } : null,
     execution: status === 'CACHED_SUCCESS' ? {
-      terminalClassification: 'SUCCEEDED',
+      terminalClassification: 'SUCCEEDED', fencePhase: 'MAY_HAVE_STARTED', terminalReason: null, uncertaintyReason: null,
       resultCommitment: 'sha256:' + sha256Hex('zenon-x402:service-credit-sqlite-result-v1\0' + canonicalJson(cached)),
-      request: { grantId: GRANT, requestId: 'original', requestDigest: DIGEST },
+      request: { ...original, requestDigest, costUnits: charge.costUnits },
     } : null,
     cachedResult: status === 'CACHED_SUCCESS' ? cached : null,
     executionAuthorized: false, paymentAuthorized: false, signingAuthorized: false, deliveryStatus: 'NOT_ESTABLISHED' });

@@ -434,7 +434,12 @@ is refreshed. Fresh grant admission keeps its existing ACTIVE-only binding.
 The result-only session uses the same existing scoped capability-proof admission
 and getOriginalRequestExecutionSnapshot reader on the same borrowed store. It
 accepts the original POST path and proof-bound request tuple. A committed original
-success returns the same canonical success body. A new request ID, conflicting
+success returns the same canonical success body. Before returning it, the
+session checks the completion fence, both terminal reason fields and the
+request fields in the ledger and execution. It recomputes the request digest
+from the stored offer, cost and original ceiling without calling a pricing
+function. A contradictory success returns 503 and holds the session.
+A new request ID, conflicting
 request or NOT_INVOKED result returns 409. Unresolved and OUTCOME_UNKNOWN results
 return 503; their reservations remain held. Known admission UNAVAILABLE also
 returns 503 without replacing the reader or resetting its request budget.
@@ -445,6 +450,12 @@ grant, debit, execution, retry or payout is created. Reader close fences only
 that reader; the existing provider owner retains store and ingress close order.
 These reads still use the store's existing transaction machinery; this is not
 an OS-readonly database mode or a distributed atomicity claim.
+
+The [provider admission test](../test/issued-provider-ledger-admission.test.mjs)
+reopens a revoked grant at the selected storage limit with memory file and
+database ports. It reads all 100 original execution snapshots in reverse
+submission order and checks the exact response bodies, unchanged ledger and
+absence of writes. The proof decision and HTTP writer use declared ports.
 
 The current DATA controls use declared memory store/proof/writer/listener ports
 and synthetic unsigned activation metadata. They do not execute native proof

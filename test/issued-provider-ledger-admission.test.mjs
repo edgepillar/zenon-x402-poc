@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { canonicalJson } from '../src/canonical.js';
 import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
 import { createIssuedProviderExecutionSetupOwner } from '../src/issued-provider-execution-setup.js';
+import { createServiceCreditRecordedHttpSessionCore } from '../src/service-credit-recorded-http-session-core.js';
 import { Store, configuration, storedEnvelope, useDatabase } from '../qualification/service-credit-ledger-memory.fixture.mjs';
 
 const { createDurableServiceCreditExecutionOwner: createOwner } =
@@ -228,6 +229,61 @@ test('funding admission keeps the fresh expiry check and restores smaller histor
   }
 });
 
+// The HTTP proof decision and writer are declared ports. Supply the actual
+// compound snapshot from the memory-backed store to the result-only session.
+function recordedSession(grantId, read) {
+  const frames = [];
+  const session = createServiceCreditRecordedHttpSessionCore(Object.freeze({
+    admittedGrantId: grantId,
+    readOriginal: Object.freeze(request => {
+      const row = read(request);
+      return Object.freeze({ status: 'CACHED_SUCCESS', revision: row.revision, originalRequest: row.request,
+        execution: row.execution, cachedResult: row.request.cachedResult, executionAuthorized: false,
+        paymentAuthorized: false, signingAuthorized: false, deliveryStatus: 'NOT_ESTABLISHED' });
+    }),
+    closeReader: Object.freeze(() => Object.freeze({ status: 'CLOSED', revision: null, originalRequest: null,
+      execution: null, cachedResult: null, executionAuthorized: false, paymentAuthorized: false,
+      signingAuthorized: false, deliveryStatus: 'NOT_ESTABLISHED' })),
+    writeResponse: Object.freeze((_destination, frame) => { frames.push(frame); }),
+  }));
+  return { session, frames };
+}
+
+test('recorded HTTP refuses inconsistent completion and charge evidence before returning a cached result', async t => {
+  const { runInput, reopen, revoked } = await receiptBoundary(t, 286n, 1);
+  const { writer, trace } = reopen(1048576, revoked);
+  const { request } = runInput(1);
+  const row = writer.getOriginalRequestExecutionSnapshot(request);
+  const alter = (charge, execution, reference) => ({
+    ...row, request: Object.freeze({ ...row.request, ...charge }),
+    execution: Object.freeze({ ...row.execution, ...execution,
+      request: Object.freeze({ ...row.execution.request, ...reference }) }),
+  });
+  const digest = { requestDigest: 'sha256:' + '0'.repeat(64) };
+  let reads = 0;
+  const accessor = { ...row.request, get costUnits() { reads++; return 1; } };
+  for (const inconsistent of [
+    alter({}, { fencePhase: 'PREPARED' }),
+    alter({}, { uncertaintyReason: 'CLOCK_FAILURE' }),
+    alter({}, { terminalReason: 'NOT_INVOKED' }),
+    alter({}, {}, { costUnits: 2 }),
+    alter({ costUnits: 2 }, {}, { costUnits: 2 }),
+    alter({ offerVersion: row.request.offerVersion + 1 }),
+    alter(digest, {}, digest),
+    alter({}, {}, { routeId: 'other.route' }),
+    alter({ maxCostUnits: 2 }, {}, { maxCostUnits: 2 }),
+    { ...row, request: Object.freeze(accessor) },
+  ]) {
+    const { session, frames } = recordedSession(request.grantId, () => inconsistent);
+    await assert.rejects(session.handle(request, {}), /SERVICE_CREDIT_RECORDED_HTTP_SESSION/);
+    assert.deepEqual(frames.map(frame => [frame.statusCode, frame.body]), [[503, '{"error":"service_unavailable"}']]);
+    await assert.rejects(session.close(), /CLOSE_HELD/);
+  }
+  assert.equal(reads, 0);
+  assert.equal(trace.includes('update'), false);
+  assert.deepEqual(writer.getDurableLedgerSnapshot(), revoked);
+});
+
 test('issued ledger reserves the hundredth receipt before dispatch and still replays at capacity', async t => {
   const { provider, before, after, revoked, ledger, limit, reopen, ownerFor, started, runInput } = await receiptBoundary(t, 277n, 100);
   assert.ok(limit > ledger);
@@ -276,6 +332,23 @@ test('issued ledger reserves the hundredth receipt before dispatch and still rep
     assert.equal((await replay.run(runInput(100))).status, 'CACHED_SUCCESS');
     assert.equal(started.length, 1);
   } finally { await replay.close(); terminal.close(); }
+  await t.test('recorded HTTP replays all 100 original responses after revocation and reopen', async () => {
+    const { writer, trace } = reopen(limit, revoked);
+    const { session, frames } = recordedSession(runInput(1).request.grantId,
+      request => writer.getOriginalRequestExecutionSnapshot(request));
+    const results = new Map(revoked.ledger.state.requests.map(r => [r.requestId, r.cachedResult.resultCode]));
+    try {
+      for (let id = 100; id >= 1; id--) {
+        const { request } = runInput(id);
+        await session.handle(request, {});
+        assert.equal(frames.at(-1).statusCode, 200);
+        assert.equal(frames.at(-1).body, JSON.stringify({ ok: true, resultCode: results.get(request.requestId) }));
+      }
+      assert.equal(frames.length, 100);
+      assert.deepEqual(writer.getDurableLedgerSnapshot(), revoked);
+      assert.deepEqual(trace.filter(sql => sql === 'BEGIN IMMEDIATE' || sql === 'update'), []);
+    } finally { await session.close(); writer.close(); }
+  });
   // A claim may not spend the digit needed to persist a later expiry.
   const claimed = reopen(limit, after, 998);
   assert.throws(() => claimed.writer.claimDurableExecutionOwnership({ expectedRevision: 998 }),

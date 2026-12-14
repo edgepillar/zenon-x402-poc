@@ -1,5 +1,6 @@
 import { types } from 'node:util';
 import { commitServiceCreditExecutionResult } from './service-credit-execution-contract.js';
+import { computeServiceCreditRequestDigest } from './service-credit-model.js';
 
 const F = Object.freeze, D = Object.getOwnPropertyDescriptor, A = Reflect.apply;
 const NP = Promise, PP = NP.prototype, THEN = D(PP, 'then'), CTOR = D(PP, 'constructor'), SPECIES = D(NP, Symbol.species);
@@ -60,19 +61,33 @@ function cache(value) {
   if (c.statusCode !== 200 || c.contentType !== 'application/json'
       || !matches(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/, c.resultCode) || c.resultCode.includes('://')) fail(); return c;
 }
+// The response commitment and the request digest cover different fields.
+// Reconstruct the recorded charge without consulting the current price.
+function requireCompletedCharge(request, execution, grantId) {
+  if (own(request, 'state') !== 'SUCCEEDED' || own(execution, 'terminalClassification') !== 'SUCCEEDED'
+      || own(execution, 'fencePhase') !== 'MAY_HAVE_STARTED'
+      || own(execution, 'terminalReason') !== null || own(execution, 'uncertaintyReason') !== null) fail();
+  const reference = own(execution, 'request'), original = Object.create(null);
+  for (const name of ['modelVersion', 'grantId', 'requestId', 'method', 'routeId',
+    'canonicalBodyDigest', 'selectedContentType', 'maxCostUnits']) {
+    original[name] = own(request, name);
+    if (own(reference, name) !== original[name]) fail();
+  }
+  const costUnits = own(request, 'costUnits');
+  if (original.grantId !== grantId || own(reference, 'costUnits') !== costUnits) fail();
+  const digest = computeServiceCreditRequestDigest(original, {
+    offerId: own(request, 'offerId'), offerVersion: own(request, 'offerVersion'), costUnits,
+  });
+  if (own(request, 'requestDigest') !== digest || own(reference, 'requestDigest') !== digest) fail();
+}
 function response(value, grantId) {
   const r = capturedResult(value);
   if (r.status === 'CACHED_SUCCESS') {
-    const request = r.originalRequest, execution = r.execution, reference = own(execution, 'request');
+    const request = r.originalRequest, execution = r.execution;
+    if (!Number.isSafeInteger(r.revision) || r.revision < 0) fail();
+    requireCompletedCharge(request, execution, grantId);
     const c = cache(r.cachedResult), stored = cache(own(request, 'cachedResult'));
-    const requestId = own(request, 'requestId'), requestDigest = own(request, 'requestDigest');
-    if (!Number.isSafeInteger(r.revision) || r.revision < 0 || own(request, 'grantId') !== grantId
-        || !matches(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/, requestId) || requestId.includes('://')
-        || !matches(/^sha256:[0-9a-f]{64}$/, requestDigest)
-        || own(request, 'state') !== 'SUCCEEDED' || own(execution, 'terminalClassification') !== 'SUCCEEDED'
-        || own(reference, 'grantId') !== grantId || own(reference, 'requestId') !== own(request, 'requestId')
-        || own(reference, 'requestDigest') !== own(request, 'requestDigest')
-        || c.statusCode !== stored.statusCode || c.contentType !== stored.contentType || c.resultCode !== stored.resultCode
+    if (c.statusCode !== stored.statusCode || c.contentType !== stored.contentType || c.resultCode !== stored.resultCode
         || own(execution, 'resultCommitment') !== commitServiceCreditExecutionResult(c)) fail();
     return frame(200, { ok: true, resultCode: c.resultCode });
   }
