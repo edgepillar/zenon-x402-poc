@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 54 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 67 |
+| Paired payer and provider history | 70 |
 | Buyer response provenance | 63 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1187,6 +1187,14 @@ when the provider receipt is internally consistent. The same check applies
 when the local response is missing. A revoked grant can still describe an
 earlier result. Service authority and chain inclusion remain unverified.
 The two stores still have separate read transactions.
+
+The [paired checkpoint cases](../qualification/api-credit-paired-checkpoint.cases.mjs)
+supply individually stable payer records with the same payment bytes and
+different funding revisions. The second provider query must never start.
+This also holds when the second response is missing, a local original is
+absent between hits or the provider refused the first lookup. The fixtures
+vary declared local reads. They do not establish that a physical V6 store
+returns inconsistent rows.
 
 The [paired history suite](../qualification/api-credit-recorded-funding.behavior.mjs)
 includes 13 [funding history comparisons](API_CREDIT_FUNDING_INSPECTION.md#compare-a-retained-purchase-with-both-histories)

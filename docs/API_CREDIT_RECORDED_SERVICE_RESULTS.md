@@ -220,8 +220,16 @@ revision and derives each funding target from a fresh provider snapshot.
 For each entry it checks the checkpoint around the exact query. A missing
 local original skips that provider lookup and occupies its own position in
 the list. Each cache hit must pass the dispatch and funding checks again.
-All reported provider revisions must agree. A refusal without a snapshot
-does not establish a revision. A `CLOSED` or `UNAVAILABLE` reader
+The first local original fixes the payer funding revision, status,
+ambiguity flag, payment hash, network and funding URL for this inspection.
+The reader checks those fields before each subsequent provider query,
+even if the first query returned a refusal. A missing local original
+neither establishes nor resets the comparison. A mismatch stops the
+reader and withholds the entire list. The connection releases its
+comparison fields on close.
+
+All reported provider revisions must agree independently. A refusal
+without a provider snapshot does not establish a provider revision. A `CLOSED` or `UNAVAILABLE` reader
 invalidates the whole inspection, including on the last request.
 
 Each cache hit must identify a distinct execution. The grant's available,
