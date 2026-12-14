@@ -50,7 +50,7 @@ SUITES = {
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (39, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
-    "operator-channel": (33, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
+    "operator-channel": (36, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
@@ -63,6 +63,9 @@ ZERO = ("failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures",
         "sockets", "nonceSearches", "nodeChildren", "actualPrepare")
 REQUIRED = {
     "operator-channel": {
+        "operator-byte-budget-stops-before-the-hundredth-issued-debit-one-byte-short",
+        "operator-byte-budget-checks-the-replay-before-reading-recorded-history",
+        "operator-byte-budget-keeps-the-one-byte-result-floor-for-other-policies",
         "operator-byte-budget-short-prepare-reply-stops-before-reservation",
         "operator-byte-budget-ready-query-and-handoff-input-stop-before-reservation",
         "operator-byte-budget-checkpoint-output-stops-before-reservation",

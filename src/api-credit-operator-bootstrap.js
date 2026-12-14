@@ -103,11 +103,15 @@ function serviceByteFloor(serviceResourceUrl, issuedReceipts) {
   // can fit in one byte in each namespace. Replay reuses its request ID
   // but needs a fresh command ID, and close consumes only an input ID.
   const short = serviceBytes('a', false), longer = serviceBytes('aa', false), replay = serviceBytes('a', true);
+  // The command and request samples each use a one-byte ID. Remove
+  // all three IDs so the session can substitute the actual widths.
+  const sampleIds = 2 + bytes(grantId);
   const serviceTotal = direction => ONE_BYTE_IDS * short[direction]
     + (DISTINCT_REQUESTS - ONE_BYTE_IDS) * longer[direction] + replay[direction];
   // These totals still use one-byte command IDs. The number available
   // depends on the prefix already consumed by the session.
   return F({ commands: DISTINCT_REQUESTS + 2, input: serviceTotal('input') + closeInput, output: serviceTotal('output'),
+    submitReplyBaseBytes: short.output - sampleIds, replayReplyBaseBytes: replay.output - sampleIds,
     line: Math.max(longer.input, longer.output, closeInput) - 1 });
 }
 
@@ -129,6 +133,7 @@ function fundingReserve(paymentRequiredHeader, resourceUrl, service) {
   const bound = F({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND', transactionHash: '0'.repeat(64) });
   const restored = F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' });
   return F({ remainingCommands: service.commands + 1, serviceInputBytes: service.input,
+    submitReplyBaseBytes: service.submitReplyBaseBytes, replayReplyBaseBytes: service.replayReplyBaseBytes,
     handoffBytes: bytes(encodeBuyerApiCreditCommand(handoff)),
     outputBytes: service.output + bytes(encodeBuyerApiCreditCommandResult(handoff, restored))
       + bytes(encodeBuyerApiCreditCommandResult(command('submitFunding', { expectedPins: {} }), bound)) });
