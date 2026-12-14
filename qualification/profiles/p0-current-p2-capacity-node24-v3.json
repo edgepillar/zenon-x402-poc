@@ -275,9 +275,9 @@
     },
     {
       "path": "src/service-credit-custodied-request-owner.js",
-      "bytes": 65810,
-      "LF": 1573,
-      "sha256": "a69a4711c4fb47b5db3154f5715e83d7f0661b6f657739a2d3c6f4c865d00958"
+      "bytes": 66249,
+      "LF": 1580,
+      "sha256": "9994e4b0601d7ee7c3026fe53cce34a9f1a33a6371a3ec6648f4e1cdd8584dc4"
     },
     {
       "path": "src/service-credit-capacity-native-observation-data.js",

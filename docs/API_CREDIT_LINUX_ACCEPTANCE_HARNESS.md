@@ -926,6 +926,22 @@ moves a character across adjacent funding fields while preserving their
 concatenation. Both handle types roll back and refuse the next read.
 The counters exclude byte volumes and native throughput.
 
+The V6 writer now reads the newly committed original with its funding,
+quarantine and dispatch state in one submission snapshot. The following
+counts compare [separate reads](https://github.com/edgepillar/zenon-x402-poc/commit/a1aea0b79b37a4cec7bb9d66fa4779fddc4aa1a4)
+with the linked readback on the same one-grant memory fixture.
+
+| Work for 100 submissions | Separate reads | Linked readback |
+| --- | ---: | ---: |
+| Read transactions | 1,100 | 1,000 |
+| Ordered table scans | 5,600 | 5,200 |
+| Row fingerprint updates | 209,800 | 194,850 |
+| Original checksums rebuilt | 1,500 | 1,400 |
+
+Both runs kept the 300 writes, 700 point reads and 100 callbacks. The
+100 reverse lookups still used 30,000 fingerprint updates. These counts
+measure work in memory. The remaining scans still visit earlier requests.
+
 The writable and standalone V6 clients read a request in three transactions.
 Two funding reads surround a snapshot of the original, intent, response and
 grant quarantine. The client compares all three funding views even on a miss.
@@ -1008,10 +1024,15 @@ The [submission tests](../test/payer-v6-submission.test.mjs) cover the
 two additional decisions in the linked submission read. Capacity applies
 to the whole store. Pending work applies to the selected grant. A new
 submission requires a fresh insert even if a matching original appears
-after the initial check. Both the insert and the intent transaction check
-for pending work on that grant. The owner confirms the original, intent,
-quarantine and response state before invoking the callback, then checks
-the linked records before and after recording the callback result.
+after the initial check. The insert checks for pending work under the
+write lock and may fill the last slot.
+The linked readback must match the original and funding exactly and must
+show no quarantine, existing intent for this request or pending dispatch
+for another request on that grant. The intent transaction independently
+checks the payment checkpoint and pending work under the write lock.
+Before invoking the callback, the owner confirms the original, intent,
+quarantine and response state. It checks the linked records again before
+and after recording the callback result.
 
 The [replay test](../test/payer-transaction-reads.test.mjs) starts with a
 declared funding record and checkpoint. It builds 100 distinct requests

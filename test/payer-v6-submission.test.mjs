@@ -81,8 +81,8 @@ test('V6 dispatches the 100th original once and keeps its recorded result on rep
   const { owner, trace, rows, response, key, input, calls, submit, close } = await submissionFixture({ count: 100 });
   try {
     await submit();
-    assert.deepEqual(custodyScans(trace), Array.from({ length: 14 }, () => oneScan).flat());
-    assert.equal(owner.snapshot().counts.recoverySnapshotReads, 4);
+    assert.deepEqual(custodyScans(trace), Array.from({ length: 13 }, () => oneScan).flat());
+    assert.equal(owner.snapshot().counts.recoverySnapshotReads, 5);
     assert.deepEqual(rows.original_response_observations.at(-1), response);
     assert.equal(owner.readOriginalRecoveryState(key).responseObservation.resultCode, 'result.99');
     await assert.rejects(submit(), { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_RECOVERY_REQUIRED' });
@@ -258,6 +258,84 @@ test('V6 submission reports only two additional flags from the selected transact
 const otherCheckpoint = () => fundingPostPreparationInputFixture({
   resourceUrl, bodyBase64: 'YQ==',
 }).checkpoint();
+
+test('V6 refuses intervening dispatches at committed original readback before attempting a fence', async () => {
+  for (const stage of ['other pending', 'same pending', 'same completed']) {
+    let intent, response;
+    const { owner, trace, rows, controls, calls, submit, close } = await submissionFixture({
+      count: 2, observed: stage !== 'other pending',
+      beforeOpen(data) {
+        response = data.original_response_observations.pop();
+        intent = data.original_dispatch_intents.pop();
+        if (stage !== 'other pending') data.original_service_requests.pop();
+      },
+    });
+    controls.afterCommit = () => {
+      if (!trace.includes('insert original_service_requests')) return;
+      controls.afterCommit = null;
+      rows.original_dispatch_intents.push(intent);
+      if (stage === 'same completed') rows.original_response_observations.push(response);
+    };
+    try {
+      await assert.rejects(submit(), custodyUnknown);
+      const { counts } = owner.snapshot();
+      assert.equal(counts.retainCalls, 1);
+      assert.equal(counts.readbackConfirmations, 0, stage);
+      assert.equal(counts.intentWrites, 0, stage);
+      assert.equal(counts.quarantineWrites, 1);
+      assert.equal(calls.length, 0);
+      assert.equal(trace.includes('insert original_dispatch_intents'), false);
+      assert.equal(boundaries(trace).includes('ROLLBACK'), false);
+    } finally { await close(); }
+  }
+});
+
+test('V6 honors a quarantine found on original readback without attempting a second latch', async () => {
+  const { writer } = await fixture();
+  const seed = populateHistory(config, 0).rows;
+  seed.original_custody_quarantines = [];
+  const initial = writer(config);
+  try { initial.latchOriginalRequestCustodyQuarantine({ grantId: serviceKey.grantId }); }
+  finally { initial.close(); }
+
+  const { owner, trace, rows, controls, calls, submit, close } = await submissionFixture();
+  controls.afterCommit = () => {
+    if (!trace.includes('insert original_service_requests')) return;
+    controls.afterCommit = null;
+    rows.original_custody_quarantines.push(seed.original_custody_quarantines[0]);
+  };
+  try {
+    await assert.rejects(submit(), custodyUnknown);
+    const { counts, custodyQuarantine } = owner.snapshot();
+    assert.equal(custodyQuarantine.status, 'PERSISTED_UNKNOWN');
+    assert.equal(counts.quarantineWrites, 0);
+    assert.equal(counts.retainCalls, 1);
+    assert.equal(counts.readbackConfirmations, 0);
+    assert.equal(counts.intentWrites, 0);
+    assert.equal(calls.length, 0);
+  } finally { await close(); }
+});
+
+test('V6 rechecks the payment checkpoint under the fence write after committed original readback', async () => {
+  const { owner, trace, rows, controls, calls, submit, close } = await submissionFixture();
+  let commits = 0;
+  controls.afterCommit = () => {
+    if (!trace.includes('insert original_service_requests') || ++commits !== 2) return;
+    controls.afterCommit = null;
+    rows.original_payment_checkpoint[0].envelope = otherCheckpoint().serializedCheckpoint;
+  };
+  try {
+    await assert.rejects(submit(), custodyUnknown);
+    const { counts, uncertainty } = owner.snapshot();
+    assert.equal(commits, 2);
+    assert.equal(counts.readbackConfirmations, 1);
+    assert.equal(counts.intentWrites, 1);
+    assert.equal(uncertainty.custody, true);
+    assert.equal(calls.length, 0);
+    assert.equal(trace.includes('insert original_dispatch_intents'), false);
+    assert.deepEqual(boundaries(trace).slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+  } finally { await close(); }
+});
 
 test('V6 continuity withholds submission and callback completion on a changed checkpoint', async () => {
   for (const stage of ['before admission', 'before retention', 'during callback']) {

@@ -337,20 +337,21 @@ test('the recorded-result application replays the first of 100 V6 requests witho
         dispatched.push(original.originalRequestJson);
         return JSON.stringify({ ok: true, resultCode });
       });
-      if (dispatched.length === 50) assert.deepEqual(rebuilt(), [750, 600, 200]);
+      if (dispatched.length === 50) assert.deepEqual(rebuilt(), [700, 600, 200]);
     }
-    assert.deepEqual(rebuilt(), [1500, 1200, 400]);
+    assert.deepEqual(rebuilt(), [1400, 1200, 400]);
     assert.deepEqual(dispatched, expected.requests.map(request => request.originalRequestJson));
     assert.equal(owner.snapshot().counts.responseReadbackConfirmations, 100);
     assert.equal(owner.snapshot().counts.quarantineWrites, 0);
+    assert.equal(boundaries(trace).filter(sql => sql === 'BEGIN').length, 1000);
     assert.equal(boundaries(trace).filter(sql => sql === 'BEGIN IMMEDIATE').length, 300);
     // Per request, read back the original (1), intent with original (2),
     // and response with both dependencies and the intent's original (4).
     assert.deepEqual(pointReads(trace), Array(700).fill('snapshot lookup'));
-    assert.equal(custodyScans(trace).length, 5600);
-    // Each submission sees all earlier triples in 14 scans. During those
-    // scans its own original, intent and response appear 10, 7 and 2 times.
-    assert.equal(rowUpdates.writer, 14 * 3 * 4950 + 100 * (10 + 7 + 2));
+    assert.equal(custodyScans(trace).length, 5200);
+    // Each submission sees all earlier triples in 13 scans. During those
+    // scans its own original, intent and response appear 9, 7 and 2 times.
+    assert.equal(rowUpdates.writer, 13 * 3 * 4950 + 100 * (9 + 7 + 2));
     rowUpdates.writer = 0;
     // Read every result on the live writer, including the most recent one.
     trace.length = 0;
