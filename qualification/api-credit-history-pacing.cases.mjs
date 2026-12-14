@@ -30,13 +30,13 @@ export async function checkHistoryPacing(check, paired) {
     const { fixture, payer, trace } = await paired('matched', 1);
     const { selection, payerOptions, backendOptions, authorizationHeader } = fixture.raw;
     // Count even a miss conservatively. It still brackets the original with
-    // two checkpoint reads and two paired reads, without reaching a backend.
+    // two paired reads at the selected checkpoint without reaching a backend.
     const requests = Array.from({ length: count }, (_, i) => ({ requestId: 'missing.' + i, authorizationHeader }));
     const profiles = decodeApiCreditRecordedHistoryProfile(canonicalJson({
       recordedHistoryVersion: 1, selection, payerOptions, backendOptions, requests,
     }));
-    // The paired reader commits six startup scans and six per miss.
-    const completed = () => (payer.trace.filter(entry => entry === 'COMMIT').length - 6) / 6;
+    // The paired reader commits six startup scans and four per miss.
+    const completed = () => (payer.trace.filter(entry => entry === 'COMMIT').length - 6) / 4;
     const samples = [], delays = [];
     let waited = 0, expired = false;
     clock.read = () => {

@@ -427,6 +427,7 @@ async function openOwnedBackendClient(options, serviceDispatchEnabled, sequentia
       client, backend, selectedGrantId, 'PAYER_OWNED_BACKEND_BORROWED', serviceDispatchEnabled,
       responseObservationEnabled,
       originalPaymentCheckpointEnabled,
+      inspectionOnly,
     );
     const result = sequentialEnabled ? connectSequentialBackendClient(
       connected, selectedGrantId, persistentCustody, responseObservationEnabled,

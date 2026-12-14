@@ -22,6 +22,7 @@ import { compareServiceHistoryCases } from './compare-service-history.cases.mjs'
 import { purchasedGrantRecoveryData } from './purchased-grant-recovery.fixture.mjs';
 import { checkHistoryPacing } from './api-credit-history-pacing.cases.mjs';
 import { checkSingleCharges } from './api-credit-single-recovery-charge.cases.mjs';
+import { checkPairedCheckpoints } from './api-credit-paired-checkpoint.cases.mjs';
 import { countHistoryPaymentCalls } from './api-credit-history-payment.fixture.mjs';
 import { checkHistoryChannel, historyChannel } from './api-credit-recorded-history-channel.cases.mjs';
 
@@ -70,8 +71,8 @@ function resetFundingCounts({ fundingCounts }) {
 }
 
 function checkPayerScans({ trace, fundingCounts }) {
-  // Six startup scans, then two checkpoints and two pairs of reads per key.
-  const total = 6 + 100 * 6;
+  // Each paired read also checks the selected checkpoint in both transactions.
+  const total = 6 + 100 * 4;
   assert.deepEqual(fundingCounts, { challenge: total, payment: total, checkpoint: total });
   for (const entry of ['BEGIN', 'COMMIT', 'scan original_service_requests', 'scan original_dispatch_intents',
     'scan original_custody_quarantines', 'scan original_response_observations']) {
@@ -158,7 +159,9 @@ async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
 }
 
 const cases = [...await compareFundingHistoryCases(), ...await compareServiceHistoryCases()];
-async function paired(scenario, requestCount, { otherIssuedExecution = false } = {}) {
+// A failed payer close holds its borrowed provider. Give each memory fixture its own identity.
+let nextProvider = 833n;
+async function paired(scenario, requestCount, { otherIssuedExecution = false, pairedHistory = true } = {}) {
   const row = {};
   const lastLost = scenario === 'last response lost after 100 requests';
   const fullGrant = lastLost || scenario === 'first result after 100 requests';
@@ -175,6 +178,7 @@ async function paired(scenario, requestCount, { otherIssuedExecution = false } =
     editProvider({ activation }) {
       if (scenario === 'different amount') activation.amount = '6';
     },
+    pairedHistory,
     openLocal(manifest) {
       return payer.clients.openServiceCreditCustodiedSqlitePairedHistoryV6({
         databasePath: manifest.payerDatabasePath, allowedRoot: manifest.allowedRoot,
@@ -213,7 +217,8 @@ async function paired(scenario, requestCount, { otherIssuedExecution = false } =
       return scenario === 'new revision' && r.backendReads > 1 ? Object.freeze({ ...snapshot, revision: 8 }) : snapshot;
     },
   });
-  const backend = configuration('original-result', 833n);
+  const id = nextProvider++;
+  const backend = configuration('original-result-' + id, id);
   Object.assign(fixture.raw.payerOptions, { allowedRoot: backend.allowedRoot, databasePath: '/declared/payer.sqlite' });
   fixture.raw.backendOptions.databasePath = backend.databasePath;
   Object.assign(fixture.raw.backendOptions.limits, { busyTimeoutMs: 5000, maxStateBytes: 1048576 });
@@ -250,6 +255,7 @@ async function historyCase(id, check) {
 await checkHistoryChannel(historyCase, paired);
 await checkHistoryPacing(historyCase, paired);
 await checkSingleCharges(historyCase, paired, changeGrant);
+await checkPairedCheckpoints(historyCase, paired);
 
 await historyCase('fixed history admits the full list before module loading and captures it once', async () => {
   const { fixture, trace, payer } = await paired('matched', 2);
@@ -562,7 +568,7 @@ for (const scenario of ['matched', 'lost response', 'different amount', 'receipt
     assert.equal(result.status, 'CLOSE_UNKNOWN');
     assert.equal(fixture.writes.length, 0);
   }
-  // A failed payer close holds the dependent backend. Keep that case last.
+  // A failed payer close holds the dependent backend.
   assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls],
     changedPayer ? [1, 0, 0] : [1, 1, 1]);
   assert.equal(fixture.readerClosed, true);

@@ -72,6 +72,7 @@ const STORE_PROTOTYPE = ZenonFundingPayerRecoverySqliteStore.prototype;
 const STORE_ERROR_PROTOTYPE = ZenonFundingPayerRecoverySqliteStoreError.prototype;
 const STORE_CLOSE = DESCRIPTOR(STORE_PROTOTYPE, 'close')?.value;
 const STORE_READ_CHECKPOINT = DESCRIPTOR(STORE_PROTOTYPE, 'getOriginalPaymentCheckpoint')?.value;
+const STORE_READ_STOPPED = DESCRIPTOR(STORE_PROTOTYPE, 'readStoppedOriginalAtCheckpointV6')?.value;
 const PREFIX = 'SERVICE_CREDIT_CUSTODIED_SQLITE_HTTP_CLIENT_';
 const STORE_PREFIX = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_';
 const CONFIG_FIELDS = FREEZE([
@@ -408,6 +409,13 @@ function composeOwned(slot, input, policy, selectedGrantId, dispatchIntentEnable
     return CHILD_READ_RECOVERY_STATE(key);
   }
 
+  function readOriginalRecoveryStateAtCheckpoint(key, expectedPins) {
+    if (arguments.length !== 2) throw failure('INVALID_INPUT');
+    if (slot.admissionClosed) throw failure('CLOSED');
+    if (CHILD_SNAPSHOT().owner.active) throw failure('BUSY');
+    return APPLY(STORE_READ_STOPPED, slot.store, [key, expectedPins, CHILD_READ_RECOVERY_STATE]);
+  }
+
   function readOriginalRecoveryKeys() {
     if (arguments.length !== 0) throw failure('INVALID_INPUT');
     if (slot.admissionClosed) throw failure('CLOSED');
@@ -490,6 +498,8 @@ function composeOwned(slot, input, policy, selectedGrantId, dispatchIntentEnable
     ...(inspectionOnly ? {} : { submitOriginal: FREEZE(submitOriginal) }),
     readOriginal: FREEZE(readOriginal),
     readOriginalRecoveryState: FREEZE(readOriginalRecoveryState),
+    ...(historyClient === CREATE_PAIRED_HISTORY_V6
+      ? { readOriginalRecoveryStateAtCheckpoint: FREEZE(readOriginalRecoveryStateAtCheckpoint) } : {}),
     ...(dispatchIntentEnabled ? { readOriginalRecoveryKeys: FREEZE(readOriginalRecoveryKeys) } : {}),
     ...(originalPaymentCheckpointEnabled ? { readOriginalPaymentCheckpoint: FREEZE(readOriginalPaymentCheckpoint) } : {}),
     snapshot: FREEZE(snapshot),
