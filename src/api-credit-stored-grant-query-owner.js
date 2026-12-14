@@ -3,7 +3,8 @@ import { canonicalJson } from './canonical.js';
 import { captureOriginalFundingSpendingFileProfile } from './original-funding-spending-file-profile.js';
 import { captureApiCreditStoredGrantQueryExpected } from './api-credit-stored-grant-query-profile.js';
 import { captureApiCreditFundingGrantRecoveryReadyRecord } from './api-credit-funding-grant-recovery-record.js';
-import { claimApiCreditPurchasedGrantRecoverySelection,bindApiCreditPurchasedGrantRecoveryRecord } from './api-credit-purchased-grant-recovery.js';
+import { claimApiCreditPurchasedGrantRecoverySelection,bindApiCreditPurchasedGrantRecoveryRecord,
+  matchesApiCreditPurchasedGrantSpending } from './api-credit-purchased-grant-recovery.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,O=Object.hasOwn,A=Reflect.apply,NP=Promise,PP=NP.prototype;
 const THEN=D(PP,'then'),CTOR=D(PP,'constructor'),SPECIES=D(NP,Symbol.species),ACTIVE=new Set(),HELD=new Set(),SEEN=new WeakSet();
@@ -39,7 +40,10 @@ export function resolveApiCreditStoredGrantQueryOwner(configuration){
   if(file.storageProfile.mode!=='OPEN_EXISTING'||file.storageProfile.policy.recipients.length!==1)fail();
   const fileConfiguration=F({storageProfile:file.storageProfile,allowedRoot:file.allowedRoot,filePolicy:file.filePolicy});
   for(const fn of [ports.openFile,c.requireOpening])if(typeof fn!=='function'||types.isProxy(fn)||!Object.isFrozen(fn))fail();
-  if(purchased)claimApiCreditPurchasedGrantRecoverySelection(p.purchaseSelection,expected,file.storageProfile.policy.accountId);
+  if(purchased){
+    if(!matchesApiCreditPurchasedGrantSpending(p.purchaseSelection,file.storageProfile.policy))fail();
+    claimApiCreditPurchasedGrantRecoverySelection(p.purchaseSelection,expected,file.storageProfile.policy.accountId);
+  }
   const frame={profile:c.profile,owner:null,openEntered:false,known:false,borrowerActive:false,borrowerUnknown:false,guardReceipt:null,opaque:[],view:null,current:null,revoke:null,close:null,
     read:null,custody:null,revokeEntered:false,closeEntered:false,revoked:false,closed:false,captured:null,raw:null};
   ACTIVE.add(frame);let bad=false;

@@ -44,7 +44,7 @@ SUITES = {
     "acceptance": (54, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (33, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (48, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
-    "recorded-funding": (70, "RECORDED_FUNDING_MEMORY"),
+    "recorded-funding": (73, "RECORDED_FUNDING_MEMORY"),
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (44, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
@@ -171,6 +171,9 @@ REQUIRED = {
         "linux-signer-a-later-budget-cannot-reopen-a-spent-original-or-move-its-spend-day",
     },
     "recorded-funding": {
+        "a purchased history comparison requires matching spending terms and payment limit",
+        "a substituted spending file is refused before the first recovery callback",
+        "the original amount may equal or fall below the spending cap",
         "single inspection accepts a partial selection with a multi-unit charge",
         "single inspection checks charged units against consumed credit",
         "single cache-only inspection requires conserved grant balances",

@@ -2541,8 +2541,8 @@
     },
     {
       "path": "src/api-credit-purchased-grant-recovery.js",
-      "bytes": 6088,
-      "sha256": "f6169a80e1c1477954743afd7bc9078b353cb61a7e9dc3aa73d6bec40cbad136",
+      "bytes": 7256,
+      "sha256": "d37602dce63852c5498431468ac3a4c4b99fb8722af968de66e5f19f8973e04d",
       "format": "module"
     },
     {
@@ -2583,14 +2583,14 @@
     },
     {
       "path": "src/api-credit-stored-grant-query-owner.js",
-      "bytes": 9048,
-      "sha256": "1f9e53b38003005b53115724c7925d2f379623b79c8ab8547a608b9c688e677f",
+      "bytes": 9203,
+      "sha256": "813bc7866b6ff2faa28f33635ae984342f766efa30e19ab53818ccd2134547d8",
       "format": "module"
     },
     {
       "path": "src/api-credit-stored-grant-query-profile.js",
-      "bytes": 5095,
-      "sha256": "518f4cd96197f82a840b5de06628b7406c22542dda637cd8bb2b398c6a12cdc0",
+      "bytes": 5155,
+      "sha256": "0205f49b5274e5d220a8123210013391a4064f682469bf14e462e89c44803c67",
       "format": "module"
     },
     {

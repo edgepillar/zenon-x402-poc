@@ -3,7 +3,7 @@ import { types } from 'node:util';
 import { canonicalJson } from './canonical.js';
 import { captureOriginalFundingSpendingFileProfile } from './original-funding-spending-file-profile.js';
 import { captureFundingPostCheckpointRoute } from './x402-funding-post-checkpoint-route.js';
-import { captureApiCreditPurchasedGrantRecoverySelection } from './api-credit-purchased-grant-recovery.js';
+import { captureApiCreditPurchasedGrantRecoverySelection, matchesApiCreditPurchasedGrantSpending } from './api-credit-purchased-grant-recovery.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,O=Object.hasOwn,PROFILES=new WeakMap();
 function fail(){throw new TypeError('API_CREDIT_STORED_GRANT_QUERY_PROFILE');}
@@ -39,7 +39,7 @@ export function decodeApiCreditStoredGrantQueryProfile(text){
   if(file.storageProfile.mode!=='OPEN_EXISTING'||file.storageProfile.policy.recipients.length!==1)fail();
   const selection=purchased?captureApiCreditPurchasedGrantRecoverySelection(c.purchaseExpectationJson,c.originalPayment):null;
   if(purchased&&(selection.fundingResourceUrl!==expected.fundingResourceUrl||selection.paymentHash!==expected.paymentHash
-      ||selection.checkpointDigest!==expected.checkpointDigest||selection.holderId!==file.storageProfile.policy.accountId))fail();
+      ||selection.checkpointDigest!==expected.checkpointDigest||!matchesApiCreditPurchasedGrantSpending(selection,file.storageProfile.policy)))fail();
   const state={file,expected,selection,version:c.originalGrantQueryVersion,used:false,released:false};
   const release=F(function release(){if(arguments.length!==0)fail();state.released=true;state.file=null;state.expected=null;state.selection=null;});
   const token=F({originalGrantQueryVersion:c.originalGrantQueryVersion,fundingResourceUrl:expected.fundingResourceUrl,paymentHash:expected.paymentHash,requestId:expected.requestId,

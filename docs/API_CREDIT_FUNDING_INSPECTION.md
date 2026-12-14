@@ -89,6 +89,10 @@ does not open the named spending file or contact the provider. Missing input,
 noncanonical bytes, a mismatch or an unconfirmed close produce a nonzero
 exit and no comparison. Preserve the originals for reconciliation.
 
+The V3 spending policy must name the purchase holder, network, asset and
+sole payee. Its per-payment limit must cover the original amount. This
+comparison uses the declared policy and cannot establish remaining funds.
+
 The comparison checks both payment hashes and routes. A present payer record
 must have the exact checkpoint bytes. The provider query must have the pinned
 request and digest. The shared grant query decoder also compares the original

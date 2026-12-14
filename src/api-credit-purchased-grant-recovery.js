@@ -1,6 +1,8 @@
 import { matchesServiceCreditGrantDescription } from './service-credit-model.js';
 import { types } from 'node:util';
 import { createHash } from 'node:crypto';
+import { decodeB64Json } from './x402-wire.js';
+import { captureOriginalFundingSpendingPolicy } from './original-funding-spending-reservations.js';
 import { captureApiCreditPurchaseExpectation } from './api-credit-purchase-expectation.js';
 import { restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
 import { captureApiCreditFundingGrantRecoveryReadyProfile, captureApiCreditFundingGrantRecoveryReadyRecord } from './api-credit-funding-grant-recovery-record.js';
@@ -29,10 +31,24 @@ export function captureApiCreditPurchasedGrantRecoverySelection(purchaseJson,ori
   const original=F({...c,expectedPins:F({binding,digests})});
   const checkpoint=restoreOriginalPaymentCheckpoint(original.serializedCheckpoint,original.expectedPins);
   const purchase=captureApiCreditPurchaseExpectation(purchaseJson,checkpoint.originalBytes.paymentRequirements,original.resourceUrl);
+  // The purchase validator compared this exact header to the fixed offer.
+  // Keep only its single funding requirement in the private selection.
+  const {accepts}=decodeB64Json(checkpoint.originalBytes.paymentRequirements,{maxEncodedBytes:5464,maxDecodedBytes:4096});
+  if(accepts.length!==1)fail();
+  const {network,asset,payTo,amount}=accepts[0];
+  const requirement=F({network,asset,payTo,amount});
   const selection=F({purchasedGrantRecoveryVersion:1,fundingResourceUrl:original.resourceUrl,
     paymentHash:checkpoint.binding.paymentHash,checkpointDigest:createHash('sha256').update(original.serializedCheckpoint).digest('hex'),
     holderId:purchase.holderId,authority:'NONE'});
-  SELECTIONS.set(selection,{original,purchase,claimed:false,bound:false,observed:false,ready:null});return selection;
+  SELECTIONS.set(selection,{original,purchase,requirement,claimed:false,bound:false,observed:false,ready:null});return selection;
+}
+/** Check the declared policy only. This neither reads current spending nor
+ * reserves funds. The policy validator bounds maxPayment by both totals. */
+export function matchesApiCreditPurchasedGrantSpending(selection,policy){
+  if(arguments.length!==2||new.target!==undefined)fail();
+  const {purchase,requirement}=state(selection),p=captureOriginalFundingSpendingPolicy(policy);
+  return p.accountId===purchase.holderId&&p.network===requirement.network&&p.asset===requirement.asset
+    &&p.recipients.length===1&&p.recipients[0]===requirement.payTo&&BigInt(p.maxPayment)>=BigInt(requirement.amount);
 }
 /** Claim before any opener/guard callback. Reentry cannot borrow the same
  * selection twice. The separately pinned full ready-profile digest remains
