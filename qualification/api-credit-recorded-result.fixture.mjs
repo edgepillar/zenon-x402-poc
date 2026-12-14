@@ -43,7 +43,7 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
    const responseJson=JSON.stringify({ok:true,resultCode});
    const original=captureOriginalServiceRequestCustody({originalRequestJson:input.originalRequestJson,originalBodyBase64:'',serviceResourceUrl:input.serviceResourceUrl},
     {fundingResourceUrl:c.fundingResourceUrl,paymentHash,network:h.policy.network});
-   const funding=F({revision:3,status:'BOUND',ambiguityLatched:false,fundingResourceUrl:c.fundingResourceUrl,paymentHash:original.paymentHash,network:original.network});
+   const funding=F({revision:dispatch.fundingRevision??3,status:'BOUND',ambiguityLatched:false,fundingResourceUrl:c.fundingResourceUrl,paymentHash:original.paymentHash,network:original.network});
    // Reproduce the payer store's header digests from the retained wire bytes.
    const bytes=JSON.parse(h.packet.serializedCheckpoint).originalBytes;
    const custodyPolicy=F({policyVersion:1,maxRequests:dispatch.maxRequests??requestBudget,serviceResourceUrl:input.serviceResourceUrl});
@@ -51,7 +51,7 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
     challengeDigest:responseDigest('zenon-x402:payer-recovery-challenge-v1',dispatch.challengeHeader??bytes.paymentRequirements),
     paymentDigest:responseDigest('zenon-x402:payer-recovery-payment-v1',dispatch.paymentHeader??bytes.paymentPayload),custodyPolicy});
    const responseCore={responseObservationVersion:1,scope:'LOCAL_DECLARED_HTTP_SUCCESS_RESPONSE',status:'DECLARED_SUCCESS_RESPONSE_OBSERVED',
-    grantId:input.grantId,requestId:input.requestId,paymentHash:original.paymentHash,network:original.network,fundingResourceUrl:c.fundingResourceUrl,fundingRevision:3,
+    grantId:input.grantId,requestId:input.requestId,paymentHash:original.paymentHash,network:original.network,fundingResourceUrl:c.fundingResourceUrl,fundingRevision:funding.revision,
     challengeDigest:dispatchIntent.challengeDigest,paymentDigest:dispatchIntent.paymentDigest,
     custodyPolicy,
     originalDigest:responseDigest('zenon-x402:response-observation-original-v1',serializeOriginalServiceRequestCustody(original)),

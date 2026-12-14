@@ -114,7 +114,20 @@ export function createApiCreditIssuedServiceResultApplication(configuration) {
  return recordedApplication(configuration, new Set());
 }
 
-function recordedApplication(configuration, issuedReceipts) {
+// The product has already admitted one canonical offer and custody policy.
+// Match the payer's digest of the encoded header, not the decoded checkpoint.
+export function createApiCreditFixedRecordedServiceResultApplication(configuration, selection) {
+ if (arguments.length !== 2 || new.target !== undefined) fail('INPUT');
+ const { paymentRequiredHeader, maxRequests, issuedReceipts } =
+  fields(selection, ['paymentRequiredHeader', 'maxRequests', 'issuedReceipts'], true);
+ if (typeof paymentRequiredHeader !== 'string' || paymentRequiredHeader.length < 1
+  || paymentRequiredHeader.length > 5464 || !Number.isSafeInteger(maxRequests)
+  || maxRequests < 1 || maxRequests > 1024 || typeof issuedReceipts !== 'boolean') fail('INPUT');
+ const challengeDigest = responseDigest('zenon-x402:payer-recovery-challenge-v1', paymentRequiredHeader);
+ return recordedApplication(configuration, issuedReceipts ? new Set() : null, F({ challengeDigest, maxRequests }));
+}
+
+function recordedApplication(configuration, issuedReceipts, purchase = null) {
  if(!invariant())fail('INPUT');
  const c=fields(configuration,['application','readState','fundingResourceUrl','serviceResourceUrl','network']);
  const app=c.application,methods=fields(app,[...OPS,'inspect','close'],true);
@@ -130,7 +143,8 @@ function recordedApplication(configuration, issuedReceipts) {
  // A successful readback or replay rules out a later fresh submission for
  // that pair. Keep only validated checksums, never a cached reply or proof.
  const observedChecksums = new Map();
- let requestLimit = null;
+ let requestLimit = purchase?.maxRequests ?? null;
+ let observedFunding = null;
  function historyKey({ grantId, requestId }) {
   // Neither identifier can contain NUL.
   return grantId + '\0' + requestId;
@@ -202,6 +216,13 @@ function recordedApplication(configuration, issuedReceipts) {
   const checksum = own(response, 'checksum');
   const limit = own(own(response, 'custodyPolicy'), 'maxRequests');
   if (requestLimit !== null && limit !== requestLimit) fail();
+  if (purchase !== null) {
+   if (own(response, 'challengeDigest') !== purchase.challengeDigest) fail();
+   // One fixed owner reads one BOUND funding across all original requests.
+   // The first payment header and revision still come from the V6 reader.
+   if (observedFunding !== null && (own(response, 'paymentDigest') !== observedFunding.paymentDigest
+    || own(response, 'fundingRevision') !== observedFunding.revision)) fail();
+  }
   if (prior !== undefined && prior !== checksum) fail();
   // A different caller input remains recoverable only if the previously
   // observed row itself is unchanged.
@@ -216,7 +237,10 @@ function recordedApplication(configuration, issuedReceipts) {
    if (issuedReceipts.has(fingerprint)) fail();
    issuedReceipts.add(fingerprint);
   }
-  requestLimit = limit;
+  if (purchase !== null && observedFunding === null) {
+   observedFunding = F({ paymentDigest: own(response, 'paymentDigest'), revision: own(response, 'fundingRevision') });
+  }
+  requestLimit ??= limit;
   observedChecksums.set(key, checksum);
   return own(response,'responseJson');
  }

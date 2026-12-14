@@ -1,3 +1,4 @@
+import { checkPurchaseResponses } from './purchase-response-provenance.cases.mjs';
 import { checkIssuedResponses } from './issued-response-provenance.cases.mjs';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -320,6 +321,7 @@ check('response-provenance-unknown-history-does-not-consume-response-commitments
 check('response-provenance-extra-intent-authority-field-is-refused',async()=>{await refuse(v=>intent(v,{mayDispatchService:true}));});
 
 checkIssuedResponses(check);
+checkPurchaseResponses(check);
 export const recordedResponseProvenanceDataCases=F(checks.map(c=>F(c)));
 if(typeof process.argv[1]==='string'&&fileURLToPath(import.meta.url)===process.argv[1]){
  const cases=[];for(const{id,run}of checks){try{await run();cases.push({id,status:'PASS'});}catch(e){cases.push({id,status:'FAIL',error:String(e?.message??e)});}}

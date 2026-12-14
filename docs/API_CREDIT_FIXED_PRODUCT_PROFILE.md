@@ -86,12 +86,24 @@ ID captured at entry, including on replay. A missing or inconsistent result
 leaves the owner HELD because the service may already have consumed units.
 This check never issues a replacement request or modifies a debit.
 
+Before accepting even the first result, the fixed buyer compares the
+challenge digest with the digest of the encoded payment requirement it
+selected at startup. It checks the custody limit against the selected
+store policy. Both checks apply on fresh readback and on first replay
+under a new owner. The signed transaction hash is checked separately.
+
+The first validated V6 record supplies the payment header digest and
+BOUND revision. All subsequent records under that owner must match
+both values, even for different request IDs. A mismatch withholds the
+result and leaves the owner HELD. The buyer cannot infer whether the
+service already ran and does not retry.
+
 The recorded-result owner remembers the validated observation checksum for
 each grant and request pair it has seen, including results first seen on
 replay. Each replay still reads the current record. A missing row or changed
 commitment puts this owner in HELD before another submission can start.
 A conflicting caller input leaves an unchanged original available. At the
-observed custody limit, the owner refuses new pairs without evicting earlier
+selected custody limit, the owner refuses new pairs without evicting earlier
 ones. It keeps no response bodies or proof headers in this comparison.
 
 For an `execution-receipt-unit-v1` purchase, the buyer also requires each
@@ -107,8 +119,10 @@ HELD. The service may already have run. This check cannot undo a debit,
 authenticate a provider or prove delivery. The stopped ledger must still
 link the receipt to the execution of that original.
 
-This comparison lasts for one owner. A new owner relies on the existing V6
-reader for its first observation. The [memory controls](../qualification/recorded-response-provenance.behavior.mjs)
+A new owner checks the fixed purchase again. It still relies on the V6
+reader for the first payment header digest, revision and response. The
+previous owner's comparison state does not survive a restart.
+The [memory controls](../qualification/recorded-response-provenance.behavior.mjs)
 exercise missing and changed records at the application boundary. They do
 not establish physical persistence or restart behavior.
 

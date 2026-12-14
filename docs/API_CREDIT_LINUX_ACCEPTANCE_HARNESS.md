@@ -44,7 +44,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Ledger | 33 |
 | Recorded result inspection | 48 |
 | Paired payer and provider history | 54 |
-| Buyer response provenance | 45 |
+| Buyer response provenance | 53 |
 | Budget | 44 |
 | Signer history | 37 |
 | Provider | 39 |
@@ -59,6 +59,11 @@ The [buyer response checks](../qualification/recorded-response-provenance.behavi
 run the product lifecycle with in-memory dependencies. They replay all
 100 originals under a new owner and check that a missing or changed
 record cannot start another submission after the owner observed a result.
+The [purchase checks](../qualification/purchase-response-provenance.cases.mjs)
+use internally consistent records that disagree with the selected challenge
+or custody limit. They also vary the payment header digest and funding
+revision between requests. Each case covers either fresh readback or
+local replay after binding a new owner.
 The [issued receipt cases](../qualification/issued-response-provenance.cases.mjs)
 also check 100 new results followed by 100 exact replays in reverse order.
 They reject malformed receipt codes and reuse across requests on readback

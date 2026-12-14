@@ -1,8 +1,6 @@
 import { captureApiCreditPurchaseExpectation } from '../api-credit-purchase-expectation.js';
 import { Buffer } from 'node:buffer';
-import {
-  createApiCreditIssuedServiceResultApplication, createApiCreditRecordedServiceResultApplication,
-} from '../api-credit-recorded-service-result.js';
+import { createApiCreditFixedRecordedServiceResultApplication } from '../api-credit-recorded-service-result.js';
 import { ISSUED_RECEIPT_COST_POLICY } from '../service-credit-execution-receipt.js';
 import { types } from 'node:util';
 import { canonicalJson } from '../canonical.js';
@@ -115,7 +113,8 @@ function captureProductOperatorData(configuration, nonDp) {
     serviceResourceUrl: store.custodyPolicy.serviceResourceUrl, network: requirement.network, asset: requirement.asset,
     recipient: requirement.payTo, amount: requirement.amount, providerAuthentication: 'NOT_ESTABLISHED', nativeAcceptance: 'NOT_ESTABLISHED',
     ...(local ? { readSessionProfile: 'LOOPBACK_QUALIFICATION_V1', productionRouteQualified: false } : {}) });
-  PROFILES.set(profile, F({ header: c.paymentRequiredHeader, challengeText: fixed.challengeText, nonDp }));
+  PROFILES.set(profile, F({ header: c.paymentRequiredHeader, challengeText: fixed.challengeText, nonDp,
+    maxRequests: store.custodyPolicy.maxRequests }));
   return F({ configuration: admitted, walletIdentity: F({ expectedAddress, expectedPublicKey: nonDp ? admitted.fundingOptions.expectedPublicKey : admitted.fundingOptions.materialOptions.publicKey }),
     spendingFile: file, spending: F(spending), purchaseExpectationJson: c.purchaseExpectationJson, profile, ...(local ? { localReadOptions } : {}) });
 }
@@ -211,8 +210,10 @@ export function bindSdk105ApiCreditProductLifecycle(application, profile) {
 export function bindSdk105ApiCreditProductLifecycleWithRecordedResults(application, profile, readState) {
   if (arguments.length !== 3 || profile === null || typeof profile !== 'object' || types.isProxy(profile)
       || !PROFILES.has(profile)) fail();
-  const bind = profile.purchase.costPolicyId === ISSUED_RECEIPT_COST_POLICY
-    ? createApiCreditIssuedServiceResultApplication : createApiCreditRecordedServiceResultApplication;
-  return bind({ application: bindSdk105ApiCreditProductLifecycle(application, profile),
-    readState, fundingResourceUrl: profile.fundingResourceUrl, serviceResourceUrl: profile.serviceResourceUrl, network: profile.network });
+  const fixed = PROFILES.get(profile);
+  return createApiCreditFixedRecordedServiceResultApplication({
+    application: bindSdk105ApiCreditProductLifecycle(application, profile), readState,
+    fundingResourceUrl: profile.fundingResourceUrl, serviceResourceUrl: profile.serviceResourceUrl, network: profile.network,
+  }, F({ paymentRequiredHeader: fixed.header, maxRequests: fixed.maxRequests,
+    issuedReceipts: profile.purchase.costPolicyId === ISSUED_RECEIPT_COST_POLICY }));
 }
