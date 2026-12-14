@@ -17,6 +17,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { types as utilTypes } from 'node:util';
 import { readOwnedSqliteOpenState } from './sqlite-database-open-state.js';
 import {
+  captureOriginalPaymentCheckpoint,
+  encodeOriginalPaymentCheckpoint,
   restoreOriginalPaymentCheckpoint,
 } from './service-credit-pilot-original-payment-checkpoint.js';
 import {
@@ -134,10 +136,15 @@ function originalPaymentCheckpointEnabled(config) {
   return config.originalPaymentCheckpointVersion === 6;
 }
 
+const CHECKPOINT_PIN_FIELDS = Object.freeze({
+  binding: Object.freeze(['requestId', 'paymentHash', 'origin', 'contextId']),
+  digests: Object.freeze(['requestBody', 'paymentPayload', 'paymentRequirements', 'context']),
+});
+
 function originalPaymentCheckpointPins(value, code) {
   const pins = exactDataObject(snapshotJson(value, code), ['binding', 'digests'], code);
-  exactDataObject(pins.binding, ['requestId', 'paymentHash', 'origin', 'contextId'], code);
-  exactDataObject(pins.digests, ['requestBody', 'paymentPayload', 'paymentRequirements', 'context'], code);
+  exactDataObject(pins.binding, CHECKPOINT_PIN_FIELDS.binding, code);
+  exactDataObject(pins.digests, CHECKPOINT_PIN_FIELDS.digests, code);
   return pins;
 }
 
@@ -146,16 +153,13 @@ function originalPaymentCheckpointPins(value, code) {
 // canonical base64 is the stored PAYMENT-SIGNATURE/PAYMENT-REQUIRED header).
 // Body/context and their IDs are caller-declared originals, never reconstructed
 // from funding/grant metadata. Self-checks are not independent authentication.
-function checkedOriginalPaymentCheckpoint(serialized, pins, current, code) {
-  try {
-    const checkpoint = RESTORE_PAYMENT_CHECKPOINT(serialized, pins);
-    if (current === null
-        || checkpoint.binding.paymentHash !== current.paymentPayload.payload.transaction.hash
-        || checkpoint.binding.origin !== new URL(current.resourceUrl).origin
-        || checkpoint.originalBytes.paymentPayload !== current.paymentHeader
-        || checkpoint.originalBytes.paymentRequirements !== current.challengeHeader) fail(code);
-    return checkpoint;
-  } catch { fail(code); }
+function checkedOriginalPaymentCheckpoint(checkpoint, current, code) {
+  if (current === null
+      || checkpoint.binding.paymentHash !== current.paymentPayload.payload.transaction.hash
+      || checkpoint.binding.origin !== new URL(current.resourceUrl).origin
+      || checkpoint.originalBytes.paymentPayload !== current.paymentHeader
+      || checkpoint.originalBytes.paymentRequirements !== current.challengeHeader) fail(code);
+  return checkpoint;
 }
 
 function originalPaymentCheckpointFromRow(row, current) {
@@ -163,10 +167,12 @@ function originalPaymentCheckpointFromRow(row, current) {
   try {
     if (row?.singleton !== 1 || typeof row.envelope !== 'string'
         || byteLength(row.envelope) > 32768) fail(code);
-    const parsed = JSON.parse(row.envelope);
-    return checkedOriginalPaymentCheckpoint(row.envelope, {
-      binding: parsed.binding, digests: parsed.digests,
-    }, current, code);
+    // Recompute all four digests from this transaction's original bytes.
+    // The exact encoding also checks version, authorization, fields and order.
+    const { binding, originalBytes } = JSON.parse(row.envelope);
+    const { checkpoint } = captureOriginalPaymentCheckpoint({ binding, originalBytes });
+    if (encodeOriginalPaymentCheckpoint(checkpoint) !== row.envelope) fail(code);
+    return checkedOriginalPaymentCheckpoint(checkpoint, current, code);
   } catch { fail(code); }
 }
 
@@ -176,8 +182,10 @@ function validateOriginalPaymentCheckpoint(database, current) {
     fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
   }
   if (rows.length === 0) return null;
-  originalPaymentCheckpointFromRow(rows[0], current);
-  return rows[0].envelope;
+  return {
+    checkpoint: originalPaymentCheckpointFromRow(rows[0], current),
+    serializedCheckpoint: rows[0].envelope,
+  };
 }
 
 // The validated checkpoint binds both funding headers, the original body
@@ -918,6 +926,11 @@ export function captureZenonFundingPostV1PayerRecoveryPair(input, resourceUrl) {
     fail(code);
   }
   if (canonicalJson(paymentRequired) !== canonicalJson(suppliedRequired)) fail(code);
+  return pairFromChallenge(fixedResource, challenge.paymentRequiredHeader, paymentRequired,
+    values.paymentSignatureHeader, code);
+}
+
+function pairFromChallenge(fixedResource, challengeHeader, paymentRequired, paymentHeader, code) {
   if (
     paymentRequired.resource.url !== fixedResource
     || !Array.isArray(paymentRequired.accepts)
@@ -927,7 +940,7 @@ export function captureZenonFundingPostV1PayerRecoveryPair(input, resourceUrl) {
   catch { fail(code); }
   if (paymentRequired.accepts[0].network !== EXPERIMENTAL_LIVE_NETWORK) fail(code);
   const paymentPayload = parseCanonicalHeader(
-    values.paymentSignatureHeader,
+    paymentHeader,
     validatePaymentPayloadEnvelope,
     code,
   );
@@ -939,8 +952,8 @@ export function captureZenonFundingPostV1PayerRecoveryPair(input, resourceUrl) {
   ) fail(code);
   return deepFreeze({
     resourceUrl: fixedResource,
-    challengeHeader: challenge.paymentRequiredHeader,
-    paymentHeader: values.paymentSignatureHeader,
+    challengeHeader,
+    paymentHeader,
     paymentRequired,
     paymentPayload,
     requirement,
@@ -1028,15 +1041,10 @@ function parseRow(row, resourceUrl) {
       validatePaymentRequired,
       code,
     );
-    const pair = captureZenonFundingPostV1PayerRecoveryPair({
-      challenge: {
-        status: 'PAYMENT_REQUIRED',
-        resourceUrl,
-        paymentRequiredHeader: parsed.challengeHeader,
-        paymentRequired,
-      },
-      paymentSignatureHeader: parsed.paymentHeader,
-    }, resourceUrl);
+    // A stored row has one canonical header and no separately supplied
+    // challenge. Keep the bounded DATA check on its decoded contents.
+    const pair = pairFromChallenge(canonicalResourceUrl(resourceUrl, code), parsed.challengeHeader,
+      snapshotJson(paymentRequired, code), parsed.paymentHeader, code);
     const headerDigests = fundingHeaderDigests(pair);
     if (
       row.singleton !== 1
@@ -1319,8 +1327,9 @@ function validateDatabase(database, config, options = {}) {
   const custody = custodyEnabled(config)
     ? validateCustodyRows(database, config, current, options, funding?.headerDigests) : null;
   const serviceRecordsAbsent = custody === null || (custody.count === 0 && custody.quarantineCount === 0);
-  const serializedCheckpoint = originalPaymentCheckpointEnabled(config)
+  const payment = originalPaymentCheckpointEnabled(config)
     ? validateOriginalPaymentCheckpoint(database, current) : null;
+  const serializedCheckpoint = payment?.serializedCheckpoint ?? null;
   if (options.captureServiceHistory) {
     if (current?.status !== 'BOUND' || serializedCheckpoint === null || custody.quarantineCount !== 0
         || custody.responses.length !== custody.count) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
@@ -1335,7 +1344,8 @@ function validateDatabase(database, config, options = {}) {
       requests: Object.freeze(custody.responses.map(row => row.request)),
     });
   }
-  return { ownerEpoch: meta[0].owner_epoch, current, serializedCheckpoint, serviceRecordsAbsent,
+  return { ownerEpoch: meta[0].owner_epoch, current, serializedCheckpoint, checkpoint: payment?.checkpoint ?? null,
+    serviceRecordsAbsent,
     count: custody?.count, custodyDigest: custody?.custodyDigest };
 }
 
@@ -2109,7 +2119,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
   #validateDispatchProfile(options) {
     try {
       const writerHistory = this.#writerHistory === null ? null : newWriterHistory();
-      const { ownerEpoch, current, count, serializedCheckpoint, custodyDigest } = validateDatabase(
+      const { ownerEpoch, current, count, serializedCheckpoint, checkpoint, custodyDigest } = validateDatabase(
         this.#database, this.#configuration, {
           ...options, writerHistory, previousCompleted: this.#writerHistory?.completed,
           inspection: this.#inspection === null ? null : 'READ',
@@ -2127,7 +2137,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
         this.#pendingHistory = writerHistory;
       }
       // Only the current operation can use this pre-mutation observation.
-      return this.#database.isTransaction === true ? { ownerEpoch, current, count, serializedCheckpoint } : null;
+      return this.#database.isTransaction === true ? { ownerEpoch, current, count, serializedCheckpoint, checkpoint } : null;
     }
     catch {
       this.#quarantined = true;
@@ -2258,7 +2268,9 @@ export class ZenonFundingPayerRecoverySqliteStore {
     const values = exactDataObject(input, ['pair', 'serializedCheckpoint', 'expectedPins'], code);
     const pair = captureZenonFundingPostV1PayerRecoveryPair(values.pair, this.#configuration.resourceUrl);
     const pins = originalPaymentCheckpointPins(values.expectedPins, code);
-    checkedOriginalPaymentCheckpoint(values.serializedCheckpoint, pins, pair, code);
+    try {
+      checkedOriginalPaymentCheckpoint(RESTORE_PAYMENT_CHECKPOINT(values.serializedCheckpoint, pins), pair, code);
+    } catch { fail(code); }
     return this.#writeFunding('prepareWithOriginalPaymentCheckpoint', () => {
       const current = this.#read();
       if (current !== null) {
@@ -2293,9 +2305,18 @@ export class ZenonFundingPayerRecoverySqliteStore {
     return this.#run(() => {
       const snapshot = this.#validateDispatchProfile();
       if (snapshot === null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
-      if (snapshot.serializedCheckpoint === null) return null;
-      return checkedOriginalPaymentCheckpoint(snapshot.serializedCheckpoint, pins, snapshot.current,
-        'ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_MISMATCH');
+      // The scan rebuilt this frozen checkpoint from the current row. Match
+      // every independent pin before release, including on repeated reads.
+      const { checkpoint } = snapshot;
+      if (checkpoint === null) return null;
+      for (const group of ['binding', 'digests']) {
+        for (const key of CHECKPOINT_PIN_FIELDS[group]) {
+          if (checkpoint[group][key] !== pins[group][key]) {
+            fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_MISMATCH');
+          }
+        }
+      }
+      return checkpoint;
     });
   }
 

@@ -30,7 +30,9 @@ function expectedReceipt(executionId) {
 async function retainHistory(fixture, lostResponse) {
   const { databasePath, allowedRoot, fundingResourceUrl, custodyPolicy } = fixture.raw.payerOptions;
   const config = { databasePath, allowedRoot, resourceUrl: fundingResourceUrl, custodyPolicy };
-  const payer = await payerRecoveryFixture(config, { withClients: true });
+  const payer = await payerRecoveryFixture(config, {
+    withClients: true, countFunding: fixture.history.length === 100,
+  });
   // Start from the declared original funding only. Use the V6 writer for
   // every request and close it before admitting the read-only client.
   const { rows } = populateHistory(config, 0, 1, fixture.packet);
@@ -51,6 +53,7 @@ async function retainHistory(fixture, lostResponse) {
     }
   } finally { writer.close(); }
   payer.trace.length = 0;
+  if (payer.fundingCounts) resetFundingCounts(payer);
   const file = files.get(databasePath);
   return { ...payer, rows, file };
 }
@@ -59,9 +62,14 @@ function inspectHistory(fixture, profiles = fixture.profiles(), requireOpening =
   return runServiceCreditRecordedHistoryInspectionOwner({ profiles, ports: fixture.recordedPorts, requireOpening });
 }
 
-function checkPayerScans(trace) {
+function resetFundingCounts({ fundingCounts }) {
+  fundingCounts.challenge = fundingCounts.payment = fundingCounts.checkpoint = 0;
+}
+
+function checkPayerScans({ trace, fundingCounts }) {
   // Six startup scans, then two checkpoints and two pairs of reads per key.
   const total = 6 + 100 * 6;
+  assert.deepEqual(fundingCounts, { challenge: total, payment: total, checkpoint: total });
   for (const entry of ['BEGIN', 'COMMIT', 'scan original_service_requests', 'scan original_dispatch_intents',
     'scan original_custody_quarantines', 'scan original_response_observations']) {
     assert.equal(trace.filter(value => value === entry).length, total, entry);
@@ -92,6 +100,7 @@ async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
   // A separate paired inspection must reproduce the individual command's
   // selected result and retrieve every other result from the two stores.
   payer.trace.length = trace.length = 0;
+  resetFundingCounts(payer);
   const { rows: results, line, outcome } = await historyChannel(fixture);
   assert.equal(outcome.status, 'CLOSED');
   assert.ok(Buffer.byteLength(line) > 65536);
@@ -102,7 +111,7 @@ async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
   assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [101, 101, 2]);
   assert.deepEqual(payer.trace.filter(Array.isArray), [['open', fixture.raw.payerOptions.databasePath, true]]);
   assert.equal(payer.trace.filter(entry => entry === 'close').length, 1);
-  checkPayerScans(payer.trace);
+  checkPayerScans(payer);
   // One initial provider snapshot, then one result and one funding read per item.
   assert.deepEqual(trace.filter(sql => !String(sql).startsWith('PRAGMA ')), [
     ['open', fixture.raw.backendOptions.databasePath], ...Array(201).fill(['BEGIN', 'COMMIT']).flat(), 'close',
@@ -287,7 +296,7 @@ await historyCase('fixed history preserves all 100 admission refusals through a 
   assert.deepEqual(trace.filter(sql => !String(sql).startsWith('PRAGMA ')), [
     ['open', fixture.raw.backendOptions.databasePath], 'BEGIN', 'COMMIT', 'BEGIN', 'COMMIT', 'close',
   ]);
-  checkPayerScans(payer.trace);
+  checkPayerScans(payer);
   const single = await inspectServiceCreditCapturedRecordedResult(decodeApiCreditRecoveryInspectionProfile(first), fixture.guard);
   assert.deepEqual(single, results[0]);
   const { selection, payerOptions, backendOptions, requestKey, authorizationHeader } = JSON.parse(first);

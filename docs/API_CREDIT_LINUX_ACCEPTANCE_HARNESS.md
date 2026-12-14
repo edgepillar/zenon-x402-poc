@@ -923,6 +923,24 @@ not measure SQLite latency. A quarantined grant or previously observed funding
 ambiguity still prevents an ordinary miss. Returned service records omit payment
 headers and checkpoint bytes. The stores do not share an atomic transaction.
 
+Each of those three 100-request cases also counts the payer store's calls
+to the real header decoders and checkpoint functions through memory ports.
+
+| Work per history | [Before](https://github.com/edgepillar/zenon-x402-poc/commit/75451bb1d5c3e9d620e74da54e67853b194eb6b9) | Now |
+| --- | ---: | ---: |
+| Complete payer scans | 606 | 606 |
+| Challenge header decodes | 1,212 | 606 |
+| Payment header decodes | 606 | 606 |
+| Checkpoint reconstructions | 806 | 606 |
+
+The reader decodes each header once per scan, recomputes all four digests
+from the original bytes and requires the exact serialized checkpoint.
+Each checkpoint query compares all four binding fields and all four digests
+against the caller's independent values before returning the frozen record.
+The next transaction starts from the stored bytes again. Preparation still
+checks the caller's challenge against its header and validates the supplied
+checkpoint against independent values before writing.
+
 The [funding continuity tests](../test/payer-v6-funding-continuity.test.mjs)
 exercise the payer store through in-memory rows. Each open V6 handle
 compares the owner epoch, funding revision, status, ambiguity flag and

@@ -86,9 +86,38 @@ const countingHashUrl = 'data:text/javascript,' + encodeURIComponent(`
     return h;
   }
 `);
+// Observe just the payer store's calls. Both modules still validate the
+// actual bytes. No header, identifier or checkpoint goes into a counter.
+const wirePath = './x402-wire.js';
+const checkpointPath = './service-credit-pilot-original-payment-checkpoint.js';
+const wire = JSON.stringify(new URL(wirePath, storeLocation).href);
+const checkpoint = JSON.stringify(new URL(checkpointPath, storeLocation).href);
+const fundingCounterUrl = 'data:text/javascript,' + encodeURIComponent(`
+  export * from ${wire};
+  export * from ${checkpoint};
+  import * as wire from ${wire};
+  import * as checkpoint from ${checkpoint};
+  export const counts = { challenge: 0, payment: 0, checkpoint: 0 };
+  export function decodeB64Json(...args) {
+    const decoded = wire.decodeB64Json(...args);
+    if (Object.hasOwn(decoded, 'accepts')) counts.challenge++;
+    else if (Object.hasOwn(decoded, 'accepted')) counts.payment++;
+    return decoded;
+  }
+  export function captureOriginalPaymentCheckpoint(...args) {
+    counts.checkpoint++;
+    return checkpoint.captureOriginalPaymentCheckpoint(...args);
+  }
+  export function restoreOriginalPaymentCheckpoint(...args) {
+    counts.checkpoint++;
+    return checkpoint.restoreOriginalPaymentCheckpoint(...args);
+  }
+`);
 let fixtureNumber = 0;
 
-export async function payerRecoveryFixture(selection, { countDigests = false, withClients = false, initialize = true } = {}) {
+export async function payerRecoveryFixture(selection, {
+  countDigests = false, countFunding = false, withClients = false, initialize = true,
+} = {}) {
   files.clear();
   databasePort.root = selection.allowedRoot;
   const storeUrl = new URL(storeLocation);
@@ -98,10 +127,15 @@ export async function payerRecoveryFixture(selection, { countDigests = false, wi
   const custodyPath = './service-credit-original-request-custody-contract.js';
   const custodyUrl = new URL(custodyPath, storeUrl);
   custodyUrl.search = storeUrl.search;
+  const counterUrl = fundingCounterUrl + '#' + fixtureNumber;
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (withClients && context.parentURL === clientUrl.href && new URL(specifier, clientUrl).href === storeLocation.href) {
         return { url: storeUrl.href, shortCircuit: true };
+      }
+      if (countFunding && context.parentURL === storeUrl.href
+          && (specifier === wirePath || specifier === checkpointPath)) {
+        return { url: counterUrl, shortCircuit: true };
       }
       if (countDigests && context.parentURL === storeUrl.href && specifier === custodyPath) {
         return { url: custodyUrl.href, shortCircuit: true };
@@ -315,6 +349,7 @@ export async function payerRecoveryFixture(selection, { countDigests = false, wi
   const counters = countDigests ? await import(countingHashUrl) : null;
   return {
     store, storeUrl, clients,
+    fundingCounts: countFunding ? (await import(counterUrl)).counts : null,
     counts: counters?.counts ?? null, rowUpdates: counters?.rowUpdates ?? null,
     create: store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
     readOnly: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
