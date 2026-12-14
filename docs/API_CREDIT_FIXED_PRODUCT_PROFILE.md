@@ -94,6 +94,19 @@ A conflicting caller input leaves an unchanged original available. At the
 observed custody limit, the owner refuses new pairs without evicting earlier
 ones. It keeps no response bodies or proof headers in this comparison.
 
+For an `execution-receipt-unit-v1` purchase, the buyer also requires each
+new grant and request pair to have a distinct receipt code in the form
+`sha256:` followed by 64 lowercase hexadecimal characters. The first
+observation can be a readback or a local replay. The owner retains one
+fingerprint per observed pair within the same custody limit. A repeat of
+the same pair must still match its recorded checksum. Other cost policies
+may return the same result code for different requests.
+
+A malformed or reused receipt withholds the result and puts the owner in
+HELD. The service may already have run. This check cannot undo a debit,
+authenticate a provider or prove delivery. The stopped ledger must still
+link the receipt to the execution of that original.
+
 This comparison lasts for one owner. A new owner relies on the existing V6
 reader for its first observation. The [memory controls](../qualification/recorded-response-provenance.behavior.mjs)
 exercise missing and changed records at the application boundary. They do

@@ -1,6 +1,9 @@
 import { captureApiCreditPurchaseExpectation } from '../api-credit-purchase-expectation.js';
 import { Buffer } from 'node:buffer';
-import { createApiCreditRecordedServiceResultApplication } from '../api-credit-recorded-service-result.js';
+import {
+  createApiCreditIssuedServiceResultApplication, createApiCreditRecordedServiceResultApplication,
+} from '../api-credit-recorded-service-result.js';
+import { ISSUED_RECEIPT_COST_POLICY } from '../service-credit-execution-receipt.js';
 import { types } from 'node:util';
 import { canonicalJson } from '../canonical.js';
 import { decodeB64Json, encodeB64Json, validateActiveUpfrontRequirement, validatePaymentRequiredForOfferSelection } from '../x402-wire.js';
@@ -208,6 +211,8 @@ export function bindSdk105ApiCreditProductLifecycle(application, profile) {
 export function bindSdk105ApiCreditProductLifecycleWithRecordedResults(application, profile, readState) {
   if (arguments.length !== 3 || profile === null || typeof profile !== 'object' || types.isProxy(profile)
       || !PROFILES.has(profile)) fail();
-  return createApiCreditRecordedServiceResultApplication({ application: bindSdk105ApiCreditProductLifecycle(application, profile),
+  const bind = profile.purchase.costPolicyId === ISSUED_RECEIPT_COST_POLICY
+    ? createApiCreditIssuedServiceResultApplication : createApiCreditRecordedServiceResultApplication;
+  return bind({ application: bindSdk105ApiCreditProductLifecycle(application, profile),
     readState, fundingResourceUrl: profile.fundingResourceUrl, serviceResourceUrl: profile.serviceResourceUrl, network: profile.network });
 }
