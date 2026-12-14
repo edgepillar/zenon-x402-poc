@@ -183,11 +183,19 @@ is no caller-selected transport or pricing function. The lower-level
 [history owner](../src/service-credit-recovery-inspection-owner.js)
 accepts trusted store ports for component tests.
 
-The provider reader shares the HTTP admission limit of 64 starts per
-1,000 ms. For 65 to 100 selections, allow at least one extra second
-in the original deadline. The owner waits a full window after position
-64, even if some originals were missing. It retains both handles and
-checks the guard before and after waiting. It never repeats a query.
+The provider reader allows 64 starts per 1,000 ms. For a selection of
+`N` originals between 65 and 100, the owner records the time immediately
+after read `N - 64` completes. Before starting read 65 it checks that at
+least 1,000 ms have elapsed since that point. Any admission window that
+includes read 65 or later therefore excludes the first `N - 64` reads.
+At most 64 starts can remain, even counting every miss and refusal.
+
+For example, if reads 37 through 64 of a 100-item history take 280 ms,
+the owner requests a 721 ms delay including a 1 ms margin. Even if the
+interval has elapsed it yields for pending stops. It retains both handles,
+checks the guard on both sides of the wait and refuses an early timer
+before another read. Budget for the full 1,001 ms plus scheduling time.
+The owner never repeats a query.
 
 For each entry it checks the checkpoint around the exact query. A missing
 local original skips that provider lookup and occupies its own position in
