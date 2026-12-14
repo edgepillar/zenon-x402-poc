@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { isDeepStrictEqual, types as utilTypes } from 'node:util';
 import { canonicalJson, sha256Hex } from './canonical.js';
 import { captureServiceCreditOriginalFundingIdentity, matchesServiceCreditOriginalFundingGrant,
@@ -649,6 +650,25 @@ function normalizeCachedResult(input) {
   });
 }
 
+function grantRecord(grantId, description, grantDescription, normalized) {
+  return {
+    grantId,
+    description,
+    ...grantDescription,
+    activation: deepFreeze({ activationId: grantDescription.activationId, ...normalized }),
+    sourceSettlementId: normalized.sourceSettlementId,
+    transactionId: normalized.transactionId,
+    paymentIntent: deepFreeze({
+      intentId: normalized.paymentIntentDigest,
+      requirementId: normalized.paymentRequirementDigest,
+    }),
+    lifecycle: GRANT_LIFECYCLE.ACTIVE,
+    availableUnits: normalized.totalUnits,
+    heldUnits: 0,
+    consumedUnits: 0,
+  };
+}
+
 function exportedGrant(record) {
   return {
     grantId: record.grantId,
@@ -672,6 +692,20 @@ function exportedGrant(record) {
     heldUnits: record.heldUnits,
     consumedUnits: record.consumedUnits,
   };
+}
+
+/** Size a single closed row with no holds. Returns only a byte count.
+ * No model, clock, activation operation or authority is involved. */
+export function measureClosedServiceCreditGrantBytes(input, consumedUnits) {
+  const normalized = normalizeActivation(input);
+  if (arguments.length !== 2 || !Number.isSafeInteger(consumedUnits) || Object.is(consumedUnits, -0)
+      || consumedUnits < 0 || consumedUnits > normalized.totalUnits) fail('INVALID_INPUT');
+  const description = grantDescriptionFor(activationIdFor(normalized), normalized);
+  const row = grantRecord(grantIdFor(description), canonicalJson(description), description, normalized);
+  row.lifecycle = GRANT_LIFECYCLE.REVOKED;
+  row.availableUnits -= consumedUnits;
+  row.consumedUnits = consumedUnits;
+  return Buffer.byteLength(canonicalJson(exportedGrant(row)));
 }
 
 function hasUnresolvedExecution(state) {
@@ -1235,23 +1269,7 @@ export class InMemoryServiceCreditModel {
       const now = this.#readNow();
       if (normalized.expiresAt <= now) fail('INVALID_INPUT');
 
-      const activation = deepFreeze({ activationId, ...normalized });
-      const record = {
-        grantId,
-        description,
-        ...grantDescription,
-        activation,
-        sourceSettlementId: normalized.sourceSettlementId,
-        transactionId: normalized.transactionId,
-        paymentIntent: deepFreeze({
-          intentId: normalized.paymentIntentDigest,
-          requirementId: normalized.paymentRequirementDigest,
-        }),
-        lifecycle: GRANT_LIFECYCLE.ACTIVE,
-        availableUnits: normalized.totalUnits,
-        heldUnits: 0,
-        consumedUnits: 0,
-      };
+      const record = grantRecord(grantId, description, grantDescription, normalized);
       this.#assertCounters(record);
       this.#indexGrant(record, authoritySettlement);
       return this.#grantSnapshot(record);

@@ -211,12 +211,16 @@ All top-level fields are required:
   the other provider's stores and observer names before opening either store.
   This comparison does not grant exclusive ownership of an observer directory.
   Native owners repeat path, private ownership and format admission.
-  Before reading TLS material, a FRESH V3 provider rejects a state limit
-  that cannot hold even the shortest 100 successful receipt pairs. This
-  lower bound omits the future grant and activation. Use the
+  FRESH V3 checks the state limit twice before reading TLS material.
+  Decoding rejects limits that cannot hold even the shortest 100 successful
+  request and execution pairs. Once the authority profile and funding terms
+  are known, the operator adds the grant with its nested activation, room
+  for expiry or revocation after 100 debits, and full-width execution clocks
+  and revision. This check sizes a single grant without issuing one.
+  It assumes the shortest distinct request IDs and one-unit ceilings. Use the
   [request planner](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#plan-the-100-original-service-requests)
-  to account for the selected grant, request IDs and cost ceilings.
-  Existing recovery profiles can still open shorter histories.
+  to size the actual IDs and cost ceilings. Restored modes still validate the
+  original terms without a fresh issuance clock or the new receipt reserve.
 - For the fixed receipt policy, each proposed write with a pending execution
   must leave room for its successful result. The store checks the ledger
   and the complete envelope separately, including counters and remaining

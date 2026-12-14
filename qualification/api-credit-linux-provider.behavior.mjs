@@ -9,7 +9,7 @@ import { createServiceCreditExecutionContract } from '../src/service-credit-exec
 import { providerSnapshotPorts } from './api-credit-linux-ledger-probe.mjs';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderHeaderMinimums,
-  requireInitialIssuedProviderJournal } from '../src/issued-provider-operator-bootstrap.js';
+  requireInitialIssuedProviderJournal, requireIssuedProviderOperatorFunding } from '../src/issued-provider-operator-bootstrap.js';
 import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
 import { createIssuedProviderNativeFundingRoles } from '../src/issued-provider-native-funding-roles.js';
 import { SettlementJournal, createSettlementJournalInitialization,
@@ -145,7 +145,8 @@ check('fixture-grant-prediction-requires-the-exact-original-query-and-space-for-
     await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry,
       { ...originalFunding, [field]: 'sha256:' + '0'.repeat(64) }), /FIXTURE_ORIGINAL_GRANT_MISMATCH/u);
   }
-  const { service: configuration, executionSetup, serviceStore } = JSON.parse(input.providerProfile);
+  const provider = JSON.parse(input.providerProfile);
+  const { service: configuration, executionSetup, serviceStore } = provider;
   const workload = { service: configuration, executionSetup, serviceStore,
     requests: service.map(({ request }) => ({ ...request, grantId })) };
   const measured = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding, workload);
@@ -153,10 +154,25 @@ check('fixture-grant-prediction-requires-the-exact-original-query-and-space-for-
   assert.ok(measured.minimumProviderStateBytes > 65536);
   assert.ok(measured.minimumProviderStateBytes <= serviceStore.maxStateBytes);
   serviceStore.maxStateBytes = measured.minimumProviderStateBytes;
+  const admit = () => requireIssuedProviderOperatorFunding(decodeIssuedProviderOperatorBootstrap(canonicalJson(provider)),
+    selected.authorityProfile, () => beforeExpiry);
+  assert.equal(admit(), undefined);
   assert.deepEqual(await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding, workload), measured);
   serviceStore.maxStateBytes -= 1;
   await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding, workload),
     /FIXTURE_PROVIDER_STATE_CAPACITY/u);
+  // The operator has no request list yet. Only the planner knows these
+  // longer IDs. With the shortest originals their limits must coincide.
+  assert.equal(admit(), undefined);
+  const ids = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const shortest = workload.requests.map((request, i) => ({ ...request, maxCostUnits: 1,
+    requestId: i < ids.length ? ids[i] : 'a' + ids[i - ids.length] }));
+  const planned = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding,
+    { ...workload, requests: shortest });
+  serviceStore.maxStateBytes = planned.minimumProviderStateBytes;
+  assert.equal(admit(), undefined);
+  serviceStore.maxStateBytes -= 1;
+  assert.throws(admit, { code: 'ISSUED_PROVIDER_STATE_CAPACITY' });
 });
 
 check('fresh-provider-refuses-impossible-receipt-storage-without-blocking-recovery', async () => {

@@ -113,13 +113,13 @@ async function issuedLedgerFixture(inode) {
     assert.equal(result.outcomeRecordChecked, false);
     assert.equal(result.mayDispatchService, false);
   }
-  return { provider, issued, issuedActivation, admission, match };
+  return { provider, issued, issuedActivation, admission, match, authorityProfile };
 }
 
 // Build an independent reference with the real execution owner. Reopen
 // the penultimate snapshot at the measured limit and one byte below it.
-async function receiptBoundary(t, inode, count) {
-  const fixture = await issuedLedgerFixture(inode);
+async function receiptBoundary(t, inode, count, supplied) {
+  const fixture = supplied ?? await issuedLedgerFixture(inode);
   const { store, config, runInput } = durableStore(t, inode, fixture);
   const started = [];
   function ownerFor(writer) {
@@ -157,6 +157,77 @@ async function receiptBoundary(t, inode, count) {
     before, after, revoked, ledger, limit, reopen, ownerFor, started, runInput };
 }
 
+function shortestId(index) {
+  const chars = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  return index < chars.length ? chars[index] : 'a' + chars[index - chars.length];
+}
+
+test('fresh funding admission reserves the terminal grant with 100 distinct receipts', async t => {
+  const { decodeIssuedProviderOperatorBootstrap: decode, requireIssuedProviderOperatorFunding: requireFunding } =
+    await import('../src/issued-provider-operator-bootstrap.js');
+  const fixture = await issuedLedgerFixture(285n);
+  const { provider, authorityProfile } = fixture;
+  fixture.issuedActivation.sourceSettlementId = 'settlement_' + 'a'.repeat(64);
+  const { revoked } = await receiptBoundary(t, 285n, 100, fixture);
+  const { state } = structuredClone(revoked.ledger);
+  const { executionState } = structuredClone(revoked.execution);
+  assert.equal(state.grants[0].lifecycle, 'REVOKED');
+  assert.equal(state.grants[0].consumedUnits, 100);
+  // Measure the actual closed row with the shortest unique IDs and the
+  // same full-width clocks and revision as the Linux request planner.
+  for (const [index, execution] of executionState.executions.entries()) {
+    execution.request.requestId = state.requests[index].requestId = shortestId(index);
+    execution.wallClockDeadlineMs = Number.MAX_SAFE_INTEGER;
+    execution.wallClockStartMs = Number.MAX_SAFE_INTEGER - execution.selectedDurationMs;
+  }
+  const minimum = Buffer.byteLength(storedEnvelope(state, executionState, Number.MAX_SAFE_INTEGER)) - 4096;
+  const withoutGrant = { ...state, grants: [] };
+  const receiptsOnly = Buffer.byteLength(storedEnvelope(withoutGrant, executionState, Number.MAX_SAFE_INTEGER)) - 4096;
+  assert.equal(minimum - receiptsOnly, Buffer.byteLength(canonicalJson(state.grants[0])));
+  t.diagnostic(`Full-width receipt limit without the grant: ${receiptsOnly}, with the closed grant: ${minimum}`);
+  const admit = (bytes, authority = authorityProfile) => {
+    provider.serviceStore.maxStateBytes = bytes;
+    const prepared = decode(canonicalJson(provider));
+    return requireFunding(prepared, authority, () => 0);
+  };
+  const refusal = { code: 'ISSUED_PROVIDER_STATE_CAPACITY' };
+  assert.throws(() => admit(receiptsOnly), refusal);
+  assert.throws(() => admit(minimum - 1), refusal);
+  assert.equal(admit(minimum), undefined);
+  const wider = { ...authorityProfile, profileId: authorityProfile.profileId + 'x', profileVersion: 10 };
+  assert.throws(() => admit(minimum + 1, wider), refusal);
+  assert.equal(admit(minimum + 2, wider), undefined);
+  // Both total fields grow by one digit. The 1,000 remaining units add three.
+  provider.funding.terms.totalUnits = 1100;
+  assert.throws(() => admit(minimum + 4), refusal);
+  assert.equal(admit(minimum + 5), undefined);
+});
+
+test('funding admission keeps the fresh expiry check and restores smaller histories without a clock', async () => {
+  const { decodeIssuedProviderOperatorBootstrap: decode, requireIssuedProviderOperatorFunding: requireFunding,
+    bindIssuedProviderOperatorBootstrap: bind } = await import('../src/issued-provider-operator-bootstrap.js');
+  const { provider, authorityProfile } = await issuedLedgerFixture(286n);
+  const expired = Object.freeze(() => provider.funding.terms.expiresAt);
+  const fresh = decode(canonicalJson(provider));
+  assert.throws(() => requireFunding(fresh, authorityProfile, expired),
+    { code: 'SERVICE_CREDIT_ZENON_FUNDING_EVIDENCE_REJECTED' });
+  const now = Object.freeze(() => 0);
+  assert.equal(requireFunding(fresh, authorityProfile, now), undefined);
+  bind(fresh, null, null, now, null);
+  assert.throws(() => requireFunding(fresh, authorityProfile, now), /ISSUED_PROVIDER_OPERATOR_BOOTSTRAP/);
+  provider.serviceStore.maxStateBytes = 65536;
+  provider.recovery = { boundRowDigest: 'sha256:' + 'b'.repeat(64), outcomeRecordDigest: 'sha256:' + 'c'.repeat(64) };
+  for (const mode of ['RECORDED', 'JOURNAL', 'WITNESSED']) {
+    provider.applicationMode = mode;
+    if (mode === 'WITNESSED') provider.witness = { directory: '/declared/witness',
+      expectedDevice: '1', mode: 'READ_EXISTING' };
+    const prepared = decode(canonicalJson(provider));
+    assert.equal(requireFunding(prepared, authorityProfile, () => assert.fail('unexpected clock read')), undefined);
+    assert.throws(() => requireFunding(prepared, { ...authorityProfile, profileId: '' }, now),
+      { code: 'SERVICE_CREDIT_ZENON_FUNDING_EVIDENCE_INVALID_CONFIGURATION' });
+  }
+});
+
 test('issued ledger reserves the hundredth receipt before dispatch and still replays at capacity', async t => {
   const { provider, before, after, revoked, ledger, limit, reopen, ownerFor, started, runInput } = await receiptBoundary(t, 277n, 100);
   assert.ok(limit > ledger);
@@ -165,10 +236,8 @@ test('issued ledger reserves the hundredth receipt before dispatch and still rep
   const { state } = structuredClone(after.ledger);
   const { executionState } = structuredClone(after.execution);
   state.grants = [];
-  const chars = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
   for (const [index, execution] of executionState.executions.entries()) {
-    const id = index < chars.length ? chars[index] : 'a' + chars[index - chars.length];
-    execution.request.requestId = state.requests[index].requestId = id;
+    execution.request.requestId = state.requests[index].requestId = shortestId(index);
     execution.wallClockStartMs = 0;
     execution.wallClockDeadlineMs = execution.selectedDurationMs;
   }

@@ -7,7 +7,10 @@ import { dirname,isAbsolute,resolve } from 'node:path';
 import { canonicalJson } from './canonical.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from './service-credit-original-funding-grant.js';
 import { projectServiceCreditAuthorizationBytes } from './service-credit-original-grant-http-binding.js';
-import { InMemoryServiceCreditModel, normalizeExportedRequest } from './service-credit-model.js';
+import { InMemoryServiceCreditModel, normalizeExportedRequest, measureClosedServiceCreditGrantBytes,
+  SERVICE_CREDIT_ZENON_ACTIVATION_RECORD_VERSION } from './service-credit-model.js';
+import { captureIssuedProviderFundingResourceAdmission } from './issued-provider-funding-resource-admission.js';
+import { deriveZenonFundingObserverTarget } from './service-credit-zenon-funding-evidence.js';
 import { createServiceCreditExecutionContract, prepareServiceCreditExecution } from './service-credit-execution-contract.js';
 import { ISSUED_RECEIPT_GROWTH, ISSUED_RECEIPT_REQUEST } from './service-credit-execution-receipt.js';
 import { createFixedZenonFundingPolicy } from './service-credit-zenon-fixed-funding-policy.js';
@@ -128,11 +131,19 @@ function freshHeaderMinimums(authority, funding, selection, limits, layout) {
   return F({ fundingMinimum, grantLookupMinimum });
 }
 
-// Reject a V3 profile that cannot fit even the shortest 100 successful
-// originals. Size one pair with the real codecs. No grant or activation is
-// available yet, so their bytes are deliberately absent from this floor.
-function requireFreshReceiptSpace(model, offer, setup, selectedDurationMs, maxStateBytes) {
-  const count = 100;
+const ORIGINAL_COUNT = 100;
+
+function requireStateBytes(limit, bytes) {
+  if (bytes <= limit) return;
+  const error = new TypeError('ISSUED_PROVIDER_OPERATOR_BOOTSTRAP');
+  Object.defineProperty(error, 'code', { value: 'ISSUED_PROVIDER_STATE_CAPACITY' });
+  throw error;
+}
+
+// Reject impossible limits before authority parsing. Retain the cost of
+// full-width execution clocks and revision for the subsequent funding check.
+function freshReceiptSpace(model, offer, setup, selectedDurationMs, maxStateBytes) {
+  const count = ORIGINAL_COUNT;
   const request = { ...ISSUED_RECEIPT_REQUEST, grantId: 'grant_' + '0'.repeat(64), requestId: 'a',
     requestDigest: 'sha256:' + '0'.repeat(64), maxCostUnits: 1, costUnits: 1 };
   const row = normalizeExportedRequest({ ...request, offerId: offer.offerId, offerVersion: offer.offerVersion,
@@ -152,12 +163,44 @@ function requireFreshReceiptSpace(model, offer, setup, selectedDurationMs, maxSt
     ledgerState, executionState };
   // The V2 store limits the ledger itself and allows 4096 extra bytes for
   // the enclosing record, including all executions.
-  if (bytes(ledgerState) + requestBytes > maxStateBytes
-      || bytes(envelope) + requestBytes + executionBytes > maxStateBytes + 4096) {
-    const error = new TypeError('ISSUED_PROVIDER_OPERATOR_BOOTSTRAP');
-    Object.defineProperty(error, 'code', { value: 'ISSUED_PROVIDER_STATE_CAPACITY' });
-    throw error;
-  }
+  const ledger = bytes(ledgerState) + requestBytes;
+  const envelopeLimit = bytes(envelope) + requestBytes + executionBytes - 4096;
+  requireStateBytes(maxStateBytes, Math.max(ledger, envelopeLimit));
+  const width = bytes(Number.MAX_SAFE_INTEGER);
+  const extraClockBytes = 2 * width - bytes(execution.wallClockStartMs) - bytes(execution.wallClockDeadlineMs);
+  return Math.max(ledger, envelopeLimit + count * extraClockBytes + width - bytes(envelope.revision));
+}
+
+/** Check the original funding terms before TLS input. Only FRESH needs
+ * room for new receipts. Recovery does not read the issuance clock. */
+export function requireIssuedProviderOperatorFunding(prepared, authorityProfile, now) {
+  const state = PREPARED.get(prepared);
+  if (arguments.length !== 3 || !state || state.consumed || prepared.providerBootstrapVersion !== 3) fail();
+  const { applicationMode, offer, funding, serviceStore } = state.configuration;
+  const { selection, resourceUrl } = funding;
+  const fresh = applicationMode === 'FRESH';
+  const { challenge } = captureIssuedProviderFundingResourceAdmission({
+    applicationMode, offer, selection, resourceUrl, authorityProfile,
+    deriveFundingTerms: state.deriveFundingTerms, ...(fresh ? { now } : {}),
+  });
+  if (!fresh) return;
+  // The submitted hash, settlement ID and inclusion commitment have fixed
+  // encoded lengths. Use the selected challenge for all variable terms.
+  const hash = '0'.repeat(64);
+  const { settlement, ...target } = deriveZenonFundingObserverTarget({
+    offer, challenge, resourceUrl, authorityProfile, transactionHash: hash, payer: selection.holderId,
+  });
+  if (settlement !== 'account-block') fail();
+  const grantBytes = measureClosedServiceCreditGrantBytes({
+    ...target, activationVersion: SERVICE_CREDIT_ZENON_ACTIVATION_RECORD_VERSION,
+    evidenceVersion: 1, inclusionAuthorizationDigest: 'sha256:' + hash,
+    authorityProfileId: authorityProfile.profileId, authorityProfileVersion: authorityProfile.profileVersion,
+    verifierVersion: authorityProfile.verifierVersion, authorityRecordDigest: authorityProfile.recordDigest,
+    confirmationPolicy: authorityProfile.confirmationPolicy, chainProfile: authorityProfile.chainProfile,
+    sourceSettlementId: 'settlement_' + hash, holderId: selection.holderId, evidenceState: 'MOMENTUM_INCLUDED',
+  }, ORIGINAL_COUNT);
+  // Both limits include the same single grant between existing array brackets.
+  requireStateBytes(serviceStore.maxStateBytes, state.receiptSpace + grantBytes);
 }
 
 /** Canonical public configuration; no file, key, clock, native store or user
@@ -170,7 +213,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  const names=['providerBootstrapVersion','applicationMode','serviceStore','intakeStore','offer','funding','service','transport','journal','chain','recovery','witness','control'];c=fields(c,c.providerBootstrapVersion===3?[...names,'executionSetup']:names);
  if(![1,2,3].includes(c.providerBootstrapVersion)||!['FRESH','RECORDED','JOURNAL','WITNESSED'].includes(c.applicationMode))fail();
  const s=fields(c.serviceStore,['databasePath','allowedRoot','busyTimeoutMs','maxStateBytes','maxOffers','maxGrants','maxRequests']);child(s.databasePath,s.allowedRoot);
- integer(s.busyTimeoutMs,1,60000);integer(s.maxStateBytes,512,16777216);integer(s.maxRequests,100,10000);if(s.maxOffers!==1||s.maxGrants!==1)fail();
+ integer(s.busyTimeoutMs,1,60000);integer(s.maxStateBytes,512,16777216);integer(s.maxRequests,ORIGINAL_COUNT,10000);if(s.maxOffers!==1||s.maxGrants!==1)fail();
  const i=fields(c.intakeStore,['databasePath','allowedRoot','ledgerDomain','maxChallenges']);child(i.databasePath,i.allowedRoot);text(i.ledgerDomain,128);integer(i.maxChallenges,1,16);
  const model=new InMemoryServiceCreditModel({deriveCost:F(()=>1),now:F(()=>0)}),offer=Reflect.apply(REGISTER,model,[c.offer]);
  if(offer.costPolicyId!==ISSUED_RECEIPT_COST_POLICY)fail();
@@ -180,7 +223,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  text(f.authorityRecord,65536);path(f.observerRoot);const selection=captureIssuedFundingPostServiceSelection(f.selection);
  const paths=issuedProviderDatabasePaths(s,i,f.observerRoot);
  if(paths===null)fail();
- const deriveFundingTerms=createFixedZenonFundingPolicy({offer,selection,terms:f.terms});if(f.terms.totalUnits<100)fail();
+ const deriveFundingTerms=createFixedZenonFundingPolicy({offer,selection,terms:f.terms});if(f.terms.totalUnits<ORIGINAL_COUNT)fail();
  const chain=captureIssuedProviderChainSelection(c.chain,f.terms.requirement);integer(f.maxPendingReconciliations,0,16);integer(f.maxIntakeAttempts,1,16);integer(f.closeBudgetMs,1,1000);
  const catchup=captureZenonFundingObserverCatchUp(f.observerCatchUp);if(catchup===null)fail();
  const service=fields(c.service,['productId','selectedDurationMs']);if(service.productId!=='execution-receipt-v1')fail();integer(service.selectedDurationMs,1,60000);
@@ -192,7 +235,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  if(limits.maxRequestStarts<106||limits.maxConnectionStarts<106)fail();
  const layout=c.applicationMode==='FRESH'?fundingLayout(f.terms.requirement,selection.holderId,f.resourceUrl):null;
  const headerMinimums=layout===null?null:freshHeaderMinimums(u.host,f,selection,limits,layout);
- if(c.applicationMode==='FRESH'&&executionSetup!==null)requireFreshReceiptSpace(model,offer,executionSetup,service.selectedDurationMs,s.maxStateBytes);
+ const receiptSpace=layout!==null&&executionSetup!==null?freshReceiptSpace(model,offer,executionSetup,service.selectedDurationMs,s.maxStateBytes):null;
  const bind=fields(transport.bind,['host','port','exclusive']);text(bind.host,255);if(!/^[A-Za-z0-9.:[\]-]+$/.test(bind.host)||bind.exclusive!==true)fail();integer(bind.port,1,65535);if(bind.port!==Number(u.port||443))fail();
  const j=fields(c.journal,['directory','allowedRoot','maxRecords','maxFileBytes']);child(j.directory,j.allowedRoot);integer(j.maxRecords,1,10000);integer(j.maxFileBytes,1024,16777216);
  if(layout!==null&&executionSetup!==null)requireFreshJournalSpace(layout,f.terms.requirement.extra.zenonChain,j.maxFileBytes);
@@ -201,7 +244,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  if(!issuedProviderDirectoryFits(paths,j.directory)||witness!==null&&!issuedProviderDirectoryFits(paths,witness.directory))fail();
  const control=fields(c.control,['maxCommands','maxLineBytes','maxInputBytes','maxOutputBytes','closeWaitMs','operationBudgetMs']);integer(control.operationBudgetMs,1,60000);
  const channelLimits=captureBuyerOriginalFundingCommandLimits(F({maxCommands:control.maxCommands,maxLineBytes:control.maxLineBytes,maxInputBytes:control.maxInputBytes,maxOutputBytes:control.maxOutputBytes,closeWaitMs:control.closeWaitMs}));
- const state={headerMinimums,configuration:F({...c,...(c.providerBootstrapVersion===3?{executionSetup}:{}),serviceStore:F(s),intakeStore:F(i),offer,funding:F({...f,selection,observerCatchUp:catchup}),service:F(service),transport:F({...transport,generation:F(generation),limits,bind:F(bind)}),journal:F(j),recovery,witness,control:F(control)}),deriveFundingTerms,chain,channelLimits,consumed:false};
+ const state={headerMinimums,receiptSpace,configuration:F({...c,...(c.providerBootstrapVersion===3?{executionSetup}:{}),serviceStore:F(s),intakeStore:F(i),offer,funding:F({...f,selection,observerCatchUp:catchup}),service:F(service),transport:F({...transport,generation:F(generation),limits,bind:F(bind)}),journal:F(j),recovery,witness,control:F(control)}),deriveFundingTerms,chain,channelLimits,consumed:false};
  const prepared=F({providerBootstrapVersion:c.providerBootstrapVersion,applicationMode:c.applicationMode,productId:service.productId,channelLimits,operationBudgetMs:control.operationBudgetMs});PREPARED.set(prepared,state);return prepared;
 }
 

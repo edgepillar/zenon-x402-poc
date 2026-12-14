@@ -9,7 +9,8 @@ import { setTimeout,clearTimeout } from 'node:timers';
 import { types,TextDecoder } from 'node:util';
 import { canonicalJson } from './canonical.js';
 import { decodeIssuedProviderOperatorBootstrap,readIssuedProviderOperatorBootstrap,bindIssuedProviderOperatorBootstrap,
-  captureIssuedProviderTlsFrame,requireInitialIssuedProviderJournal } from './issued-provider-operator-bootstrap.js';
+  captureIssuedProviderTlsFrame,requireInitialIssuedProviderJournal,
+  requireIssuedProviderOperatorFunding } from './issued-provider-operator-bootstrap.js';
 import { createIssuedProviderOperatorControl } from './issued-provider-operator-control.js';
 import { createIssuedProviderStartupStop } from './issued-provider-startup-stop.js';
 import { createNativeIssuedProviderOperatorPipes } from './issued-provider-native-pipes.js';
@@ -18,8 +19,6 @@ import { createOwnedIssuedFundingGrantNativeApplication } from './x402-issued-fu
 import { createIssuedProviderNativeFundingRoles } from './issued-provider-native-funding-roles.js';
 import { SettlementJournal } from './settlement-journal.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord } from './service-credit-zenon-funding-provider-attestation.js';
-import { captureIssuedProviderFundingResourceAdmission } from './issued-provider-funding-resource-admission.js';
-import { createFixedZenonFundingPolicy } from './service-credit-zenon-fixed-funding-policy.js';
 import { openNativeFundingTransitionWitness,NativeFundingTransitionWitness } from './native-funding-transition-witness.js';
 import { openZenonFundingObserverSqliteStore,ZenonFundingObserverSqliteStore } from './service-credit-zenon-funding-observer-sqlite-store.js';
 import { projectZenonFundingObserverStoreMaxStateBytes } from './service-credit-zenon-funding-observer-state.js';
@@ -91,8 +90,7 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
   // capture configuration without a new clock decision; the owned opener
   // compares the pinned original challenge before constructing the provider.
   // Neither candidate persists an issue, transaction, proof or grant.
-  captureIssuedProviderFundingResourceAdmission({applicationMode:c.applicationMode,offer:c.offer,selection:c.funding.selection,resourceUrl:c.funding.resourceUrl,
-   deriveFundingTerms:createFixedZenonFundingPolicy({offer:c.offer,selection:c.funding.selection,terms:c.funding.terms}),authorityProfile:authority.authorityProfile,...(c.applicationMode==='FRESH'?{now}:{})});
+  requireIssuedProviderOperatorFunding(frame.prepared,authority.authorityProfile,now);
    const secret=await frame.pipes.readTlsMaterial(guard,args.bootstrapMs);try{guard();frame.tls=captureIssuedProviderTlsFrame(secret);}finally{secret.fill(0);}guard();
   frame.journal=new SettlementJournal({...c.journal,clock:F(()=>new DATE(now())),existingOnly:true});
   frame.pendingJournal=A(LOAD,frame.journal,[]);

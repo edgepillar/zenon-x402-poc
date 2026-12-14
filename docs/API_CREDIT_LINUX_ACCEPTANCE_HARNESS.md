@@ -232,7 +232,7 @@ can also read its selected test file and the summary reporter.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 132 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 167 |
-| Service ledger, provider admission and execution recovery | 4 | 115 |
+| Service ledger, provider admission and execution recovery | 4 | 117 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 75 |
@@ -465,6 +465,17 @@ limits. Preflight projects the 100 successful executions in memory and checks
 the ledger and physical envelope byte limits using full-width execution clocks
 and revision. The projection checks the selected successful workload and
 does not measure SQLite allocations or establish runtime capacity.
+
+The [provider startup check](ISSUED_PROVIDER_OPERATOR_CLI.md) has the
+funding terms and authority profile but no list of requests. It reserves
+the closed grant and 100 successful receipts with the shortest distinct
+IDs and one-unit ceilings. The [memory test](../test/issued-provider-ledger-admission.test.mjs)
+measures the corresponding state limit at 165,112 bytes without the grant
+and 168,130 bytes with it. The latter includes 3,018 bytes for the grant
+and its nested activation. These figures apply only to that fixture.
+The [planner comparison](../qualification/api-credit-linux-provider.behavior.mjs)
+checks equality at the shortest IDs and a higher limit for longer IDs.
+Use the selected workload's `minimumProviderStateBytes` for the clean run.
 
 The settlement journal has a separate file limit. RPC preparation and
 full preflight measure the first included record using the retained payment,
