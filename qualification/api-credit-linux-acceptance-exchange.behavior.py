@@ -862,6 +862,15 @@ class ExchangeTests(unittest.TestCase):
                     stdout.seek(0); stdout.truncate()
                     main()
                     self.assertEqual(json.loads(stdout.getvalue())["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
+            wrong = {**json.loads(base["recoveryReply"]), "status": "CACHED_SUCCESS",
+                     "localReconciliationRequired": False}
+            fixtures.return_value = ({**base, **timing_fixture_data(encode, 100), "recoveryReply": encode(wrong)}, ())
+            for mode in ("--check-candidate", "--execute-candidate"):
+                argv[1] = mode
+                stages = []
+                with self.subTest(mode=mode), self.assertRaises(ValueError):
+                    main(stages.append)
+                self.assertEqual(stages[-1], "FIXTURE_INPUTS")
             for operation in (mkdir, save, launch):
                 operation.assert_not_called()
 
@@ -3577,6 +3586,35 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(ports.report["commandsWritten"], pause_before)
                 self.assertEqual(ports.report["repliesMatched"], pause_before)
                 self.assertEqual(received, codes[:50])
+
+    def test_history_plan_derives_the_complete_reply_for_each_original(self):
+        scope = runpy.run_path(str(HARNESS))
+        plan, encode = scope["recorded_history_plan"], scope["canonical_line"]
+        data = history_fixture(scope)
+        commands = data["commands"].splitlines(keepends=True)
+        first = json.loads(data["recoveryReply"])
+        _, rows = plan(data, commands)
+        self.assertEqual(rows, [encode({**first, "requestId": f"call.{i}"})[:-1] for i in range(100)])
+        for grant in (b"x" * 128, b"x" * 129, b"bad/id"):
+            uniform = {k: v.replace(b"selected.grant", grant) for k, v in data.items()}
+            lines = uniform["commands"].splitlines(keepends=True)
+            if grant == b"x" * 128:
+                self.assertEqual(len(plan(uniform, lines)[1]), 100)
+            else:
+                with self.subTest(grant_bytes=len(grant)), self.assertRaises(ValueError):
+                    plan(uniform, lines)
+        for change in (
+            dict(status="CACHED_SUCCESS", localReconciliationRequired=False),
+            dict(originalCheckpointPinsMatched=False), dict(deliveryConfirmed=True),
+            dict(snapshotAtomicAcrossStores=True), dict(source="BACKEND_CACHE"),
+            dict(localReconciliationRequired=1), dict(resultAvailable=1),
+            dict(mayDispatchService=True), dict(extra=True),
+            dict(cachedResult={**first["cachedResult"], "statusCode": 201}),
+        ):
+            altered = encode({**first, **change})
+            self.assertEqual(altered.count(scope["EXECUTION_RECEIPT_TEMPLATE"]), 2)
+            with self.subTest(fields=list(change)), self.assertRaises(ValueError):
+                plan({**data, "recoveryReply": altered}, commands)
 
     def test_history_selection_excludes_replay_and_checks_the_last_original_before_launch(self):
         scope = runpy.run_path(str(HARNESS))

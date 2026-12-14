@@ -1287,17 +1287,31 @@ def receipt_reply(template, code):
     return template.replace(EXECUTION_RECEIPT_TEMPLATE, code)
 
 
+def clean_history_template(grant, request_id):
+    """Expected V6 observation for one original with a retained intent and response."""
+    marker = EXECUTION_RECEIPT_TEMPLATE.decode("ascii")
+    return canonical_line(dict(
+        recordedResultInspectionVersion=1, grantId=grant, requestId=request_id,
+        status="CLIENT_RECONCILIATION_REQUIRED", localReconciliationRequired=True,
+        backendStatus="CACHED_SUCCESS", resultAvailable=True, source="LOCAL_RESPONSE_AND_BACKEND_CACHE",
+        cachedResult=dict(statusCode=200, contentType="application/json", resultCode=marker),
+        responseJson=canonical_line(dict(ok=True, resultCode=marker))[:-1].decode("ascii"),
+        originalCheckpointPinsMatched=True, authority="NONE", mayStartPayment=False,
+        maySignPayment=False, mayDispatchService=False, deliveryConfirmed=False,
+        serviceDelivery="NOT_ESTABLISHED", currentAuthority="NOT_ESTABLISHED",
+        sameProcessObservationOnly=True, snapshotAtomicAcrossStores=False,
+    ))[:-1]
+
+
 def recorded_history_plan(data, commands):
     """Project only the original calls from the pinned transcript. The Node
     preflight still validates all command inputs and verifies their proofs.
     """
     original = json.loads(data["recoveryProfile"], object_pairs_hook=unique_json_members)
-    reply = json.loads(data["recoveryReply"], object_pairs_hook=unique_json_members)
-    require(canonical_line(reply) == data["recoveryReply"])
     shared = {name: original[name] for name in ("selection", "payerOptions", "backendOptions")}
     grant = shared["selection"]["selectedGrantId"]
-    require(shared["selection"] == json.loads(commands[FIRST_SERVICE_REPLY - 1])["input"]
-            and reply["grantId"] == grant and reply["requestId"] == original["requestKey"]["requestId"])
+    require(type(grant) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", grant)
+            and shared["selection"] == json.loads(commands[FIRST_SERVICE_REPLY - 1])["input"])
     single_base = dict(recoveryInspectionVersion=1, **shared)
     base_bytes = len(canonical_line(single_base)) - 1
     requests, templates, seen = [], [], set()
@@ -1315,10 +1329,13 @@ def recorded_history_plan(data, commands):
         # The merged object joins both parts with a comma in place of two
         # braces. Avoid encoding the same payment checkpoint 100 times.
         require(base_bytes + len(canonical_line(fields)) - 2 <= CAPS["recoveryProfile"])
+        # Derive each full expectation from the selected original. A reviewed
+        # first row must match exactly but cannot define later results.
+        row = clean_history_template(grant, request_id)
         if not requests:
             require(canonical_line({**single_base, **fields})[:-1] == data["recoveryProfile"])
+            require(row + b"\n" == data["recoveryReply"])
         requests.append(dict(requestId=request_id, authorizationHeader=proof))
-        row = canonical_line({**reply, "requestId": request_id})[:-1]
         require(row.count(EXECUTION_RECEIPT_TEMPLATE) == 2 and len(row) < CAPS["recoveryReply"])
         templates.append(row)
     profile = canonical_line(dict(recordedHistoryVersion=1, **shared, requests=requests))

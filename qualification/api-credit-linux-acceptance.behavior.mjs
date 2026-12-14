@@ -331,6 +331,18 @@ check('fresh-read-must-use-the-payer-custody-policy-selected-before-funding', as
   f.recoveryProfile = canonicalJson(recovery);
   assert.throws(() => capture(f), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
 });
+check('linux-clean-history-keeps-client-reconciliation-with-a-cached-success', async () => {
+  const f = await fixture();
+  const row = JSON.parse(f.recoveryReply);
+  assert.equal(row.status, 'CLIENT_RECONCILIATION_REQUIRED');
+  assert.equal(row.localReconciliationRequired, true);
+  assert.equal(row.backendStatus, 'CACHED_SUCCESS');
+  assert.equal(row.source, 'LOCAL_RESPONSE_AND_BACKEND_CACHE');
+  // Both values change together, so the generic status pair is consistent.
+  // This run always retained the dispatch intent alongside the response.
+  f.recoveryReply = canonicalJson({ ...row, status: 'CACHED_SUCCESS', localReconciliationRequired: false }) + '\n';
+  refusedByBoth(f);
+});
 check('backend-only-cache-does-not-prove-the-retained-local-response', async () => {
   await refused(f => { const r = JSON.parse(f.recoveryReply); r.source = 'BACKEND_CACHE'; r.responseJson = null; f.recoveryReply = canonicalJson(r) + '\n'; });
 });

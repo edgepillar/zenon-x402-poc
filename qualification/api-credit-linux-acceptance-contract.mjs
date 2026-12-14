@@ -421,7 +421,10 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
     same(retained.manifest.custodyPolicy, payerStore.custodyPolicy);
     const recoveredRows = lines(texts.recoveryReply, CAPS[4], 1, 4095);
     const recovered = captureApiCreditRecordedResultInspectionOutput(json(recoveredRows[0], 4095));
-    if (!recovered.resultAvailable || recovered.source !== 'LOCAL_RESPONSE_AND_BACKEND_CACHE'
+    // Every clean V6 response has a retained dispatch intent. The local
+    // reader still requires reconciliation when the backend reports success.
+    if (recovered.status !== 'CLIENT_RECONCILIATION_REQUIRED' || !recovered.localReconciliationRequired
+        || !recovered.resultAvailable || recovered.source !== 'LOCAL_RESPONSE_AND_BACKEND_CACHE'
         || recovered.responseJson !== service[0].responseJson || recovered.cachedResult.resultCode !== service[0].resultCode
         || recovered.grantId !== commands[4].input.grantId || recovered.requestId !== commands[4].input.requestId) fail();
     const inputs = {};

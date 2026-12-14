@@ -124,6 +124,10 @@ async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
     const lost = lastLost && index === 99;
     assert.ok(Object.isFrozen(result));
     assert.equal(result.requestId, requestId);
+    assert.equal(result.status, 'CLIENT_RECONCILIATION_REQUIRED');
+    assert.equal(result.localReconciliationRequired, true);
+    assert.equal(result.backendStatus, 'CACHED_SUCCESS');
+    assert.equal(result.source, lost ? 'BACKEND_CACHE' : 'LOCAL_RESPONSE_AND_BACKEND_CACHE');
     assert.equal(result.authority, 'NONE');
     assert.equal(result.deliveryConfirmed, false);
     assert.equal(result.snapshotAtomicAcrossStores, false);

@@ -349,8 +349,14 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
 4. A canonical keyless recorded-result inspection profile for the same original
    checkpoint, independently retained pins, payer file, grant, request and proof.
 5. The first expected historical response, including its no-authority fields.
-   It supplies the template for all 100 results. Only the request ID and
-   both copies of its execution receipt code vary by position.
+   The runner derives a complete expected row for each selected original and
+   requires the first row to match the supplied template byte for byte before
+   launch. Each clean response has a retained dispatch intent. The client
+   reports `CLIENT_RECONCILIATION_REQUIRED` and `localReconciliationRequired=true`
+   even when the backend reports `CACHED_SUCCESS`. Only the request ID and
+   both copies of its execution receipt code vary by position. The stopped
+   ledger must confirm the ordered buyer receipts before the runner fills
+   those two fields in each row.
 6. The explicit backend-ledger profile, matching the recovery database/limits
    and stating one expected unit per request. No unit-price default is inferred.
 7. An independently selected canonical signer-inspection V3 profile, requiring
@@ -1188,9 +1194,9 @@ Both full histories pass through the [recorded history command coordinator](API_
 and line channel on memory streams. The offline report must match the
 report from individual result lines. Six checks cover descriptor selection,
 profile rejection, EOF, response order and shape, stop before output and
-comparison framing. The Linux process harness still expects one recovered
-receipt and separate stopped-ledger observations. The batch tests do not
-exercise native FIFO adoption or change that process protocol.
+comparison framing. The Linux process harness expects one output line with
+all 100 recovered results and separate stopped-ledger observations. The
+memory tests do not exercise native FIFO adoption.
 
 Four charge checks cover repeated execution IDs, a mismatched issued
 receipt, multi-unit costs and inconsistent balances. A partial selection
@@ -1897,8 +1903,10 @@ must be a UTF-8 JSON object with a single LF terminator. The buyer line
 limit excludes the LF. Input and output totals include every LF. The
 check also measures the encoded preflight selection against the 16 MiB
 limit, including JSON escaping. The report includes the two buyer frame
-counts and the encoded byte count. These are framing checks. Node preflight
-still owns canonical command admission, proof checks and reply semantics.
+counts and the encoded byte count. On paths that recover history, both
+modes also check the first expected historical response against the clean
+V6 result shape. Node preflight still validates the original commands,
+their proofs and the funding and service exchanges.
 
 ```sh
 python3 -I -S -B qualification/api-credit-linux-acceptance.py \
