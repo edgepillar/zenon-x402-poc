@@ -97,6 +97,13 @@ the amount, recipient, chain and intent. The purchase fixes the offer, holder,
 capability commitment, total units and absolute expiry. Recorded available,
 held and consumed units must add up to the purchased total.
 
+For a recorded grant the reader recomputes its ID from the reported
+activation ID and the independently selected provider, service, resource,
+offer, holder, capability commitment, units and expiry. This applies to
+active, expired and revoked history. Replacing the grant ID in every service
+row and the selection cannot make an inconsistent grant comparable.
+A coherent pair of IDs alone cannot authenticate the activation.
+
 A successful exit means only that the supplied histories can be compared.
 The summary omits identifiers and checkpoint bytes. Keep it private because
 it still contains balances and timing information. An active grant can coexist

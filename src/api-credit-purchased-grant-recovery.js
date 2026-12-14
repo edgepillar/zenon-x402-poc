@@ -1,3 +1,4 @@
+import { matchesServiceCreditGrantDescription } from './service-credit-model.js';
 import { types } from 'node:util';
 import { createHash } from 'node:crypto';
 import { captureApiCreditPurchaseExpectation } from './api-credit-purchase-expectation.js';
@@ -76,6 +77,6 @@ export function captureApiCreditPurchasedGrantRecoveryOutput(selection,output){
   if(value.fundingResourceUrl!==selection.fundingResourceUrl||value.paymentHash!==selection.paymentHash
       ||value.checkpointDigest!==selection.checkpointDigest||value.requestId!==ready.query.requestId||value.queryDigest!==ready.queryDigest)fail();
   const history=captureServiceCreditOriginalFundingGrantResult(value.history,ready.query.originalFunding),record=history.record;
-  if(record!==null&&(record.totalUnits!==p.totalUnits||record.expiresAt!==p.expiresAt))fail();
+  if(record!==null&&!matchesServiceCreditGrantDescription(record,p))fail();
   return value;
 }

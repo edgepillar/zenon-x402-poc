@@ -41,10 +41,10 @@ RECOVERY = {
     "test/durable-integration-reporter.test.mjs": 5,
 }
 SUITES = {
-    "acceptance": (51, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
+    "acceptance": (53, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (33, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (48, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
-    "recorded-funding": (65, "RECORDED_FUNDING_MEMORY"),
+    "recorded-funding": (66, "RECORDED_FUNDING_MEMORY"),
     "response-provenance": (61, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (44, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
@@ -87,6 +87,8 @@ REQUIRED = {
     },
     "acceptance": {
         "linux-commit-reply-requires-the-original-hash-and-no-publication",
+        "purchased-grant-description-binds-the-selected-provider-service-and-resource",
+        "purchased-handoff-requires-the-grant-id-derived-from-activation-and-terms",
         "purchased-prepare-rejects-a-hash-that-disagrees-with-the-packet",
         "purchased-commit-compares-the-prepared-hash-with-the-restored-original-before-retain",
         "purchased-commit-holds-the-retained-original-on-absent-or-foreign-readback",
@@ -212,6 +214,7 @@ REQUIRED = {
         "an internally consistent foreign funding query cannot replace the selected one",
         "matching query digests cannot override the checkpoint amount",
         "matching grant and query versions cannot replace the purchased offer",
+        "purchased recovery and offline comparison reject inconsistent grant and activation IDs",
         "grant units and expiry must match the purchase and balance",
         "a missing close or added authority withholds the comparison",
         "comparison requires the purchased profile and exactly three bounded canonical frames",

@@ -1,3 +1,4 @@
+import { matchesServiceCreditGrantDescription } from './service-credit-model.js';
 import { Buffer, isUtf8 } from 'node:buffer';
 import { canonicalJson } from './canonical.js';
 import { captureApiCreditFundingInspectionOutput } from './api-credit-funding-inspection-owner.js';
@@ -129,7 +130,7 @@ function compare(profile, payer, grant, services) {
       if (originalFunding[field] !== terms[field]) refuse();
     }
     if (originalFunding.grantFundingCommitment !== terms.fundingCommitment
-        || record && (record.totalUnits !== terms.totalUnits || record.expiresAt !== terms.expiresAt)) refuse();
+        || record && !matchesServiceCreditGrantDescription(record, terms)) refuse();
 
     return Object.freeze({
       ...(services && { serviceHistory: compareServices(services, terms, record) }),

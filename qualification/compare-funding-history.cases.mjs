@@ -134,6 +134,19 @@ export async function compareFundingHistoryCases() {
   });
   pass('matching grant and query versions cannot replace the purchased offer');
 
+  for (const key of ['grantId', 'activationId']) {
+    const change = record => { record[key] = record[key].replace(/.$/, last => last === '0' ? '1' : '0'); };
+    mismatch((_, payer, grant) => change(grant.history.record));
+    for (const lifecycle of ['ACTIVE', 'EXPIRED', 'REVOKED']) {
+      const fixture = purchasedGrantRecoveryFixture({ lifecycle, grant: change });
+      await assert.rejects(fixture.run());
+      assert.equal(fixture.s.queryClosed, true);
+      assert.equal(fixture.s.output.history.record.storedLifecycle, lifecycle);
+      assert.deepEqual([fixture.s.queries, fixture.s.queryCloses, fixture.s.writes], [1, 1, 0]);
+    }
+  }
+  pass('purchased recovery and offline comparison reject inconsistent grant and activation IDs');
+
   mismatch((_, payer, grant) => { grant.history.record.expiresAt++; });
   mismatch((_, payer, grant) => { grant.history.record.totalUnits++; grant.history.record.availableUnits++; });
   mismatch((_, payer, grant) => { grant.history.record.heldUnits++; });

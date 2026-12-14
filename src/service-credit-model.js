@@ -532,6 +532,41 @@ function grantIdFor(description) {
   }).slice('sha256:'.length)}`;
 }
 
+/** Check the public grant description against independently selected terms.
+ * The lookup supplies the activation ID. Matching it to the grant cannot
+ * authenticate that activation or establish funding or current authority. */
+export function matchesServiceCreditGrantDescription(record, terms) {
+  if (arguments.length !== 2) return false;
+  for (const value of [record, terms]) {
+    if (value === null || typeof value !== 'object' || IS_PROXY(value)
+        || PROTOTYPE(value) !== Object.prototype || !Object.isFrozen(value)) return false;
+  }
+  function field(value, key) {
+    const d = DESCRIPTOR(value, key);
+    return d?.enumerable && HAS_OWN(d, 'value') ? d.value : undefined;
+  }
+  const activationId = field(record, 'activationId');
+  if (typeof activationId !== 'string' || !/^activation_[0-9a-f]{64}$/.test(activationId)) return false;
+  const selected = Object.create(null);
+  for (const key of ['providerId', 'serviceId', 'resourceId', 'offerId', 'holderId']) {
+    const id = field(terms, key);
+    if (typeof id !== 'string' || !IDENTIFIER.test(id)) return false;
+    selected[key] = id;
+  }
+  const capability = field(terms, 'capabilityCommitment');
+  if (typeof capability !== 'string' || !SHA256_COMMITMENT.test(capability)) return false;
+  selected.capabilityCommitment = capability;
+  for (const key of ['offerVersion', 'totalUnits', 'expiresAt']) {
+    const n = field(terms, key);
+    if (!Number.isSafeInteger(n) || n <= 0) return false;
+    selected[key] = n;
+  }
+  for (const key of ['offerId', 'offerVersion', 'holderId', 'capabilityCommitment', 'totalUnits', 'expiresAt']) {
+    if (field(record, key) !== selected[key]) return false;
+  }
+  return field(record, 'grantId') === grantIdFor(grantDescriptionFor(activationId, selected));
+}
+
 function normalizeRequest(input) {
   const value = captureObjectShape(input, [
     'modelVersion',

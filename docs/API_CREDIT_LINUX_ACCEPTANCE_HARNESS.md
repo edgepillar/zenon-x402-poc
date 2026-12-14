@@ -40,10 +40,10 @@ the target flow. The summary reports the actual platform and runtimes.
 
 | Suite | Minimum passing cases |
 | --- | ---: |
-| Acceptance | 51 |
+| Acceptance | 53 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 65 |
+| Paired payer and provider history | 66 |
 | Buyer response provenance | 61 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1189,10 +1189,16 @@ earlier result. Service authority and chain inclusion remain unverified.
 The two stores still have separate read transactions.
 
 The [paired history suite](../qualification/api-credit-recorded-funding.behavior.mjs)
-includes 12 [funding history comparisons](API_CREDIT_FUNDING_INSPECTION.md#compare-a-retained-purchase-with-both-histories)
+includes 13 [funding history comparisons](API_CREDIT_FUNDING_INSPECTION.md#compare-a-retained-purchase-with-both-histories)
 over declared snapshot and grant-query ports. These cases retain uncertain
 payer status, expired or revoked balances and absent records. Even matching
 query digests cannot override the amount in the original payment.
+The purchase comparison also reconstructs the expected grant ID. The
+DP and non-DP handoff cases alter the reported activation or change
+both the requested and returned grant IDs. In either case the query
+closes once and the buyer stays held without entering the service client.
+The memory ports supply these observations. They provide no independent
+evidence of activation on the network.
 
 Nine [service history comparisons](API_CREDIT_FUNDING_INSPECTION.md#compare-service-results-for-one-recorded-grant)
 exercise a selection of up to 100 requests against the original purchase,
