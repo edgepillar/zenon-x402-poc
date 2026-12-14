@@ -53,7 +53,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 40 |
 | Buyer purchase expiry | 13 |
 | Public offer refusal | 29 |
-| Simulated exchange | 106 |
+| Simulated exchange | 107 |
 
 The [buyer expiry checks](../qualification/api-credit-linux-purchase-window.behavior.mjs)
 use a synthetic clock in a separate process. They advance it during credential
@@ -817,14 +817,21 @@ before writing the next command. This time counts against the existing
 deadline and falls outside individual command samples. It can contribute
 to aggregate intervals, including the pause and replay.
 
-Each observation requires two distinct private regular files. The payer
-must match the device and inode recorded at setup. The service file must
-match the pair seen at handoff through both batches and the first stopped
-observation. A failed sample leaves the exchange unknown and the next
-command unwritten. Earlier samples remain in the private process report.
-Only the stopped checks compare full metadata across recovery. Live
-samples neither open a database nor inspect journal files. They cannot
-show intervening changes, allocated blocks, write volume or peak usage.
+After LISTENING and before reading the buyer credential, the parent
+records the device and inode of the service ledger and funding intake.
+These two files and the payer database must be distinct private regular
+files. The parent checks both provider paths again before buyer launch,
+at the funding checkpoint, at all three size samples and before the
+first stopped probe. Each path must still identify the same file.
+The payer must also match its setup identity at each size sample.
+Only the payer and service lengths appear in the size report.
+
+A failed sample leaves the exchange unknown and the next command unwritten.
+Earlier samples remain in the private process report. Only stopped checks
+compare full metadata across recovery. Live samples use path metadata
+without opening databases or inspecting journals. They cannot establish
+which handles a process holds, detect changes between samples or measure
+allocated blocks, write volume or peak usage.
 
 Compare both batches before attributing any change to storage. A summary
 can survive a later replay or close failure. Check the process status and
@@ -2021,11 +2028,14 @@ ACTIVATE command. It expects the correlated refusal, EOF on all buyer
 outputs, exit 4 and the exact close-unknown marker under the existing SQLite
 diagnostic rule. A generic error or a clean exit cannot satisfy this check.
 
-The provider must match LISTENING and one CLOSE, then exit cleanly. The
-parent checks the stopped stores below with their file identities unchanged
-across the probe. It never reopens the held buyer or sends a service,
-recovery or retry command. Version 35 adds startup timing to the version 26
-protocol observations. Buyer close remains UNKNOWN. A process exit cannot
+The provider must match LISTENING and one CLOSE, then exit cleanly.
+The parent records the device and inode of each provider database after
+LISTENING. It checks both identities before buyer launch, at the funding
+checkpoint and before the stopped probe. The metadata for both stores
+and their journals must remain unchanged across the probe. The parent
+never reopens the held buyer or sends a service, recovery or retry command.
+Version 35 adds startup timing to the version 26 protocol observations.
+Buyer close remains UNKNOWN. A process exit cannot
 establish physical release, absence of a transient grant lookup or G1 acceptance.
 
 ### Stopped provider after a refused handoff

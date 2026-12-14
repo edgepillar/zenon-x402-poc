@@ -830,8 +830,12 @@ def require_provider_intake(observed, expectation):
             and type(intake["officialRecordSha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", intake["officialRecordSha256"]))
 
 
+def require_stopped_provider_files(pairs, provider_ids):
+    require(tuple(database[:2] for database, _journal in pairs) == provider_ids)
+
+
 def refusal_provider_stage(node, repo, outdir, payload, deadline, environment, manifest, expected_node,
-                           paths, expectation, startup):
+                           paths, expectation, startup, provider_ids):
     # Only these two stopped provider stores are selected. No buyer reopen
     # or grant lookup may follow a held buyer session.
     _, _, service, intake, _ = paths
@@ -842,6 +846,7 @@ def refusal_provider_stage(node, repo, outdir, payload, deadline, environment, m
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
     before = identities()
+    require_stopped_provider_files(before, provider_ids)
     bounded_stage(node, repo, outdir, payload, deadline, environment, "ledger-before", refusal=True)
     raw = checked(outdir / "ledger-before.stdout.private.json", 4096, True)
     observed = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
@@ -1936,7 +1941,9 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                     checkpoint = SERVICE_FILE_CHECKPOINTS[command_index]
                                     report["serviceDatabaseBytes"][checkpoint] = observe_service_files()
         require(not reply_buffer and report["repliesMatched"] == len(expected))
-        require(pause_before is None or report["serviceAdmissionPauseMatched"])
+        if pause_before is not None:
+            require(report["serviceAdmissionPauseMatched"]
+                    and set(report["serviceDatabaseBytes"]) == {"handoff", "firstBatch", "secondBatch"})
         require(credential is None or report["commandsWritten"] == len(commands))
         # On this path every earlier buyer poll required a live child. The
         # observer has already been waited for. Only this process is reaped
@@ -2470,23 +2477,29 @@ def main(mark_stage=lambda _stage: None):
     provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment,
                                sdk_stdout_lines=stdout_lines, late_funding=late_funding)
 
-    service_file_id = None
+    def live_provider_files():
+        # Both databases are open at LISTENING. They can grow while live.
+        # Sample metadata only and leave rollback journals to the stopped checks.
+        return tuple(database_identity(path) for path in recovery_files[2:4])
+
+    def require_provider_files():
+        service, intake = live_provider_files()
+        require((service[:2], intake[:2]) == provider_ids)
+        return service
 
     def observe_service_files():
-        # The two live databases can grow. Compare only device and inode,
-        # without opening a store or inspecting a live rollback journal.
-        nonlocal service_file_id
         payer = database_identity(payer_path)
-        service = database_identity(recovery_files[2])
-        require(payer[:2] == prepared_payer[0][:2] and payer[:2] != service[:2])
-        if service_file_id is None:
-            service_file_id = service[:2]
-        require(service[:2] == service_file_id)
+        service = require_provider_files()
+        require(payer[:2] == prepared_payer[0][:2])
         return {"payer": str(payer[4]), "service": str(service[4])}
+
+    def observe_funding():
+        rpc.observe_funding()
+        require_provider_files()
 
     def prepare_observer():
         mark_stage("OBSERVER_PREPARATION")
-        rpc.observe_funding()
+        observe_funding()
         verify_sources(repo, manifest["sourcePins"])
         require(binary_pin(node) == expected_node)
         prepare_provider_observer(node, repo, outdir, probes["observer-preparation"], deadline, environment, provider)
@@ -2525,6 +2538,9 @@ def main(mark_stage=lambda _stage: None):
         rpc.require_running()
         admit_startup("BUYER_EXCHANGE")
         require(payer_identity() == prepared_payer)
+        provider_ids = tuple(database[:2] for database in live_provider_files())
+        require(len({prepared_payer[0][:2], *provider_ids}) == 3)
+        admit_startup("BUYER_EXCHANGE")
         credential.extend(checked(scratch / FILES["credential"], 32, True))
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
         pin_interval = recheck_launch_pins(repo, manifest["sourcePins"], node, expected_node)
@@ -2532,13 +2548,15 @@ def main(mark_stage=lambda _stage: None):
         rpc.require_running()
         admit_startup("BUYER_EXCHANGE")
         require(payer_identity() == prepared_payer)
+        require_provider_files()
+        admit_startup("BUYER_EXCHANGE")
         admitted = finish_startup_step("buyerAdmission", pin_interval)
         finish_phase("startup", admitted)
         if refusal:
             run = exchange(node, repo, outdir, "handoff-refusal", data["runProfile"], credential,
                            commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
                            funding_window=funding_window, funding_budget_ms=funding_budget_ms,
-                           refusal_pins=preflight["handoffRefusal"]["buyerPins"], observe_funding=rpc.observe_funding)
+                           refusal_pins=preflight["handoffRefusal"]["buyerPins"], observe_funding=observe_funding)
             require(run["status"] == "HANDOFF_REFUSAL_REPLY_MATCHED" and run["childObservedLive"] is False
                     and run["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_INDEX])
                     and run["fundingObservedBeforeRefusal"] is True and rpc.report["fundingCheckpointMatched"] is True)
@@ -2590,7 +2608,7 @@ def main(mark_stage=lambda _stage: None):
                 and provider.report["repliesMatched"] == 2 and provider.report["closeMatched"] is True)
         observed = refusal_provider_stage(node, repo, outdir, probes["ledger-before"], deadline, environment,
                                           manifest, expected_node, recovery_files, ledger_expectation,
-                                          preflight["handoffRefusal"]["startupPins"])
+                                          preflight["handoffRefusal"]["startupPins"], provider_ids)
         finish_phase("stoppedProvider", time.monotonic())
         require(time.monotonic() < deadline)
         mark_stage("RESULT")
@@ -2609,7 +2627,8 @@ def main(mark_stage=lambda _stage: None):
         print("API_CREDIT_LINUX_HANDOFF_REFUSAL_AND_STOPPED_PROVIDER_MATCHED")
         return
     selected_files = recovery_file_identities(recovery_files)
-    require(selected_files[0][0][:2] == prepared_payer[0][:2] and selected_files[2][0][:2] == service_file_id)
+    require(selected_files[0][0][:2] == prepared_payer[0][:2])
+    require_stopped_provider_files(selected_files[2:4], provider_ids)
     before = ledger_stage(node, repo, outdir, probes["ledger-before"], deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
     receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
