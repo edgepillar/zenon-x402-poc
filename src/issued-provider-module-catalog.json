@@ -2775,8 +2775,8 @@
     },
     {
       "path": "src/service-credit-http.js",
-      "bytes": 32790,
-      "sha256": "e88850676782eb9392c992801b27eeee3d53bf024df4febff07366237bd2f428",
+      "bytes": 32804,
+      "sha256": "c39277b1f4e9cf6c685484695ba22bab9fa1664863e7634ccdade520518e6ea2",
       "format": "module"
     },
     {

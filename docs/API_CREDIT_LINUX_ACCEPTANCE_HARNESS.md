@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 46 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 34 |
+| Paired payer and provider history | 38 |
 | Buyer response provenance | 40 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1128,6 +1128,14 @@ withholds the list on a failed read or close. Separate single-result cases
 cover an amount mismatch and a disappearing payer response. The offline driver runs
 the suite with Node's SQLite support disabled. Grant activation, proof
 verification and transport remain declared. No physical store is opened.
+
+Four more cases exercise capture before module loading, the fixed V6 reader
+across the 64-start admission window, expiry while waiting and a reader
+that becomes unavailable on the last original. In the fixed-reader case,
+100 malformed inputs each return `UNAUTHORIZED` without a signature check.
+The same two stores stay open through the pause. The first result matches
+a separate single inspection. The clean Linux harness still selects just
+the first original for its fresh-process recorded-result query.
 
 Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete

@@ -4,6 +4,9 @@ import {
 } from './service-credit-custodied-backend-recovery-core.js';
 import { captureApiCreditRecordedResultInspection, recoveryInspectionStatusMatchesBackend } from './api-credit-recorded-result-inspection.js';
 import { types } from 'node:util';
+import { performance } from 'node:perf_hooks';
+import { setTimeout } from 'node:timers';
+import { MAX_REQUEST_STARTS_PER_WINDOW, REQUEST_START_WINDOW_MS } from './service-credit-http.js';
 import {
   decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
   releaseApiCreditRecoveryInspectionProfile,
@@ -24,6 +27,7 @@ const KEYS = Reflect.ownKeys, APPLY = Reflect.apply;
 const PP = NATIVE_PROMISE.prototype, THEN = DESC(PP, 'then');
 const CONSTRUCTOR = DESC(PP, 'constructor'), SPECIES = DESC(NATIVE_PROMISE, Symbol.species);
 const ACTIVE = new Set(), HELD = new Set(), BACKENDS = new WeakSet(), PAYERS = new WeakSet();
+const milliseconds = performance.now.bind(performance);
 function fail(stage) { const e = new TypeError('SERVICE_CREDIT_RECOVERY_INSPECTION_FAILED'); Object.defineProperty(e, 'stage', { value: stage, enumerable: true }); Object.defineProperty(e, 'stack', { value: e.message }); throw F(e); }
 function fields(value, names) {
   if (value === null || typeof value !== 'object' || types.isProxy(value) || Object.getPrototypeOf(value) !== Object.prototype
@@ -220,15 +224,27 @@ function captureHistory(profiles) {
   return items;
 }
 
+// Capture every selection before a module load or guard can yield control.
+// The returned operation neither exposes the profiles nor allows a retry.
+export function prepareServiceCreditRecordedHistoryInspection(profiles) {
+  if (arguments.length !== 1) fail('INPUT');
+  let items;
+  try { items = captureHistory(profiles); } catch { fail('INPUT'); }
+  return F(function inspect(ports, requireOpening) {
+    if (arguments.length !== 2 || items === null) fail('INPUT');
+    const history = items;
+    items = null;
+    return runInspection({ ...history[0], ports, requireOpening }, true, history);
+  });
+}
+
 /** Read up to 100 selected originals in order through one owned pair.
  * Each result still requires its own exact query and funding checks.
  * Only a confirmed close releases the complete list. */
 export async function runServiceCreditRecordedHistoryInspectionOwner(configuration) {
   if (arguments.length !== 1) fail('INPUT');
   const { profiles, ports, requireOpening } = fields(configuration, ['profiles', 'ports', 'requireOpening']);
-  let items;
-  try { items = captureHistory(profiles); } catch { fail('INPUT'); }
-  return runInspection({ ...items[0], ports, requireOpening }, true, items);
+  return prepareServiceCreditRecordedHistoryInspection(profiles)(ports, requireOpening);
 }
 
 async function runInspection(configuration, recorded, history = null) {
@@ -256,6 +272,10 @@ async function runInspection(configuration, recorded, history = null) {
   function checkHistoryRevision(observed) {
     const backend = data(observed, 'backend');
     if (backend === null) return; // No retained original, no provider read.
+    // Both statuses retire the connection. The final item has no next
+    // read on which the connection could otherwise report that failure.
+    const status = data(backend, 'status');
+    if (status === 'UNAVAILABLE' || status === 'CLOSED') fail('RECORDED_RESULT');
     const revision = data(backend, 'revision');
     // Admission refusals may precede a snapshot. They cannot establish
     // the revision for later rows or erase an earlier observation.
@@ -315,7 +335,20 @@ async function runInspection(configuration, recorded, history = null) {
     if (history === null) result = inspectOriginal(c);
     else {
       const results = [];
-      for (let i = 0; i < history.length; i++) results.push(inspectOriginal(history[i]));
+      for (let i = 0; i < history.length; i++) {
+        // The same reader retains its HTTP admission window. Allow a full
+        // interval after the last possible start, including refused queries.
+        // Count even an absent original conservatively. Never retry a read.
+        if (i > 0 && i % MAX_REQUEST_STARTS_PER_WINDOW === 0) {
+          frame.stage = 'ADMISSION_WINDOW';
+          requireOpening();
+          const started = milliseconds();
+          await new NATIVE_PROMISE(resolve => setTimeout(resolve, REQUEST_START_WINDOW_MS + 1));
+          requireOpening();
+          if (!(milliseconds() - started >= REQUEST_START_WINDOW_MS)) fail(frame.stage);
+        }
+        results.push(inspectOriginal(history[i]));
+      }
       result = F(results);
     }
   } catch { bad = true; reason = frame.stage; }

@@ -9,6 +9,7 @@ import {
   snapshotOriginalServiceRequestCustodyKey,
 } from './service-credit-original-request-custody-contract.js';
 import {
+  prepareServiceCreditRecordedHistoryInspection,
   requireServiceCreditRecoveryOpeningReceipt,
   runServiceCreditRecoveryInspectionOwner,
   runServiceCreditRecordedResultInspectionOwner,
@@ -95,7 +96,22 @@ async function inspectCapturedProfile(profile, requireOpening, recorded) {
     return await inspectCaptured(captured.manifest, captured.authorizationHeader, captured.serializedCheckpoint, requireOpening, recorded);
   } finally { try { releaseApiCreditRecoveryInspectionProfile(profile); } catch {} }
 }
+/** Ordered recovery from existing stores only. Keep the caller's opening
+ * guard through module loads, admission pacing, reads and both closes. */
+export async function inspectServiceCreditRecordedHistory(profiles, requireOpening) {
+  if (arguments.length !== 2 || typeof requireOpening !== 'function'
+      || IS_PROXY(requireOpening) || !Object.isFrozen(requireOpening)) fail('INPUT');
+  const inspect = prepareServiceCreditRecordedHistoryInspection(profiles);
+  const ports = await loadInspectionPorts(requireOpening, true);
+  return inspect(ports, requireOpening);
+}
+
 async function inspectCaptured(manifest, proof, serializedCheckpoint, requireOpening, recorded = false) {
+  const ports = await loadInspectionPorts(requireOpening, recorded);
+  return (recorded ? runServiceCreditRecordedResultInspectionOwner : runServiceCreditRecoveryInspectionOwner)({ manifest, authorizationHeader: proof, serializedCheckpoint, ports, requireOpening });
+}
+
+async function loadInspectionPorts(requireOpening, recorded) {
   requireServiceCreditRecoveryOpeningReceipt(requireOpening(), 'MODULES');
   const { ServiceCreditSqliteStore } = await import('./service-credit-sqlite-store.js');
   const OPEN_RECORDED_BACKEND = ServiceCreditSqliteStore.openExistingReadOnly;
@@ -108,7 +124,7 @@ async function inspectCaptured(manifest, proof, serializedCheckpoint, requireOpe
   const openPayer = recorded ? openServiceCreditCustodiedSqliteBackendRecordedResultClientV6
     : openServiceCreditCustodiedSqliteBackendRecoveryClientV6;
   // The inspection owner checks the receipt immediately before each opener.
-  const ports = FREEZE({
+  return FREEZE({
     ...(recorded ? { readFunding: FREEZE(function readFunding(store, grantId, paymentHash) {
       return APPLY(READ_FUNDING, store, [grantId, paymentHash]);
     }) } : {}),
@@ -123,7 +139,6 @@ async function inspectCaptured(manifest, proof, serializedCheckpoint, requireOpe
     }),
     closeBackend: FREEZE(function closeExistingBackend(store) { return APPLY(CLOSE_BACKEND, store, []); })
   });
-  return (recorded ? runServiceCreditRecordedResultInspectionOwner : runServiceCreditRecoveryInspectionOwner)({ manifest, authorizationHeader: proof, serializedCheckpoint, ports, requireOpening });
 }
 
 /** Same bounded argument/manifest/owner path as the launcher; no output hook. */

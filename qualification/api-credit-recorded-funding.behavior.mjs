@@ -1,12 +1,21 @@
 // Exercise both store implementations over in-memory database and file ports.
 // The grant, proof decision and transport remain declared. No native reopen.
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { performance } from 'node:perf_hooks';
+import { setTimeout } from 'node:timers';
 import { canonicalJson } from '../src/canonical.js';
 import { Store, configuration, storedEnvelope, useDatabase } from './service-credit-ledger-memory.fixture.mjs';
 import { files, payerRecoveryFixture, populateHistory } from './payer-recovery.fixture.mjs';
 import { resultInspectionFixture } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { compareApiCreditServiceHistory } from '../src/api-credit-compare-funding-history.js';
-import { runServiceCreditRecordedHistoryInspectionOwner } from '../src/service-credit-recovery-inspection-owner.js';
+import {
+  prepareServiceCreditRecordedHistoryInspection, runServiceCreditRecordedHistoryInspectionOwner,
+} from '../src/service-credit-recovery-inspection-owner.js';
+import {
+  inspectServiceCreditRecordedHistory, inspectServiceCreditCapturedRecordedResult,
+} from '../src/service-credit-recovery-inspect-cli.js';
+import { decodeApiCreditRecoveryInspectionProfile } from '../src/api-credit-recovery-inspection-profile.js';
 import { compareFundingHistoryCases, fundingComparisonFrames } from './compare-funding-history.cases.mjs';
 import { compareServiceHistoryCases } from './compare-service-history.cases.mjs';
 
@@ -118,6 +127,10 @@ async function paired(scenario, requestCount) {
       });
     },
     outcome(receipt, r, expected) {
+      if (r.backendReads === 2 && (scenario === 'CLOSED' || scenario === 'UNAVAILABLE')) {
+        return Object.freeze({ ...receipt, status: scenario, revision: null,
+          originalRequest: null, execution: null, cachedResult: null });
+      }
       const selected = r.backendHandle.getOriginalRequestExecutionSnapshot(expected);
       if (changedProvider) row.envelope = storedEnvelope(r.model.exportState(), r.executionState, 8);
       if (changedPayer) payer.rows.original_response_observations.pop();
@@ -165,6 +178,88 @@ async function historyCase(id, check) {
   await check();
   cases.push({ id, status: 'PASS' });
 }
+
+await historyCase('fixed history admits the full list before module loading and captures it once', async () => {
+  const { fixture, trace, payer } = await paired('matched', 2);
+  const profiles = fixture.profiles();
+  let guards = 0;
+  const guard = Object.freeze(() => { guards++; });
+  await assert.rejects(inspectServiceCreditRecordedHistory([...profiles, profiles[0]], guard), { stage: 'INPUT' });
+  await assert.rejects(inspectServiceCreditRecordedHistory(profiles, () => {}), { stage: 'INPUT' });
+  assert.equal(guards, 0);
+  await assert.rejects(inspectServiceCreditRecordedHistory(profiles, Object.freeze(() => false)), { stage: 'MODULES' });
+  assert.deepEqual([trace, payer.trace], [[], []]);
+  const read = prepareServiceCreditRecordedHistoryInspection(profiles);
+  profiles.length = 0;
+  const pending = read(fixture.recordedPorts, fixture.guard);
+  assert.throws(() => read(fixture.recordedPorts, fixture.guard), { stage: 'INPUT' });
+  assert.equal((await pending).length, 2);
+  assert.equal(fixture.backendCloseCalls, 1);
+});
+
+await historyCase('fixed history preserves all 100 admission refusals through a single reader', async () => {
+  const { fixture, payer, trace, row, before, initial } = await paired('matched', 100);
+  // Route only the payer store import to the same source already loaded
+  // against memory ports. The provider store has the same in-memory binding
+  // as above. Leave the backend reader and HTTP admission intact.
+  const client = new URL('../src/service-credit-custodied-sqlite-http-client.js', import.meta.url);
+  const payerUrl = new URL(payer.storeUrl);
+  payerUrl.search = '';
+  let bound = false;
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL === client.href && new URL(specifier, client).href === payerUrl.href) {
+        bound = true;
+        return { url: payer.storeUrl.href, shortCircuit: true };
+      }
+      return next(specifier, context);
+    },
+  });
+  // An invalid frame reaches the start counter, then stops before any key
+  // or signature operation. Exhausting the window would give UNAVAILABLE.
+  const profiles = fixture.profiles().map(text => canonicalJson({
+    ...JSON.parse(text), authorizationHeader: 'ServiceCredit -',
+  }));
+  const first = profiles[0];
+  const guard = Object.freeze(() => { profiles.length = 0; });
+  let results;
+  const start = performance.now();
+  try { results = await inspectServiceCreditRecordedHistory(profiles, guard); }
+  finally { hook.deregister(); }
+  assert.equal(bound, true);
+  assert.ok(performance.now() - start >= 1000);
+  assert.equal(profiles.length, 0);
+  assert.deepEqual(results.map(r => r.requestId), fixture.history.map(r => r.original.requestId));
+  assert.equal(results.length, 100);
+  assert.ok(results.every(r => r.backendStatus === 'UNAUTHORIZED' && !r.resultAvailable
+    && r.cachedResult === null && r.responseJson === null && !r.mayDispatchService));
+  assert.deepEqual(payer.trace.filter(Array.isArray), [['open', fixture.raw.payerOptions.databasePath, true]]);
+  assert.equal(payer.trace.filter(entry => entry === 'close').length, 1);
+  assert.deepEqual(trace.filter(sql => !String(sql).startsWith('PRAGMA ')), [
+    ['open', fixture.raw.backendOptions.databasePath], 'BEGIN', 'COMMIT', 'BEGIN', 'COMMIT', 'close',
+  ]);
+  const single = await inspectServiceCreditCapturedRecordedResult(decodeApiCreditRecoveryInspectionProfile(first), fixture.guard);
+  assert.deepEqual(single, results[0]);
+  assert.deepEqual(payer.file.meta, before.meta);
+  assert.deepEqual(payer.rows, before.rows);
+  assert.equal(row.envelope, initial);
+});
+
+await historyCase('expiration during the admission pause closes without reading original 65', async () => {
+  const { fixture, payer, trace } = await paired('matched', 65);
+  let expired = false;
+  const ports = fixture.recordedPorts;
+  fixture.recordedPorts = Object.freeze({ ...ports, readFunding: Object.freeze((...args) => {
+    const result = ports.readFunding(...args);
+    if (fixture.fundingReads === 64) setTimeout(() => { expired = true; }, 0);
+    return result;
+  }) });
+  const guard = Object.freeze(() => { if (expired) throw Error('declared expiration'); });
+  await assert.rejects(inspectHistory(fixture, fixture.profiles(), guard), { stage: 'ADMISSION_WINDOW' });
+  assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [64, 64, 1]);
+  assert.equal(payer.trace.at(-1), 'close');
+  assert.equal(trace.at(-1), 'close');
+});
 
 await historyCase('history checks the entire selection before either open', async () => {
   const { fixture, trace, payer } = await paired('matched', 2);
@@ -220,6 +315,16 @@ await historyCase('history withholds earlier results when the provider revision 
   const { fixture } = await paired('new revision', 3);
   await assert.rejects(inspectHistory(fixture), { stage: 'RECORDED_RESULT' });
   assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [2, 1, 1]);
+});
+
+await historyCase('a retired reader on the last original withholds the complete history', async () => {
+  for (const status of ['CLOSED', 'UNAVAILABLE']) {
+    const { fixture, payer, trace } = await paired(status, 2);
+    await assert.rejects(inspectHistory(fixture), { stage: 'RECORDED_RESULT' });
+    assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [2, 1, 1]);
+    assert.equal(payer.trace.at(-1), 'close');
+    assert.equal(trace.at(-1), 'close');
+  }
 });
 
 await historyCase('history checks funding again and stops before the next original on mismatch', async () => {
