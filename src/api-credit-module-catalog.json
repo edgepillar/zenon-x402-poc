@@ -2505,8 +2505,8 @@
     },
     {
       "path": "src/api-credit-operator-coordinator.js",
-      "bytes": 20472,
-      "sha256": "21c6881e73d7d4fb49538c15d6e623ca35fe1dcd74cbe8e97ccc3940db272b6e",
+      "bytes": 21084,
+      "sha256": "9c9af8dc6b7ca0e2bf268e6150b5a5f4bd977025d56e322893de2ecd46c7441d",
       "format": "module"
     },
     {
@@ -3465,8 +3465,8 @@
     },
     {
       "path": "src/zenon/sdk105-api-credit-product-profile.js",
-      "bytes": 17389,
-      "sha256": "39466c0f69c04035289fc4916ef3bed851ede44e3c93f5553ab13e6fcdac88ce",
+      "bytes": 18429,
+      "sha256": "53e74bad0f4cd698fef993ca5b4d81c052a222d255dce7c7c88634151b061fe7",
       "format": "module"
     },
     {
@@ -3483,8 +3483,8 @@
     },
     {
       "path": "src/zenon/sdk105-native-api-credit-application.js",
-      "bytes": 11643,
-      "sha256": "83692a5fdab5d6b823ec9ec5b57e8cacdbb4343fd2bb9fe8fc68a68fdd9d1ad5",
+      "bytes": 11629,
+      "sha256": "d543dc71e544318ee72a2dca348320bdbea0005f4ae6829691cae3ed0a39ea0e",
       "format": "module"
     },
     {

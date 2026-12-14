@@ -116,9 +116,9 @@ async function openApplication(selection, requireCurrentOpening, productProfile,
       application = (nonDp ? createApiCreditNonDpPurchasedGrantRecoveryApplication : createApiCreditPurchasedGrantRecoveryApplication)(F({ application: product,
         custody: file.grantQueryCustody, paymentId: selected.spending.paymentId, fundingResourceUrl: c.storeOptions.resourceUrl,
         purchase: productProfile.purchase, inspectGrant, lookupPolicy }));
-      // Keep the same stateful recovery/result/close owners. The stateless
-      // fixed-offer gate also fences their outer preparation admission, so a
-      // coherent foreign offer cannot consume the original recovery claim.
+      // The outer and inner bindings share the same purchase clock. Refuse
+      // expired funding before claiming recovery and check again after custody
+      // readback, before the underlying funding operation.
       application = bindSdk105ApiCreditProductLifecycle(application, productProfile);
     }
     requireCurrentOpening(); return application;

@@ -14,7 +14,7 @@ import { captureOriginalFundingSpendingFileProfile } from '../original-funding-s
 import { captureZenonDynamicPlasmaFundingPostPreparationInput } from './dynamic-plasma-funding-post-preparation-input.js';
 
 const F = Object.freeze, DESC = Object.getOwnPropertyDescriptor, OWN = Object.hasOwn, FILL = Buffer.prototype.fill;
-const SELECTED = new WeakMap(), PROFILES = new WeakMap();
+const SELECTED = new WeakMap(), PROFILES = new WeakMap(), NOW = Date.now;
 const OPERATIONS = ['prepareOriginalFunding', 'commitOriginalFunding', 'submitOriginalFunding', 'handoffToService', 'submitOriginal'];
 function fail() { const e = new TypeError('SDK105_API_CREDIT_PRODUCT_PROFILE'); Object.defineProperty(e, 'stack', { value: e.message }); throw F(e); }
 function fields(value, names) {
@@ -114,7 +114,7 @@ function captureProductOperatorData(configuration, nonDp) {
     recipient: requirement.payTo, amount: requirement.amount, providerAuthentication: 'NOT_ESTABLISHED', nativeAcceptance: 'NOT_ESTABLISHED',
     ...(local ? { readSessionProfile: 'LOOPBACK_QUALIFICATION_V1', productionRouteQualified: false } : {}) });
   PROFILES.set(profile, F({ header: c.paymentRequiredHeader, challengeText: fixed.challengeText, nonDp,
-    maxRequests: store.custodyPolicy.maxRequests }));
+    maxRequests: store.custodyPolicy.maxRequests, requireCurrent: fundingWindow(purchase.expiresAt) }));
   return F({ configuration: admitted, walletIdentity: F({ expectedAddress, expectedPublicKey: nonDp ? admitted.fundingOptions.expectedPublicKey : admitted.fundingOptions.materialOptions.publicKey }),
     spendingFile: file, spending: F(spending), purchaseExpectationJson: c.purchaseExpectationJson, profile, ...(local ? { localReadOptions } : {}) });
 }
@@ -175,6 +175,24 @@ function consumeProductSelection(selection, nonDp) {
   const state = SELECTED.get(selection); if (!state || state.nonDp !== nonDp || state.consumed || state.released) fail();
   state.consumed = true; return F({ selection: state.selected, profile: state.profile });
 }
+// Only fresh funding needs a current purchase. Keep metadata comparison and
+// access to existing checkpoints independent of the local wall clock.
+function fundingWindow(expiresAt) {
+  let lastMs = 0;
+  return F(function requireCurrent() {
+    if (lastMs === null) fail();
+    const previous = lastMs;
+    lastMs = null; // A failed clock read also retires this profile for funding.
+    const now = NOW();
+    if (!Number.isSafeInteger(now) || Object.is(now, -0) || now < previous || now >= expiresAt) fail();
+    lastMs = now;
+  });
+}
+export function requireCurrentSdk105ApiCreditPurchase(profile) {
+  const fixed = PROFILES.get(profile);
+  if (arguments.length !== 1 || !fixed) fail();
+  fixed.requireCurrent();
+}
 /** Gate the ACTUAL application's preparation before its spending reservation
  * and signer/read work. The child still owns all ambiguity, original-only
  * transitions, method results and close. No new journal or retry state exists. */
@@ -195,8 +213,12 @@ export function bindSdk105ApiCreditProductLifecycle(application, profile) {
       if (name === 'prepareOriginalFunding') {
         const selected = captureZenonDynamicPlasmaFundingPostPreparationInput(input, profile.fundingResourceUrl);
         if (selected.challenge.paymentRequiredHeader !== fixed.header || canonicalJson(selected.challenge.paymentRequired) !== fixed.challengeText) fail();
+        fixed.requireCurrent();
         return Reflect.apply(child[name], application, [selected]);
       }
+      // A prepared checkpoint must still be retained, even if time ran out
+      // while waiting for the independent pins. Recheck before the first POST.
+      if (name === 'submitOriginalFunding') fixed.requireCurrent();
       if (name === 'handoffToService') {
         if (input === null || typeof input !== 'object' || types.isProxy(input) || Object.getPrototypeOf(input) !== Object.prototype) fail();
         const d = DESC(input, 'paymentRequiredHeader'); if (!d?.enumerable || !OWN(d, 'value') || d.value !== fixed.header) fail();

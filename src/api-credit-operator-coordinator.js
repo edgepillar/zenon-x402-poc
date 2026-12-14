@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { decodeApiCreditOperatorBootstrap, decodeNonDpApiCreditOperatorBootstrap, bindApiCreditOperatorBootstrap } from './api-credit-operator-bootstrap.js';
+import { requireCurrentSdk105ApiCreditPurchase } from './zenon/sdk105-api-credit-product-profile.js';
 
 const F = Object.freeze, NP = Promise, PP = NP.prototype, THEN = PP.then, DESC = Object.getOwnPropertyDescriptor, OWN = Object.hasOwn;
 const FILL = Buffer.prototype.fill, TEXT = Buffer.prototype.toString, EQUALS = Buffer.prototype.equals;
@@ -234,14 +235,21 @@ function createCoordinator(configuration, nonDp) {
       try { frame.prepared = (nonDp ? decodeNonDpApiCreditOperatorBootstrap : decodeApiCreditOperatorBootstrap)(text); }
       catch { frame.publicProfileAdmission = 'REFUSED'; fail(); }
       frame.publicProfileAdmission = 'ACCEPTED'; wipe(frame.profileBytes); frame.profileBytes = null;
+      // An expired but coherent purchase is not evidence of a changed offer.
+      requireCurrentSdk105ApiCreditPurchase(frame.prepared.product);
       frame.stage = 'CREDENTIAL'; await opening('CREDENTIAL', stageGuard => { frame.credentialReadEntered = true; return p.readCredential(stageGuard); }); frame.credential = frame.observed; frame.observed = null; guard();
       if (types.isProxy(frame.credential) || !Buffer.isBuffer(frame.credential) || Object.getPrototypeOf(frame.credential) !== Buffer.prototype
           || Reflect.apply(LENGTH, frame.credential, []) !== 32 || types.isSharedArrayBuffer(Reflect.apply(ARRAY_BUFFER, frame.credential, []))) fail();
+      requireCurrentSdk105ApiCreditPurchase(frame.prepared.product);
       frame.stage = 'KEY'; await opening('KEY', stageGuard => { frame.keyCreationEntered = true; return p.createKeyLease(frame.credential, frame.prepared.expectedIdentity, stageGuard); });
       frame.key = frame.observed; frame.observed = null;
       wipe(frame.credential); frame.credential = null; guard();
       method(frame.key, 'close'); method(frame.key, 'inspect');
       frame.selection = bindApiCreditOperatorBootstrap(frame.prepared, own(frame.key, 'keyPair'), p.readDay); guard();
+      // Binding recaptures the public terms. Check the bootstrap clock for
+      // rollback and start tracking the session's independently held profile.
+      requireCurrentSdk105ApiCreditPurchase(frame.prepared.product);
+      requireCurrentSdk105ApiCreditPurchase(frame.selection.profile);
       frame.stage = 'SESSION'; await opening('SESSION', stageGuard => { frame.sessionOpeningEntered = true; frame.selectionTransferred = true; return p.openSession(frame.selection, stageGuard, frame.prepared.limits); });
       frame.session = frame.observed; frame.observed = null; guard();
       method(frame.session, 'close'); method(frame.session, 'inspect');

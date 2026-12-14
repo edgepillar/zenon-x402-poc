@@ -51,6 +51,7 @@ SUITES = {
     "provider": (43, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (40, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
+    "purchase-window": (13, "G1_BUYER_PURCHASE_WINDOW_DATA"),
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
@@ -62,6 +63,20 @@ SUITE_FILES = {
 ZERO = ("failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures",
         "sockets", "nonceSearches", "nodeChildren", "actualPrepare")
 REQUIRED = {
+    "purchase-window": {
+        "a coherent expired offer stops before credentials without proving a changed public offer",
+        "the buyer uses each matched absolute expiry without renewing the original offer",
+        "expiry while reading the credential clears it before the key lease",
+        "expiry during key acquisition closes the known key and withholds the session",
+        "expiry during custody readback stops at the inner binding and keeps the claimed operation held",
+        "clock rollback before expiry cannot reopen the same purchase through a second binding",
+        "invalid clock readings retire only the selected profile without coercion or an override",
+        *(f"{mode} {case}" for mode in ("DP", "non-DP") for case in (
+            "refuses at expiry before recovery claim or spending, including after clock rollback",
+            "retains an existing checkpoint at expiry but withholds the first funding post",
+            "admits the final millisecond and keeps exact recorded replay readable after expiry",
+        )),
+    },
     "operator-channel": {
         "operator-byte-budget-selected-query-matches-the-nested-commit-encoder",
         "operator-byte-budget-counts-padded-ca-once-and-keeps-only-sizes",
@@ -317,6 +332,10 @@ def validate_data(name, result):
         require(result.get("pairedStoresWithMemoryPortsOnly") is True
                 and result.get("nativeReopenAcceptance") == "NOT_ESTABLISHED",
                 "wrong recorded funding scope")
+    if name == "purchase-window":
+        zero += ("payouts",)
+        require(result.get("syntheticClock") is True and result.get("nativeAcceptance") == "NOT_ESTABLISHED",
+                "wrong purchase clock scope")
     if name == "operator-channel":
         zero += ("payouts",)
         require(result.get("actualBootstrapCoordinatorCodecChannelAndReferenceProduct") is True
