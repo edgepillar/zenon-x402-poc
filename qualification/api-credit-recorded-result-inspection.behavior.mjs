@@ -71,6 +71,47 @@ check('recorded-inspection-unknown-and-unrecorded-backend-outcomes-return-no-cac
  for(const backendStatus of ['OUTCOME_UNKNOWN','NOT_RECORDED','RECONCILIATION_REQUIRED']){const r=await fixture({backendStatus}),v=await r.run();
   assert.equal(v.backendStatus,backendStatus);assert.equal(v.resultAvailable,false);assert.equal(v.responseJson,null);powerless(v);}
 });
+check('recorded-inspection-withholds-unknown-provider-status-before-writing', async () => {
+ const r = await fixture({ backendStatus: 'UNRECOGNIZED' });
+ const before = JSON.stringify(r.model.exportState());
+ assert.equal((await r.coordinate()).status, 'CLOSE_UNKNOWN');
+ assert.deepEqual(r.writes, []);
+ assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls, r.channelCloses], [1, 0, 1, 1, 1]);
+ unchanged(r, before);
+});
+check('recorded-and-redacted-inspections-share-the-provider-status-contract', async () => {
+ const r = await fixture({ backendStatus: 'NOT_RECORDED' });
+ const v = r.observation(), m = r.manifest(), recorded = project(v, m), legacy = redact(v);
+ const allowed = ['NOT_RECORDED', 'RECONCILIATION_REQUIRED', 'OUTCOME_UNKNOWN', 'NOT_INVOKED',
+  'ORIGINAL_BINDING_MISMATCH', 'REQUEST_ID_CONFLICT', 'CLOSED', 'UNAVAILABLE', 'UNAUTHORIZED',
+  'NOT_FOUND', 'METHOD_NOT_ALLOWED', 'BAD_REQUEST'];
+ const rejected = ['UNRECOGNIZED', 'SUCCEEDED', 'CLIENT_ORIGINAL_NOT_RECORDED', 'CLIENT_RECONCILIATION_REQUIRED'];
+ for (const backendStatus of [...allowed, ...rejected]) {
+  for (const status of [backendStatus, 'CLIENT_RECONCILIATION_REQUIRED']) {
+   const pair = { status, backendStatus, localReconciliationRequired: status === 'CLIENT_RECONCILIATION_REQUIRED' };
+   const observed = F({ ...v, status, backend: F({ ...v.backend, status: backendStatus }) });
+   if (allowed.includes(backendStatus)) {
+    assert.deepEqual(project(observed, m), output(F({ ...recorded, ...pair })));
+    assert.deepEqual(redact(observed), redactedOutput(F({ ...legacy, ...pair })));
+   } else {
+    assert.throws(() => project(observed, m));
+    assert.throws(() => redact(observed));
+    assert.throws(() => output(F({ ...recorded, ...pair })));
+    assert.throws(() => redactedOutput(F({ ...legacy, ...pair })));
+   }
+  }
+ }
+});
+check('recorded-inspection-requires-a-provider-read-exactly-when-the-original-exists', async () => {
+ const r = await fixture({ backendStatus: 'NOT_RECORDED' }), v = r.observation(), m = r.manifest();
+ assert.throws(() => project(F({ ...v, local: null }), m));
+ const skipped = F({ ...v, status: 'CLIENT_ORIGINAL_NOT_RECORDED', backend: null });
+ assert.throws(() => project(skipped, m));
+ const absent = F({ ...skipped, local: null });
+ assert.equal(project(absent, m).backendStatus, null);
+ assert.equal(redact(absent).backendStatus, null);
+ assert.throws(() => redact(F({ ...absent, backend: F({ status: null }) })));
+});
 check('recorded-inspection-absent-client-original-does-not-query-the-backend-or-create-one',async()=>{
  const r=await fixture({absentOriginal:true}),before=JSON.stringify(r.model.exportState()),v=await r.run();assert.equal(v.status,'CLIENT_ORIGINAL_NOT_RECORDED');
  assert.equal(r.fundingReads,0);

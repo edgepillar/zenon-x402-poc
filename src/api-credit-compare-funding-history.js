@@ -53,12 +53,6 @@ function captureSelection(value) {
   }) };
 }
 
-// Only release the backend vocabulary of the original recovery client. A
-// missing local original skips that read entirely, represented by null.
-const BACKEND_STATUSES = new Set([null, 'CACHED_SUCCESS', 'NOT_RECORDED', 'RECONCILIATION_REQUIRED',
-  'OUTCOME_UNKNOWN', 'NOT_INVOKED', 'ORIGINAL_BINDING_MISMATCH', 'REQUEST_ID_CONFLICT',
-  'CLOSED', 'UNAVAILABLE', 'UNAUTHORIZED', 'NOT_FOUND', 'METHOD_NOT_ALLOWED', 'BAD_REQUEST']);
-
 function compareServices(lines, terms, record) {
   const { grantId, requests } = receipt(lines[0], SELECTION_BYTES, captureSelection);
   if (!record || record.grantId !== grantId) refuse();
@@ -76,7 +70,7 @@ function compareServices(lines, terms, record) {
   const observations = requests.map(({ requestId, resultCode }, index) => {
     const result = batch ? batch[index] : receipt(lines[index + 1], RESULT_BYTES, captureApiCreditRecordedResultInspectionOutput);
     if (batch && (result.backendStatus === 'CLOSED' || result.backendStatus === 'UNAVAILABLE')) refuse();
-    if (result.grantId !== grantId || result.requestId !== requestId || !BACKEND_STATUSES.has(result.backendStatus)) refuse();
+    if (result.grantId !== grantId || result.requestId !== requestId) refuse();
     const cached = result.cachedResult?.resultCode ?? null;
     if (resultCode !== null && cached !== null && resultCode !== cached) refuse();
     const code = resultCode ?? cached;

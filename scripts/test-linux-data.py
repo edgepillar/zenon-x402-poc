@@ -43,8 +43,8 @@ RECOVERY = {
 SUITES = {
     "acceptance": (54, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (37, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
-    "recorded-result": (49, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
-    "recorded-funding": (76, "RECORDED_FUNDING_MEMORY"),
+    "recorded-result": (52, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
+    "recorded-funding": (77, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (20, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (44, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
@@ -253,6 +253,7 @@ REQUIRED = {
         "a refused lookup still binds the stopped payer before the next provider query",
         "a missing original never erases an earlier payer observation",
         "a retired reader on the last original withholds the complete history",
+        "an unknown provider status on the last original withholds the complete history",
         "history checks funding again and stops before the next original on mismatch",
         "the first funding hit requires the original activation and grant identity",
         "an internally consistent grant for a different settlement withholds the entire history",
@@ -291,6 +292,9 @@ REQUIRED = {
         "comparison requires the purchased profile and exactly three bounded canonical frames",
     },
     "recorded-result": {
+        "recorded-inspection-withholds-unknown-provider-status-before-writing",
+        "recorded-and-redacted-inspections-share-the-provider-status-contract",
+        "recorded-inspection-requires-a-provider-read-exactly-when-the-original-exists",
         "recorded-inspection-rejects-a-rebuilt-intent-with-another-challenge-header",
         "recorded-inspection-rejects-a-rebuilt-intent-with-another-payment-header",
         "recorded-inspection-rejects-a-rebuilt-intent-with-another-custody-policy",
