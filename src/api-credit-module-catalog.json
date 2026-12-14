@@ -2433,8 +2433,8 @@
     },
     {
       "path": "src/api-credit-cli-arguments.js",
-      "bytes": 2580,
-      "sha256": "86a69f720c568f719df3ba49475b726acb56b544b1cd8f72b57ea7e8fe89933e",
+      "bytes": 2763,
+      "sha256": "443e08d14597836ffd0e8b994ea26864d8d7c5973aaf22e99e6c93a243148c93",
       "format": "module"
     },
     {
@@ -2451,8 +2451,8 @@
     },
     {
       "path": "src/api-credit-cli.js",
-      "bytes": 6492,
-      "sha256": "dcea8708a94a8f472aa58d04f9e1bb4682efc483c626c0cd218d75fcb9a48dd8",
+      "bytes": 6981,
+      "sha256": "24c40245ce16d6a51e72c06efaa58535b7971c5a89304a33097e4eb95c4e58ff",
       "format": "module"
     },
     {
@@ -2559,14 +2559,14 @@
     },
     {
       "path": "src/api-credit-recovery-inspection-coordinator.js",
-      "bytes": 16100,
-      "sha256": "8c7e895cb54170464868fb2173757fdcefc348efce4d0091ed098c5c6cd0ff84",
+      "bytes": 18623,
+      "sha256": "b39e5f8c12363046fbc4eb474374523868cb561dd6e34bb974d80556d9e96fab",
       "format": "module"
     },
     {
       "path": "src/api-credit-recovery-inspection-profile.js",
-      "bytes": 6220,
-      "sha256": "14048bdef0b8c37281e2fcd2c2333c532c87e1de8d329ce316829d88bfb90b5e",
+      "bytes": 8695,
+      "sha256": "04726dd1d9f0a88c115a96665cdc960c8111b6e79b9f5c4fce5d1e4f7fca9398",
       "format": "module"
     },
     {
@@ -2931,8 +2931,8 @@
     },
     {
       "path": "src/service-credit-recovery-inspection-owner.js",
-      "bytes": 26630,
-      "sha256": "ce2d7a9cde9d43bf5d64002bef27e6cda30d5b83d16905b1b99040aaa5cb732d",
+      "bytes": 26753,
+      "sha256": "6d4f7d1db651e53be7bb58e1627ca1594b23c9835ad247bed29f5d127a1c43fc",
       "format": "module"
     },
     {
@@ -3345,8 +3345,8 @@
     },
     {
       "path": "src/zenon/native-api-credit-recovery-inspection-launcher.js",
-      "bytes": 6565,
-      "sha256": "09631c9b0af637e78d828a804d2ac059452b6fd7be28178c290b021efc10eb4e",
+      "bytes": 7152,
+      "sha256": "a9a728ed12927fb24ec52c80bfd444b014fee579be035d6c0f03f830b873a56a",
       "format": "module"
     },
     {

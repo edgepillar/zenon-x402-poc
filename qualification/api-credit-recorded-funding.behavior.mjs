@@ -16,10 +16,11 @@ import {
 import {
   inspectServiceCreditRecordedHistory, inspectServiceCreditCapturedRecordedResult,
 } from '../src/service-credit-recovery-inspect-cli.js';
-import { decodeApiCreditRecoveryInspectionProfile } from '../src/api-credit-recovery-inspection-profile.js';
+import { decodeApiCreditRecoveryInspectionProfile, decodeApiCreditRecordedHistoryProfile } from '../src/api-credit-recovery-inspection-profile.js';
 import { compareFundingHistoryCases, fundingComparisonFrames } from './compare-funding-history.cases.mjs';
 import { compareServiceHistoryCases } from './compare-service-history.cases.mjs';
 import { purchasedGrantRecoveryData } from './purchased-grant-recovery.fixture.mjs';
+import { checkHistoryChannel, historyChannel } from './api-credit-recorded-history-channel.cases.mjs';
 
 function expectedReceipt(executionId) {
   const payload = canonicalJson({ domain: 'zenon-x402-execution-receipt-v1', executionId });
@@ -80,8 +81,10 @@ async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
   // A separate paired inspection must reproduce the individual command's
   // selected result and retrieve every other result from the two stores.
   payer.trace.length = trace.length = 0;
-  const results = await inspectHistory(fixture);
-  assert.equal(fixture.writes.length, 1); // Only the preceding single-result command used the channel.
+  const { rows: results, line, outcome } = await historyChannel(fixture);
+  assert.equal(outcome.status, 'CLOSED');
+  assert.ok(Buffer.byteLength(line) > 65536);
+  assert.equal(fixture.writes.length, 1); // The single-result output is separate.
   assert.ok(Object.isFrozen(results));
   assert.equal(results.length, 100);
   assert.deepEqual(results[lastLost ? 99 : 0], JSON.parse(fixture.writes[0]));
@@ -113,7 +116,8 @@ async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
     return { requestId, resultCode: lost ? null : local.responseObservation.resultCode };
   });
   const selection = { serviceHistoryVersion: 1, grantId, requests };
-  const report = compareApiCreditServiceHistory(funding + [selection, ...results].map(canonicalJson).join('\n') + '\n');
+  const report = compareApiCreditServiceHistory(funding + canonicalJson(selection) + '\n' + line);
+  assert.deepEqual(report, compareApiCreditServiceHistory(funding + [selection, ...results].map(canonicalJson).join('\n') + '\n'));
   const history = report.serviceHistory;
   assert.equal(history.cachedSuccesses, 100);
   assert.equal(history.localResponses, lastLost ? 99 : 100);
@@ -211,6 +215,8 @@ async function historyCase(id, check) {
   cases.push({ id, status: 'PASS' });
 }
 
+await checkHistoryChannel(historyCase, paired);
+
 await historyCase('fixed history admits the full list before module loading and captures it once', async () => {
   const { fixture, trace, payer } = await paired('matched', 2);
   const profiles = fixture.profiles();
@@ -272,6 +278,13 @@ await historyCase('fixed history preserves all 100 admission refusals through a 
   ]);
   const single = await inspectServiceCreditCapturedRecordedResult(decodeApiCreditRecoveryInspectionProfile(first), fixture.guard);
   assert.deepEqual(single, results[0]);
+  const { selection, payerOptions, backendOptions, requestKey, authorizationHeader } = JSON.parse(first);
+  const token = decodeApiCreditRecordedHistoryProfile(canonicalJson({
+    recordedHistoryVersion: 1, selection, payerOptions, backendOptions,
+    requests: [{ requestId: requestKey.requestId, authorizationHeader }],
+  }));
+  assert.deepEqual(await inspectServiceCreditRecordedHistory(token, fixture.guard), [single]);
+  await assert.rejects(inspectServiceCreditRecordedHistory(token, fixture.guard), { stage: 'INPUT' });
   assert.deepEqual(payer.file.meta, before.meta);
   assert.deepEqual(payer.rows, before.rows);
   assert.equal(row.envelope, initial);

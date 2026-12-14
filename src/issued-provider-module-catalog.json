@@ -2433,8 +2433,8 @@
     },
     {
       "path": "src/api-credit-cli-arguments.js",
-      "bytes": 2580,
-      "sha256": "86a69f720c568f719df3ba49475b726acb56b544b1cd8f72b57ea7e8fe89933e",
+      "bytes": 2763,
+      "sha256": "443e08d14597836ffd0e8b994ea26864d8d7c5973aaf22e99e6c93a243148c93",
       "format": "module"
     },
     {

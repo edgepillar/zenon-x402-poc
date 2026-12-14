@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 46 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 42 |
+| Paired payer and provider history | 48 |
 | Buyer response provenance | 40 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1128,6 +1128,14 @@ provider model for the purchased grant. Both comparisons report
 `EQUAL_COUNTS` with 100 consumed units, zero held and zero available.
 The missing response still has no buyer receipt to compare. This count
 does not establish delivery or an atomic snapshot across stores.
+
+Both full histories pass through the [recorded history command coordinator](API_CREDIT_RECORDED_SERVICE_RESULTS.md#inspect-several-originals-for-one-grant)
+and line channel on memory streams. The offline report must match the
+report from individual result lines. Six checks cover descriptor selection,
+profile rejection, EOF, response order and shape, stop before output and
+comparison framing. The Linux process harness still expects one recovered
+receipt and separate stopped-ledger observations. The batch tests do not
+exercise native FIFO adoption or change that process protocol.
 
 Four charge checks cover repeated execution IDs, a mismatched issued
 receipt, multi-unit costs and inconsistent balances. A partial selection
