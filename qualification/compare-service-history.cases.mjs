@@ -35,7 +35,7 @@ export async function serviceComparisonFrames(count = 100, { consumed = count, h
     data: purchasedGrantRecoveryData(purchase), lifecycle, absent,
     grant(g) { Object.assign(g, { availableUnits: 100 - consumed - held, consumedUnits: consumed, heldUnits: held }); },
   });
-  const grantId = 'grant_' + 'a'.repeat(64);
+  const grantId = JSON.parse(header.split('\n')[2]).history.record?.grantId ?? 'grant_' + 'a'.repeat(64);
   const requests = Array.from({ length: count }, (_, i) => ({
     requestId: 'declared.' + i, resultCode: issuedExecutionReceiptCode('sha256:' + i.toString(16).padStart(64, '0')),
   }));
@@ -109,6 +109,11 @@ export async function compareServiceHistoryCases() {
   }
   refuse(await serviceComparisonFrames(1, { absent: true }));
   mismatch((list, a, b) => { list.grantId = a.grantId = b.grantId = 'grant_' + 'c'.repeat(64); });
+  mismatch((list, a, b, frames) => {
+    // Matching the selection and all service rows cannot fix a grant
+    // that disagrees with the activation and the purchase.
+    frames[2].history.record.grantId = list.grantId = a.grantId = b.grantId = 'grant_' + 'd'.repeat(64);
+  });
   mismatch((list, a) => { a.grantId = 'other'; });
   mismatch((list, a) => { a.requestId = 'other'; });
   mismatch(list => list.requests.reverse());

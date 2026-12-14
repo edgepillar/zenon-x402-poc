@@ -185,6 +185,16 @@ check('purchased-recovery-coordinator-withholds-mismatched-purchase-history-with
   const f=fixture({grant:g=>{g.totalUnits++;g.availableUnits++;}}),c=f.coordinate(),r=await c.run();
   assert.equal(r.exitCode,4);assert.equal(c.channel.writes.length,0);assert.equal(f.s.queries,1);assert.equal(f.s.queryCloses,1);
 });
+check('purchased-recovery-coordinator-withholds-an-inconsistent-grant-after-close',async()=>{
+  for(const key of ['grantId','activationId']){
+    const f=fixture({grant:g=>{g[key]=g[key].replace(/.$/,c=>c==='0'?'1':'0');}});
+    const channel=f.coordinate(),result=await channel.run();
+    assert.equal(result.exitCode,4);assert.deepEqual(channel.channel.writes,[]);
+    assert.deepEqual([f.s.queries,f.s.queryCloses,f.s.writes],[1,1,0]);
+    assert.equal(f.s.queryClosed,true);
+    assert.throws(()=>output(f.s.selection,f.s.output));
+  }
+});
 check('purchased-recovery-independent-invocations-preserve-the-same-original-and-balances',async()=>{
   const d=data(),a=fixture({data:d,lifecycle:'EXPIRED'}),first=await a.run(),b=fixture({data:d,lifecycle:'EXPIRED'}),second=await b.run();
   assert.deepEqual(second,first);assert.equal(a.s.raw,b.s.raw);assert.equal(a.s.writes+b.s.writes,0);

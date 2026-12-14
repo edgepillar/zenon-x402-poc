@@ -1,3 +1,4 @@
+import { matchesServiceCreditGrantDescription } from './service-credit-model.js';
 import { types } from 'node:util';
 import { captureApiCreditFundingGrantRecoveryReadyProfile } from './api-credit-funding-grant-recovery-record.js';
 import { captureApiCreditOriginalGrantQueryOutput } from './api-credit-original-grant-query-owner.js';
@@ -60,8 +61,7 @@ export function requireApiCreditPurchasedGrantHandoff(selection,selectedGrantId,
   const history=captureServiceCreditOriginalFundingGrantResult(value.history,s.identity),p=s.purchase,record=history.record;
   if(value.fundingResourceUrl!==s.resourceUrl||value.paymentHash!==s.paymentHash||value.checkpointDigest!==s.checkpointDigest
    ||value.queryDigest!==s.queryDigest||value.requestId!==s.requestId||history.status!=='RECORDED'||record===null
-   ||record.grantId!==selectedGrantId||record.offerId!==p.offerId||record.offerVersion!==p.offerVersion
-   ||record.holderId!==p.holderId||record.capabilityCommitment!==p.capabilityCommitment
-   ||record.totalUnits!==p.totalUnits||record.expiresAt!==p.expiresAt||record.storedLifecycle!=='ACTIVE')fail();
+   ||record.grantId!==selectedGrantId||!matchesServiceCreditGrantDescription(record,p)
+   ||record.storedLifecycle!=='ACTIVE')fail();
  }catch{fail();}
 }

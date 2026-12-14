@@ -2535,14 +2535,14 @@
     },
     {
       "path": "src/api-credit-purchased-grant-handoff.js",
-      "bytes": 5311,
-      "sha256": "fafb1b729a3f2128d8e38cafb0e616e7ba82dae2881fbd6f545ff5a838de27a1",
+      "bytes": 5222,
+      "sha256": "140e199ffe88b805cca577a5dee0df7c5ceff3a36baae51c0cdfc34b9396e05a",
       "format": "module"
     },
     {
       "path": "src/api-credit-purchased-grant-recovery.js",
-      "bytes": 6025,
-      "sha256": "c429b36c00a894bec73288910856b0b95e3295417e8f14d2bdd55326086c038c",
+      "bytes": 6088,
+      "sha256": "f6169a80e1c1477954743afd7bc9078b353cb61a7e9dc3aa73d6bec40cbad136",
       "format": "module"
     },
     {
@@ -2865,8 +2865,8 @@
     },
     {
       "path": "src/service-credit-model.js",
-      "bytes": 58829,
-      "sha256": "7e2107742f736bd44666486a1b55388cd0d2672338cf15e94087756270cd40d7",
+      "bytes": 60599,
+      "sha256": "a448f517c510d68bd7c5154f5f63422930346a4fcd7510430ae84f2e592c8f18",
       "format": "module"
     },
     {

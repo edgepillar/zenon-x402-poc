@@ -64,8 +64,15 @@ export function purchasedGrantRecoveryFixture(options={}){
   const history=()=>{
     const q=s.ready.query.originalFunding,p=d.purchase;
     if(options.absent)return createServiceCreditOriginalFundingGrantResult(q,null);
+    // Independent V1 grant description over the declared activation and
+    // purchased terms. The paired store cases also use actual model IDs.
+    const activationId='activation_'+'b'.repeat(64);
+    const description={modelVersion:1,activationId};
+    for(const key of ['providerId','serviceId','resourceId','offerId','offerVersion',
+      'holderId','capabilityCommitment','totalUnits','expiresAt'])description[key]=p[key];
+    const grantId='grant_'+hash(canonicalJson({domain:'zenon-x402-service-credit-grant-v1',grant:description}));
     const grant={activation:q,transactionId:q.transactionId,offerId:q.offerId,offerVersion:q.offerVersion,holderId:q.holderId,
-      capabilityCommitment:q.capabilityCommitment,grantId:'grant_'+'a'.repeat(64),activationId:'activation_'+'b'.repeat(64),
+      capabilityCommitment:q.capabilityCommitment,grantId,activationId,
       totalUnits:p.totalUnits,expiresAt:p.expiresAt,lifecycle:options.lifecycle??'ACTIVE',availableUnits:p.totalUnits-9,heldUnits:2,consumedUnits:7};
     if(options.grant)options.grant(grant);return createServiceCreditOriginalFundingGrantResult(q,F(grant));
   };

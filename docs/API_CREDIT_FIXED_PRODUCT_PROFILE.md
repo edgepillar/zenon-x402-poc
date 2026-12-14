@@ -145,6 +145,13 @@ the non-DP V3 selection with declared in-memory dependencies. Each expects
 The overlap case exercises two calls on one application. It does not
 establish concurrent worker behavior, native transport or durable restart.
 
+The buyer reconstructs the [grant description](../src/service-credit-model.js)
+from the reported activation ID and the purchase. The resulting grant ID
+must match both the closed lookup and the caller's selection. A conflict
+keeps the buyer held before service handoff, even if the two supplied
+grant IDs agree. The lookup omits the full activation evidence, so the
+buyer cannot independently recompute the activation ID from this record.
+
 The historical result must identify the exact retained original/query and the explicit grant, offer, holder, capability, purchased total units and absolute expiry. NOT_RECORDED, EXPIRED, REVOKED, conflicts or UNKNOWN withhold handoff. ACTIVE is only a historical necessary condition: current service grant/capability/expiry/budget checks remain required. Equality or funding ACK supplies no new grant, payment, signing, dispatch or delivery authority. Late verified funding retains its original obligation even when service handoff cannot proceed; no compensation, refund or second payout is inferred.
 
 Pending/opaque/unknown query ownership keeps the application HELD and blocks a competing child/file close. A returned invalid text receipt is a known synchronous return; after known query closure the existing child may be stopped once, while the semantic conflict and final verdict remain HELD. A throwing/unreturned custody receipt remains unknown and blocks that stop. Reentry and late results cannot repair HELD, restart lookup, resend funding or renew economics. These are cooperative source observations, not atomic process fencing, an OS deadline or physical-release proof. Native/Linux/100-call/reopen acceptance remains OPEN.

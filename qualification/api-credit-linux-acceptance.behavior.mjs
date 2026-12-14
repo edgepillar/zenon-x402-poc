@@ -10,6 +10,7 @@ import { purchasedGrantHandoffFixture } from './purchased-grant-handoff.fixture.
 import { createBuyerApiCreditFundingCommandSession } from '../src/buyer-original-funding-command-session.js';
 import { bindSdk105ApiCreditProductLifecycle } from '../src/zenon/sdk105-api-credit-product-profile.js';
 import { canonicalJson } from '../src/canonical.js';
+import { matchesServiceCreditGrantDescription } from '../src/service-credit-model.js';
 import { encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
 import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
 import { decodeApiCreditOriginalGrantQueryProfile } from '../src/api-credit-original-grant-query-profile.js';
@@ -251,6 +252,56 @@ check('linux-commit-reply-requires-the-original-hash-and-no-publication', async 
     refusedByBoth({ ...original, runReplies: editRows(original.runReplies, 1, change) });
     const fundingReplies = editRows(selection.fundingReplies, 1, change);
     assert.throws(() => planLinuxHandoffRefusal({ ...selection, fundingReplies }), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+  }
+});
+
+check('purchased-grant-description-binds-the-selected-provider-service-and-resource', async () => {
+  const f = purchasedGrantHandoffFixture({ nonDp: true, providerHistory });
+  try {
+    await f.fund();
+    await f.handoff();
+    const record = f.lastOutput.history.record;
+    assert.equal(matchesServiceCreditGrantDescription(record, f.purchase), true);
+    for (const field of ['providerId', 'serviceId', 'resourceId']) {
+      const changed = F({ ...f.purchase, [field]: 'other.' + field });
+      assert.notEqual(changed[field], f.purchase[field]);
+      assert.equal(matchesServiceCreditGrantDescription(record, changed), false);
+    }
+    let calls = 0;
+    const accessor = F({ ...record, get activationId() { calls++; return record.activationId; } });
+    const proxy = new Proxy(f.purchase, { getPrototypeOf() { calls++; return Object.prototype; } });
+    assert.equal(matchesServiceCreditGrantDescription(accessor, f.purchase), false);
+    assert.equal(matchesServiceCreditGrantDescription(record, proxy), false);
+    assert.equal(calls, 0);
+  } finally { await f.cleanup(); }
+});
+
+check('purchased-handoff-requires-the-grant-id-derived-from-activation-and-terms', async () => {
+  for (const nonDp of [false, true]) for (const replaceGrant of [false, true]) {
+    const f = purchasedGrantHandoffFixture({ nonDp, providerHistory, history(_, response) {
+      const changed = copy(response);
+      const key = replaceGrant ? 'grantId' : 'activationId';
+      changed.record[key] = changed.record[key].replace(/.$/, differentHash);
+      return frozen(changed);
+    } });
+    try {
+      await f.fund();
+      const before = f.h.raw(), ledger = f.h.model.exportState();
+      const request = { ...f.h.handoff() };
+      // The request and lookup can agree with one another and still
+      // describe a grant that the model would never derive.
+      if (replaceGrant) request.selectedGrantId = request.selectedGrantId.replace(/.$/, differentHash);
+      await assert.rejects(f.handoff(request));
+      const state = f.root.inspect().grantQueryRecovery;
+      assert.equal(state.phase, 'HELD');
+      assert.equal(state.purchasedGrantHandoff.queryCloseObserved, true);
+      assert.equal(state.purchasedGrantHandoff.purchaseMatched, false);
+      await assert.rejects(f.submit());
+      await assert.rejects(f.handoff());
+      assert.deepEqual([f.queries, f.queryCloses, f.handoffs, f.h.counts.funding], [1, 1, 0, 1]);
+      assert.equal(f.h.raw(), before);
+      assert.deepEqual(f.h.model.exportState(), ledger);
+    } finally { await f.cleanup(); }
   }
 });
 
