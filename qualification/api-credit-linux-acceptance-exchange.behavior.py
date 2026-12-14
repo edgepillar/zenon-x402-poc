@@ -88,6 +88,37 @@ def timing_fixture_data(encode, budget_ms, window=FUNDING_WINDOW):
     }
 
 
+def declared_funding_record(transaction, expires_at):
+    return dict(transactionId="zenontx:" + transaction, authorityProfileId="authority.fixture",
+                authorityProfileVersion=1, authorityRecordDigest="sha256:" + "3" * 64,
+                grantFundingCommitment="sha256:" + "a" * 64, expiresAt=expires_at)
+
+
+def activation_fixture(scope):
+    encode = scope["canonical_line"]
+    tx = "7" * 64
+    expires = FUNDING_WINDOW["purchaseExpiresAtMs"]
+    command = dict(version=1, operation="ACTIVATE", id="acceptance-activate",
+                   argument=dict(observerFileName="funding-observer-" + tx + ".sqlite", recordKey="sha256:" + "b" * 64))
+    commands = [{}, dict(input=dict(expectedPins=dict(binding=dict(paymentHash=tx)))), {},
+                dict(input=dict(selectedGrantId="grant_" + "c" * 64))]
+    plan = scope["provider_plan"](dict(commands=b"".join(map(encode, commands)), providerActivation=encode(command)[:-1]))
+    request = dict(unsignedFundingEvidence=declared_funding_record(tx, expires))
+    observer = encode(dict(attestation=dict(request=request)))
+    late = scope["LateFundingReply"](observer, plan["activationReply"], expires)
+    # Fixed settlement vector for the original authority and transaction.
+    result = dict(expiredFundingVersion=1, status="FUNDED_NO_NEW_GRANT", transactionHash=tx,
+                  sourceSettlementId="settlement_bc43b70cfe4a412a00a0c11117d940c925c0cb5262b9982506578af14311dbcb",
+                  fundingCommitment="sha256:" + "a" * 64, expiresAt=expires, eligibilityObservedAt=expires,
+                  paymentAt=None, grantActivation="NOT_ENTERED_THIS_OPERATION", grantExistence="NOT_QUERIED",
+                  deliveryLiability="RECONCILIATION_REQUIRED", serviceDelivery="NOT_ESTABLISHED",
+                  compensation="NOT_ESTABLISHED", verification="SELECTED_ORIGINAL_VERIFIER",
+                  mayStartPayment=False, maySignPayment=False, mayDispatchService=False,
+                  mayActivateGrant=False, mayStartCompensation=False, authority="NONE")
+    frame = dict(version=1, operation="ACTIVATE", id="acceptance-activate", outcome="RETURNED", result=result)
+    return plan, late, frame
+
+
 def capture_file(files, name, *, incomplete=None):
     class EvidenceFile(io.BytesIO):
         def write(self, data):
@@ -2309,6 +2340,8 @@ class ExchangeTests(unittest.TestCase):
                  (1010000, 0, "PREFLIGHT", "journal-overflow"),
                  (1010000, 0, "PREFLIGHT", "journal-missing"),
                  (1010000, 0, "PREFLIGHT", "journal-boolean"),
+                 (1010000, 0, "PREFLIGHT", "late-expiry-drift"),
+                 (1010000, 0, "PREFLIGHT", "late-transaction-drift"),
                  (1010000, 0, "PREFLIGHT", "missing-query-digest"),
                  (1010000, 0, "PREFLIGHT", "invalid-history-digest"),
                  (1010000, 0, "PREFLIGHT", "duplicate-history-digest")]
@@ -2392,7 +2425,8 @@ class ExchangeTests(unittest.TestCase):
         runtime = pin(b"runtime")
         rejected = b"declared offer profile"
         digest = "a" * 64
-        plan = {"activationReply": encode({"result": {"grantId": "selected.grant"}}), "journalReply": b"{}"}
+        plan = {"activationReply": encode({"id": "acceptance-activate", "result": {
+            "grantId": "selected.grant", "transactionHash": digest}}), "journalReply": b"{}"}
         checkpoint = {
             "serializedCheckpoint": "declared checkpoint",
             "expectedPins": {"binding": {"paymentHash": digest},
@@ -2417,6 +2451,14 @@ class ExchangeTests(unittest.TestCase):
                 data = {key: b"{}" for key in scope["CAPS"]}
                 data.update(history)
                 data.update(timing_fixture_data(encode, 100, fixture_window))
+                preparation = json.loads(data["observerPreparation"])
+                record = declared_funding_record(digest, expires_at)
+                if drift == "late-expiry-drift":
+                    record["expiresAt"] += 1
+                if drift == "late-transaction-drift":
+                    record["transactionId"] = "zenontx:" + "0" * 64
+                preparation["attestation"]["request"] = dict(unsignedFundingEvidence=record)
+                data["observerPreparation"] = encode(preparation)
                 routes = ("/rpc/first", "/rpc/second", "/rpc/account", "/")
                 data["rpcFixture"] = encode({"transcript": {route: [{}] for route in routes}})
                 fixture_pin = pin(data["rpcFixture"])
@@ -2455,9 +2497,8 @@ class ExchangeTests(unittest.TestCase):
                 elif drift == "journal-boolean":
                     receipt["rpcSelection"]["minimumProviderJournalBytes"] = True
                 if retained:
-                    preparation = json.loads(data["observerPreparation"])
                     evidence = dict(transactionHash=digest, momentumHash="b" * 64, momentumHeight=42)
-                    preparation["attestation"]["request"] = dict(unsignedFundingEvidence=dict(inclusionEvidence=evidence))
+                    record["inclusionEvidence"] = evidence
                     data["observerPreparation"] = encode(preparation)
                     receipt["observerPreparationPin"] = pin(data["observerPreparation"])
                     data["fundingSpv"] = encode(dict(selection={"commitmentMomentumHeight": 42},
@@ -2735,6 +2776,7 @@ class ExchangeTests(unittest.TestCase):
                     elif preflight.called and drift is None:
                         clock.now += pin_seconds
 
+                construct_provider = Mock(return_value=provider)
                 with patch.dict("sys.modules", {"resource": resource}), patch.dict(main.__globals__, {
                         "sys": SimpleNamespace(argv=argv, platform="linux"),
                         "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12,
@@ -2750,7 +2792,7 @@ class ExchangeTests(unittest.TestCase):
                         "save": lambda path, value: saved.update({path.name: json.loads(encode(value))}),
                         "ledger_stage": ledger_probe, "recovery_file_identities": closed_files,
                         "provider_sdk_stdout_lines": Mock(return_value=[]),
-                        "ProviderProcess": Mock(return_value=provider), "RpcFixtureProcess": Mock(return_value=rpc),
+                        "ProviderProcess": construct_provider, "RpcFixtureProcess": Mock(return_value=rpc),
                         "provider_plan": Mock(return_value=plan), "offer_refusal_plan": Mock(return_value=rejected),
                         "exchange": exchange,
                 }), patch.object(Path, "mkdir"), patch.object(Path, "lstat", return_value=SimpleNamespace(
@@ -2766,6 +2808,13 @@ class ExchangeTests(unittest.TestCase):
                             main(stages.append)
                     self.assertEqual(stages[-1], expected_stage)
                     self.assertEqual("result.private.json" in saved, expected_stage == "RESULT")
+                    if expected_stage == "RESULT":
+                        diagnostic = construct_provider.call_args.kwargs["late_funding"]
+                        if alternative:
+                            self.assertIsNone(diagnostic)
+                        else:
+                            self.assertIsInstance(diagnostic, scope["LateFundingReply"])
+                            self.assertEqual(diagnostic.expires_at, expires_at)
                     self.assertEqual(samples, [False, True] if complete else [])
                     self.assertEqual(len(live_reads), 6 if complete else {
                         "live-payer": 4, "live-service": 4, "aliased-service": 2,
@@ -3212,6 +3261,123 @@ class ExchangeTests(unittest.TestCase):
                              100, 5, {}, peer, None, ports.prepare_observer, FUNDING_WINDOW, 125)
         self.assertEqual((ports.report["repliesMatched"], ports.observer_preparations), (2, 0))
         peer.activate.assert_not_called()
+
+    def simulate_activation(self, plan, late, chunks, *, admitted=False, capture=None):
+        scope = self.harness.__globals__
+        steps = [("profile", PROFILE), ("tls", b"test"), ("output", plan["startupReply"]),
+                 ("command", plan["activationCommand"]), *(("output", part) for part in chunks)]
+        if admitted:
+            steps.extend([("command", plan["closeCommand"]), ("output", plan["closeReply"]),
+                          *closed_streams(b"ISSUED_PROVIDER_CLOSED\n")])
+        ports = Transcript(steps)
+        provider = scope["ProviderProcess"]("node", Path("."), Path("."), plan, 100, 5, {}, late_funding=late)
+        with ports.patched_ports(provider.start):
+            try:
+                provider.start(PROFILE, b"test")
+                provider.activate(FUNDING_WINDOW, 1050)
+                self.assertTrue(admitted)
+                provider.close()
+            finally:
+                provider.dispose()
+                self.assertFalse(ports.open_fds)
+                self.assertFalse(ports.steps)
+                if capture is not None:
+                    capture.update(report=ports.report, wire=ports.files["provider.output.private.bin"])
+                if not admitted:
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                    self.assertEqual((ports.report["commandsWritten"], ports.report["repliesMatched"]), (1, 1))
+                    self.assertNotIn("activationMatched", ports.report)
+                    self.assertFalse(ports.report["closeEntered"])
+                    self.assertEqual(ports.report["signalsSent"], 0)
+        return ports
+
+    def test_expired_provider_reply_retains_all_fragments_and_stops_before_handoff(self):
+        scope = self.harness.__globals__
+        plan, late, frame = activation_fixture(scope)
+        for at in (FUNDING_WINDOW["purchaseExpiresAtMs"], 9007199254740991):
+            frame["result"]["eligibilityObservedAt"] = at
+            wire = scope["canonical_line"](frame)
+            self.assertEqual(len(wire), late.max_bytes if at == 9007199254740991 else 884)
+            for parts in ([wire], [wire[i:i + 1] for i in range(len(wire))]):
+                with self.subTest(at=at, fragments=len(parts)):
+                    buyer, commands, expected = dialogue(5, activate=True)
+                    observed = {}
+
+                    def activate(window, pause_ms):
+                        Transcript.activate(buyer, window, pause_ms)
+                        self.simulate_activation(plan, late, parts, capture=observed)
+
+                    buyer.activate = activate
+                    with self.assertRaisesRegex(ValueError, "API_CREDIT_LINUX_ACCEPTANCE_REFUSED"):
+                        buyer.exchange(self.harness, commands, expected, activate=True)
+                    self.assertEqual((buyer.activations, buyer.report["commandsWritten"]), (1, 3))
+                    self.assertNotIn("providerActivationMatchedBeforeHandoff", buyer.report)
+                    self.assertEqual(buyer.report["status"], "UNKNOWN")
+                    self.assertEqual(observed["wire"], plan["startupReply"] + wire)
+                    report = observed["report"]
+                    self.assertEqual(report["activationReplyObserved"], "FUNDED_NO_NEW_GRANT")
+                    self.assertEqual(report["activationReplyPin"], scope["pin"](wire))
+                    self.assertIs(report["reconciliationRequired"], True)
+
+    def test_expired_provider_reply_requires_every_original_field_and_canonical_clock(self):
+        scope = self.harness.__globals__
+        plan, late, frame = activation_fixture(scope)
+        encode = scope["canonical_line"]
+        wire = encode(frame)
+        other = "0" * 64
+        changed = {"sourceSettlementId": "settlement_" + other, "transactionHash": other,
+                   "fundingCommitment": "sha256:" + other, "expiresAt": frame["result"]["expiresAt"] - 1,
+                   "eligibilityObservedAt": frame["result"]["expiresAt"] - 1}
+        for k, value in frame["result"].items():
+            altered = dict(frame["result"], **{k: changed.get(k, True if value is None else None)})
+            with self.subTest(field=k), self.assertRaises(ValueError):
+                late.complete(encode(dict(frame, result=altered)))
+        for invalid in (b"01010000", b"9007199254740992", b"1010000.0", b"1.01e6", b"-1010000", b"true"):
+            with self.subTest(clock=invalid), self.assertRaises(ValueError):
+                late.complete(wire.replace(b'"eligibilityObservedAt":1010000', b'"eligibilityObservedAt":' + invalid))
+        for bad in (encode(dict(frame, id="another")), wire[:-1] + b"\r\n", wire + b"{",
+                    wire.replace(b'"version":1', b'"version":1,"version":1')):
+            with self.assertRaises(ValueError):
+                late.complete(bad)
+
+    def test_provider_partial_foreign_and_oversize_observations_never_classify_expiry(self):
+        scope = self.harness.__globals__
+        plan, late, frame = activation_fixture(scope)
+        wire = scope["canonical_line"](frame)
+        for chunks in ([wire[:-1], b""], [wire[:110], b"x"], [wire + b"x" * 40], [wire + b"\n"],
+                       [wire.replace(b"acceptance-activate", b"unrelated-activate")]):
+            observed = {}
+            with self.subTest(size=len(chunks[0])), self.assertRaises(ValueError):
+                self.simulate_activation(plan, late, chunks, capture=observed)
+            self.assertEqual(observed["wire"], plan["startupReply"] + b"".join(chunks)[:late.max_bytes])
+            self.assertTrue({"activationReplyObserved", "activationReplyPin", "reconciliationRequired"}.isdisjoint(observed["report"]))
+
+    def test_provider_rejects_a_late_frame_before_the_last_activation_byte(self):
+        scope = self.harness.__globals__
+        plan, late, frame = activation_fixture(scope)
+        wire = scope["canonical_line"](frame)
+        command = plan["activationCommand"]
+        ports = Transcript([("profile", PROFILE), ("tls", b"test"), ("output", plan["startupReply"]),
+                            ("command", command[:-1]), ("output", wire[:1]), ("command", command[-1:])])
+        provider = scope["ProviderProcess"]("node", Path("."), Path("."), plan, 100, 5, {}, late_funding=late)
+        with ports.patched_ports(provider.start):
+            try:
+                provider.start(PROFILE, b"test")
+                with self.assertRaises(ValueError):
+                    provider.activate(FUNDING_WINDOW, 1050)
+            finally:
+                provider.dispose()
+        self.assertEqual(list(ports.steps), [("command", command[-1:])])
+        self.assertEqual((ports.report["commandsWritten"], ports.report["status"]), (0, "UNKNOWN"))
+        self.assertNotIn("activationReplyObserved", ports.report)
+
+    def test_provider_success_keeps_the_clean_output_and_explicit_close(self):
+        plan, late, _ = activation_fixture(self.harness.__globals__)
+        success = plan["activationReply"]
+        ports = self.simulate_activation(plan, late, [success[:55], success[55:]], admitted=True)
+        self.assertEqual(ports.report["status"], "PROVIDER_PROCESS_PROTOCOL_PASS")
+        self.assertEqual(ports.files["provider.output.private.bin"], plan["startupReply"] + success + plan["closeReply"])
+        self.assertNotIn("activationReplyObserved", ports.report)
 
     def test_provider_first_byte_requires_startup_and_operation_writes(self):
         provider_type = self.harness.__globals__["ProviderProcess"]

@@ -52,7 +52,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 40 |
 | Buyer purchase expiry | 13 |
 | Public offer refusal | 29 |
-| Simulated exchange | 98 |
+| Simulated exchange | 103 |
 
 The [buyer expiry checks](../qualification/api-credit-linux-purchase-window.behavior.mjs)
 use a synthetic clock in a separate process. They advance it during credential
@@ -2366,7 +2366,25 @@ is used. Application children have no Node flags or loader environment. Binary
 and full selected source/package pins are rechecked before each application
 entry. Binary hashing streams 64-KiB chunks without copying the runtime.
 
-Each exact reply has its existing aggregate cap. The provider's SDK console
+The provider normally has room for START, ADMITTED and CLOSE. Only after
+the entire ACTIVATE command has been written can the parent instead retain
+START and one longer `FUNDED_NO_NEW_GRANT` frame. The parent derives the
+settlement ID from the selected authority and transaction in the original
+attestation request. It checks the command ID, payment hash, funding
+commitment, expiry and all fixed fields byte for byte. The only variable
+field is the canonical observation time in milliseconds, from expiry
+through the largest safe JavaScript integer. Partial or mismatched frames
+cannot identify a late payment.
+
+A complete match records the observed status, the exact frame size and
+SHA-256 including LF, and the need for reconciliation in the private
+provider report. The frame stays in the bounded private output. The
+process status remains UNKNOWN and the buyer stops before handoff. This
+observation grants no authority to pay, activate, dispatch or compensate.
+The parent sends no further command. The separate handoff refusal run
+never selects this diagnostic.
+
+The provider's SDK console
 lines have a separate 4-KiB cap and match its selected loopback endpoint, chain
 IDs and original payment hash where present. An incomplete line at EOF
 leaves the outcome unknown. Only the control FIFO can
