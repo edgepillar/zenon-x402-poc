@@ -312,7 +312,7 @@ const childUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_SQLITE_HTTP_CLIENT_CHILD_
 
 test('the recorded-result application replays the first of 100 V6 requests without a second submission', async () => {
   const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
-  const { clients, writer, readHistory, trace, counts, rowUpdates } = await payerRecoveryFixture(selected,
+  const { clients, writer, readHistory, trace, counts, rowUpdates, keyCalls } = await payerRecoveryFixture(selected,
     { withClients: true, countDigests: true });
   const { rows, expected } = populateHistory(selected, 100);
   const before = structuredClone(rows);
@@ -331,15 +331,22 @@ test('the recorded-result application replays the first of 100 V6 requests witho
     trace.length = 0;
     rowUpdates.writer = 0;
     counts.original = counts.intent = counts.response = 0;
+    keyCalls.count = 0;
     for (const { grantId, requestId, originalRequestJson, resultCode } of expected.requests) {
       await owner.submitOriginal({ grantId, requestId, originalRequestJson, originalBodyBase64: '',
         serviceResourceUrl: policy.serviceResourceUrl }, async original => {
         dispatched.push(original.originalRequestJson);
         return JSON.stringify({ ok: true, resultCode });
       });
-      if (dispatched.length === 50) assert.deepEqual(rebuilt(), [700, 600, 200]);
+      if (dispatched.length === 50) {
+        assert.deepEqual(rebuilt(), [700, 600, 200]);
+        assert.equal(keyCalls.count, rowUpdates.writer + 50 * 24);
+      }
     }
     assert.deepEqual(rebuilt(), [1400, 1200, 400]);
+    // Direct store key snapshots include one per writer row and 24
+    // per submission for lookups, checks and writes. No catalog copies.
+    assert.equal(keyCalls.count, rowUpdates.writer + 100 * 24);
     assert.deepEqual(dispatched, expected.requests.map(request => request.originalRequestJson));
     assert.equal(owner.snapshot().counts.responseReadbackConfirmations, 100);
     assert.equal(owner.snapshot().counts.quarantineWrites, 0);

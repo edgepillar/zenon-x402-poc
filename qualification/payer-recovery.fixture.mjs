@@ -127,6 +127,17 @@ export async function payerRecoveryFixture(selection, {
   const custodyPath = './service-credit-original-request-custody-contract.js';
   const custodyUrl = new URL(custodyPath, storeUrl);
   custodyUrl.search = storeUrl.search;
+  // Count only direct key snapshots requested by the payer store. Keep the
+  // original custody validator and hash instrumentation on the same module.
+  const keyCounterUrl = countDigests ? 'data:text/javascript,' + encodeURIComponent(`
+    export * from ${JSON.stringify(custodyUrl.href)};
+    import { snapshotOriginalServiceRequestCustodyKey as snapshot } from ${JSON.stringify(custodyUrl.href)};
+    export const keyCalls = { count: 0 };
+    export function snapshotOriginalServiceRequestCustodyKey(...args) {
+      keyCalls.count++;
+      return snapshot(...args);
+    }
+  `) : null;
   const counterUrl = fundingCounterUrl + '#' + fixtureNumber;
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -138,7 +149,7 @@ export async function payerRecoveryFixture(selection, {
         return { url: counterUrl, shortCircuit: true };
       }
       if (countDigests && context.parentURL === storeUrl.href && specifier === custodyPath) {
-        return { url: custodyUrl.href, shortCircuit: true };
+        return { url: keyCounterUrl, shortCircuit: true };
       }
       if (countDigests && specifier === 'node:crypto'
           && (context.parentURL === storeUrl.href || context.parentURL === custodyUrl.href)) {
@@ -349,6 +360,7 @@ export async function payerRecoveryFixture(selection, {
   const counters = countDigests ? await import(countingHashUrl) : null;
   return {
     store, storeUrl, clients,
+    keyCalls: countDigests ? (await import(keyCounterUrl)).keyCalls : null,
     fundingCounts: countFunding ? (await import(counterUrl)).counts : null,
     counts: counters?.counts ?? null, rowUpdates: counters?.rowUpdates ?? null,
     create: store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,

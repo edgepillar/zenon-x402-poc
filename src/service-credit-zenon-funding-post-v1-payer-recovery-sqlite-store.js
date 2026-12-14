@@ -311,16 +311,19 @@ function custodyLinkKey({ grantId, requestId }) {
 }
 
 function custodySelection(key) {
-  return { key, original: null, intent: null, response: null, quarantine: null, current: null };
+  return { key, original: null, intent: null, response: null, quarantine: null, current: null, count: null };
 }
 
-function appendCustodyKey(keys, original) {
-  const key = CUSTODY_KEY({ grantId: original.grantId, requestId: original.requestId });
-  const prior = keys.at(-1);
+function requireCustodyKeyOrder(prior, key) {
   if (prior && (prior.grantId > key.grantId
       || (prior.grantId === key.grantId && prior.requestId >= key.requestId))) {
     fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
   }
+}
+
+function appendCustodyKey(keys, original) {
+  const key = CUSTODY_KEY({ grantId: original.grantId, requestId: original.requestId });
+  requireCustodyKeyOrder(keys.at(-1), key);
   keys.push(key);
 }
 
@@ -352,7 +355,7 @@ function newWriterHistory() {
 // and match their combined fingerprint before counting any of them as
 // present. A missing row then also fails the committed checksum check.
 // Raw keys and incremental hashes live only for this transaction.
-function writerCustodyScan(previous, next, selection, requestKeys, remember) {
+function writerCustodyScan(previous, next, selection, visitRequest, remember) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   const pairs = new Map();
   function include(tag, row) {
@@ -372,7 +375,7 @@ function writerCustodyScan(previous, next, selection, requestKeys, remember) {
       // siblings still count against capacity but cannot be pending.
       const prior = selected ? undefined : previous?.get(index);
       pairs.set(id, { hash, index, prior, stage: 'O', checksums: prior ? null : {} });
-      if (prior && requestKeys !== null) appendCustodyKey(requestKeys, key);
+      if (prior) visitRequest(key);
       return !prior;
     }
     const pair = pairs.get(id);
@@ -403,7 +406,7 @@ function writerCustodyScan(previous, next, selection, requestKeys, remember) {
 }
 
 function validateCustodyRows(database, config, current, {
-  captureServiceHistory = false, requestKeys = null, selection = null, unobserved = null,
+  captureServiceHistory = false, requestKeys = null, checkRequestOrder = false, selection = null, unobserved = null,
   compareCustody = false, writerHistory = null, previousCompleted = null, inspection = null,
 } = {}, headerDigests = null) {
   const { policy, parse } = custodyParserForScan(database, config);
@@ -414,14 +417,24 @@ function validateCustodyRows(database, config, current, {
       fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
     }
   }
+  // A submission needs the validated count and strict order across
+  // reused and rebuilt originals. Only a list operation needs key copies.
+  let previous = null;
+  function visitRequest(original) {
+    if (requestKeys !== null) appendCustodyKey(requestKeys, original);
+    else if (checkRequestOrder) {
+      requireCustodyKeyOrder(previous, original);
+      previous = original;
+    }
+  }
   const writer = writerHistory === null ? null
-    : writerCustodyScan(previousCompleted, writerHistory.completed, selection, requestKeys, remember);
+    : writerCustodyScan(previousCompleted, writerHistory.completed, selection, visitRequest, remember);
   const stoppedHash = inspection === null ? null
     : createHash('sha256').update('zenon-x402:v6-stopped-custody-rows-v2\0');
   // Lists need all links. Single reads need only the selected pair and its
   // grant quarantine. The caller checks the complete digest and owner witness
   // before releasing any result, including an empty selection or a miss.
-  const selectOnly = inspection === 'READ' && requestKeys === null && unobserved === null;
+  const selectOnly = inspection === 'READ' && !checkRequestOrder && requestKeys === null && unobserved === null;
   function include(tag, row) {
     if (writer !== null) return writer.include(tag, row);
     if (stoppedHash === null) return true;
@@ -468,7 +481,7 @@ function validateCustodyRows(database, config, current, {
     if (!include('O', row)) continue;
     const original = custodyRecordFromRow(row, current, config, parse);
     validated('O', original);
-    if (requestKeys !== null) appendCustodyKey(requestKeys, original);
+    visitRequest(original);
     if (links !== null) {
       const key = custodyLinkKey(original);
       if (links.has(key)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
@@ -2137,8 +2150,9 @@ export class ZenonFundingPayerRecoverySqliteStore {
       // Derive both decisions from the same validated, ordered rows. Neither
       // the global key list nor another request's identity leaves this call.
       const options = submission
-        ? { requestKeys: [], unobserved: { grantId: key.grantId, keys: [] } } : undefined;
-      const { current, original, intent, response, quarantine } = this.#readV6Custody(key, options, mode === 'PAIRED');
+        ? { checkRequestOrder: true, unobserved: { grantId: key.grantId, keys: [] } } : undefined;
+      const { current, original, intent, response, quarantine, count } =
+        this.#readV6Custody(key, options, mode === 'PAIRED');
       const snapshot = Object.freeze({
         grantId: key.grantId, requestId: key.requestId,
         funding: current === null ? null : Object.freeze({
@@ -2147,7 +2161,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
         }),
         original, dispatchIntent: intent, responseObservation: response, quarantine,
         ...(submission ? {
-          atCapacity: options.requestKeys.length === this.#configuration.custodyPolicy.maxRequests,
+          atCapacity: count === this.#configuration.custodyPolicy.maxRequests,
           otherDispatchPending: options.unobserved.keys.some(item => item.requestId !== key.requestId),
         } : {}),
       });
@@ -2170,6 +2184,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
       read.serialized = snapshot.serializedCheckpoint;
     }
     selection.current = snapshot.current;
+    selection.count = snapshot.count;
     return selection;
   }
 

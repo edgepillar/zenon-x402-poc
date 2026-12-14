@@ -942,6 +942,20 @@ Both runs kept the 300 writes, 700 point reads and 100 callbacks. The
 100 reverse lookups still used 30,000 fingerprint updates. These counts
 measure work in memory. The remaining scans still visit earlier requests.
 
+Capacity now comes from the transaction's original count, which must match
+the number of rows read across all grants. A submission checks key order
+as it visits each original, including previously validated results. It
+keeps only the preceding entry for that comparison. Explicit catalog
+queries still return the complete ordered list of frozen keys.
+
+For 100 submissions the [memory fixture](../qualification/payer-recovery.fixture.mjs)
+counted 197,250 direct calls from the store to the custody key validator,
+down from 212,300 [with catalog copies](https://github.com/edgepillar/zenon-x402-poc/commit/328722cc39b5302e2587fef70506cab113a288b6).
+The 15,050 removed copies comprised 4,950 keys at admission and 5,050 each
+at original readback and before dispatch. The 5,200 ordered table scans
+remain. The counter records calls, without retaining identifiers or
+measuring heap usage.
+
 The writable and standalone V6 clients read a request in three transactions.
 Two funding reads surround a snapshot of the original, intent, response and
 grant quarantine. The client compares all three funding views even on a miss.
