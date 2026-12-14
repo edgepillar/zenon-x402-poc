@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 51 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 63 |
+| Paired payer and provider history | 65 |
 | Buyer response provenance | 61 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1225,9 +1225,14 @@ The [memory fixture](../qualification/api-credit-history-payment.fixture.mjs)
 counts calls from the inspection owner separately from store and profile validation.
 An all-miss inspection skips payment decoding. For each inspection with
 hits, the owner restores the selected checkpoint once and decodes two
-headers. Each retained intent and each funding target still require an
-independent check. Changing the activation amount on the second read
-withholds the entire result and prevents a third read.
+headers. With 100 originals and a lost last response, it derives the
+funding target once, checks 100 dispatch intents and reads funding 100
+times. Reuse ends when the inspection closes. A later hit must match
+the first frozen grant and offer at the same revision, including lifecycle,
+activation and confirmation policy. Each original still needs its own
+receipt, balance and payment checks. A mismatch on the second read
+withholds the entire result and prevents a third read. These counts
+measure calls over memory ports and establish no native latency bound.
 
 Both full grants use `execution-receipt-unit-v1` from the purchase onward.
 The execution contract supplies a distinct ID for each of the 100 requests.
