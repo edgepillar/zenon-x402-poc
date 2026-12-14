@@ -25,12 +25,24 @@ FUNDING_WINDOW = dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUn
                       maximumFutureSkewSeconds=2, maximumInitialAgeSeconds=3)
 
 
+def receipt_frame(code, request_id, *, history=False):
+    def encode(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+    body = dict(requestId=request_id, responseJson=encode(dict(ok=True, resultCode=code.decode())))
+    if history:
+        frame = dict(**body, cachedResult=dict(resultCode=code.decode()))
+    else:
+        frame = dict(result=dict(**body, resultCode=code.decode()))
+    return (encode(frame) + "\n").encode()
+
+
 def buyer_transcript_data(template):
-    receipt = b'{"response":"' + template + b'","code":"' + template + b'"}\n'
+    receipt = receipt_frame(template, "call.0")
     return {
         "commands": '{"note":"quoted \\"text\\" and caf\u00e9"}\n'.encode("utf-8") * 105 + CLOSE_COMMAND,
         "runReplies": b"{}\n" * 4 + receipt * 101,
-        "recoveryReply": receipt,
+        "recoveryReply": receipt_frame(template, "call.0", history=True),
     }
 
 
@@ -960,6 +972,12 @@ class ExchangeTests(unittest.TestCase):
             ("runReplies", data["runReplies"].replace(template, b"sha256:" + b"b" * 64, 1)),
             ("runReplies", data["runReplies"][:-1]),
             ("recoveryReply", data["recoveryReply"] * 2),
+            ("runReplies", data["runReplies"].replace(b'"resultCode"', b'"requestIdCopy"', 1)),
+            ("runReplies", data["runReplies"].replace(b'"responseJson"', b'"other"', 1)),
+            ("runReplies", data["runReplies"].replace(
+                b'{"result":', b'{"extra":{"resultCode":"' + template + b'"},"result":', 1)),
+            ("recoveryReply", data["recoveryReply"].replace(b'"cachedResult"', b'"result"')),
+            ("recoveryReply", data["recoveryReply"].replace(b'"responseJson"', b'"other"')),
         ):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 capture({**data, name: raw}, {})
@@ -3372,11 +3390,11 @@ class ExchangeTests(unittest.TestCase):
         commands = [f"command {i:03d}\n".encode() for i in range(frames)] + [CLOSE_COMMAND]
         commands[2] = SUBMIT_COMMAND
         expected = [f"reply {i:03d}\n".encode() for i in range(4)]
+        replies = expected.copy()
         for index in [*range(100), 0]:
-            expected.append(b'{"body":"' + placeholder + b'","code":"' + placeholder
-                            + b'","request":' + str(index).encode() + b'}\n')
-        replies = expected[:4] + [line.replace(placeholder, code)
-                                   for line, code in zip(expected[4:], [*codes, codes[0]], strict=True)]
+            request_id = placeholder.decode() if index == 0 else f"call.{index}"
+            expected.append(receipt_frame(placeholder, request_id))
+            replies.append(receipt_frame(codes[index], request_id))
 
         pause_before = 54
         pause_seconds = self.harness.__globals__["BUYER_SERVICE_PAUSE_SECONDS"]
@@ -3549,7 +3567,8 @@ class ExchangeTests(unittest.TestCase):
         for index, changed in (
             (4, expected[4]),
             (4, replies[4].replace(codes[0], codes[1], 1)),
-            (4, replies[4].replace(b'"request":0', b'"request":1')),
+            (4, receipt_frame(codes[0], codes[0].decode())),
+            (104, receipt_frame(codes[0], codes[0].decode())),
             (5, replies[5].replace(codes[1], codes[0])),
             (104, replies[-1].replace(codes[0], codes[1])),
         ):
@@ -3586,6 +3605,26 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(ports.report["commandsWritten"], pause_before)
                 self.assertEqual(ports.report["repliesMatched"], pause_before)
                 self.assertEqual(received, codes[:50])
+
+    def test_history_receipts_preserve_identifiers_containing_the_placeholder(self):
+        scope = self.harness.__globals__
+        marker = scope["EXECUTION_RECEIPT_TEMPLATE"]
+        data = history_fixture(scope)
+        # The first original also occurs in the reviewed recovery reply and replay.
+        for old, new in ((b"call.0", marker), (b"call.99", b"last." + marker)):
+            data = {k: v.replace(old, new) for k, v in data.items()}
+        commands, _ = scope["capture_buyer_transcript"](data, {})
+        _, rows = scope["recorded_history_plan"](data, commands)
+        codes = [f"sha256:{i:064x}".encode() for i in range(1, 101)]
+        actual = json.loads(scope["recorded_history_reply"](rows, codes))
+        self.assertEqual(len(actual), 100)
+        for i, result in enumerate(actual):
+            expected = json.loads(rows[i])
+            expected["cachedResult"]["resultCode"] = codes[i].decode()
+            expected["responseJson"] = expected["responseJson"].replace(marker.decode(), codes[i].decode())
+            self.assertEqual(result, expected)
+        self.assertEqual(actual[0]["requestId"], marker.decode())
+        self.assertEqual(actual[-1]["requestId"], "last." + marker.decode())
 
     def test_history_plan_derives_the_complete_reply_for_each_original(self):
         scope = runpy.run_path(str(HARNESS))

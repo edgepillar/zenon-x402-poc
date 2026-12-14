@@ -1280,11 +1280,32 @@ def matches_sqlite_diagnostics(pid, observed, expected):
     return observed == expected or observed == sqlite_warning(pid) + expected
 
 
-def receipt_reply(template, code):
-    require(template.count(EXECUTION_RECEIPT_TEMPLATE) == 2
-            and re.fullmatch(rb"sha256:[a-f0-9]{64}", code) is not None
-            and code != EXECUTION_RECEIPT_TEMPLATE)
-    return template.replace(EXECUTION_RECEIPT_TEMPLATE, code)
+def receipt_parts(template, *, history=False):
+    """Locate only the two receipt fields in a reviewed expectation, never in process output."""
+    frame = json.loads(template, object_pairs_hook=unique_json_members)
+    require(type(frame) is dict and template.removesuffix(b"\n") == canonical_line(frame)[:-1])
+    body = frame if history else frame.get("result")
+    result = frame.get("cachedResult") if history else body
+    marker = EXECUTION_RECEIPT_TEMPLATE.decode("ascii")
+    response = canonical_line(dict(ok=True, resultCode=marker))[:-1].decode("ascii")
+    require(type(body) is dict and type(result) is dict and result.get("resultCode") == marker
+            and body.get("responseJson") == response)
+
+    # An opaque request ID may itself contain the marker. Locate each
+    # canonical member without its outer braces and preserve the final LF.
+    offsets = []
+    for member in (dict(resultCode=marker), dict(responseJson=response)):
+        field = canonical_line(member)[1:-2]
+        require(template.count(field) == 1)
+        offsets.append(template.index(field) + field.index(EXECUTION_RECEIPT_TEMPLATE))
+    first, second = sorted(offsets)
+    width = len(EXECUTION_RECEIPT_TEMPLATE)
+    return template[:first], template[first + width:second], template[second + width:]
+
+
+def receipt_reply(parts, code):
+    require(re.fullmatch(rb"sha256:[a-f0-9]{64}", code) is not None and code != EXECUTION_RECEIPT_TEMPLATE)
+    return code.join(parts)
 
 
 def clean_history_template(grant, request_id):
@@ -1336,7 +1357,7 @@ def recorded_history_plan(data, commands):
             require(canonical_line({**single_base, **fields})[:-1] == data["recoveryProfile"])
             require(row + b"\n" == data["recoveryReply"])
         requests.append(dict(requestId=request_id, authorizationHeader=proof))
-        require(row.count(EXECUTION_RECEIPT_TEMPLATE) == 2 and len(row) < CAPS["recoveryReply"])
+        require(len(row) < CAPS["recoveryReply"])
         templates.append(row)
     profile = canonical_line(dict(recordedHistoryVersion=1, **shared, requests=requests))
     # Each substituted receipt is exactly as long as the placeholder.
@@ -1347,12 +1368,13 @@ def recorded_history_plan(data, commands):
 
 def recorded_history_reply(templates, receipts):
     require(len(templates) == len(receipts) == len(set(receipts)) == DISTINCT_SERVICE_REQUESTS)
-    return b"[" + b",".join(receipt_reply(t, c) for t, c in zip(templates, receipts, strict=True)) + b"]\n"
+    return b"[" + b",".join(receipt_reply(receipt_parts(t, history=True), c)
+                             for t, c in zip(templates, receipts, strict=True)) + b"]\n"
 
 
-def require_buyer_receipt_templates(replies):
-    require(len(replies) == BUYER_REPLY_FRAMES
-            and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in replies[FIRST_SERVICE_REPLY:]))
+def buyer_receipt_parts(replies):
+    require(len(replies) == BUYER_REPLY_FRAMES)
+    return [receipt_parts(line) for line in replies[FIRST_SERVICE_REPLY:]]
 
 
 def require_unanswered_buyer_close(commands, replies):
@@ -1392,8 +1414,8 @@ def capture_buyer_transcript(data, limits):
     replies = capture_jsonl_object_frames(data["runReplies"], BUYER_REPLY_FRAMES, line_bytes)
     recovery, = capture_jsonl_object_frames(data["recoveryReply"], 1, CAPS["recoveryReply"] - 1)
     require_unanswered_buyer_close(commands, replies)
-    require_buyer_receipt_templates(replies)
-    require(recovery.count(EXECUTION_RECEIPT_TEMPLATE) == 2)
+    buyer_receipt_parts(replies)
+    receipt_parts(recovery, history=True)
     return commands, replies
 
 
@@ -1535,7 +1557,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     pause_before = None
     if receipts is not None:
         require(name == "run" and credential is not None and peer is not None and not receipts)
-        require_buyer_receipt_templates(expected)
+        service_parts = buyer_receipt_parts(expected)
         pause_before = FIRST_SERVICE_REPLY + BUYER_SERVICE_BATCH_SIZE
     require((peer is not None) == (refusal or prepare_observer is not None))
     require((peer is not None) == (funding_window is not None) == (funding_budget_ms is not None))
@@ -1727,11 +1749,12 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                             if receipts is None or at < FIRST_SERVICE_REPLY:
                                 require(line == template)
                             elif at == len(expected) - 1:
-                                require(line == receipt_reply(template, receipts[0]))
+                                require(line == receipt_reply(service_parts[-1], receipts[0]))
                             else:
-                                start = template.index(EXECUTION_RECEIPT_TEMPLATE)
+                                parts = service_parts[at - FIRST_SERVICE_REPLY]
+                                start = len(parts[0])
                                 code = line[start:start + len(EXECUTION_RECEIPT_TEMPLATE)]
-                                require(line == receipt_reply(template, code) and code not in receipts)
+                                require(line == receipt_reply(parts, code) and code not in receipts)
                                 receipts.append(code)
                             report["repliesMatched"] += 1
                             if receipts is not None:
