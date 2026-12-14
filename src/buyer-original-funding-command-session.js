@@ -55,7 +55,7 @@ export function createBuyerOriginalBackendRecoveryCommandSession(configuration) 
 // Only called on a decoded, bounded operator command. No transaction,
 // signature, proof or accepted pin is constructed here. The checkpoint
 // and ready query use empty fields wherever a lower bound suffices.
-function preparationFloor(command) {
+function preparationFloor(command, readyQueryBytes) {
   const challenge = data(command.input, 'challenge'), original = data(command.input, 'originalRequest');
   const paymentRequiredHeader = data(challenge, 'paymentRequiredHeader'), resourceUrl = data(challenge, 'resourceUrl');
   const resource = data(data(challenge, 'paymentRequired'), 'resource');
@@ -78,8 +78,7 @@ function preparationFloor(command) {
     paymentRequirements: paymentRequiredHeader, paymentPayload: '' };
   const serializedCheckpoint = canonicalJson({ version: 1, authorization: 'NONE', binding, digests, originalBytes });
   const originalPayment = { resourceUrl, serializedCheckpoint, expectedPins };
-  const originalGrantQueryProfile = canonicalJson({ originalGrantQueryVersion: 1, originalPayment,
-    originalFunding: {}, query: {}, transport: {} });
+  const originalGrantQueryProfile = canonicalJson({ originalPayment });
   const commit = { version: 1, id: 'a', operation: 'commit', input: { expectedPins, originalGrantQueryProfile } };
   const submit = { version: 1, id: 'a', operation: 'submitFunding', input: { expectedPins } };
   const packet = F({ transactionHash, serializedCheckpoint, expectedPins, pair: F({ challenge }) });
@@ -88,7 +87,7 @@ function preparationFloor(command) {
   // Base64 adds no JSON escapes, even in the doubly nested commit input.
   return {
     prepareReply: Buffer.byteLength(encodeBuyerApiCreditCommandResult(command, prepared)) + payloadBytes,
-    commitInput: Buffer.byteLength(encodeBuyerApiCreditCommand(commit)) + payloadBytes,
+    commitInput: Buffer.byteLength(encodeBuyerApiCreditCommand(commit)) + payloadBytes + readyQueryBytes,
     commitReply: Buffer.byteLength(encodeBuyerApiCreditCommandResult(commit, committed)),
     submitInput: Buffer.byteLength(encodeBuyerApiCreditCommand(submit)),
     checkpoint: Buffer.byteLength(canonicalJson(serializedCheckpoint)) - 2 + payloadBytes,
@@ -131,7 +130,7 @@ function createSession(configuration, recovery, apiCredit = false) {
     // Commit and submit must still precede handoff. The prepare ID is
     // already charged to its actual input and projected reply.
     const remaining = reserve.remainingCommands + 2;
-    const b = preparationFloor(command);
+    const b = preparationFloor(command, reserve.readyQueryBytes);
     const handoff = reserve.handoffBytes + b.checkpoint + b.pins;
     const longest = Math.max(b.prepareReply, b.commitInput, b.commitReply, b.submitInput, handoff);
     const input = b.commitInput + b.submitInput + handoff + reserve.serviceInputBytes;

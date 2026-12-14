@@ -28,7 +28,7 @@ function freezeJson(value, depth = 0, budget = { nodes: 4096 }) {
  * a purchase selection the result code can be as short as one byte. */
 export function captureApiCreditOperatorCommandByteFloor(paymentRequiredHeader, serviceResourceUrl) {
   if (arguments.length !== 2 || typeof paymentRequiredHeader !== 'string' || typeof serviceResourceUrl !== 'string') fail();
-  return commandByteFloor(paymentRequiredHeader, serviceByteFloor(serviceResourceUrl, false));
+  return commandByteFloor(captureApiCreditFundingFrameByteFloor(paymentRequiredHeader), serviceByteFloor(serviceResourceUrl, false));
 }
 
 const GRANT_ID_WIDTH_SAMPLE = 'grant_' + '0'.repeat(64);
@@ -41,6 +41,32 @@ const command = (operation, input) => F({ version: 1, id: 'a', operation, input 
 export function captureApiCreditFundingFrameByteFloor(paymentRequiredHeader) {
   if (arguments.length !== 1 || typeof paymentRequiredHeader !== 'string'
       || paymentRequiredHeader.length > 5464) fail();
+  return fundingFrameByteFloor(paymentRequiredHeader);
+}
+
+// A ready V1 query is a JSON string inside commit. Measure its additional
+// escaped fields independently of the checkpoint, which grows at prepare.
+// One-byte placeholders are lower bounds, not usable proof material.
+function readyQueryExtraBytes(profile, caBytes) {
+  const { purchase, network, asset, amount, recipient } = profile;
+  const hash = '0'.repeat(64), digest = 'sha256:' + hash;
+  const originalFunding = { transactionId: 'zenontx:' + hash, network,
+    chainProfile: { version: 1, chainIdentifier: '1', genesisMomentumHash: hash },
+    asset, amount, payee: recipient, offerId: purchase.offerId, offerVersion: purchase.offerVersion,
+    holderId: purchase.holderId, capabilityCommitment: purchase.capabilityCommitment,
+    paymentResourceDigest: digest, paymentRequirementDigest: digest, paymentIntentDigest: digest,
+    grantFundingCommitment: purchase.fundingCommitment };
+  const query = { requestId: 'a', expectedQueryDigest: digest, proof: { proofVersion: 1,
+    grantId: 'funding_lookup_' + hash, requestId: 'a', maxCostUnits: 1, publicKey: '.', signature: '.' } };
+  const transport = { caBase64: '', requestDeadlineMs: 1, handshakeDeadlineMs: 1, closeGraceMs: 1 };
+  const nested = value => bytes(canonicalJson(canonicalJson(value)));
+  const base = { originalPayment: {} };
+  // Standard padded base64 does not expand under JSON escaping.
+  return nested({ ...base, originalGrantQueryVersion: 1, originalFunding, query, transport })
+    - nested(base) + 4 * Math.ceil(caBytes / 3);
+}
+
+function fundingFrameByteFloor(paymentRequiredHeader, readyQueryBytes = 0, resourceUrl = undefined) {
   // Count the same challenge in preparation, the committed query and
   // both handoff fields. Omit the unknown payment payload and pin values.
   // Each successful purchased prepare, commit and BOUND reply carries the same hash.
@@ -48,6 +74,7 @@ export function captureApiCreditFundingFrameByteFloor(paymentRequiredHeader) {
   const challenge = F({ paymentRequiredHeader });
   const serializedCheckpoint = canonicalJson({ originalBytes: { paymentRequirements: paymentRequiredHeader } });
   const originalPayment = { serializedCheckpoint, expectedPins: {} };
+  if (resourceUrl !== undefined) originalPayment.resourceUrl = resourceUrl;
   const phases = [
     [command('prepare', { challenge }), F({ phase: 'AWAITING_INDEPENDENT_PINS',
       packet: F({ transactionHash, serializedCheckpoint, expectedPins: F({}), pair: F({ challenge }) }) })],
@@ -58,6 +85,7 @@ export function captureApiCreditFundingFrameByteFloor(paymentRequiredHeader) {
       F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' })],
   ];
   const inputs = phases.map(([c]) => bytes(encodeBuyerApiCreditCommand(c)));
+  inputs[1] += readyQueryBytes; // Only commit carries the ready query.
   const outputs = phases.map(([c, r]) => bytes(encodeBuyerApiCreditCommandResult(c, r)));
   const total = sizes => sizes.reduce((sum, n) => sum + n, 0);
   return F({ commands: phases.length, minimumLineBytes: Math.max(...inputs, ...outputs) - 1,
@@ -115,8 +143,7 @@ function serviceByteFloor(serviceResourceUrl, issuedReceipts) {
     line: Math.max(longer.input, longer.output, closeInput) - 1 });
 }
 
-function commandByteFloor(paymentRequiredHeader, service) {
-  const funding = captureApiCreditFundingFrameByteFloor(paymentRequiredHeader);
+function commandByteFloor(funding, service) {
   const minimumCommands = funding.commands + service.commands;
   return F({ version: 1, minimumCommands,
     minimumLineBytes: Math.max(funding.minimumLineBytes, service.line),
@@ -127,12 +154,12 @@ function commandByteFloor(paymentRequiredHeader, service) {
 
 // Only numeric sizes cross into the command owner. Leave the escaped
 // checkpoint and independent pins for the actual pre-submission check.
-function fundingReserve(paymentRequiredHeader, resourceUrl, service) {
+function fundingReserve(paymentRequiredHeader, resourceUrl, service, readyQueryBytes) {
   const handoff = command('handoff', { originalPayment: { resourceUrl, serializedCheckpoint: '', expectedPins: {} },
     selectedGrantId: GRANT_ID_WIDTH_SAMPLE, paymentRequiredHeader });
   const bound = F({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND', transactionHash: '0'.repeat(64) });
   const restored = F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' });
-  return F({ remainingCommands: service.commands + 1, serviceInputBytes: service.input,
+  return F({ readyQueryBytes, remainingCommands: service.commands + 1, serviceInputBytes: service.input,
     submitReplyBaseBytes: service.submitReplyBaseBytes, replayReplyBaseBytes: service.replayReplyBaseBytes,
     handoffBytes: bytes(encodeBuyerApiCreditCommand(handoff)),
     outputBytes: service.output + bytes(encodeBuyerApiCreditCommandResult(handoff, restored))
@@ -177,17 +204,27 @@ function decodeBootstrap(text, nonDp) {
       ...(local ? { localReadOptions: F({ port: loopback.port, ca }) } : {}) });
     const serviceFloor = serviceByteFloor(admitted.profile.serviceResourceUrl,
       admitted.profile.purchase.costPolicyId === ISSUED_RECEIPT_COST_POLICY);
-    const floor = commandByteFloor(c.paymentRequiredHeader, serviceFloor);
+    const readyQueryBytes = readyQueryExtraBytes(admitted.profile, ca.length);
+    const fundingFloor = fundingFrameByteFloor(c.paymentRequiredHeader, readyQueryBytes, admitted.profile.fundingResourceUrl);
+    const floor = commandByteFloor(fundingFloor, serviceFloor);
     const limits = captureBuyerApiCreditOperatorCommandLimits(c.limits,
-      fundingReserve(c.paymentRequiredHeader, admitted.profile.fundingResourceUrl, serviceFloor));
+      fundingReserve(c.paymentRequiredHeader, admitted.profile.fundingResourceUrl, serviceFloor, readyQueryBytes));
     if (limits.maxCommands < floor.minimumCommands || limits.maxLineBytes < floor.minimumLineBytes
         || limits.maxInputBytes < floor.minimumInputBytes || limits.maxOutputBytes < floor.minimumOutputBytes) fail();
-    const state = { admitted, header: c.paymentRequiredHeader, purchaseExpectationJson: c.purchaseExpectationJson, consumed: false, released: false, nonDp, local };
+    const state = { byteFloors: F({ command: floor, funding: fundingFloor }),
+      admitted, header: c.paymentRequiredHeader, purchaseExpectationJson: c.purchaseExpectationJson, consumed: false, released: false, nonDp, local };
     const release = F(function release() { if (arguments.length !== 0) fail(); if (!state.released) { state.released = true; ca.fill(0); } });
     const prepared = F({ operatorBootstrapVersion: local ? 3 : 2, expectedIdentity: admitted.walletIdentity, product: admitted.profile, limits, release });
     PREPARED.set(prepared, state); return prepared;
   } catch { ca.fill(0); fail(); }
 }
+/** Numeric lower bounds for the selected product, before credential binding. */
+export function readApiCreditOperatorByteFloors(prepared) {
+  const state = PREPARED.get(prepared);
+  if (arguments.length !== 1 || !state || state.consumed || state.released) fail();
+  return state.byteFloors;
+}
+
 /** Attach explicit operational key/day capabilities to the previously admitted
  * product DATA. This calls no key method; the native wallet still verifies its
  * identity. The actual selector takes independent CA copies before release. */

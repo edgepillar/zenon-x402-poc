@@ -11,11 +11,11 @@ import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x40
 import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { buyerTranscriptSelection } from './api-credit-linux-acceptance.behavior.mjs';
-import { buildApiCreditLinuxBuyerTranscript } from './api-credit-linux-acceptance-contract.mjs';
+import { buildApiCreditLinuxBuyerTranscript, projectLinuxBuyerServiceBytes } from './api-credit-linux-acceptance-contract.mjs';
 import { prepareLinuxHandoffRefusal, linuxCleanPurchaseWindowFits, planLinuxCleanGrant, planLinuxCleanRequests,
   planLinuxCleanChannel, prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
-import { captureApiCreditFundingFrameByteFloor, captureApiCreditOperatorCommandByteFloor, decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
+import { readApiCreditOperatorByteFloors, decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { apiCreditProviderStartupPins, apiCreditProviderAcceptancePlan, captureApiCreditProviderAcceptanceSelection } from './api-credit-linux-provider-contract.mjs';
@@ -51,12 +51,17 @@ check('linux-offer-refusal-changes-only-the-preselected-public-purchase-offer-ve
 check('linux-offer-refusal-uses-the-real-decoder-with-a-valid-positive-control',async()=>{
  const input=await fixture(),valid=decodeNonDpApiCreditOperatorBootstrap(input.runProfile);valid.release();assert.throws(()=>decodeNonDpApiCreditOperatorBootstrap(plan(capture(input)).profile));
 });
+function selectedFloors(run) {
+ const p = decodeNonDpApiCreditOperatorBootstrap(canonicalJson({ ...run, limits: {} }));
+ try { return readApiCreditOperatorByteFloors(p); }
+ finally { p.release(); }
+}
 check('linux-issued-buyer-refuses-short-service-channel-before-credentials', async () => {
  const run = JSON.parse((await fixture()).runProfile);
- const url = run.configuration.storeOptions.custodyPolicy.serviceResourceUrl;
- const floor = captureApiCreditOperatorCommandByteFloor(run.paymentRequiredHeader, url);
+ const floor = selectedFloors(run).command;
+ assert.throws(() => projectLinuxBuyerServiceBytes(run, []), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
  const limits = { maxCommands: 106, maxLineBytes: floor.minimumLineBytes,
-  maxInputBytes: floor.minimumInputBytes, maxOutputBytes: floor.minimumOutputBytes + 101 * 140 };
+  maxInputBytes: floor.minimumInputBytes, maxOutputBytes: floor.minimumOutputBytes };
  const decode = overrides => decodeNonDpApiCreditOperatorBootstrap(canonicalJson({
   ...run, limits: { ...limits, ...overrides },
  }));
@@ -353,7 +358,7 @@ async function checkRequestPlan(initial, serviceOriginals, built) {
  });
  await checkChannelPlan(input, built, buyerServiceBytes, expected, largestService);
  const header = JSON.parse(initial.runProfile).paymentRequiredHeader;
- const funding = captureApiCreditFundingFrameByteFloor(header);
+ const funding = selectedFloors(JSON.parse(input.runProfile)).funding;
  const minimum = { maxLineBytes: 8000, maxInputBytes: buyerServiceBytes.input + funding.minimumInputBytes,
   maxOutputBytes: buyerServiceBytes.output + funding.minimumOutputBytes };
  const withLimits = overrides => {

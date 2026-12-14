@@ -6,7 +6,7 @@ import { canonicalJson } from '../src/canonical.js';
 import { captureBuyerApiCreditCommandLimits, decodeBuyerApiCreditCommand,
   encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult,
   encodeBuyerApiCreditHandoffPaymentHashRefusal } from '../src/buyer-original-funding-command.js';
-import { captureApiCreditFundingFrameByteFloor, decodeNonDpApiCreditOperatorBootstrap,
+import { readApiCreditOperatorByteFloors, decodeNonDpApiCreditOperatorBootstrap,
   projectApiCreditAuthorizationBytes } from '../src/api-credit-operator-bootstrap.js';
 import { snapshotOriginalServiceRequestCustodyKey } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
@@ -19,6 +19,7 @@ import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-or
 import { captureNonDpOriginalFundingSignerPreparation } from '../src/original-funding-signer-context-custody.js';
 
 const F = Object.freeze;
+const FUNDING_FLOORS = new WeakMap();
 const NAMES = ['runProfile', 'commands', 'runReplies', 'recoveryProfile', 'recoveryReply'];
 const CAPS = [262144, 2097152, 2097152, 65536, 4096];
 const FUNDING_OPERATIONS = ['prepare', 'commit', 'submitFunding', 'handoff'];
@@ -86,7 +87,11 @@ export function captureApiCreditLinuxGrantInputs(input) {
   const bootstrap = decodeNonDpApiCreditOperatorBootstrap(runProfile);
   try {
     if (bootstrap.operatorBootstrapVersion !== 3) fail();
-    return F({ buyer: json(runProfile, CAPS[0]), providerProfile,
+    const buyer = json(runProfile, CAPS[0]);
+    // Bind the numeric reservation to this immutable selection. Callers
+    // cannot substitute a smaller CA or an unrelated funding budget.
+    FUNDING_FLOORS.set(buyer, readApiCreditOperatorByteFloors(bootstrap).funding);
+    return F({ buyer, providerProfile,
       originalFunding: json(originalFunding, 65536), inclusion: captureInclusion(inclusion) });
   } finally {
     bootstrap.release();
@@ -162,6 +167,8 @@ export function projectLinuxAuthorizationBytes({ grantId, requestId, maxCostUnit
 }
 
 export function projectLinuxBuyerServiceBytes(buyer, requests) {
+  const funding = FUNDING_FLOORS.get(buyer);
+  if (arguments.length !== 2 || !funding) fail();
   const { maxLineBytes, maxInputBytes, maxOutputBytes } = captureBuyerApiCreditCommandLimits(buyer.limits);
   const serviceResourceUrl = buyer.configuration.storeOptions.custodyPolicy.serviceResourceUrl;
   let input = Buffer.byteLength(closeLine(maxLineBytes)), output = 0, longestLine = input - 1;
@@ -184,7 +191,6 @@ export function projectLinuxBuyerServiceBytes(buyer, requests) {
   count(requests[0], REPLAY_ID, true);
   // The service plan already includes its IDs, replay and close. Reserve
   // the same four funding exchanges as the buyer before returning the plan.
-  const funding = captureApiCreditFundingFrameByteFloor(buyer.paymentRequiredHeader);
   if (Math.max(longestLine, funding.minimumLineBytes) > maxLineBytes
       || input + funding.minimumInputBytes > maxInputBytes
       || output + funding.minimumOutputBytes > maxOutputBytes) {
