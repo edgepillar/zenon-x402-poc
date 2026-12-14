@@ -43,8 +43,8 @@ RECOVERY = {
 SUITES = {
     "acceptance": (54, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (37, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
-    "recorded-result": (52, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
-    "recorded-funding": (77, "RECORDED_FUNDING_MEMORY"),
+    "recorded-result": (55, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
+    "recorded-funding": (79, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (20, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (44, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
@@ -231,6 +231,8 @@ REQUIRED = {
         "linux-signer-a-later-budget-cannot-reopen-a-spent-original-or-move-its-spend-day",
     },
     "recorded-funding": {
+        "a miss or unresolved outcome without its own evidence withholds earlier results",
+        "a same-revision miss preserves its position between two cache hits",
         "a purchased history comparison requires matching spending terms and payment limit",
         "a substituted spending file is refused before the first recovery callback",
         "the original amount may equal or fall below the spending cap",
@@ -305,6 +307,9 @@ REQUIRED = {
         "comparison requires the purchased profile and exactly three bounded canonical frames",
     },
     "recorded-result": {
+        "recorded-inspection-distinguishes-snapshot-misses-from-admission-refusals",
+        "recorded-inspection-binds-unresolved-and-released-requests-to-the-original-charge",
+        "recorded-inspection-withholds-an-unbound-unknown-outcome-before-output",
         "recorded-inspection-withholds-unknown-provider-status-before-writing",
         "recorded-and-redacted-inspections-share-the-provider-status-contract",
         "recorded-inspection-requires-a-provider-read-exactly-when-the-original-exists",

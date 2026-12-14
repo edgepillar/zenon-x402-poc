@@ -120,10 +120,23 @@ export async function resultInspectionFixture(options={}){
   ...raw, requestKey: { grantId: original.grantId, requestId: original.requestId },
   authorizationHeader: original.authorizationHeader,
  }));
- r.outcome=()=>{
-  const request=model.getRequest(key),status=options.backendStatus??'CACHED_SUCCESS';
-  return F({status,revision:7,originalRequest:request,execution:r.execution,cachedResult:status==='CACHED_SUCCESS'?request.cachedResult:null,
-   executionAuthorized:false,paymentAuthorized:false,signingAuthorized:false,deliveryStatus:'NOT_ESTABLISHED'});
+ // Declare the provider observation independently of the retained local response.
+ r.outcome = (status = options.backendStatus ?? 'CACHED_SUCCESS') => {
+  const empty = { status, revision: null, originalRequest: null, execution: null, cachedResult: null,
+   executionAuthorized: false, paymentAuthorized: false, signingAuthorized: false, deliveryStatus: 'NOT_ESTABLISHED' };
+  if (status === 'NOT_RECORDED') return F({ ...empty, revision: 7 });
+  const request = model.getRequest(key);
+  if (status === 'CACHED_SUCCESS') return F({ ...empty, revision: 7, originalRequest: request,
+   execution: r.execution, cachedResult: request.cachedResult });
+  if (status === 'RECONCILIATION_REQUIRED') return F({ ...empty, revision: 7, originalRequest: request });
+  if (status !== 'NOT_INVOKED' && status !== 'OUTCOME_UNKNOWN') return F(empty);
+  const released = status === 'NOT_INVOKED';
+  return F({ ...empty, revision: 7,
+   originalRequest: F({ ...request, state: released ? 'FAILED_RELEASED' : status, cachedResult: null }),
+   execution: F({ ...r.execution, terminalClassification: status, resultCommitment: null,
+    fencePhase: released ? 'PREPARED' : 'MAY_HAVE_STARTED', terminalReason: released ? 'RECOVERY_PREPARED' : null,
+    uncertaintyReason: released ? null : 'DISCONNECTED' }),
+  });
  };
  r.manifest=()=>{const profile=decodeApiCreditRecoveryInspectionProfile(r.text),c=consumeApiCreditRecoveryInspectionProfile(profile);releaseApiCreditRecoveryInspectionProfile(profile);return c.manifest;};
  r.observation=()=>F({recoveryVersion:1,status:'CLIENT_RECONCILIATION_REQUIRED',local:r.local,backend:r.outcome(),authority:'NONE',
