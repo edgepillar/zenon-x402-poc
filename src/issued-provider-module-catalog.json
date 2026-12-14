@@ -2571,8 +2571,8 @@
     },
     {
       "path": "src/issued-provider-native-operator.js",
-      "bytes": 15810,
-      "sha256": "44047b122a2f47a5e8f370c72ebe2289270fb4dadadbfcbf9ab7fd1f9601e66c",
+      "bytes": 15356,
+      "sha256": "1e9ee43d8022fb36850ebcdc28d8cf0bf7b2d27aee07f632a4cef0080c0feaf7",
       "format": "module"
     },
     {
@@ -2583,8 +2583,8 @@
     },
     {
       "path": "src/issued-provider-operator-bootstrap.js",
-      "bytes": 21894,
-      "sha256": "a78dea4d5d15e1fc1d577ada63d2de401b70893bc1adea0b861c76a8afaff830",
+      "bytes": 24621,
+      "sha256": "0ad374ef62b231d924367d17e7998418f7fb634d23a9ccaa44a1f9e00e3eef46",
       "format": "module"
     },
     {
@@ -2781,8 +2781,8 @@
     },
     {
       "path": "src/service-credit-model.js",
-      "bytes": 60892,
-      "sha256": "d73f43670bd09dd2aa8334812d3e1f11ada1c26f1913036b128b0bcb7d6f4142",
+      "bytes": 61862,
+      "sha256": "78a549fd5fad0b04bdd393858b213fd9f38293709337544e2de26ebc9f03d653",
       "format": "module"
     },
     {
