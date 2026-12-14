@@ -352,7 +352,7 @@ async function checkRequestPlan(initial, serviceOriginals, built) {
  assert.equal(sent.length, 102);
  assert.equal(received.length, 101);
  assert.deepEqual(await planLinuxCleanRequests(input), {
-  predictedGrantId: CLEAN_GRANT, minimumProviderStateBytes: 169239, buyerServiceBytes, originalRequests: expected,
+  predictedGrantId: CLEAN_GRANT, minimumProviderStateBytes: 169240, buyerServiceBytes, originalRequests: expected,
   providerHeaderBytes: { fundingMinimum: 2167, grantLookupMinimum: 1858, largestService },
   authority: 'NONE', grantActivation: 'NOT_ESTABLISHED',
  });
@@ -419,7 +419,7 @@ async function checkChannelPlan(input, built, buyerServiceBytes, expected, large
  const host = new URL(JSON.parse(input.providerProfile).transport.origin).host;
  const grantLookup = Buffer.byteLength(`Host: ${host}\r\nConnection: close\r\nContent-Length: 0\r\n`
   + `Original-Funding-Query: ${encoded(query)}\r\nAuthorization: ServiceCredit ${encoded(ready.query.proof)}\r\n\r\n`);
- assert.deepEqual(result, { predictedGrantId: CLEAN_GRANT, minimumProviderStateBytes: 169239,
+ assert.deepEqual(result, { predictedGrantId: CLEAN_GRANT, minimumProviderStateBytes: 169240,
   buyerChannelBytes, buyerServiceBytes, originalRequests: expected,
   providerHeaderBytes: { funding: 2175, grantLookup, largestService },
   authority: 'NONE', grantActivation: 'NOT_ESTABLISHED' });
@@ -483,7 +483,7 @@ async function checkRequestPlanRefusals(initial, serviceOriginals) {
  moved.momentumHeight++;
  await assert.rejects(planLinuxCleanRequests({ ...input, inclusion: canonicalJson(moved) }), /SELECTED_GRANT_MISMATCH/u);
  const limited = { ...input };
- edit(limited, 'providerProfile', p => { p.serviceStore.maxStateBytes = 169238; });
+ edit(limited, 'providerProfile', p => { p.serviceStore.maxStateBytes = 169239; });
  await assert.rejects(planLinuxCleanRequests(limited), /FIXTURE_PROVIDER_STATE_CAPACITY/u);
 }
 
@@ -833,8 +833,8 @@ check('linux-clean-rpc-selection-refuses-wrong-ports-and-unused-or-reordered-rea
   }
   return limited;
  };
- await prepareLinuxCleanFixtures(withCapacity(169239));
- await assert.rejects(prepareLinuxCleanFixtures(withCapacity(169238)), /FIXTURE_PROVIDER_STATE_CAPACITY/u);
+ await prepareLinuxCleanFixtures(withCapacity(169240));
+ await assert.rejects(prepareLinuxCleanFixtures(withCapacity(169239)), /FIXTURE_PROVIDER_STATE_CAPACITY/u);
  const otherActivation = JSON.parse(inputs.providerActivation);
  otherActivation.argument.observerFileName = 'funding-observer-' + '0'.repeat(64) + '.sqlite';
  for (const change of [

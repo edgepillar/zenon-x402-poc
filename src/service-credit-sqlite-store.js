@@ -1334,26 +1334,46 @@ function assertDurableCrossLinks(configuration, ledgerState, executionState, ver
   return pending;
 }
 
-// Keep space for the single outstanding receipt on every proposed write,
-// including a fence after reopen. A historical read never needs extra room.
-function issuedCompletionGrowth(ledger, pending, revision) {
-  if (pending === null) return null;
-  const { request, execution } = pending;
-  const offer = findLedgerOffer(ledger, request);
-  if (offer === null) failStore('SERVICE_CREDIT_STORE_CORRUPT');
-  if (offer.costPolicyId !== ISSUED_RECEIPT_COST_POLICY) return null;
-  const finalRevision = revision + (execution.fencePhase === 'PREPARED' ? 2 : 1);
-  if (!NUMBER_IS_SAFE_INTEGER(finalRevision)) failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
+// EXPIRED and REVOKED each take one more ASCII byte than ACTIVE. Either
+// transition can occur before or after the single outstanding receipt.
+const GRANT_CLOSURE_BYTES = GRANT_LIFECYCLE.EXPIRED.length - GRANT_LIFECYCLE.ACTIVE.length;
+
+function issuedAdmissionGrowth(ledger, pending, revision) {
+  let revisionsNeeded = 0;
+  let ledgerBytes = 0;
+  let executionBytes = 0;
+  let linked = pending === null;
   for (let index = 0; index < ledger.grants.length; index++) {
     const grant = ledger.grants[index];
-    if (grant.grantId !== request.grantId) continue;
-    const ledgerBytes = ISSUED_RECEIPT_GROWTH.request
+    const ownsPending = pending !== null && grant.grantId === pending.request.grantId;
+    if (ownsPending) {
+      if (grant.offerId !== pending.request.offerId || grant.offerVersion !== pending.request.offerVersion) {
+        failStore('SERVICE_CREDIT_STORE_CORRUPT');
+      }
+      linked = true;
+    }
+    if (!ownsPending && grant.lifecycle !== GRANT_LIFECYCLE.ACTIVE) continue;
+    const offer = findLedgerOffer(ledger, grant);
+    if (offer === null) failStore('SERVICE_CREDIT_STORE_CORRUPT');
+    if (offer.costPolicyId !== ISSUED_RECEIPT_COST_POLICY) continue;
+    if (grant.lifecycle === GRANT_LIFECYCLE.ACTIVE) {
+      revisionsNeeded++;
+      ledgerBytes += GRANT_CLOSURE_BYTES;
+    }
+    if (!ownsPending) continue;
+    const { request, execution } = pending;
+    revisionsNeeded += execution.fencePhase === 'PREPARED' ? 2 : 1;
+    executionBytes = ISSUED_RECEIPT_GROWTH[execution.fencePhase];
+    ledgerBytes += ISSUED_RECEIPT_GROWTH.request
       + STRING_FROM(grant.heldUnits - request.costUnits).length - STRING_FROM(grant.heldUnits).length
       + STRING_FROM(grant.consumedUnits + request.costUnits).length - STRING_FROM(grant.consumedUnits).length;
-    return { ledgerBytes, envelopeBytes: ledgerBytes + ISSUED_RECEIPT_GROWTH[execution.fencePhase]
-      + STRING_FROM(finalRevision).length - STRING_FROM(revision).length };
   }
-  failStore('SERVICE_CREDIT_STORE_CORRUPT');
+  if (!linked) failStore('SERVICE_CREDIT_STORE_CORRUPT');
+  if (revisionsNeeded === 0) return null;
+  const finalRevision = revision + revisionsNeeded;
+  if (!NUMBER_IS_SAFE_INTEGER(finalRevision)) failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
+  return { ledgerBytes, envelopeBytes: ledgerBytes + executionBytes
+    + STRING_FROM(finalRevision).length - STRING_FROM(revision).length };
 }
 
 function legacyRequestMutation(operation) {
@@ -2430,7 +2450,13 @@ export class ServiceCreditSqliteStore {
     if (physicalEnvelope.revision === Number.MAX_SAFE_INTEGER) {
       failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
     }
-    const growth = issuedCompletionGrowth(ledgerState, pending, physicalEnvelope.revision + 1);
+    // Reserve on setup, ownership claim, new offers/grants and pending
+    // writes (including a fence after reopen). Historical completion,
+    // recovery and standalone grant closure need only their actual bytes.
+    const prior = physicalEnvelope.ledgerState;
+    const admitting = executionState !== null && (sameLedger || pending !== null
+      || ledgerState.grants.length > prior.grants.length || ledgerState.offers.length > prior.offers.length);
+    const growth = admitting ? issuedAdmissionGrowth(ledgerState, pending, physicalEnvelope.revision + 1) : null;
     if (!sameLedger || growth !== null) {
       serializeLedgerState(this.#configuration, ledgerState, ledgerStateJson, null, growth?.ledgerBytes);
     }

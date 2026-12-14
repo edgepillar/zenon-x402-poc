@@ -232,7 +232,7 @@ can also read its selected test file and the summary reporter.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 132 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 167 |
-| Service ledger, provider admission and execution recovery | 4 | 111 |
+| Service ledger, provider admission and execution recovery | 4 | 115 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 75 |
@@ -1733,9 +1733,11 @@ in-memory execution and storage projection used by combined preparation.
 The FRESH V3 startup check counts only the shortest possible request and
 execution rows for 100 distinct IDs, plus the selected offer and execution
 configuration. This planner includes the actual grant, the selected request
-widths and full-width clocks. Both checks concern the encoded state limits.
-The provider also checks the space needed to finish each issued receipt
-before dispatch, including after a change of limits on reopen.
+widths and full-width clocks. It also measures the larger revoked grant
+in the disposable model. The clean run keeps its active grant. The store
+reserves room for the receipt and a later expiry or revocation before
+dispatch, including after a change of limits on reopen. These checks
+concern the encoded state limits.
 
 ```sh
 node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src --allow-fs-read=qualification \

@@ -75,6 +75,9 @@ function minimumProviderStateBytes(model, { requests, executionSetup, service, s
     }).state;
     model.completeExecution({ ...key, cachedResult });
   }
+  // Measure the larger terminal grant with the real lifecycle codec.
+  // Only this disposable projection changes. The clean run stays ACTIVE.
+  model.revokeGrant({ grantId: requests[0].grantId });
   const ledgerState = model.exportState();
   const ledgerBytes = Buffer.byteLength(canonicalJson(ledgerState));
   const envelopeBytes = Buffer.byteLength(canonicalJson({
