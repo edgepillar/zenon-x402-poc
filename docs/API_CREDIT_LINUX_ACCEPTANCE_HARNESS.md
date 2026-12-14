@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 54 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 73 |
+| Paired payer and provider history | 75 |
 | Buyer response provenance | 71 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -966,7 +966,10 @@ checkpoint bytes. The stores do not share an atomic transaction.
 
 The [checkpoint cases](../qualification/api-credit-paired-checkpoint.cases.mjs)
 check all eight independent fields, changed bytes, unrelated custody drift
-and a failed final commit on a hit and a miss. The counts above measure
+and a failed final commit on a hit and a miss. Separate declared payer
+snapshots test four inconsistent combinations of funding status and
+ambiguity before the first lookup. A matching cached response cannot
+clear an earlier funding ambiguity. The counts above measure
 work through memory ports. SQLite latency remains unmeasured.
 
 The reader decodes each header once per scan, recomputes all four digests

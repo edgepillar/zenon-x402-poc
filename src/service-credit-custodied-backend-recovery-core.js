@@ -182,7 +182,11 @@ export function createServiceCreditCustodiedBackendRecoveryCore(client, backend,
   function requireStoppedFunding(funding) {
     const { revision, status, ambiguityLatched, paymentHash, network, fundingResourceUrl } = funding;
     if (!Number.isSafeInteger(revision) || revision < 1 || typeof ambiguityLatched !== 'boolean'
-        || !['PREPARED', 'ATTEMPT_FENCED', 'OUTCOME_UNKNOWN', 'BOUND', 'PAYMENT_REJECTED', 'PAYMENT_CONFLICT'].includes(status)) {
+        || !['PREPARED', 'ATTEMPT_FENCED', 'OUTCOME_UNKNOWN', 'BOUND', 'PAYMENT_REJECTED', 'PAYMENT_CONFLICT'].includes(status)
+        // Match the payer store even on the first read. BOUND and
+        // ATTEMPT_FENCED may carry ambiguity from a previous attempt.
+        || (status === 'OUTCOME_UNKNOWN' && !ambiguityLatched)
+        || (ambiguityLatched && ['PREPARED', 'PAYMENT_REJECTED', 'PAYMENT_CONFLICT'].includes(status))) {
       throw failure('CLIENT_BINDING_CHANGED');
     }
     if (stoppedFunding === null) {

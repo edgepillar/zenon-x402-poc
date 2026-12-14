@@ -222,6 +222,12 @@ local original skips that provider lookup and occupies its own position in
 the list. Each cache hit must pass the dispatch and funding checks again.
 The first local original fixes the payer funding revision, status,
 ambiguity flag, payment hash, network and funding URL for this inspection.
+Before the first provider query the reader also checks that the ambiguity
+flag agrees with the payer state. It must be set for `OUTCOME_UNKNOWN` and
+clear for `PREPARED`, `PAYMENT_REJECTED` and `PAYMENT_CONFLICT`. Both
+`ATTEMPT_FENCED` and `BOUND` can retain a prior ambiguity. Even a matching
+local response and provider cache cannot clear that flag.
+
 The reader checks those fields before each subsequent provider query,
 even if the first query returned a refusal. A missing local original
 neither establishes nor resets the comparison. A mismatch stops the

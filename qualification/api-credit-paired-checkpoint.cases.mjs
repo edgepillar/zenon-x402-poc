@@ -34,7 +34,44 @@ function inspect(fixture) {
   });
 }
 
+function fundingSnapshot(status, ambiguityLatched) {
+  return resultInspectionFixture({
+    readLocal({ local }) {
+      const funding = Object.freeze({ ...local.funding, status, ambiguityLatched });
+      return Object.freeze({ ...local, funding });
+    },
+  });
+}
+
 export async function checkPairedCheckpoints(test, paired) {
+  await test('contradictory funding status and ambiguity stop the first lookup', async () => {
+    for (const [status, ambiguityLatched] of [
+      ['OUTCOME_UNKNOWN', false], ['PREPARED', true], ['PAYMENT_REJECTED', true], ['PAYMENT_CONFLICT', true],
+    ]) {
+      const fixture = await fundingSnapshot(status, ambiguityLatched);
+      const before = fixture.model.exportState();
+      await assert.rejects(fixture.run(), { stage: 'ORIGINAL_READ' });
+      assert.deepEqual([fixture.localReads, fixture.backendReads, fixture.fundingReads], [1, 0, 0]);
+      assert.deepEqual([fixture.payerCloseCalls, fixture.backendCloseCalls], [1, 1]);
+      assert.deepEqual(fixture.model.exportState(), before);
+    }
+  });
+
+  await test('a latched bound payment stays uncertain even with a recorded response', async () => {
+    for (const [status, ambiguityLatched] of [
+      ['BOUND', true], ['ATTEMPT_FENCED', true], ['ATTEMPT_FENCED', false], ['OUTCOME_UNKNOWN', true],
+    ]) {
+      const fixture = await fundingSnapshot(status, ambiguityLatched);
+      const observed = await fixture.run();
+      assert.equal(observed.source, 'LOCAL_RESPONSE_AND_BACKEND_CACHE');
+      assert.equal(observed.status, 'CLIENT_RECONCILIATION_REQUIRED');
+      assert.equal(observed.localReconciliationRequired, true);
+      assert.equal(observed.mayDispatchService, false);
+      assert.deepEqual([fixture.backendReads, fixture.fundingReads], [1, 1]);
+      assert.deepEqual([fixture.payerCloseCalls, fixture.backendCloseCalls], [1, 1]);
+    }
+  });
+
   await test('one stopped history cannot cross payer funding revisions even after response loss', async () => {
     for (const missingResponse of [false, true]) {
       for (const fundingRevision of [3, 4]) {
