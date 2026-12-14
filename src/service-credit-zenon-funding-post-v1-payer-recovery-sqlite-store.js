@@ -357,15 +357,21 @@ function newWriterHistory() {
 // Raw keys and incremental hashes live only for this transaction.
 function writerCustodyScan(previous, next, selection, visitRequest, remember) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
-  const pairs = new Map();
+  // Only original rows create entries. Both lookups below require exact
+  // matches to the validated strings, without joining or coercing row keys.
+  const grants = new Map();
   function include(tag, row) {
     if (tag === 'Q') return true;
-    let key;
-    try { key = CUSTODY_KEY({ grantId: row.grant_id, requestId: row.request_id }); }
-    catch { fail(code); }
-    const id = custodyLinkKey(key);
     if (tag === 'O') {
-      if (pairs.has(id)) fail(code);
+      let key;
+      try { key = CUSTODY_KEY({ grantId: row.grant_id, requestId: row.request_id }); }
+      catch { fail(code); }
+      let pairs = grants.get(key.grantId);
+      if (!pairs) {
+        pairs = new Map();
+        grants.set(key.grantId, pairs);
+      }
+      if (pairs.has(key.requestId)) fail(code);
       const hash = createHash('sha256').update('zenon-x402:v6-writer-result-v2\0');
       hashCustodyRow(hash, tag, row);
       const index = hash.copy().digest('hex');
@@ -374,11 +380,13 @@ function writerCustodyScan(previous, next, selection, visitRequest, remember) {
       // Always rebuild records that can escape the transaction. Completed
       // siblings still count against capacity but cannot be pending.
       const prior = selected ? undefined : previous?.get(index);
-      pairs.set(id, { hash, index, prior, stage: 'O', checksums: prior ? null : {} });
+      pairs.set(key.requestId, { hash, index, prior, stage: 'O', checksums: prior ? null : {} });
       if (prior) visitRequest(key);
       return !prior;
     }
-    const pair = pairs.get(id);
+    const pairs = grants.get(row?.grant_id);
+    const requestId = row?.request_id;
+    const pair = pairs?.get(requestId);
     if (!pair || pair.stage !== (tag === 'I' ? 'O' : 'I')) fail(code);
     hashCustodyRow(pair.hash, tag, row);
     pair.stage = tag;
@@ -387,19 +395,19 @@ function writerCustodyScan(previous, next, selection, visitRequest, remember) {
       if (pair.hash.digest('hex') !== pair.prior.fingerprint) fail(code);
       for (const kind of ['O', 'I', 'R']) remember(kind, pair.prior[kind]);
       next.set(pair.index, pair.prior);
-      pairs.delete(id);
+      pairs.delete(requestId);
     }
     return false;
   }
   function validated(tag, record) {
     if (tag === 'Q') return;
-    const id = custodyLinkKey(record);
-    const pair = pairs.get(id);
+    const pairs = grants.get(record.grantId);
+    const pair = pairs?.get(record.requestId);
     if (!pair || pair.stage !== tag || pair.prior) fail(code);
     pair.checksums[tag] = record.checksum;
     if (tag === 'R') {
       next.set(pair.index, { ...pair.checksums, fingerprint: pair.hash.digest('hex') });
-      pairs.delete(id);
+      pairs.delete(record.requestId);
     }
   }
   return { include, validated };
