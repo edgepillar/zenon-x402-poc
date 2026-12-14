@@ -21,6 +21,7 @@ import { compareFundingHistoryCases, fundingComparisonFrames } from './compare-f
 import { compareServiceHistoryCases } from './compare-service-history.cases.mjs';
 import { purchasedGrantRecoveryData } from './purchased-grant-recovery.fixture.mjs';
 import { checkHistoryPacing } from './api-credit-history-pacing.cases.mjs';
+import { countHistoryPaymentCalls } from './api-credit-history-payment.fixture.mjs';
 import { checkHistoryChannel, historyChannel } from './api-credit-recorded-history-channel.cases.mjs';
 
 function expectedReceipt(executionId) {
@@ -333,6 +334,36 @@ await historyCase('expiration during the admission pause closes without reading 
   assert.equal(trace.at(-1), 'close');
 });
 
+await historyCase('history decodes the selected payment only on the first hit of each inspection', async () => {
+  // Inspect the same payment in separate operations. Only request keys
+  // and their proofs can differ within an operation.
+  for (const kind of ['miss', 'compact', 'individual']) {
+    const { fixture } = await paired('matched', 2);
+    const { selection, payerOptions, backendOptions, authorizationHeader } = fixture.raw;
+    const requests = [{ requestId: 'missing.1', authorizationHeader }];
+    if (kind === 'compact') {
+      for (const profile of fixture.profiles()) {
+        const { requestKey, authorizationHeader } = JSON.parse(profile);
+        requests.push({ requestId: requestKey.requestId, authorizationHeader });
+      }
+    }
+    const profiles = kind === 'individual' ? fixture.profiles() : decodeApiCreditRecordedHistoryProfile(canonicalJson({
+      recordedHistoryVersion: 1, selection, payerOptions, backendOptions, requests,
+    }));
+    const { rows, counts } = await countHistoryPaymentCalls(fixture, profiles);
+    const hits = kind === 'miss' ? 0 : 2;
+    if (kind !== 'individual') assert.equal(rows[0].status, 'CLIENT_ORIGINAL_NOT_RECORDED');
+    assert.equal(rows.filter(row => row.resultAvailable).length, hits);
+    assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [hits, hits, 1]);
+    assert.deepEqual(counts, {
+      restoreOriginalPaymentCheckpoint: hits ? 1 : 0,
+      decodeB64Json: hits ? 2 : 0,
+      captureOriginalServiceDispatchIntent: hits,
+      deriveZenonFundingObserverTarget: hits,
+    });
+  }
+});
+
 await historyCase('history checks the entire selection before either open', async () => {
   const { fixture, trace, payer } = await paired('matched', 2);
   const [first, second] = fixture.profiles();
@@ -419,14 +450,27 @@ async function refusedCharge({ fixture, payer, trace, row, initial, before }, re
   assert.deepEqual(payer.rows, before.rows);
 }
 
-function changeBalance(fixture, adjust) {
+function changeGrant(fixture, adjust) {
   const ports = fixture.recordedPorts;
   fixture.recordedPorts = Object.freeze({ ...ports, readFunding: Object.freeze((...args) => {
     const snapshot = ports.readFunding(...args);
-    const grant = Object.freeze({ ...snapshot.grant, ...adjust(fixture.fundingReads) });
+    const grant = Object.freeze({ ...snapshot.grant, ...adjust(fixture.fundingReads, snapshot.grant) });
     return Object.freeze({ ...snapshot, grant });
   }) });
 }
+
+await historyCase('history rejects changed activation terms after a matching result', async () => {
+  const pair = await paired('matched', 3);
+  let originalAmount;
+  changeGrant(pair.fixture, (read, { activation }) => {
+    if (read !== 2) return {};
+    originalAmount = activation.amount;
+    return { activation: Object.freeze({ ...activation, amount: '6' }) };
+  });
+  await refusedCharge(pair, 2);
+  assert.equal(typeof originalAmount, 'string');
+  assert.notEqual(originalAmount, '6');
+});
 
 await historyCase('history rejects a repeated execution across distinct originals', async () => {
   await refusedCharge(await paired('repeat identity', 3), 2);
@@ -443,7 +487,7 @@ await historyCase('history counts charged units and allows a subset of consumed 
   assert.equal((await inspectHistory(fixture, fixture.profiles().slice(1))).length, 2);
   // Three successes would fit by count. The second two-unit charge cannot fit.
   const bad = await paired('two units', 3);
-  changeBalance(bad.fixture, () => ({ consumedUnits: 3, availableUnits: 97 }));
+  changeGrant(bad.fixture, () => ({ consumedUnits: 3, availableUnits: 97 }));
   await refusedCharge(bad, 2);
 });
 
@@ -451,11 +495,11 @@ await historyCase('history requires conserved balances at one provider revision'
   for (const change of [{ availableUnits: 96 }, { heldUnits: -1, availableUnits: 98 },
     { heldUnits: 0.5, availableUnits: 96.5 }, { consumedUnits: 0, availableUnits: 100 }]) {
     const bad = await paired('matched', 3);
-    changeBalance(bad.fixture, () => change);
+    changeGrant(bad.fixture, () => change);
     await refusedCharge(bad, 1);
   }
   const drift = await paired('matched', 3);
-  changeBalance(drift.fixture, n => n === 1 ? {} : { heldUnits: 1, availableUnits: 96 });
+  changeGrant(drift.fixture, n => n === 1 ? {} : { heldUnits: 1, availableUnits: 96 });
   await refusedCharge(drift, 2);
 });
 

@@ -124,9 +124,24 @@ function headerDigest(domain, header) {
   return 'sha256:' + createHash('sha256').update(domain).update('\0').update(header, 'utf8').digest('hex');
 }
 
+// Both history decoders require a single canonical payment selection.
+// Keep decoded inputs private to this inspection. Neither store supplies them.
+function captureRecordedPayment(item) {
+  const checkpoint = restoreOriginalPaymentCheckpoint(item.serializedCheckpoint, item.manifest.expectedCheckpointPins);
+  const { paymentRequirements, paymentPayload } = checkpoint.originalBytes;
+  const limits = { maxEncodedBytes: 5464, maxDecodedBytes: 4096 };
+  return F({
+    paymentHash: checkpoint.binding.paymentHash,
+    challengeDigest: headerDigest('zenon-x402:payer-recovery-challenge-v1', paymentRequirements),
+    paymentDigest: headerDigest('zenon-x402:payer-recovery-payment-v1', paymentPayload),
+    paymentRequired: decodeB64Json(paymentRequirements, limits),
+    payload: decodeB64Json(paymentPayload, limits).payload,
+  });
+}
+
 // Reconstruct from the independent selection, never from the response's
 // own commitments. A lost response can still have a durable dispatch intent.
-function requireRecordedDispatch(local, manifest, checkpoint) {
+function requireRecordedDispatch(local, manifest, payment) {
   const original = data(local, 'original'), policy = data(manifest, 'custodyPolicy');
   const intent = data(local, 'dispatchIntent');
   if (data(original, 'serviceResourceUrl') !== data(policy, 'serviceResourceUrl')
@@ -135,11 +150,10 @@ function requireRecordedDispatch(local, manifest, checkpoint) {
   }
   // A cache alone still requires reconciliation. Never manufacture an intent.
   if (intent === null) return;
-  const { paymentRequirements, paymentPayload } = checkpoint.originalBytes;
   const expected = captureOriginalServiceDispatchIntent(original, {
     fundingRevision: data(data(local, 'funding'), 'revision'),
-    challengeDigest: headerDigest('zenon-x402:payer-recovery-challenge-v1', paymentRequirements),
-    paymentDigest: headerDigest('zenon-x402:payer-recovery-payment-v1', paymentPayload),
+    challengeDigest: payment.challengeDigest,
+    paymentDigest: payment.paymentDigest,
     custodyPolicy: policy,
   });
   if (serializeOriginalServiceDispatchIntent(intent) !== serializeOriginalServiceDispatchIntent(expected)) {
@@ -150,7 +164,7 @@ function requireRecordedDispatch(local, manifest, checkpoint) {
 // The grant ID selects a service record. It cannot establish which purchase
 // the payer retained. Rebuild the funding commitment with the stored terms
 // and the independently pinned challenge, without pricing or renewing credit.
-function requireRecordedFunding(snapshot, observed, manifest, checkpoint) {
+function requireRecordedFunding(snapshot, observed, manifest, payment) {
   const backend = data(observed, 'backend'), request = data(backend, 'originalRequest');
   const revision = data(snapshot, 'revision'), grant = data(snapshot, 'grant'), offer = data(snapshot, 'offer');
   if (!Number.isSafeInteger(revision) || revision < 0 || revision !== data(backend, 'revision')
@@ -167,13 +181,11 @@ function requireRecordedFunding(snapshot, observed, manifest, checkpoint) {
   const activationIntent = { modelVersion: data(grant, 'modelVersion'), activationVersion: SERVICE_CREDIT_ACTIVATION_VERSION };
   for (const key of ['providerId', 'serviceId', 'resourceId', 'offerId', 'offerVersion',
     'holderId', 'capabilityCommitment', 'totalUnits', 'expiresAt']) activationIntent[key] = data(grant, key);
-  const limits = { maxEncodedBytes: 5464, maxDecodedBytes: 4096 };
-  const paymentRequired = decodeB64Json(checkpoint.originalBytes.paymentRequirements, limits);
-  const { payload } = decodeB64Json(checkpoint.originalBytes.paymentPayload, limits), tx = payload.transaction;
+  const { paymentRequired, payload, paymentHash } = payment, tx = payload.transaction;
   const target = deriveZenonFundingObserverTarget({
     offer, authorityProfile, resourceUrl: data(manifest, 'fundingResourceUrl'),
     challenge: { activationIntent, paymentRequired, fundingCommitment: data(a, 'grantFundingCommitment') },
-    transactionHash: checkpoint.binding.paymentHash, payer: tx.address,
+    transactionHash: paymentHash, payer: tx.address,
   });
   // Settlement belongs to the requirement only. The model's activation
   // carries all other target fields and the corresponding chain profile.
@@ -182,7 +194,7 @@ function requireRecordedFunding(snapshot, observed, manifest, checkpoint) {
   }
   if (data(grant, 'transactionId') !== target.transactionId || data(a, 'holderId') !== tx.address
       || data(data(data(observed, 'local'), 'funding'), 'network') !== target.network
-      || tx.hash !== checkpoint.binding.paymentHash || !Number.isSafeInteger(tx.chainIdentifier)
+      || tx.hash !== paymentHash || !Number.isSafeInteger(tx.chainIdentifier)
       || String(tx.chainIdentifier) !== data(authorityProfile.chainProfile, 'chainIdentifier')
       || tx.toAddress !== target.payee || tx.tokenStandard !== target.asset || tx.amount !== target.amount
       || payload.intentDigest !== target.paymentIntentDigest.slice(7)
@@ -306,7 +318,7 @@ async function runInspection(configuration, recorded, history = null) {
     requireServiceCreditRecoveryOpeningReceipt(c.requireOpening(), frame.stage, retainOpeningReceipt);
   }
   const checkCharge = history === null ? null : historyChargeCheck();
-  let historyRevision = null;
+  let historyRevision = null, payment = null;
   function checkHistoryRevision(observed) {
     const backend = data(observed, 'backend');
     if (backend === null) return; // No retained original, no provider read.
@@ -342,10 +354,12 @@ async function runInspection(configuration, recorded, history = null) {
     if (history !== null) checkHistoryRevision(observed);
     if (recorded && result.resultAvailable) {
       frame.stage = 'RECORDED_FUNDING';
-      const checkpoint = restoreOriginalPaymentCheckpoint(item.serializedCheckpoint, item.manifest.expectedCheckpointPins);
-      requireRecordedDispatch(data(observed, 'local'), item.manifest, checkpoint);
+      // Misses need no payment decoding. Recheck the individual dispatch
+      // and the current funding snapshot for every hit, including cache-only.
+      payment ??= captureRecordedPayment(item);
+      requireRecordedDispatch(data(observed, 'local'), item.manifest, payment);
       requireOpening();
-      const snapshot = p.readFunding(frame.backend, result.grantId, checkpoint.binding.paymentHash);
+      const snapshot = p.readFunding(frame.backend, result.grantId, payment.paymentHash);
       // A null lookup is a completed miss. An asynchronous or opaque
       // receipt can still borrow the store, even after the caller times out.
       if (snapshot !== null && (typeof snapshot !== 'object' || types.isProxy(snapshot) || types.isPromise(snapshot)
@@ -354,7 +368,7 @@ async function runInspection(configuration, recorded, history = null) {
         try { observe(snapshot, () => {}, () => {}); } catch {}
         fail(frame.stage);
       }
-      requireRecordedFunding(snapshot, observed, item.manifest, checkpoint);
+      requireRecordedFunding(snapshot, observed, item.manifest, payment);
       if (checkCharge) checkCharge(snapshot, observed, result);
       requireOpening();
     }

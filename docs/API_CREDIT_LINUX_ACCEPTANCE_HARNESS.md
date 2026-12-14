@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 47 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 52 |
+| Paired payer and provider history | 54 |
 | Buyer response provenance | 40 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1187,6 +1187,14 @@ ports. The selected result must also match the earlier single query. The
 provider trace contains one opening snapshot, 100 original reads and 100
 funding reads. Every result in the comparison comes from this inspection.
 Both stores remain unchanged.
+
+The [memory fixture](../qualification/api-credit-history-payment.fixture.mjs)
+counts calls from the inspection owner separately from store and profile validation.
+An all-miss inspection skips payment decoding. For each inspection with
+hits, the owner restores the selected checkpoint once and decodes two
+headers. Each retained intent and each funding target still require an
+independent check. Changing the activation amount on the second read
+withholds the entire result and prevents a third read.
 
 Both full grants use `execution-receipt-unit-v1` from the purchase onward.
 The execution contract supplies a distinct ID for each of the 100 requests.
