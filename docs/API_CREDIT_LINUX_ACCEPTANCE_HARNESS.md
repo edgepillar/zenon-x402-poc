@@ -243,7 +243,7 @@ can also read its selected test file and the summary reporter.
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 132 |
-| Service credit model, grant isolation, replay and reconciliation | 6 | 167 |
+| Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 120 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
@@ -1517,6 +1517,36 @@ Both versions inspected all 10,000 request rows from fresh reads and
 performed 400 model restorations. The digest of the 300 writes matched
 the [fence comparison](#model-restoration-during-execution-fencing).
 These counters do not measure elapsed time or physical storage costs.
+
+### Repeated charge terms during restore
+
+A V1 charge digest covers the grant, offer, request terms and price.
+The request ID is checked separately for ordering and replay. During
+each restore the model compares the validated scalar fields of adjacent
+rows. It builds a digest input for the first row and whenever the terms
+change. Each row must still carry the computed digest. Nothing is
+reused across restores.
+
+A local counter on Node 24.22.3 recorded calls to `requestDigestInput`
+and charge hashes inside `fromState` for the [100-call memory
+fixture](../test/service-credit-ledger-writes.test.mjs). Both workloads
+used distinct request IDs. The second replaced the empty body digest
+with SHA-256 of the UTF-8 string `body-<id>` for IDs 1 through 100.
+
+| Workload | Inputs [before](https://github.com/edgepillar/zenon-x402-poc/commit/5aee370ef7d04ac4ce98a14e2367256dc290e935) | Inputs after | Charge hashes in each version |
+| --- | ---: | ---: | ---: |
+| Identical terms, preparation | 10,000 | 199 | 199 |
+| Identical terms, completion | 10,100 | 200 | 200 |
+| Distinct body digests, both phases | 20,100 | 20,100 | 20,100 |
+
+Each workload restored the model 400 times and wrote 300 envelopes
+totaling 25,530,440 logical bytes. Within each workload the ordered
+write digest matched across revisions. The identical terms produced the
+[fence comparison](#model-restoration-during-execution-fencing) digest.
+The distinct bodies produced
+`3a6fc10d75e79eb2c50fb95f2f4fa89f5a11f0103ca453c47426ff62bd36e4c8`.
+These counters measure input construction. They do not measure heap
+allocation, elapsed time or physical SQLite traffic.
 
 ### Compare process costs and file sizes
 
