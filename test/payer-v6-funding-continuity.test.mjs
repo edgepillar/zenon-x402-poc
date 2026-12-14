@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { canonicalJson } from '../src/canonical.js';
 import { fundingPostPreparationInputFixture } from '../qualification/dynamic-plasma-funding-post-input.fixture.mjs';
 import { checkReadOnlyPayerInspection, recordedPayerOptions } from '../qualification/api-credit-recorded-payer-readonly.fixture.mjs';
 import { files, payerRecoveryFixture, populateHistory } from '../qualification/payer-recovery.fixture.mjs';
@@ -42,6 +44,97 @@ test('V6 read-only inspection preserves a prepared checkpoint across four closed
   assert.equal(images.length, 5);
   assert.deepEqual(trace.filter(entry => Array.isArray(entry) || entry === 'close'),
     [false, true, true, true, true].flatMap(readOnly => [['open', config.databasePath, readOnly], 'close']));
+});
+
+test('every V6 read checks all eight independent checkpoint pins against the current scan', async () => {
+  const { expectedPins, serializedCheckpoint } = declaredFunding();
+  for (const mode of ['writer', 'readOnly']) {
+    const ports = await payerRecoveryFixture(config, { countFunding: true });
+    populateHistory(config, 1);
+    for (const group of ['binding', 'digests']) {
+      assert.equal(Object.keys(expectedPins[group]).length, 4);
+      for (const field of Object.keys(expectedPins[group])) {
+        const owner = ports[mode](config);
+        try {
+          const wrong = structuredClone(expectedPins);
+          const value = wrong[group][field];
+          wrong[group][field] = field === 'origin' ? 'https://other.invalid'
+            : (value.startsWith('0') ? '1' : '0') + value.slice(1);
+          ports.trace.length = 0;
+          const { fundingCounts } = ports;
+          fundingCounts.challenge = fundingCounts.payment = fundingCounts.checkpoint = 0;
+          const original = owner.getOriginalPaymentCheckpoint(expectedPins);
+          assert.equal(JSON.stringify(original), serializedCheckpoint);
+          assert.ok([original, original.binding, original.digests, original.originalBytes].every(Object.isFrozen));
+          assert.throws(() => owner.getOriginalPaymentCheckpoint(wrong),
+            { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_MISMATCH' });
+          assert.deepEqual(fundingCounts, { challenge: 2, payment: 2, checkpoint: 2 });
+          assert.deepEqual(boundaries(ports.trace), ['BEGIN', 'COMMIT', 'BEGIN', 'ROLLBACK']);
+          if (mode === 'writer') assert.deepEqual(owner.getOriginalPaymentCheckpoint(expectedPins), original);
+          else assert.throws(() => owner.getOriginalPaymentCheckpoint(expectedPins),
+            { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_QUARANTINED' });
+        } finally { owner.close(); }
+      }
+    }
+  }
+});
+
+test('V6 rejects checkpoint drift on first open without a previous witness', async () => {
+  const { readOnly, trace } = await fixture();
+  const { serializedCheckpoint } = declaredFunding();
+  const c = JSON.parse(serializedCheckpoint);
+  const paymentRequired = declaredFunding().pair.challenge.paymentRequired;
+  paymentRequired.accepts[0].amount = '6';
+  const foreign = fundingPostPreparationInputFixture({ resourceUrl, paymentRequired }).checkpoint();
+  assert.equal(foreign.expectedPins.binding.paymentHash, c.binding.paymentHash);
+  for (const envelope of [
+    serializedCheckpoint + ' ',
+    serializedCheckpoint.replace('"version":1', '"version":1,"version":1'),
+    JSON.stringify({ ...c, version: 2 }),
+    JSON.stringify({ ...c, authorization: 'OTHER' }),
+    JSON.stringify({ ...c, unexpected: true }),
+    JSON.stringify({ ...c, binding: { ...c.binding, paymentHash: 'f'.repeat(64) } }),
+    JSON.stringify({ ...c, binding: { ...c.binding, origin: 'https://other.invalid' } }),
+    JSON.stringify({ ...c, originalBytes: { ...c.originalBytes, requestBody: 'YQ==' } }),
+    ...Object.keys(c.digests).map(key => JSON.stringify({ ...c, digests: { ...c.digests, [key]: '1'.repeat(64) } })),
+    foreign.serializedCheckpoint,
+  ]) {
+    const { rows } = populateHistory(config, 0);
+    rows.original_payment_checkpoint[0].envelope = envelope;
+    trace.length = 0;
+    assert.throws(() => readOnly(config), corrupt);
+    assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
+    assert.equal(trace.at(-1), 'close');
+  }
+});
+
+test('stored and caller-supplied challenges retain separate validation boundaries', async () => {
+  const { store, readOnly, fundingCounts } = await payerRecoveryFixture(config, { countFunding: true });
+  const { pair } = declaredFunding();
+  const mismatch = structuredClone(pair);
+  mismatch.challenge.paymentRequired.error = 'different challenge';
+  assert.throws(() => store.captureZenonFundingPostV1PayerRecoveryPair(mismatch, resourceUrl),
+    { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT' });
+  const captured = store.captureZenonFundingPostV1PayerRecoveryPair(pair, resourceUrl);
+  const digest = (domain, text) => 'sha256:' + createHash('sha256')
+    .update('zenon-x402:payer-recovery-' + domain + '-v1\0').update(text).digest('hex');
+  for (const change of ['noncanonical', 'different terms', 'different resource']) {
+    const { rows } = populateHistory(config, 0);
+    const row = rows.payer_recovery_state[0];
+    const { checksum, ...state } = JSON.parse(row.envelope);
+    assert.equal(digest('envelope', canonicalJson(state)), checksum);
+    const required = structuredClone(captured.paymentRequired);
+    if (change === 'different terms') required.accepts[0].amount = '6';
+    if (change === 'different resource') required.resource.url += '/other';
+    const text = JSON.stringify(required) + (change === 'noncanonical' ? ' ' : '');
+    state.challengeHeader = Buffer.from(text).toString('base64');
+    row.challenge_digest = digest('challenge', state.challengeHeader);
+    row.envelope = canonicalJson({ ...state, checksum: digest('envelope', canonicalJson(state)) });
+    fundingCounts.challenge = fundingCounts.payment = fundingCounts.checkpoint = 0;
+    assert.throws(() => readOnly(config), corrupt);
+    // Even with updated row checksums the pair must fail before the checkpoint.
+    assert.deepEqual(fundingCounts, { challenge: 1, payment: Number(change === 'different terms'), checkpoint: 0 });
+  }
 });
 
 test('V6 continuity follows only committed funding changes and keeps the same checkpoint on reopen', async () => {
