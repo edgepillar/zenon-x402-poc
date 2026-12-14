@@ -104,6 +104,10 @@ MAX_ZENON_AMOUNT = (1 << 255) - 1  # src/x402-wire.js
 # batch includes 50 originals, one replay and the three later refusal probes.
 BUYER_SERVICE_BATCH_SIZE = 50
 BUYER_SERVICE_PAUSE_MS = 1050
+# The read-only history owner waits one window plus one millisecond after
+# 64 starts. It uses the same outer deadline, outside the funding window.
+HISTORY_PAUSE_MS = 1001
+HISTORY_LINE_BYTES = 262144
 BUYER_SERVICE_PAUSE_SECONDS = BUYER_SERVICE_PAUSE_MS / 1000
 FUNDING_SUBMIT_INDEX = 2
 SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
@@ -1283,6 +1287,52 @@ def receipt_reply(template, code):
     return template.replace(EXECUTION_RECEIPT_TEMPLATE, code)
 
 
+def recorded_history_plan(data, commands):
+    """Project only the original calls from the pinned transcript. The Node
+    preflight still validates all command inputs and verifies their proofs.
+    """
+    original = json.loads(data["recoveryProfile"], object_pairs_hook=unique_json_members)
+    reply = json.loads(data["recoveryReply"], object_pairs_hook=unique_json_members)
+    require(canonical_line(reply) == data["recoveryReply"])
+    shared = {name: original[name] for name in ("selection", "payerOptions", "backendOptions")}
+    grant = shared["selection"]["selectedGrantId"]
+    require(shared["selection"] == json.loads(commands[FIRST_SERVICE_REPLY - 1])["input"]
+            and reply["grantId"] == grant and reply["requestId"] == original["requestKey"]["requestId"])
+    single_base = dict(recoveryInspectionVersion=1, **shared)
+    base_bytes = len(canonical_line(single_base)) - 1
+    requests, templates, seen = [], [], set()
+    for line in commands[FIRST_SERVICE_REPLY:FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS]:
+        command = json.loads(line)
+        call = command["input"]
+        request_id, proof = call["requestId"], call["authorizationHeader"]
+        require(command["operation"] == "submitService" and call["grantId"] == grant
+                and type(request_id) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", request_id)
+                and request_id not in seen and type(proof) is str and proof.startswith("ServiceCredit ")
+                and 14 < len(proof.encode()) <= 1024 and not any(c in proof for c in "\r\n\0"))
+        seen.add(request_id)
+        key = dict(grantId=grant, requestId=request_id)
+        fields = dict(requestKey=key, authorizationHeader=proof)
+        # The merged object joins both parts with a comma in place of two
+        # braces. Avoid encoding the same payment checkpoint 100 times.
+        require(base_bytes + len(canonical_line(fields)) - 2 <= CAPS["recoveryProfile"])
+        if not requests:
+            require(canonical_line({**single_base, **fields})[:-1] == data["recoveryProfile"])
+        requests.append(dict(requestId=request_id, authorizationHeader=proof))
+        row = canonical_line({**reply, "requestId": request_id})[:-1]
+        require(row.count(EXECUTION_RECEIPT_TEMPLATE) == 2 and len(row) < CAPS["recoveryReply"])
+        templates.append(row)
+    profile = canonical_line(dict(recordedHistoryVersion=1, **shared, requests=requests))
+    # Each substituted receipt is exactly as long as the placeholder.
+    require(len(requests) == DISTINCT_SERVICE_REQUESTS and len(profile) - 1 <= HISTORY_LINE_BYTES
+            and sum(map(len, templates)) + len(templates) + 1 <= HISTORY_LINE_BYTES)
+    return profile, templates
+
+
+def recorded_history_reply(templates, receipts):
+    require(len(templates) == len(receipts) == len(set(receipts)) == DISTINCT_SERVICE_REQUESTS)
+    return b"[" + b",".join(receipt_reply(t, c) for t, c in zip(templates, receipts, strict=True)) + b"]\n"
+
+
 def require_buyer_receipt_templates(replies):
     require(len(replies) == BUYER_REPLY_FRAMES
             and all(line.count(EXECUTION_RECEIPT_TEMPLATE) == 2 for line in replies[FIRST_SERVICE_REPLY:]))
@@ -1453,7 +1503,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     require(time.monotonic() < deadline)
     journal = name == "provider-journal"
     offer_refusal = name == "offer-refusal"
-    require(not journal or credential is None and not commands and peer is None)
+    require((credential is None) == (journal or name == "recovery"))
+    require(credential is not None or not commands and peer is None and len(expected) == 1)
     require(not offer_refusal or credential == b"" and not commands and not expected and peer is None)
     refusal = name == "handoff-refusal"
     if refusal:
@@ -1515,11 +1566,14 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         require(all(3 <= fd <= 1023 and stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in child_ends))
         args = [str(node), PROVIDER_ENTRY if journal else ENTRY]
         if credential is None:
-            args += ["--initialize-journal-fd" if journal else "--recorded-result-fd", str(profile_fd), "--output-fd", str(output_write)]
+            args += ["--initialize-journal-fd" if journal else "--recorded-history-fd", str(profile_fd), "--output-fd", str(output_write)]
         else:
             args += ["--profile-fd", str(profile_fd), "--key-fd", str(key_fd),
                      "--input-fd", str(command_read), "--output-fd", str(output_write)]
-        args += ["--bootstrap-ms", str(remaining_bootstrap_ms(bootstrap_ms, deadline))]
+        allowance = remaining_bootstrap_ms(bootstrap_ms, deadline)
+        if name == "recovery":
+            require(allowance > HISTORY_PAUSE_MS)
+        args += ["--bootstrap-ms", str(allowance)]
         launch_start = begin_launch(report, deadline)
         child = subprocess.Popen(args, cwd=repo, env=environment, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
@@ -1587,7 +1641,9 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                         extra_ms = BUYER_SERVICE_PAUSE_MS if pause_before is not None else 0
                         report["fundingWindowRefused"] = not funding_window_covers_budget(
                             funding_window, now_ms, funding_budget_ms, extra_ms)
-                        report["fundingBudgetRefused"] = not funding_budget_fits(deadline, funding_budget_ms + extra_ms)
+                        recovery_ms = HISTORY_PAUSE_MS if pause_before is not None else 0
+                        report["fundingBudgetRefused"] = not funding_budget_fits(
+                            deadline, funding_budget_ms + extra_ms + recovery_ms)
                         require(not report["fundingWindowRefused"] and not report["fundingBudgetRefused"])
                     if peer is not None and writer is command_writer and FUNDING_SUBMIT_INDEX < command_index < len(expected):
                         require(output_read in selector.get_map() and child.poll() is None)
@@ -1828,7 +1884,9 @@ def validate_manifest(manifest):
     require(set(manifest) == keys and type(manifest["version"]) is int
             and manifest["version"] == (REFUSAL_MANIFEST_VERSION if refusal else MANIFEST_VERSION))
     require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
-    require(type(manifest["totalMs"]) is int and BUYER_SERVICE_PAUSE_MS < manifest["totalMs"] <= 120000)
+    require(refusal or manifest["bootstrapMs"] > HISTORY_PAUSE_MS)
+    minimum = BUYER_SERVICE_PAUSE_MS + (0 if refusal else HISTORY_PAUSE_MS)
+    require(type(manifest["totalMs"]) is int and minimum < manifest["totalMs"] <= 120000)
     node = manifest["node"]
     require(type(node) is dict and set(node) == {"path", "bytes", "sha256"}
             and type(node["path"]) is str and "\0" not in node["path"])
@@ -2002,7 +2060,8 @@ def main(mark_stage=lambda _stage: None):
     observer_budget_ms = 0
     if retained_funding:
         _, observer_budget_ms = read_retained_funding_spv_fixture(data[SPV_FIXTURE])
-    reserved_ms = funding_and_pause_ms + observer_budget_ms
+    recovery_pause_ms = 0 if refusal else HISTORY_PAUSE_MS
+    reserved_ms = funding_and_pause_ms + observer_budget_ms + recovery_pause_ms
     require(manifest["totalMs"] > reserved_ms)
     terms = read_fixture_purchase_terms(run_profile)
     funding_window = read_fixture_funding_window(terms, provider_profile, data["observerPreparation"])
@@ -2012,6 +2071,8 @@ def main(mark_stage=lambda _stage: None):
     require(funding_window_covers_budget(funding_window, earliest_ms, funding_budget_ms + observer_budget_ms,
                                          BUYER_SERVICE_PAUSE_MS))
     commands, expected = capture_buyer_transcript(data, run_profile.get("limits"))
+    if not refusal:
+        history_profile, history_templates = recorded_history_plan(data, commands)
     preflight_data = {key: value for key, value in data.items() if key != SPV_FIXTURE}
     payload = encode_preflight_payload(preflight_data)
     probes, maximum_probe_bytes = prepare_probe_inputs(data, manifest["totalMs"])
@@ -2068,7 +2129,7 @@ def main(mark_stage=lambda _stage: None):
         mark_stage("FUNDING_WINDOW")
         require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000,
                                              funding_budget_ms + observer_budget_ms, BUYER_SERVICE_PAUSE_MS)
-                and funding_budget_fits(deadline, funding_and_pause_ms + observer_budget_ms))
+                and funding_budget_fits(deadline, funding_and_pause_ms + observer_budget_ms + recovery_pause_ms))
 
     def admit_startup(stage):
         # Source reads, evidence writes and peer startup consume the same budget.
@@ -2162,7 +2223,7 @@ def main(mark_stage=lambda _stage: None):
         verify_sources(repo, manifest["sourcePins"])
         require(binary_pin(node) == expected_node)
         admit_startup("RETAINED_FUNDING")
-        spv_deadline = deadline - funding_and_pause_ms / 1000
+        spv_deadline = deadline - (funding_and_pause_ms + recovery_pause_ms) / 1000
         spv_observation["fundingSpvObservation"] = observe_retained_funding(
             node, repo, outdir, original, data, spv_deadline, environment)
         # Only a matching receipt releases the observer reservation.
@@ -2333,9 +2394,13 @@ def main(mark_stage=lambda _stage: None):
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
     require(recovery_file_identities(recovery_files) == selected_files)
-    recovery = exchange(node, repo, outdir, "recovery", data["recoveryProfile"], None, [],
-                        [receipt_reply(data["recoveryReply"], receipts[0])], manifest["bootstrapMs"], deadline, environment)
-    require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False)
+    # Only after the stopped ledger confirms the ordered buyer receipts may
+    # they fill the expected result. The recovery output supplies no inputs.
+    expected_history = recorded_history_reply(history_templates, receipts)
+    recovery = exchange(node, repo, outdir, "recovery", history_profile, None, [],
+                        [expected_history], manifest["bootstrapMs"], deadline, environment)
+    require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False
+            and recovery["repliesMatched"] == 1 and recovery["commandsWritten"] == 0)
     require(recovery_file_identities(recovery_files) == selected_files)
     finish_phase("recovery", time.monotonic())
     mark_stage("LEDGER_AFTER")
@@ -2346,7 +2411,8 @@ def main(mark_stage=lambda _stage: None):
     require(matched < deadline)
     finish_phase("ledgerAfter", matched)
     mark_stage("RESULT")
-    save(outdir / "result.private.json", {"version": 30 if retained_funding else 29, **spv_observation,
+    save(outdir / "result.private.json", {"version": 32 if retained_funding else 31, **spv_observation,
+         "recoveryResultsMatched": len(history_templates), "recoveryOutputPin": pin(expected_history),
          "buyerWaitUsage": run["waitUsage"], "providerWaitUsage": provider_usage,
          "recoveryWaitUsage": recovery["waitUsage"], "recoveryFileBytes": recovery_file_bytes(selected_files),
          "runTimingUs": {**durations, "total": elapsed_us, "remaining": manifest["totalMs"] * 1000 - elapsed_us},
