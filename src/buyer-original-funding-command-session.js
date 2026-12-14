@@ -1,7 +1,10 @@
+import { Buffer } from 'node:buffer';
 import { types as utilTypes } from 'node:util';
+import { canonicalJson } from './canonical.js';
 import { createServiceCreditBoundedCloseCompletion } from './service-credit-bounded-close-completion.js';
 import { isApiCreditHandoffPaymentHashRefusal } from './api-credit-funding-grant-recovery-application.js';
 import {
+  buyerApiCreditOperatorReserve,
   captureBuyerOriginalFundingCommandLimits, captureBuyerApiCreditCommandLimits, decodeBuyerOriginalFundingCommand, decodeBuyerApiCreditCommand,
   encodeBuyerOriginalFundingCommandResult, encodeBuyerApiCreditCommandResult,
   encodeBuyerApiCreditHandoffPaymentHashRefusal,
@@ -64,11 +67,27 @@ function createSession(configuration, recovery, apiCredit = false) {
   const CHANNEL_VIEW = method(channel, 'inspect'), CHANNEL_CLOSE = method(channel, 'close');
   const completion = createServiceCreditBoundedCloseCompletion(limits.closeWaitMs);
   const ids = new Set();
+  const reserve = apiCredit && buyerApiCreditOperatorReserve(limits);
+  let inputBytes = 0, outputBytes = 0, checkpointBytes = null, shortIdsLeft = 62;
   let running = null, closing = null, executionDone = true, activeKind = null, held = false;
   let lifecycle = 'OPEN', clientLeg = 'NOT_REQUESTED', channelLeg = 'NOT_REQUESTED';
   let clientStop = null, channelStop = null, historicalClose = 'NOT_REQUESTED', closeTerminal = false;
   let commands = 0, admittedOperations = 0, outputUnknown = false, fundingUnknown = false, recoveryUnknown = false, retained = null;
   let unresolvedOperation = null;
+  function hasFundingCapacity(command) {
+    if (checkpointBytes === null) return false;
+    // The submitted pins must match the same original at handoff. Charge
+    // their encoded width without promoting candidate pins to trusted input.
+    // The handoff template includes an empty object and an empty string.
+    const handoff = reserve.handoffBytes + checkpointBytes + Buffer.byteLength(canonicalJson(command.input.expectedPins)) - 2;
+    const remaining = reserve.remainingCommands;
+    const input = handoff + reserve.serviceInputBytes + Math.max(0, remaining - shortIdsLeft);
+    // The current command ID already belongs to the input prefix. Charge
+    // its actual reply width. Close uses a fresh ID but produces no reply.
+    const output = reserve.outputBytes + command.id.length - 1 + Math.max(0, remaining - 1 - shortIdsLeft);
+    return commands + 1 + remaining <= limits.maxCommands && handoff - 1 <= limits.maxLineBytes
+      && inputBytes + input <= limits.maxInputBytes && outputBytes + output <= limits.maxOutputBytes;
+  }
   function hold() {
     held = true; lifecycle = 'HELD';
     // An interrupted client call may already have recorded an outcome. Keep
@@ -178,6 +197,17 @@ function createSession(configuration, recovery, apiCredit = false) {
         // before admission so the original intake reply remains observable.
         if (fundingSubmitted && (command.operation === 'prepare' || command.operation === 'commit'
             || command.operation === 'submitFunding')) fail('funding_already_submitted');
+        if (reserve && !fundingSubmitted) {
+          // A read can buffer later commands. Count only the decoded prefix
+          // and its LF so pipelined handoff/service bytes are never doubled.
+          inputBytes += Buffer.byteLength(line) + 1;
+          if (command.id.length === 1) shortIdsLeft--;
+          if (command.operation === 'submitFunding' && !hasFundingCapacity(command)) {
+            // No submit or write has started. Keep the last reply and its
+            // known callback state, and hold the committed original.
+            hold(); break;
+          }
+        }
         if (command.operation === 'submitFunding') fundingSubmitted = true;
         ids.add(command.id); commands++;
         if (command.operation === 'close') { activeKind = null; break; }
@@ -198,6 +228,13 @@ function createSession(configuration, recovery, apiCredit = false) {
         }
         const resultLine = paymentHashRefused ? encodeBuyerApiCreditHandoffPaymentHashRefusal(command, limits.maxLineBytes)
           : ENCODE(command, result, limits.maxLineBytes);
+        if (reserve && !fundingSubmitted) {
+          outputBytes += Buffer.byteLength(resultLine);
+          if (command.operation === 'prepare') {
+            const checkpoint = data(data(result, 'packet'), 'serializedCheckpoint');
+            checkpointBytes = Buffer.byteLength(canonicalJson(checkpoint)) - 2;
+          }
+        }
         // Keep the validated operation outcome even if the output callback
         // rejects or close interrupts it. Still attempt the one original reply.
         fundingUnknown ||= command.operation === 'submitFunding' && !knownIntakeOutcome(result);

@@ -378,12 +378,22 @@ with the generic one-byte result code, this requires 14,140 extra output
 bytes. The buyer selects this rule from the validated purchase. Other
 cost policies keep the generic result-code bound.
 
-These are necessary lower bounds. They omit unknown payment bytes, pin
-values and other fields of the final funding exchanges. Longer IDs and
-higher cost ceilings can increase the totals. Check the [full channel
-plan](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#size-the-full-buyer-channel-before-collecting-service-proofs)
-when the four exchanges are available. Limits, defaults and runtime
-refusals remain unchanged.
+The initial check omits unknown payment bytes and pin values. Before
+calling `submitOriginalFunding`, the [command session](../src/buyer-original-funding-command-session.js)
+checks the remaining capacity again. It counts input through the current
+command, replies already written and any inspections. Bytes buffered
+for later commands are counted only when consumed. The buyer reserves
+room for the BOUND reply including its transaction hash, handoff with
+the escaped checkpoint and independent pins, 100 requests, replay and
+close. Only numeric sizes pass from the operator to the session. The
+generic command and recovery modes keep their own limits.
+
+If the remaining capacity is insufficient, the session stops before
+submission and stays HELD. It keeps the last reply and does not undo the
+local commit, free the spending reservation or retry. A successful check
+still gives only a lower bound. Longer IDs and higher cost ceilings can
+increase the totals. Check the [full channel plan](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#size-the-full-buyer-channel-before-collecting-service-proofs)
+when the four exchanges are available.
 
 The [current memory checks](../qualification/operator-command-byte-budget.behavior.mjs)
 exercise both sides of the limits, including an issued output shortfall

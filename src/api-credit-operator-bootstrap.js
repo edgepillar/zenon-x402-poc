@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { ISSUED_RECEIPT_COST_POLICY } from './service-credit-execution-receipt.js';
 import { canonicalJson } from './canonical.js';
-import { captureBuyerApiCreditCommandLimits, encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from './buyer-original-funding-command.js';
+import { captureBuyerApiCreditOperatorCommandLimits, encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from './buyer-original-funding-command.js';
 import { captureSdk105ApiCreditProductOperatorData, captureSdk105ApiCreditProductSelection, captureSdk105NonDpApiCreditProductOperatorData, captureSdk105NonDpApiCreditProductSelection } from './zenon/sdk105-api-credit-product-profile.js';
 
 const F = Object.freeze, DESC = Object.getOwnPropertyDescriptor, OWN = Object.hasOwn, PREPARED = new WeakMap();
@@ -28,7 +28,7 @@ function freezeJson(value, depth = 0, budget = { nodes: 4096 }) {
  * a purchase selection the result code can be as short as one byte. */
 export function captureApiCreditOperatorCommandByteFloor(paymentRequiredHeader, serviceResourceUrl) {
   if (arguments.length !== 2 || typeof paymentRequiredHeader !== 'string' || typeof serviceResourceUrl !== 'string') fail();
-  return commandByteFloor(paymentRequiredHeader, serviceResourceUrl, false);
+  return commandByteFloor(paymentRequiredHeader, serviceByteFloor(serviceResourceUrl, false));
 }
 
 const GRANT_ID_WIDTH_SAMPLE = 'grant_' + '0'.repeat(64);
@@ -75,8 +75,10 @@ export function projectApiCreditAuthorizationBytes(grantId, requestId, maxCostUn
   return 'ServiceCredit '.length + width(proofBytes);
 }
 
-function commandByteFloor(paymentRequiredHeader, serviceResourceUrl, issuedReceipts) {
-  const funding = captureApiCreditFundingFrameByteFloor(paymentRequiredHeader);
+const ONE_BYTE_IDS = 62;
+const DISTINCT_REQUESTS = 100;
+
+function serviceByteFloor(serviceResourceUrl, issuedReceipts) {
   const grantId = GRANT_ID_WIDTH_SAMPLE;
   const closeInput = bytes(encodeBuyerApiCreditCommand(command('close', {})));
   const resultCode = issuedReceipts ? 'sha256:' + '0'.repeat(64) : 'a';
@@ -98,17 +100,36 @@ function commandByteFloor(paymentRequiredHeader, serviceResourceUrl, issuedRecei
   // Both ID grammars start with an ASCII letter or digit. Only 62 IDs
   // can fit in one byte in each namespace. Replay reuses its request ID
   // but needs a fresh command ID, and close consumes only an input ID.
-  const oneByteIds = 62;
   const short = serviceBytes('a', false), longer = serviceBytes('aa', false), replay = serviceBytes('a', true);
-  const serviceTotal = direction => oneByteIds * short[direction]
-    + (100 - oneByteIds) * longer[direction] + replay[direction];
-  const replies = funding.commands + 100 + 1;
-  const minimumCommands = replies + 1;
+  const serviceTotal = direction => ONE_BYTE_IDS * short[direction]
+    + (DISTINCT_REQUESTS - ONE_BYTE_IDS) * longer[direction] + replay[direction];
+  // These totals still use one-byte command IDs. The number available
+  // depends on the prefix already consumed by the session.
+  return F({ commands: DISTINCT_REQUESTS + 2, input: serviceTotal('input') + closeInput, output: serviceTotal('output'),
+    line: Math.max(longer.input, longer.output, closeInput) - 1 });
+}
+
+function commandByteFloor(paymentRequiredHeader, service) {
+  const funding = captureApiCreditFundingFrameByteFloor(paymentRequiredHeader);
+  const minimumCommands = funding.commands + service.commands;
   return F({ version: 1, minimumCommands,
-    minimumLineBytes: Math.max(funding.minimumLineBytes, longer.input - 1, longer.output - 1, closeInput - 1),
-    minimumInputBytes: funding.minimumInputBytes + serviceTotal('input') + closeInput + (minimumCommands - oneByteIds),
-    minimumOutputBytes: funding.minimumOutputBytes + serviceTotal('output') + (replies - oneByteIds),
-    distinctServiceRequests: 100, exactReplays: 1, lowerBoundOnly: true });
+    minimumLineBytes: Math.max(funding.minimumLineBytes, service.line),
+    minimumInputBytes: funding.minimumInputBytes + service.input + (minimumCommands - ONE_BYTE_IDS),
+    minimumOutputBytes: funding.minimumOutputBytes + service.output + (minimumCommands - 1 - ONE_BYTE_IDS),
+    distinctServiceRequests: DISTINCT_REQUESTS, exactReplays: 1, lowerBoundOnly: true });
+}
+
+// Only numeric sizes cross into the command owner. Leave the escaped
+// checkpoint and independent pins for the actual pre-submission check.
+function fundingReserve(paymentRequiredHeader, resourceUrl, service) {
+  const handoff = command('handoff', { originalPayment: { resourceUrl, serializedCheckpoint: '', expectedPins: {} },
+    selectedGrantId: GRANT_ID_WIDTH_SAMPLE, paymentRequiredHeader });
+  const bound = F({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND', transactionHash: '0'.repeat(64) });
+  const restored = F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' });
+  return F({ remainingCommands: service.commands + 1, serviceInputBytes: service.input,
+    handoffBytes: bytes(encodeBuyerApiCreditCommand(handoff)),
+    outputBytes: service.output + bytes(encodeBuyerApiCreditCommandResult(handoff, restored))
+      + bytes(encodeBuyerApiCreditCommandResult(command('submitFunding', { expectedPins: {} }), bound)) });
 }
 
 /** Canonical non-secret operator DATA, completely admitted before reading the
@@ -147,9 +168,11 @@ function decodeBootstrap(text, nonDp) {
       configuration: { storeOptions: config.storeOptions, fundingOptions: { ...funding, fundingTransportOptions: { ...fundingTransport, ca } },
         serviceOptions: { ...service, transportOptions: { ...serviceTransport, ca } } }, spendingFile: c.spendingFile, spending: c.spending,
       ...(local ? { localReadOptions: F({ port: loopback.port, ca }) } : {}) });
-    const limits = captureBuyerApiCreditCommandLimits(c.limits);
-    const floor = commandByteFloor(c.paymentRequiredHeader, admitted.profile.serviceResourceUrl,
+    const serviceFloor = serviceByteFloor(admitted.profile.serviceResourceUrl,
       admitted.profile.purchase.costPolicyId === ISSUED_RECEIPT_COST_POLICY);
+    const floor = commandByteFloor(c.paymentRequiredHeader, serviceFloor);
+    const limits = captureBuyerApiCreditOperatorCommandLimits(c.limits,
+      fundingReserve(c.paymentRequiredHeader, admitted.profile.fundingResourceUrl, serviceFloor));
     if (limits.maxCommands < floor.minimumCommands || limits.maxLineBytes < floor.minimumLineBytes
         || limits.maxInputBytes < floor.minimumInputBytes || limits.maxOutputBytes < floor.minimumOutputBytes) fail();
     const state = { admitted, header: c.paymentRequiredHeader, purchaseExpectationJson: c.purchaseExpectationJson, consumed: false, released: false, nonDp, local };

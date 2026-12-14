@@ -2493,8 +2493,8 @@
     },
     {
       "path": "src/api-credit-operator-bootstrap.js",
-      "bytes": 13357,
-      "sha256": "b3d87c9970c21fef3e69ec79008d59aa38088075167425a7446383ba30fd7290",
+      "bytes": 14843,
+      "sha256": "257deb9bc8d335ee8d5eeb7f0dc14b4ca4e2f45ebc1f4233fdff348cb5a7b2e1",
       "format": "module"
     },
     {
@@ -2619,14 +2619,14 @@
     },
     {
       "path": "src/buyer-original-funding-command-session.js",
-      "bytes": 17549,
-      "sha256": "62418ff3f4fa636727110b2607dd9f58bc5fae9e615e34549806c12f5cb7ab76",
+      "bytes": 19790,
+      "sha256": "183c3338e7d89d74528f1e29e019189e34ff15279228edc0b946ac81145bf19b",
       "format": "module"
     },
     {
       "path": "src/buyer-original-funding-command.js",
-      "bytes": 16782,
-      "sha256": "1ebe1f210d71f969ea88301d219b642ef352a194ab6ad182a0ba5a3351372810",
+      "bytes": 17650,
+      "sha256": "94d44aefef1de9dab240375513a46b60c7215f6cdbbc35cd628a4645fe05442c",
       "format": "module"
     },
     {
