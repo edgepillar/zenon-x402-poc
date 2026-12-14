@@ -156,6 +156,22 @@ check('fixture-grant-prediction-requires-the-exact-original-query-and-space-for-
     /FIXTURE_PROVIDER_STATE_CAPACITY/u);
 });
 
+check('fresh-provider-refuses-impossible-receipt-storage-without-blocking-recovery', async () => {
+  const input = await fixture();
+  const raw = JSON.parse(input.providerProfile);
+  const decode = () => decodeIssuedProviderOperatorBootstrap(canonicalJson(raw));
+  raw.serviceStore.maxStateBytes = 65536;
+  assert.throws(decode, { code: 'ISSUED_PROVIDER_STATE_CAPACITY' });
+  assert.throws(() => capture({ ...input, providerProfile: canonicalJson(raw) }), { stage: 'PROVIDER_STATE_CAPACITY' });
+  raw.recovery = { boundRowDigest: 'sha256:' + 'b'.repeat(64), outcomeRecordDigest: 'sha256:' + 'c'.repeat(64) };
+  for (const mode of ['RECORDED', 'JOURNAL', 'WITNESSED']) {
+    raw.applicationMode = mode;
+    if (mode === 'WITNESSED') raw.witness = { directory: '/synthetic/provider/witness',
+      expectedDevice: '1', mode: 'READ_EXISTING' };
+    assert.equal(decode().applicationMode, mode);
+  }
+});
+
 check('fresh-provider-bootstrap-checks-funding-and-lookup-limits-before-tls', async () => {
   const { providerProfile, commands } = await fixture();
   const raw = JSON.parse(providerProfile);
