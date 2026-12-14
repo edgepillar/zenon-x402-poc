@@ -426,7 +426,8 @@ check('operator-byte-budget-spare-command-and-generic-session-both-preserve-prep
 
 // Measure the actual LF-terminated replies in a separate, roomy session.
 // Long IDs and an inspection use the headroom left by the bootstrap floor.
-async function serviceBoundary({ issued = true, nonDp = false, maxOutputBytes = 1048576 } = {}) {
+async function serviceBoundary({ issued = true, nonDp = false, maxOutputBytes = 1048576,
+ repeatOperation = 'replayService' } = {}) {
  const purchase = purchaseExpectationFixture(issued ? p => { p.offer.costPolicyId = 'execution-receipt-unit-v1'; } : null);
  let executions = 0;
  const r = recordedResultFixture({ purchase, providerHistory, nonDp, requestBudget: 100,
@@ -438,12 +439,17 @@ async function serviceBoundary({ issued = true, nonDp = false, maxOutputBytes = 
   d.purchaseExpectationJson = purchase.purchaseExpectationJson;
   d.limits = { maxCommands: 107, maxLineBytes: 16384, maxInputBytes: 1048576, maxOutputBytes };
   selection = boundarySelection(d, nonDp);
+  let submissions = 0, lookups = 0;
+  h.root = F({ ...r.root,
+   submitOriginal(input) { submissions++; return r.root.submitOriginal(input); },
+   replayOriginal(input) { lookups++; return r.root.replayOriginal(input); },
+  });
   const owner = await h.open(undefined, selection.limits);
   const outcome = await h.startFunding(() => {
    const request = i => r.request('r'.repeat(110) + i);
    const commands = [{ version: 1, id: 'view', operation: 'inspect', input: {} }];
    for (let i = 0; i < 100; i++) commands.push({ version: 1, id: 'service.' + i, operation: 'submitService', input: request(i) });
-   commands.push({ version: 1, id: 'replay', operation: 'replayService', input: request(0) },
+   commands.push({ version: 1, id: 'replay', operation: repeatOperation, input: request(0) },
     { version: 1, id: 'end', operation: 'close', input: {} });
    h.input.write(commands.map(c => encode(c, selection.limits.maxLineBytes)).join(''));
   });
@@ -452,6 +458,8 @@ async function serviceBoundary({ issued = true, nonDp = false, maxOutputBytes = 
   assert.deepEqual([h.counts.funding, h.counts.grants, r.submissions, r.reserves, r.begins, r.completes], [1, 1, spent, spent, spent, spent]);
   assert.equal(last.line, canonicalJson(h.replies.at(-1)) + '\n');
   const sizes = h.replies.map(v => Buffer.byteLength(canonicalJson(v)) + 1);
+  assert.equal(submissions, spent);
+  assert.equal(lookups, outcome.status === 'CLOSED' ? 1 : 0);
   return { status: outcome.status, view, last, spent, reads: r.reads, replies: sizes.length,
    bytes: sizes.reduce((sum, n) => sum + n, 0), replayBytes: sizes.at(-1) };
  } finally { selection?.release(); await r.cleanup(); }
@@ -493,6 +501,87 @@ check('operator-byte-budget-keeps-the-one-byte-result-floor-for-other-policies',
  stoppedBefore(await serviceBoundary({ issued: false, maxOutputBytes: hundred - 1 }), 99, 'service.98');
  stoppedBefore(await serviceBoundary({ issued: false, maxOutputBytes: hundred }), 100, 'service.99');
 });
+
+check('operator-repeat-after-100-debits-checks-the-reply-budget-before-history', async () => {
+ const options = { nonDp: true, repeatOperation: 'submitService' };
+ const full = await serviceBoundary(options);
+ const exact = await serviceBoundary({ ...options, maxOutputBytes: full.bytes });
+ const short = await serviceBoundary({ ...options, maxOutputBytes: full.bytes - 1 });
+ assert.equal(exact.status, 'CLOSED');
+ assert.equal(exact.spent, 100);
+ assert.equal(exact.last.operation, 'submitService');
+ assert.equal(JSON.parse(exact.last.line).result.replayed, true);
+ stoppedBefore(short, 100, 'service.99');
+ assert.equal(short.reads + 1, exact.reads);
+});
+
+// Use the operator's actual session and recorded application. Count calls
+// above the application cache as well as reservations in the reference model.
+async function repeatService(mode) {
+ const r = recordedResultFixture(), h = r.h;
+ const selected = decode(canonicalJson({ ...operators.publicData(), limits: {} }));
+ const calls = [];
+ try {
+  const client = { ...r.root };
+  client.submitOriginal = F(async input => {
+   calls.push('submit');
+   const result = await r.root.submitOriginal(input);
+   return mode === 'void' ? undefined : result;
+  });
+  client.replayOriginal = F(async input => {
+   calls.push('history');
+   if (mode === 'gap') r.onRead = () => null;
+   const result = await r.root.replayOriginal(input);
+   if (mode === 'fresh') return F({ ...result, replayed: false, newDispatchRequested: true });
+   if (mode === 'changed-receipt') return F({ ...result, resultCode: 'other',
+    responseJson: '{"ok":true,"resultCode":"other"}' });
+   return result;
+  });
+  if (mode === 'missing') delete client.replayOriginal;
+  if (mode === 'alias') client.replayOriginal = client.submitOriginal;
+  h.root = F(client);
+  const owner = await h.open(undefined, selected.limits);
+  const outcome = await h.startFunding(() => {
+   const first = r.request('original');
+   const next = mode === 'changed-input' ? r.request('original', { maxCostUnits: 2 }) : { ...first };
+   if (mode === 'wrong-header') next.authorizationHeader = r.request('other').authorizationHeader;
+   const commands = [{ version: 1, id: 'first', operation: 'submitService', input: first },
+    { version: 1, id: 'again', operation: mode === 'changed-receipt' ? 'replayService' : 'submitService', input: next },
+    { version: 1, id: 'stop', operation: 'close', input: {} }];
+   h.input.write(commands.map(command => encode(command)).join(''));
+  });
+  assert.deepEqual([h.counts.funding, h.counts.grants, r.submissions, r.reserves, r.begins, r.completes],
+   [1, 1, 1, 1, 1, 1]);
+  assert.equal(h.model.getGrant(h.grant.grantId).consumedUnits, 1);
+  const lookup = ['repeat', 'fresh', 'changed-receipt', 'gap', 'wrong-header'].includes(mode);
+  assert.deepEqual(calls, lookup ? ['submit', 'history'] : ['submit']);
+  assert.equal(r.reads, lookup && mode !== 'wrong-header' ? 3 : 2);
+  if (mode === 'repeat') {
+   assert.equal(outcome.status, 'CLOSED');
+   assert.equal(h.replies.length, 6);
+   const last = h.replies.at(-1);
+   assert.equal(last.operation, 'submitService');
+   assert.equal(last.id, 'again');
+   assert.deepEqual(last.result, { ...h.replies[4].result, replayed: true, newDispatchRequested: false });
+  } else {
+   assert.equal(outcome.status, mode === 'gap' ? 'CLOSE_UNKNOWN' : 'OUTCOME_UNKNOWN');
+   assert.equal(outcome.sessionHeld, true);
+   assert.equal(h.replies.length, mode === 'void' ? 4 : 5);
+   assert.equal(owner.retainedResult().operation, mode === 'void' ? 'handoff' : 'submitService');
+   assert.equal(owner.retainedResult().line, canonicalJson(h.replies.at(-1)) + '\n');
+  }
+ } finally { selected.release(); await r.cleanup(); }
+}
+check('operator-repeat-submit-uses-history-with-the-new-command-id', () => repeatService('repeat'));
+check('operator-repeat-refuses-a-missing-or-aliased-history-method', async () => {
+ for (const mode of ['missing', 'alias']) await repeatService(mode);
+});
+check('operator-repeat-rejects-changed-original-before-client-entry', () => repeatService('changed-input'));
+check('operator-repeat-checks-the-current-header-before-reading-history', () => repeatService('wrong-header'));
+check('operator-repeat-with-lost-history-never-returns-the-earlier-reply', () => repeatService('gap'));
+check('operator-repeat-refuses-a-fresh-dispatch-receipt', () => repeatService('fresh'));
+check('operator-explicit-replay-refuses-a-different-recorded-result', () => repeatService('changed-receipt'));
+check('operator-void-service-result-stops-the-next-command', () => repeatService('void'));
 
 export const operatorCommandByteBudgetDataCases=F(checks.map(c=>F(c)));
 if(typeof process.argv[1]==='string'&&fileURLToPath(import.meta.url)===process.argv[1]){

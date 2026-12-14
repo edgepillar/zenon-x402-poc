@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { types as utilTypes } from 'node:util';
-import { canonicalJson } from './canonical.js';
+import { canonicalJson, sha256Hex } from './canonical.js';
 import { createServiceCreditBoundedCloseCompletion } from './service-credit-bounded-close-completion.js';
 import { isApiCreditHandoffPaymentHashRefusal } from './api-credit-funding-grant-recovery-application.js';
 import {
@@ -113,6 +113,9 @@ function createSession(configuration, recovery, apiCredit = false) {
   const completion = createServiceCreditBoundedCloseCompletion(limits.closeWaitMs);
   const ids = new Set();
   const reserve = apiCredit && buyerApiCreditOperatorReserve(limits);
+  // A fixed operator may receive another command ID for the same service
+  // request. Keep only digests for this run, bounded by maxCommands.
+  const recorded = reserve ? new Map() : null;
   let inputBytes = 0, outputBytes = 0, checkpointBytes = null, shortIdsLeft = 62;
   let running = null, closing = null, executionDone = true, activeKind = null, held = false;
   let lifecycle = 'OPEN', clientLeg = 'NOT_REQUESTED', channelLeg = 'NOT_REQUESTED';
@@ -154,6 +157,27 @@ function createSession(configuration, recovery, apiCredit = false) {
     const base = replay ? reserve.replayReplyBaseBytes : reserve.submitReplyBaseBytes;
     const frame = base + command.id.length + Buffer.byteLength(grantId) + Buffer.byteLength(requestId);
     return frame - 1 <= limits.maxLineBytes && outputBytes + frame <= limits.maxOutputBytes;
+  }
+  function selectService(command) {
+    if (!recorded || (command.operation !== 'submitService' && command.operation !== 'replayService')) return null;
+    const { grantId, requestId, originalRequestJson, originalBodyBase64, serviceResourceUrl } = command.input;
+    const key = sha256Hex([grantId, requestId]);
+    // The reader still checks the authorization header on every lookup.
+    // Never retain the proof or answer a replay from the session itself.
+    const original = sha256Hex([originalRequestJson, originalBodyBase64, serviceResourceUrl]);
+    const prior = recorded.get(key);
+    if (prior && prior.original !== original) fail('original_conflict');
+    return { key, original, prior };
+  }
+  function confirmService({ key, original, prior }, result) {
+    // Encoding checked the wire result and both IDs. A legacy void
+    // callback cannot establish a recorded result for a fixed operator.
+    const response = sha256Hex(data(result, 'responseJson'));
+    if (prior) {
+      if (data(result, 'replayed') !== true || prior.response !== response) fail('replay_unknown');
+    } else {
+      recorded.set(key, { original, response });
+    }
   }
   function hold() {
     held = true; lifecycle = 'HELD';
@@ -263,7 +287,9 @@ function createSession(configuration, recovery, apiCredit = false) {
         // Older clients can still submit. A replay requires a separate
         // history-only operation and may never fall back to submitOriginal.
         const replay = command.operation === 'replayService';
-        if (replay && (!REPLAY || REPLAY === operations.submitService)) fail('replay_unavailable');
+        const service = selectService(command);
+        const historyOnly = replay || (service !== null && service.prior !== undefined);
+        if (historyOnly && (!REPLAY || REPLAY === operations.submitService)) fail('replay_unavailable');
         // A fresh command ID cannot start another funding sequence. Reject
         // before admission so the original intake reply remains observable.
         if (fundingSubmitted && (command.operation === 'prepare' || command.operation === 'commit'
@@ -283,7 +309,8 @@ function createSession(configuration, recovery, apiCredit = false) {
             hold(); break;
           }
         }
-        if (reserve && (replay || command.operation === 'submitService') && !hasServiceReplyCapacity(command, replay)) {
+        // Keep the submitted operation on the wire even for a history read.
+        if (service && !hasServiceReplyCapacity(command, replay)) {
           // No service entry or history lookup. Preserve the previous reply.
           hold(); break;
         }
@@ -299,7 +326,7 @@ function createSession(configuration, recovery, apiCredit = false) {
           activeKind = 'EXECUTE'; admittedOperations++;
           unresolvedOperation = command.operation;
           try {
-            result = await native(APPLY(replay ? REPLAY : operations[command.operation], client, [command.input]));
+            result = await native(APPLY(historyOnly ? REPLAY : operations[command.operation], client, [command.input]));
           } catch (reason) {
             if (!apiCredit || command.operation !== 'handoff' || !isApiCreditHandoffPaymentHashRefusal(reason, command.input)) throw reason;
             paymentHashRefused = true;
@@ -307,6 +334,7 @@ function createSession(configuration, recovery, apiCredit = false) {
         }
         const resultLine = paymentHashRefused ? encodeBuyerApiCreditHandoffPaymentHashRefusal(command, limits.maxLineBytes)
           : ENCODE(command, result, limits.maxLineBytes);
+        if (service) confirmService(service, result);
         if (reserve) {
           outputBytes += Buffer.byteLength(resultLine);
           if (command.operation === 'prepare') {

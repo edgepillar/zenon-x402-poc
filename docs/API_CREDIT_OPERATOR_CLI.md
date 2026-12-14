@@ -435,6 +435,26 @@ or reading history. It retains the previous reply and its write status.
 Earlier debits stand. Capacity alone cannot guarantee a successful write
 or confirm delivery.
 
+### Repeating a service request in one operator session
+
+After a fixed operator observes a recorded result for a grant and request
+ID, a new command ID cannot send that request back to the submission
+method. Both a repeated `submitService` and an explicit `replayService` call
+the history reader. The reply keeps the caller's command ID and operation
+and must report `replayed: true` and `newDispatchRequested: false`.
+
+The session compares digests of the original request JSON, body and service
+URL before calling the reader. The reader checks the current authorization
+header and reads the record again. The response must match the first
+validated response. A changed original, unavailable reader, missing record
+or inconsistent reply stops the session. A void service callback cannot
+supply a recorded result to this operator.
+
+The index contains only digests and is bounded by the command limit.
+It cannot answer a read, replace the payer store or establish provider
+delivery. A new session still relies on the retained history. Generic
+command sessions keep their existing behavior.
+
 The [current memory checks](../qualification/operator-command-byte-budget.behavior.mjs)
 exercise both sides of the limits, including an issued output shortfall
 of one byte before credential acquisition. The 100-call reference session
