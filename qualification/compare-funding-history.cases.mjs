@@ -5,7 +5,7 @@ import { decodeApiCreditFundingInspectionProfile, consumeApiCreditFundingInspect
   releaseApiCreditFundingInspectionProfile } from '../src/api-credit-funding-inspection-profile.js';
 import { runApiCreditFundingSnapshotInspection } from '../src/api-credit-funding-inspection-owner.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
-import { purchasedGrantRecoveryFixture } from './purchased-grant-recovery.fixture.mjs';
+import { freeze, purchasedGrantRecoveryData, purchasedGrantRecoveryFixture } from './purchased-grant-recovery.fixture.mjs';
 
 const F = Object.freeze;
 
@@ -100,6 +100,36 @@ export async function compareFundingHistoryCases() {
     change(...values);
     refuses(values.map(canonicalJson).join('\n') + '\n');
   }
+  // Each change still describes a valid spending file. It cannot describe
+  // this purchase, even when both observations agree with the original.
+  const conflicts = [
+    { network: 'zenon:other' }, { asset: 'other.asset' }, { recipients: ['other.payee'] },
+    { maxPayment: '4' },
+  ];
+  for (const change of conflicts) {
+    mismatch(profile => Object.assign(profile.spendingFile.storageProfile.policy, change));
+  }
+  pass('a purchased history comparison requires matching spending terms and payment limit');
+
+  for (const change of conflicts) {
+    const fixture = purchasedGrantRecoveryFixture();
+    const file = fixture.d.envelope.spendingFile;
+    Object.assign(file.storageProfile.policy, change);
+    // The owner also accepts a consumed selection. Replacing only its file
+    // configuration must fail before any callback, including the first guard.
+    const profile = F({ ...fixture.profile, fileConfiguration: freeze(file) });
+    assert.throws(() => fixture.resolve(profile), TypeError);
+    assert.deepEqual([fixture.s.guardCalls, fixture.s.opens, fixture.s.reads, fixture.s.queryOpens], [0, 0, 0, 0]);
+  }
+  pass('a substituted spending file is refused before the first recovery callback');
+
+  const wider = purchasedGrantRecoveryData();
+  Object.assign(wider.envelope.spendingFile.storageProfile.policy,
+    { maxPayment: '10', maxDaily: '10', maxTotal: '10' });
+  const widerFrames = await fundingComparisonFrames('OUTCOME_UNKNOWN', { data: wider });
+  assert.deepEqual(compare(widerFrames), result);
+  pass('the original amount may equal or fall below the spending cap');
+
   mismatch((_, payer) => { payer.serializedCheckpoint += ' '; });
   mismatch((_, payer) => { payer.paymentHash = 'a'.repeat(64); });
   mismatch((_, payer) => { payer.fundingResourceUrl += '/other'; });

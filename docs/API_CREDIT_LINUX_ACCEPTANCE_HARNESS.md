@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 54 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 70 |
+| Paired payer and provider history | 73 |
 | Buyer response provenance | 71 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1200,10 +1200,13 @@ vary declared local reads. They do not establish that a physical V6 store
 returns inconsistent rows.
 
 The [paired history suite](../qualification/api-credit-recorded-funding.behavior.mjs)
-includes 13 [funding history comparisons](API_CREDIT_FUNDING_INSPECTION.md#compare-a-retained-purchase-with-both-histories)
+includes 16 [funding history comparisons](API_CREDIT_FUNDING_INSPECTION.md#compare-a-retained-purchase-with-both-histories)
 over declared snapshot and grant-query ports. These cases retain uncertain
 payer status, expired or revoked balances and absent records. Even matching
 query digests cannot override the amount in the original payment.
+The V3 cases vary the spending network, asset, payee and payment limit.
+They check that a conflicting selection reaches neither the first guard
+nor the file opener and that an exact or higher limit permits inspection.
 The purchase comparison also reconstructs the expected grant ID. The
 DP and non-DP handoff cases alter the reported activation or change
 both the requested and returned grant IDs. In either case the query
