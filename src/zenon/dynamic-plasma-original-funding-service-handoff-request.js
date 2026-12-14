@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { types as utilTypes } from 'node:util';
 import { createFundingPostOriginalPaymentCheckpointClient } from '../x402-original-payment-checkpoint-client.js';
 import { restoreOriginalPaymentCheckpoint } from '../service-credit-pilot-original-payment-checkpoint.js';
@@ -24,6 +25,19 @@ const UNREACHABLE_READER = F(function unreachableCheckpointReader() { fail(); })
  */
 export function captureOriginalFundingServiceHandoffRequest(request, retainedOriginal) {
   if (arguments.length !== 2) fail();
+  return capture(request, retainedOriginal, false);
+}
+
+// Only the single-original buyer needs these comparisons. Reuse the
+// checkpoint already restored against external pins, before any awaits.
+export function captureOriginalFundingServiceHandoffWithBinding(request, retainedOriginal) {
+  if (arguments.length !== 2 || new.target !== undefined) fail();
+  return capture(request, retainedOriginal, true);
+}
+function digest(domain, text) {
+  return 'sha256:' + createHash('sha256').update(domain).update('\0').update(text, 'utf8').digest('hex');
+}
+function capture(request, retainedOriginal, bindResults) {
   let core = null;
   try {
     const r = exact(request, ['originalPayment','selectedGrantId','paymentRequiredHeader']);
@@ -46,10 +60,21 @@ export function captureOriginalFundingServiceHandoffRequest(request, retainedOri
     core = CORE({ ...originalPayment, readOriginalPaymentCheckpoint: UNREACHABLE_READER });
     const selection = core.selection();
     core.close(); core = null;
-    return F({ originalPayment, selectedGrantId, paymentRequiredHeader: r.paymentRequiredHeader,
+    const selected = F({ originalPayment, selectedGrantId, paymentRequiredHeader: r.paymentRequiredHeader,
       requestProfile: selection.requestProfile, authority: 'NONE', transport: 'NOT_INVOKED',
       fundingAcknowledgement: 'NOT_ESTABLISHED', grantActivation: 'NOT_ESTABLISHED',
       independentDurableRetention: 'NOT_ESTABLISHED', nativeResourceCleanup: 'NOT_QUALIFIED' });
+    if (!bindResults) return selected;
+    // The V6 record commits to the encoded headers. The checkpoint pins
+    // describe decoded bytes and cannot be compared to those digests.
+    const { paymentRequirements, paymentPayload } = checkpoint.originalBytes;
+    const binding = F({
+      paymentHash: checkpoint.binding.paymentHash,
+      grantDigest: digest('zenon-x402:buyer-service-grant-v1', selectedGrantId),
+      challengeDigest: digest('zenon-x402:payer-recovery-challenge-v1', paymentRequirements),
+      paymentDigest: digest('zenon-x402:payer-recovery-payment-v1', paymentPayload),
+    });
+    return F({ selected, binding });
   } catch {
     if (core !== null) { try { core.close(); } catch {} }
     fail();

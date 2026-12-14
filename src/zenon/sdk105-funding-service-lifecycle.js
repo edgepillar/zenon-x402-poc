@@ -1,7 +1,7 @@
 import { captureSdk105OriginalFundingSpendingConfiguration, bindSdk105OriginalFundingSpending,
   bindSdk105SingleOriginalFundingSpending } from './sdk105-spending-bounded-client.js';
 import { types as utilTypes } from 'node:util';
-import { captureOriginalFundingServiceHandoffRequest } from './dynamic-plasma-original-funding-service-handoff-request.js';
+import { captureOriginalFundingServiceHandoffRequest, captureOriginalFundingServiceHandoffWithBinding } from './dynamic-plasma-original-funding-service-handoff-request.js';
 import { captureFundingPostCheckpointRoute } from '../x402-funding-post-checkpoint-route.js';
 
 const HANDOFF=captureOriginalFundingServiceHandoffRequest,ROUTE=captureFundingPostCheckpointRoute,F=Object.freeze;
@@ -58,7 +58,11 @@ function captureFundingConfiguration(configuration,nonDp) {
  */
 export function createSdk105FundingServiceLifecycle(configuration) {
   if(arguments.length!==1||!invariant())fail('configuration_rejected');
+  return fundingServiceLifecycle(configuration, false);
+}
+function fundingServiceLifecycle(configuration, bindResults) {
   const c=record(configuration,['client','walletOwner','fundingResourceUrl']),client=c.client,wallet=c.walletOwner;
+  let serviceHandoff = null;
   const url=c.fundingResourceUrl;ROUTE(url);
   const PREPARE=method(client,'prepareOriginalFunding'),COMMIT=method(client,'commitOriginalFunding');
   const SUBMIT=method(client,'submitOriginalFunding'),HANDOFF_CHILD=method(client,'handoffToService');
@@ -168,7 +172,8 @@ export function createSdk105FundingServiceLifecycle(configuration) {
     if(phase!=='FUNDING'||!bound||retained===null||handoffAttempts!==0)fail('handoff_unavailable');
     // Detached external expectations are never learned from a DB or receipt.
     // Validation refusal leaves handoff/key-close unconsumed.
-    const selected=HANDOFF(input,retained);
+    const boundInput = bindResults ? captureOriginalFundingServiceHandoffWithBinding(input, retained) : null;
+    const selected = bindResults ? boundInput.selected : HANDOFF(input, retained);
     const view=APPLY(WALLET_VIEW,wallet,[]);
     if(!signedMatches(view)||data(view,'held')!==false
         ||data(data(data(selected,'originalPayment'),'expectedPins'),'binding').paymentHash!==transaction.hash)
@@ -181,6 +186,8 @@ export function createSdk105FundingServiceLifecycle(configuration) {
       try{observe(APPLY(HANDOFF_CHILD,client,[request]),value=>{
         try{plainResult(value);
           if(closing!==null||held||!walletReceipt(true)||data(value,'phase')!=='SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED')fail('handoff_unknown');
+          // A refused or interrupted handoff must never supply a binding.
+          if (bindResults) serviceHandoff = boundInput.binding;
           phase='SERVICE';out.resolve(value);
         }catch{hold();out.reject(error('handoff_unknown'));}
       },()=>{hold();out.reject(error('handoff_unknown'));});}
@@ -205,6 +212,7 @@ export function createSdk105FundingServiceLifecycle(configuration) {
     return F({sdk105FundingServiceLifecycleVersion:1,phase,lifecycle,held,
       publicOperationActive:active!==null,preparedOriginalRetained:retained!==null,fundingBound:bound,
       handoffAttempts,closeRequested:closing!==null,walletClose:walletLeg,clientClose:clientLeg,historicalClose,
+      ...(serviceHandoff === null ? {} : { serviceHandoff }),
       wallet:APPLY(WALLET_VIEW,wallet,[]),client:APPLY(VIEW,client,[]),
       nativeResourceCleanup:'NOT_QUALIFIED',grantActivation:'NOT_ESTABLISHED',serviceDelivery:'NOT_ESTABLISHED',authority:'NONE'});
   });
@@ -266,8 +274,9 @@ export function createSingleOriginalSpendingBoundedSdk105FundingServiceLifecycle
 function spendingLifecycle(configuration, singleOriginal) {
   const c = record(configuration, ['client', 'walletOwner', 'fundingResourceUrl', 'spending']);
   const spending = captureSdk105OriginalFundingSpendingConfiguration(c.spending);
-  const lifecycle = createSdk105FundingServiceLifecycle({ client: c.client, walletOwner: c.walletOwner,
-    fundingResourceUrl: c.fundingResourceUrl });
+  if (!invariant()) fail('configuration_rejected');
+  const lifecycle = fundingServiceLifecycle({ client: c.client, walletOwner: c.walletOwner,
+    fundingResourceUrl: c.fundingResourceUrl }, singleOriginal);
   const bind = singleOriginal ? bindSdk105SingleOriginalFundingSpending : bindSdk105OriginalFundingSpending;
   return bind(lifecycle, c.fundingResourceUrl, spending);
 }

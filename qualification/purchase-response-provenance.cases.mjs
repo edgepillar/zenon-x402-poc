@@ -1,3 +1,4 @@
+import { checkHandoffResponses } from './handoff-response-provenance.cases.mjs';
 import assert from 'node:assert/strict';
 import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
 import { validateApiCreditRecordedResponseBinding } from '../src/api-credit-recorded-service-result.js';
@@ -59,12 +60,15 @@ async function mismatch(dispatch, { replay, second }) {
 }
 
 export function checkPurchaseResponses(check) {
+  checkHandoffResponses(check);
   for (const replay of [false, true]) {
     const mode = replay ? 'rebound-replay' : 'readback';
     check('purchase-response-rejects-other-challenge-on-first-' + mode, () =>
       mismatch({ challengeHeader: 'other.declared.challenge' }, { replay, second: false }));
     check('purchase-response-rejects-other-capacity-on-first-' + mode, () =>
       mismatch({ maxRequests: replay ? 127 : 129 }, { replay, second: false }));
+    check('purchase-response-rejects-other-payment-header-on-first-' + mode, () =>
+      mismatch({ paymentHeader: 'other.declared.payment' }, { replay, second: false }));
     check('purchase-response-rejects-payment-drift-across-requests-on-' + mode, () =>
       mismatch({ paymentHeader: 'other.declared.payment' }, { replay, second: true }));
     check('purchase-response-rejects-revision-drift-across-requests-on-' + mode, () =>
