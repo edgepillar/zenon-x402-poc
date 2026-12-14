@@ -14,13 +14,16 @@ function fail(){throw new TypeError('API_CREDIT_RECORDED_RESULT_INSPECTION');}
 function record(v){if(v===null||typeof v!=='object'||types.isProxy(v)||!Object.isFrozen(v)||Object.getPrototypeOf(v)!==Object.prototype)fail();return v;}
 function data(v,key){record(v);const d=D(v,key);if(!d?.enumerable||!OWN(d,'value'))fail();return d.value;}
 function exact(v,names){record(v);if(Reflect.ownKeys(v).length!==names.length)fail();const out={};for(const k of names)out[k]=data(v,k);return out;}
-function status(v){if(typeof v!=='string'||!/^[A-Z_]{1,64}$/.test(v))fail();return v;}
+
+const BACKEND_STATUSES = new Set(['CACHED_SUCCESS', 'NOT_RECORDED', 'RECONCILIATION_REQUIRED',
+  'OUTCOME_UNKNOWN', 'NOT_INVOKED', 'ORIGINAL_BINDING_MISMATCH', 'REQUEST_ID_CONFLICT',
+  'CLOSED', 'UNAVAILABLE', 'UNAUTHORIZED', 'NOT_FOUND', 'METHOD_NOT_ALLOWED', 'BAD_REQUEST']);
 
 // A missing local original skips the backend read. After a backend read,
 // local reconciliation is the only reason to override the observed status.
 export function recoveryInspectionStatusMatchesBackend(clientStatus, backendStatus) {
   if (backendStatus === null) return clientStatus === 'CLIENT_ORIGINAL_NOT_RECORDED';
-  return clientStatus !== 'CLIENT_ORIGINAL_NOT_RECORDED'
+  return BACKEND_STATUSES.has(backendStatus)
     && (clientStatus === 'CLIENT_RECONCILIATION_REQUIRED' || clientStatus === backendStatus);
 }
 
@@ -75,8 +78,12 @@ function localResponse(local,key,cached){
  * Only an already-observed local response is returned as exact response JSON. */
 export function captureApiCreditRecordedResultInspection(observed,manifest){
  if(arguments.length!==2)fail();record(manifest);const key=snapshotOriginalServiceRequestCustodyKey(data(manifest,'requestKey'));
- noAuthority(observed);const current=status(data(observed,'status')),local=data(observed,'local'),backend=data(observed,'backend');
- let cached=null,responseJson=null,backendStatus=null;
+ noAuthority(observed);
+ const current = data(observed, 'status'), local = data(observed, 'local'), backend = data(observed, 'backend');
+ if ((local === null) !== (backend === null)) fail();
+ const backendStatus = backend === null ? null : data(backend, 'status');
+ if ((backend !== null && backendStatus === null) || !recoveryInspectionStatusMatchesBackend(current, backendStatus)) fail();
+ let cached=null,responseJson=null;
  if(local!==null){
   const original=validateOriginalServiceRequestCustody(data(local,'original'));
   // Even a cache-only result must refer to the independently selected payment.
@@ -86,11 +93,9 @@ export function captureApiCreditRecordedResultInspection(observed,manifest){
   for(const name of ['paymentHash','fundingResourceUrl','network'])if(original[name]!==data(funding,name))fail();
  }
  if(backend!==null){
-  backendStatus=status(data(backend,'status'));
   for(const name of ['executionAuthorized','paymentAuthorized','signingAuthorized'])if(data(backend,name)!==false)fail();
   if(data(backend,'deliveryStatus')!=='NOT_ESTABLISHED')fail();
   if(backendStatus==='CACHED_SUCCESS'){
-   if(local===null||!['CACHED_SUCCESS','CLIENT_RECONCILIATION_REQUIRED'].includes(current))fail();
    const original=data(local,'original'),request=data(backend,'originalRequest'),execution=data(backend,'execution');
    const expected=JSON.parse(data(original,'originalRequestJson'));
    const executedRequest=data(execution,'request');
@@ -119,12 +124,12 @@ export function captureApiCreditRecordedResultInspection(observed,manifest){
 /** Closed bounded product output. Legacy redacted inspection rejects this shape. */
 export function captureApiCreditRecordedResultInspectionOutput(value){
  if(arguments.length!==1)fail();const c=exact(value,OUTPUT),key=snapshotOriginalServiceRequestCustodyKey({grantId:c.grantId,requestId:c.requestId});
- status(c.status);if(c.backendStatus!==null)status(c.backendStatus);noAuthority(value);
+ noAuthority(value);
  if(c.recordedResultInspectionVersion!==1||c.originalCheckpointPinsMatched!==true||c.currentAuthority!=='NOT_ESTABLISHED'||c.sameProcessObservationOnly!==true
   ||c.snapshotAtomicAcrossStores!==false||c.localReconciliationRequired!==(c.status==='CLIENT_RECONCILIATION_REQUIRED')||typeof c.resultAvailable!=='boolean')fail();
  if (!recoveryInspectionStatusMatchesBackend(c.status, c.backendStatus)) fail();
  if(c.resultAvailable){
-  if(c.backendStatus!=='CACHED_SUCCESS'||!['CACHED_SUCCESS','CLIENT_RECONCILIATION_REQUIRED'].includes(c.status))fail();
+  if(c.backendStatus!=='CACHED_SUCCESS')fail();
   c.cachedResult=cache(c.cachedResult);
   if(c.responseJson!==null){
    captureApiCreditRecordedServiceResult(F({apiCreditServiceResultVersion:1,...key,responseJson:c.responseJson,resultCode:c.cachedResult.resultCode,replayed:true,

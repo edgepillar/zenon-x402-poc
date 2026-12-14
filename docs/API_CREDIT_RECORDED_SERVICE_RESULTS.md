@@ -95,6 +95,13 @@ observation can supply `responseJson`. Neither field establishes delivery.
 | Backend success with no local response | `source=BACKEND_CACHE`, `cachedResult` present, `responseJson=null` | The client status is `CLIENT_RECONCILIATION_REQUIRED`, even with no retained dispatch intent or uncertainty flag. |
 | Backend success with a matching local response | `source=LOCAL_RESPONSE_AND_BACKEND_CACHE`, both result fields present | The JSON comes from the [local observation](RECOVERY_RESPONSE_PROVENANCE.md). Check `localReconciliationRequired` separately. |
 
+The inspector accepts only the provider statuses defined by the original
+recovery client. A missing client original skips the read. A provider
+response with a null status cannot stand in for a skipped read. An unknown
+status or a client-only label in `backendStatus` invalidates the entire
+inspection, including earlier rows in a batch. `OUTCOME_UNKNOWN` is a valid
+provider observation and carries no cached result.
+
 The read-only V6 inspector compares the pending dispatch keys twice at
 opening and checks the selected key against the linked original, intent
 and response. A stable pending intent requires reconciliation. It cannot

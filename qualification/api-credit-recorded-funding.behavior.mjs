@@ -189,7 +189,7 @@ async function paired(scenario, requestCount, { otherIssuedExecution = false, pa
       });
     },
     outcome(receipt, r, expected) {
-      if (r.backendReads === 2 && (scenario === 'CLOSED' || scenario === 'UNAVAILABLE')) {
+      if (r.backendReads === 2 && ['CLOSED', 'UNAVAILABLE', 'UNRECOGNIZED', 'CLIENT_RECONCILIATION_REQUIRED'].includes(scenario)) {
         return Object.freeze({ ...receipt, status: scenario, revision: null,
           originalRequest: null, execution: null, cachedResult: null });
       }
@@ -439,15 +439,21 @@ await historyCase('history withholds earlier results when the provider revision 
   assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [2, 1, 1]);
 });
 
-await historyCase('a retired reader on the last original withholds the complete history', async () => {
-  for (const status of ['CLOSED', 'UNAVAILABLE']) {
-    const { fixture, payer, trace } = await paired(status, 2);
-    await assert.rejects(inspectHistory(fixture), { stage: 'RECORDED_RESULT' });
-    assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [2, 1, 1]);
-    assert.equal(payer.trace.at(-1), 'close');
-    assert.equal(trace.at(-1), 'close');
-  }
-});
+for (const [id, statuses] of [
+  ['a retired reader on the last original withholds the complete history', ['CLOSED', 'UNAVAILABLE']],
+  ['an unknown provider status on the last original withholds the complete history',
+    ['UNRECOGNIZED', 'CLIENT_RECONCILIATION_REQUIRED']],
+]) {
+  await historyCase(id, async () => {
+    for (const status of statuses) {
+      const { fixture, payer, trace } = await paired(status, 2);
+      await assert.rejects(inspectHistory(fixture), { stage: 'RECORDED_RESULT' });
+      assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [2, 1, 1]);
+      assert.equal(payer.trace.at(-1), 'close');
+      assert.equal(trace.at(-1), 'close');
+    }
+  });
+}
 
 await historyCase('history checks funding again and stops before the next original on mismatch', async () => {
   const { fixture } = await paired('matched', 3);
