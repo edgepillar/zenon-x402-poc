@@ -312,8 +312,8 @@ const childUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_SQLITE_HTTP_CLIENT_CHILD_
 
 test('the recorded-result application replays the first of 100 V6 requests without a second submission', async () => {
   const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
-  const { clients, writer, readHistory, trace, counts, rowUpdates, keyCalls } = await payerRecoveryFixture(selected,
-    { withClients: true, countDigests: true });
+  const { clients, writer, readHistory, trace, counts, rowUpdates, keyCalls, writerHashes } =
+    await payerRecoveryFixture(selected, { withClients: true, countDigests: true });
   const { rows, expected } = populateHistory(selected, 100);
   const before = structuredClone(rows);
   // Keep only the declared funding and checkpoint. All 100 originals,
@@ -332,6 +332,7 @@ test('the recorded-result application replays the first of 100 V6 requests witho
     rowUpdates.writer = 0;
     counts.original = counts.intent = counts.response = 0;
     keyCalls.count = 0;
+    writerHashes.started = writerHashes.copies = 0;
     for (const { grantId, requestId, originalRequestJson, resultCode } of expected.requests) {
       await owner.submitOriginal({ grantId, requestId, originalRequestJson, originalBodyBase64: '',
         serviceResourceUrl: policy.serviceResourceUrl }, async original => {
@@ -359,7 +360,9 @@ test('the recorded-result application replays the first of 100 V6 requests witho
     // Each submission sees all earlier triples in 13 scans. During those
     // scans its own original, intent and response appear 9, 7 and 2 times.
     assert.equal(rowUpdates.writer, 13 * 3 * 4950 + 100 * (9 + 7 + 2));
+    assert.deepEqual(writerHashes, { started: 13 * 4950 + 100 * 9, copies: 0 });
     keyCalls.count = rowUpdates.writer = 0;
+    writerHashes.started = writerHashes.copies = 0;
     // Read every result on the live writer, including the most recent one.
     trace.length = 0;
     counts.original = counts.intent = counts.response = 0;
@@ -370,6 +373,7 @@ test('the recorded-result application replays the first of 100 V6 requests witho
     assert.deepEqual(rebuilt(), [100, 100, 100]);
     assert.equal(custodyScans(trace).length, 400);
     assert.equal(rowUpdates.writer, 100 * 100 * 3);
+    assert.deepEqual(writerHashes, { started: 100 * 100, copies: 0 });
     // Each lookup scans 100 original keys and rebuilds the selected pair.
     assert.equal(keyCalls.count, 100 * 100 + 100 * 4);
     assert.equal(trace.includes('BEGIN IMMEDIATE'), false);

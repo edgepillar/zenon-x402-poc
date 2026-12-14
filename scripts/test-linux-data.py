@@ -20,7 +20,7 @@ RECOVERY = {
     "test/payer-transaction-reads.test.mjs": 30,
     "test/payer-v6-submission.test.mjs": 32,
     "test/payer-v6-funding-continuity.test.mjs": 12,
-    "test/payer-v6-custody-history.test.mjs": 29,
+    "test/payer-v6-custody-history.test.mjs": 30,
     "test/service-credit-model.test.js": 160,
     "test/service-credit-model-async-callback-boundary.test.js": 2,
     "test/service-credit-model-cross-model-grant-boundary.test.js": 2,

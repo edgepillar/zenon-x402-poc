@@ -61,6 +61,7 @@ export const { files, databasePort } = await import(fixturePortUrl);
 const countingHashUrl = 'data:text/javascript,' + encodeURIComponent(`
   import { createHash as hash } from 'node:crypto';
   export const counts = { challenge: 0, payment: 0, policy: 0, original: 0, intent: 0, response: 0 };
+  export const writerHashes = { started: 0, copies: 0 };
   export const rowUpdates = { writer: 0, stopped: 0 };
   export function createHash(...args) {
     let scope;
@@ -73,8 +74,15 @@ const countingHashUrl = 'data:text/javascript,' + encodeURIComponent(`
         return update.call(this, domain, ...rest);
       }
       scope = null;
-      if (domain === 'zenon-x402:v6-writer-result-v2\\0') scope = 'writer';
-      else if (domain === 'zenon-x402:v6-stopped-custody-rows-v2\\0') scope = 'stopped';
+      if (domain === 'zenon-x402:v6-writer-result-v2\\0') {
+        scope = 'writer';
+        writerHashes.started++;
+        const copy = h.copy;
+        h.copy = function (...options) {
+          writerHashes.copies++;
+          return copy.apply(this, options);
+        };
+      } else if (domain === 'zenon-x402:v6-stopped-custody-rows-v2\\0') scope = 'stopped';
       if (domain === 'zenon-x402:payer-recovery-challenge-v1') counts.challenge++;
       if (domain === 'zenon-x402:payer-recovery-payment-v1') counts.payment++;
       if (domain === 'zenon-x402:dispatch-intent-policy-v1') counts.policy++;
@@ -362,6 +370,7 @@ export async function payerRecoveryFixture(selection, {
     store, storeUrl, clients,
     keyCalls: countDigests ? (await import(keyCounterUrl)).keyCalls : null,
     fundingCounts: countFunding ? (await import(counterUrl)).counts : null,
+    writerHashes: counters?.writerHashes ?? null,
     counts: counters?.counts ?? null, rowUpdates: counters?.rowUpdates ?? null,
     create: store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
     readOnly: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,

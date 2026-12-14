@@ -350,16 +350,25 @@ function newWriterHistory() {
   return { checksums: new Set(), completed: new Map() };
 }
 
-// Only a fully validated original, intent and response can be reused.
-// The original fingerprint indexes a candidate. Re-read all three rows
-// and match their combined fingerprint before counting any of them as
-// present. A missing row then also fails the committed checksum check.
+// A canonical original ends with its sha256 checksum followed by '"}'.
+// This bounded slice is only a lookup hint. A miss takes the normal parser
+// path. Only validated checksums become keys in the committed index.
+function completedCandidate(previous, envelope) {
+  if (!previous?.size) return undefined;
+  const trailer = '"}'.length;
+  const width = 'sha256:'.length + 64;
+  return previous.get(envelope.slice(-width - trailer, -trailer));
+}
+
+// Re-read all three rows and match their combined fingerprint before
+// counting any of them as present. Every candidate must reach that check.
 // Raw keys and incremental hashes live only for this transaction.
 function writerCustodyScan(previous, next, selection, visitRequest, remember) {
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT';
   // Only original rows create entries. Both lookups below require exact
   // matches to the validated strings, without joining or coercing row keys.
   const grants = new Map();
+  let unmatched = 0;
   function include(tag, row) {
     if (tag === 'Q') return true;
     if (tag === 'O') {
@@ -374,14 +383,16 @@ function writerCustodyScan(previous, next, selection, visitRequest, remember) {
       if (pairs.has(key.requestId)) fail(code);
       const hash = createHash('sha256').update('zenon-x402:v6-writer-result-v2\0');
       hashCustodyRow(hash, tag, row);
-      const index = hash.copy().digest('hex');
       const selected = selection !== null && selection.key.grantId === key.grantId
         && selection.key.requestId === key.requestId;
       // Always rebuild records that can escape the transaction. Completed
       // siblings still count against capacity but cannot be pending.
-      const prior = selected ? undefined : previous?.get(index);
-      pairs.set(key.requestId, { hash, index, prior, stage: 'O', checksums: prior ? null : {} });
-      if (prior) visitRequest(key);
+      const prior = selected ? undefined : completedCandidate(previous, row.envelope);
+      pairs.set(key.requestId, { hash, prior, stage: 'O', checksums: prior ? null : {} });
+      if (prior) {
+        unmatched++;
+        visitRequest(key);
+      }
       return !prior;
     }
     const pairs = grants.get(row?.grant_id);
@@ -394,7 +405,8 @@ function writerCustodyScan(previous, next, selection, visitRequest, remember) {
     if (tag === 'R') {
       if (pair.hash.digest('hex') !== pair.prior.fingerprint) fail(code);
       for (const kind of ['O', 'I', 'R']) remember(kind, pair.prior[kind]);
-      next.set(pair.index, pair.prior);
+      next.set(pair.prior.O, pair.prior);
+      unmatched--;
       pairs.delete(requestId);
     }
     return false;
@@ -406,11 +418,16 @@ function writerCustodyScan(previous, next, selection, visitRequest, remember) {
     if (!pair || pair.stage !== tag || pair.prior) fail(code);
     pair.checksums[tag] = record.checksum;
     if (tag === 'R') {
-      next.set(pair.index, { ...pair.checksums, fingerprint: pair.hash.digest('hex') });
+      next.set(pair.checksums.O, { ...pair.checksums, fingerprint: pair.hash.digest('hex') });
       pairs.delete(record.requestId);
     }
   }
-  return { include, validated };
+  function finish() {
+    // An extra unfinished original could repeat a valid sibling's checksum
+    // while leaving every committed row present.
+    if (unmatched !== 0) fail(code);
+  }
+  return { include, validated, finish };
 }
 
 function validateCustodyRows(database, config, current, {
@@ -513,6 +530,7 @@ function validateCustodyRows(database, config, current, {
     ? validateCustodyQuarantines(database, config, current, policy, scan) : 0;
   const responses = responseObservationEnabled(config)
     ? validateResponseObservations(database, config, current, policy, scan) : null;
+  writer?.finish();
   if (unobserved !== null) {
     if (links === null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
     // Linked responses removed their pairs. The remaining entries retain
