@@ -53,7 +53,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 40 |
 | Buyer purchase expiry | 13 |
 | Public offer refusal | 29 |
-| Simulated exchange | 103 |
+| Simulated exchange | 106 |
 
 The [buyer expiry checks](../qualification/api-credit-linux-purchase-window.behavior.mjs)
 use a synthetic clock in a separate process. They advance it during credential
@@ -598,7 +598,12 @@ ACTIVATE and handoff without retry, replacement or a repeated preparation.
 
 After the buyer's complete clean exit, the fixed negative probe must match all
 three selected authorization refusals and known client-close observations while
-the same provider remains live. The parent then sends exactly one explicit
+the same provider remains live. The parent reconstructs the V6 selection digest
+from the preflight provider digest, the checked input pins through the negative
+profile and the three ordered request and authorization pin pairs. The probe
+must record the pin of the exact `{"error":"unauthorized"}` body for each 401.
+Duplicate fields, missing pins, extra claims or any mismatch stop the run
+before ledger inspection and recovery. On success the parent sends one explicit
 CLOSE command to that provider. Its exact CLOSED response, EOF, zero exit and
 existing clean provider marker must all match before either ledger probe can
 open the provider file. An activation/start/close ambiguity prevents later
