@@ -238,7 +238,15 @@ All top-level fields are required:
   Request/connection-start budgets must explicitly cover at least 106 starts
   for the 100-call/replay scenario and protocol overhead; no limit is raised or
   defaulted on the operator's behalf. This is not a capacity claim.
-  FRESH requires room for at least four headers on the original funding POST.
+  FRESH needs room for four headers on the funding POST and five on
+  the subsequent grant lookup. Before reading TLS material the provider
+  checks both header sets against the per-request byte limit. The estimate
+  counts the selected authority, funding terms and holder, fixed transaction
+  widths and the shortest lookup ID. It includes separators and the final
+  blank line. Larger numeric values or a longer ID can require more room.
+  The [Linux planner](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#plan-the-clean-grant-before-preparing-service-requests)
+  also checks the supplied original and the full request headers when
+  available. Existing recovery modes keep their original admission rules.
 - `journal` explicitly names directory, allowedRoot, maxRecords and maxFileBytes.
   RUN requires an already initialized dedicated journal. It constructs
   the actual class with immutable existingOnly=true and loads it before store

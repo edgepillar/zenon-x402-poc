@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { ISSUED_RECEIPT_COST_POLICY } from './service-credit-execution-receipt.js';
 import { canonicalJson } from './canonical.js';
+import { projectServiceCreditAuthorizationBytes } from './service-credit-original-grant-http-binding.js';
 import { captureBuyerApiCreditOperatorCommandLimits, encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from './buyer-original-funding-command.js';
 import { captureSdk105ApiCreditProductOperatorData, captureSdk105ApiCreditProductSelection, captureSdk105NonDpApiCreditProductOperatorData, captureSdk105NonDpApiCreditProductSelection } from './zenon/sdk105-api-credit-product-profile.js';
 
@@ -92,17 +93,10 @@ function fundingFrameByteFloor(paymentRequiredHeader, readyQueryBytes = 0, resou
     minimumInputBytes: total(inputs), minimumOutputBytes: total(outputs) });
 }
 
-// Unpadded base64url widths for the public key, signature and then the
-// entire proof. Use only the admitted identifiers and cost ceiling.
 export function projectApiCreditAuthorizationBytes(grantId, requestId, maxCostUnits) {
-  if (arguments.length !== 3 || typeof grantId !== 'string' || typeof requestId !== 'string'
-      || !Number.isSafeInteger(maxCostUnits) || maxCostUnits < 1) fail();
-  const identifier = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-  if (!identifier.test(grantId) || !identifier.test(requestId)) fail();
-  const width = size => Math.ceil(4 * size / 3);
-  const proofBytes = bytes(canonicalJson({ grantId, maxCostUnits, proofVersion: 1,
-    publicKey: '', requestId, signature: '' })) + width(32) + width(64);
-  return 'ServiceCredit '.length + width(proofBytes);
+  if (arguments.length !== 3) fail();
+  try { return projectServiceCreditAuthorizationBytes(grantId, requestId, maxCostUnits); }
+  catch { fail(); }
 }
 
 const ONE_BYTE_IDS = 62;

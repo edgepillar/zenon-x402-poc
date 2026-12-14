@@ -5,6 +5,8 @@ import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { dirname,isAbsolute,resolve } from 'node:path';
 import { canonicalJson } from './canonical.js';
+import { captureServiceCreditOriginalFundingGrantQuery } from './service-credit-original-funding-grant.js';
+import { projectServiceCreditAuthorizationBytes } from './service-credit-original-grant-http-binding.js';
 import { InMemoryServiceCreditModel } from './service-credit-model.js';
 import { createFixedZenonFundingPolicy } from './service-credit-zenon-fixed-funding-policy.js';
 import { captureZenonFundingObserverCatchUp } from './service-credit-zenon-funding-observer-state.js';
@@ -31,6 +33,59 @@ function json(v,depth=0,budget={nodes:8192,bytes:262144}){
  if(v===null||typeof v!=='object'||types.isProxy(v)||Object.getPrototypeOf(v)!==Object.prototype)fail();
  const names=Reflect.ownKeys(v);if(names.length>64)fail();const out={};
  for(const k of names){if(typeof k!=='string'||['then','toJSON','__proto__','constructor','prototype'].includes(k))fail();const d=D(v,k);if(!d?.enumerable||!Object.hasOwn(d,'value'))fail();Object.defineProperty(out,k,{value:json(d.value,depth+1,budget),enumerable:true});}return F(out);
+}
+
+function refuseHeaders() {
+  const error = new TypeError('ISSUED_PROVIDER_OPERATOR_BOOTSTRAP');
+  Object.defineProperty(error, 'code', { value: 'ISSUED_PROVIDER_HEADER_LIMITS' });
+  throw error;
+}
+
+// Only field widths are needed before issuance. The provider fixes the
+// resource URL, funding tag and two 32-character commitment fragments.
+// Height and plasma quantities each need at least one digit.
+function minimumFundingValueBytes(accepted, holderId, url) {
+  const fragment = '0'.repeat(32);
+  const resource = { url, tags: ['x402-service-credit-funding-v1', fragment, fragment] };
+  const transaction = {
+    version: 1, chainIdentifier: Number(accepted.extra.zenonChain.chainIdentifier), blockType: 2,
+    hash: '', previousHash: '', height: 1, momentumAcknowledged: { hash: '', height: 1 },
+    address: holderId, toAddress: accepted.payTo,
+    amount: accepted.amount, tokenStandard: accepted.asset, fromBlockHash: '', data: '',
+    fusedPlasma: 0, difficulty: 0, nonce: '', publicKey: '', signature: '',
+  };
+  // Four hashes and the intent digest are 64 hex characters each, the
+  // nonce is 16. Data, public key and signature use padded base64.
+  const paddedLength = bytes => 4 * Math.ceil(bytes / 3);
+  const minBytes = Buffer.byteLength(JSON.stringify({ x402Version: 2, resource, accepted,
+    payload: { transaction, intentDigest: '' } })) + 5 * 64 + 16 + 2 * paddedLength(32) + paddedLength(64);
+  if (minBytes > 4096) refuseHeaders();
+  return paddedLength(minBytes);
+}
+
+// No transaction, credential or signature is available at this point.
+// Use the shortest lookup ID and the selected terms. Unknown identifiers
+// and digests have fixed wire widths, including the lookup namespace.
+function freshHeaderMinimums(authority, funding, selection, limits) {
+  if (limits.maxHeaderCount < 5) refuseHeaders();
+  const accepted = funding.terms.requirement;
+  const hash = '0'.repeat(64), digest = 'sha256:' + hash;
+  const originalFunding = { ...selection, transactionId: 'zenontx:' + hash,
+    network: accepted.network, chainProfile: accepted.extra.zenonChain, asset: accepted.asset,
+    amount: accepted.amount, payee: accepted.payTo, paymentResourceDigest: digest,
+    paymentRequirementDigest: digest, paymentIntentDigest: digest, grantFundingCommitment: digest };
+  const { query, request } = captureServiceCreditOriginalFundingGrantQuery({
+    queryVersion: 1, requestId: 'a', originalFunding,
+  });
+  const queryBytes = Math.ceil(4 * Buffer.byteLength(canonicalJson(query)) / 3);
+  const proofBytes = projectServiceCreditAuthorizationBytes(request.grantId, request.requestId, request.maxCostUnits);
+  // Match the raw ingress count, including every CRLF and the blank line.
+  const common = Buffer.byteLength('Host: ' + authority + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+  const fundingMinimum = common + 'PAYMENT-SIGNATURE: \r\n'.length
+    + minimumFundingValueBytes(accepted, selection.holderId, funding.resourceUrl);
+  const grantLookupMinimum = common + 'Original-Funding-Query: \r\nAuthorization: \r\n'.length + queryBytes + proofBytes;
+  if (Math.max(fundingMinimum, grantLookupMinimum) > limits.maxHeaderBytes) refuseHeaders();
+  return F({ fundingMinimum, grantLookupMinimum });
 }
 
 /** Canonical public configuration; no file, key, clock, native store or user
@@ -63,8 +118,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  const generation=fields(transport.generation,['generationId','generationVersion']);text(generation.generationId,128);if(!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(generation.generationId))fail();integer(generation.generationVersion,1,Number.MAX_SAFE_INTEGER);
  const limits=captureServiceCreditBoundedHttpsIngressLimits(F(fields(transport.limits,SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_LIMIT_FIELDS)));if(limits===null)fail();
  if(limits.maxRequestStarts<106||limits.maxConnectionStarts<106)fail();
- // The retained funding POST sends Host, Connection, Content-Length and PAYMENT-SIGNATURE.
- if(c.applicationMode==='FRESH'&&limits.maxHeaderCount<4)fail();
+ const headerMinimums=c.applicationMode==='FRESH'?freshHeaderMinimums(u.host,f,selection,limits):null;
  const bind=fields(transport.bind,['host','port','exclusive']);text(bind.host,255);if(!/^[A-Za-z0-9.:[\]-]+$/.test(bind.host)||bind.exclusive!==true)fail();integer(bind.port,1,65535);if(bind.port!==Number(u.port||443))fail();
  const j=fields(c.journal,['directory','allowedRoot','maxRecords','maxFileBytes']);child(j.directory,j.allowedRoot);integer(j.maxRecords,1,10000);integer(j.maxFileBytes,1024,16777216);
  const recovery=c.applicationMode==='FRESH'?null:captureIssuedFundingGrantRecoveryExpectation(c.recovery);if(c.applicationMode==='FRESH'&&c.recovery!==null)fail();
@@ -72,8 +126,15 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  if(!issuedProviderDirectoryFits(paths,j.directory)||witness!==null&&!issuedProviderDirectoryFits(paths,witness.directory))fail();
  const control=fields(c.control,['maxCommands','maxLineBytes','maxInputBytes','maxOutputBytes','closeWaitMs','operationBudgetMs']);integer(control.operationBudgetMs,1,60000);
  const channelLimits=captureBuyerOriginalFundingCommandLimits(F({maxCommands:control.maxCommands,maxLineBytes:control.maxLineBytes,maxInputBytes:control.maxInputBytes,maxOutputBytes:control.maxOutputBytes,closeWaitMs:control.closeWaitMs}));
- const state={configuration:F({...c,...(c.providerBootstrapVersion===3?{executionSetup}:{}),serviceStore:F(s),intakeStore:F(i),offer,funding:F({...f,selection,observerCatchUp:catchup}),service:F(service),transport:F({...transport,generation:F(generation),limits,bind:F(bind)}),journal:F(j),recovery,witness,control:F(control)}),deriveFundingTerms,chain,channelLimits,consumed:false};
+ const state={headerMinimums,configuration:F({...c,...(c.providerBootstrapVersion===3?{executionSetup}:{}),serviceStore:F(s),intakeStore:F(i),offer,funding:F({...f,selection,observerCatchUp:catchup}),service:F(service),transport:F({...transport,generation:F(generation),limits,bind:F(bind)}),journal:F(j),recovery,witness,control:F(control)}),deriveFundingTerms,chain,channelLimits,consumed:false};
  const prepared=F({providerBootstrapVersion:c.providerBootstrapVersion,applicationMode:c.applicationMode,productId:service.productId,channelLimits,operationBudgetMs:control.operationBudgetMs});PREPARED.set(prepared,state);return prepared;
+}
+
+/** Read only the numeric FRESH bounds from an unconsumed public profile. */
+export function readIssuedProviderHeaderMinimums(prepared) {
+  const state = PREPARED.get(prepared);
+  if (arguments.length !== 1 || !state || state.consumed || !state.headerMinimums) fail();
+  return state.headerMinimums;
 }
 
 /** One explicit attachment of fixed native roles and TLS copies. Operational

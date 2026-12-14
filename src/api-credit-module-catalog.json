@@ -2493,8 +2493,8 @@
     },
     {
       "path": "src/api-credit-operator-bootstrap.js",
-      "bytes": 17805,
-      "sha256": "4b32ecd5375bc838d8763d80440de04306785294ee8b25cf7fc36c83565f15d2",
+      "bytes": 17361,
+      "sha256": "fa473cb205bde93e8107bbd61d3fd0cd7e43f5f4f96b92d6a93cdb4aa1b62dfb",
       "format": "module"
     },
     {
@@ -2895,8 +2895,8 @@
     },
     {
       "path": "src/service-credit-original-grant-http-binding.js",
-      "bytes": 7866,
-      "sha256": "23f27e79a16a32459dc3929ec0a8446d219324f616fd7027820540f3aaff8bac",
+      "bytes": 8671,
+      "sha256": "3eb6c08e0b4b5ee68e7d96180afe6cf9c2cebed8e7d4ec9ac6f77aeee8770ef2",
       "format": "module"
     },
     {

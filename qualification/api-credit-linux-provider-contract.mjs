@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
+import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap, readIssuedProviderHeaderMinimums } from '../src/issued-provider-operator-bootstrap.js';
 import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
@@ -56,25 +56,12 @@ function projectedHeaders(provider, headers, valueBytes) {
   return bytes;
 }
 
-// Match the non-DP funding assembler. Count only one digit for heights
-// and plasma values that are unknown before the original is available.
-function minimumFundingValueBytes(buyer) {
-  const { x402Version, resource, accepts: [accepted] } = decodeB64Json(buyer.paymentRequiredHeader,
-    { maxDecodedBytes: 4096, maxEncodedBytes: MAX_X402_HEADER_ENCODED_BYTES });
-  const transaction = {
-    version: 1, chainIdentifier: Number(accepted.extra.zenonChain.chainIdentifier), blockType: 2,
-    hash: '', previousHash: '', height: 1, momentumAcknowledged: { hash: '', height: 1 },
-    address: buyer.configuration.fundingOptions.expectedAddress, toAddress: accepted.payTo,
-    amount: accepted.amount, tokenStandard: accepted.asset, fromBlockHash: '', data: '',
-    fusedPlasma: 0, difficulty: 0, nonce: '', publicKey: '', signature: '',
-  };
-  // Four hashes and the intent digest are 64 hex characters each, the
-  // nonce is 16. Data, public key and signature use padded base64.
-  const paddedLength = bytes => 4 * Math.ceil(bytes / 3);
-  const minBytes = Buffer.byteLength(JSON.stringify({ x402Version, resource, accepted,
-    payload: { transaction, intentDigest: '' } })) + 5 * 64 + 16 + 2 * paddedLength(32) + paddedLength(64);
-  if (minBytes > 4096) fail('PROVIDER_WIRE_LIMITS');
-  return paddedLength(minBytes);
+function decodeProviderProfile(text) {
+  try { return decodeIssuedProviderOperatorBootstrap(text); }
+  catch (error) {
+    if (error?.code === 'ISSUED_PROVIDER_HEADER_LIMITS') fail('PROVIDER_WIRE_LIMITS');
+    throw error;
+  }
 }
 
 function fundingHeaderBytes(commands, origin, limits) {
@@ -208,7 +195,7 @@ function requireCleanStorageLayout(buyer, provider, transactionHash) {
 // provider must later fit decodeApiCreditRecoveryInspectionProfile. Leave
 // the full selection on that independent product decoder.
 function selectCompactProvider(providerProfile, buyer, transactionHash) {
-  const prepared = decodeIssuedProviderOperatorBootstrap(providerProfile);
+  const prepared = decodeProviderProfile(providerProfile);
   const provider = requireCleanProvider(prepared);
   const origin = requireProviderPurchase(provider, buyer);
   const store = provider.serviceStore;
@@ -231,22 +218,21 @@ function selectCompactProvider(providerProfile, buyer, transactionHash) {
   } catch { fail('PROVIDER_JOURNAL'); }
   requireLinuxCleanRunLimits(buyer, provider);
   if (!providerControlFits(projectedControlFrames(), prepared.channelLimits)) fail('PROVIDER_CONTROL_LIMITS');
-  return { provider, origin };
+  return { provider, origin, minimums: readIssuedProviderHeaderMinimums(prepared) };
 }
 
 export function captureLinuxGrantSelection(input) {
   if (arguments.length !== 1) fail();
   const { buyer, providerProfile, originalFunding, inclusion } = captureApiCreditLinuxGrantInputs(input);
-  const { provider } = selectCompactProvider(providerProfile, buyer, inclusion.transactionHash);
+  const { provider, minimums } = selectCompactProvider(providerProfile, buyer, inclusion.transactionHash);
   // Use the shortest query ID in both the query and its authorization.
   // RPC preparation still checks the actual funding and lookup values.
   const { query, request } = captureServiceCreditOriginalFundingGrantQuery({ queryVersion: 1, requestId: 'a', originalFunding });
-  const fundingMinimum = projectedHeaders(provider, { 'Content-Length': '0', 'PAYMENT-SIGNATURE': '' },
-    minimumFundingValueBytes(buyer));
   const grantLookupMinimum = projectedHeaders(provider, { 'Content-Length': '0',
     'Original-Funding-Query': Buffer.from(canonicalJson(query)).toString('base64url'), Authorization: '',
   }, projectLinuxAuthorizationBytes(request));
-  return F({ buyer, provider, originalFunding, inclusion, providerHeaderBytes: F({ fundingMinimum, grantLookupMinimum }) });
+  if (grantLookupMinimum !== minimums.grantLookupMinimum) fail('PROVIDER_PURCHASE');
+  return F({ buyer, provider, originalFunding, inclusion, providerHeaderBytes: minimums });
 }
 
 export function captureLinuxRequestSelection(input) {
@@ -298,7 +284,7 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     for(const [name,cap]of [['providerProfile',262144],['providerJournalProfile',8192],['providerActivation',1024]])
       if(typeof c[name]!=='string'||Buffer.byteLength(c[name])>cap||Buffer.from(c[name]).toString('utf8')!==c[name])fail();
     stage='PROVIDER_PROFILE';
-    const prepared = decodeIssuedProviderOperatorBootstrap(c.providerProfile);
+    const prepared = decodeProviderProfile(c.providerProfile);
     const provider = requireCleanProvider(prepared);
     const run=JSON.parse(c.runProfile),ledger=JSON.parse(c.ledgerProfile),signed=JSON.parse(c.signerProfile);
     stage='PROVIDER_PURCHASE';
@@ -359,7 +345,10 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       buyerPublicReadFallback:false,publicReadRoutePolicyChanged:false});
     const token=F({providerAcceptanceVersion:1,summary});STATES.set(token,{plan,signer,intake,expectedExecution,
       initialExecution,offer:provider.offer,startupReadEntered:false,intakeReadEntered:false});return token;
-  }catch{fail(stage);}
+  } catch (error) {
+    if (stage === 'PROVIDER_PROFILE' && error?.stage === 'PROVIDER_WIRE_LIMITS') fail('PROVIDER_WIRE_LIMITS');
+    fail(stage);
+  }
 }
 export function apiCreditProviderAcceptancePlan(token){if(arguments.length!==1)fail();return state(token).plan;}
 export function apiCreditProviderAcceptanceSignerSelection(token){if(arguments.length!==1)fail();return state(token).signer;}
