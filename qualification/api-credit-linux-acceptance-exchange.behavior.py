@@ -2374,7 +2374,9 @@ class ExchangeTests(unittest.TestCase):
         self.exercise_candidate([(1010000, 0, "BUYER_EXCHANGE", "live-payer"),
                                  (1010000, 0, "BUYER_EXCHANGE", "live-service"),
                                  (1010000, 0, "BUYER_EXCHANGE", "aliased-service"),
-                                 (1010000, 0, "LEDGER_BEFORE", "changed-service-after-close")])
+                                 (1010000, 0, "BUYER_EXCHANGE", "live-intake"),
+                                 (1010000, 0, "LEDGER_BEFORE", "changed-service-after-close"),
+                                 (1010000, 0, "LEDGER_BEFORE", "changed-intake-after-close")])
 
     def test_run_budget_includes_recovery_and_refuses_the_exact_deadline(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete"),
@@ -2434,6 +2436,14 @@ class ExchangeTests(unittest.TestCase):
                                  (1010000, 0, "HANDOFF_REFUSAL_INPUTS", "refusal-changed-pin"),
                                  (1010000, 0, "LEDGER_BEFORE", "refusal-grant"),
                                  (1010000, 0, "LEDGER_BEFORE", "refusal-pending")])
+
+    def test_refused_handoff_requires_the_original_service_and_intake_files(self):
+        self.exercise_candidate([(1010000, 0, "BUYER_EXCHANGE", "refusal-aliased-intake"),
+                                 (1010000, 0, "BUYER_EXCHANGE", "refusal-before-launch"),
+                                 (1010000, 0, "BUYER_EXCHANGE", "refusal-at-funding"),
+                                 (1010000, 0, "LEDGER_BEFORE", "refusal-replaced-service"),
+                                 (1010000, 0, "LEDGER_BEFORE", "refusal-replaced-intake"),
+                                 (1010000, 0, "LEDGER_BEFORE", "refusal-changed-device")])
 
     def test_service_refusals_bind_requests_and_authorizations_to_the_preflight_selection(self):
         scope = self.harness.__globals__
@@ -2514,7 +2524,8 @@ class ExchangeTests(unittest.TestCase):
                 retained = drift in ("retained", "bad-receipt", "observer-delay", "retained-complete")
                 complete = drift in ("complete", "retained-complete", "late-ledger", "changed-payer-after-close",
                                      "usage-unavailable", "usage-no-baseline", "usage-regressed",
-                                     "journal-size-change", "changed-service-after-close", "wrong-authorization")
+                                     "journal-size-change", "changed-service-after-close",
+                                     "changed-intake-after-close", "wrong-authorization")
                 argv[1] = scope["SPV_MODE"] if retained else "--execute-candidate"
                 if retained:
                     fixture_window["maximumInitialAgeSeconds"] = 5
@@ -2657,13 +2668,13 @@ class ExchangeTests(unittest.TestCase):
                     if name == "handoff-refusal":
                         self.assertEqual(_args[:2], (refusal_commands, refusal_replies))
                         self.assertEqual(_kwargs["refusal_pins"], selected["buyerPins"])
-                        _kwargs["observe_funding"]()
                         buyer_credentials.append(credential)
+                        _kwargs["observe_funding"]()
                         return dict(status="HANDOFF_REFUSAL_REPLY_MATCHED", childObservedLive=False,
                                     fundingSubmitBytesWritten=len(commands[2]), fundingObservedBeforeRefusal=True)
                     if name == "run":
                         buyer_credentials.append(credential)
-                        if complete or drift in ("live-payer", "live-service", "aliased-service"):
+                        if complete or drift in ("live-payer", "live-service", "live-intake", "aliased-service"):
                             for n in range(3):
                                 self.assertEqual(_kwargs["observe_service_files"](),
                                                  dict(payer=str(4096 + n), service=str(8192 + n)))
@@ -2775,7 +2786,11 @@ class ExchangeTests(unittest.TestCase):
                     if alternative and len(paths) == 2:
                         self.assertEqual(paths, (databases[2], databases[3]))
                         self.assertEqual(reserved, (databases[3],))
-                        return (42, 43)
+                        service = 54 if drift == "refusal-replaced-service" else 44
+                        intake = 55 if drift == "refusal-replaced-intake" else 45
+                        device = 8 if drift == "refusal-changed-device" else 7
+                        return (((7, service, 12, 0o600, 12288, 101, 201), None),
+                                ((device, intake, 12, 0o600, 16384, 101, 201), None))
                     self.assertEqual(paths, (scratch / "payer.sqlite",))
                     self.assertEqual(paths, reserved)
                     replaced = drift == "replaced-payer" and "listening" in trace
@@ -2784,23 +2799,32 @@ class ExchangeTests(unittest.TestCase):
                 live_reads = []
 
                 def live_database(path):
-                    n, index = divmod(len(live_reads), 2)
-                    self.assertEqual(path, databases[2 * index])
+                    self.assertIn("listening", trace)
+                    index = databases.index(path)
                     live_reads.append(path)
-                    inode = 42 + 2 * index
-                    if index and drift == "aliased-service":
+                    batch = live_reads.count(databases[0]) - 1
+                    inode = 42 + index
+                    if index == 2 and drift == "aliased-service" and batch >= 0:
                         inode = 42
-                    if n == 1 and drift == ("live-service" if index else "live-payer"):
+                    if index == 3 and drift == "refusal-aliased-intake":
+                        inode = 44
+                    if index == 2 and drift == "refusal-before-launch" and "credential" in trace:
                         inode += 10
-                    return (7, inode, 12, 0o600, 4096 * (index + 1) + n, 100, 200)
+                    if index == 3 and drift == "refusal-at-funding" and rpc.observe_funding.called:
+                        inode += 10
+                    if batch == 1 and drift == {0: "live-payer", 2: "live-service", 3: "live-intake"}[index]:
+                        inode += 10
+                    return (7, inode, 12, 0o600, (4096 if index == 0 else 8192) + batch, 100, 200)
 
                 def closed_files(paths):
                     self.assertEqual(paths, databases)
                     inode = 43 if drift == "changed-payer-after-close" else 42
                     size = 1024 if drift == "journal-size-change" and "recovery" in trace else 512
                     journal = (7, 51, 12, 0o600, size, 100, 200)
-                    service_inode = 49 if drift == "changed-service-after-close" else inode + 2
-                    return tuple(((7, service_inode if i == 2 else inode + i, 12, 0o600, 4096 * (i + 1), 100, 200),
+                    service_inode = 49 if drift == "changed-service-after-close" else 44
+                    intake_inode = 55 if drift == "changed-intake-after-close" else inode + 3
+                    inodes = (inode, 43, service_inode, intake_inode, 46)
+                    return tuple(((7, inodes[i], 12, 0o600, 4096 * (i + 1), 100, 200),
                                   journal if i == 2 else None) for i in range(5))
 
                 samples = []
@@ -2886,9 +2910,11 @@ class ExchangeTests(unittest.TestCase):
                             self.assertIsInstance(diagnostic, scope["LateFundingReply"])
                             self.assertEqual(diagnostic.expires_at, expires_at)
                     self.assertEqual(samples, [False, True] if complete and drift != "wrong-authorization" else [])
-                    self.assertEqual(len(live_reads), 6 if complete else {
-                        "live-payer": 4, "live-service": 4, "aliased-service": 2,
+                    self.assertEqual(live_reads.count(databases[0]), 3 if complete else {
+                        "live-payer": 2, "live-service": 2, "live-intake": 2, "aliased-service": 1,
                     }.get(drift, 0))
+                    if complete:
+                        self.assertEqual(live_reads[-9:], [databases[i] for i in (0, 2, 3)] * 3)
                     if alternative:
                         provider.close.assert_not_called()
                         provider.activate.assert_not_called()
@@ -2896,8 +2922,17 @@ class ExchangeTests(unittest.TestCase):
                         if drift == "refusal-changed-pin":
                             self.assertEqual(trace, [])
                             rpc.start.assert_not_called()
+                        elif drift in ("refusal-aliased-intake", "refusal-before-launch"):
+                            self.assertEqual(trace, events[:-1] if drift == "refusal-aliased-intake" else events)
+                            rpc.observe_funding.assert_not_called()
+                            self.assertEqual(buyer_credentials, [])
                         else:
-                            self.assertEqual(trace, [*events, "handoff-refusal", "stopped"])
+                            if drift in ("refusal-at-funding", "refusal-replaced-service",
+                                         "refusal-replaced-intake", "refusal-changed-device"):
+                                self.assertEqual(trace, [*events, "handoff-refusal"])
+                                self.assertEqual(preflight.call_args.args[-1], "payer-setup")
+                            else:
+                                self.assertEqual(trace, [*events, "handoff-refusal", "stopped"])
                             rpc.observe_funding.assert_called_once()
                             self.assertEqual(buyer_credentials, [bytearray(32)])
                             if drift == "refusal-ok":
@@ -2917,7 +2952,8 @@ class ExchangeTests(unittest.TestCase):
                         provider.close.assert_not_called()
                         rpc.finish.assert_not_called()
                     elif drift in ("changed-payer-after-close", "changed-service-after-close",
-                                   "live-payer", "live-service", "aliased-service"):
+                                   "changed-intake-after-close", "live-payer", "live-service",
+                                   "live-intake", "aliased-service"):
                         self.assertEqual(trace[-1], "run")
                         self.assertNotIn("recovery", trace)
                     elif complete:
