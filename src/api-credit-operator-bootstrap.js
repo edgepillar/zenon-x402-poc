@@ -89,7 +89,7 @@ function serviceByteFloor(serviceResourceUrl, issuedReceipts) {
     const originalRequestJson = canonicalJson({ modelVersion: 1, grantId, requestId, method: 'POST',
       routeId: 'service-credit.execute.v1', canonicalBodyDigest: 'sha256:' + '0'.repeat(64),
       selectedContentType: 'application/json', maxCostUnits: 1 });
-    const service = command('submitService', { grantId, requestId, originalRequestJson,
+    const service = command(replayed ? 'replayService' : 'submitService', { grantId, requestId, originalRequestJson,
       originalBodyBase64: '', serviceResourceUrl, authorizationHeader: '' });
     const result = F({ apiCreditServiceResultVersion: 1, grantId, requestId, responseJson,
       resultCode, replayed, source: 'LOCAL_RECORDED_RESPONSE', newDispatchRequested: !replayed,

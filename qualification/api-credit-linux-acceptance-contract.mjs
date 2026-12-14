@@ -170,7 +170,7 @@ export function projectLinuxBuyerServiceBytes(buyer, requests) {
     const { grantId, requestId } = request;
     const headerBytes = projectLinuxAuthorizationBytes(request);
     largestAuthorizationBytes = Math.max(largestAuthorizationBytes, headerBytes);
-    const command = { version: 1, id, operation: 'submitService', input: {
+    const command = { version: 1, id, operation: replayed ? 'replayService' : 'submitService', input: {
       grantId, requestId, originalRequestJson: JSON.stringify(request), originalBodyBase64: '',
       serviceResourceUrl, authorizationHeader: '',
     } };
@@ -385,7 +385,8 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
     const replies = replyRows.map(row => json(row, limits.maxLineBytes));
     const prepared = requireFundingExchange(bootstrap, profile, commands, replies);
     const handoff = commands[3].input, payerStore = profile.configuration.storeOptions;
-    for (let i = 4; i < 105; i++) requireExchange(commands[i], replies[i], 'submitService');
+    for (let i = 4; i < 104; i++) requireExchange(commands[i], replies[i], 'submitService');
+    requireExchange(commands[104], replies[104], 'replayService');
     if (commands[105].operation !== 'close') fail();
     const service = [], requestIds = new Set();
     let firstCommand;

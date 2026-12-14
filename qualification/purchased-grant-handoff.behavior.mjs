@@ -104,14 +104,15 @@ async function runPurchase(nonDp){
   if(value.operation==='submitFunding')send('handoff','handoff',h.handoff());
   if(value.operation==='handoff'){
    for(let i=0;i<100;i++)send('call.'+i,'submitService',f.r.request('item.'+i));
-   send('replay','submitService',f.r.request('item.0'));send('close','close');
+   send('replay','replayService',f.r.request('item.0'));send('close','close');
   }
   done();
  };
  send('prepare','prepare',h.f.input);const outcome=await runBuyerOriginalCommandHost(owner);
  assert.equal(outcome.status,'CLOSED');assert.equal(owner.inspect().commands,106);assert.equal(h.replies.length,105);
- const replies=h.replies.filter(x=>x.operation==='submitService');assert.equal(replies.length,101);
+ const replies=h.replies.slice(4);assert.equal(replies.length,101);
  for(let i=0;i<101;i++){
+  assert.equal(replies[i].operation,i===100?'replayService':'submitService');
   const result=replies[i].result;
   assert.equal(result.grantId,h.grant.grantId);assert.equal(result.requestId,'item.'+(i===100?0:i));
   assert.equal(result.replayed,i===100);assert.equal(result.newDispatchRequested,i!==100);
@@ -152,6 +153,7 @@ check('no-service-entry-before-the-selected-grant-handoff',async()=>{
  const f=fixture({wrapDeclaredApplication:(_,app)=>F({...app,submitOriginal:F(input=>{entries++;return app.submitOriginal(input);})})});
  await f.fund();const input=f.r.request();
  await assert.rejects(f.root.submitOriginal(input));
+ await assert.rejects(f.root.replayOriginal(input));
  assert.equal(entries,0);assert.equal(f.r.reads,0);assert.equal(f.root.inspect().held,false);
  await f.handoff();await f.root.submitOriginal(input);assert.equal(entries,1);assert.equal(f.queries,1);
 });
@@ -320,6 +322,11 @@ check('purchase-query-token-is-branded-one-use-and-does-not-return-service-autho
 check('purchased-constructor-rejects-accessor-and-unfrozen-native-lookup-ports-without-entry',()=>{
  const f=fixture();let entered=0;const c={...f.configuration};Object.defineProperty(c,'inspectGrant',{enumerable:true,get(){entered++;throw Error('no entry');}});
  assert.throws(()=>createApiCreditPurchasedGrantRecoveryApplication(c));assert.throws(()=>createApiCreditPurchasedGrantRecoveryApplication(F({...f.configuration,inspectGrant:()=>Promise.resolve()})));
+ const aliased = application => F({ ...application, replayOriginal: application.submitOriginal });
+ assert.throws(() => createApiCreditPurchasedGrantRecoveryApplication(F({
+  ...f.configuration, application: aliased(f.configuration.application),
+ })));
+ assert.throws(() => bindSdk105ApiCreditProductLifecycle(aliased(f.root), f.r.profile));
  assert.equal(entered,0);assert.equal(f.queries,0);
 });
 check('legacy-custody-component-keeps-its-explicit-no-lookup-contract',async()=>{

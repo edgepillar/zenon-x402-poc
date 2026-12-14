@@ -1335,9 +1335,15 @@ def recorded_history_plan(data, commands):
             and shared["selection"] == json.loads(commands[FIRST_SERVICE_REPLY - 1])["input"])
     single_base = dict(recoveryInspectionVersion=1, **shared)
     base_bytes = len(canonical_line(single_base)) - 1
+    # Require the history-only operation before the buyer can start. A
+    # matching proof alone cannot distinguish replay from fresh submission.
+    replay_index = FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS
+    require(len(commands) > replay_index)
+    replay = json.loads(commands[replay_index], object_pairs_hook=unique_json_members)
+    require(type(replay) is dict and replay.get("operation") == "replayService")
     requests, templates, seen = [], [], set()
-    for line in commands[FIRST_SERVICE_REPLY:FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS]:
-        command = json.loads(line)
+    for line in commands[FIRST_SERVICE_REPLY:replay_index]:
+        command = json.loads(line, object_pairs_hook=unique_json_members)
         call = command["input"]
         request_id, proof = call["requestId"], call["authorizationHeader"]
         require(command["operation"] == "submitService" and call["grantId"] == grant
@@ -1354,6 +1360,7 @@ def recorded_history_plan(data, commands):
         # first row must match exactly but cannot define later results.
         row = clean_history_template(grant, request_id)
         if not requests:
+            require(replay.get("input") == call)
             require(canonical_line({**single_base, **fields})[:-1] == data["recoveryProfile"])
             require(row + b"\n" == data["recoveryReply"])
         requests.append(dict(requestId=request_id, authorizationHeader=proof))

@@ -235,7 +235,7 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual(report.get("simulatedCases"), simulated)
                 if simulated is None:
                     self.assertEqual(report["suites"]["recorded-funding"], 67)
-                    self.assertEqual(report["suites"]["response-provenance"], 61)
+                    self.assertEqual(report["suites"]["response-provenance"], 63)
                     paths = [call.args[0][-1] for call in run.call_args_list]
                     self.assertEqual(paths.count("qualification/recorded-response-provenance.behavior.mjs"), 1)
                     self.assertEqual(paths.count("qualification/api-credit-recorded-result-inspection.behavior.mjs"), 1)

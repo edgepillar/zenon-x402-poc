@@ -33,7 +33,8 @@ response/result codes are refused. The captured JSON byte limit plus its one LF
 applies before parsing; UTF-8 roundtrip, depth and node bounds are enforced.
 No caller-provided serializer or opaque thenable is invoked.
 
-A reply to an explicit replay must report `replayed: true` and
+The reply to `replayService` must echo that operation and report
+`replayed: true` and
 `newDispatchRequested: false`. A fresh capture can also find a previously
 recorded result. Repeated reads for one command must agree on those flags.
 

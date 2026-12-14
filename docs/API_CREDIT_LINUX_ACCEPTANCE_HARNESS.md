@@ -40,11 +40,11 @@ the target flow. The summary reports the actual platform and runtimes.
 
 | Suite | Minimum passing cases |
 | --- | ---: |
-| Acceptance | 53 |
+| Acceptance | 54 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
 | Paired payer and provider history | 67 |
-| Buyer response provenance | 61 |
+| Buyer response provenance | 63 |
 | Budget | 44 |
 | Signer history | 37 |
 | Provider | 39 |
@@ -1683,6 +1683,14 @@ not verify signatures. Check the final transcript with its actual proofs
 and the independently reviewed recovery selection before use.
 
 ## Prepare the buyer transcript
+
+After four funding commands the clean transcript contains 100 distinct
+`submitService` commands, one `replayService` for the first input and
+one close. Both operation names have the same byte length. The command
+and reply hashes change. Regenerate the transcript and pins for a new
+candidate. Retain older inputs and evidence with their original revision.
+The Python history plan and Node preflight refuse a dispatch-capable
+command in the replay position even when the expected reply claims a hit.
 
 The preparation flag assembles declared data only. It does not load a wallet,
 sign a request, send a payment or open a service. The output contains the

@@ -111,10 +111,11 @@ export function encodeBuyerOriginalFundingCommandResult(command, result, maximum
 /** Product-only result projection; ordinary funding/recovery stays void-only. */
 export function encodeBuyerApiCreditCommandResult(command, result, maximumBytes = DEFAULTS.maxLineBytes) {
   const selected = captureCommand(command, maximumBytes, OPERATIONS, true);
-  const output = selected.operation === 'submitService' && result !== undefined
-    ? captureApiCreditRecordedServiceResult(result) : project(selected.operation, result);
-  if (selected.operation === 'submitService' && result !== undefined
-      && (output.grantId !== data(selected.input, 'grantId') || output.requestId !== data(selected.input, 'requestId'))) fail('result_rejected');
+  const replay = selected.operation === 'replayService';
+  const recorded = replay || (selected.operation === 'submitService' && result !== undefined);
+  const output = recorded ? captureApiCreditRecordedServiceResult(result) : project(selected.operation, result);
+  if (recorded && ((replay && !output.replayed) || output.grantId !== data(selected.input, 'grantId')
+      || output.requestId !== data(selected.input, 'requestId'))) fail('result_rejected');
   return wire({ version: 1, id: selected.id, operation: selected.operation,
     outcome: 'CALLBACK_RETURNED', result: output }, maximumBytes) + '\n';
 }
@@ -142,7 +143,7 @@ function captureCommand(input, maximumBytes, operations = OPERATIONS, apiCredit 
   byteLimit(maximumBytes);
   const c = fields(input, ['version', 'id', 'operation', 'input']);
   if (c.version !== 1 || typeof c.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(c.id)
-      || !operations.includes(c.operation)) fail('input_rejected');
+      || (!operations.includes(c.operation) && !(apiCredit && c.operation === 'replayService'))) fail('input_rejected');
   const value = snapshot(c.input, maximumBytes);
   fields(value, [], false, true);
   if (c.operation === 'commit' && apiCredit && OWN(value, 'originalGrantQueryProfile')) {
@@ -152,7 +153,7 @@ function captureCommand(input, maximumBytes, operations = OPERATIONS, apiCredit 
   if (c.operation === 'restoreOriginal') fields(value, ['paymentRequiredHeader', 'expectedPins']);
   if (c.operation === 'readRecoveryState') fields(value, ['key', 'expectedPins']);
   if (c.operation === 'reconcileOriginal') fields(value, ['key', 'authorizationHeader', 'expectedPins']);
-  if (c.operation === 'submitService') fields(value, [
+  if (c.operation === 'submitService' || c.operation === 'replayService') fields(value, [
     'grantId', 'requestId', 'originalRequestJson', 'originalBodyBase64', 'serviceResourceUrl', 'authorizationHeader',
     ...(operations !== OPERATIONS ? ['expectedPins'] : []),
   ]);

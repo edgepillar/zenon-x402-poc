@@ -5,7 +5,7 @@ import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fi
 import { purchasedGrantHandoffFixture } from './purchased-grant-handoff.fixture.mjs';
 import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
 import { canonicalJson } from '../src/canonical.js';
-import { captureApiCreditServiceCommand } from '../src/api-credit-service-command.js';
+import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand } from '../src/api-credit-service-command.js';
 import { decodeNonDpApiCreditOperatorBootstrap, captureApiCreditFundingFrameByteFloor, captureApiCreditOperatorCommandByteFloor as floor, decodeApiCreditOperatorBootstrap as decode } from '../src/api-credit-operator-bootstrap.js';
 import { captureBuyerOriginalFundingCommandLimits as legacyLimits, encodeBuyerApiCreditCommand as encode,
  encodeBuyerApiCreditCommandResult as reply } from '../src/buyer-original-funding-command.js';
@@ -64,6 +64,7 @@ check('operator-byte-budget-counts-the-minimum-execute-grammar-including-replay'
  frame('commit', { expectedPins: {}, originalGrantQueryProfile: canonicalJson({ originalPayment }) });
  frame('submitFunding', { expectedPins: {} });
  frame('handoff', { originalPayment, selectedGrantId: grantId, paymentRequiredHeader: d.paymentRequiredHeader });
+ let first;
  for (const requestId of [...ids.slice(0, 100), ids[0]]) {
   const originalRequestJson = JSON.stringify({ modelVersion: 1, grantId, requestId, method: 'POST',
    routeId: 'service-credit.execute.v1',
@@ -73,12 +74,14 @@ check('operator-byte-budget-counts-the-minimum-execute-grammar-including-replay'
   // only the local metadata parser and command encoder.
   const metadata = JSON.stringify({ grantId, maxCostUnits: 1, proofVersion: 1,
    publicKey: '.'.repeat(43), requestId, signature: '.'.repeat(86) });
-  const service = captureApiCreditServiceCommand({ id: commands.shift(),
+  const replayed = replies.length === 100;
+  const service = replayed ? captureApiCreditServiceReplayCommand(first, commands.shift())
+   : captureApiCreditServiceCommand({ id: commands.shift(),
    serviceResourceUrl: d.configuration.storeOptions.custodyPolicy.serviceResourceUrl,
    originalRequestJson, authorizationHeader: 'ServiceCredit ' + Buffer.from(metadata).toString('base64url'),
    maxLineBytes: b.minimumLineBytes });
+  first ??= service;
   lines.push(service.line);
-  const replayed = replies.length === 100;
   replies.push(reply(service.command, F({ apiCreditServiceResultVersion: 1, grantId, requestId,
    responseJson: '{"ok":true,"resultCode":"x"}', resultCode: 'x', replayed,
    source: 'LOCAL_RECORDED_RESPONSE', newDispatchRequested: !replayed,
@@ -157,13 +160,13 @@ check('operator-byte-budget-selected-limits-drive-the-actual-100-call-and-replay
   },
   host:()=>h.startFunding(()=>{
    const c=[];for(let i=0;i<100;i++)c.push({version:1,id:'service.'+i,operation:'submitService',input:r.request('item.'+i)});
-   c.push({version:1,id:'replay',operation:'submitService',input:r.request('item.0')},{version:1,id:'close',operation:'close',input:{}});
+   c.push({version:1,id:'replay',operation:'replayService',input:r.request('item.0')},{version:1,id:'close',operation:'close',input:{}});
    h.input.write(c.map(v=>encode(v,actualLimits.maxLineBytes)).join(''));
   }),
  });
  try{
   const result=await operator.start();assert.equal(result.status,'CLOSED');assert.equal(result.exitCode,0);
-  const values=h.replies.filter(v=>v.operation==='submitService');assert.equal(values.length,101);assert.equal(h.replies.length,105);
+  const values=h.replies.slice(4);assert.equal(values[100].operation,'replayService');assert.equal(values.length,101);assert.equal(h.replies.length,105);
   assert.equal(values[0].result.responseJson,values[100].result.responseJson);assert.equal(values[100].result.replayed,true);
   assert.deepEqual([h.counts.funding,h.counts.grants,r.submissions,r.reserves,r.begins,r.completes],[1,1,100,100,100,100]);
   assert.equal(h.model.getGrant(h.grant.grantId).consumedUnits,100);assert.equal(operator.calls.key,1);assert.equal(operator.calls.session,1);

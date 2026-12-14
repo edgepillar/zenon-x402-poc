@@ -68,8 +68,12 @@ function createApplication(configuration,purchased,nonDp=false){
   if(!invariant()||HELD.size>=64)fail();
   const c=fields(configuration,['application','custody','paymentId','fundingResourceUrl',...(purchased?['purchase','inspectGrant','lookupPolicy']:[])]);
   if(purchased){fn(c.inspectGrant);if(c.purchase===null||typeof c.purchase!=='object'||types.isProxy(c.purchase)||!Object.isFrozen(c.purchase))fail();}
-  const child=fields(c.application,[...OPS,'inspect','close'],true),ports=fields(c.custody,['retain','read','assertCurrent'],true);
+  const canReplay = c.application !== null && typeof c.application === 'object'
+    && !types.isProxy(c.application) && O(c.application, 'replayOriginal');
+  const operations = canReplay ? [...OPS, 'replayOriginal'] : OPS;
+  const child=fields(c.application,[...operations,'inspect','close'],true),ports=fields(c.custody,['retain','read','assertCurrent'],true);
   for(const value of [...Object.values(child),...Object.values(ports)])fn(value);
+  if (canReplay && child.replayOriginal === child.submitOriginal) fail();
   if(typeof c.paymentId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/.test(c.paymentId))fail();
   captureFundingPostCheckpointRoute(c.fundingResourceUrl);
   let held=false,closed=false,active=false,closing=null,childClose=null,prepared=null,originalDigest=null,retained=null,selected=null;
@@ -236,24 +240,24 @@ function createApplication(configuration,purchased,nonDp=false){
     }catch{keep(queryReceipt);bad();}
     return out.promise;
   }
-  function service(input){
+  function service(input, replayOnly = false){
     if(!purchased)return delegate('submitOriginal',input);
     // A matched query alone does not establish a service handoff. Reject a
     // foreign grant before the child borrows history or starts a submission.
     if(serviceGrantId===null||data(input,'grantId')!==serviceGrantId)fail();
     const requestId=data(input,'requestId');
     if(typeof requestId!=='string')fail();
-    return delegate('submitOriginal',input,value=>{
+    return delegate(replayOnly ? 'replayOriginal' : 'submitOriginal',input,value=>{
       // A mismatch after child entry may follow an actual debit. The delegate
       // holds the owner and never issues a second submission.
       const result=captureApiCreditRecordedServiceResult(value);
-      if(result.grantId!==serviceGrantId||result.requestId!==requestId)fail();
+      if(result.grantId!==serviceGrantId||result.requestId!==requestId||(replayOnly&&!result.replayed))fail();
       return result;
     });
   }
   const out={};const work={prepareOriginalFunding:prepare,commitOriginalFunding:commit,submitOriginalFunding:submit,
-    handoffToService:handoff,submitOriginal:service};
-  for(const name of OPS)out[name]=F(function(input){return start(work[name],arguments.length,input);});
+    handoffToService:handoff,submitOriginal:service,replayOriginal:input=>service(input,true)};
+  for(const name of (purchased ? operations : OPS))out[name]=F(function(input){return start(work[name],arguments.length,input);});
   out.inspect=F(function inspect(){
     if(arguments.length!==0)fail();
     let view=null;

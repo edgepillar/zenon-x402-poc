@@ -53,7 +53,7 @@ def history_fixture(scope, checkpoint=None):
                   authorizationHeader=f"ServiceCredit declared.{i}")) for i in range(100)]
     commands = [b"{}\n", b"{}\n", SUBMIT_COMMAND,
                 encode(dict(version=1, id="four", operation="handoff", input=selection))]
-    commands.extend(map(encode, [*calls, calls[0]]))
+    commands.extend(map(encode, [*calls, dict(calls[0], operation="replayService")]))
     original = dict(recoveryInspectionVersion=1, selection=selection, payerOptions={}, backendOptions={},
                     requestKey=dict(grantId="selected.grant", requestId="call.0"),
                     authorizationHeader=calls[0]["input"]["authorizationHeader"])
@@ -3663,6 +3663,9 @@ class ExchangeTests(unittest.TestCase):
         profile, templates = plan(data, commands)
         selected = json.loads(profile)
         self.assertEqual(len(selected["requests"]), 100)
+        for replacement in (commands[4], encode(dict(json.loads(commands[5]), operation="replayService"))):
+            with self.assertRaises(ValueError):
+                plan(data, [*commands[:104], replacement, commands[105]])
         self.assertEqual(selected["requests"][-1], dict(requestId="call.99", authorizationHeader="ServiceCredit declared.99"))
         self.assertEqual(templates[0] + b"\n", data["recoveryReply"])
         for index, change in ((4, dict(authorizationHeader="ServiceCredit changed")),

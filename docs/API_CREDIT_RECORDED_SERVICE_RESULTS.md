@@ -22,8 +22,13 @@ submission, drain or funding history cannot authorize a resend.
 
 For an exact recorded original, the response is returned without entering the
 submission callback, creating a dispatcher, reserving units or executing again.
-For a genuinely absent original, only the existing application submits once.
-Its void callback must return successfully before a fresh current-state read can
+For a genuinely absent original, only `submitService` permits the existing
+application to submit once. The fixed product routes `replayService` to a
+separate `replayOriginal` method. A missing row there holds the owner and
+prevents a later queued submission. This also applies on the first lookup
+after rebinding. Clients without this method cannot handle explicit replay.
+
+The ordinary submission callback must return successfully before a fresh read can
 return the stored response. A rejected/lost callback is never upgraded using a
 later history read. The V3/V4/V5 owner's original no-resend/UNKNOWN policy is not
 weakened. No second journal, grant, payment, signature or retry authority exists.
