@@ -366,6 +366,15 @@ same 64-character `transactionHash`. The three fields add 255 bytes to
 the minimum output budget. The Linux request planner reserves the same
 four funding exchanges before returning its service plan.
 
+The selected budget counts the funding URL in commit and handoff.
+Commit also carries the original funding identity, lookup query and
+transport inside an escaped JSON string. The calculation includes the
+padded base64 length of the selected CA once. It uses one-byte minima
+for unknown lookup identifiers and proof strings. Only numeric sizes
+pass to the command session, which adds the query overhead once to
+the checkpoint estimate before preparation. Longer proofs, actual
+transaction bytes and pins can still require more space.
+
 The fixed buyer compares the prepared hash with the transaction and
 candidate pins. It still requires independent pins at commit. The
 checkpoint restored with those pins must identify the same transaction

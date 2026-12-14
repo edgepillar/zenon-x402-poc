@@ -49,7 +49,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Signer history | 37 |
 | Provider | 39 |
 | Service negatives | 36 |
-| Buyer command channel | 36 |
+| Buyer command channel | 40 |
 | Public offer refusal | 29 |
 | Simulated exchange | 98 |
 

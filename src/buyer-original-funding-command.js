@@ -32,7 +32,7 @@ const OPERATOR_RESERVES = new WeakMap();
 export function captureBuyerApiCreditOperatorCommandLimits(input, reserve) {
   if (arguments.length !== 2) fail('limits_rejected');
   const limits = captureLimits(input, 128, 128);
-  const sizes = fields(reserve, ['remainingCommands', 'serviceInputBytes', 'handoffBytes', 'outputBytes',
+  const sizes = fields(reserve, ['readyQueryBytes', 'remainingCommands', 'serviceInputBytes', 'handoffBytes', 'outputBytes',
     'submitReplyBaseBytes', 'replayReplyBaseBytes']);
   for (const n of Object.values(sizes)) if (!Number.isSafeInteger(n) || n < 1) fail('limits_rejected');
   OPERATOR_RESERVES.set(limits, F(sizes));

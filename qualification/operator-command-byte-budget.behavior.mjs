@@ -7,7 +7,7 @@ import { providerHistory } from './api-credit-recorded-result-inspection.fixture
 import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
 import { canonicalJson } from '../src/canonical.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand } from '../src/api-credit-service-command.js';
-import { decodeNonDpApiCreditOperatorBootstrap, captureApiCreditFundingFrameByteFloor, captureApiCreditOperatorCommandByteFloor as floor, decodeApiCreditOperatorBootstrap as decode } from '../src/api-credit-operator-bootstrap.js';
+import { readApiCreditOperatorByteFloors, decodeNonDpApiCreditOperatorBootstrap, captureApiCreditFundingFrameByteFloor, captureApiCreditOperatorCommandByteFloor as floor, decodeApiCreditOperatorBootstrap as decode } from '../src/api-credit-operator-bootstrap.js';
 import { captureBuyerOriginalFundingCommandLimits as legacyLimits, encodeBuyerApiCreditCommand as encode,
  encodeBuyerApiCreditCommandResult as reply } from '../src/buyer-original-funding-command.js';
 import { createBuyerApiCreditFundingCommandSession as session } from '../src/buyer-original-funding-command-session.js';
@@ -18,10 +18,82 @@ import { createBuyerApiCreditCommandLineChannel as channel } from '../src/buyer-
 const F=Object.freeze,checks=[];
 const check=(id,run)=>checks.push({id,run});
 const selectedFloor=d=>floor(d.paymentRequiredHeader,d.configuration.storeOptions.custodyPolicy.serviceResourceUrl);
-function floorLimits(d){const b=selectedFloor(d);return{maxCommands:b.minimumCommands,maxLineBytes:b.minimumLineBytes,
+function selectedBudget(d) {
+ const p = decode(canonicalJson({ ...d, limits: {} }));
+ try { return readApiCreditOperatorByteFloors(p); }
+ finally { p.release(); }
+}
+function padCa(d, count) {
+ d.publicCaPem = d.publicCaPem.replace('-----END', 'a'.repeat(count) + '-----END');
+}
+check('operator-byte-budget-selected-query-matches-the-nested-commit-encoder', async () => {
+ const f = purchasedGrantHandoffFixture(), d = operators.publicData();
+ try {
+  const profile = structuredClone(f.d.profile);
+  const challenge = { paymentRequiredHeader: d.paymentRequiredHeader };
+  const originalPayment = { resourceUrl: profile.originalPayment.resourceUrl, expectedPins: {},
+   serializedCheckpoint: canonicalJson({ originalBytes: { paymentRequirements: d.paymentRequiredHeader } }) };
+  profile.originalPayment = originalPayment;
+  profile.originalFunding.chainProfile.chainIdentifier = '1';
+  profile.query.requestId = 'a';
+  Object.assign(profile.query.proof, { requestId: 'a', publicKey: '.', signature: '.' });
+  profile.transport = { caBase64: Buffer.from(d.publicCaPem).toString('base64'),
+   requestDeadlineMs: 1, handshakeDeadlineMs: 1, closeGraceMs: 1 };
+  const size = (operation, input) => Buffer.byteLength(encode({ version: 1, id: 'a', operation, input }));
+  const frames = [
+   size('prepare', { challenge }),
+   size('commit', { expectedPins: {}, originalGrantQueryProfile: canonicalJson(profile) }),
+   size('submitFunding', { expectedPins: {} }),
+   size('handoff', { originalPayment, selectedGrantId: 'grant_' + 'b'.repeat(64), ...challenge }),
+  ];
+  const { funding } = selectedBudget(d);
+  assert.equal(funding.minimumLineBytes, frames[1] - 1);
+  assert.equal(funding.minimumInputBytes, frames.reduce((a, b) => a + b, 0));
+ } finally { await f.cleanup(); }
+});
+check('operator-byte-budget-counts-padded-ca-once-and-keeps-only-sizes', () => {
+ const d = operators.publicData(), p = decode(canonicalJson(d));
+ const read = readApiCreditOperatorByteFloors;
+ try {
+  const b = read(p);
+  assert.ok(Object.isFrozen(b));
+  for (const row of Object.values(b)) {
+   assert.ok(Object.isFrozen(row));
+   for (const n of Object.values(row)) assert.ok(typeof n === 'boolean' || Number.isSafeInteger(n));
+  }
+  assert.throws(() => read({ ...p }));
+  assert.throws(() => read(p, 1));
+  const width = d => Buffer.from(d.publicCaPem).toString('base64').length;
+  for (const added of [1, 2, 3, 4]) {
+   const larger = { ...d };
+   padCa(larger, added);
+   const measured = selectedBudget(larger);
+   for (const key of ['command', 'funding']) {
+    const delta = width(larger) - width(d);
+    assert.equal(measured[key].minimumInputBytes, b[key].minimumInputBytes + delta);
+    assert.equal(measured[key].minimumLineBytes, b[key].minimumLineBytes + delta);
+    assert.equal(measured[key].minimumOutputBytes, b[key].minimumOutputBytes);
+   }
+  }
+ } finally { p.release(); }
+ assert.throws(() => read(p));
+});
+check('operator-byte-budget-oversized-lookup-ca-stops-before-credentials', async () => {
+ const r = operators.declaredOperator({ edit: d => {
+  padCa(d, 4096);
+  d.limits = { maxLineBytes: 4096 };
+  assert.ok(selectedFloor(d).minimumLineBytes < d.limits.maxLineBytes);
+  assert.ok(Buffer.from(d.publicCaPem).toString('base64').length > d.limits.maxLineBytes);
+  assert.ok(selectedBudget(d).funding.minimumLineBytes > d.limits.maxLineBytes);
+ } });
+ assert.equal((await r.start()).status, 'BOOTSTRAP_REFUSED');
+ assert.deepEqual(r.trace, ['profile', 'inputs-close']);
+ assert.ok(r.profile.every(byte => byte === 0));
+});
+function floorLimits(d){const b=selectedBudget(d).command;return{maxCommands:b.minimumCommands,maxLineBytes:b.minimumLineBytes,
  maxInputBytes:b.minimumInputBytes,maxOutputBytes:b.minimumOutputBytes,closeWaitMs:250};}
 async function refused(edit){
- const r=operators.declaredOperator({edit:d=>{d.limits=floorLimits(d);edit(d.limits,selectedFloor(d));}}),v=await r.start();
+ const r=operators.declaredOperator({edit:d=>{d.limits=floorLimits(d);edit(d.limits,selectedBudget(d).command);}}),v=await r.start();
  assert.equal(v.status,'BOOTSTRAP_REFUSED');assert.deepEqual(r.trace,['profile','inputs-close']);
  assert.equal(r.calls.key+r.calls.session+r.calls.host,0);assert.equal(r.calls.inputs,1);assert.ok(r.profile.every(b=>b===0));return{r,v};
 }
@@ -117,7 +189,8 @@ check('operator-byte-budget-issued-receipts-include-both-code-copies-and-replay'
   d.limits = floorLimits(d);
   // Replace the shortest identifier with a 71-character receipt in both
   // the result and the embedded response, including the replay.
-  d.limits.maxOutputBytes += 2 * (71 - 1) * 101 + delta;
+  assert.equal(d.limits.maxOutputBytes, selectedFloor(d).minimumOutputBytes + 2 * (71 - 1) * 101);
+  d.limits.maxOutputBytes += delta;
  }
  const d = operators.publicData();
  select(d, 0);
@@ -289,14 +362,15 @@ check('operator-byte-budget-generic-session-retains-its-independent-command-cont
 
 // The bootstrap sees the challenge but not the actual prepare input.
 // Feed complete lines through the real operator channel and command owner.
-async function prepareBoundary({ nonDp = false, inspect = false, generic = false, admitted = false, limits = () => ({}) }) {
+async function prepareBoundary({ caPadding = 0, nonDp = false, inspect = false, generic = false, admitted = false, limits = () => ({}) }) {
  const f = purchasedGrantHandoffFixture({ nonDp }), h = f.h, d = operators.publicData();
  h.root = f.root;
  let selection;
  try {
   const command = (id, operation, input = {}) => ({ version: 1, id, operation, input });
   const prepare = command('a', 'prepare', h.f.input);
-  const floor = selectedFloor(d);
+  padCa(d, caPadding);
+  const floor = selectedBudget(d).command;
   d.limits = { maxCommands: 106, maxLineBytes: 8192, maxInputBytes: 1048576, maxOutputBytes: 1048576,
    ...limits(floor) };
   selection = boundarySelection(d, nonDp);
@@ -330,6 +404,12 @@ async function prepareBoundary({ nonDp = false, inspect = false, generic = false
   await f.cleanup();
  }
 }
+check('operator-byte-budget-lookup-ca-and-checkpoint-combine-before-prepare', async () => {
+ for (const nonDp of [false, true]) {
+  await prepareBoundary({ nonDp, admitted: true });
+  await prepareBoundary({ nonDp, caPadding: 2048 });
+ }
+});
 check('operator-byte-budget-short-prepare-reply-stops-before-reservation', async () => {
  for (const nonDp of [false, true]) await prepareBoundary({ nonDp, limits: () => ({ maxLineBytes: 4096 }) });
 });
