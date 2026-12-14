@@ -50,7 +50,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Provider | 39 |
 | Service negatives | 36 |
 | Public offer refusal | 28 |
-| Simulated exchange | 92 |
+| Simulated exchange | 94 |
 
 A zero exit and a matching receipt are required for every suite. Each
 JavaScript receipt must contain distinct passing cases, including named
@@ -348,8 +348,9 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
    after reply 105 and waits for the clean close marker, EOF and zero exit.
 4. A canonical keyless recorded-result inspection profile for the same original
    checkpoint, independently retained pins, payer file, grant, request and proof.
-5. The expected historical response, including its no-authority fields.
-   Both copies of its receipt template must match the verified first receipt.
+5. The first expected historical response, including its no-authority fields.
+   It supplies the template for all 100 results. Only the request ID and
+   both copies of its execution receipt code vary by position.
 6. The explicit backend-ledger profile, matching the recovery database/limits
    and stating one expected unit per request. No unit-price default is inferred.
 7. An independently selected canonical signer-inspection V3 profile, requiring
@@ -399,8 +400,9 @@ material or buyer credential is read. Using the verified attestation and the
 same activation rules over a disposable in-memory ledger, it checks the
 expected grant ID and looks up that grant by the exact original funding
 identity. It verifies the separate original-grant query proof and the 100
-distinct service proofs with the product verifier. Replay and recovery reuse
-the first proof. The preflight generates no proof, signature or payment and
+distinct service proofs with the product verifier. Replay reuses the
+first proof. Recovery reuses each corresponding original proof.
+The preflight generates no proof, signature or payment and
 never adopts actual prepare output as an independent pin. The product performs
 its own checks at execution time.
 
@@ -1074,9 +1076,32 @@ This normal retained-history observation is a prerequisite for G2 qualification,
 not a SIGNER-RESPONSE-LOSS result. No signer-response-loss or interruption
 cutpoint has been run, and no new signature is produced by either probe.
 
-The next application process uses only `--recorded-result-fd`
-and `--output-fd`; it receives no credential or service-command input. Its
-same-original cached response must match the selected first response exactly.
+### Reopen all 100 originals in one reader
+
+The parent derives one [recorded history](API_CREDIT_RECORDED_SERVICE_RESULTS.md)
+envelope from the pinned first recovery profile and the 100 original
+service commands. It preserves the payment, grant and store selection.
+It checks the first ID and proof against the independent profile, excludes
+the exact replay and refuses duplicate IDs. Both candidate checking and
+execution bound every reconstructed profile and both history lines before
+the first process starts. Each line allows 262,144 bytes plus LF.
+
+After the first stopped ledger probe confirms the digest of the ordered
+buyer receipts, the parent fills both receipt fields of each expected
+result. It passes one input line and EOF to a single fresh process using
+`--recorded-history-fd` and `--output-fd`. No wallet credential or service
+command is passed. The entire ordered output array must match byte for byte,
+including the final LF. A changed last receipt, truncated array or trailing
+byte prevents a successful result. The child must also close and exit
+cleanly before the second ledger probe.
+
+The reader pauses for 1,001 ms after the first 64 starts. For the clean
+and retained funding paths, choose `bootstrapMs` greater than 1,001 and
+allow enough time for all reads and both closes within that limit.
+The outer deadline must also cover this pause in addition to funding and
+the buyer service pause. The historical read needs no live funding window.
+Handoff refusal does not launch this reader.
+
 For a cache hit, the owner checks the dispatch status against the presence
 of a retained intent. When present, it rebuilds that intent from the original
 request, funding revision, selected custody policy and the two encoded headers
@@ -1155,8 +1180,8 @@ across the 64-start admission window, expiry while waiting and a reader
 that becomes unavailable on the last original. In the fixed-reader case,
 100 malformed inputs each return `UNAUTHORIZED` without a signature check.
 The same two stores stay open through the pause. The first result matches
-a separate single inspection. The clean Linux harness still selects just
-the first original for its fresh-process recorded-result query.
+a separate single inspection. These memory cases do not establish
+physical reopen or verify real proofs.
 
 Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete
@@ -1167,8 +1192,10 @@ stable metadata of the five original SQLite files and any rollback journals.
 Those observations must match immediately before and after keyless recovery
 and after the second ledger probe. WAL and SHM files are outside the selected
 DELETE journal profile. The parent opens no database for these observations.
-The ordinary version 29 result records the database count, comparison outcomes,
-RPC checkpoint and final transcript counts.
+The clean and retained results (versions 31 and 32) include
+`recoveryResultsMatched` (100) and `recoveryOutputPin` (byte length and
+SHA-256 of the matched array including LF). One matched output line covers
+all 100 results. Versions 29 and 30 selected only the first request.
 Metadata at these boundaries cannot prove continuous file identity or crash durability.
 
 ### Model restoration during execution fencing
@@ -1239,8 +1266,9 @@ These counters do not measure elapsed time or physical storage costs.
 
 ### Compare process costs and file sizes
 
-The private clean and retained funding results (versions 29 and 30)
-report buyer and recovery costs separately. Versions 27 and 28 contain
+Since versions 29 and 30 the private clean and retained funding results
+report buyer and recovery costs separately. Compare reader costs only for
+the same recovery workload. Versions 27 and 28 contain
 only the provider counters and file sizes. Versions 24 and 25 and the
 version 26 handoff refusal lack these measurements.
 
@@ -1782,8 +1810,9 @@ bundle check still owns verification of the underlying files.
 The file check reports `executionMode` and `retainedFundingReservedMs` for
 this variant. The total deadline must exceed the observer allowance
 (`2 * childTimeoutMs + 3000` milliseconds), the full funding allowance and
-the 1050 ms service pause combined. The attestation window must cover the
-observer and funding. The purchase must also cover the pause.
+both pauses (1,050 ms for service and 1,001 ms for recovery) combined.
+The attestation window must cover the observer and funding. The purchase
+must also cover the service pause.
 
 Only a separately approved run may use `--execute-retained-funding-candidate`.
 That mode requires the extra fixture and sources. Ordinary
@@ -1800,7 +1829,7 @@ the submitted bytes, including their final newline, releases the reservation.
 The runner checks time and capacity again before starting RPC. A mismatch
 stops the run before RPC, provider startup or buyer credential access.
 
-The retained variant adds `fundingSpvObservation` to a version-30 result.
+The retained variant adds `fundingSpvObservation` to a version-32 result.
 A matching receipt has `authority: "NONE"`. Provider activation, grant
 accounting and recovery checks remain required. The combined profile has
 no native acceptance evidence.
@@ -1833,7 +1862,7 @@ no evidence files.
 
 Both modes read the same pinned text bytes and check the buyer transcript
 before launching any stage. The check requires 106 commands ending in an
-unanswered close, 105 reply templates and one recovery reply. Each frame
+unanswered close, 105 reply templates and one recovery reply template. Each frame
 must be a UTF-8 JSON object with a single LF terminator. The buyer line
 limit excludes the LF. Input and output totals include every LF. The
 check also measures the encoded preflight selection against the 16 MiB

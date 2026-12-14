@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 CHECKS = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts" / "test-linux-data.py"))
 LINUX_CASES = sum(minimum for minimum, _ in CHECKS["SUITES"].values())
-EXCHANGE_CASES = 92
+EXCHANGE_CASES = 94
 
 
 def data(name):

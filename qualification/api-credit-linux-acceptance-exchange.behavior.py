@@ -34,6 +34,31 @@ def buyer_transcript_data(template):
     }
 
 
+def history_fixture(scope, checkpoint=None):
+    encode, marker = scope["canonical_line"], scope["EXECUTION_RECEIPT_TEMPLATE"].decode()
+    selection = dict(selectedGrantId="selected.grant", originalPayment=checkpoint or {})
+    calls = [dict(operation="submitService", input=dict(grantId="selected.grant", requestId=f"call.{i}",
+                  authorizationHeader=f"ServiceCredit declared.{i}")) for i in range(100)]
+    commands = [b"{}\n", b"{}\n", SUBMIT_COMMAND,
+                encode(dict(version=1, id="four", operation="handoff", input=selection))]
+    commands.extend(map(encode, [*calls, calls[0]]))
+    original = dict(recoveryInspectionVersion=1, selection=selection, payerOptions={}, backendOptions={},
+                    requestKey=dict(grantId="selected.grant", requestId="call.0"),
+                    authorizationHeader=calls[0]["input"]["authorizationHeader"])
+    reply = dict(**original["requestKey"], recordedResultInspectionVersion=1,
+                 cachedResult=dict(statusCode=200, contentType="application/json", resultCode=marker),
+                 responseJson=encode(dict(ok=True, resultCode=marker)).decode()[:-1], authority="NONE",
+                 status="CLIENT_RECONCILIATION_REQUIRED", backendStatus="CACHED_SUCCESS", resultAvailable=True,
+                 originalCheckpointPinsMatched=True, localReconciliationRequired=True, mayStartPayment=False,
+                 maySignPayment=False, mayDispatchService=False, deliveryConfirmed=False,
+                 serviceDelivery="NOT_ESTABLISHED", currentAuthority="NOT_ESTABLISHED",
+                 sameProcessObservationOnly=True, snapshotAtomicAcrossStores=False,
+                 source="LOCAL_RESPONSE_AND_BACKEND_CACHE")
+    return {**buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]),
+            "commands": b"".join([*commands, CLOSE_COMMAND]),
+            "recoveryProfile": encode(original)[:-1], "recoveryReply": encode(reply)}
+
+
 def timing_fixture_data(encode, budget_ms, window=FUNDING_WINDOW):
     authority = {name: window[name] for name in ("maximumInitialAgeSeconds", "maximumFutureSkewSeconds")}
     envelope = {"issuedAt": window["issuedAtSeconds"], "validUntil": window["validUntilSeconds"]}
@@ -101,7 +126,7 @@ class Transcript:
         flags = {
             "--profile-fd": "profile",
             "--initialize-journal-fd": "profile",
-            "--recorded-result-fd": "profile",
+            "--recorded-history-fd": "profile",
             "--key-fd": "credential",
             "--tls-fd": "tls",
             "--input-fd": "command",
@@ -199,15 +224,17 @@ class Transcript:
         })
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
-                 prepare_observer=None, funding_budget_ms=125):
+                 prepare_observer=None, funding_budget_ms=125, profile=PROFILE):
         peer = None
+        if phase == "recovery":
+            self.expected_bootstrap_ms = 2000
         if activate:
             peer = SimpleNamespace(activate=self.activate, require_running=lambda: None, watch=lambda _: None)
             if prepare_observer is None:
                 prepare_observer = self.prepare_observer
         with self.patched_ports(harness):
-            return harness("node", Path("."), Path("."), phase, PROFILE, credential,
-                           commands, expected, 100, 5, {}, peer, receipts, prepare_observer,
+            return harness("node", Path("."), Path("."), phase, profile, credential,
+                           commands, expected, 2000 if phase == "recovery" else 100, 5, {}, peer, receipts, prepare_observer,
                            FUNDING_WINDOW if activate else None, funding_budget_ms if activate else None)
 
 
@@ -610,7 +637,7 @@ class ExchangeTests(unittest.TestCase):
         node = Path("/selected/node")
         files = scope["FILES"]
         text_inputs = {name: name.encode() for name in scope["CAPS"]}
-        text_inputs.update(buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]))
+        text_inputs.update(history_fixture(scope))
         text_inputs.update(timing_fixture_data(encode, 100))
         contents = {files[name]: value for name, value in text_inputs.items()}
         private_sizes = {"credential.bin": 32, "provider-tls.bin": 55, "rpc-tls.bin": 64}
@@ -620,7 +647,7 @@ class ExchangeTests(unittest.TestCase):
         rows = [{"path": "z", **pin(b"z")}, {"path": "a", **pin(b"a")}]
         runtime = pin(b"runtime")
         raw = encode({"version": 11, "node": {"path": str(node), **runtime}, "repository": str(repo),
-                      "sourcePins": rows, "fixturePins": pins, "bootstrapMs": 1000, "totalMs": 5000})
+                      "sourcePins": rows, "fixturePins": pins, "bootstrapMs": 2000, "totalMs": 5000})
         contents["manifest.private.json"] = raw
         argv = ["runner", "--check-candidate", str(scratch / "manifest.private.json"),
                 "--manifest-sha256", pin(raw)["sha256"]]
@@ -794,7 +821,7 @@ class ExchangeTests(unittest.TestCase):
                     "fixturePins": {}, "totalMs": 15000}
         argv = ["runner", "--check-candidate", "/owned/manifest.private.json", "--manifest-sha256", "0" * 64]
         base = {**{name: b"{}" for name in scope["CAPS"]},
-                **buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"])}
+                **history_fixture(scope)}
         fixtures = Mock()
         launch, save = Mock(), Mock()
         stdout = io.StringIO()
@@ -815,9 +842,9 @@ class ExchangeTests(unittest.TestCase):
                 "checked": Mock(side_effect=AssertionError("unexpected child evidence read")),
         }), patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", stdout):
             fixtures.return_value = ({**base, **timing_fixture_data(encode, 100)}, ())
-            with patch.dict(manifest, {"totalMs": 1150}), self.assertRaises(ValueError):
+            with patch.dict(manifest, {"totalMs": 2151}), self.assertRaises(ValueError):
                 main()
-            with patch.dict(manifest, {"totalMs": 1151}):
+            with patch.dict(manifest, {"totalMs": 2152}):
                 main()
             for budget in (True, 0, 60001):
                 fixtures.return_value = ({**base, **timing_fixture_data(encode, budget)}, ())
@@ -1056,15 +1083,15 @@ class ExchangeTests(unittest.TestCase):
         runtime = pin(b"runtime")
         data = {
             **{name: b"fixture" for name in scope["CAPS"]},
-            **buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"]),
+            **history_fixture(scope),
             **timing_fixture_data(encode, 250),
             fixture: encode({"selection": {"commitmentMomentumHeight": 42},
                              "configuration": {"childTimeoutMs": 200},
                              "commitmentMomentumHash": "b" * 64}),
         }
         # Two observer children, 3000 ms of observer overhead, 250 ms
-        # for funding and the existing 1050 ms admission pause.
-        reserved_ms = 2 * 200 + 3000 + 250 + 1050
+        # for funding and one mandatory pause in each process.
+        reserved_ms = 2 * 200 + 3000 + 250 + 1050 + 1001
         manifest = {"version": 11, "node": {"path": "/selected/node", **runtime},
                     "repository": str(HARNESS.resolve().parents[1]),
                     "sourcePins": [{"path": name} for name in sorted(scope["SPV_SOURCES"])],
@@ -1206,7 +1233,7 @@ class ExchangeTests(unittest.TestCase):
         rows = [{"path": "package.json", **pin(b"source")}]
         selection = dict(version=1, sourcePinsSha256=pin(encode(rows))["sha256"],
                          node={"path": "/selected/node", **pin(b"node")}, fixturePins={**text_pins, **private_pins},
-                         bootstrapMs=1000, totalMs=60000)
+                         bootstrapMs=60000, totalMs=60000)
         source_plan = Mock(return_value=rows)
         runtime, file_read, launch = (Mock() for _ in range(3))
         with patch.dict(prepare.__globals__, {"source_pin_plan": source_plan, "binary_pin": runtime, "checked": file_read,
@@ -1231,6 +1258,7 @@ class ExchangeTests(unittest.TestCase):
                 {**selection, "fixturePins": {**selection["fixturePins"], "credential": pin(b"wrong")}},
                 {**selection, "node": {"path": "relative", **pin(b"node")}},
                 {**selection, "bootstrapMs": True},
+                {**selection, "bootstrapMs": 1001},
             ):
                 with self.subTest(keys=changed.keys()), self.assertRaises(ValueError):
                     prepare(repo, changed)
@@ -2321,8 +2349,8 @@ class ExchangeTests(unittest.TestCase):
             "expectedPins": {"binding": {"paymentHash": digest},
                              "digests": {"paymentRequirements": digest, "paymentPayload": digest}},
         }
-        commands = [b"{}\n"] * 106
-        commands[3] = encode({"version": 1, "id": "four", "operation": "handoff", "input": {"originalPayment": checkpoint}})
+        history = history_fixture(scope, checkpoint)
+        commands = history["commands"].splitlines(keepends=True)
         scratch = Path("/owned")
         argv = ["runner", "--execute-candidate", str(scratch / "manifest.private.json"),
                 "--manifest-sha256", digest]
@@ -2338,6 +2366,7 @@ class ExchangeTests(unittest.TestCase):
                 if retained:
                     fixture_window["maximumInitialAgeSeconds"] = 5
                 data = {key: b"{}" for key in scope["CAPS"]}
+                data.update(history)
                 data.update(timing_fixture_data(encode, 100, fixture_window))
                 routes = ("/rpc/first", "/rpc/second", "/rpc/account", "/")
                 data["rpcFixture"] = encode({"transcript": {route: [{}] for route in routes}})
@@ -2346,7 +2375,7 @@ class ExchangeTests(unittest.TestCase):
                             "repository": str(HARNESS.resolve().parents[1]), "sourcePins": [],
                             "fixturePins": {"rpcFixture": fixture_pin, "providerTls": pin(b"synthetic"),
                                             "credential": pin(b"x" * 32)},
-                            "bootstrapMs": 100, "totalMs": 5000}
+                            "bootstrapMs": 2000, "totalMs": 7000 if retained else 5000}
                 receipt = {
                     "status": "PREFLIGHT_PASS", "version": 7,
                     "spendingRequiredFreeBytes": "10737623039" if drift == "capacity" else "10737623040",
@@ -2432,7 +2461,7 @@ class ExchangeTests(unittest.TestCase):
                     else:
                         self.assertEqual(_args[-1], scope["SPV_STAGE"])
                         self.assertEqual(trace, ["offer-refusal"])
-                        self.assertEqual(_args[4], 15 - 1.15)
+                        self.assertEqual(_args[4], 17 - 2.151)
                         self.assertEqual(json.loads(_args[3])["input"]["serializedCheckpoint"], checkpoint["serializedCheckpoint"])
                         trace.append("observation")
                         clock.now += 3  # Only the funding and pause allowance should remain reserved.
@@ -2455,6 +2484,8 @@ class ExchangeTests(unittest.TestCase):
                     else:
                         current_wall_ms += 3100  # attestation exceeds the maximum initial age
 
+                history_pins = []
+
                 def exchange(_node, _repo, _outdir, name, _profile, credential, *_args, **_kwargs):
                     trace.append(name)
                     if name == "handoff-refusal":
@@ -2476,8 +2507,20 @@ class ExchangeTests(unittest.TestCase):
                                     fundingSubmitBytesWritten=len(commands[2]))
                     if name == "recovery":
                         self.assertIsNone(credential)
-                        clock.now += 0.015625
+                        self.assertEqual(_args[0], [])
+                        history_pins.append(pin(_args[1][0]))
+                        rows = json.loads(_args[1][0])
+                        self.assertEqual(len(rows), 100)
+                        self.assertEqual(json.loads(_profile)["requests"], [
+                            dict(requestId=f"call.{i}", authorizationHeader=f"ServiceCredit declared.{i}")
+                            for i in range(100)])
+                        for i, row in enumerate(rows):
+                            self.assertEqual(row["requestId"], f"call.{i}")
+                            self.assertEqual(row["cachedResult"]["resultCode"], codes[i].decode())
+                            self.assertEqual(json.loads(row["responseJson"])["resultCode"], codes[i].decode())
+                        clock.now += 1.015625
                         return dict(status="PROCESS_PROTOCOL_PASS", childObservedLive=False,
+                                    commandsWritten=0, repliesMatched=1,
                                     waitUsage=None if drift == "usage-unavailable" else
                                     dict(userCpuUs=9900, systemCpuUs=3300, ru_inblock=2, ru_oublock=0))
                     advance(name)
@@ -2603,8 +2646,6 @@ class ExchangeTests(unittest.TestCase):
 
                 if complete:
                     codes = [f"sha256:{i:064x}".encode() for i in range(1, 101)]
-                    data["recoveryReply"] = buyer_transcript_data(scope["EXECUTION_RECEIPT_TEMPLATE"])["recoveryReply"]
-                    receipt["inputPins"]["recoveryReply"] = pin(data["recoveryReply"])
                     provider.report = dict(status="PROVIDER_PROCESS_PROTOCOL_PASS", childObservedLive=False)
                     rpc.report = dict(fundingCheckpointMatched=True)
                     rpc.finish.side_effect = finish_rpc
@@ -2627,7 +2668,6 @@ class ExchangeTests(unittest.TestCase):
                         "read_fixture_inputs": Mock(return_value=(data, databases)),
                         "database_identities": payer_identity,
                         "checked_stat": Mock(return_value=SimpleNamespace(st_dev=7)),
-                        "capture_buyer_transcript": Mock(return_value=(commands, [b"{}\n"] * 105)),
                         "bounded_stage": preflight, "checked": read,
                         "save": lambda path, value: saved.update({path.name: json.loads(encode(value))}),
                         "ledger_stage": ledger_probe, "recovery_file_identities": closed_files,
@@ -2678,7 +2718,9 @@ class ExchangeTests(unittest.TestCase):
                         if expected_stage == "RESULT":
                             result = saved["result.private.json"]
                             optional = 3_000_000 if retained else 0
-                            self.assertEqual(result["version"], 30 if retained else 29)
+                            self.assertEqual(result["version"], 32 if retained else 31)
+                            self.assertEqual(result["recoveryResultsMatched"], 100)
+                            self.assertEqual(history_pins, [result["recoveryOutputPin"]])
                             self.assertEqual(result["buyerWaitUsage"],
                                              dict(userCpuUs=750000, systemCpuUs=8500, ru_inblock=3, ru_oublock=17))
                             self.assertEqual(result["recoveryWaitUsage"], None if drift == "usage-unavailable" else
@@ -2698,8 +2740,8 @@ class ExchangeTests(unittest.TestCase):
                             self.assertIs(result["payerSetupIdentityMatched"], True)
                             self.assertEqual(result["runTimingUs"], dict(
                                 startup=125000 + optional, buyerExchange=1250000, serviceRefusals=62500,
-                                providerAndRpcClose=93750, ledgerBefore=31250, recovery=15625, ledgerAfter=31250,
-                                total=1609375 + optional, remaining=3390625 - optional))
+                                providerAndRpcClose=93750, ledgerBefore=31250, recovery=1015625, ledgerAfter=31250,
+                                total=2609375 + optional, remaining=1390625 if retained else 2390625))
                             for gate in ("G1Acceptance", "G2Acceptance"):
                                 self.assertEqual(result[gate], "NOT_ESTABLISHED")
                     elif drift in ("run", "retained"):
@@ -3246,8 +3288,15 @@ class ExchangeTests(unittest.TestCase):
         for now, budget in ((0, 1), (4.75, 0.25)):
             with self.subTest(now=now):
                 ports = Transcript([("profile", None), *closed_streams()])
-                ports.now = now
-                with patch.object(ports, "wait", side_effect=TimeoutExpired("child", budget)) as wait, \
+                # Consume the budget after admission, at the broken write.
+                write = ports.write
+
+                def break_input(fd, data):
+                    ports.now = now
+                    return write(fd, data)
+
+                with patch.object(ports, "write", side_effect=break_input), \
+                        patch.object(ports, "wait", side_effect=TimeoutExpired("child", budget)) as wait, \
                         self.assertRaises(BrokenPipeError):
                     ports.exchange(self.harness, [], [b"reply\n"], phase="recovery", credential=None)
                 wait.assert_called_once_with(timeout=budget)
@@ -3529,12 +3578,73 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(ports.report["repliesMatched"], pause_before)
                 self.assertEqual(received, codes[:50])
 
-    def test_keyless_recorded_result_needs_no_command(self):
-        reply = b"recorded\n"
-        ports = Transcript([("profile", PROFILE), ("output", reply), *closed_streams()])
+    def test_history_selection_excludes_replay_and_checks_the_last_original_before_launch(self):
+        scope = runpy.run_path(str(HARNESS))
+        plan, encode = scope["recorded_history_plan"], scope["canonical_line"]
+        data = history_fixture(scope)
+        commands = data["commands"].splitlines(keepends=True)
+        profile, templates = plan(data, commands)
+        selected = json.loads(profile)
+        self.assertEqual(len(selected["requests"]), 100)
+        self.assertEqual(selected["requests"][-1], dict(requestId="call.99", authorizationHeader="ServiceCredit declared.99"))
+        self.assertEqual(templates[0] + b"\n", data["recoveryReply"])
+        for index, change in ((4, dict(authorizationHeader="ServiceCredit changed")),
+                              (103, dict(requestId="call.0")), (103, dict(grantId="other")),
+                              (103, dict(authorizationHeader="ServiceCredit " + "a" * 1011))):
+            altered = json.loads(commands[index])
+            altered["input"].update(change)
+            with self.subTest(index=index, field=next(iter(change))), self.assertRaises(ValueError):
+                plan(data, [*commands[:index], encode(altered), *commands[index + 1:]])
+        reply_bytes = len(b"[" + b",".join(templates) + b"]")
+        self.assertGreater(reply_bytes, len(profile))
+        with patch.dict(plan.__globals__, {"HISTORY_LINE_BYTES": reply_bytes}):
+            self.assertEqual(plan(data, commands), (profile, templates))
+        with patch.dict(plan.__globals__, {"HISTORY_LINE_BYTES": reply_bytes - 1}), self.assertRaises(ValueError):
+            plan(data, commands)
+        # A longer final proof must fit the single-profile limit as well.
+        last = json.loads(commands[103])
+        last["input"]["authorizationHeader"] += "z"
+        with patch.dict(scope["CAPS"], recoveryProfile=len(data["recoveryProfile"]) + 2):
+            plan(data, commands)
+            with self.assertRaises(ValueError):
+                plan(data, [*commands[:103], encode(last), *commands[104:]])
+        with self.assertRaises(ValueError):
+            scope["recorded_history_reply"](templates, [b"sha256:" + b"1" * 64] * 100)
+
+    def test_history_wait_must_fit_before_starting_the_reader(self):
+        ports = Transcript([])
+        ports.now = 4
+        with self.assertRaises(ValueError):
+            ports.exchange(self.harness, [], [b"reply\n"], phase="recovery", credential=None)
+        self.assertFalse(ports.report["launchEntered"])
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+        self.assertFalse(ports.open_fds)
+
+    def test_keyless_recorded_history_needs_no_command(self):
+        scope = runpy.run_path(str(HARNESS))
+        data = history_fixture(scope)
+        profile, rows = scope["recorded_history_plan"](data, data["commands"].splitlines(keepends=True))
+        codes = [f"sha256:{i:064x}".encode() for i in range(1, 101)]
+        reply = scope["recorded_history_reply"](rows, codes)
+        starts = [("profile", profile[:103]), ("profile", profile[103:])]
+
+        def read_history(ports):
+            return ports.exchange(self.harness, [], [reply], phase="recovery", credential=None, profile=profile)
+
+        def stream(observed):
+            return Transcript([*starts, ("output", observed[:65536]), ("output", observed[65536:]), *closed_streams()])
+
+        self.assertGreater(len(reply), 65536)
+        for observed in (reply[:-2], reply.replace(codes[-1], codes[0]), reply + b"x"):
+            ports = stream(observed)
+            with self.assertRaises(ValueError):
+                read_history(ports)
+            self.assertEqual(ports.report["status"], "UNKNOWN")
+            self.assertEqual(ports.report["repliesMatched"], 0)
+        ports = stream(reply)
         ports.wait_usage.side_effect = [dict(userCpuUs=200, systemCpuUs=10, ru_inblock=2, ru_oublock=0),
                                         dict(userCpuUs=240, systemCpuUs=19, ru_inblock=3, ru_oublock=0)]
-        report = ports.exchange(self.harness, [], [reply], phase="recovery", credential=None)
+        report = read_history(ports)
         self.assertEqual(report["waitUsage"], dict(userCpuUs=40, systemCpuUs=9, ru_inblock=1, ru_oublock=0))
         self.assertEqual(json.loads(ports.files["recovery.process.private.json"]), report)
         self.assertEqual(report["status"], "PROCESS_PROTOCOL_PASS")
