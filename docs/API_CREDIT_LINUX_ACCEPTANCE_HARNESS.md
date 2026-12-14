@@ -33,7 +33,7 @@ python3 -I -S -B scripts/test-linux-data.py
 ```
 
 The command checks the V3 capacity plan without running its 108 cases.
-It then runs twelve separate JavaScript DATA suites with Node permissions
+It runs the JavaScript DATA suites listed below with Node permissions
 enabled and SQLite and native add-ons disabled. The final Python exchange
 uses simulated processes and storage. Linux in the suite name identifies
 the target flow. The summary reports the actual platform and runtimes.
@@ -42,8 +42,9 @@ the target flow. The summary reports the actual platform and runtimes.
 | --- | ---: |
 | Acceptance | 54 |
 | Ledger | 33 |
-| Recorded result inspection | 48 |
-| Paired payer and provider history | 75 |
+| Recorded result inspection | 49 |
+| Paired payer and provider history | 76 |
+| [Expired funding history](EXPIRED_FUNDING_HISTORY.md) | 20 |
 | Buyer response provenance | 71 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -238,10 +239,10 @@ can also read its selected test file and the summary reporter.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 132 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 167 |
-| Service ledger, provider admission and execution recovery | 4 | 117 |
+| Service ledger, provider admission and execution recovery | 4 | 118 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
-| Funding intake, spending and buyer outcomes | 3 | 75 |
+| Funding intake, spending and buyer outcomes | 3 | 78 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
 | Durable test reporter with synthetic events | 1 | 5 |
 
@@ -249,7 +250,7 @@ The command checks each Node summary against its file name and minimum
 count. An extra pass in one file cannot offset a missing case in another.
 The total includes nested cases. Failed, skipped, cancelled or pending
 tests prevent a success report. The `RECOVERY_CONTRACTS_DATA` total
-excludes the twelve DATA suites and the simulated exchange above. The
+excludes the JavaScript DATA suites and the simulated exchange above. The
 selection does not run a verifier binary, open a database or establish
 restart behavior.
 
@@ -339,7 +340,7 @@ bash scripts/test-offline-integration.sh linux-behavior
 The first command prints the selected Git tree ID. Each DATA command
 checks the checkout before and after its run and releases one summary on
 success. The integration selection runs the simulated exchange with
-recovery. The Linux behavior selection covers the twelve JavaScript suites.
+recovery. The Linux behavior selection covers the JavaScript DATA suites.
 This runs the exchange once across both groups. The direct Python commands
 above keep their original grouping.
 
