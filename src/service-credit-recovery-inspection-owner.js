@@ -9,7 +9,7 @@ import { setTimeout } from 'node:timers';
 import { MAX_REQUEST_STARTS_PER_WINDOW, REQUEST_START_WINDOW_MS } from './service-credit-http.js';
 import {
   decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
-  releaseApiCreditRecoveryInspectionProfile,
+  releaseApiCreditRecoveryInspectionProfile, consumeApiCreditRecordedHistoryProfile,
 } from './api-credit-recovery-inspection-profile.js';
 import { encodeOriginalPaymentCheckpoint, restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
 import { Buffer } from 'node:buffer';
@@ -264,7 +264,9 @@ function captureHistory(profiles) {
 export function prepareServiceCreditRecordedHistoryInspection(profiles) {
   if (arguments.length !== 1) fail('INPUT');
   let items;
-  try { items = captureHistory(profiles); } catch { fail('INPUT'); }
+  try {
+    items = Array.isArray(profiles) ? captureHistory(profiles) : consumeApiCreditRecordedHistoryProfile(profiles);
+  } catch { fail('INPUT'); }
   return F(function inspect(ports, requireOpening) {
     if (arguments.length !== 2 || items === null) fail('INPUT');
     const history = items;

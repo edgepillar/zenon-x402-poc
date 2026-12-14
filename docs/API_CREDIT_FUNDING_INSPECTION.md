@@ -132,8 +132,11 @@ Build the list from the independently retained grant and 1 to 100 distinct
 original request IDs. Supply the retained result code for each request, or
 `null` when no code was retained. Do not fill gaps from the inspections.
 Use canonical JSON on every line. The list allows 32768 bytes including LF.
-Each following line allows 4096 bytes plus LF and must contain the complete
-`--recorded-result-fd` output for the next selected request. A missing grant,
+After the selection, provide the complete output of one
+[`--recorded-history-fd` inspection](API_CREDIT_RECORDED_SERVICE_RESULTS.md#inspect-several-originals-for-one-grant)
+as a single canonical array line of up to 262144 bytes plus LF. Alternatively,
+supply one complete `--recorded-result-fd` output per selected request,
+each up to 4096 bytes plus LF. Keep the two forms separate. A missing grant,
 wrong order, extra field, conflicting code or incomplete input withholds
 the entire report. Keep these inputs and the summary private.
 

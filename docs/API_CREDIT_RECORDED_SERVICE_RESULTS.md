@@ -112,6 +112,48 @@ identifiers, response bodies and result codes.
 
 ### Inspect several originals for one grant
 
+For a private read-only inspection with both stores stopped, the candidate
+operator command uses two distinct, exclusively owned FIFO ends.
+
+```sh
+node src/api-credit-cli.js --recorded-history-fd 3 --output-fd 6 --bootstrap-ms 60000
+```
+
+Send one canonical JSON line, LF and EOF on the input descriptor. Use
+`recordedHistoryVersion` set to 1, the identical `selection`, `payerOptions`
+and `backendOptions` from the single-result profile, and an ordered
+`requests` array. Each of its 1 to 100 entries contains only `requestId`
+and the original `authorizationHeader`. The grant ID comes from the shared
+selection. Keep the existing proofs and checkpoint private. Supply no key,
+new proof, callback or payment command.
+
+The following shows the conversion from already retained V1 profiles.
+Check the shared fields before dropping them from later entries.
+
+```js
+import { canonicalJson } from './src/canonical.js';
+
+const originals = profiles.map(text => JSON.parse(text));
+const { selection, payerOptions, backendOptions } = originals[0];
+const shared = { selection, payerOptions, backendOptions };
+const requests = originals.map(({ requestKey, authorizationHeader, recoveryInspectionVersion, ...scope }) => {
+  if (recoveryInspectionVersion !== 1 || requestKey.grantId !== selection.selectedGrantId
+      || canonicalJson(scope) !== canonicalJson(shared)) throw Error('Mismatched history');
+  return { requestId: requestKey.requestId, authorizationHeader };
+});
+const input = canonicalJson({ recordedHistoryVersion: 1, ...shared, requests }) + '\n';
+```
+
+Input and output each allow 262,144 bytes plus LF. Each reconstructed
+profile must fit the single-result limit. The output is one canonical JSON
+array in request order. Drain it while the command runs. Require a complete
+line, EOF and exit 0 before consuming it. A partial pipe write can leave
+bytes visible even if the command fails. Discard that output. No retry
+is automatic. The [offline comparison](API_CREDIT_FUNDING_INSPECTION.md#compare-service-results-for-one-recorded-grant)
+accepts the entire line with a separate selection.
+
+#### JavaScript entry
+
 Use the [fixed reader](../src/service-credit-recovery-inspect-cli.js)
 from JavaScript when both stores are stopped and the current process owns
 their read-only inspection. The existing `--recorded-result-fd` command

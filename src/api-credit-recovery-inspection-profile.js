@@ -7,6 +7,8 @@ import { captureBuyerOriginalRecoverySelection } from './buyer-original-recovery
 import { snapshotOriginalServiceRequestCustodyPolicy, snapshotOriginalServiceRequestCustodyKey } from './service-credit-original-request-custody-contract.js';
 
 const F = Object.freeze, DESC = Object.getOwnPropertyDescriptor, OWN = Object.hasOwn, PROFILES = new WeakMap();
+const HISTORIES = new WeakMap();
+export const RECORDED_HISTORY_LINE_BYTES = 262144;
 function fail() { throw new TypeError('API_CREDIT_RECOVERY_PROFILE'); }
 function fields(value, names) {
   if (value === null || typeof value !== 'object' || types.isProxy(value) || Object.getPrototypeOf(value) !== Object.prototype
@@ -28,13 +30,22 @@ function path(value) {
 }
 function inside(root, value) { const r = relative(root, value); return r !== '' && r !== '..' && !r.startsWith('../') && !isAbsolute(r); }
 function integer(n, minimum, maximum) { if (!Number.isSafeInteger(n) || Object.is(n, -0) || n < minimum || n > maximum) fail(); return n; }
+function parse(text, maximum) {
+  if (typeof text !== 'string' || Buffer.byteLength(text) > maximum || Buffer.from(text).toString('utf8') !== text) fail();
+  let raw; try { raw = JSON.parse(text); freezeJson(raw); } catch { fail(); }
+  if (canonicalJson(raw) !== text) fail();
+  return raw;
+}
+function checkProof(proof) {
+  if (typeof proof !== 'string' || !proof.startsWith('ServiceCredit ') || proof.length <= 14 || Buffer.byteLength(proof) > 1024
+      || Buffer.from(proof).toString('utf8') !== proof || /[\r\n\0]/.test(proof)) fail();
+}
 /** One original, its independently retained exact funding bytes/pins, and the
  * existing service proof. No wallet key, module, callback, new grant or store.
  * Captured secret strings are not persisted/echoed; erasure is not promised. */
 export function decodeApiCreditRecoveryInspectionProfile(text) {
-  if (arguments.length !== 1 || typeof text !== 'string' || Buffer.byteLength(text) > 65536 || Buffer.from(text).toString('utf8') !== text) fail();
-  let raw; try { raw = JSON.parse(text); freezeJson(raw); } catch { fail(); }
-  if (canonicalJson(raw) !== text) fail();
+  if (arguments.length !== 1) fail();
+  const raw = parse(text, 65536);
   const c = fields(raw, ['recoveryInspectionVersion', 'selection', 'payerOptions', 'backendOptions', 'requestKey', 'authorizationHeader']);
   if (c.recoveryInspectionVersion !== 1) fail();
   const selection = captureBuyerOriginalRecoverySelection(c.selection);
@@ -53,8 +64,7 @@ export function decodeApiCreditRecoveryInspectionProfile(text) {
   integer(limits.busyTimeoutMs, 1, 5000); integer(limits.maxStateBytes, 512, 1048576);
   for (const n of ['maxOffers', 'maxGrants', 'maxRequests']) integer(limits[n], 1, 1024);
   const proof = c.authorizationHeader;
-  if (typeof proof !== 'string' || !proof.startsWith('ServiceCredit ') || proof.length <= 14 || Buffer.byteLength(proof) > 1024
-      || Buffer.from(proof).toString('utf8') !== proof || /[\r\n\0]/.test(proof)) fail();
+  checkProof(proof);
   const manifest = F({ inspectionVersion: 1, payerDatabasePath: payerPath, backendDatabasePath: backendPath, allowedRoot: root,
     fundingResourceUrl: payer.fundingResourceUrl, custodyPolicy: policy, selectedGrantId: selection.selectedGrantId,
     deadlineMs: payer.deadlineMs, requestKey: key, expectedCheckpointPins: selection.originalPayment.expectedPins, backendLimits: F(limits) });
@@ -72,4 +82,45 @@ export function consumeApiCreditRecoveryInspectionProfile(profile) {
 export function releaseApiCreditRecoveryInspectionProfile(profile) {
   if (arguments.length !== 1 || profile === null || typeof profile !== 'object' || types.isProxy(profile) || !PROFILES.has(profile)) fail();
   profile.release();
+}
+
+// Decode the shared payment, store paths and policies once with the V1
+// decoder. Each subsequent item can replace only the request ID and proof.
+export function decodeApiCreditRecordedHistoryProfile(text) {
+  if (arguments.length !== 1) fail();
+  const raw = parse(text, RECORDED_HISTORY_LINE_BYTES);
+  const { recordedHistoryVersion, selection, payerOptions, backendOptions, requests } = fields(raw,
+    ['recordedHistoryVersion', 'selection', 'payerOptions', 'backendOptions', 'requests']);
+  if (recordedHistoryVersion !== 1 || !Array.isArray(requests) || requests.length < 1 || requests.length > 100) fail();
+  const shared = { recoveryInspectionVersion: 1, selection, payerOptions, backendOptions };
+  const sharedBytes = Buffer.byteLength(canonicalJson(shared));
+  const items = [], ids = new Set();
+  for (const entry of requests) {
+    const { requestId, authorizationHeader } = fields(entry, ['requestId', 'authorizationHeader']);
+    const requestKey = snapshotOriginalServiceRequestCustodyKey(F({ grantId: selection?.selectedGrantId, requestId }));
+    checkProof(authorizationHeader);
+    // Joining two JSON objects replaces the two inner braces with a comma.
+    const part = { requestKey, authorizationHeader };
+    if (ids.has(requestId) || sharedBytes + Buffer.byteLength(canonicalJson(part)) - 1 > 65536) fail();
+    ids.add(requestId);
+    if (items.length === 0) {
+      const first = decodeApiCreditRecoveryInspectionProfile(canonicalJson({ ...shared, ...part }));
+      try { items.push(consumeApiCreditRecoveryInspectionProfile(first)); }
+      finally { releaseApiCreditRecoveryInspectionProfile(first); }
+    } else {
+      const { manifest, serializedCheckpoint } = items[0];
+      items.push(F({ manifest: F({ ...manifest, requestKey }), serializedCheckpoint, authorizationHeader }));
+    }
+  }
+  const requestKeys = F(items.map(item => item.manifest.requestKey));
+  const token = F({ requestKeys, release: F(() => { HISTORIES.delete(token); }) });
+  HISTORIES.set(token, F(items));
+  return token;
+}
+
+export function consumeApiCreditRecordedHistoryProfile(token) {
+  if (arguments.length !== 1 || !HISTORIES.has(token)) fail();
+  const items = HISTORIES.get(token);
+  HISTORIES.delete(token);
+  return items;
 }

@@ -1,4 +1,5 @@
 import { captureApiCreditRecordedResultInspectionOutput } from './api-credit-recorded-result-inspection.js';
+import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { createHash } from 'node:crypto';
 import { decodeApiCreditFundingInspectionProfile } from './api-credit-funding-inspection-profile.js';
@@ -6,12 +7,24 @@ import { captureApiCreditFundingInspectionOutput } from './api-credit-funding-in
 import { decodeApiCreditOriginalGrantQueryProfile } from './api-credit-original-grant-query-profile.js';
 import { captureApiCreditOriginalGrantQueryOutput } from './api-credit-original-grant-query-owner.js';
 import { canonicalJson } from './canonical.js';
-import { decodeApiCreditRecoveryInspectionProfile } from './api-credit-recovery-inspection-profile.js';
+import { decodeApiCreditRecoveryInspectionProfile, decodeApiCreditRecordedHistoryProfile, RECORDED_HISTORY_LINE_BYTES } from './api-credit-recovery-inspection-profile.js';
 import { captureServiceCreditRecoveryInspectionOutput } from './service-credit-recovery-inspection-owner.js';
 import { decodeApiCreditSignerInspectionProfile } from './api-credit-signer-inspection-profile.js';
 import { captureApiCreditSignerInspectionOutput } from './original-funding-signer-inspection-owner.js';
 
 const F = Object.freeze, DESC = Object.getOwnPropertyDescriptor, OWN = Object.hasOwn, PP = Promise.prototype, THEN = PP.then, FAILED = new Set();
+export const RECORDED_HISTORY_CHANNEL_LIMITS = F({
+  maxCommands: 2, maxLineBytes: RECORDED_HISTORY_LINE_BYTES,
+  maxInputBytes: RECORDED_HISTORY_LINE_BYTES + 1, maxOutputBytes: RECORDED_HISTORY_LINE_BYTES + 1, closeWaitMs: 1000,
+});
+export async function readApiCreditInspectionEnvelope(channel, guard) {
+  guard();
+  const line = await channel.readCommand();
+  guard();
+  if (typeof line !== 'string' || await channel.readCommand() !== null) fail();
+  guard();
+  return line;
+}
 function fail() { throw new TypeError('API_CREDIT_RECOVERY_INSPECTION_UNKNOWN'); }
 function fields(value, names) {
   if (value === null || typeof value !== 'object' || types.isProxy(value) || Object.getPrototypeOf(value) !== Object.prototype
@@ -32,45 +45,94 @@ function signal() { let resolve, reject; const promise = new Promise((a, b) => {
  * startup budget includes EOF, admission, native inspection and result write.
  * Expiry is observation, never cancellation or a competing store close. */
 export async function runApiCreditRecoveryInspectionCoordinator(configuration) {
-  if (arguments.length !== 1) fail(); return createCoordinator(configuration, false).run();
+  if (arguments.length !== 1) fail(); return createCoordinator(configuration, 'INSPECT').run();
 }
 export async function runApiCreditSignerInspectionCoordinator(configuration) {
-  if (arguments.length !== 1) fail(); return createCoordinator(configuration, true).run();
+  if (arguments.length !== 1) fail(); return createCoordinator(configuration, 'SIGNER_INSPECT').run();
 }
 export async function runApiCreditRecordedResultInspectionCoordinator(configuration) {
-  if (arguments.length !== 1) fail(); return createCoordinator(configuration, false, true).run();
+  if (arguments.length !== 1) fail(); return createCoordinator(configuration, 'RECORDED_RESULT').run();
+}
+export async function runApiCreditRecordedHistoryInspectionCoordinator(configuration) {
+  if (arguments.length !== 1) fail(); return createCoordinator(configuration, 'RECORDED_HISTORY').run();
 }
 export async function runApiCreditFundingInspectionCoordinator(configuration) {
-  if (arguments.length !== 1) fail(); return createCoordinator(configuration, false, false, true).run();
+  if (arguments.length !== 1) fail(); return createCoordinator(configuration, 'FUNDING_INSPECT').run();
 }
 export async function runApiCreditOriginalGrantQueryCoordinator(configuration) {
-  if (arguments.length !== 1) fail(); return createCoordinator(configuration, false, false, false, true).run();
+  if (arguments.length !== 1) fail(); return createCoordinator(configuration, 'ORIGINAL_GRANT_QUERY').run();
 }
 /** The same coordinator frame with a cached run and an immediate stop guard.
  * No extra store, owner, timer window, inspection, output retry or authority. */
 export function createApiCreditRecoveryInspectionCoordinator(configuration) {
-  if (arguments.length !== 1) fail(); return createCoordinator(configuration, false);
+  if (arguments.length !== 1) fail(); return createCoordinator(configuration, 'INSPECT');
 }
 export function createApiCreditSignerInspectionCoordinator(configuration) {
-  if (arguments.length !== 1) fail(); return createCoordinator(configuration, true);
+  if (arguments.length !== 1) fail(); return createCoordinator(configuration, 'SIGNER_INSPECT');
 }
 export function createApiCreditRecordedResultInspectionCoordinator(configuration) {
-  if (arguments.length !== 1) fail(); return createCoordinator(configuration, false, true);
+  if (arguments.length !== 1) fail(); return createCoordinator(configuration, 'RECORDED_RESULT');
+}
+export function createApiCreditRecordedHistoryInspectionCoordinator(configuration) {
+  if (arguments.length !== 1) fail(); return createCoordinator(configuration, 'RECORDED_HISTORY');
 }
 export function createApiCreditFundingInspectionCoordinator(configuration) {
-  if (arguments.length !== 1) fail(); return createCoordinator(configuration, false, false, true);
+  if (arguments.length !== 1) fail(); return createCoordinator(configuration, 'FUNDING_INSPECT');
 }
 export function createApiCreditOriginalGrantQueryCoordinator(configuration) {
-  if (arguments.length !== 1) fail(); return createCoordinator(configuration, false, false, false, true);
+  if (arguments.length !== 1) fail(); return createCoordinator(configuration, 'ORIGINAL_GRANT_QUERY');
 }
-function createCoordinator(configuration, signer, recorded = false, funding = false, grantQuery = false) {
+
+// Only the fixed wrappers above select a mode. Never choose a decoder from
+// an untrusted profile or from a caller's descriptor name.
+const MODES = {
+  INSPECT: {
+    fd: 'inspectionFd', version: 'apiCreditRecoveryInspectionVersion',
+    decodeProfile: decodeApiCreditRecoveryInspectionProfile, captureOutput: captureServiceCreditRecoveryInspectionOutput,
+  },
+  SIGNER_INSPECT: {
+    fd: 'signerInspectionFd', version: 'apiCreditSignerInspectionVersion',
+    decodeProfile: decodeApiCreditSignerInspectionProfile, captureOutput: captureApiCreditSignerInspectionOutput,
+  },
+  RECORDED_RESULT: {
+    fd: 'recordedResultFd', version: 'apiCreditRecordedResultInspectionVersion',
+    decodeProfile: decodeApiCreditRecoveryInspectionProfile, captureOutput: captureApiCreditRecordedResultInspectionOutput,
+  },
+  RECORDED_HISTORY: {
+    fd: 'recordedHistoryFd', version: 'apiCreditRecordedHistoryInspectionVersion',
+    decodeProfile: decodeApiCreditRecordedHistoryProfile, captureOutput: captureHistoryOutput,
+  },
+  FUNDING_INSPECT: {
+    fd: 'fundingInspectionFd', version: 'apiCreditFundingInspectionVersion',
+    decodeProfile: decodeApiCreditFundingInspectionProfile, captureOutput: captureApiCreditFundingInspectionOutput,
+  },
+  ORIGINAL_GRANT_QUERY: {
+    fd: 'originalGrantQueryFd', version: 'apiCreditOriginalGrantQueryVersion',
+    decodeProfile: decodeApiCreditOriginalGrantQueryProfile, captureOutput: captureApiCreditOriginalGrantQueryOutput,
+  },
+};
+function captureHistoryOutput(rows, keys) {
+  if (types.isProxy(rows) || !Array.isArray(rows) || Object.getPrototypeOf(rows) !== Array.prototype
+      || !Object.isFrozen(rows) || rows.length !== keys.length || Reflect.ownKeys(rows).length !== keys.length + 1) fail();
+  const results = [];
+  for (let i = 0; i < keys.length; i++) {
+    const d = DESC(rows, String(i));
+    if (!d?.enumerable || !OWN(d, 'value')) fail();
+    const result = captureApiCreditRecordedResultInspectionOutput(d.value);
+    if (result.grantId !== keys[i].grantId || result.requestId !== keys[i].requestId
+        || result.backendStatus === 'CLOSED' || result.backendStatus === 'UNAVAILABLE') fail();
+    results.push(result);
+  }
+  return F(results);
+}
+function createCoordinator(configuration, mode) {
   if (FAILED.size >= 16) fail();
-  const fd = grantQuery ? 'originalGrantQueryFd' : funding ? 'fundingInspectionFd' : signer ? 'signerInspectionFd' : recorded ? 'recordedResultFd' : 'inspectionFd', mode = grantQuery ? 'ORIGINAL_GRANT_QUERY' : funding ? 'FUNDING_INSPECT' : signer ? 'SIGNER_INSPECT' : recorded ? 'RECORDED_RESULT' : 'INSPECT';
+  const { fd, version, decodeProfile, captureOutput } = MODES[mode];
+  const grantQuery = mode === 'ORIGINAL_GRANT_QUERY', funding = mode === 'FUNDING_INSPECT';
+  const signer = mode === 'SIGNER_INSPECT', recorded = mode === 'RECORDED_RESULT', history = mode === 'RECORDED_HISTORY';
   const c = fields(configuration, ['arguments', 'ports']), a = fields(c.arguments, ['mode', fd, 'outputFd', 'bootstrapMs']);
   if (a.mode !== mode || !Number.isSafeInteger(a.bootstrapMs) || a.bootstrapMs < 1 || a.bootstrapMs > 60000
       || [a[fd], a.outputFd].some(n => !Number.isSafeInteger(n) || n < 3 || n > 1023) || a[fd] === a.outputFd) fail();
-  const decodeProfile = grantQuery ? decodeApiCreditOriginalGrantQueryProfile : funding ? decodeApiCreditFundingInspectionProfile : signer ? decodeApiCreditSignerInspectionProfile : decodeApiCreditRecoveryInspectionProfile;
-  const captureOutput = grantQuery ? captureApiCreditOriginalGrantQueryOutput : funding ? captureApiCreditFundingInspectionOutput : signer ? captureApiCreditSignerInspectionOutput : recorded ? captureApiCreditRecordedResultInspectionOutput : captureServiceCreditRecoveryInspectionOutput;
   const p = fields(c.ports, ['readProfile', 'inspectOriginal', 'writeResult', 'close', 'inspect', 'clock', 'armTimer', 'cancelTimer']);
   for (const fn of Object.values(p)) if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail();
   const frame = { stage: 'PROFILE', prepared: null, inspectionEntered: false, outputWritten: false, opening: true, unknown: false,
@@ -178,7 +240,7 @@ function createCoordinator(configuration, signer, recorded = false, funding = fa
     await stage(g => p.readProfile(g)); const text = frame.value; frame.value = null;
     frame.prepared = decodeProfile(text); guard(); frame.stage = 'INSPECTION';
     await stage(g => { frame.inspectionEntered = true; return p.inspectOriginal(frame.prepared, g); });
-    const result = captureOutput(frame.value); frame.value = null;
+    const result = history ? captureOutput(frame.value, frame.prepared.requestKeys) : captureOutput(frame.value); frame.value = null;
     if (grantQuery && ['fundingResourceUrl', 'paymentHash', 'requestId', 'checkpointDigest', 'queryDigest'].some(k => result[k] !== frame.prepared[k])) fail();
     if (funding && (result.fundingResourceUrl !== frame.prepared.fundingResourceUrl || result.paymentHash !== frame.prepared.paymentHash
       || result.recordPresent && createHash('sha256').update(result.serializedCheckpoint).digest('hex') !== frame.prepared.checkpointDigest)) fail();
@@ -190,7 +252,9 @@ function createCoordinator(configuration, signer, recorded = false, funding = fa
           || result.uncertaintyAge.policyId !== frame.prepared.spendingPolicyId))) fail();
     if (recorded && (result.grantId !== frame.prepared.requestKey.grantId || result.requestId !== frame.prepared.requestKey.requestId)) fail();
     guard(); frame.stage = 'OUTPUT';
-    await stage(g => p.writeResult(canonicalJson(result) + '\n', g)); if (frame.value !== undefined) fail(); frame.value = null;
+    const line = canonicalJson(result) + '\n';
+    if (history && Buffer.byteLength(line) - 1 > RECORDED_HISTORY_LINE_BYTES) fail();
+    await stage(g => p.writeResult(line, g)); if (frame.value !== undefined) fail(); frame.value = null;
     frame.outputWritten = true;
   } catch { if (frame.inspectionEntered) frame.unknown = true; }
   finally {
@@ -208,7 +272,7 @@ function createCoordinator(configuration, signer, recorded = false, funding = fa
   }
   const clean = frame.closed && !frame.unknown, success = clean && frame.outputWritten;
   if (!clean) FAILED.add(frame);
-  const result = F({ ...(grantQuery ? { apiCreditOriginalGrantQueryVersion: 1 } : funding ? { apiCreditFundingInspectionVersion: 1 } : signer ? { apiCreditSignerInspectionVersion: 1 } : recorded ? { apiCreditRecordedResultInspectionVersion: 1 } : { apiCreditRecoveryInspectionVersion: 1 }), status: success ? 'CLOSED' : clean ? 'BOOTSTRAP_REFUSED' : 'CLOSE_UNKNOWN',
+  const result = F({ [version]: 1, status: success ? 'CLOSED' : clean ? 'BOOTSTRAP_REFUSED' : 'CLOSE_UNKNOWN',
     exitCode: success ? 0 : clean ? 1 : 4, stage: frame.stage, inspectionEntered: frame.inspectionEntered,
     outputWriteObserved: frame.outputWritten, channelClosedObserved: frame.closed, historicalObservation: true,
     authority: 'NONE', mayDispatchService: false, mayStartPayment: false, maySignPayment: false,

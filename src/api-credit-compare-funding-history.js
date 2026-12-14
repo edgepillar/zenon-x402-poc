@@ -6,6 +6,7 @@ import { decodeApiCreditStoredGrantQueryProfile, releaseApiCreditStoredGrantQuer
 import { captureApiCreditPurchaseExpectation } from './api-credit-purchase-expectation.js';
 import { captureApiCreditOriginalGrantPayment } from './api-credit-original-grant-query-profile.js';
 import { captureApiCreditRecordedResultInspectionOutput } from './api-credit-recorded-result-inspection.js';
+import { RECORDED_HISTORY_LINE_BYTES } from './api-credit-recovery-inspection-profile.js';
 import { snapshotOriginalServiceRequestCustodyKey } from './service-credit-original-request-custody-contract.js';
 import { ISSUED_RECEIPT_COST_POLICY } from './service-credit-execution-receipt.js';
 
@@ -59,12 +60,21 @@ const BACKEND_STATUSES = new Set([null, 'CACHED_SUCCESS', 'NOT_RECORDED', 'RECON
 
 function compareServices(lines, terms, record) {
   const { grantId, requests } = receipt(lines[0], SELECTION_BYTES, captureSelection);
-  if (!record || record.grantId !== grantId || lines.length !== requests.length + 1) refuse();
+  if (!record || record.grantId !== grantId) refuse();
+  // A batch replaces all individual result lines. Keep the independent
+  // request selection and compare the complete canonical array before use.
+  const batch = lines.length === 2 && lines[1].startsWith('[')
+    ? receipt(lines[1], RECORDED_HISTORY_LINE_BYTES + 1, rows => {
+      if (!Array.isArray(rows) || rows.length !== requests.length) refuse();
+      return rows.map(row => captureApiCreditRecordedResultInspectionOutput(row));
+    }) : null;
+  if (!batch && lines.length !== requests.length + 1) refuse();
   const unitReceipts = terms.costPolicyId === ISSUED_RECEIPT_COST_POLICY;
   const codes = new Set();
   let localResponses = 0, cacheOnly = 0;
   const observations = requests.map(({ requestId, resultCode }, index) => {
-    const result = receipt(lines[index + 1], RESULT_BYTES, captureApiCreditRecordedResultInspectionOutput);
+    const result = batch ? batch[index] : receipt(lines[index + 1], RESULT_BYTES, captureApiCreditRecordedResultInspectionOutput);
+    if (batch && (result.backendStatus === 'CLOSED' || result.backendStatus === 'UNAVAILABLE')) refuse();
     if (result.grantId !== grantId || result.requestId !== requestId || !BACKEND_STATUSES.has(result.backendStatus)) refuse();
     const cached = result.cachedResult?.resultCode ?? null;
     if (resultCode !== null && cached !== null && resultCode !== cached) refuse();

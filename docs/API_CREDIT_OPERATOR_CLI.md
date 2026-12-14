@@ -95,7 +95,7 @@ and package catalog, installs synchronous pass-through resolve/load guards,
 and checks their sticky state again after launcher import and before calling
 it. Known preflight refusal exits 1 as API_CREDIT_OPERATOR_PACKAGES_REFUSED;
 uncertain admission/import exits 4 with a sanitized status. No package path,
-source bytes or exception is printed. The three keyless inspection modes keep
+source bytes or exception is printed. The keyless inspection modes keep
 their SDK-free graph and do not require this RUN-only package catalog.
 
 The catalog is source policy, not proof of an installed namespace. No installer,
@@ -187,6 +187,16 @@ one funding/grant with 100 distinct requests and exact replay, normal/fresh
 reopen and Linux. G2 still requires source-bound funding ACK loss, signer
 response loss, stale-owner fencing and actual native release/controlled HELD.
 G3 trust/DP and G4/G5 pilot/economic acceptance remain separate gates.
+
+## Recorded history for one grant
+
+`node src/api-credit-cli.js --recorded-history-fd 3 --output-fd 6 --bootstrap-ms 60000`
+
+This keyless mode selects 1 to 100 distinct originals with one payment
+checkpoint and one pair of stopped stores. See the [history envelope and
+output contract](API_CREDIT_RECORDED_SERVICE_RESULTS.md#inspect-several-originals-for-one-grant).
+It has been checked with memory streams. Native descriptor and physical
+reopen acceptance remain open.
 
 ## Explicit recorded-result inspection candidate
 

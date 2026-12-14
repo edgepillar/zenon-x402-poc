@@ -17,6 +17,8 @@ const HELP = 'API credit operator source candidate (native acceptance is OPEN).\
   + 'Inspect input: one canonical recovery envelope and its existing service proof, then EOF.\n'
   + 'Recorded result: node src/api-credit-cli.js --recorded-result-fd 3 --output-fd 6 --bootstrap-ms 1000\n'
   + 'Same original/proof envelope; returns bounded cache DATA without dispatch authority.\n'
+  + 'Recorded history: node src/api-credit-cli.js --recorded-history-fd 3 --output-fd 6 --bootstrap-ms 60000\n'
+  + 'One grant and 1 to 100 original IDs with existing proofs. Returns one ordered array after both stores close.\n'
   + 'Funding history before a grant: node src/api-credit-cli.js --funding-inspect-fd 3 --output-fd 6 --bootstrap-ms 1000\n'
   + 'Funding input: same independent original checkpoint/pins; no grant, service proof or resend.\n'
   + 'Provider grant history: node src/api-credit-cli.js --funding-grant-query-fd 3 --output-fd 6 --bootstrap-ms 1000\n'
@@ -56,6 +58,9 @@ export async function runApiCreditCli(argv) {
     } else if (args.mode === 'FUNDING_INSPECT') {
       const { runNativeApiCreditFundingInspection } = await import('./zenon/native-api-credit-recovery-inspection-launcher.js');
       result = await runNativeApiCreditFundingInspection(args);
+    } else if (args.mode === 'RECORDED_HISTORY') {
+      const { runNativeApiCreditRecordedHistoryInspection } = await import('./zenon/native-api-credit-recovery-inspection-launcher.js');
+      result = await runNativeApiCreditRecordedHistoryInspection(args);
     } else if (args.mode === 'RECORDED_RESULT') {
       const { runNativeApiCreditRecordedResultInspection } = await import('./zenon/native-api-credit-recovery-inspection-launcher.js');
       result = await runNativeApiCreditRecordedResultInspection(args);
