@@ -49,7 +49,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Signer history | 37 |
 | Provider | 39 |
 | Service negatives | 36 |
-| Buyer command channel | 28 |
+| Buyer command channel | 33 |
 | Public offer refusal | 29 |
 | Simulated exchange | 96 |
 
@@ -1643,6 +1643,13 @@ The prepare, commit and BOUND replies must carry the same
 `transactionHash` as the independently pinned checkpoint. A local
 commit with `publication` set to `NOT_PERFORMED` still needs that hash.
 The handoff reply carries no transaction hash.
+
+The fixed buyer also checks capacity when it receives the prepare
+command. In the operator memory fixture, a 4,096-byte line limit accepts
+the 3,410-byte input but cannot fit the 5,486-byte reply. These sizes
+exclude LF. The session stops before reserving spending. The check
+uses a lower bound and cannot guarantee that a complete query will fit.
+Use the full channel plan when the exact frames are available.
 
 For example, the fixed DATA selection projects 59,270 service reply
 bytes. Its four funding replies add 6,357 bytes, including the 299-byte
