@@ -41,7 +41,7 @@ RECOVERY = {
     "test/durable-integration-reporter.test.mjs": 5,
 }
 SUITES = {
-    "acceptance": (46, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
+    "acceptance": (47, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (33, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (48, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (48, "RECORDED_FUNDING_MEMORY"),
@@ -66,6 +66,7 @@ REQUIRED = {
         "linux-handoff-selection-requires-the-complete-unchanged-reference-before-slicing",
     },
     "acceptance": {
+        "linux-clean-history-keeps-client-reconciliation-with-a-cached-success",
         "linux-handoff-refusal-matches-the-non-dp-buyer-session-and-stops-before-lookup",
         "linux-handoff-refusal-requires-the-exact-clean-funding-exchange-first",
         "linux-payer-setup-creates-once-and-reopens-empty",
@@ -258,7 +259,7 @@ def validate_recovery(path, result):
 def validate_exchange(result):
     require(set(result) == {"scope", "cases", "passed", "nativeExecutions"}
             and result["scope"] == "SIMULATED_TRANSCRIPT" and result["passed"] is True
-            and type(result["cases"]) is int and result["cases"] >= 94
+            and type(result["cases"]) is int and result["cases"] >= 95
             and type(result["nativeExecutions"]) is int and result["nativeExecutions"] == 0,
             "incomplete simulated exchange")
     return result["cases"]
