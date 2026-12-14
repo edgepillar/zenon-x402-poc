@@ -388,9 +388,18 @@ with the generic one-byte result code, this requires 14,140 extra output
 bytes. The buyer selects this rule from the validated purchase. Other
 cost policies keep the generic result-code bound.
 
-The initial check omits unknown payment bytes and pin values. Before
-calling `submitOriginalFunding`, the [command session](../src/buyer-original-funding-command-session.js)
-checks the remaining capacity again. It counts input through the current
+The initial check omits unknown payment bytes and pin values. On
+receiving `prepare`, the [command session](../src/buyer-original-funding-command-session.js)
+can also count the original request and context, the resource and
+accepted requirement, and the fixed widths of four hashes and a signature.
+It includes base64 expansion and the checkpoint's JSON escaping in
+the prepared reply, commit query and handoff. The calculation uses
+field widths without generating a transaction or validating a proof.
+A shortfall stops the session before the preparation callback or a
+spending reservation. Credentials may already have been read.
+
+Before calling `submitOriginalFunding`, the session checks the remaining
+capacity again. It counts input through the current
 command, replies already written and any inspections. Bytes buffered
 for later commands are counted only when consumed. The buyer reserves
 room for the BOUND reply including its transaction hash, handoff with

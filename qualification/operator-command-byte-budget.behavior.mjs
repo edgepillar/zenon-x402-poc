@@ -279,6 +279,69 @@ check('operator-byte-budget-inspection-output-counts-even-with-spare-command-slo
 check('operator-byte-budget-generic-session-retains-its-independent-command-contract', () =>
  fundingBoundary(l => { l.maxOutputBytes--; }, { admitted: true, generic: true }));
 
+// The bootstrap sees the challenge but not the actual prepare input.
+// Feed complete lines through the real operator channel and command owner.
+async function prepareBoundary({ nonDp = false, inspect = false, generic = false, admitted = false, limits = () => ({}) }) {
+ const f = purchasedGrantHandoffFixture({ nonDp }), h = f.h, d = operators.publicData();
+ h.root = f.root;
+ let selection;
+ try {
+  const command = (id, operation, input = {}) => ({ version: 1, id, operation, input });
+  const prepare = command('a', 'prepare', h.f.input);
+  if (nonDp) {
+   const options = d.configuration.fundingOptions;
+   options.expectedPublicKey = options.materialOptions.publicKey;
+   delete options.materialOptions;
+   delete options.materialWaitMs;
+  }
+  const floor = selectedFloor(d);
+  d.limits = { maxCommands: 106, maxLineBytes: 8192, maxInputBytes: 1048576, maxOutputBytes: 1048576,
+   ...limits(floor) };
+  selection = (nonDp ? decodeNonDpApiCreditOperatorBootstrap : decode)(canonicalJson(d));
+  const actualReply = reply(prepare, F({ phase: 'AWAITING_INDEPENDENT_PINS', packet: h.packet }));
+  assert.ok(Buffer.byteLength(encode(prepare)) - 1 <= d.limits.maxLineBytes);
+  if (d.limits.maxLineBytes === 4096) assert.ok(Buffer.byteLength(actualReply) - 1 > d.limits.maxLineBytes);
+  else assert.ok(Buffer.byteLength(actualReply) - 1 <= d.limits.maxLineBytes);
+  const owner = await h.open(undefined, generic ? d.limits : selection.limits);
+  h.send(...(inspect ? [command('i', 'inspect')] : []), prepare, command('end', 'close'));
+  if (admitted) await owner.run();
+  else await assert.rejects(owner.run(), /run_unknown/);
+  const state = owner.inspect();
+  assert.equal(state.currentOwnersClosed, true);
+  assert.equal(state.held, !admitted);
+  assert.equal(state.outputOutcomeUnknown, false);
+  assert.equal(state.fundingOutcomeUnknown, false);
+  assert.equal(f.root.inspect().grantQueryRecovery.prepareClaimed, admitted);
+  assert.equal(h.counts.prepares, Number(admitted));
+  assert.equal(state.admittedOperations, Number(admitted));
+  assert.equal(h.raw() === null, !admitted);
+  assert.equal(h.counts.funding + h.counts.grants + f.retains + f.queries + f.opens, 0);
+  assert.deepEqual(h.replies.map(row => row.operation), [...(inspect ? ['inspect'] : []), ...(admitted ? ['prepare'] : [])]);
+  const retained = owner.retainedResult();
+  if (admitted) assert.equal(retained.line, actualReply);
+  else if (inspect) {
+   assert.equal(retained.operation, 'inspect');
+   assert.equal(retained.writeCallbackCompleted, true);
+  } else assert.equal(retained, null);
+ } finally {
+  selection?.release();
+  await f.cleanup();
+ }
+}
+check('operator-byte-budget-short-prepare-reply-stops-before-reservation', async () => {
+ for (const nonDp of [false, true]) await prepareBoundary({ nonDp, limits: () => ({ maxLineBytes: 4096 }) });
+});
+check('operator-byte-budget-ready-query-and-handoff-input-stop-before-reservation', () =>
+ prepareBoundary({ limits: floor => ({ maxInputBytes: floor.minimumInputBytes + 4096 }) }));
+check('operator-byte-budget-checkpoint-output-stops-before-reservation', () =>
+ prepareBoundary({ nonDp: true, limits: floor => ({ maxOutputBytes: floor.minimumOutputBytes + 1024 }) }));
+check('operator-byte-budget-inspection-before-prepare-keeps-the-last-reply', () =>
+ prepareBoundary({ inspect: true }));
+check('operator-byte-budget-spare-command-and-generic-session-both-preserve-prepare', async () => {
+ await prepareBoundary({ inspect: true, admitted: true, nonDp: true, limits: () => ({ maxCommands: 107 }) });
+ await prepareBoundary({ inspect: true, admitted: true, generic: true });
+});
+
 export const operatorCommandByteBudgetDataCases=F(checks.map(c=>F(c)));
 if(typeof process.argv[1]==='string'&&fileURLToPath(import.meta.url)===process.argv[1]){
  const cases=[];for(const{id,run}of checks){try{await run();cases.push({id,status:'PASS'});}catch(e){cases.push({id,status:'FAIL',error:String(e?.message??e)});}}

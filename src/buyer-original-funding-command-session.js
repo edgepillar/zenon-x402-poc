@@ -4,7 +4,7 @@ import { canonicalJson } from './canonical.js';
 import { createServiceCreditBoundedCloseCompletion } from './service-credit-bounded-close-completion.js';
 import { isApiCreditHandoffPaymentHashRefusal } from './api-credit-funding-grant-recovery-application.js';
 import {
-  buyerApiCreditOperatorReserve,
+  buyerApiCreditOperatorReserve, encodeBuyerApiCreditCommand,
   captureBuyerOriginalFundingCommandLimits, captureBuyerApiCreditCommandLimits, decodeBuyerOriginalFundingCommand, decodeBuyerApiCreditCommand,
   encodeBuyerOriginalFundingCommandResult, encodeBuyerApiCreditCommandResult,
   encodeBuyerApiCreditHandoffPaymentHashRefusal,
@@ -14,6 +14,7 @@ import {
 
 const F = Object.freeze, APPLY = Reflect.apply, DESC = Object.getOwnPropertyDescriptor;
 const OWN = Object.hasOwn, PROTO = Object.getPrototypeOf, PROXY = utilTypes.isProxy;
+const NativeURL = URL;
 const NativePromise = Promise, PROMISE = NativePromise.prototype, THEN = PROMISE.then;
 const METHODS = F({ prepare: 'prepareOriginalFunding', commit: 'commitOriginalFunding',
   submitFunding: 'submitOriginalFunding', handoff: 'handoffToService', submitService: 'submitOriginal' });
@@ -51,6 +52,50 @@ export function createBuyerOriginalBackendRecoveryCommandSession(configuration) 
   return createSession(configuration, 'backend');
 }
 
+// Only called on a decoded, bounded operator command. No transaction,
+// signature, proof or accepted pin is constructed here. The checkpoint
+// and ready query use empty fields wherever a lower bound suffices.
+function preparationFloor(command) {
+  const challenge = data(command.input, 'challenge'), original = data(command.input, 'originalRequest');
+  const paymentRequiredHeader = data(challenge, 'paymentRequiredHeader'), resourceUrl = data(challenge, 'resourceUrl');
+  const resource = data(data(challenge, 'paymentRequired'), 'resource');
+  const accepted = data(data(data(command.input, 'plannerContext'), 'readInput'), 'accepted');
+  if (typeof resourceUrl !== 'string' || Buffer.byteLength(resourceUrl) > 4096
+      || typeof paymentRequiredHeader !== 'string' || paymentRequiredHeader.length > 5464) fail('input_rejected');
+  // The exact x402 resource and accepted requirement recur inside the
+  // base64 payload. Count the four 64-character hashes (block, previous,
+  // from-block and acknowledged Momentum) and the 88-character signature.
+  // Omit all other transaction fields and the intent digest.
+  const envelope = canonicalJson({ x402Version: 2, resource, accepted, payload: {} });
+  const payloadBytes = 4 * Math.ceil((Buffer.byteLength(envelope) + 4 * 64 + 88) / 3);
+  const transactionHash = '0'.repeat(64);
+  const binding = { requestId: data(original, 'requestId'), contextId: data(original, 'contextId'),
+    origin: new NativeURL(resourceUrl).origin, paymentHash: transactionHash };
+  const digests = { requestBody: transactionHash, context: transactionHash,
+    paymentRequirements: transactionHash, paymentPayload: transactionHash };
+  const expectedPins = F({ binding, digests });
+  const originalBytes = { requestBody: data(original, 'requestBodyBase64'), context: data(original, 'contextBase64'),
+    paymentRequirements: paymentRequiredHeader, paymentPayload: '' };
+  const serializedCheckpoint = canonicalJson({ version: 1, authorization: 'NONE', binding, digests, originalBytes });
+  const originalPayment = { resourceUrl, serializedCheckpoint, expectedPins };
+  const originalGrantQueryProfile = canonicalJson({ originalGrantQueryVersion: 1, originalPayment,
+    originalFunding: {}, query: {}, transport: {} });
+  const commit = { version: 1, id: 'a', operation: 'commit', input: { expectedPins, originalGrantQueryProfile } };
+  const submit = { version: 1, id: 'a', operation: 'submitFunding', input: { expectedPins } };
+  const packet = F({ transactionHash, serializedCheckpoint, expectedPins, pair: F({ challenge }) });
+  const prepared = F({ phase: 'AWAITING_INDEPENDENT_PINS', packet });
+  const committed = F({ phase: 'LOCAL_STORE_READBACK_MATCHED', transactionHash });
+  // Base64 adds no JSON escapes, even in the doubly nested commit input.
+  return {
+    prepareReply: Buffer.byteLength(encodeBuyerApiCreditCommandResult(command, prepared)) + payloadBytes,
+    commitInput: Buffer.byteLength(encodeBuyerApiCreditCommand(commit)) + payloadBytes,
+    commitReply: Buffer.byteLength(encodeBuyerApiCreditCommandResult(commit, committed)),
+    submitInput: Buffer.byteLength(encodeBuyerApiCreditCommand(submit)),
+    checkpoint: Buffer.byteLength(canonicalJson(serializedCheckpoint)) - 2 + payloadBytes,
+    pins: Buffer.byteLength(canonicalJson(expectedPins)) - 2,
+  };
+}
+
 function createSession(configuration, recovery, apiCredit = false) {
   const withBackend = recovery === 'backend';
   const c = fields(configuration, ['client', 'channel', 'limits']);
@@ -74,19 +119,32 @@ function createSession(configuration, recovery, apiCredit = false) {
   let clientStop = null, channelStop = null, historicalClose = 'NOT_REQUESTED', closeTerminal = false;
   let commands = 0, admittedOperations = 0, outputUnknown = false, fundingUnknown = false, recoveryUnknown = false, retained = null;
   let unresolvedOperation = null;
+  // Input includes the current command. Output includes its projected
+  // reply. Future IDs start at one byte, and close has no reply.
+  function fits(remaining, longest, input, output) {
+    return commands + 1 + remaining <= limits.maxCommands && longest - 1 <= limits.maxLineBytes
+      && inputBytes + input + Math.max(0, remaining - shortIdsLeft) <= limits.maxInputBytes
+      && outputBytes + output + Math.max(0, remaining - 1 - shortIdsLeft) <= limits.maxOutputBytes;
+  }
+  function hasPreparationCapacity(command) {
+    // Commit and submit must still precede handoff. The prepare ID is
+    // already charged to its actual input and projected reply.
+    const remaining = reserve.remainingCommands + 2;
+    const b = preparationFloor(command);
+    const handoff = reserve.handoffBytes + b.checkpoint + b.pins;
+    const longest = Math.max(b.prepareReply, b.commitInput, b.commitReply, b.submitInput, handoff);
+    const input = b.commitInput + b.submitInput + handoff + reserve.serviceInputBytes;
+    const output = b.prepareReply + b.commitReply + reserve.outputBytes;
+    return fits(remaining, longest, input, output);
+  }
   function hasFundingCapacity(command) {
     if (checkpointBytes === null) return false;
     // The submitted pins must match the same original at handoff. Charge
     // their encoded width without promoting candidate pins to trusted input.
     // The handoff template includes an empty object and an empty string.
     const handoff = reserve.handoffBytes + checkpointBytes + Buffer.byteLength(canonicalJson(command.input.expectedPins)) - 2;
-    const remaining = reserve.remainingCommands;
-    const input = handoff + reserve.serviceInputBytes + Math.max(0, remaining - shortIdsLeft);
-    // The current command ID already belongs to the input prefix. Charge
-    // its actual reply width. Close uses a fresh ID but produces no reply.
-    const output = reserve.outputBytes + command.id.length - 1 + Math.max(0, remaining - 1 - shortIdsLeft);
-    return commands + 1 + remaining <= limits.maxCommands && handoff - 1 <= limits.maxLineBytes
-      && inputBytes + input <= limits.maxInputBytes && outputBytes + output <= limits.maxOutputBytes;
+    return fits(reserve.remainingCommands, handoff, handoff + reserve.serviceInputBytes,
+      reserve.outputBytes + command.id.length - 1);
   }
   function hold() {
     held = true; lifecycle = 'HELD';
@@ -202,6 +260,10 @@ function createSession(configuration, recovery, apiCredit = false) {
           // and its LF so pipelined handoff/service bytes are never doubled.
           inputBytes += Buffer.byteLength(line) + 1;
           if (command.id.length === 1) shortIdsLeft--;
+          if (command.operation === 'prepare' && !hasPreparationCapacity(command)) {
+            // No spending reservation, preparation callback or reply yet.
+            hold(); break;
+          }
           if (command.operation === 'submitFunding' && !hasFundingCapacity(command)) {
             // No submit or write has started. Keep the last reply and its
             // known callback state, and hold the committed original.
