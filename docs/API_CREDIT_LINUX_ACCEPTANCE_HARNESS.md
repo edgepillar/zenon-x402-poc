@@ -1368,8 +1368,13 @@ the ledger model to recompute the activation and grant IDs and check
 the payment intent. Changing the settlement reference, inclusion digest
 or payment intent on that read withholds the whole history. Even a valid
 activation for the same transaction cannot replace the original under
-the retained grant ID. This checks record consistency only. It does
-not verify inclusion on the network.
+the retained grant ID. The single-result and history cases also rebuild
+the entire grant and its receipts with a different source settlement ID.
+The reader derives the expected ID from the original payment and authority
+and refuses these records on the first hit. The provider restart cases
+use IDs derived from a different transaction or a different authority
+digest in all three restoration modes. These checks establish record
+consistency only. They do not verify inclusion on the network.
 
 Reuse ends when the inspection closes. A later hit must match
 the first frozen grant and offer at the same revision, including lifecycle,

@@ -5,7 +5,7 @@ import { decodeB64Json, validatePaymentRequired } from './x402-wire.js';
 import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-post-application-binding.js';
 import { captureIssuedFundingGrantRecoveryExpectation, captureIssuedFundingGrantRecoveryRows } from './x402-issued-funding-grant-recovery.js';
 import { prepareZenonFundingResource, captureZenonFundingResourceConfiguration,
-  deriveZenonFundingObserverTarget } from './service-credit-zenon-funding-evidence.js';
+  deriveZenonFundingObserverTarget, deriveZenonFundingSourceSettlementId } from './service-credit-zenon-funding-evidence.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply;
 const RESTORED=F(['RECORDED','JOURNAL','WITNESSED']);
@@ -54,13 +54,16 @@ function matchRetainedGrant(grant, selected, binding) {
     confirmationPolicy: stored(activation, 'confirmationPolicy'),
   };
   if (authorityProfile.recordDigest !== selected.authorityRecordDigest) fail();
-  let target;
+  let target, sourceSettlementId;
   try {
     target = deriveZenonFundingObserverTarget({
       offer: selected.offer, challenge: selected.challenge, resourceUrl: selected.resourceUrl,
       payer: selected.selection.holderId, transactionHash: stored(binding, 'transactionHash'), authorityProfile,
     });
+    sourceSettlementId = deriveZenonFundingSourceSettlementId(authorityProfile, target.transactionId);
   } catch { fail(); }
+  if (stored(grant, 'sourceSettlementId') !== sourceSettlementId
+      || stored(activation, 'sourceSettlementId') !== sourceSettlementId) fail();
   // Settlement is a requirement field, not a field of the model activation.
   for (const key of Object.keys(target)) {
     if (key !== 'settlement' && stored(activation, key) !== target[key]) fail();

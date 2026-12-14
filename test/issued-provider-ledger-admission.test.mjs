@@ -57,7 +57,7 @@ function durableStore(t, inode, { issued, issuedActivation: activation }) {
 
 async function issuedLedgerFixture(inode) {
   const { createApiCreditLinuxProviderProfile } = await import('../qualification/api-credit-linux-provider.fixture.mjs');
-  const { purchaseExpectationFixture } = await import('../qualification/api-credit-purchase-expectation.fixture.mjs');
+  const { purchaseExpectationFixture, settlementFixture } = await import('../qualification/api-credit-purchase-expectation.fixture.mjs');
   const { decodeIssuedProviderOperatorBootstrap, bindIssuedProviderOperatorBootstrap } =
     await import('../src/issued-provider-operator-bootstrap.js');
   const { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } =
@@ -88,7 +88,8 @@ async function issuedLedgerFixture(inode) {
     authorityProfileId: authorityProfile.profileId, authorityProfileVersion: authorityProfile.profileVersion,
     verifierVersion: authorityProfile.verifierVersion, authorityRecordDigest: authorityProfile.recordDigest,
     confirmationPolicy: authorityProfile.confirmationPolicy, chainProfile: authorityProfile.chainProfile,
-    sourceSettlementId: 'acceptance.synthetic', holderId: selection.holderId, evidenceState: 'MOMENTUM_INCLUDED',
+    sourceSettlementId: settlementFixture(authorityProfile, target.transactionId),
+    holderId: selection.holderId, evidenceState: 'MOMENTUM_INCLUDED',
   };
   const admission = Object.freeze({
     offer: issued.offer, serviceSelection: issued.funding.intake.selection,
@@ -167,7 +168,6 @@ test('fresh funding admission reserves the terminal grant with 100 distinct rece
     await import('../src/issued-provider-operator-bootstrap.js');
   const fixture = await issuedLedgerFixture(285n);
   const { provider, authorityProfile } = fixture;
-  fixture.issuedActivation.sourceSettlementId = 'settlement_' + 'a'.repeat(64);
   const { revoked } = await receiptBoundary(t, 285n, 100, fixture);
   const { state } = structuredClone(revoked.ledger);
   const { executionState } = structuredClone(revoked.execution);
@@ -443,6 +443,32 @@ test('recorded funding must match the grant even when its own ledger is internal
     }
   }
   assert.throws(() => match(undefined), refusal);
+});
+
+test('restoration binds both settlement references to the original transaction and authority', async () => {
+  const { settlementFixture } = await import('../qualification/api-credit-purchase-expectation.fixture.mjs');
+  const { issued, issuedActivation, match, authorityProfile } = await issuedLedgerFixture(286n);
+  const { transactionId } = issuedActivation;
+  const refusal = { message: 'ISSUED_PROVIDER_FUNDING_RESOURCE_ADMISSION' };
+  for (const sourceSettlementId of [
+    settlementFixture(authorityProfile, 'zenontx:' + '2'.repeat(64)),
+    settlementFixture({ ...authorityProfile, recordDigest: 'sha256:' + '9'.repeat(64) }, transactionId),
+  ]) {
+    assert.notEqual(sourceSettlementId, issuedActivation.sourceSettlementId);
+    // Let the model compute valid activation and grant IDs for the wrong reference.
+    const model = new InMemoryServiceCreditModel({ now: () => 2_000_000_000_000, deriveCost: () => 1 });
+    model.registerOffer(issued.offer);
+    model.activateGrantFromTrustedRecord({ ...issuedActivation, sourceSettlementId });
+    const [grant] = model.exportState().grants;
+    assert.equal(grant.sourceSettlementId, grant.activation.sourceSettlementId);
+    const corrected = { sourceSettlementId: issuedActivation.sourceSettlementId };
+    for (const mode of ['RECORDED', 'JOURNAL', 'WITNESSED']) {
+      assert.throws(() => match(grant, mode), refusal);
+      assert.throws(() => match(Object.freeze({ ...grant, ...corrected }), mode), refusal);
+      const activation = Object.freeze({ ...grant.activation, ...corrected });
+      assert.throws(() => match(Object.freeze({ ...grant, activation }), mode), refusal);
+    }
+  }
 });
 
 test('issued pricing charges 100 originals once and a new owner replays every receipt on reopen', async t => {

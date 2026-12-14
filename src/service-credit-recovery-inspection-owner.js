@@ -19,7 +19,7 @@ import { assertServiceCreditGrantSnapshot, SERVICE_CREDIT_ACTIVATION_VERSION } f
 import {
   ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode, matchesIssuedReceiptRequest,
 } from './service-credit-execution-receipt.js';
-import { deriveZenonFundingObserverTarget } from './service-credit-zenon-funding-evidence.js';
+import { deriveZenonFundingObserverTarget, deriveZenonFundingSourceSettlementId } from './service-credit-zenon-funding-evidence.js';
 import {
   captureOriginalServiceDispatchIntent,
   serializeOriginalServiceDispatchIntent,
@@ -196,11 +196,16 @@ function recordedTarget(grant, a, offer, resourceUrl, payment) {
   for (const key of ['providerId', 'serviceId', 'resourceId', 'offerId', 'offerVersion',
     'holderId', 'capabilityCommitment', 'totalUnits', 'expiresAt']) activationIntent[key] = data(grant, key);
   const { paymentRequired, payload, paymentHash } = payment, tx = payload.transaction;
-  return deriveZenonFundingObserverTarget({
+  const target = deriveZenonFundingObserverTarget({
     offer, authorityProfile, resourceUrl,
     challenge: { activationIntent, paymentRequired, fundingCommitment: data(a, 'grantFundingCommitment') },
     transactionHash: paymentHash, payer: tx.address,
   });
+  // A self-consistent grant ID can still describe a different settlement.
+  const sourceSettlementId = deriveZenonFundingSourceSettlementId(authorityProfile, target.transactionId);
+  if (data(grant, 'sourceSettlementId') !== sourceSettlementId
+      || data(a, 'sourceSettlementId') !== sourceSettlementId) fail('RECORDED_FUNDING');
+  return target;
 }
 
 function requireRecordedFunding(snapshot, observed, manifest, payment, first) {

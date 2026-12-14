@@ -177,6 +177,7 @@ async function paired(scenario, requestCount, { otherIssuedExecution = false, pa
     missingResponse,
     editProvider({ activation }) {
       if (scenario === 'different amount') activation.amount = '6';
+      if (scenario === 'different settlement') activation.sourceSettlementId = 'settlement_' + '8'.repeat(64);
     },
     pairedHistory,
     openLocal(manifest) {
@@ -476,6 +477,10 @@ function changeGrant(fixture, adjust) {
     return Object.freeze({ ...snapshot, grant });
   }) });
 }
+
+await historyCase('an internally consistent grant for a different settlement withholds the entire history', async () => {
+  await refusedCharge(await paired('different settlement', 3), 1);
+});
 
 await historyCase('the first funding hit requires the original activation and grant identity', async () => {
   const sourceSettlementId = 'other.synthetic';

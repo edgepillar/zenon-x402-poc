@@ -1102,6 +1102,21 @@ export function prepareZenonFundingResource(input) {
   });
 }
 
+/** The Zenon source ID is deterministic even when the grant was never issued.
+ * Computing it does not authenticate a transaction or establish inclusion. */
+export function deriveZenonFundingSourceSettlementId(authorityProfile, transactionId) {
+  if (arguments.length !== 2 || typeof transactionId !== 'string'
+      || !REFLECT_APPLY(REGEXP_TEST, TRANSACTION_REFERENCE, [transactionId])) failRejected();
+  const authority = normalizeAuthority(authorityProfile);
+  const settlement = commitment(AUTHORITY_SETTLEMENT_DOMAIN, {
+    authorityProfileId: authority.profileId,
+    authorityProfileVersion: authority.profileVersion,
+    authorityRecordDigest: authority.recordDigest,
+    transactionId,
+  });
+  return `settlement_${REFLECT_APPLY(STRING_SLICE, settlement, ['sha256:'.length])}`;
+}
+
 /** Bind one verified transaction to the exact issued funding terms without re-running policy. */
 export function deriveZenonFundingObserverTarget(input) {
   const value = exactDataObject(input, [
@@ -1380,17 +1395,7 @@ export class ZenonFundingEvidenceActivation {
         },
       },
     );
-    const sourceSettlementCommitment = commitment(AUTHORITY_SETTLEMENT_DOMAIN, {
-      authorityProfileId: this.#authority.profileId,
-      authorityProfileVersion: this.#authority.profileVersion,
-      authorityRecordDigest: this.#authority.recordDigest,
-      transactionId: verified.transactionId,
-    });
-    const sourceSettlementId = `settlement_${REFLECT_APPLY(
-      STRING_SLICE,
-      sourceSettlementCommitment,
-      ['sha256:'.length],
-    )}`;
+    const sourceSettlementId = deriveZenonFundingSourceSettlementId(this.#authority, verified.transactionId);
     if (expiredFundingOutcome && activationIntent.expiresAt <= afterVerification) {
       const transactionHash = REFLECT_APPLY(STRING_SLICE, verified.transactionId, ['zenontx:'.length]);
       return captureIssuedExpiredFundingResult(deepFreeze({
@@ -1514,16 +1519,10 @@ export function captureVerifiedZenonIssuedFunding(input) {
     const key = fields[index];
     if (verifiedRecord[key] !== target[key]) failRejected();
   }
-  const settlement = commitment(AUTHORITY_SETTLEMENT_DOMAIN, {
-    authorityProfileId: authority.profileId,
-    authorityProfileVersion: authority.profileVersion,
-    authorityRecordDigest: authority.recordDigest,
-    transactionId: verifiedRecord.transactionId,
-  });
   return deepFreeze({
     verifiedRecord,
     target,
-    sourceSettlementId: `settlement_${REFLECT_APPLY(STRING_SLICE, settlement, ['sha256:'.length])}`,
+    sourceSettlementId: deriveZenonFundingSourceSettlementId(authority, verifiedRecord.transactionId),
   });
 }
 
