@@ -80,6 +80,7 @@ check('recorded-inspection-absent-client-original-does-not-query-the-backend-or-
 // Its request, receipt, execution and local selection all use the new grant ID.
 for (const [name, editProvider] of [
  ['payment', ({ activation }) => { activation.transactionId = 'zenontx:' + '8'.repeat(64); }],
+ ['settlement', ({ activation }) => { activation.sourceSettlementId = 'settlement_' + '8'.repeat(64); }],
  ['cost-policy', ({ offer }) => { offer.costPolicyId = 'other.cost'; }],
  ['offer-version', ({ offer, activation }) => { offer.offerVersion = activation.offerVersion = 2; }],
  ['units', ({ activation }) => { activation.totalUnits++; }],

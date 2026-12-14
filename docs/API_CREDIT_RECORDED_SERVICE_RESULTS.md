@@ -213,9 +213,16 @@ The owner never repeats a query.
 Both input formats bind every request to one payment selection before
 opening either store. On the first available result the owner restores
 that independent checkpoint, hashes the encoded headers and decodes them.
-It reuses these inputs only for the current inspection. The owner still
-reconstructs each retained intent from its own original and funding
-revision and derives each funding target from a fresh provider snapshot.
+The owner derives the funding target from the checkpoint and the first
+matching provider snapshot. It recomputes the source settlement ID from the
+original Zenon transaction and the authority bound by the challenge. The
+grant and its activation must both match that ID. A different settlement
+withholds the single result or the entire list, even if the provider
+recomputed the grant and execution records consistently.
+
+The owner reuses that target only during this inspection. It reconstructs
+each retained intent from its own original and funding revision and checks
+each subsequent provider snapshot against the first grant and offer.
 
 For each entry it checks the checkpoint around the exact query. A missing
 local original skips that provider lookup and occupies its own position in

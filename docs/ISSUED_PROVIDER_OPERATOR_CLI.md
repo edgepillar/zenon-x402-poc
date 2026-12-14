@@ -174,8 +174,12 @@ binding preceded activation. If a grant exists, the provider checks its offer,
 holder and capability commitment alongside the execution history before
 opening intake. It then compares that same grant with the transaction in the
 pinned intake row and the original challenge, including the purchased units,
-expiry and authority profile. A mismatch stops startup before the listener
-opens. These checks neither renew the grant nor authorize a service call.
+expiry and authority profile. The provider derives the source settlement ID
+from the bound Zenon transaction ID, authority profile ID, profile version
+and authority record digest. Both the grant and its nested activation must
+carry that ID, even when their own identifiers are internally consistent.
+A mismatch stops startup before the listener opens. These checks neither
+renew the grant nor authorize a service call.
 The two stores are read separately. The comparison provides no cross-store
 transaction or proof of an actual restart.
 

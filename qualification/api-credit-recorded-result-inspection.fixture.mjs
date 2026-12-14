@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
-import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
+import { purchaseExpectationFixture, settlementFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract, prepareServiceCreditExecution, fenceServiceCreditExecution,
@@ -23,6 +23,7 @@ export function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{
 export function providerHistory(purchase, packet) {
  const { offer, selection, terms, authorityProfile: authority } = purchase.expectation;
  const required = purchase.paymentRequired, accepted = required.accepts[0];
+ const transactionId = 'zenontx:' + packet.transactionHash;
  const digest = (domain, value) => 'sha256:' + createHash('sha256').update(domain + '\0').update(canonicalJson(value)).digest('hex');
  return { offer, activation: {
   activationVersion: 2, evidenceVersion: 1, inclusionAuthorizationDigest: 'sha256:' + 'e'.repeat(64),
@@ -37,7 +38,7 @@ export function providerHistory(purchase, packet) {
   paymentResourceDigest: digest('zenon-x402-service-credit-payment-resource-v1', required.resource),
   paymentRequirementDigest: digest('zenon-x402-service-credit-payment-requirement-v1', accepted),
   paymentIntentDigest: 'sha256:' + paymentIntentDigest(required, accepted), grantFundingCommitment: purchase.fundingCommitment,
-  sourceSettlementId: 'settlement.synthetic', transactionId: 'zenontx:' + packet.transactionHash, evidenceState: 'MOMENTUM_INCLUDED',
+  sourceSettlementId: settlementFixture(authority, transactionId), transactionId, evidenceState: 'MOMENTUM_INCLUDED',
  } };
 }
 // Build one completed execution per retained request. A full grant must
