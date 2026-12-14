@@ -964,16 +964,23 @@ function createOwner(configuration, version, historyMode = null) {
         holdCustody();
         throw failure('CUSTODY_OUTCOME_UNKNOWN');
       }
-      const readbackRaw = callStore('getOriginalRequest', [key], 'recordReads');
-      const readback = recordForCurrent(readbackRaw, key, current);
-      if (readback.text !== candidateText) {
-        holdCustody();
-        throw failure('CUSTODY_OUTCOME_UNKNOWN');
+      let readbackRaw;
+      if (linkedRecovery) {
+        // Read the committed V6 original and its funding together. The insert
+        // may have filled the last slot. Only a fresh intent can follow it.
+        const snapshot = readLinkedRecovery(key, current, true);
+        refreshQuarantine(snapshot);
+        if (held()) throw failure('CUSTODY_OUTCOME_UNKNOWN');
+        if (snapshot.otherDispatchPending || snapshot.dispatchIntent !== null) custodyChanged();
+        readbackRaw = snapshot.original;
+      } else {
+        readbackRaw = callStore('getOriginalRequest', [key], 'recordReads');
       }
-      const latest = currentFunding();
-      if (latest.status !== 'BOUND' || !sameFunding(current, latest)) {
-        holdCustody();
-        throw failure('CUSTODY_OUTCOME_UNKNOWN');
+      const readback = recordForCurrent(readbackRaw, key, current);
+      if (readback.text !== candidateText) custodyChanged();
+      if (!linkedRecovery) {
+        const latest = currentFunding();
+        if (latest.status !== 'BOUND' || !sameFunding(current, latest)) custodyChanged();
       }
       rememberRecord(key, readback.record);
       counts.readbackConfirmations++;
