@@ -179,9 +179,40 @@ added no result hashes. The 26,679,842 cumulative replacement bytes
 remained unchanged. This counter excludes row fingerprints, envelope
 checksums and execution IDs. It does not measure SQLite time or disk I/O.
 
-At 100 originals the current value was 1.96 times as large as at 50,
-and the cumulative total was 3.80 times as large. These are logical bytes for one
-synthetic history. The figures cannot predict SQLite page writes, journal
+The V6 payer workload also drives one provider. From grant activation
+through the last completion, `physicalChecksums` counts the provider
+store's physical envelope checksums and `physicalChecksumBytes` counts
+their SHA-256 input bytes, including the domain and separator. Both
+counters start at zero after the three setup writes. They exclude the
+full-row fingerprints, public snapshots and result commitments.
+
+| Originals | [Earlier checksums](https://github.com/edgepillar/zenon-x402-poc/commit/f00e0c99cacdfe8148b0cc96c3ffb5b5550d13d4) | Current checksums | Earlier input bytes | Current input bytes |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 5 | 3 | 25,054 | 16,001 |
+| 10 | 50 | 30 | 629,957 | 387,645 |
+| 25 | 125 | 75 | 3,156,782 | 1,918,260 |
+| 50 | 250 | 150 | 11,588,246 | 7,001,339 |
+| 75 | 375 | 225 | 25,294,746 | 15,249,439 |
+| 100 | 500 | 300 | 44,276,198 | 26,662,510 |
+
+Each changed write still constructs and checksums a full replacement.
+Preparation and completion reuse the prior checksum only after reading
+the whole row, matching its fingerprint to a committed canonical layout,
+restoring the model and checking all links. The conditional update still
+compares the full text read in that transaction. A changed row or missing
+layout requires full validation. A peer revision seen during a rollback
+cannot supply the next confirmed layout.
+
+The separate [writer test](../test/service-credit-ledger-writes.test.mjs)
+starts without a confirmed range for its first preparation. Its 300
+writes require 301 physical checksums and 600 row fingerprints. A missed
+completion update keeps the request held with no published result. Both
+measurements use memory ports. The issued provider still produces the
+same digest over 303 complete envelopes, including setup.
+
+At 100 originals the envelope was 1.96 times as large as at 50,
+and the cumulative replacement size was 3.80 times as large. These
+are logical bytes for one synthetic history. The figures cannot predict SQLite page writes, journal
 traffic, lock waits, commit latency or throughput. Changing journal mode
 alone would still pass the same JSON values to the store.
 
@@ -199,9 +230,9 @@ can also read its selected test file and the summary reporter.
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
-| Payer history and recovery | 5 | 122 |
+| Payer history and recovery | 5 | 132 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 167 |
-| Service ledger, provider admission and execution recovery | 4 | 107 |
+| Service ledger, provider admission and execution recovery | 4 | 108 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 75 |

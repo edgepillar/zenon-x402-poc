@@ -40,17 +40,24 @@ const databasePortUrl = 'data:text/javascript,' + encodeURIComponent(`
     }
   }
 `);
-// Count only the store's result commitments. Keep the real SHA-256 inputs
+// Count store checksums, fingerprints and result commitments. Keep SHA-256 inputs
 // and outputs, without retaining calls or patching the shared crypto module.
 const hashPortUrl = 'data:text/javascript,' + encodeURIComponent(`
   import { createHash } from 'node:crypto';
-  export let resultHashes = 0;
+  export let resultHashes = 0, fingerprints = 0, physicalChecksums = 0, physicalChecksumBytes = 0;
   export default {
     createHash(...args) {
       const hash = createHash(...args);
       const update = hash.update;
+      let physical = false;
       hash.update = function (value, encoding) {
         if (value === 'zenon-x402:service-credit-sqlite-result-v1') resultHashes++;
+        if (encoding === 'utf16le') fingerprints++;
+        if (value === 'zenon-x402:service-credit-sqlite-physical-v2') {
+          physical = true;
+          physicalChecksums++;
+        }
+        if (physical) physicalChecksumBytes += Buffer.byteLength(value, encoding);
         return update.call(this, value, encoding);
       };
       return hash;

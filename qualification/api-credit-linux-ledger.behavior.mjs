@@ -244,12 +244,21 @@ async function freshLedger() {
   // initial row, reads and the previous value used for comparison.
   let cumulativeBytes = 0;
   const initialResultHashes = hashes.resultHashes;
+  let checksumStart, byteStart;
   function sample(originals) {
     const envelope = JSON.parse(row.envelope);
     assert.equal(envelope.revision, writes.length);
     assert.equal(envelope.ledgerState.requests.length, originals);
     assert.equal(envelope.executionState.executions.length, originals);
+    // Count physical checksum work only between grant activation and
+    // the last completion. Fingerprints and result hashes are separate.
+    if (originals === 0) {
+      checksumStart = hashes.physicalChecksums;
+      byteStart = hashes.physicalChecksumBytes;
+    }
     samples.push({ originals, writes: writes.length, envelopeBytes: Buffer.byteLength(row.envelope),
+      physicalChecksums: hashes.physicalChecksums - checksumStart,
+      physicalChecksumBytes: hashes.physicalChecksumBytes - byteStart,
       cumulativeBytes, recordEncodings, requestEncodings, resultHashes: hashes.resultHashes - initialResultHashes });
   }
   const store = Store.openExisting({ ...configuration('linux-fresh', 646n), now: serviceStore.now,
@@ -325,6 +334,13 @@ async function freshLedger() {
       assert.equal(point.recordEncodings, point.originals * 3);
       assert.equal(point.requestEncodings, point.originals * 2);
       assert.equal(point.resultHashes, point.originals * 2);
+      assert.equal(point.physicalChecksums, point.originals * 3);
+      // The domain and separator replace the leading checksum field
+      // in the UTF-8 hash input. Exclude the three setup writes.
+      const removedBytes = Buffer.byteLength('"checksum":"sha256:' + '0'.repeat(64) + '",')
+        - Buffer.byteLength('zenon-x402:service-credit-sqlite-physical-v2\0');
+      assert.equal(point.physicalChecksumBytes,
+        point.cumulativeBytes - samples[0].cumulativeBytes - removedBytes * point.physicalChecksums);
     }
     return { input, expectedExecution, codes, samples, payer, before: canonicalJson(ledger), execution: canonicalJson(execution) };
   } finally { store.close(); }

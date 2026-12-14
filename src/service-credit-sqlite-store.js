@@ -2598,8 +2598,8 @@ export class ServiceCreditSqliteStore {
       );
       let normalizedExecutionState = null;
       if (confirmed) {
-        // Model updates hydrate the ledger, validate every link and rebuild
-        // the canonical envelope for the checksum and SQL comparison.
+        // The row fingerprint covers the execution state. Model updates
+        // still restore the ledger and recheck every link below.
         normalizedExecutionState = history.view.executionState;
       } else if (envelope.executionState !== null) {
         normalizedExecutionState = invokeExecutionContract(
@@ -2620,6 +2620,17 @@ export class ServiceCreditSqliteStore {
       if (!sameLedgerState(envelope.ledgerState, normalizedState, ledgerStateJson)) {
         failStore('SERVICE_CREDIT_STORE_CORRUPT');
       }
+      if (layout !== null) {
+        // A committed canonical layout and a matching full-row fingerprint
+        // bind this exact text to the validated checksum. Preserve the fresh
+        // row for SQL comparison and the restored ledger for model updates.
+        return {
+          executionState: normalizedExecutionState, verifiedResults,
+          recordJson: history.recordJson, requestOffsets,
+          physicalEnvelope: OBJECT_FREEZE({ ...envelope, ledgerState: normalizedState }),
+          physicalEnvelopeJson: text, model, ledgerStateJson,
+        };
+      }
       const encoded = physicalEnvelopeFor(
         envelope.revision,
         normalizedState,
@@ -2630,9 +2641,9 @@ export class ServiceCreditSqliteStore {
       const { envelope: normalizedEnvelope, text: physicalEnvelopeJson, recordJson } = encoded;
       if (
         normalizedEnvelope.checksum !== envelope.checksum
-        // A reconstructed envelope must match the entire row. Only an
-        // independently parsed envelope can establish a different layout.
-        || (physicalEnvelopeJson !== text && (layout !== null || canonicalJson(envelope) !== text))
+        // An independently parsed row must be canonical even if the
+        // restored model uses a different representation.
+        || (physicalEnvelopeJson !== text && canonicalJson(envelope) !== text)
       ) {
         failStore('SERVICE_CREDIT_STORE_CORRUPT');
       }

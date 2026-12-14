@@ -101,6 +101,8 @@ test('100 durable calls validate execution links without restoring the model for
   }
   const counts = { prepare: 0, fence: 0, complete: 0 };
   const initialHashes = hashes.resultHashes;
+  const initialChecksums = hashes.physicalChecksums;
+  const initialFingerprints = hashes.fingerprints;
   let revision = 1;
   for (let id = 1; id <= 100; id++) {
     const start = hashes.resultHashes;
@@ -142,6 +144,10 @@ test('100 durable calls validate execution links without restoring the model for
   // Each read checks the full row. Only completion needs new result
   // commitments, for the input and the new linked result independently.
   assert.equal(hashes.resultHashes - initialHashes, 2 * 100);
+  // The first preparation has no confirmed ranges yet. Every replacement
+  // still gets its own checksum and every live row gets a fingerprint.
+  assert.equal(hashes.physicalChecksums - initialChecksums, 301);
+  assert.equal(hashes.fingerprints - initialFingerprints, 600);
   const beforeReplay = encodings.records;
   const requestsBeforeReplay = encodings.requests;
   const replay = prepare(revision, 1);
@@ -244,15 +250,19 @@ test('a peer result requires a committed validation before reuse by another writ
   const revision = completeLive(peer, first, runInput('ahead'), 'added');
   const effects = { ...calls };
   const start = hashes.resultHashes;
+  const checksums = hashes.physicalChecksums;
   refuse = true;
   assert.throws(() => prepare(revision, 'middle'), { code: 'SERVICE_CREDIT_STORE_CALLBACK_FAILED' });
   assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
   assert.equal(hashes.resultHashes - start, 2);
+  assert.equal(hashes.physicalChecksums - checksums, 1);
   refuse = false;
   assert.equal(prepare(revision, 'middle').request.cachedResult.resultCode, 'kept');
   assert.equal(hashes.resultHashes - start, 4);
+  assert.equal(hashes.physicalChecksums - checksums, 2);
   assert.equal(prepare(revision, 'ahead').request.cachedResult.resultCode, 'added');
   assert.equal(hashes.resultHashes - start, 4);
+  assert.equal(hashes.physicalChecksums - checksums, 2);
   assert.deepEqual(calls, effects);
 });
 
@@ -628,6 +638,38 @@ test('a confirmed fence cannot advance its view if the conditional update misses
   assert.equal(stillHeld.revision, prepared.revision);
   assert.equal(stillHeld.execution.fencePhase, 'PREPARED');
   assert.equal(restores.callCount(), 0);
+});
+
+test('a missed completion write keeps the confirmed request held and the result unpublished', t => {
+  const { store, config, prepare, runInput } = durableStore(t, 872n);
+  const prepared = prepare(1, 'held');
+  const { executionId } = prepared.execution;
+  const fenced = store.persistDurableExecutionFence({ expectedRevision: prepared.revision, executionId });
+  const { ledger, execution } = store.getDurableLedgerSnapshot();
+  store.close();
+  const row = {};
+  const trace = useDatabase({
+    row, readOnly: false, compoundWrites: true, state: ledger.state, ...execution, missUpdate: true,
+  });
+  const original = row.envelope;
+  const writer = Store.openExisting(config);
+  t.after(() => writer.close());
+  const before = hashes.physicalChecksums;
+  assert.throws(() => writer.completeDurableExecution({
+    expectedRevision: fenced.revision, executionId,
+    cachedResult: { statusCode: 200, contentType: 'application/json', resultCode: 'unpublished' },
+  }), { code: 'SERVICE_CREDIT_STORE_CORRUPT' });
+  assert.equal(hashes.physicalChecksums - before, 1);
+  assert.deepEqual(trace.slice(-2), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+  assert.equal(row.envelope, original);
+  const retained = writer.getOriginalRequestExecutionSnapshot(runInput('held').request);
+  assert.equal(retained.revision, fenced.revision);
+  assert.equal(retained.execution.fencePhase, 'MAY_HAVE_STARTED');
+  assert.equal(retained.request.cachedResult, null);
+  const current = writer.getDurableLedgerSnapshot();
+  assert.deepEqual(current, { ledger, execution });
+  const [grant] = current.ledger.state.grants;
+  assert.deepEqual([grant.heldUnits, grant.consumedUnits], [1, 0]);
 });
 
 test('the fence validates a peer commit before using the new execution phase', t => {
