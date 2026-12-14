@@ -20,6 +20,7 @@ import { decodeApiCreditRecoveryInspectionProfile, decodeApiCreditRecordedHistor
 import { compareFundingHistoryCases, fundingComparisonFrames } from './compare-funding-history.cases.mjs';
 import { compareServiceHistoryCases } from './compare-service-history.cases.mjs';
 import { purchasedGrantRecoveryData } from './purchased-grant-recovery.fixture.mjs';
+import { checkHistoryPacing } from './api-credit-history-pacing.cases.mjs';
 import { checkHistoryChannel, historyChannel } from './api-credit-recorded-history-channel.cases.mjs';
 
 function expectedReceipt(executionId) {
@@ -240,6 +241,7 @@ async function historyCase(id, check) {
 }
 
 await checkHistoryChannel(historyCase, paired);
+await checkHistoryPacing(historyCase, paired);
 
 await historyCase('fixed history admits the full list before module loading and captures it once', async () => {
   const { fixture, trace, payer } = await paired('matched', 2);

@@ -374,19 +374,26 @@ async function runInspection(configuration, recorded, history = null) {
     if (history === null) result = inspectOriginal(c);
     else {
       const results = [];
+      // A window containing read 65 or later must exclude the first N - 64
+      // reads. Only 64 then remain, even if every original costs a start.
+      // Measure from completion so an earlier admission cannot fall later.
+      const prefix = history.length - MAX_REQUEST_STARTS_PER_WINDOW;
+      let prefixEnd;
       for (let i = 0; i < history.length; i++) {
-        // The same reader retains its HTTP admission window. Allow a full
-        // interval after the last possible start, including refused queries.
-        // Count even an absent original conservatively. Never retry a read.
-        if (i > 0 && i % MAX_REQUEST_STARTS_PER_WINDOW === 0) {
+        if (i === MAX_REQUEST_STARTS_PER_WINDOW) {
           frame.stage = 'ADMISSION_WINDOW';
           requireOpening();
-          const started = milliseconds();
-          await new NATIVE_PROMISE(resolve => setTimeout(resolve, REQUEST_START_WINDOW_MS + 1));
+          const elapsed = milliseconds() - prefixEnd;
+          if (!Number.isFinite(elapsed) || elapsed < 0) fail(frame.stage);
+          // Always yield for pending stops, even when reads covered the window.
+          const delay = Math.max(1, REQUEST_START_WINDOW_MS + 1 - Math.floor(elapsed));
+          await new NATIVE_PROMISE(resolve => setTimeout(resolve, delay));
           requireOpening();
-          if (!(milliseconds() - started >= REQUEST_START_WINDOW_MS)) fail(frame.stage);
+          const span = milliseconds() - prefixEnd;
+          if (!Number.isFinite(span) || span < elapsed || span < REQUEST_START_WINDOW_MS) fail(frame.stage);
         }
         results.push(inspectOriginal(history[i]));
+        if (i + 1 === prefix) prefixEnd = milliseconds();
       }
       result = F(results);
     }

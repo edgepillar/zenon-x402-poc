@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 47 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 48 |
+| Paired payer and provider history | 52 |
 | Buyer response provenance | 40 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1133,12 +1133,17 @@ including the final LF. A changed last receipt, truncated array or trailing
 byte prevents a successful result. The child must also close and exit
 cleanly before the second ledger probe.
 
-The reader pauses for 1,001 ms after the first 64 starts. For the clean
-and retained funding paths, choose `bootstrapMs` greater than 1,001 and
-allow enough time for all reads and both closes within that limit.
-The outer deadline must also cover this pause in addition to funding and
-the buyer service pause. The historical read needs no live funding window.
-Handoff refusal does not launch this reader.
+For 100 originals the reader starts read 65 at least 1,000 ms after
+read 36 finishes. Reads 37 through 64 use part of that interval. The
+[admission calculation](API_CREDIT_RECORDED_SERVICE_RESULTS.md#inspect-several-originals-for-one-grant)
+still counts every position, including missing originals. The owner
+requests one timer of 1 to 1,001 ms. Scheduling can take longer.
+
+For clean and retained funding runs, keep `bootstrapMs` above 1,001 and
+allow enough time for the maximum requested delay, reads and both closes.
+The outer deadline still reserves the full delay as well as the funding
+allowance and buyer service pause. Historical reads need no live funding
+window. Handoff refusal does not launch this reader.
 
 For a cache hit, the owner checks the dispatch status against the presence
 of a retained intent. When present, it rebuilds that intent from the original
@@ -1220,6 +1225,11 @@ that becomes unavailable on the last original. In the fixed-reader case,
 The same two stores stay open through the pause. The first result matches
 a separate single inspection. These memory cases do not establish
 physical reopen or verify real proofs.
+
+The [pacing checks](../qualification/api-credit-history-pacing.cases.mjs)
+use a declared monotonic clock with the in-memory stores. They check
+selections of 64, 65 and 100 originals, including a stop after a slow
+first batch and an early timer. Both failures close the pair before read 65.
 
 Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete
@@ -1848,7 +1858,7 @@ bundle check still owns verification of the underlying files.
 The file check reports `executionMode` and `retainedFundingReservedMs` for
 this variant. The total deadline must exceed the observer allowance
 (`2 * childTimeoutMs + 3000` milliseconds), the full funding allowance and
-both pauses (1,050 ms for service and 1,001 ms for recovery) combined.
+both pause allowances (1,050 ms for service and 1,001 ms for recovery) combined.
 The attestation window must cover the observer and funding. The purchase
 must also cover the service pause.
 
