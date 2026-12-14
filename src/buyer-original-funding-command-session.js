@@ -121,7 +121,7 @@ function createSession(configuration, recovery, apiCredit = false) {
   let lifecycle = 'OPEN', clientLeg = 'NOT_REQUESTED', channelLeg = 'NOT_REQUESTED';
   let clientStop = null, channelStop = null, historicalClose = 'NOT_REQUESTED', closeTerminal = false;
   let commands = 0, admittedOperations = 0, outputUnknown = false, fundingUnknown = false, recoveryUnknown = false, retained = null;
-  let unresolvedOperation = null;
+  let unresolvedOperation = null, serviceUncertainty = null;
   // Input includes the current command. Output includes its projected
   // reply. Future IDs start at one byte, and close has no reply.
   function fits(remaining, longest, input, output) {
@@ -184,6 +184,14 @@ function createSession(configuration, recovery, apiCredit = false) {
     // An interrupted client call may already have recorded an outcome. Keep
     // the host's uncertainty even if the client eventually returns a result.
     if (unresolvedOperation === 'submitFunding') fundingUnknown = true;
+    // Keep the first interruption. A late validated result may replace the
+    // retained line but cannot turn a missing client reply into a lost write.
+    if (serviceUncertainty === null) {
+      if (unresolvedOperation === 'submitService') serviceUncertainty = 'SUBMISSION';
+      else if (unresolvedOperation === 'replayService') serviceUncertainty = 'HISTORY_READ';
+      else if (activeKind === 'WRITE' && (retained?.operation === 'submitService'
+          || retained?.operation === 'replayService')) serviceUncertainty = 'RESULT_WRITE';
+    }
     if (unresolvedOperation === 'readRecoveryState' || unresolvedOperation === 'reconcileOriginal') recoveryUnknown = true;
   }
   function clientView() {
@@ -267,6 +275,7 @@ function createSession(configuration, recovery, apiCredit = false) {
       runRequested: running !== null, closeRequested: closing !== null, executionDone, activeKind,
       commands, admittedOperations, clientClose: clientLeg, channelClose: channelLeg, historicalClose,
       outputOutcomeUnknown: outputUnknown, fundingOutcomeUnknown: fundingUnknown,
+      ...(serviceUncertainty === null ? {} : { serviceUncertainty }),
       recoveryOutcomeUnknown: recoveryUnknown, retainedResult: retained !== null,
       retainedWriteCallbackCompleted: retained?.writeCallbackCompleted ?? false,
       clientStopRetained: clientStop !== null, channelStopRetained: channelStop !== null,
@@ -324,7 +333,8 @@ function createSession(configuration, recovery, apiCredit = false) {
             serviceDelivery: 'NOT_ESTABLISHED', authority: 'NONE' });
         } else {
           activeKind = 'EXECUTE'; admittedOperations++;
-          unresolvedOperation = command.operation;
+          // A repeated submit can enter the history reader under its original wire operation.
+          unresolvedOperation = historyOnly ? 'replayService' : command.operation;
           try {
             result = await native(APPLY(historyOnly ? REPLAY : operations[command.operation], client, [command.input]));
           } catch (reason) {

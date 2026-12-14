@@ -80,6 +80,31 @@ cannot select exit 2. It selects exit 3 when both stops are observed, or exit
 does not by itself set `fundingOutcomeUnknown`. None of these flags permits
 another submission. Input refusal before admission sets no operation flag.
 
+## Service interruptions
+
+After an admitted service call stops without a confirmed local reply, the
+session view and command host identify the first unresolved stage in the
+optional `serviceUncertainty` field. The programmatic operator includes it
+when it observes that host result. This field carries no identifiers or
+exception text.
+
+| Value | Observation |
+| --- | --- |
+| `SUBMISSION` | The submission method was entered and the session lacked a validated result at interruption. The caller cannot infer whether the service ran. |
+| `HISTORY_READ` | The history reader did not produce a validated replay at interruption. This includes a repeated submit routed to history. |
+| `RESULT_WRITE` | The session retained the validated result but could not confirm the local write. |
+
+If the second submission loses its response, the retained line and a true
+`localWriteCallbackCompleted` can still belong to the first command. Check
+the retained command ID before attributing a result. A late client reply
+can supply historical data but cannot change the recorded interruption or
+authorize a retry. Resolve the original through its existing records.
+
+A clean run or a refusal before service entry carries no service stage.
+A missing final view or a stop that preempts the host observation can also
+leave the stage absent. Absence alone cannot establish success. The CLI
+keeps its existing command frames, exit codes and generic diagnostics.
+
 A returned result has historicalObservation true and is immutable. Late callbacks
 cannot heal it or change the cached Promise. A later child-view drift may downgrade
 a fresh session.inspect without rewriting the earlier result. This is not a live

@@ -66,6 +66,7 @@ export function runBuyerOriginalCommandHost(session) {
       outputOutcomeUnknown: current?.outputOutcomeUnknown ?? true,
       fundingOutcomeUnknown: current?.fundingOutcomeUnknown ?? true,
       recoveryOutcomeUnknown: current?.recoveryOutcomeUnknown ?? true,
+      ...(current && OWN(current, 'serviceUncertainty') ? { serviceUncertainty: current.serviceUncertainty } : {}),
       retainedResult: current?.retainedResult ?? false,
       localWriteCallbackCompleted: current?.retainedWriteCallbackCompleted ?? false,
       historicalObservation: true, authority: 'NONE', grantActivation: 'NOT_ESTABLISHED',
@@ -104,6 +105,12 @@ function snapshot(value) {
   for (const flag of ['held', 'runRequested', 'closeRequested', 'executionDone', 'outputOutcomeUnknown',
     'fundingOutcomeUnknown', 'recoveryOutcomeUnknown', 'retainedResult', 'retainedWriteCallbackCompleted', 'currentOwnersClosed'])
     if (typeof out[flag] !== 'boolean') fail();
+  if (OWN(value, 'serviceUncertainty')) {
+    const stage = data(value, 'serviceUncertainty');
+    if (!out.held || !out.outputOutcomeUnknown || !out.admittedOperations
+        || (stage !== 'SUBMISSION' && stage !== 'HISTORY_READ' && stage !== 'RESULT_WRITE')) fail();
+    Object.defineProperty(out, 'serviceUncertainty', { value: stage, enumerable: true });
+  }
   return F(out);
 }
 function method(value, name) {

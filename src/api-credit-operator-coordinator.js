@@ -219,7 +219,7 @@ function createCoordinator(configuration, nonDp) {
     return result.promise;
   });
   async function execute() {
-    let stopped = false, keyView = null;
+    let stopped = false, keyView = null, serviceUncertainty = null;
     try {
       if (frame.stopRequested) fail();
       frame.deadline = clock() + BigInt(a.bootstrapMs) * 1000000n;
@@ -265,8 +265,20 @@ function createCoordinator(configuration, nonDp) {
       }, () => { if (frame.currentHost === hostDone && !frame.finished) hostDone.reject(new TypeError('API_CREDIT_HOST_UNKNOWN')); });
       try { await hostDone.promise; } finally { frame.currentHost = null; }
       if (frame.stopRequested) fail();
-      if (own(frame.host, 'buyerOriginalCommandHostResultVersion') !== 1 || own(frame.host, 'mode') !== 'FUNDING_API_CREDIT'
-          || own(frame.host, 'exitCode') !== 0 || own(frame.host, 'status') !== 'CLOSED'
+      if (own(frame.host, 'buyerOriginalCommandHostResultVersion') !== 1 || own(frame.host, 'mode') !== 'FUNDING_API_CREDIT') fail();
+      // Only project a bounded reason from the original observed host. A
+      // late host receipt after operator stop remains outside this result.
+      if (OWN(frame.host, 'serviceUncertainty')) {
+        frame.unknown = true;
+        const stage = own(frame.host, 'serviceUncertainty');
+        const status = own(frame.host, 'status'), code = own(frame.host, 'exitCode');
+        if (((status === 'OUTCOME_UNKNOWN' && code === 3) || (status === 'CLOSE_UNKNOWN' && code === 4))
+            && own(frame.host, 'sessionHeld') === true && own(frame.host, 'outputOutcomeUnknown') === true
+            && (stage === 'SUBMISSION' || stage === 'HISTORY_READ' || stage === 'RESULT_WRITE')) {
+          serviceUncertainty = stage;
+        }
+      }
+      if (own(frame.host, 'exitCode') !== 0 || own(frame.host, 'status') !== 'CLOSED'
           || own(frame.host, 'ownersClosedObserved') !== true || own(frame.host, 'sessionLifecycle') !== 'CLOSED'
           || own(frame.host, 'sessionHeld') !== false || own(frame.host, 'outputOutcomeUnknown') !== false
           || own(frame.host, 'fundingOutcomeUnknown') !== false || own(frame.host, 'recoveryOutcomeUnknown') !== false) frame.unknown = true;
@@ -290,6 +302,7 @@ function createCoordinator(configuration, nonDp) {
       stage: frame.stage, publicProfileAdmission: frame.publicProfileAdmission, credentialReadEntered: frame.credentialReadEntered,
       keyCreationEntered: frame.keyCreationEntered, sessionOpeningEntered: frame.sessionOpeningEntered,
       sessionAccepted: frame.accepted, knownStopsObserved: stopped, keyLease: keyView, historicalObservation: true,
+      ...(serviceUncertainty === null ? {} : { serviceUncertainty }),
       keyErasure: 'NOT_ESTABLISHED', nativeResourceRelease: 'NOT_ESTABLISHED', serviceDelivery: 'NOT_ESTABLISHED', automaticRetry: false, authority: 'NONE' });
     frame.finished = true; return result;
   }
