@@ -1079,6 +1079,20 @@ the new one in nine. That gives 65,250 original keys plus 2,400 calls
 for other checks and writes. The 5,200 ordered scans remain. The counters
 retain no identifiers and do not measure memory use, SQLite I/O or latency.
 
+The writer now uses the checksum at the end of an original envelope to
+look up a possible match. A miss goes through the full parser. A hit must
+match the fingerprint over all columns of the original, intent and response
+in this transaction. An unfinished match rolls back the operation, even
+when the original that supplied its checksum is also present. The index
+keeps only validated checksums and fingerprints between transactions.
+
+The same fixture counts copies of the incremental SHA-256 state used
+to look up completed requests. At [the previous revision](https://github.com/edgepillar/zenon-x402-poc/commit/293e78199e87885e581941110bd6c3a26c0c5631)
+the writer made 65,250 copies during the 100 submissions and 10,000 during
+the reverse lookups. Both counts fell to zero. The writer still starts
+65,250 and 10,000 fingerprints respectively and processes the same number
+of rows shown above. This does not establish a latency improvement.
+
 The writable and standalone V6 clients read a request in three transactions.
 Two funding reads surround a snapshot of the original, intent, response and
 grant quarantine. The client compares all three funding views even on a miss.

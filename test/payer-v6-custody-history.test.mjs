@@ -288,6 +288,30 @@ test('V6 writer never coerces a linked row key to match a validated original', a
   }
 });
 
+test('V6 writer rejects a second original borrowing a completed checksum at every stage', async () => {
+  for (const depth of [1, 2, 3]) {
+    const { writer, trace } = await fixture();
+    // Three grants share a request ID. Select the first, keep the second
+    // eligible for reuse and add the third after the writer opens.
+    const { rows } = populateHistory(config, 3, 3);
+    const tables = [rows.original_service_requests, rows.original_dispatch_intents,
+      rows.original_response_observations];
+    const extra = tables.map(table => table.pop());
+    const store = writer(config);
+    try {
+      const prior = JSON.parse(tables[0][1].envelope);
+      const original = JSON.parse(extra[0].envelope);
+      assert.notEqual(original.checksum, prior.checksum);
+      extra[0].envelope = JSON.stringify({ ...original, checksum: prior.checksum });
+      for (let i = 0; i < depth; i++) tables[i].push(extra[i]);
+      trace.length = 0;
+      assert.throws(() => store.getOriginalRecoverySnapshotV6(serviceKey), corrupt);
+      assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
+      assert.equal(store.inspectFundingOriginalLifecycle().quarantined, true);
+    } finally { store.close(); }
+  }
+});
+
 test('V6 writer checks every completed sibling before permitting a new insert', async () => {
   for (const change of [
     rows => { rows.original_service_requests[1].service_resource_url += '/'; },
