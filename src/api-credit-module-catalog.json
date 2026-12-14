@@ -2553,8 +2553,8 @@
     },
     {
       "path": "src/api-credit-recorded-service-result.js",
-      "bytes": 20966,
-      "sha256": "598e8ab147a4e02742a82a88aea174562ce6f08e2b8032c20ddd1bdff85abc8e",
+      "bytes": 21778,
+      "sha256": "b593f6836227bb14d0e606c67f98b0a36bf40ebf2b6291ab99bdb1cebef93d1d",
       "format": "module"
     },
     {
@@ -3183,8 +3183,8 @@
     },
     {
       "path": "src/zenon/dynamic-plasma-original-funding-service-handoff-request.js",
-      "bytes": 4584,
-      "sha256": "07affc3e40d785406fea54794ee694c03e31ab49fc8857369cdf52e33a331cab",
+      "bytes": 5885,
+      "sha256": "1c5bda9ee79e531df9197a94b07570d269857a5fc5c43a639ccdfbdf70b86bac",
       "format": "module"
     },
     {
@@ -3477,8 +3477,8 @@
     },
     {
       "path": "src/zenon/sdk105-funding-service-lifecycle.js",
-      "bytes": 18085,
-      "sha256": "864fa53505d96522bd263a0b227413dfbe31a1e235de753f48696a6b08ebb52a",
+      "bytes": 18690,
+      "sha256": "6b6755a9162aa312bb78882908fa8831f97f8fbb176a9619c5a21cb82b0bddb6",
       "format": "module"
     },
     {

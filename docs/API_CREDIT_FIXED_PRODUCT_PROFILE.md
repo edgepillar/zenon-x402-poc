@@ -92,9 +92,20 @@ selected at startup. It checks the custody limit against the selected
 store policy. Both checks apply on fresh readback and on first replay
 under a new owner. The signed transaction hash is checked separately.
 
-The first validated V6 record supplies the payment header digest and
-BOUND revision. All subsequent records under that owner must match
-both values, even for different request IDs. A mismatch withholds the
+The single-original lifecycle uses the checkpoint it already restored
+against the independent pins. The pins cover decoded bytes. To match V6
+it computes separate digests over the encoded payment and challenge
+headers. It also binds the transaction hash and selected grant. This
+frozen comparison record becomes available only after wallet close and
+successful service restoration. The recorded buyer omits it from its
+inspection output and result.
+
+A foreign grant cannot enter the history reader. The caller can still
+use the selected grant. Both sides of each lookup must see the same
+handoff record, including a miss that might otherwise permit dispatch.
+The first response must match the payment header from that handoff.
+Only the BOUND revision comes from the first validated V6 record and
+must remain the same across request IDs. A mismatch withholds the
 result and leaves the owner HELD. The buyer cannot infer whether the
 service already ran and does not retry.
 
@@ -119,9 +130,10 @@ HELD. The service may already have run. This check cannot undo a debit,
 authenticate a provider or prove delivery. The stopped ledger must still
 link the receipt to the execution of that original.
 
-A new owner checks the fixed purchase again. It still relies on the V6
-reader for the first payment header digest, revision and response. The
-previous owner's comparison state does not survive a restart.
+A new recorded-result owner on the same application checks the fixed
+purchase and successful handoff again. It relies on V6 for the first
+revision and response. These in-memory comparisons do not survive a
+process restart.
 The [memory controls](../qualification/recorded-response-provenance.behavior.mjs)
 exercise missing and changed records at the application boundary. They do
 not establish physical persistence or restart behavior.

@@ -144,7 +144,7 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
  // that pair. Keep only validated checksums, never a cached reply or proof.
  const observedChecksums = new Map();
  let requestLimit = purchase?.maxRequests ?? null;
- let observedFunding = null;
+ let serviceHandoff = null, observedRevision = null;
  function historyKey({ grantId, requestId }) {
   // Neither identifier can contain NUL.
   return grantId + '\0' + requestId;
@@ -175,6 +175,19 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
    const hash=serviceFundingHash(view);
    if(servicePaymentHash===null)servicePaymentHash=hash;
    else if(servicePaymentHash!==hash)fail();
+   if (purchase !== null) {
+    const binding = own(view, 'serviceHandoff');
+    // The lifecycle publishes one immutable binding after successful
+    // restoration. A changed owner during a borrowed read invalidates it.
+    if (serviceHandoff === null) {
+     const data = fields(binding, ['paymentHash', 'grantDigest', 'challengeDigest', 'paymentDigest'], true);
+     if (data.paymentHash !== hash || data.challengeDigest !== purchase.challengeDigest) fail();
+     for (const digest of [data.grantDigest, data.paymentDigest]) {
+      if (typeof digest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(digest)) fail();
+     }
+     serviceHandoff = binding;
+    } else if (serviceHandoff !== binding) fail();
+   }
   }catch{
    held=true;fail('UNAVAILABLE');
   }
@@ -218,10 +231,8 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
   if (requestLimit !== null && limit !== requestLimit) fail();
   if (purchase !== null) {
    if (own(response, 'challengeDigest') !== purchase.challengeDigest) fail();
-   // One fixed owner reads one BOUND funding across all original requests.
-   // The first payment header and revision still come from the V6 reader.
-   if (observedFunding !== null && (own(response, 'paymentDigest') !== observedFunding.paymentDigest
-    || own(response, 'fundingRevision') !== observedFunding.revision)) fail();
+   if (own(response, 'paymentDigest') !== serviceHandoff.paymentDigest) fail();
+   if (observedRevision !== null && own(response, 'fundingRevision') !== observedRevision) fail();
   }
   if (prior !== undefined && prior !== checksum) fail();
   // A different caller input remains recoverable only if the previously
@@ -237,9 +248,7 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
    if (issuedReceipts.has(fingerprint)) fail();
    issuedReceipts.add(fingerprint);
   }
-  if (purchase !== null && observedFunding === null) {
-   observedFunding = F({ paymentDigest: own(response, 'paymentDigest'), revision: own(response, 'fundingRevision') });
-  }
+  if (purchase !== null) observedRevision ??= own(response, 'fundingRevision');
   requestLimit ??= limit;
   observedChecksums.set(key, checksum);
   return own(response,'responseJson');
@@ -281,7 +290,14 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
   source:'LOCAL_RECORDED_RESPONSE',newDispatchRequested:!replayed,authority:'NONE',serviceDelivery:'NOT_ESTABLISHED'}));}
  const submitOriginal=F(function submitOriginal(input){
   if(arguments.length!==1)return NP.reject(error('INPUT'));let selected,expected;
-  try{available();({selected,expected}=candidate(input));liveService();}catch{return NP.reject(error('INPUT_OR_UNAVAILABLE'));}
+  try {
+   available();
+   ({selected,expected}=candidate(input));
+   liveService();
+   // A foreign caller input consumes no read, dispatch or original.
+   if (purchase !== null && responseDigest('zenon-x402:buyer-service-grant-v1', expected.grantId)
+       !== serviceHandoff.grantDigest) fail('INPUT');
+  } catch { return NP.reject(error('INPUT_OR_UNAVAILABLE')); }
   active=true;const out=capability();
   let submissionEntered = false;
   try{
@@ -312,7 +328,11 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
  });
  out.inspect=F(function inspect(){
   if(arguments.length!==0||!invariant())fail('INPUT');const view=borrow(methods.inspect,app,[]),copy={};
-  for(const key of Reflect.ownKeys(view)){if(typeof key!=='string'||key==='recordedServiceResults')fail();Object.defineProperty(copy,key,{value:own(view,key),enumerable:true,configurable:true});}
+  for (const key of Reflect.ownKeys(view)) {
+   if (typeof key !== 'string' || key === 'recordedServiceResults') fail();
+   if (key === 'serviceHandoff' && purchase !== null) continue;
+   Object.defineProperty(copy,key,{value:own(view,key),enumerable:true,configurable:true});
+  }
   if(held){Object.defineProperty(copy,'held',{value:true,enumerable:true});Object.defineProperty(copy,'lifecycle',{value:'HELD',enumerable:true});}
   // The child's view can close before this wrapper observes the close receipt
   // and drains its own active submission.
