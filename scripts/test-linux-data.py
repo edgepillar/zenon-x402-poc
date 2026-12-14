@@ -29,7 +29,7 @@ RECOVERY = {
     "test/service-credit-model-unknown-reconciliation-denial-recovery-once.test.js": 2,
     "test/service-credit-sqlite-read-only-ownership.test.mjs": 26,
     "test/service-credit-ledger-writes.test.mjs": 56,
-    "test/issued-provider-ledger-admission.test.mjs": 6,
+    "test/issued-provider-ledger-admission.test.mjs": 10,
     "qualification/service-credit-execution-contract.cases.mjs": 38,
     "test/service-credit-execution-recovery.test.mjs": 23,
     "test/service-credit-execution-preparation-transaction.test.mjs": 9,

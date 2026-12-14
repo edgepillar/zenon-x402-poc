@@ -220,9 +220,16 @@ All top-level fields are required:
 - For the fixed receipt policy, each proposed write with a pending execution
   must leave room for its successful result. The store checks the ledger
   and the complete envelope separately, including counters and remaining
-  revision numbers. If preparation would exceed either limit, it rolls back
+  revision numbers. Each active grant on this policy also needs one byte
+  and one revision for expiry or revocation, even after the final debit.
+  Setup, new grants and ownership claims preserve this room. Closing the
+  grant while a receipt is pending uses the reserve once.
+  If preparation would exceed either limit, it rolls back
   before holding units or invoking the service. The owner returns
-  `RECOVERY_REQUIRED`. An existing receipt can still be replayed. Logical
+  `RECOVERY_REQUIRED`. An existing receipt can still be replayed.
+  A previously filled store may need a higher limit to persist expiry or
+  revocation. Historical completion and restart recovery do not require
+  unused space beyond their actual writes. Logical
   byte checks cannot reserve disk space or guarantee a successful commit.
 - `offer` is the existing complete model-v1 fixed offer. `funding` contains the
   public authorityRecord, complete five-field fixed terms, observerRoot,

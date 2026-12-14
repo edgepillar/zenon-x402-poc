@@ -129,31 +129,36 @@ async function receiptBoundary(t, inode, count) {
     });
   }
   const owner = ownerFor(store);
-  let before, after;
+  let before, after, revoked;
   try {
     for (let id = 1; id <= count; id++) {
       if (id === count) before = store.getDurableLedgerSnapshot();
       assert.equal((await owner.run(runInput(id))).status, 'SUCCEEDED');
     }
     after = store.getDurableLedgerSnapshot();
+    store.revokeGrant({ grantId: runInput(count).request.grantId });
+    revoked = store.getDurableLedgerSnapshot();
   } finally { await owner.close(); store.close(); }
   started.length = 0;
-  const ledger = Buffer.byteLength(canonicalJson(after.ledger.state));
-  const envelope = Buffer.byteLength(storedEnvelope(after.ledger.state, after.execution.executionState, after.ledger.revision));
+  // Measure an actual terminal grant, independently of the store's estimate.
+  const ledger = Buffer.byteLength(canonicalJson(revoked.ledger.state));
+  const envelope = Buffer.byteLength(storedEnvelope(revoked.ledger.state, revoked.execution.executionState, revoked.ledger.revision));
   const limit = Math.max(ledger, envelope - 4096);
   function reopen(maxStateBytes, snapshot = before, revision = snapshot.ledger.revision) {
     const row = {};
     const trace = useDatabase({ readOnly: false, compoundWrites: true, row,
       state: snapshot.ledger.state, executionState: snapshot.execution.executionState, revision });
-    const writer = Store.openExisting({ ...config, maxStateBytes });
+    let clock;
+    const writer = Store.openExisting({ ...config, maxStateBytes, now: () => clock ?? config.now() });
     t.after(() => writer.close());
-    return { writer, trace, row };
+    return { writer, trace, row, setTime(ms) { clock = ms; } };
   }
-  return { provider: fixture.provider, before, after, ledger, limit, reopen, ownerFor, started, runInput };
+  return { provider: fixture.provider, activation: fixture.issuedActivation,
+    before, after, revoked, ledger, limit, reopen, ownerFor, started, runInput };
 }
 
 test('issued ledger reserves the hundredth receipt before dispatch and still replays at capacity', async t => {
-  const { provider, before, after, ledger, limit, reopen, ownerFor, started, runInput } = await receiptBoundary(t, 277n, 100);
+  const { provider, before, after, revoked, ledger, limit, reopen, ownerFor, started, runInput } = await receiptBoundary(t, 277n, 100);
   assert.ok(limit > ledger);
   // Independently measure the bootstrap floor from actual completed rows,
   // removing the grant and shortening only the variable IDs and clocks.
@@ -174,9 +179,9 @@ test('issued ledger reserves the hundredth receipt before dispatch and still rep
   provider.serviceStore.maxStateBytes--;
   assert.throws(() => decode(canonicalJson(provider)), { code: 'ISSUED_PROVIDER_STATE_CAPACITY' });
 
-  // A revision of 997 needs one more digit on completion. The reference
-  // already accounts for the consumed-unit counter crossing 99 to 100.
-  for (const [revision, bytes, fits] of [[997, limit, false], [300, limit - 1, false], [300, limit, true]]) {
+  // The fourth digit arrives at completion from 997, or only at grant
+  // closure from 996. The reference includes the 99 to 100 debit.
+  for (const [revision, bytes, fits] of [[997, limit, false], [996, limit, false], [300, limit - 1, false], [300, limit, true]]) {
     const { writer, trace, row } = reopen(bytes, before, revision);
     const original = row.envelope;
     const owner = ownerFor(writer);
@@ -194,6 +199,39 @@ test('issued ledger reserves the hundredth receipt before dispatch and still rep
       assert.equal(trace.filter(event => event === 'update').length, fits ? 3 : 0);
     } finally { await owner.close(); writer.close(); }
   }
+  const terminal = reopen(limit, after).writer;
+  terminal.revokeGrant({ grantId: runInput(100).request.grantId });
+  assert.deepEqual(terminal.getDurableLedgerSnapshot(), revoked);
+  const replay = ownerFor(terminal);
+  try {
+    assert.equal((await replay.run(runInput(100))).status, 'CACHED_SUCCESS');
+    assert.equal(started.length, 1);
+  } finally { await replay.close(); terminal.close(); }
+  // A claim may not spend the digit needed to persist a later expiry.
+  const claimed = reopen(limit, after, 998);
+  assert.throws(() => claimed.writer.claimDurableExecutionOwnership({ expectedRevision: 998 }),
+    { code: 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED' });
+  assert.equal(claimed.trace.includes('update'), false);
+  assert.equal(claimed.writer.revokeGrant({ grantId: runInput(100).request.grantId }).lifecycle, 'REVOKED');
+});
+
+test('an issued activation leaves room for expiry even before the first request', async t => {
+  const { before, activation, reopen } = await receiptBoundary(t, 283n, 1);
+  const initial = structuredClone(before);
+  const [{ grantId, expiresAt }] = initial.ledger.state.grants.splice(0);
+  const bytes = Buffer.byteLength(canonicalJson(before.ledger.state));
+  const short = reopen(bytes, initial, 2);
+  assert.throws(() => short.writer.activateGrantFromTrustedRecord(activation),
+    { code: 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED' });
+  assert.equal(short.writer.getGrant(grantId), null);
+  assert.equal(short.trace.includes('update'), false);
+  short.writer.close();
+  const exact = reopen(bytes + 1, initial, 2);
+  assert.equal(exact.writer.activateGrantFromTrustedRecord(activation).grantId, grantId);
+  assert.deepEqual(exact.writer.getDurableLedgerSnapshot(), before);
+  exact.setTime(expiresAt);
+  assert.equal(exact.writer.getGrant(grantId).lifecycle, 'EXPIRED');
+  assert.equal(exact.trace.filter(event => event === 'update').length, 2);
 });
 
 test('the ledger limit alone can refuse a first receipt without committing a hold', async t => {
@@ -221,17 +259,78 @@ test('the ledger limit alone can refuse a first receipt without committing a hol
   assert.equal(smaller.writer.getDurableLedgerSnapshot().ledger.state.grants[0].heldUnits, 0);
 });
 
-test('issued preparation needs revisions for the fence and completion as well as the hold', async t => {
+test('issued preparation keeps a revision for grant closure after hold, fence and completion', async t => {
   const { reopen, before, runInput } = await receiptBoundary(t, 279n, 1);
-  for (const left of [1, 2, 3]) {
+  for (const left of [1, 2, 3, 4]) {
     const expectedRevision = Number.MAX_SAFE_INTEGER - left;
     const { writer, trace } = reopen(1048576, before, expectedRevision);
     const prepare = () => writer.prepareDurableExecution({ expectedRevision, ...runInput(1) });
-    if (left === 3) assert.equal(prepare().disposition, 'APPLIED');
+    if (left === 4) assert.equal(prepare().disposition, 'APPLIED');
     else assert.throws(prepare, { code: 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED' });
-    assert.equal(trace.includes('update'), left === 3);
+    assert.equal(trace.includes('update'), left === 4);
     writer.close();
   }
+});
+
+test('expiry at the issued ledger limit survives clock rollback and leaves the original replayable', async t => {
+  const { after, limit, reopen, ownerFor, runInput, started } = await receiptBoundary(t, 280n, 1);
+  const { grantId, expiresAt } = after.ledger.state.grants[0];
+  const { writer, setTime } = reopen(limit, after);
+  setTime(expiresAt);
+  const next = expectedRevision => ({ expectedRevision, ...runInput(2) });
+  const inactive = { code: 'GRANT_NOT_ACTIVE' };
+  assert.throws(() => writer.prepareDurableExecution(next(after.ledger.revision)), inactive);
+  const expired = writer.getDurableLedgerSnapshot();
+  assert.equal(expired.ledger.revision, after.ledger.revision + 1);
+  assert.equal(expired.ledger.state.grants[0].lifecycle, 'EXPIRED');
+  writer.close();
+  const restored = reopen(limit, expired);
+  assert.equal(restored.writer.getGrant(grantId).lifecycle, 'EXPIRED');
+  assert.throws(() => restored.writer.prepareDurableExecution(next(expired.ledger.revision)), inactive);
+  const owner = ownerFor(restored.writer);
+  try {
+    assert.equal((await owner.run(runInput(1))).status, 'CACHED_SUCCESS');
+    assert.equal(started.length, 0);
+    assert.equal(restored.trace.includes('update'), false);
+    assert.deepEqual(restored.writer.getDurableLedgerSnapshot(), expired);
+  } finally { await owner.close(); }
+});
+
+test('grant closure during an issued execution preserves room for its receipt', async t => {
+  const { before, after, revoked, limit, reopen, runInput } = await receiptBoundary(t, 281n, 1);
+  const { grantId } = runInput(1).request;
+  for (const phase of ['PREPARED', 'MAY_HAVE_STARTED']) {
+    const { writer } = reopen(limit);
+    const prepared = writer.prepareDurableExecution({ expectedRevision: before.ledger.revision, ...runInput(1) });
+    const { executionId } = prepared.execution;
+    if (phase === 'PREPARED') writer.revokeGrant({ grantId });
+    const fenced = writer.persistDurableExecutionFence({ executionId, expectedRevision: writer.load().revision });
+    assert.equal(fenced.disposition, 'APPLIED');
+    if (phase === 'MAY_HAVE_STARTED') writer.revokeGrant({ grantId });
+    const result = writer.completeDurableExecution({
+      executionId, expectedRevision: writer.load().revision,
+      cachedResult: after.ledger.state.requests[0].cachedResult,
+    });
+    assert.equal(result.winner, 'SUCCEEDED');
+    assert.deepEqual(writer.getDurableLedgerSnapshot(), revoked);
+    writer.close();
+  }
+});
+
+test('an already fenced original can still settle at the old limit after reopen', async t => {
+  const { before, after, limit, reopen, runInput } = await receiptBoundary(t, 282n, 1);
+  const { writer } = reopen(limit);
+  const prepared = writer.prepareDurableExecution({ expectedRevision: before.ledger.revision, ...runInput(1) });
+  const { executionId } = prepared.execution;
+  writer.persistDurableExecutionFence({ executionId, expectedRevision: prepared.revision });
+  const fenced = writer.getDurableLedgerSnapshot();
+  writer.close();
+  const older = reopen(limit - 1, fenced);
+  assert.equal(older.writer.completeDurableExecution({
+    executionId, expectedRevision: fenced.ledger.revision, cachedResult: after.ledger.state.requests[0].cachedResult,
+  }).winner, 'SUCCEEDED');
+  assert.deepEqual(older.writer.getDurableLedgerSnapshot(), after);
+  assert.equal(older.trace.filter(event => event === 'update').length, 1);
 });
 
 test('issued provider refuses a different holder or capability before reopening intake', async t => {
