@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 53 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 66 |
+| Paired payer and provider history | 67 |
 | Buyer response provenance | 61 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1232,8 +1232,16 @@ counts calls from the inspection owner separately from store and profile validat
 An all-miss inspection skips payment decoding. For each inspection with
 hits, the owner restores the selected checkpoint once and decodes two
 headers. With 100 originals and a lost last response, it derives the
-funding target once, checks 100 dispatch intents and reads funding 100
-times. Reuse ends when the inspection closes. A later hit must match
+funding target once, validates one grant snapshot, checks 100 dispatch
+intents and reads funding 100 times. On the first hit the owner uses
+the ledger model to recompute the activation and grant IDs and check
+the payment intent. Changing the settlement reference, inclusion digest
+or payment intent on that read withholds the whole history. Even a valid
+activation for the same transaction cannot replace the original under
+the retained grant ID. This checks record consistency only. It does
+not verify inclusion on the network.
+
+Reuse ends when the inspection closes. A later hit must match
 the first frozen grant and offer at the same revision, including lifecycle,
 activation and confirmation policy. Each original still needs its own
 receipt, balance and payment checks. A mismatch on the second read

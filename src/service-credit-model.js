@@ -824,6 +824,13 @@ function normalizeExportedGrant(input) {
   };
 }
 
+// For an inert snapshot from the stopped reader, apply the same row checks
+// as ledger restoration. This does not authenticate the inclusion evidence
+// or check links to other rows in the ledger.
+export function assertServiceCreditGrantSnapshot(grant) {
+  normalizeExportedGrant(grant);
+}
+
 // Normalize one stored row for a receipt. Its links to grants, balances and
 // other requests still require validation of the complete ledger.
 export function normalizeExportedRequest(input) {

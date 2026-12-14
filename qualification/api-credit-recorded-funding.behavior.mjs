@@ -377,6 +377,7 @@ await historyCase('history decodes the selected payment only on the first hit of
       decodeB64Json: hits ? 2 : 0,
       captureOriginalServiceDispatchIntent: hits,
       deriveZenonFundingObserverTarget: hits ? 1 : 0,
+      assertServiceCreditGrantSnapshot: hits ? 1 : 0,
     });
   }
 });
@@ -476,6 +477,32 @@ function changeGrant(fixture, adjust) {
   }) });
 }
 
+await historyCase('the first funding hit requires the original activation and grant identity', async () => {
+  const sourceSettlementId = 'other.synthetic';
+  const other = await resultInspectionFixture({
+    editProvider({ activation }) { activation.sourceSettlementId = sourceSettlementId; },
+  });
+  const alternate = other.model.exportState().grants[0];
+  for (const adjust of [
+    // Both copies agree, but the settlement no longer hashes to the activation.
+    ({ activation }) => ({ sourceSettlementId, activation: Object.freeze({ ...activation, sourceSettlementId }) }),
+    ({ activation }) => ({ activation: Object.freeze({
+      ...activation, inclusionAuthorizationDigest: 'sha256:' + 'a'.repeat(64),
+    }) }),
+    ({ paymentIntent }) => ({ paymentIntent: Object.freeze({ ...paymentIntent, intentId: 'sha256:' + 'b'.repeat(64) }) }),
+    // A valid activation for the same transaction still needs its own grant ID.
+    () => ({ sourceSettlementId, activationId: alternate.activationId, activation: alternate.activation }),
+  ]) {
+    const pair = await paired('matched', 3);
+    const [original] = pair.state.grants;
+    assert.equal(alternate.transactionId, original.transactionId);
+    assert.notEqual(alternate.activationId, original.activationId);
+    assert.notEqual(alternate.grantId, original.grantId);
+    changeGrant(pair.fixture, (_, grant) => adjust(grant));
+    await refusedCharge(pair, 1);
+  }
+});
+
 await historyCase('history rejects grant and offer drift at the same revision without calling accessors', async () => {
   const changed = await paired('matched', 3);
   assert.equal(changed.state.grants[0].lifecycle, 'ACTIVE');
@@ -520,6 +547,7 @@ await historyCase('history derives one target and checks all 100 originals inclu
     decodeB64Json: 2,
     captureOriginalServiceDispatchIntent: 100,
     deriveZenonFundingObserverTarget: 1,
+    assertServiceCreditGrantSnapshot: 1,
   });
   assert.equal(row.envelope, initial);
   assert.deepEqual(payer.rows, before.rows);
