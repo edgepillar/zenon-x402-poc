@@ -42,7 +42,7 @@ RECOVERY = {
 }
 SUITES = {
     "acceptance": (54, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
-    "ledger": (33, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
+    "ledger": (37, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (49, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (76, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (20, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
@@ -65,6 +65,14 @@ SUITE_FILES = {
 ZERO = ("failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures",
         "sockets", "nonceSearches", "nodeChildren", "actualPrepare")
 REQUIRED = {
+    "ledger": {
+        "deferred receipts must match the real product and both durable request histories",
+        "ledger refuses a settlement for a different transaction after 100 successes",
+        "ledger refuses another authority even with a matching settlement and grant",
+        "ledger requires the selected verifier and confirmation policy for the same settlement",
+        "ledger refuses a substituted resource binding shared by the offer and activation",
+        "one-owned-read-brackets-original-and-two-distinct-funding-lookups-before-close",
+    },
     "expired-funding-history": {
         "expired-funding-history-preserves-obligation-when-no-grant-was-recorded",
         "expired-funding-history-v1-original-keeps-the-existing-closed-grant-history-bytes",
@@ -346,6 +354,10 @@ def validate_data(name, result):
     minimum, label = SUITES[name]
     require(result.get("qualification") == label, "wrong qualification")
     zero = ZERO + (("pythonHarnessExecutions", "installedSDKOrCoreEvaluation") if name == "provider" else ())
+    if name == "ledger":
+        require(result.get("fixtureProvenance") == "DECLARED_MEMORY_MODEL_AND_EXECUTION_CONTRACT"
+                and result.get("LinuxAcceptance") == "NOT_ESTABLISHED"
+                and result.get("G1") == result.get("G2") == "OPEN", "wrong ledger scope")
     if name == "expired-funding-history":
         zero += ("payouts",)
         require(result.get("ports") == "DECLARED_MEMORY_ONLY" and result.get("G1G2") == "OPEN"

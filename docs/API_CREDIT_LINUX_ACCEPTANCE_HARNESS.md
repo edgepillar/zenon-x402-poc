@@ -41,7 +41,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Suite | Minimum passing cases |
 | --- | ---: |
 | Acceptance | 54 |
-| Ledger | 33 |
+| Ledger | 37 |
 | Recorded result inspection | 49 |
 | Paired payer and provider history | 76 |
 | [Expired funding history](EXPIRED_FUNDING_HISTORY.md) | 20 |
@@ -105,17 +105,21 @@ completed originals. The final sample must remain unchanged after replay.
 Only the new value of each changed commit counts. The empty row, reads and
 the previous envelope used for comparison are excluded.
 
-For the fixed DATA fixture on Node 24.22.3 the measurements were as follows.
+The Node 24.22.3 DATA fixture now computes the Zenon settlement from the
+selected transaction and authority. The [previous fixture](https://github.com/edgepillar/zenon-x402-poc/blob/0a9eaf906ed036aa86cd2a869515e9c3d574664a/qualification/api-credit-linux-ledger.behavior.mjs#L30-L38)
+used a short label. Both the grant and activation retain the settlement.
+Each envelope from grant creation onward grows by 110 bytes, for 33,110
+additional bytes across 301 replacements. The storage format is unchanged.
 
 | Originals | Changed commits | Current envelope (bytes) | Cumulative replacements (bytes) |
 | ---: | ---: | ---: | ---: |
-| 0 | 3 | 3,826 | 5,332 |
-| 1 | 6 | 5,515 | 21,453 |
-| 10 | 33 | 20,691 | 394,177 |
-| 25 | 78 | 46,011 | 1,926,592 |
-| 50 | 153 | 88,212 | 7,012,671 |
-| 75 | 228 | 130,412 | 15,263,771 |
-| 100 | 303 | 172,612 | 26,679,842 |
+| 0 | 3 | 3,936 | 5,442 |
+| 1 | 6 | 5,625 | 21,893 |
+| 10 | 33 | 20,801 | 397,587 |
+| 25 | 78 | 46,121 | 1,934,952 |
+| 50 | 153 | 88,322 | 7,029,281 |
+| 75 | 228 | 130,522 | 15,288,631 |
+| 100 | 303 | 172,722 | 26,712,952 |
 
 Each sample reports `recordEncodings`, the cumulative number of execution
 records passed to the store's canonical encoder during changed transactions.
@@ -135,10 +139,9 @@ validation and encoding of the observed history.
 | 75 | 8,700 | 225 |
 | 100 | 15,350 | 300 |
 
-The first column of counts uses the same DATA fixture at revision
-`39cb4c5679336d7e3df91ddcc777ab9b81c3e2bd`. The memory fixture
-independently rebuilds the canonical envelope and checksum for every
-replacement. The byte totals above stayed the same. The encoding count
+The first column of counts uses the short-label fixture at revision
+`39cb4c5679336d7e3df91ddcc777ab9b81c3e2bd`. The full settlement
+preserves the three encodings per original. The encoding count
 excludes ledger fields, hashing and transactions without a change.
 It does not measure elapsed time.
 
@@ -162,9 +165,11 @@ or a change by another writer requires a fresh encoding of the history.
 For this single writer, preparation encodes one new request, the fence
 keeps the ledger unchanged and completion encodes one result-bearing
 request. The fixture checks the SHA-256 digest of all 303 complete
-replacement envelopes in commit order, each followed by LF, against
-the digest measured at `f2c5f0e4`. The replacement sizes above stayed
-the same.
+replacement envelopes in commit order, each followed by LF. The full
+settlement changes the grant ID and its dependent requests and receipts.
+The memory port independently rebuilds every envelope before accepting
+its replacement. The earlier digest at `f2c5f0e4` applies only to the
+short-label fixture.
 
 The `resultHashes` counter measures only the store's SHA-256 commitments
 over cached results. With a single writer, a confirmed read uses the
@@ -180,10 +185,10 @@ completion still hashes the input and the linked ledger result independently.
 | 75 | 8,475 | 150 |
 | 100 | 15,050 | 200 |
 
-The issued provider fixture on memory ports produced the same digest of
-all 303 replacement envelopes in order at both revisions. Exact replay
-added no result hashes. The 26,679,842 cumulative replacement bytes
-remained unchanged. This counter excludes row fingerprints, envelope
+The earlier comparison used the same short settlement label at both
+revisions. Its 303 replacements had identical ordered digests and totaled
+26,679,842 bytes. Exact replay still adds no result hashes with the full
+settlement. This counter excludes row fingerprints, envelope
 checksums and execution IDs. It does not measure SQLite time or disk I/O.
 
 The V6 payer workload also drives one provider. From grant activation
@@ -193,14 +198,14 @@ their SHA-256 input bytes, including the domain and separator. Both
 counters start at zero after the three setup writes. They exclude the
 full-row fingerprints, public snapshots and result commitments.
 
-| Originals | [Earlier checksums](https://github.com/edgepillar/zenon-x402-poc/commit/f00e0c99cacdfe8148b0cc96c3ffb5b5550d13d4) | Current checksums | Earlier input bytes | Current input bytes |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 5 | 3 | 25,054 | 16,001 |
-| 10 | 50 | 30 | 629,957 | 387,645 |
-| 25 | 125 | 75 | 3,156,782 | 1,918,260 |
-| 50 | 250 | 150 | 11,588,246 | 7,001,339 |
-| 75 | 375 | 225 | 25,294,746 | 15,249,439 |
-| 100 | 500 | 300 | 44,276,198 | 26,662,510 |
+| Originals | [Earlier checksums](https://github.com/edgepillar/zenon-x402-poc/commit/f00e0c99cacdfe8148b0cc96c3ffb5b5550d13d4) | Current checksums | Earlier input bytes | With reuse, short label | With reuse, full settlement |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5 | 3 | 25,054 | 16,001 | 16,331 |
+| 10 | 50 | 30 | 629,957 | 387,645 | 390,945 |
+| 25 | 125 | 75 | 3,156,782 | 1,918,260 | 1,926,510 |
+| 50 | 250 | 150 | 11,588,246 | 7,001,339 | 7,017,839 |
+| 75 | 375 | 225 | 25,294,746 | 15,249,439 | 15,274,189 |
+| 100 | 500 | 300 | 44,276,198 | 26,662,510 | 26,695,510 |
 
 Each changed write still constructs and checksums a full replacement.
 Preparation and completion reuse the prior checksum only after reading
@@ -214,8 +219,8 @@ The separate [writer test](../test/service-credit-ledger-writes.test.mjs)
 starts without a confirmed range for its first preparation. Its 300
 writes require 301 physical checksums and 600 row fingerprints. A missed
 completion update keeps the request held with no published result. Both
-measurements use memory ports. The issued provider still produces the
-same digest over 303 complete envelopes, including setup.
+measurements use memory ports. The issued provider fixture checks its
+own digest over 303 complete envelopes, including setup.
 
 At 100 originals the envelope was 1.96 times as large as at 50,
 and the cumulative replacement size was 3.80 times as large. These
@@ -1653,6 +1658,16 @@ transaction. The SHA-256 of the returned text must match the opening text,
 including the checksum field. A mismatch rolls back the read and quarantines
 the handle even if the revision number is unchanged. Closing the handle
 drops the view. Writable connections continue to read the current revision.
+
+Before the first grant lookup, each stopped probe compares the full offer,
+including its resource binding, with the independent purchase selection.
+It derives the expected Zenon settlement from the selected authority
+profile and the original query transaction bound to the payer checkpoint.
+The grant and activation must both name that settlement. The verifier
+version, network, chain and confirmation policy must also match the
+purchase. A conflict closes the known reader once and withholds both
+the provider observation and permission to inspect the payer history.
+These checks establish consistency only. They cannot prove inclusion.
 
 The stopped reader indexes grants by transaction and activations by ID.
 The original funding query compares the full identity before returning a grant.

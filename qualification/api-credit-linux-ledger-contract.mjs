@@ -6,6 +6,7 @@ import { canonicalJson } from '../src/canonical.js';
 import { captureServiceCreditOriginalFundingGrantResult,
   createServiceCreditOriginalFundingGrantResult } from '../src/service-credit-original-funding-grant.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
+import { deriveZenonFundingSourceSettlementId } from '../src/service-credit-zenon-funding-evidence.js';
 import { hydrateServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
 import { captureApiCreditLinuxAcceptanceFixture } from './api-credit-linux-acceptance-contract.mjs';
@@ -64,6 +65,10 @@ export function captureApiCreditLedgerAcceptanceSelection(input) {
     stage = 'SELECTION_PURCHASE';
     const purchase = captureApiCreditPurchaseExpectation(profile.purchaseExpectationJson, profile.paymentRequiredHeader,
       profile.configuration.storeOptions.resourceUrl);
+    // Use the validated purchase and ready query, never the observed activation,
+    // to identify this settlement. Keep derived fields out of the selection digest.
+    const { authorityProfile, offer } = json(profile.purchaseExpectationJson, 16384);
+    const sourceSettlementId = deriveZenonFundingSourceSettlementId(authorityProfile, query.originalFunding.transactionId);
     // The existing wire codec already validated every original's fixed field order.
     // Parse its fields without imposing the unrelated sorted-key snapshot encoding.
     stage = 'SELECTION_REQUESTS';
@@ -77,7 +82,8 @@ export function captureApiCreditLedgerAcceptanceSelection(input) {
       persistedLedgerAcceptance: 'NOT_EXECUTED', authority: 'NONE' });
     const token = F({ ledgerAcceptanceVersion: 1, summary });
     const payer = recovery.payerOptions;
-    STATES.set(token, { expected, readEntered: false, providerObserved: false, payerReadEntered: false,
+    STATES.set(token, { expected, offer, authorityProfile, sourceSettlementId,
+      readEntered: false, providerObserved: false, payerReadEntered: false,
       options: F({ ...ledger.backendOptions.limits, databasePath: ledger.backendOptions.databasePath, allowedRoot: ledger.allowedRoot }),
       payer: F({ databasePath: payer.databasePath, allowedRoot: payer.allowedRoot, resourceUrl: payer.fundingResourceUrl,
         custodyPolicy: payer.custodyPolicy }),
@@ -135,15 +141,23 @@ function verifyLedgerSnapshot(token, ledgerText, executionText, expectedExecutio
     if (grant.grantId !== expected.grantId || grant.totalUnits !== p.totalUnits || grant.expiresAt !== p.expiresAt
         || grant.consumedUnits !== 100 || grant.heldUnits !== 0 || grant.availableUnits !== p.totalUnits - 100) fail();
     stage = 'GRANT_PURCHASE';
+    same(ledger.offers[0], s.offer);
     for (const name of ['providerId', 'serviceId', 'resourceId', 'offerId', 'offerVersion', 'holderId', 'capabilityCommitment']) {
       if (grant[name] !== p[name] || grant.activation[name] !== p[name]) fail();
     }
     stage = 'FUNDING_POLICY';
-    if (ledger.offers[0].costPolicyId !== p.costPolicyId || grant.activation.fundingPolicyId !== p.fundingPolicyId
+    if (grant.activation.fundingPolicyId !== p.fundingPolicyId
         || grant.activation.fundingPolicyVersion !== p.fundingPolicyVersion || grant.activation.authorityRecordDigest !== p.authorityRecordDigest) fail();
     stage = 'ORIGINAL_FUNDING';
     for (const name of Object.keys(expected.originalFunding)) same(grant.activation[name], expected.originalFunding[name]);
     if (grant.transactionId !== expected.originalFunding.transactionId) fail();
+    stage = 'FUNDING_AUTHORITY';
+    const { activation } = grant, authority = s.authorityProfile;
+    if (grant.sourceSettlementId !== s.sourceSettlementId || activation.sourceSettlementId !== s.sourceSettlementId
+        || activation.authorityProfileId !== authority.profileId || activation.authorityProfileVersion !== authority.profileVersion
+        || activation.verifierVersion !== authority.verifierVersion || activation.network !== authority.network) fail();
+    same(activation.chainProfile, authority.chainProfile);
+    same(activation.confirmationPolicy, authority.confirmationPolicy);
     stage = 'REQUEST_EXECUTION_BINDING';
     const requests = new Map(ledger.requests.map(r => [r.requestId, r])), executions = new Map(execution.executions.map(e => [e.request.requestId, e]));
     if (requests.size !== 100 || executions.size !== 100) fail();
