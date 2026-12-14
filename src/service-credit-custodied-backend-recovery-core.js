@@ -125,8 +125,8 @@ export function hasServiceCreditExactOriginalBackendRecoveryReader(connection) {
   return EXACT_CHECKPOINT_READERS.has(connection);
 }
 
-/** Independently retained bytes join the SAME two checkpoint reads in a
- * branded V6 no-dispatch connection. The frozen facade is unchanged. */
+/** Match both sides of a branded V6 no-dispatch query to independently
+ * retained bytes. The backend connection never exposes these witnesses. */
 export function readServiceCreditExactOriginalBackendRecoveryState(connection, key, authorizationHeader, expectedPins, serializedCheckpoint) {
   if (arguments.length !== 5 || typeof serializedCheckpoint !== 'string' || serializedCheckpoint.length === 0
       || APPLY(BYTE_LENGTH, Buffer, [serializedCheckpoint, 'utf8']) > 32768) throw failure('INVALID_INPUT');
@@ -136,7 +136,10 @@ export function readServiceCreditExactOriginalBackendRecoveryState(connection, k
 }
 
 export function createServiceCreditCustodiedBackendRecoveryCore(client, backend, selectedGrantId, storeOwnership, serviceDispatchEnabled = false,
-  responseObservationEnabled = false, originalPaymentCheckpointEnabled = false) {
+  responseObservationEnabled = false, originalPaymentCheckpointEnabled = false, pairedHistory = false) {
+  const PAIRED_READ = pairedHistory ? CLOSE_DESCRIPTOR(client, 'readOriginalRecoveryStateAtCheckpoint')?.value : null;
+  if (pairedHistory && (serviceDispatchEnabled || !responseObservationEnabled || !originalPaymentCheckpointEnabled
+      || typeof PAIRED_READ !== 'function' || CLOSE_IS_PROXY(PAIRED_READ))) throw failure('INVALID_INPUT');
   const LOCAL_READ = client.readOriginalRecoveryState;
   const LOCAL_CLOSE = client.close;
   const LOCAL_SNAPSHOT = client.snapshot;
@@ -196,8 +199,21 @@ export function createServiceCreditCustodiedBackendRecoveryCore(client, backend,
     reading = true;
     let before = null, after = null, expected = null, envelope = null;
     let checkpoint = null, checkpointText = null, checkpointPins = null;
+    const paired = PAIRED_READ !== null && exactCheckpoint !== null;
+    function readState() {
+      if (!paired) return readLocalRecord(LOCAL_READ, key);
+      const pair = PAIRED_READ(key, checkpointPins ?? expectedPins);
+      if (!isSynchronousRecord(pair)) refuseUnjoinedRead('local', pair);
+      const stored = CLOSE_DESCRIPTOR(pair, 'checkpoint')?.value;
+      const state = CLOSE_DESCRIPTOR(pair, 'state')?.value;
+      if (!isSynchronousRecord(stored)) refuseUnjoinedRead('local', stored);
+      if (state !== null && !isSynchronousRecord(state)) refuseUnjoinedRead('local', state);
+      if (CHECKPOINT_TEXT(stored) !== exactCheckpoint) throw failure('ORIGINAL_PAYMENT_CHECKPOINT_CHANGED');
+      checkpointPins ??= FREEZE({ binding: stored.binding, digests: stored.digests });
+      return state;
+    }
     try {
-      if (originalPaymentCheckpointEnabled) {
+      if (originalPaymentCheckpointEnabled && !paired) {
         checkpoint = readLocalRecord(LOCAL_CHECKPOINT, expectedPins);
         // Child reads can synchronously close this connection.
         if (closed) throw failure('CLOSED');
@@ -210,19 +226,21 @@ export function createServiceCreditCustodiedBackendRecoveryCore(client, backend,
         checkpointPins = FREEZE({ binding: checkpoint.binding, digests: checkpoint.digests });
         checkpoint = null;
       }
-      before = readLocalRecord(LOCAL_READ, key);
+      before = readState();
       if (closed) throw failure('CLOSED');
       if (before === null) {
         // The exact-byte product lane still closes its witness around an
         // absent-original observation, even though no backend query is made.
         if (exactCheckpoint !== null) {
-          checkpoint = readLocalRecord(LOCAL_CHECKPOINT, checkpointPins);
-          if (closed) throw failure('CLOSED');
-          if (checkpoint === null || CHECKPOINT_TEXT(checkpoint) !== checkpointText) {
-            throw failure('ORIGINAL_PAYMENT_CHECKPOINT_CHANGED');
+          if (!paired) {
+            checkpoint = readLocalRecord(LOCAL_CHECKPOINT, checkpointPins);
+            if (closed) throw failure('CLOSED');
+            if (checkpoint === null || CHECKPOINT_TEXT(checkpoint) !== checkpointText) {
+              throw failure('ORIGINAL_PAYMENT_CHECKPOINT_CHANGED');
+            }
+            checkpoint = null;
           }
-          checkpoint = null;
-          const rechecked = readLocalRecord(LOCAL_READ, key);
+          const rechecked = readState();
           if (closed) throw failure('CLOSED');
           if (rechecked !== null) throw failure('CLIENT_BINDING_CHANGED');
         }
@@ -256,9 +274,9 @@ export function createServiceCreditCustodiedBackendRecoveryCore(client, backend,
       const status = recordStatus(observed);
       if (status === null) refuseUnjoinedRead('backend', observed);
       if (closed) throw failure('CLOSED');
-      after = readLocalRecord(LOCAL_READ, key);
+      after = readState();
       if (closed) throw failure('CLOSED');
-      if (originalPaymentCheckpointEnabled) {
+      if (originalPaymentCheckpointEnabled && !paired) {
         checkpoint = readLocalRecord(LOCAL_CHECKPOINT, checkpointPins);
         if (checkpoint === null || CHECKPOINT_TEXT(checkpoint) !== checkpointText) {
           throw failure('ORIGINAL_PAYMENT_CHECKPOINT_CHANGED');

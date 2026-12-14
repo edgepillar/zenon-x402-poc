@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 47 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 58 |
+| Paired payer and provider history | 63 |
 | Buyer response provenance | 61 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -934,23 +934,36 @@ the opening owner epoch, checkpoint and all four custody tables. The backend
 recovery core still checks the independently pinned checkpoint and reads the
 local state on both sides of the provider query.
 
+The fixed exact-checkpoint query uses the two existing read transactions
+on each side of the provider lookup. The first captures the selected
+original and the validated checkpoint. The second independently rereads
+funding and requires an identical serialized checkpoint. The pair releases
+its checkpoint only after both commits, the identity checks and a match
+against the external pins. The backend recovery core compares the canonical
+bytes with the independent selection before its lookup and again afterward.
+It repeats the pair even for an absent original, skipping the provider.
+The store clears the temporary comparison on every return or throw.
+Standalone checkpoint reads and writable clients keep their separate reads.
+
 The [paired memory cases](../qualification/api-credit-recorded-funding.behavior.mjs)
-count six startup scans and six scans per request. For 100 originals the
-total fell from 806 to 606 complete payer scans. This count covers a complete
-history, a missing final response and a batch of refused queries. It does
-not measure SQLite latency. A quarantined grant or previously observed funding
-ambiguity still prevents an ordinary miss. Returned service records omit payment
-headers and checkpoint bytes. The stores do not share an atomic transaction.
+count six startup scans and four scans per request for a complete history,
+a lost final response and a batch of refused queries. The two 100-result
+histories retain the same output bytes as the preceding revision. A
+quarantined grant or previously observed funding ambiguity still prevents
+an ordinary miss. Returned service records omit payment headers and
+checkpoint bytes. The stores do not share an atomic transaction.
 
-Each of those three 100-request cases also counts the payer store's calls
-to the real header decoders and checkpoint functions through memory ports.
+| Payer store work per 100 requests | [Earlier](https://github.com/edgepillar/zenon-x402-poc/commit/75451bb1d5c3e9d620e74da54e67853b194eb6b9) | [Separate checkpoint scans](https://github.com/edgepillar/zenon-x402-poc/commit/e151f81f1b5b35fc4ed4e663388e5e3999a518c2) | Paired |
+| --- | ---: | ---: | ---: |
+| Complete payer scans | 606 | 606 | 406 |
+| Challenge header decodes | 1,212 | 606 | 406 |
+| Payment header decodes | 606 | 606 | 406 |
+| Checkpoint reconstructions | 806 | 606 | 406 |
 
-| Work per history | [Before](https://github.com/edgepillar/zenon-x402-poc/commit/75451bb1d5c3e9d620e74da54e67853b194eb6b9) | Now |
-| --- | ---: | ---: |
-| Complete payer scans | 606 | 606 |
-| Challenge header decodes | 1,212 | 606 |
-| Payment header decodes | 606 | 606 |
-| Checkpoint reconstructions | 806 | 606 |
+The [checkpoint cases](../qualification/api-credit-paired-checkpoint.cases.mjs)
+check all eight independent fields, changed bytes, unrelated custody drift
+and a failed final commit on a hit and a miss. The counts above measure
+work through memory ports. SQLite latency remains unmeasured.
 
 The reader decodes each header once per scan, recomputes all four digests
 from the original bytes and requires the exact serialized checkpoint.

@@ -148,6 +148,16 @@ function originalPaymentCheckpointPins(value, code) {
   return pins;
 }
 
+function matchCheckpointPins(checkpoint, pins) {
+  for (const group of ['binding', 'digests']) {
+    for (const key of CHECKPOINT_PIN_FIELDS[group]) {
+      if (checkpoint[group][key] !== pins[group][key]) {
+        fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_MISMATCH');
+      }
+    }
+  }
+}
+
 // The V6 profile gives the existing opaque checkpoint an explicit funding
 // binding: payload and requirements are the EXACT decoded-header bytes (their
 // canonical base64 is the stored PAYMENT-SIGNATURE/PAYMENT-REQUIRED header).
@@ -1552,6 +1562,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
   #identity;
   #hooks;
   #inspection;
+  #checkpointRead = null;
   #v6Witness;
   #writerHistory;
   #pendingHistory = null;
@@ -1723,6 +1734,13 @@ export class ZenonFundingPayerRecoverySqliteStore {
     return this.#run(() => {
       try {
         const snapshot = dispatchIntentEnabled(this.#configuration) ? this.#validateDispatchProfile() : null;
+        const read = this.#checkpointRead;
+        if (read !== null) {
+          if (read.checkpoint === null || read.confirmed || snapshot?.serializedCheckpoint !== read.serialized) {
+            fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
+          }
+          read.confirmed = true;
+        }
         return snapshot === null ? this.#read() : snapshot.current;
       }
       catch {
@@ -2069,6 +2087,35 @@ export class ZenonFundingPayerRecoverySqliteStore {
     return this.#linkedSnapshotV6(input, 'SUBMISSION');
   }
 
+  // The fixed paired owner reads a linked row and then independently loads
+  // funding. Join the caller's checkpoint to both committed reads without
+  // retaining any payment bytes on the handle after this synchronous call.
+  readStoppedOriginalAtCheckpointV6(key, expectedPins, readState) {
+    const invalid = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT';
+    if (arguments.length !== 3 || this.#inspection === null || this.#active
+        || this.#checkpointRead !== null || typeof readState !== 'function') fail(invalid);
+    this.#assertUsable();
+    const selected = CUSTODY_KEY(key);
+    const pins = originalPaymentCheckpointPins(expectedPins, invalid);
+    const read = { selected, checkpoint: null, serialized: null, present: false, confirmed: false };
+    this.#checkpointRead = read;
+    try {
+      // The fixed owner runs outside transactions. Both reads must return
+      // through the normal commit and file-identity checks.
+      const state = readState(selected);
+      if (!read.confirmed || this.#closed || this.#quarantined || read.present !== (state !== null)
+          || (state !== null && (typeof state !== 'object' || utilTypes.isProxy(state)
+            || utilTypes.isPromise(state) || !Object.isFrozen(state)))) fail(invalid);
+      // The second transaction reconstructed the identical bytes. Never
+      // expose the first checkpoint unless all eight external pins match.
+      try { matchCheckpointPins(read.checkpoint, pins); }
+      catch (error) { this.#quarantined = true; throw error; }
+      return Object.freeze({ state, checkpoint: read.checkpoint });
+    } finally {
+      this.#checkpointRead = null;
+    }
+  }
+
   // Only a stopped reader can pair the full load with the selected records.
   // The load stays inside the owner. The public recovery snapshot remains redacted.
   loadWithOriginalRecoverySnapshotV6(input) {
@@ -2091,7 +2138,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
       // the global key list nor another request's identity leaves this call.
       const options = submission
         ? { requestKeys: [], unobserved: { grantId: key.grantId, keys: [] } } : undefined;
-      const { current, original, intent, response, quarantine } = this.#readV6Custody(key, options);
+      const { current, original, intent, response, quarantine } = this.#readV6Custody(key, options, mode === 'PAIRED');
       const snapshot = Object.freeze({
         grantId: key.grantId, requestId: key.requestId,
         funding: current === null ? null : Object.freeze({
@@ -2108,10 +2155,20 @@ export class ZenonFundingPayerRecoverySqliteStore {
     });
   }
 
-  #readV6Custody(key, options) {
+  #readV6Custody(key, options, paired = false) {
     const selection = custodySelection(key);
     const snapshot = this.#validateDispatchProfile({ ...options, selection });
     if (snapshot === null) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
+    const read = this.#checkpointRead;
+    if (read !== null) {
+      if (!paired || read.checkpoint !== null || snapshot.checkpoint === null
+          || key.grantId !== read.selected.grantId || key.requestId !== read.selected.requestId) {
+        fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
+      }
+      read.present = selection.original !== null;
+      read.checkpoint = snapshot.checkpoint;
+      read.serialized = snapshot.serializedCheckpoint;
+    }
     selection.current = snapshot.current;
     return selection;
   }
@@ -2309,13 +2366,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
       // every independent pin before release, including on repeated reads.
       const { checkpoint } = snapshot;
       if (checkpoint === null) return null;
-      for (const group of ['binding', 'digests']) {
-        for (const key of CHECKPOINT_PIN_FIELDS[group]) {
-          if (checkpoint[group][key] !== pins[group][key]) {
-            fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_MISMATCH');
-          }
-        }
-      }
+      matchCheckpointPins(checkpoint, pins);
       return checkpoint;
     });
   }

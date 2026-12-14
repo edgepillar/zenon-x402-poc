@@ -153,7 +153,7 @@ export async function resultInspectionFixture(options={}){
     return options.outcome?options.outcome(r.outcome(),r,expected):r.outcome();
    }),close:F(()=>{r.readerClosed=true;})});
    r.localClient=localClient;r.backendReader=backendReader;
-   r.payer=createServiceCreditCustodiedBackendRecoveryCore(localClient,backendReader,key.grantId,'PAYER_OWNED_BACKEND_BORROWED',false,true,true);
+   r.payer=createServiceCreditCustodiedBackendRecoveryCore(localClient,backendReader,key.grantId,'PAYER_OWNED_BACKEND_BORROWED',false,true,true,options.pairedHistory===true);
    if(options.openPromise)return options.openPromise;return Promise.resolve(r.payer);
   }),
   closeBackend:F(handle=>{assert.equal(handle,r.backendHandle);r.backendCloseCalls++;r.trace.push('backend-close');
