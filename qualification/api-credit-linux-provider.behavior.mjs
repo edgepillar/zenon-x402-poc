@@ -2,6 +2,7 @@
 // process, native module, installed package, key, SQL or RPC is executed.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { Readable, Writable } from 'node:stream';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
@@ -30,6 +31,10 @@ import { captureLinuxFixtureProofInputs, predictFixtureGrantIdentity,
   prepareSelectedObserver, replaySelectedObserver } from './api-credit-linux-observer-preparation.mjs';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
+import { issuedProviderCliDataFixture } from './issued-provider-cli.behavior.mjs';
+import { createBuyerCommandLineChannel } from '../src/buyer-command-line-channel.js';
+import { captureIssuedExpiredFundingResult } from '../src/issued-expired-funding-receipt.js';
+import { createIssuedProviderOperatorControl, measureIssuedProviderControlReplies } from '../src/issued-provider-operator-control.js';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
   apiCreditProviderStartupPins as startupPins, readHandoffRefusalProvider as readRefusal,
@@ -300,16 +305,129 @@ check('provider-ingress-limits-fit-the-original-funding-and-grant-lookup-frames'
   assert.equal(capture(withLimits(5, fundingBytes)).summary.status, 'PREFLIGHT_PASS');
 });
 
+// Independent full-width receipt and actual JSONL bytes. The provider
+// operations are declared ports. The channel owns only memory streams.
+const hash = '7'.repeat(64);
+const lateIdentity = F({ transactionHash: hash, fundingCommitment: 'sha256:' + hash, expiresAt: Number.MAX_SAFE_INTEGER });
+const late = F({ ...lateIdentity, expiredFundingVersion: 1, status: 'FUNDED_NO_NEW_GRANT',
+  sourceSettlementId: 'settlement_' + hash, eligibilityObservedAt: Number.MAX_SAFE_INTEGER, paymentAt: null,
+  grantActivation: 'NOT_ENTERED_THIS_OPERATION', grantExistence: 'NOT_QUERIED',
+  deliveryLiability: 'RECONCILIATION_REQUIRED', serviceDelivery: 'NOT_ESTABLISHED', compensation: 'NOT_ESTABLISHED',
+  verification: 'SELECTED_ORIGINAL_VERIFIER', mayStartPayment: false, maySignPayment: false,
+  mayDispatchService: false, mayActivateGrant: false, mayStartCompensation: false, authority: 'NONE' });
+const reply = (id, operation, result) => canonicalJson({ version: 1, id, operation, outcome: 'RETURNED', result }) + '\n';
+const startLine = reply('startup', 'START', { status: 'LISTENING' });
+function minimumControl(id) {
+  const activation = reply(id, 'ACTIVATE', late);
+  const maxLineBytes = Buffer.byteLength(activation) - 1;
+  return { maxCommands: 1, maxLineBytes, maxInputBytes: maxLineBytes,
+    maxOutputBytes: Buffer.byteLength(startLine + activation), closeWaitMs: 100 };
+}
+
+async function runActivation(id, limits, prefix = []) {
+  const command = { version: 1, id, operation: 'ACTIVATE', argument: {
+    observerFileName: 'funding-observer-' + hash + '.sqlite', recordKey: 'sha256:' + hash } };
+  const input = new Readable({ read() {} });
+  let wire = '', calls = 0;
+  const output = new Writable({ write(bytes, encoding, done) { wire += bytes.toString('utf8'); done(); } });
+  const channel = createBuyerCommandLineChannel({ input, output, limits });
+  const { ports } = issuedProviderCliDataFixture();
+  const owner = createIssuedProviderOperatorControl({ mode: 'FRESH', limits, operationBudgetMs: 1000,
+    ports: F({ ...ports, readCommand: channel.readCommand, writeResult: channel.writeResult,
+      inspectChannel: channel.inspect, closeChannel: channel.close,
+      activateOriginalCommittedFunding: F(async () => { calls++; return late; }) }) });
+  const pending = owner.run();
+  input.push([...prefix, command].map(value => canonicalJson(value) + '\n').join(''));
+  input.push(null);
+  const outcome = await pending;
+  assert.equal(outcome.channelClosedObserved, true);
+  assert.equal(outcome.outputOutcomeUnknown, false);
+  assert.equal(channel.inspect().outputBytes, Buffer.byteLength(wire));
+  return { calls, wire, outcome };
+}
+
+check('provider-control-sizing-keeps-the-expired-receipt-contract-closed', () => {
+  assert.deepEqual(captureIssuedExpiredFundingResult(late, lateIdentity), late);
+  for (const key of Object.keys(late)) {
+    const changed = { ...late, [key]: late[key] === null ? 0 : late[key] === false ? true : null };
+    assert.throws(() => captureIssuedExpiredFundingResult(changed, lateIdentity), /ISSUED_EXPIRED_ORIGINAL_FUNDING/);
+  }
+  for (const id of ['startup', 'shutdown', 'a'.repeat(129), 'a b', null]) {
+    assert.throws(() => measureIssuedProviderControlReplies(id));
+  }
+});
+
+check('fresh-provider-reserves-startup-and-late-funding-before-tls-but-recovery-does-not', async () => {
+  const raw = JSON.parse((await fixture()).providerProfile);
+  const decode = () => decodeIssuedProviderOperatorBootstrap(canonicalJson(raw));
+  Object.assign(raw.control, minimumControl('a'));
+  assert.equal(decode().applicationMode, 'FRESH');
+  for (const field of ['maxLineBytes', 'maxOutputBytes']) {
+    raw.control[field]--;
+    assert.throws(decode, { code: 'ISSUED_PROVIDER_CONTROL_LIMITS' });
+    raw.control[field]++;
+  }
+  Object.assign(raw.control, { maxInputBytes: 512, maxLineBytes: 512, maxOutputBytes: 650 });
+  assert.throws(decode, { code: 'ISSUED_PROVIDER_CONTROL_LIMITS' });
+  raw.recovery = { boundRowDigest: 'sha256:' + 'b'.repeat(64), outcomeRecordDigest: 'sha256:' + 'c'.repeat(64) };
+  for (const mode of ['RECORDED', 'JOURNAL', 'WITNESSED']) {
+    raw.applicationMode = mode;
+    if (mode === 'WITNESSED') raw.witness = { directory: '/synthetic/provider/witness',
+      expectedDevice: '1', mode: 'READ_EXISTING' };
+    assert.equal(decode().applicationMode, mode);
+  }
+});
+
+check('provider-control-delivers-the-largest-expired-receipt-followed-by-eof', async () => {
+  for (const id of ['a', 'b'.repeat(128)]) {
+    const limits = minimumControl(id);
+    const result = await runActivation(id, limits);
+    assert.equal(result.outcome.status, 'CLOSED');
+    assert.equal(result.calls, 1);
+    assert.equal(result.wire, startLine + reply(id, 'ACTIVATE', late));
+    assert.equal(Buffer.byteLength(result.wire), limits.maxOutputBytes);
+  }
+});
+
+check('provider-control-declines-long-activation-before-entry-one-byte-short', async () => {
+  const id = 'b'.repeat(128);
+  for (const field of ['maxLineBytes', 'maxOutputBytes']) {
+    const limits = minimumControl(id);
+    limits[field]--;
+    const result = await runActivation(id, limits);
+    assert.equal(result.outcome.status, 'INPUT_REFUSED');
+    assert.equal(result.calls, 0);
+    assert.equal(result.wire, startLine);
+  }
+});
+
+check('provider-control-charges-the-prior-resume-reply-before-activation', async () => {
+  const resume = { version: 1, id: 'r', operation: 'RESUME', argument: null };
+  const pending = reply('r', 'RESUME', { status: 'PENDING' });
+  const limits = { ...minimumControl('a'), maxCommands: 2 };
+  limits.maxOutputBytes += Buffer.byteLength(pending);
+  const exact = await runActivation('a', limits, [resume]);
+  assert.equal(exact.outcome.status, 'CLOSED');
+  assert.equal(exact.calls, 1);
+  assert.equal(exact.wire, startLine + pending + reply('a', 'ACTIVATE', late));
+  const short = await runActivation('a', { ...limits, maxOutputBytes: limits.maxOutputBytes - 1 }, [resume]);
+  assert.equal(short.outcome.status, 'INPUT_REFUSED');
+  assert.equal(short.calls, 0);
+  assert.equal(short.wire, startLine + pending);
+});
+
 check('provider-control-limits-fit-the-complete-start-activate-close-transcript', async () => {
   const input = await fixture();
   const expected = plan(capture(input));
   const { activationCommand, closeCommand, startupReply, activationReply, closeReply } = expected;
-  const frames = [activationCommand, closeCommand, startupReply, activationReply, closeReply];
+  const lateReply = reply(JSON.parse(activationCommand).id, 'ACTIVATE', late);
+  assert.ok(Buffer.byteLength(lateReply) > Buffer.byteLength(activationReply));
+  const maxLineBytes = Buffer.byteLength(lateReply) - 1;
   const limits = {
     maxCommands: 2,
-    maxInputBytes: Buffer.byteLength(activationCommand + closeCommand),
-    maxOutputBytes: Buffer.byteLength(startupReply + activationReply + closeReply),
-    maxLineBytes: Math.max(...frames.map(frame => Buffer.byteLength(frame) - 1)),
+    maxInputBytes: Math.max(maxLineBytes, Buffer.byteLength(activationCommand + closeCommand)),
+    maxOutputBytes: Buffer.byteLength(startupReply + lateReply + closeReply),
+    maxLineBytes,
   };
   const withLimits = overrides => {
     const candidate = { ...input };

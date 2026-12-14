@@ -2487,8 +2487,8 @@
     },
     {
       "path": "src/issued-expired-funding-receipt.js",
-      "bytes": 2509,
-      "sha256": "b4ce190574c656476f9092c975890f1b6d7576391351c9860f47058a87ffd644",
+      "bytes": 3111,
+      "sha256": "162a6b250fdaf882104c671467d000d4d10f807638fe4b8efb1a651563e6ffd2",
       "format": "module"
     },
     {
@@ -2583,14 +2583,14 @@
     },
     {
       "path": "src/issued-provider-operator-bootstrap.js",
-      "bytes": 24621,
-      "sha256": "0ad374ef62b231d924367d17e7998418f7fb634d23a9ccaa44a1f9e00e3eef46",
+      "bytes": 25288,
+      "sha256": "56dec5f377cbb3c2625aa2e9ace25a736e503b12a95f581cf3349e005dd849c9",
       "format": "module"
     },
     {
       "path": "src/issued-provider-operator-control.js",
-      "bytes": 14643,
-      "sha256": "63803705e63b6331c96db12da390db26396130a007c3c0ee7ce7e50a93e37d02",
+      "bytes": 16120,
+      "sha256": "76efd0bda1da4c6bbbd86bcdf021a282e48a4346cd688dd5457cf001bd1d2139",
       "format": "module"
     },
     {

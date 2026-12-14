@@ -2649,8 +2649,8 @@
     },
     {
       "path": "src/issued-expired-funding-receipt.js",
-      "bytes": 2509,
-      "sha256": "b4ce190574c656476f9092c975890f1b6d7576391351c9860f47058a87ffd644",
+      "bytes": 3111,
+      "sha256": "162a6b250fdaf882104c671467d000d4d10f807638fe4b8efb1a651563e6ffd2",
       "format": "module"
     },
     {

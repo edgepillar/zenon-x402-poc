@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { canonicalJson } from './canonical.js';
 import { captureBuyerOriginalFundingCommandLimits } from './buyer-original-funding-command.js';
+import { maximumIssuedExpiredFundingResultBytes } from './issued-expired-funding-receipt.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply,NP=Promise,PP=NP.prototype;
 const THEN=D(PP,'then'),CTOR=D(PP,'constructor'),SPECIES=D(NP,Symbol.species),HELD=new Set();
@@ -28,10 +29,29 @@ function data(v,depth=0,b={nodes:4096,bytes:65536}){
  if(keys.length>64)fail();const out={};for(const k of keys){if(typeof k!=='string'||['then','toJSON','__proto__','constructor','prototype'].includes(k))fail();const d=D(v,k);if(!d?.enumerable||!Object.hasOwn(d,'value'))fail();Object.defineProperty(out,k,{value:data(d.value,depth+1,b),enumerable:true});}return F(out);
 }
 
+function validId(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)
+    && id !== 'startup' && id !== 'shutdown';
+}
+function replyLine(id, operation, result) {
+  return canonicalJson({ version: 1, id, operation, outcome: 'RETURNED', result: result === undefined ? null : result }) + '\n';
+}
+const START = F({ id: 'startup', operation: 'START' }), LISTENING = F({ status: 'LISTENING' });
+
+// The verified late-funding receipt is longer than ADMITTED or NOT_READY.
+// Count the actual reply envelope and replace only its null result. Both
+// totals include the LF, which the channel excludes from its line limit.
+export function measureIssuedProviderControlReplies(activationId) {
+  if (arguments.length !== 1 || !validId(activationId)) fail();
+  const empty = replyLine(activationId, 'ACTIVATE', null);
+  return F({ startupBytes: Buffer.byteLength(replyLine(START.id, START.operation, LISTENING)),
+    activationBytes: Buffer.byteLength(empty) - 'null'.length + maximumIssuedExpiredFundingResultBytes() });
+}
+
 export function decodeIssuedProviderControlCommand(line,mode,maximumBytes){
  if(arguments.length!==3||!Object.hasOwn(OPS,mode)||typeof line!=='string'||Buffer.byteLength(line)>maximumBytes)fail();
  const c=fields(data(JSON.parse(line)),['version','id','operation','argument']);
- if(c.version!==1||typeof c.id!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(c.id)||['startup','shutdown'].includes(c.id)||!OPS[mode].includes(c.operation)||canonicalJson(c)!==line)fail();
+ if(c.version!==1||!validId(c.id)||!OPS[mode].includes(c.operation)||canonicalJson(c)!==line)fail();
  if(c.operation==='ACTIVATE'){const v=fields(c.argument,['observerFileName','recordKey']);if(typeof v.observerFileName!=='string'||!/^funding-observer-[0-9a-f]{64}\.sqlite$/.test(v.observerFileName)
    ||typeof v.recordKey!=='string'||!/^sha256:[0-9a-f]{64}$/.test(v.recordKey))fail();}
  else if(c.argument!==null)fail();return F(c);
@@ -116,8 +136,16 @@ export function createIssuedProviderOperatorControl(options){
   if (!result.ok) fail();
   return result.value;
  }
- async function write(command,result,budget=c.operationBudgetMs,ceiling=null){const line=canonicalJson({version:1,id:command.id,operation:command.operation,outcome:'RETURNED',result:result===undefined?null:result})+'\n';
-  if(Buffer.byteLength(line)-1>limits.maxLineBytes)fail();try{if(await requireCall(p.writeResult,[line],budget,false,ceiling)!==undefined)fail();}catch{writeUnknown=true;hold();fail();}}
+ let writtenBytes = 0;
+ async function write(command, result, budget = c.operationBudgetMs, ceiling = null) {
+  const line = replyLine(command.id, command.operation, result);
+  const size = Buffer.byteLength(line);
+  if (size - 1 > limits.maxLineBytes) fail();
+  try {
+   if (await requireCall(p.writeResult, [line], budget, false, ceiling) !== undefined) fail();
+   writtenBytes += size;
+  } catch { writeUnknown = true; hold(); fail(); }
+ }
  function cleanProvider(){const v=inspect(p.inspectProvider);if(v.phase!=='CLOSED'||v.held!==false||v.released!==true||v.activeOperations!==0)fail();}
  function cleanChannel(){const v=inspect(p.inspectChannel);if(v.lifecycle!=='CLOSED'||v.held!==false||v.reading!==false||v.writing!==false||v.writeCallbackPending!==false
   ||v.inputClosed!==true||v.outputClosed!==true||v.historicalClose!=='FULFILLED_UNDEFINED')fail();}
@@ -185,11 +213,19 @@ export function createIssuedProviderOperatorControl(options){
     } else {
      if (started?.status !== 'LISTENING' || view.phase !== 'OPEN' || view.held !== false) fail();
      phase = 'OPEN';
-     await write({id:'startup',operation:'START'},F({status:'LISTENING'}));
+     await write(START, LISTENING);
     }
     while(!closed&&!refused){const raw=A(p.readCommand,undefined,[]);if(!safe(raw))fail();pending.add(raw);let line;
      try{line=await raw;}finally{pending.delete(raw);}if(closed)break;if(line===null)break;
      let command;try{if(commands>=limits.maxCommands)fail();command=decodeIssuedProviderControlCommand(line,c.mode,limits.maxLineBytes);if(ids.has(command.id))fail();}catch{refused=true;break;}
+     // A prior STATUS or RESUME may have used the remaining output budget.
+     // Refuse before opening an observer or entering the one-use activation.
+     if (command.operation === 'ACTIVATE') {
+      const { activationBytes } = measureIssuedProviderControlReplies(command.id);
+      if (activationBytes - 1 > limits.maxLineBytes || writtenBytes + activationBytes > limits.maxOutputBytes) {
+       refused = true; break;
+      }
+     }
      ids.add(command.id);commands++;let result;
      if(command.operation==='CLOSE'){closeReply=command;break;}
      if(command.operation==='STATUS')result=inspect(p.inspectProvider);

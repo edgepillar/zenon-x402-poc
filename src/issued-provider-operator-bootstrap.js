@@ -20,6 +20,7 @@ import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-
 import { captureIssuedFundingGrantRecoveryExpectation } from './x402-issued-funding-grant-recovery.js';
 import { captureServiceCreditBoundedHttpsIngressLimits,SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_LIMIT_FIELDS } from './service-credit-bounded-https-ingress-limits.js';
 import { captureBuyerOriginalFundingCommandLimits } from './buyer-original-funding-command.js';
+import { measureIssuedProviderControlReplies } from './issued-provider-operator-control.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,PREPARED=new WeakMap(),REGISTER=InMemoryServiceCreditModel.prototype.registerOffer;
 const ABORTED=D(AbortSignal.prototype,'aborted').get;
@@ -244,6 +245,16 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  if(!issuedProviderDirectoryFits(paths,j.directory)||witness!==null&&!issuedProviderDirectoryFits(paths,witness.directory))fail();
  const control=fields(c.control,['maxCommands','maxLineBytes','maxInputBytes','maxOutputBytes','closeWaitMs','operationBudgetMs']);integer(control.operationBudgetMs,1,60000);
  const channelLimits=captureBuyerOriginalFundingCommandLimits(F({maxCommands:control.maxCommands,maxLineBytes:control.maxLineBytes,maxInputBytes:control.maxInputBytes,maxOutputBytes:control.maxOutputBytes,closeWaitMs:control.closeWaitMs}));
+ if (c.applicationMode === 'FRESH') {
+  // One shortest ACTIVATE followed by EOF. The input command fits inside
+  // the reply line bound. Explicit CLOSE and longer IDs need extra room.
+  const { startupBytes, activationBytes } = measureIssuedProviderControlReplies('a');
+  if (activationBytes - 1 > channelLimits.maxLineBytes || startupBytes + activationBytes > channelLimits.maxOutputBytes) {
+   const error = new TypeError('ISSUED_PROVIDER_OPERATOR_BOOTSTRAP');
+   Object.defineProperty(error, 'code', { value: 'ISSUED_PROVIDER_CONTROL_LIMITS' });
+   throw error;
+  }
+ }
  const state={headerMinimums,receiptSpace,configuration:F({...c,...(c.providerBootstrapVersion===3?{executionSetup}:{}),serviceStore:F(s),intakeStore:F(i),offer,funding:F({...f,selection,observerCatchUp:catchup}),service:F(service),transport:F({...transport,generation:F(generation),limits,bind:F(bind)}),journal:F(j),recovery,witness,control:F(control)}),deriveFundingTerms,chain,channelLimits,consumed:false};
  const prepared=F({providerBootstrapVersion:c.providerBootstrapVersion,applicationMode:c.applicationMode,productId:service.productId,channelLimits,operationBudgetMs:control.operationBudgetMs});PREPARED.set(prepared,state);return prepared;
 }
