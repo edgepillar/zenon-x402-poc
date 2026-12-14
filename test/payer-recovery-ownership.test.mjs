@@ -307,6 +307,97 @@ function relocateFile() {
   files.delete(config.databasePath);
 }
 
+for (const opening of ['create', 'writer']) {
+  test('a V6 ' + opening + ' keeps its file across a rename until confirmed close', async () => {
+    const ports = await payerRecoveryFixture(config, { initialize: opening === 'writer' });
+    const { writer, readOnly, readFunding, trace } = ports;
+    if (opening === 'writer') populateHistory(config, 2);
+    const owner = ports[opening](config);
+    try {
+      if (opening === 'writer') owner.latchOriginalRequestCustodyQuarantine({ grantId: 'grant.2' });
+      relocateFile();
+      for (const acquire of [writer, readOnly, readFunding]) {
+        assert.throws(() => acquire(relocated), ownerBusy);
+      }
+      assert.equal(trace.filter(Array.isArray).length, 1);
+    } finally { owner.close(); }
+    const next = writer(relocated);
+    try {
+      const quarantine = next.getOriginalRequestCustodyQuarantine({ grantId: 'grant.2' });
+      assert.equal(quarantine?.grantId, opening === 'writer' ? 'grant.2' : undefined);
+    } finally { next.close(); }
+    assert.equal(trace.filter(Array.isArray).length, 2);
+  });
+}
+
+test('V6 reserves the file before committing the writable owner epoch', async () => {
+  const { writer, readFunding, controls, trace } = await fixture();
+  let refusal;
+  controls.afterCommit = () => {
+    controls.afterCommit = null;
+    relocateFile();
+    try { readFunding(relocated); }
+    catch (error) { refusal = error.code; }
+    finally {
+      files.set(config.databasePath, files.get(relocated.databasePath));
+      files.delete(relocated.databasePath);
+    }
+  };
+  writer(config).close();
+  assert.equal(refusal, ownerBusy.code);
+  assert.equal(trace.filter(Array.isArray).length, 1);
+  writer(config).close();
+});
+
+test('an uncertain writable V6 close holds the file even under another name', async () => {
+  for (const failedOpen of [false, true]) {
+    const { writer, readOnly, controls, trace } = await fixture();
+    controls.close = () => {};
+    if (failedOpen) controls.failAt = ['PRAGMA integrity_check'];
+    assert.throws(() => writer(config).close(), closeFailed);
+    controls.close = null;
+    controls.failAt = [];
+    relocateFile();
+    assert.throws(() => writer(relocated), ownerBusy);
+    assert.throws(() => readOnly(relocated), ownerBusy);
+    assert.equal(trace.filter(Array.isArray).length, 1);
+    assert.equal(trace.filter(event => event === 'close').length, 1);
+  }
+});
+
+test('V6 refuses a reentrant writer close while a read is committing', async () => {
+  const { writer, controls, trace } = await fixture();
+  const owner = writer(config);
+  let refusal;
+  controls.afterCommit = () => {
+    controls.afterCommit = null;
+    try { owner.close(); } catch (error) { refusal = error.code; }
+  };
+  try {
+    assert.equal(owner.load(), null);
+    assert.equal(refusal, 'ZENON_FUNDING_PAYER_RECOVERY_STORE_REENTRANT_OPERATION');
+    assert.equal(trace.includes('close'), false);
+    assert.throws(() => writer(config), ownerBusy);
+  } finally { owner.close(); }
+  writer(config).close();
+});
+
+test('V6 admits an independent file while retaining the first owner', async () => {
+  const { writer, trace } = await fixture();
+  const file = files.get(config.databasePath);
+  files.set(relocated.databasePath, { ...structuredClone(file), inode: file.inode + 1n });
+  const first = writer(config);
+  try {
+    const second = writer(relocated);
+    try {
+      assert.equal(first.load(), null);
+      assert.equal(second.load(), null);
+    } finally { second.close(); }
+    assert.throws(() => writer(config), ownerBusy);
+  } finally { first.close(); }
+  assert.equal(trace.filter(Array.isArray).length, 2);
+});
+
 test('a writable V6 retains its path until the native close is confirmed', async () => {
   const { writer, controls, trace } = await fixture();
   const owner = writer(config);
@@ -523,6 +614,9 @@ for (const [version, suffix] of [
     assert.throws(() => owner.close(), closeFailed);
     assert.throws(() => owner.close(), closeFailed);
     assert.throws(() => open(options), ownerBusy);
+    files.set(relocated.databasePath, files.get(options.databasePath));
+    files.delete(options.databasePath);
+    assert.throws(() => open({ ...options, databasePath: relocated.databasePath }), ownerBusy);
     assert.equal(trace.filter(Array.isArray).length, 2);
     assert.equal(trace.filter(value => value === 'close').length, 2);
   });

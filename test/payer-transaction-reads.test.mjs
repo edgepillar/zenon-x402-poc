@@ -310,6 +310,63 @@ test('V6 owned clients bind one linked result to independent funding reads after
 const custodyUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_CUSTODY_OUTCOME_UNKNOWN' };
 const childUnknown = { code: 'SERVICE_CREDIT_CUSTODIED_SQLITE_HTTP_CLIENT_CHILD_OUTCOME_UNKNOWN' };
 
+test('a writable V6 withholds hits and misses if the file changes at read commit', async () => {
+  const quarantined = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_QUARANTINED' };
+  for (const requestId of [serviceKey.requestId, 'missing']) {
+    const { writer, controls, trace } = await fixture();
+    populateHistory(config, 1);
+    const store = writer(config);
+    try {
+      trace.length = 0;
+      controls.afterCommit = () => { files.get(config.databasePath).inode++; };
+      assert.throws(() => store.getOriginalRecoverySnapshotV6({ ...serviceKey, requestId }), quarantined);
+      assert.equal(store.inspectFundingOriginalLifecycle().quarantined, true);
+      assert.throws(() => store.load(), quarantined);
+      assert.deepEqual(boundaries(trace), ['BEGIN', 'COMMIT']);
+    } finally { store.close(); }
+  }
+});
+
+test('a changed payer file at the final intent read suppresses V6 service dispatch', async () => {
+  const { writer, controls, trace } = await fixture();
+  const { rows, expected } = populateHistory(config, 1);
+  const { originalRequestJson, resultCode } = expected.requests[0];
+  rows.original_service_requests.length = 0;
+  rows.original_dispatch_intents.length = 0;
+  rows.original_response_observations.length = 0;
+  const store = writer(config);
+  const owner = createServiceCreditCustodiedRequestOwnerV6({
+    store, fundingResourceUrl: resourceUrl, custodyPolicy: policy, selectedGrantId: serviceKey.grantId,
+  });
+  let calls = 0;
+  trace.length = 0;
+  controls.afterCommit = () => {
+    const intent = trace.lastIndexOf('insert original_dispatch_intents');
+    // The intent commit is followed by funding and linked submission reads.
+    if (intent < 0 || trace.slice(intent).filter(op => op === 'COMMIT').length !== 3) return;
+    controls.afterCommit = null;
+    files.get(config.databasePath).inode++;
+  };
+  try {
+    const outcome = await owner.submitOriginal({ ...serviceKey, originalRequestJson,
+      originalBodyBase64: '', serviceResourceUrl: policy.serviceResourceUrl }, async () => {
+      calls++;
+      return JSON.stringify({ ok: true, resultCode });
+    }).then(() => null, error => error.code);
+    assert.equal(controls.afterCommit, null);
+    assert.equal(calls, 0);
+    assert.equal(outcome, custodyUnknown.code);
+    assert.equal(owner.snapshot().uncertainty.custody, true);
+    assert.equal(store.inspectFundingOriginalLifecycle().quarantined, true);
+    assert.equal(rows.original_service_requests.length, 1);
+    assert.equal(rows.original_dispatch_intents.length, 1);
+    assert.equal(rows.original_response_observations.length, 0);
+    assert.deepEqual(boundaries(trace.slice(trace.lastIndexOf('insert original_dispatch_intents'))),
+      ['COMMIT', 'BEGIN', 'COMMIT', 'BEGIN', 'COMMIT']);
+    await assert.rejects(owner.close(), { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_CLOSE_FAILED' });
+  } finally { store.close(); }
+});
+
 test('the recorded-result application replays the first of 100 V6 requests without a second submission', async () => {
   const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
   const { clients, writer, readHistory, trace, counts, rowUpdates, keyCalls, writerHashes } =
