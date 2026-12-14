@@ -2835,8 +2835,8 @@
     },
     {
       "path": "src/service-credit-recorded-http-session-core.js",
-      "bytes": 9155,
-      "sha256": "b6d344098a810a797b209c41afb86d20ecf35eb9b5763aa74cc5f3132d7ffc05",
+      "bytes": 9886,
+      "sha256": "127a1ad11f9d78f8462b567c798b53a9c68794bf25d2f52844b7b246d28753fc",
       "format": "module"
     },
     {
