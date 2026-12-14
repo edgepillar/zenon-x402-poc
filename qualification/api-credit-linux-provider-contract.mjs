@@ -61,6 +61,7 @@ function decodeProviderProfile(text) {
   catch (error) {
     if (error?.code === 'ISSUED_PROVIDER_HEADER_LIMITS') fail('PROVIDER_WIRE_LIMITS');
     if (error?.code === 'ISSUED_PROVIDER_STATE_CAPACITY') fail('PROVIDER_STATE_CAPACITY');
+    if (error?.code === 'ISSUED_PROVIDER_JOURNAL_CAPACITY') fail('PROVIDER_JOURNAL_CAPACITY');
     throw error;
   }
 }
@@ -348,7 +349,7 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       initialExecution,offer:provider.offer,startupReadEntered:false,intakeReadEntered:false});return token;
   } catch (error) {
     if (stage === 'PROVIDER_PROFILE'
-        && ['PROVIDER_WIRE_LIMITS', 'PROVIDER_STATE_CAPACITY'].includes(error?.stage)) fail(error.stage);
+        && ['PROVIDER_WIRE_LIMITS', 'PROVIDER_STATE_CAPACITY', 'PROVIDER_JOURNAL_CAPACITY'].includes(error?.stage)) fail(error.stage);
     fail(stage);
   }
 }

@@ -271,11 +271,20 @@ All top-level fields are required:
   RUN requires an already initialized dedicated journal. It constructs
   the actual class with immutable existingOnly=true and loads it before store
   startup. A missing file/marker is refused; no initializer or empty replacement
-  is selected. FRESH additionally refuses any existing journal records. Journal
-  loading has the explicit operation observation budget; timeout retains its
-  original pending read and never falls through to application startup. Journal
-  provisioning has the separate explicit setup source mode above; RUN never
-  selects it as a fallback. Native provisioning/lifecycle acceptance is OPEN.
+  is selected. FRESH requires the initial schema (1), revision zero and
+  an empty record list. The load view omits tombstones, so checking the
+  list alone could admit a previously used journal. Restored modes continue
+  to use the original journal.
+  Before reading TLS material, FRESH V3 checks that the file limit covers
+  one included funding record with the selected terms, holder and resource.
+  It reserves full numeric widths for both heights, plasma, difficulty, the
+  confirmation and the journal revision, including indentation and final LF.
+  The [Linux fixture](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md) also measures
+  the exact retained payment. Additional records, delivery data, temporary
+  files and physical disk space are outside this calculation.
+  Journal loading uses the operation observation budget. A timeout retains
+  the pending read and stops startup. RUN never falls back to journal
+  provisioning. Native provisioning and lifecycle acceptance remain OPEN.
 - FRESH requires new service/intake files and null recovery/witness. RECORDED,
   JOURNAL and WITNESSED require existing stores and independent complete bound
   and official-outcome digest pins. JOURNAL supplies the same journal to the

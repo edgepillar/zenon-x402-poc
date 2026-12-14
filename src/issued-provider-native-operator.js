@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { setTimeout,clearTimeout } from 'node:timers';
 import { types,TextDecoder } from 'node:util';
 import { canonicalJson } from './canonical.js';
-import { decodeIssuedProviderOperatorBootstrap,readIssuedProviderOperatorBootstrap,bindIssuedProviderOperatorBootstrap,captureIssuedProviderTlsFrame } from './issued-provider-operator-bootstrap.js';
+import { decodeIssuedProviderOperatorBootstrap,readIssuedProviderOperatorBootstrap,bindIssuedProviderOperatorBootstrap,
+  captureIssuedProviderTlsFrame,requireInitialIssuedProviderJournal } from './issued-provider-operator-bootstrap.js';
 import { createIssuedProviderOperatorControl } from './issued-provider-operator-control.js';
 import { createIssuedProviderStartupStop } from './issued-provider-startup-stop.js';
 import { createNativeIssuedProviderOperatorPipes } from './issued-provider-native-pipes.js';
@@ -94,7 +95,10 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
    deriveFundingTerms:createFixedZenonFundingPolicy({offer:c.offer,selection:c.funding.selection,terms:c.funding.terms}),authorityProfile:authority.authorityProfile,...(c.applicationMode==='FRESH'?{now}:{})});
    const secret=await frame.pipes.readTlsMaterial(guard,args.bootstrapMs);try{guard();frame.tls=captureIssuedProviderTlsFrame(secret);}finally{secret.fill(0);}guard();
   frame.journal=new SettlementJournal({...c.journal,clock:F(()=>new DATE(now())),existingOnly:true});
-  frame.pendingJournal=A(LOAD,frame.journal,[]);const loaded=await startupValue(frame.pendingJournal,c.control.operationBudgetMs);frame.pendingJournal=null;guard();if(c.applicationMode==='FRESH'&&loaded.records.length!==0)fail();
+  frame.pendingJournal=A(LOAD,frame.journal,[]);
+  const loaded=await startupValue(frame.pendingJournal,c.control.operationBudgetMs);
+  frame.pendingJournal=null;guard();
+  if(c.applicationMode==='FRESH')requireInitialIssuedProviderJournal(loaded);
   frame.roles=createIssuedProviderNativeFundingRoles({chain:c.chain,requirement:c.funding.terms.requirement,serviceSelection:c.funding.selection,journal:frame.journal,maximumPendingReconciliations:c.funding.maxPendingReconciliations,
    pendingObservationMode:c.providerBootstrapVersion===1?'JOURNAL_ONLY':c.funding.pendingObservationMode,currentGuard:guard});
   // Keep the fixed real facilitator, but guard its original methods around any

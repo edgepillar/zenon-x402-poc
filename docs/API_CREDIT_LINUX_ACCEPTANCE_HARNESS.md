@@ -47,7 +47,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer response provenance | 71 |
 | Budget | 44 |
 | Signer history | 37 |
-| Provider | 41 |
+| Provider | 43 |
 | Service negatives | 36 |
 | Buyer command channel | 40 |
 | Public offer refusal | 29 |
@@ -474,13 +474,19 @@ and trailing LF. The clean path starts empty, uses a single record and
 reaches inclusion before delivery. Its earlier validation and acknowledgement
 records are smaller. Timestamps have fixed width.
 
-The DATA fixture needs 141 bytes for initialization and 2,777 bytes at
-inclusion. A 1,024-byte journal can therefore pass initialization but cannot
-hold the selected settlement. A longer confirmation field changes the size.
-Full preflight returns `rpcSelection.minimumProviderJournalBytes`. The parent
-checks the reported count against `journal.maxFileBytes` before the first
-application process. This checks a single file, excluding temporary copies,
-filesystem overhead and later delivery records.
+The DATA fixture needs 141 bytes for initialization and 2,777 bytes for
+its exact included record. A longer confirmation field changes the size.
+Full preflight returns that exact count in `rpcSelection.minimumProviderJournalBytes`.
+The parent compares it with `journal.maxFileBytes` before the first
+application process.
+
+Do not use the exact transcript count as the startup limit. The FRESH V3
+provider has no retained buyer block or final confirmation at startup.
+Its independent reserve uses full numeric widths for the same public terms.
+For this fixture the reserve is 2,886 bytes. Both compact and complete
+preparation refuse 2,885 bytes even though the selected transcript fits.
+Both checks concern a single file and exclude temporary copies, filesystem
+overhead and later delivery records.
 
 The prepare input must use a non-DP policy, the selected payer and the exact
 payment challenge header. Its request and context IDs, request body and

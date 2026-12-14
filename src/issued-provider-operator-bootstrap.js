@@ -46,7 +46,7 @@ function refuseHeaders() {
 // Only field widths are needed before issuance. The provider fixes the
 // resource URL, funding tag and two 32-character commitment fragments.
 // Height and plasma quantities each need at least one digit.
-function minimumFundingValueBytes(accepted, holderId, url) {
+function fundingLayout(accepted, holderId, url) {
   const fragment = '0'.repeat(32);
   const resource = { url, tags: ['x402-service-credit-funding-v1', fragment, fragment] };
   const transaction = {
@@ -59,16 +59,54 @@ function minimumFundingValueBytes(accepted, holderId, url) {
   // Four hashes and the intent digest are 64 hex characters each, the
   // nonce is 16. Data, public key and signature use padded base64.
   const paddedLength = bytes => 4 * Math.ceil(bytes / 3);
+  const omittedBlockBytes = 4 * 64 + 16 + 2 * paddedLength(32) + paddedLength(64);
   const minBytes = Buffer.byteLength(JSON.stringify({ x402Version: 2, resource, accepted,
-    payload: { transaction, intentDigest: '' } })) + 5 * 64 + 16 + 2 * paddedLength(32) + paddedLength(64);
+    payload: { transaction, intentDigest: '' } })) + omittedBlockBytes + 64;
   if (minBytes > 4096) refuseHeaders();
-  return paddedLength(minBytes);
+  return { resource, transaction, omittedBlockBytes, minimumHeaderValueBytes: paddedLength(minBytes) };
+}
+
+// The public profile precedes the selected block and its confirmation.
+// Reserve full numeric widths in the first included, undelivered record.
+// Keep the unknown binary fields blank and count their encoded widths once.
+function requireFreshJournalSpace(layout, chainProfile, maxFileBytes) {
+  const { resource, transaction, omittedBlockBytes } = layout;
+  const width = Number.MAX_SAFE_INTEGER;
+  const hash = '0'.repeat(64);
+  const timestamp = '2000-01-01T00:00:00.000Z';
+  const record = {
+    authorizationKey: hash, transactionHash: hash, chainProfile, intentDigest: hash,
+    resourceIdentity: resource, resourceDigest: hash, payer: transaction.address,
+    signedAccountBlock: { ...transaction, height: width, fusedPlasma: width, difficulty: width,
+      momentumAcknowledged: { ...transaction.momentumAcknowledged, height: width } },
+    evidenceState: 'MOMENTUM_INCLUDED',
+    momentumEvidence: { observedAt: timestamp, confirmationDetail: {
+      numConfirmations: width, momentumHeight: width, momentumHash: hash, momentumTimestamp: width,
+    } },
+    deliveryState: 'NONE', cachedResponse: null, createdAt: timestamp, updatedAt: timestamp,
+  };
+  const journal = { schemaVersion: 1, revision: width, records: { [hash + ':' + hash]: record }, checksum: hash };
+  const bytes = Buffer.byteLength(JSON.stringify(journal, null, 2)) + omittedBlockBytes + 1; // final LF
+  if (bytes > maxFileBytes) {
+    const error = new TypeError('ISSUED_PROVIDER_OPERATOR_BOOTSTRAP');
+    Object.defineProperty(error, 'code', { value: 'ISSUED_PROVIDER_JOURNAL_CAPACITY' });
+    throw error;
+  }
+}
+
+// The validated load view omits tombstones. Only the initial schema at
+// revision zero with no records matches the dedicated setup owner.
+export function requireInitialIssuedProviderJournal(loaded) {
+  if (arguments.length !== 1) fail();
+  const { schemaVersion, revision, records } = fields(loaded, ['schemaVersion', 'revision', 'records']);
+  if (schemaVersion !== 1 || !Object.is(revision, 0) || types.isProxy(records)
+      || !Array.isArray(records) || records.length !== 0) fail();
 }
 
 // No transaction, credential or signature is available at this point.
 // Use the shortest lookup ID and the selected terms. Unknown identifiers
 // and digests have fixed wire widths, including the lookup namespace.
-function freshHeaderMinimums(authority, funding, selection, limits) {
+function freshHeaderMinimums(authority, funding, selection, limits, layout) {
   if (limits.maxHeaderCount < 5) refuseHeaders();
   const accepted = funding.terms.requirement;
   const hash = '0'.repeat(64), digest = 'sha256:' + hash;
@@ -84,7 +122,7 @@ function freshHeaderMinimums(authority, funding, selection, limits) {
   // Match the raw ingress count, including every CRLF and the blank line.
   const common = Buffer.byteLength('Host: ' + authority + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
   const fundingMinimum = common + 'PAYMENT-SIGNATURE: \r\n'.length
-    + minimumFundingValueBytes(accepted, selection.holderId, funding.resourceUrl);
+    + layout.minimumHeaderValueBytes;
   const grantLookupMinimum = common + 'Original-Funding-Query: \r\nAuthorization: \r\n'.length + queryBytes + proofBytes;
   if (Math.max(fundingMinimum, grantLookupMinimum) > limits.maxHeaderBytes) refuseHeaders();
   return F({ fundingMinimum, grantLookupMinimum });
@@ -152,10 +190,12 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  const generation=fields(transport.generation,['generationId','generationVersion']);text(generation.generationId,128);if(!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(generation.generationId))fail();integer(generation.generationVersion,1,Number.MAX_SAFE_INTEGER);
  const limits=captureServiceCreditBoundedHttpsIngressLimits(F(fields(transport.limits,SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_LIMIT_FIELDS)));if(limits===null)fail();
  if(limits.maxRequestStarts<106||limits.maxConnectionStarts<106)fail();
- const headerMinimums=c.applicationMode==='FRESH'?freshHeaderMinimums(u.host,f,selection,limits):null;
+ const layout=c.applicationMode==='FRESH'?fundingLayout(f.terms.requirement,selection.holderId,f.resourceUrl):null;
+ const headerMinimums=layout===null?null:freshHeaderMinimums(u.host,f,selection,limits,layout);
  if(c.applicationMode==='FRESH'&&executionSetup!==null)requireFreshReceiptSpace(model,offer,executionSetup,service.selectedDurationMs,s.maxStateBytes);
  const bind=fields(transport.bind,['host','port','exclusive']);text(bind.host,255);if(!/^[A-Za-z0-9.:[\]-]+$/.test(bind.host)||bind.exclusive!==true)fail();integer(bind.port,1,65535);if(bind.port!==Number(u.port||443))fail();
  const j=fields(c.journal,['directory','allowedRoot','maxRecords','maxFileBytes']);child(j.directory,j.allowedRoot);integer(j.maxRecords,1,10000);integer(j.maxFileBytes,1024,16777216);
+ if(layout!==null&&executionSetup!==null)requireFreshJournalSpace(layout,f.terms.requirement.extra.zenonChain,j.maxFileBytes);
  const recovery=c.applicationMode==='FRESH'?null:captureIssuedFundingGrantRecoveryExpectation(c.recovery);if(c.applicationMode==='FRESH'&&c.recovery!==null)fail();
  let witness=null;if(c.applicationMode==='WITNESSED'){witness=fields(c.witness,['directory','expectedDevice','mode']);path(witness.directory);if(!['CREATE_NEW','READ_EXISTING'].includes(witness.mode)||typeof witness.expectedDevice!=='string'||!/^(0|[1-9][0-9]{0,19})$/.test(witness.expectedDevice))fail();witness=F(witness);}else if(c.witness!==null)fail();
  if(!issuedProviderDirectoryFits(paths,j.directory)||witness!==null&&!issuedProviderDirectoryFits(paths,witness.directory))fail();
