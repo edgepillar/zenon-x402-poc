@@ -12,9 +12,110 @@ const closeFailed = { code: 'SERVICE_CREDIT_STORE_CLOSE_FAILED' };
 const quarantined = { code: 'SERVICE_CREDIT_STORE_QUARANTINED' };
 
 function assertBlocked(config) {
-  for (const open of [Store.create, Store.openExisting, Store.migrateExisting, Store.openExistingReadOnly]) {
+  assert.throws(() => Store.create(config), quarantined);
+  assertExistingBlocked(config);
+}
+
+function assertExistingBlocked(config) {
+  for (const open of [Store.openExisting, Store.migrateExisting, Store.openExistingReadOnly]) {
     assert.throws(() => open(config), quarantined);
   }
+}
+
+for (const [index, command] of ['BEGIN', 'COMMIT'].entries()) {
+  test('a reader withholds its snapshot when ' + command + ' leaves the transaction unchanged', () => {
+    const config = configuration('reader-' + command, 960n + BigInt(index));
+    const boundary = {};
+    let reads = 0;
+    const trace = useDatabase({ boundary, onRead() { reads++; } });
+    const reader = Store.openExistingReadOnly(config);
+    const start = trace.length;
+    const initial = reads;
+    boundary.ignore = command;
+    const code = command === 'BEGIN' ? 'SERVICE_CREDIT_STORE_TRANSACTION_FAILED'
+      : 'SERVICE_CREDIT_STORE_COMMIT_FAILED';
+    assert.throws(() => reader.getDurableLedgerSnapshot(), { code });
+    assert.equal(reads - initial, command === 'BEGIN' ? 0 : 1);
+    assert.deepEqual(trace.slice(start), command === 'BEGIN'
+      ? ['BEGIN', 'close'] : ['BEGIN', 'COMMIT', 'ROLLBACK', 'close']);
+    assert.throws(() => reader.load(), { code: 'SERVICE_CREDIT_STORE_CLOSED' });
+    reader.close();
+    Store.openExistingReadOnly(config).close();
+  });
+}
+
+test('an already active connection cannot start or roll back another transaction', () => {
+  const config = configuration('already-active', 968n);
+  const boundary = {};
+  const trace = useDatabase({ boundary, readOnly: false });
+  const writer = Store.openExisting(config);
+  const start = trace.length;
+  boundary.observe = () => true;
+  assert.throws(() => writer.load(), quarantined);
+  assert.throws(() => writer.close(), closeFailed);
+  assertBlocked(config);
+  assert.deepEqual(trace.slice(start), []);
+});
+
+test('an unconfirmed rollback holds both the path and original file without retry', () => {
+  const config = configuration('rollback-active', 962n);
+  const boundary = {};
+  const failAt = [];
+  const trace = useDatabase({ boundary, failAt });
+  const reader = Store.openExistingReadOnly(config);
+  const start = trace.length;
+  failAt.push('PRAGMA integrity_check');
+  boundary.ignore = 'ROLLBACK';
+  assert.throws(() => reader.load(), { code: 'SERVICE_CREDIT_STORE_ROLLBACK_FAILED' });
+  assert.throws(() => reader.close(), closeFailed);
+  files.set(config.databasePath, 963n);
+  assertBlocked(config);
+  assertExistingBlocked(configuration('renamed-rollback', 962n));
+  assert.deepEqual(trace.slice(start), ['BEGIN', 'ROLLBACK']);
+});
+
+for (const [index, mode] of ['nonboolean', 'throwing'].entries()) {
+  test('a ' + mode + ' transaction observation after commit cannot release ownership', () => {
+    const inode = 964n + BigInt(index);
+    const config = configuration('unknown-' + mode, inode);
+    const boundary = {};
+    const trace = useDatabase({ boundary, readOnly: false });
+    const writer = Store.openExisting(config);
+    const start = trace.length;
+    boundary.observe = active => {
+      if (trace.at(-1) !== 'COMMIT' || trace.length === start) return active;
+      if (mode === 'throwing') throw new Error('declared state failure');
+      return 0;
+    };
+    assert.throws(() => writer.load(), { code: 'SERVICE_CREDIT_STORE_COMMIT_FAILED' });
+    assert.throws(() => writer.load(), { code: 'SERVICE_CREDIT_STORE_CLOSED' });
+    assert.throws(() => writer.close(), closeFailed);
+    assertBlocked(config);
+    assertExistingBlocked(configuration('unknown-renamed-' + mode, inode));
+    assert.deepEqual(trace.slice(start), ['BEGIN', 'COMMIT']);
+  });
+}
+
+for (const [index, stage] of ['before begin', 'after commit'].entries()) {
+  test('a writer retires on file replacement ' + stage + ' even if the original returns', () => {
+    const inode = 966n + BigInt(index);
+    const config = configuration('replaced-' + index, inode);
+    const replace = () => files.set(config.databasePath, inode + 10n);
+    const trace = useDatabase({ readOnly: false });
+    const writer = Store.openExisting({ ...config, testHooks: {
+      afterCommit({ operation }) { if (operation === 'load') replace(); },
+    } });
+    const start = trace.length;
+    if (stage === 'before begin') replace();
+    const code = stage === 'before begin' ? 'SERVICE_CREDIT_STORE_UNSAFE_FILE'
+      : 'SERVICE_CREDIT_STORE_COMMIT_FAILED';
+    assert.throws(() => writer.load(), { code });
+    files.set(config.databasePath, inode);
+    assert.throws(() => writer.load(), { code: 'SERVICE_CREDIT_STORE_CLOSED' });
+    writer.close();
+    assert.deepEqual(trace.slice(start), stage === 'before begin' ? ['close'] : ['BEGIN', 'COMMIT', 'close']);
+    Store.openExisting(config).close();
+  });
 }
 
 test('two fresh ledger readers see the same closed writer state', () => {

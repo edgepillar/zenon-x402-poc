@@ -281,12 +281,12 @@ can also read its selected test file and the summary reporter.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 134 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
-| Service ledger, provider admission and execution recovery | 4 | 120 |
+| Service ledger, provider admission and execution recovery | 4 | 131 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 78 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
-| Durable test reporter with synthetic events | 1 | 5 |
+| Durable test reporter with synthetic events | 1 | 7 |
 
 The command checks each Node summary against its file name and minimum
 count. An extra pass in one file cannot offset a missing case in another.
@@ -321,6 +321,18 @@ when work may have started and replay of a committed result. A separate
 case resolves a pending callback after another handle records an unknown
 outcome. These checks simulate the order of events. Process interruption
 and reopening files remain separate native tests.
+
+The [execution recovery tests](../test/service-credit-execution-recovery.test.mjs)
+also verify that a missing writer reservation stops preparation before
+pricing. They model a COMMIT that returns with an active transaction
+during the execution fence or completion.
+The owner withholds the receipt in both cases. After a confirmed rollback,
+recovery releases a request that never crossed the execution fence. A
+rolled-back completion leaves the original request held with an unknown
+outcome. Neither replay invokes the service again. The [ownership tests](../test/service-credit-sqlite-read-only-ownership.test.mjs)
+check that an unconfirmed rollback or unreadable transaction state
+preserves the path and file hold if the connection cannot confirm closure.
+These faults use memory ports and do not show that SQLite produces them.
 
 The [payer inspection case](../qualification/api-credit-recorded-payer-readonly.fixture.mjs)
 creates one unsigned PREPARED checkpoint and closes its writer. Four readers

@@ -131,7 +131,7 @@ function storedEnvelope(state, executionState, revision) {
 
 function useDatabase({
   failAt = [], onClose, readOnly = true, state = ledgerState, compoundWrites = false, executionState = null, revision = 0,
-  observe, onRead, missUpdate = false, row = {},
+  observe, onRead, missUpdate = false, row = {}, boundary = null,
 } = {}) {
   row.envelope = storedEnvelope(state, executionState, revision);
   const selected = () => observe ? observe(row.envelope) : row.envelope;
@@ -168,9 +168,17 @@ function useDatabase({
     const observeOpen = () => opened;
     return {
       observeOpen,
-      get isTransaction() { return transaction !== null; },
+      get isTransaction() {
+        const active = transaction !== null;
+        return boundary?.observe ? boundary.observe(active) : active;
+      },
       exec(sql) {
         trace.push(sql);
+        // Model one command that returns without making its state transition.
+        if (boundary?.ignore === sql) {
+          boundary.ignore = null;
+          return;
+        }
         if (sql === 'BEGIN' || sql === 'BEGIN IMMEDIATE') transaction = sql;
         if (failAt.includes(sql)) throw new Error('declared statement failure');
         if (sql === 'COMMIT' && pending !== null) row.envelope = pending;
@@ -213,7 +221,7 @@ function useDatabase({
 
 function durableStore(t, inode, testHooks = {}, {
   capacity = 100, row, receipt = false, twoHolders = false, legacyRelease = false, maxRequests,
-  offerVersion = 1, otherOffers = [],
+  offerVersion = 1, otherOffers = [], boundary = null,
 } = {}) {
   const start = 2_000_000_000_000;
   const digest = value => 'sha256:' + value.repeat(64);
@@ -251,7 +259,7 @@ function durableStore(t, inode, testHooks = {}, {
     model.reserveRequest(request);
     model.releaseBeforeExecution({ grantId, requestId: request.requestId });
   }
-  const trace = useDatabase({ readOnly: false, state: model.exportState(), compoundWrites: true, row });
+  const trace = useDatabase({ readOnly: false, state: model.exportState(), compoundWrites: true, row, boundary });
   const calls = { now: 0, price: 0 };
   let time = start;
   const config = {
