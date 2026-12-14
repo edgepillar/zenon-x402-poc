@@ -1308,7 +1308,7 @@ stable metadata of the five original SQLite files and any rollback journals.
 Those observations must match immediately before and after keyless recovery
 and after the second ledger probe. WAL and SHM files are outside the selected
 DELETE journal profile. The parent opens no database for these observations.
-The clean and retained results (versions 31 and 32) include
+Since versions 31 and 32 the clean and retained results include
 `recoveryResultsMatched` (100) and `recoveryOutputPin` (byte length and
 SHA-256 of the matched array including LF). One matched output line covers
 all 100 results. Versions 29 and 30 selected only the first request.
@@ -1386,7 +1386,7 @@ Since versions 29 and 30 the private clean and retained funding results
 report buyer and recovery costs separately. Compare reader costs only for
 the same recovery workload. Versions 27 and 28 contain
 only the provider counters and file sizes. Versions 24 and 25 and the
-version 26 handoff refusal lack these measurements.
+handoff refusal results lack these measurements.
 
 Each row uses the change in [cumulative child usage](https://man7.org/linux/man-pages/man2/getrusage.2.html)
 across the specified wait. The counters describe the child's whole lifetime.
@@ -1443,9 +1443,33 @@ Read each duration alongside the process status and exit evidence.
 These intervals overlap the run phases below. Do not sum them or
 attribute the whole interval to SDK loading or SQLite.
 
+### Locate startup costs
+
+The private result includes `startupTimingUs` for the clean run (version 33),
+retained funding run (34) and handoff refusal (35). The parent measures
+the following steps in order. Each step starts where the preceding one ends.
+
+| Step | Last observation in the step |
+| --- | --- |
+| `preflight` | Preflight checks and any refusal transcript selection, including output setup since the deadline began |
+| `offerRefusal` | Public offer refusal and exit |
+| `retainedFunding` | Optional retained observation matched and its reservation released |
+| `payerSetup` | Empty payer receipt matched |
+| `rpcFixture` | RPC readiness matched |
+| `journalSetup` | Journal setup exit matched |
+| `providerStart` | Provider listening and parent TLS buffer cleared |
+| `buyerAdmission` | Last payer identity check before the buyer exchange |
+
+Each step has a `total` in microseconds. Their sum equals `runTimingUs.startup`.
+After preflight, `pinCheck` measures the portion of each step spent
+rechecking the source, dependencies and Node binary. Subtract it once to
+compare the remaining costs. These include input preparation, scheduling
+and parent checks. The initial checks before the deadline and the buyer
+launch itself fall outside this breakdown. No step skips a recheck.
+
 ### Read the total run time
 
-Both result formats add `runTimingUs` in `result.private.json`. Older
+Clean and retained funding results include `runTimingUs` in `result.private.json`. Older
 versions 15 and 19 lack this measurement. The seven durations cover the
 parent's single execution budget from the start of the deadline through
 the last successful comparison of the ledgers and file identities.
@@ -1797,9 +1821,9 @@ diagnostic rule. A generic error or a clean exit cannot satisfy this check.
 The provider must match LISTENING and one CLOSE, then exit cleanly. The
 parent checks the stopped stores below with their file identities unchanged
 across the probe. It never reopens the held buyer or sends a service,
-recovery or retry command. Version 26 records only the matched protocol
-observations. Buyer close remains UNKNOWN. A process exit cannot establish
-physical release, absence of a transient grant lookup or G1 acceptance.
+recovery or retry command. Version 35 adds startup timing to the version 26
+protocol observations. Buyer close remains UNKNOWN. A process exit cannot
+establish physical release, absence of a transient grant lookup or G1 acceptance.
 
 ### Stopped provider after a refused handoff
 
@@ -1967,7 +1991,7 @@ the submitted bytes, including their final newline, releases the reservation.
 The runner checks time and capacity again before starting RPC. A mismatch
 stops the run before RPC, provider startup or buyer credential access.
 
-The retained variant adds `fundingSpvObservation` to a version-32 result.
+The retained variant includes `fundingSpvObservation` in its version 34 result.
 A matching receipt has `authority: "NONE"`. Provider activation, grant
 accounting and recovery checks remain required. The combined profile has
 no native acceptance evidence.
@@ -2023,11 +2047,24 @@ The total deadline must exceed the funding allowance plus the mandatory
 1,050 ms pause. Only the purchase and total deadline must cover the pause.
 The attestation must cover the funding allowance.
 
-A structurally valid candidate may be too early or expired. Inspect
-`fundingWindowFitsAtCheck` for the observed wall clock. Execution samples
-the clocks again before creating output, before Node preflight and before
-starting each peer and buyer. Preflight must return the same five window
-fields. These checks give no guarantee about I/O latency or completion.
+A structurally valid candidate may be too early or expired. Read
+`fundingWindowFitsAtCheck` alongside `fundingStartWindowMs`. The file check
+samples the wall clock once and reports signed decimal strings in milliseconds.
+A positive `opensIn` means the earliest permitted start is still ahead.
+At `closesIn` equal to zero the last allowed start has already passed.
+For example, `opensIn = -3000` and `closesIn = 2900` leave strictly less
+than 2,900 ms before the funding allowance stops fitting. The final
+permitted attestation age second counts in full.
+
+`startupDeadlineAllowanceMs` is the separate, exclusive limit at the
+start of the monotonic execution budget. It deducts the funding allowance,
+the service pause, any retained observation reservation and the history
+pause where applicable. Startup must satisfy both clocks. Only a matched
+retained observation releases its reservation. The file check reserves
+no time. Execution samples the clocks again before creating output, before
+Node preflight and before starting each peer and buyer. Preflight must
+return the same five window fields. These checks give no guarantee about
+I/O latency or completion.
 
 The file check reports required, available and missing bytes for the
 selected spending directory. The requirement includes 10 GiB, the declared

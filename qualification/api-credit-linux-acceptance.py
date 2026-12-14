@@ -588,6 +588,14 @@ def usage_delta(before, after):
     return delta if all(value >= 0 for value in delta.values()) else None
 
 
+def recheck_launch_pins(repo, source_pins, node, runtime_pin):
+    """Measure the existing source and runtime checks without caching either."""
+    before = time.monotonic()
+    verify_sources(repo, source_pins)
+    require(binary_pin(node) == runtime_pin)
+    return before, time.monotonic()
+
+
 def elapsed_since_us(started):
     # Observations only. Keep all admission decisions on the unrounded clock.
     return round((time.monotonic() - started) * 1_000_000)
@@ -870,6 +878,7 @@ class RpcFixtureProcess:
                            controlClosed=False, stdoutBytes=0, stderrBytes=0)
 
     def start(self, node, repo, scratch, environment, source_pins, runtime_pin, fixtures, *, before_launch):
+        """Return the pin check interval only after the RPC fixture is ready."""
         self.report_file = self.owned.enter_context(fresh_file(self.outdir / "rpc-fixture.process.private.json"))
         logs = {name: self.owned.enter_context(fresh_file(self.outdir / f"rpc-fixture.{name}.private.bin"))
                 for name in self.log_caps}
@@ -884,8 +893,8 @@ class RpcFixtureProcess:
                 actual = os.fstat(fd)
                 require(actual.st_nlink == 1 and identity(actual) == identity(info))
                 descriptors[name] = fd
-            verify_sources(repo, source_pins)
-            require(binary_pin(node) == runtime_pin and time.monotonic() < self.deadline)
+            pin_interval = recheck_launch_pins(repo, source_pins, node, runtime_pin)
+            require(time.monotonic() < self.deadline)
             before_launch()
             fixture_fd, tls_fd = descriptors["rpcFixture"], descriptors["rpcTls"]
             launch_start = begin_launch(self.report, self.deadline)
@@ -903,6 +912,7 @@ class RpcFixtureProcess:
                 self.streams[fd] = (name, log)
         self.observe(self.ready, self.deadline, closing=False)
         self.report.update(readyMatched=True, launchToReadyUs=elapsed_since_us(launch_start))
+        return pin_interval
 
     def require_running(self):
         require(time.monotonic() < self.deadline and not self.report["controlClosed"]
@@ -1482,14 +1492,20 @@ def read_fixture_funding_window(terms, provider_profile, observer_preparation):
     })
 
 
+def funding_start_window(window, budget_ms, service_pause_ms):
+    """Half-open interval of start times in integer wall-clock milliseconds."""
+    issued = window["issuedAtSeconds"]
+    opens = max(0, issued - window["maximumFutureSkewSeconds"]) * 1000
+    # The final allowed age second is inclusive. Both expiries are exclusive.
+    closes = min(window["purchaseExpiresAtMs"] - service_pause_ms,
+                 window["validUntilSeconds"] * 1000,
+                 (issued + window["maximumInitialAgeSeconds"] + 1) * 1000) - budget_ms
+    return opens, closes
+
+
 def funding_window_covers_budget(window, now_ms, budget_ms, service_pause_ms=0):
-    now_seconds = now_ms // 1000
-    through_ms = now_ms + budget_ms
-    through_seconds = through_ms // 1000
-    return (0 <= now_ms and through_ms + service_pause_ms < window["purchaseExpiresAtMs"]
-            and through_seconds < window["validUntilSeconds"]
-            and window["issuedAtSeconds"] - now_seconds <= window["maximumFutureSkewSeconds"]
-            and through_seconds - window["issuedAtSeconds"] <= window["maximumInitialAgeSeconds"])
+    opens, closes = funding_start_window(window, budget_ms, service_pause_ms)
+    return opens <= now_ms < closes
 
 
 def funding_budget_fits(deadline, required_ms):
@@ -2114,9 +2130,9 @@ def main(mark_stage=lambda _stage: None):
     funding_window = read_fixture_funding_window(terms, provider_profile, data["observerPreparation"])
     # Even the first permitted start must leave time for the full funding
     # allowance and the service pause. Later starts can only reduce it.
-    earliest_ms = max(0, funding_window["issuedAtSeconds"] - funding_window["maximumFutureSkewSeconds"]) * 1000
-    require(funding_window_covers_budget(funding_window, earliest_ms, funding_budget_ms + observer_budget_ms,
-                                         BUYER_SERVICE_PAUSE_MS))
+    opens_ms, closes_ms = funding_start_window(funding_window, funding_budget_ms + observer_budget_ms,
+                                               BUYER_SERVICE_PAUSE_MS)
+    require(opens_ms < closes_ms)
     commands, expected = capture_buyer_transcript(data, run_profile.get("limits"))
     if not refusal:
         history_profile, history_templates = recorded_history_plan(data, commands)
@@ -2142,15 +2158,17 @@ def main(mark_stage=lambda _stage: None):
         require(optional_lstat(outdir) is None)
         observer_report = ({"executionMode": execution_mode, "retainedFundingReservedMs": reserved_ms}
                            if retained_funding else {})
+        now_ms = time.time_ns() // 1000000
         print(canonical_line({**input_selection, **observer_report, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
                               "spendingRequiredFreeBytes": str(required_bytes),
                               "spendingAvailableFreeBytes": str(available_bytes),
                               "spendingShortfallBytes": str(max(0, required_bytes - available_bytes)),
                               "spendingCapacityFitsAtCheck": available_bytes >= required_bytes,
                               "spendingFixtureDeviceObservation": fixture_device,
-                              "fundingWindowFitsAtCheck": funding_window_covers_budget(
-                                  funding_window, time.time_ns() // 1000000, funding_budget_ms + observer_budget_ms,
-                                  BUYER_SERVICE_PAUSE_MS),
+                              "fundingWindowFitsAtCheck": opens_ms <= now_ms < closes_ms,
+                              "fundingStartWindowMs": {"opensIn": str(opens_ms - now_ms),
+                                                       "closesIn": str(closes_ms - now_ms)},
+                              "startupDeadlineAllowanceMs": manifest["totalMs"] - reserved_ms,
                               "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
                               "buyerCommandFrames": len(commands), "buyerReplyFrames": len(expected),
                               "preflightPayloadBytes": len(payload),
@@ -2163,12 +2181,29 @@ def main(mark_stage=lambda _stage: None):
     deadline = started + manifest["totalMs"] / 1000
     durations = {}
     elapsed_us = 0
+    startup_timing = {}
+    startup_us = 0
 
-    def finish_phase(name, now):
+    def offset_us(now):
         # Round cumulative offsets so the individual intervals sum to the total.
         # Admission continues to use the original unrounded deadline.
+        return round((now - started) * 1_000_000)
+
+    def finish_startup_step(name, pin_interval=None):
+        nonlocal startup_us
+        now = time.monotonic()
+        offset = offset_us(now)
+        row = {"total": offset - startup_us}
+        if pin_interval is not None:
+            before, after = pin_interval
+            row["pinCheck"] = offset_us(after) - offset_us(before)
+        startup_timing[name] = row
+        startup_us = offset
+        return now
+
+    def finish_phase(name, now):
         nonlocal elapsed_us
-        offset = round((now - started) * 1_000_000)
+        offset = offset_us(now)
         durations[name] = offset - elapsed_us
         elapsed_us = offset
 
@@ -2251,36 +2286,39 @@ def main(mark_stage=lambda _stage: None):
                                                         manifest[REFUSAL_PIN])
     else:
         require(REFUSAL_PIN not in preflight and "handoffRefusal" not in preflight)
+    finish_startup_step("preflight")
+
     # The real fixed CLI must reject the changed public offer before the
     # provider starts and before this parent reads TLS or credential material.
     mark_stage("OFFER_REFUSAL_INPUTS")
     rejected_profile = offer_refusal_plan(data)
     require(pin(rejected_profile) == preflight["offerRefusalProfilePin"]
             and pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n") == preflight["offerRefusalMarkerPin"])
-    verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+    pin_interval = recheck_launch_pins(repo, manifest["sourcePins"], node, expected_node)
     admit_startup("OFFER_REFUSAL")
     offer_refusal = exchange(node, repo, outdir, "offer-refusal", rejected_profile, b"", [], [],
                              manifest["bootstrapMs"], deadline, environment)
     require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
             and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
 
+    finish_startup_step("offerRefusal", pin_interval)
+
     spv_observation = {}
     if retained_funding:
         mark_stage("RETAINED_FUNDING")
-        verify_sources(repo, manifest["sourcePins"])
-        require(binary_pin(node) == expected_node)
+        pin_interval = recheck_launch_pins(repo, manifest["sourcePins"], node, expected_node)
         admit_startup("RETAINED_FUNDING")
         spv_deadline = deadline - (funding_and_pause_ms + recovery_pause_ms) / 1000
         spv_observation["fundingSpvObservation"] = observe_retained_funding(
             node, repo, outdir, original, data, spv_deadline, environment)
         # Only a matching receipt releases the observer reservation.
         observer_budget_ms = 0
+        finish_startup_step("retainedFunding", pin_interval)
 
     # The buyer opens an existing empty V6 file. Only this fresh candidate
     # may create it. Recovery and check-only mode never enter this stage.
     mark_stage("PAYER_SETUP")
-    verify_sources(repo, manifest["sourcePins"])
-    require(binary_pin(node) == expected_node)
+    pin_interval = recheck_launch_pins(repo, manifest["sourcePins"], node, expected_node)
     payer_path = recovery_files[0]
     check_reserved_siblings(payer_path, allow_journal=False)
     require(optional_lstat(payer_path) is None)
@@ -2296,6 +2334,8 @@ def main(mark_stage=lambda _stage: None):
                      "databaseDevice": str(prepared_payer[0][0]), "databaseInode": str(prepared_payer[0][1]),
                      "storeCloseReturned": True, "authority": "NONE", "nativeAcceptance": "NOT_ESTABLISHED"}
     require(checked(outdir / "payer-setup.stdout.private.json", 4096, True) == canonical_line(payer_receipt))
+
+    finish_startup_step("payerSetup", pin_interval)
 
     admit_startup("RPC_FIXTURE")
     rpc = RpcFixtureProcess(outdir, deadline, manifest["fixturePins"]["rpcFixture"], expected_calls)
@@ -2316,27 +2356,30 @@ def main(mark_stage=lambda _stage: None):
         mark_stage("BUYER_EXCHANGE")
 
     try:
-        rpc.start(node, repo, scratch, environment, manifest["sourcePins"], expected_node,
-                  manifest["fixturePins"], before_launch=lambda: admit_startup("RPC_FIXTURE"))
+        pin_interval = rpc.start(node, repo, scratch, environment, manifest["sourcePins"], expected_node,
+                                 manifest["fixturePins"], before_launch=lambda: admit_startup("RPC_FIXTURE"))
+        finish_startup_step("rpcFixture", pin_interval)
         mark_stage("JOURNAL_SETUP")
         # Only initialize the selected journal after both RPC listeners are ready.
         # Its observed close and exit still precede the provider's opener.
-        verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+        pin_interval = recheck_launch_pins(repo, manifest["sourcePins"], node, expected_node)
         rpc.require_running()
         admit_startup("JOURNAL_SETUP")
         journal = exchange(node, repo, outdir, "provider-journal", data["providerJournalProfile"], None, [],
                            [plan["journalReply"]], manifest["bootstrapMs"], deadline, environment)
         require(journal["status"] == "PROCESS_PROTOCOL_PASS" and journal["childObservedLive"] is False)
+        finish_startup_step("journalSetup", pin_interval)
         mark_stage("PROVIDER_START")
         rpc.require_running()
         admit_startup("PROVIDER_START")
         tls.extend(checked(scratch / FILES["providerTls"], 131080, True))
         require(pin(tls) == manifest["fixturePins"]["providerTls"])
-        verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+        pin_interval = recheck_launch_pins(repo, manifest["sourcePins"], node, expected_node)
         rpc.require_running()
         admit_startup("PROVIDER_START")
         provider.start(data["providerProfile"], tls)
         tls[:] = b"\0" * len(tls)
+        finish_startup_step("providerStart", pin_interval)
         mark_stage("BUYER_EXCHANGE")
         # An exact LISTENING reply from the selected provider must precede
         # the first buyer credential read and buyer process acquisition.
@@ -2346,12 +2389,13 @@ def main(mark_stage=lambda _stage: None):
         require(payer_identity() == prepared_payer)
         credential.extend(checked(scratch / FILES["credential"], 32, True))
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
-        verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
+        pin_interval = recheck_launch_pins(repo, manifest["sourcePins"], node, expected_node)
         provider.require_running()
         rpc.require_running()
         admit_startup("BUYER_EXCHANGE")
         require(payer_identity() == prepared_payer)
-        finish_phase("startup", time.monotonic())
+        admitted = finish_startup_step("buyerAdmission", pin_interval)
+        finish_phase("startup", admitted)
         if refusal:
             run = exchange(node, repo, outdir, "handoff-refusal", data["runProfile"], credential,
                            commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
@@ -2418,7 +2462,8 @@ def main(mark_stage=lambda _stage: None):
         require(time.monotonic() < deadline)
         mark_stage("RESULT")
         save(outdir / "result.private.json", {
-            "version": 26, "status": "HANDOFF_REFUSAL_AND_STOPPED_PROVIDER_MATCHED",
+            "version": 35, "status": "HANDOFF_REFUSAL_AND_STOPPED_PROVIDER_MATCHED",
+            "startupTimingUs": startup_timing,
             "inputSelection": input_selection, "referencePreflight": preflight, "buyer": run,
             "publicOfferRefusal": offer_refusal, "provider": provider.report, "stoppedProvider": observed,
             "rpcFixtureObservation": rpc_observation, "providerActivationCommands": 0,
@@ -2458,7 +2503,8 @@ def main(mark_stage=lambda _stage: None):
     require(matched < deadline)
     finish_phase("ledgerAfter", matched)
     mark_stage("RESULT")
-    save(outdir / "result.private.json", {"version": 32 if retained_funding else 31, **spv_observation,
+    save(outdir / "result.private.json", {"version": 34 if retained_funding else 33, **spv_observation,
+         "startupTimingUs": startup_timing,
          "recoveryResultsMatched": len(history_templates), "recoveryOutputPin": pin(expected_history),
          "buyerWaitUsage": run["waitUsage"], "providerWaitUsage": provider_usage,
          "recoveryWaitUsage": recovery["waitUsage"], "recoveryFileBytes": recovery_file_bytes(selected_files),

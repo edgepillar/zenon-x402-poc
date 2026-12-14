@@ -697,6 +697,8 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(report["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
             self.assertEqual(report["manifestPin"], pin(raw))
             self.assertIs(report["fundingWindowFitsAtCheck"], True)
+            self.assertEqual(report["fundingStartWindowMs"], {"opensIn": "-3000", "closesIn": "2900"})
+            self.assertEqual(report["startupDeadlineAllowanceMs"], 2849)
             self.assertEqual(report["spendingRequiredFreeBytes"], "10737623040")
             self.assertEqual(report["spendingAvailableFreeBytes"], "10737623040")
             self.assertEqual(report["spendingShortfallBytes"], "0")
@@ -801,7 +803,10 @@ class ExchangeTests(unittest.TestCase):
                     argv[1] = "--check-candidate"
                     with patch("sys.stdout", io.StringIO()) as out:
                         main()
-                        self.assertIs(json.loads(out.getvalue())["fundingWindowFitsAtCheck"], False)
+                        result = json.loads(out.getvalue())
+                        self.assertIs(result["fundingWindowFitsAtCheck"], False)
+                        self.assertEqual(result["fundingStartWindowMs"],
+                                         dict(opensIn=str(998000 - now_ms), closesIn=str(1003900 - now_ms)))
                     argv[1] = "--execute-candidate"
                     stages = []
                     with self.assertRaises(ValueError):
@@ -873,7 +878,10 @@ class ExchangeTests(unittest.TestCase):
                 with self.subTest(window=name, fits=True):
                     stdout.seek(0); stdout.truncate()
                     main()
-                    self.assertEqual(json.loads(stdout.getvalue())["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
+                    result = json.loads(stdout.getvalue())
+                    self.assertEqual(result["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
+                    offsets = result["fundingStartWindowMs"]
+                    self.assertEqual(int(offsets["closesIn"]) - int(offsets["opensIn"]), 1)
             wrong = {**json.loads(base["recoveryReply"]), "status": "CACHED_SUCCESS",
                      "localReconciliationRequired": False}
             fixtures.return_value = ({**base, **timing_fixture_data(encode, 100), "recoveryReply": encode(wrong)}, ())
@@ -1155,10 +1163,14 @@ class ExchangeTests(unittest.TestCase):
                 rows = [row for row in manifest["sourcePins"] if row["path"] != missing]
                 with self.subTest(missing=missing), patch.dict(manifest, {"sourcePins": rows}), self.assertRaises(ValueError):
                     main()
-            main()
+            with patch.object(scope["time"], "time_ns", return_value=1000000 * 1000000) as sampled:
+                main()
+                sampled.assert_called_once_with()
             report = json.loads(stdout.getvalue())
             self.assertEqual(report["executionMode"], mode)
             self.assertEqual(report["retainedFundingReservedMs"], reserved_ms)
+            self.assertEqual(report["startupDeadlineAllowanceMs"], 1)
+            self.assertEqual(report["fundingStartWindowMs"], {"opensIn": "-2000", "closesIn": "350"})
             self.assertEqual(report["applicationProgramsExecuted"], 0)
             for operation in (mkdir, save, launch):
                 operation.assert_not_called()
@@ -1398,8 +1410,9 @@ class ExchangeTests(unittest.TestCase):
                 "fresh_file": lambda path: capture_file(files, path.name),
                 "verify_sources": Mock(), "binary_pin": Mock(return_value=pin),
             }):
-                rpc.start("node", Path("/repo"), Path("/owned"), {}, [], pin, {"rpcFixture": pin, "rpcTls": pin},
-                          before_launch=Mock())
+                interval = rpc.start("node", Path("/repo"), Path("/owned"), {}, [], pin,
+                                     {"rpcFixture": pin, "rpcTls": pin}, before_launch=Mock())
+                self.assertEqual(interval, (1, 1))
             self.assertTrue(rpc.report["readyMatched"])
             self.assertEqual(rpc.report["launchToReadyUs"], 62500)
             rpc.child.stdin.close.assert_not_called()
@@ -2485,6 +2498,8 @@ class ExchangeTests(unittest.TestCase):
                     elif _args[-1] == "preflight":
                         self.assertNotIn("fundingSpv", json.loads(_args[3]))
                         current_wall_ms = wall_ms
+                        if complete:
+                            clock.now += 0.015625
                     else:
                         self.assertEqual(_args[-1], scope["SPV_STAGE"])
                         self.assertEqual(trace, ["offer-refusal"])
@@ -2604,8 +2619,15 @@ class ExchangeTests(unittest.TestCase):
                 def start_rpc(*_args, before_launch):
                     trace.append("rpc-pins")
                     advance("rpc-pins")
+                    before = clock.now
+                    if complete:
+                        clock.now += 0.015625
+                    interval = before, clock.now
                     before_launch()
                     trace.append("rpc")
+                    if complete:
+                        clock.now += 0.015625
+                    return interval
 
                 def start_provider(*_args):
                     trace.append("listening")
@@ -2678,6 +2700,8 @@ class ExchangeTests(unittest.TestCase):
                     rpc.finish.side_effect = finish_rpc
 
                 def verify_sources(*_args):
+                    if complete and preflight.called and not buyer_credentials:
+                        clock.now += 0.015625
                     # Pin verification itself can use up the remaining allowance.
                     if trace and trace[-1] in ("rpc", "providerTls", "credential"):
                         advance(trace[-1])
@@ -2729,7 +2753,9 @@ class ExchangeTests(unittest.TestCase):
                             self.assertEqual(buyer_credentials, [bytearray(32)])
                             if drift == "refusal-ok":
                                 result = saved["result.private.json"]
-                                self.assertEqual(result["version"], 26)
+                                self.assertEqual(result["version"], 35)
+                                self.assertEqual(sum(step["total"] for step in result["startupTimingUs"].values()),
+                                                 result["runTimingUs"]["startup"])
                                 self.assertNotIn("buyerWaitUsage", result)
                                 self.assertNotIn("recoveryWaitUsage", result)
                                 self.assertNotIn("providerWaitUsage", result)
@@ -2744,8 +2770,16 @@ class ExchangeTests(unittest.TestCase):
                         self.assertEqual(buyer_credentials, [bytearray(32)])
                         if expected_stage == "RESULT":
                             result = saved["result.private.json"]
-                            optional = 3_000_000 if retained else 0
-                            self.assertEqual(result["version"], 32 if retained else 31)
+                            optional = 3_015_625 if retained else 0
+                            self.assertEqual(result["version"], 34 if retained else 33)
+                            startup = {name: dict(total=15625, pinCheck=15625)
+                                       for name in ("offerRefusal", "payerSetup", "journalSetup", "buyerAdmission")}
+                            startup.update(preflight=dict(total=15625), rpcFixture=dict(total=31250, pinCheck=15625),
+                                           providerStart=dict(total=140625, pinCheck=15625))
+                            if retained:
+                                startup["retainedFunding"] = dict(total=optional, pinCheck=15625)
+                            self.assertEqual(result["startupTimingUs"], startup)
+                            self.assertEqual(sum(step["total"] for step in startup.values()), result["runTimingUs"]["startup"])
                             self.assertEqual(result["recoveryResultsMatched"], 100)
                             self.assertEqual(history_pins, [result["recoveryOutputPin"]])
                             self.assertEqual(result["buyerWaitUsage"],
@@ -2766,9 +2800,9 @@ class ExchangeTests(unittest.TestCase):
                             self.assertIs(result["payerInitializedEmpty"], True)
                             self.assertIs(result["payerSetupIdentityMatched"], True)
                             self.assertEqual(result["runTimingUs"], dict(
-                                startup=125000 + optional, buyerExchange=1250000, serviceRefusals=62500,
+                                startup=250000 + optional, buyerExchange=1250000, serviceRefusals=62500,
                                 providerAndRpcClose=93750, ledgerBefore=31250, recovery=1015625, ledgerAfter=31250,
-                                total=2609375 + optional, remaining=1390625 if retained else 2390625))
+                                total=2734375 + optional, remaining=1250000 if retained else 2265625))
                             for gate in ("G1Acceptance", "G2Acceptance"):
                                 self.assertEqual(result[gate], "NOT_ESTABLISHED")
                     elif drift in ("run", "retained"):
