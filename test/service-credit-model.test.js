@@ -2747,6 +2747,50 @@ test('restoring an uncertain request again preserves its hold and the earlier pa
   assert.deepEqual(restoreWithoutEffects(released).exportState(), released);
 });
 
+test('a run of identical charges ends at each changed request term or price', () => {
+  for (const change of [
+    { method: 'PUT' }, { routeId: 'lookup.v2' }, { canonicalBodyDigest: digest('c') },
+    { selectedContentType: 'text/plain' }, { maxCostUnits: 4 }, { costUnits: 2 },
+  ]) {
+    const { model, activeGrant: { grantId }, currentCost } = setup({ totalUnits: 20 });
+    const { costUnits, ...terms } = change;
+    for (const id of [1, 2, 3, 4]) {
+      currentCost.value = id === 3 ? (costUnits ?? 3) : 3;
+      model.reserveRequest(request(grantId, { requestId: 'request.' + id, ...(id === 3 ? terms : {}) }));
+    }
+    const state = model.exportState();
+    const expected = state.requests.map(deterministicRequestDigest);
+    assert.equal(expected[0], expected[1]);
+    assert.notEqual(expected[1], expected[2]);
+    assert.equal(expected[3], expected[0]);
+    assert.deepEqual(state.requests.map(row => row.requestDigest), expected);
+    assert.deepEqual(restoreWithoutEffects(structuredClone(state)).exportState(), state);
+    // A repeated charge still requires its own stored digest. Reject a
+    // copied digest on either side of the change, including the return.
+    for (const [target, source] of [[1, 2], [2, 1], [3, 2]]) {
+      const copy = structuredClone(state);
+      copy.requests[target].requestDigest = expected[source];
+      expectCode(() => restoreWithoutEffects(copy), 'INVALID_STATE');
+    }
+  }
+});
+
+test('identical terms and request IDs on adjacent grants require separate digests', () => {
+  const { model, activeGrant } = setup();
+  const other = model.activateGrantFromTrustedRecord(grant({
+    sourceSettlementId: 'settlement.other', transactionId: 'transaction.other', capabilityCommitment: digest('c'),
+  }));
+  for (const { grantId } of [activeGrant, other]) model.reserveRequest(request(grantId));
+  const state = model.exportState();
+  const [first, second] = state.requests;
+  assert.equal(first.requestId, second.requestId);
+  assert.notEqual(first.requestDigest, second.requestDigest);
+  assert.deepEqual(restoreWithoutEffects(state).exportState(), state);
+  const copy = structuredClone(state);
+  copy.requests[1].requestDigest = first.requestDigest;
+  expectCode(() => restoreWithoutEffects(copy), 'INVALID_STATE');
+});
+
 test('hydration validates the request fields even when the recorded digest matches', () => {
   const { model, activeGrant: { grantId } } = setup();
   model.reserveRequest(request(grantId));

@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { isDeepStrictEqual, types as utilTypes } from 'node:util';
+import { types as utilTypes } from 'node:util';
 import { canonicalJson, sha256Hex } from './canonical.js';
 import { captureServiceCreditOriginalFundingIdentity, matchesServiceCreditOriginalFundingGrant,
   createServiceCreditOriginalFundingGrantResult } from './service-credit-original-funding-grant.js';
@@ -923,17 +923,29 @@ function assertCachedResultRepresentation(cachedResult, selectedContentType) {
   if (cachedResult.contentType !== selectedContentType) fail('INVALID_INPUT');
 }
 
-function sameRequestIdentity(record, normalized) {
+function sameRequestTerms(record, normalized) {
   return (
     record.modelVersion === normalized.modelVersion
     && record.grantId === normalized.grantId
-    && record.requestId === normalized.requestId
     && record.method === normalized.method
     && record.routeId === normalized.routeId
     && record.canonicalBodyDigest === normalized.canonicalBodyDigest
     && record.selectedContentType === normalized.selectedContentType
     && record.maxCostUnits === normalized.maxCostUnits
   );
+}
+
+function sameRequestIdentity(record, normalized) {
+  return record.requestId === normalized.requestId && sameRequestTerms(record, normalized);
+}
+
+// Compare the scalar fields of requestDigestInput on validated rows.
+// The ID identifies a replay but is outside the V1 charge digest.
+function sameCharge(left, right) {
+  return left.costUnits === right.costUnits
+    && left.offerId === right.offerId
+    && left.offerVersion === right.offerVersion
+    && sameRequestTerms(left, right);
 }
 
 /**
@@ -1120,7 +1132,6 @@ export class InMemoryServiceCreditModel {
       const heldByGrant = new Map();
       const consumedByGrant = new Map();
       let priorRequest = null;
-      let lastDigestInput = null;
       let expectedDigest = null;
       for (const input of requests) {
         // Order, grant links, charge digests and balances belong to this
@@ -1138,7 +1149,6 @@ export class InMemoryServiceCreditModel {
         ) {
           failState();
         }
-        priorRequest = record;
         const grant = model.#grants.get(record.grantId);
         if (
           !grant
@@ -1149,14 +1159,13 @@ export class InMemoryServiceCreditModel {
         ) {
           failState();
         }
-        const digestInput = requestDigestInput(record, grant, record.costUnits);
-        // Distinct request IDs can share a digest when all committed fields
-        // match. Each stored digest still has to match the computed value.
-        if (lastDigestInput === null || !isDeepStrictEqual(digestInput, lastDigestInput)) {
-          expectedDigest = sha256Commitment(digestInput);
-          lastDigestInput = digestInput;
+        // Build the digest input only at the start of each run. Check
+        // every stored digest against the value computed in this restore.
+        if (priorRequest === null || !sameCharge(priorRequest, record)) {
+          expectedDigest = requestChargeDigest(record, grant, record.costUnits);
         }
         if (record.requestDigest !== expectedDigest) failState();
+        priorRequest = record;
         const grantRequests = model.#requests.get(record.grantId);
         if (grantRequests.has(record.requestId)) failState();
         grantRequests.set(record.requestId, record);
