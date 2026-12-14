@@ -50,7 +50,7 @@ SUITES = {
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (39, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
-    "operator-channel": (22, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
+    "operator-channel": (28, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
@@ -63,6 +63,12 @@ ZERO = ("failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures",
         "sockets", "nonceSearches", "nodeChildren", "actualPrepare")
 REQUIRED = {
     "operator-channel": {
+        "operator-byte-budget-exact-remaining-prefix-admits-once-with-pipelined-close",
+        "operator-byte-budget-one-byte-short-of-handoff-and-service-input-stops-before-funding",
+        "operator-byte-budget-one-byte-short-of-bound-and-service-output-stops-before-funding",
+        "operator-byte-budget-an-inspection-cannot-consume-the-last-required-command",
+        "operator-byte-budget-inspection-output-counts-even-with-spare-command-slots",
+        "operator-byte-budget-generic-session-retains-its-independent-command-contract",
         "operator-byte-budget-counts-the-minimum-execute-grammar-including-replay",
         "operator-byte-budget-counts-the-selected-challenge-in-the-command-and-checkpoint-fields",
         "operator-byte-budget-issued-receipts-include-both-code-copies-and-replay",

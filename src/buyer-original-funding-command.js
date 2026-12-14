@@ -21,7 +21,25 @@ export function captureBuyerOriginalFundingCommandLimits(input = {}) {
  * requests and exact replay. All byte and close budgets remain unchanged. */
 export function captureBuyerApiCreditCommandLimits(input = {}) {
   if (arguments.length > 1) fail('limits_rejected');
+  if (OPERATOR_RESERVES.has(input)) return input;
   return captureLimits(input, 128, 128);
+}
+
+// The channel and session recapture limits independently. Preserve the
+// immutable operator selection through both without adding a wire option.
+// A generic API-credit or recovery session has no 100-request obligation.
+const OPERATOR_RESERVES = new WeakMap();
+export function captureBuyerApiCreditOperatorCommandLimits(input, reserve) {
+  if (arguments.length !== 2) fail('limits_rejected');
+  const limits = captureLimits(input, 128, 128);
+  const sizes = fields(reserve, ['remainingCommands', 'serviceInputBytes', 'handoffBytes', 'outputBytes']);
+  for (const n of Object.values(sizes)) if (!Number.isSafeInteger(n) || n < 1) fail('limits_rejected');
+  OPERATOR_RESERVES.set(limits, F(sizes));
+  return limits;
+}
+
+export function buyerApiCreditOperatorReserve(limits) {
+  return OPERATOR_RESERVES.get(limits);
 }
 
 function captureLimits(input, defaultCommands, maximumCommands) {

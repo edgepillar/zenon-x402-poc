@@ -2,10 +2,11 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { apiCreditOperatorDataFixtures as operators, closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
+import { purchasedGrantHandoffFixture } from './purchased-grant-handoff.fixture.mjs';
 import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
 import { canonicalJson } from '../src/canonical.js';
 import { captureApiCreditServiceCommand } from '../src/api-credit-service-command.js';
-import { captureApiCreditFundingFrameByteFloor, captureApiCreditOperatorCommandByteFloor as floor, decodeApiCreditOperatorBootstrap as decode } from '../src/api-credit-operator-bootstrap.js';
+import { decodeNonDpApiCreditOperatorBootstrap, captureApiCreditFundingFrameByteFloor, captureApiCreditOperatorCommandByteFloor as floor, decodeApiCreditOperatorBootstrap as decode } from '../src/api-credit-operator-bootstrap.js';
 import { captureBuyerOriginalFundingCommandLimits as legacyLimits, encodeBuyerApiCreditCommand as encode,
  encodeBuyerApiCreditCommandResult as reply } from '../src/buyer-original-funding-command.js';
 import { createBuyerApiCreditFundingCommandSession as session } from '../src/buyer-original-funding-command-session.js';
@@ -189,6 +190,83 @@ check('operator-byte-budget-existing-header-hard-bound-is-not-enlarged',()=>{
 check('operator-byte-budget-a-larger-command-count-cannot-compensate-for-insufficient-bytes',async()=>{
  await refused((l,b)=>{l.maxCommands=128;l.maxInputBytes=b.minimumInputBytes-1;});
 });
+
+// Only the prefix through submitFunding runs here, with a pipelined close.
+// Replace the four minimum frames with their real encoded DATA sizes. Two
+// of the four IDs are long, leaving two more one-byte IDs for later use.
+async function fundingBoundary(change, { admitted = false, inspect = false, generic = false, nonDp = false } = {}) {
+ const r = purchasedGrantHandoffFixture({ nonDp }), h = r.h, d = operators.publicData();
+ h.root = r.root;
+ let selection;
+ try {
+  const packet = h.packet, expectedPins = packet.expectedPins;
+  const command = (id, operation, input) => ({ version: 1, id, operation, input });
+  const prepare = command('a', 'prepare', h.f.input);
+  const commit = command('commit', 'commit', { expectedPins, originalGrantQueryProfile: r.d.text });
+  const submit = command('funding', 'submitFunding', { expectedPins });
+  const originalPayment = { resourceUrl: h.f.resourceUrl, serializedCheckpoint: packet.serializedCheckpoint, expectedPins };
+  const handoff = command('b', 'handoff', { originalPayment, selectedGrantId: 'grant_' + '0'.repeat(64),
+   paymentRequiredHeader: d.paymentRequiredHeader });
+  const commands = [prepare, commit, submit, handoff];
+  const replies = [
+   reply(prepare, F({ phase: 'AWAITING_INDEPENDENT_PINS', packet })),
+   reply(commit, F({ phase: 'LOCAL_STORE_READBACK_MATCHED' })),
+   reply(submit, F({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND', transactionHash: packet.transactionHash })),
+   reply(handoff, F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' })),
+  ];
+  const minimum = selectedFloor(d), funding = captureApiCreditFundingFrameByteFloor(d.paymentRequiredHeader);
+  d.limits = { maxCommands: 106, maxLineBytes: 16384,
+   maxInputBytes: minimum.minimumInputBytes - funding.minimumInputBytes - 2
+    + Buffer.byteLength(commands.map(c => encode(c)).join('')),
+   maxOutputBytes: minimum.minimumOutputBytes - funding.minimumOutputBytes - 2
+    + Buffer.byteLength(replies.join('')) };
+  change(d.limits);
+  // Go through the actual reserved stream owner, including limit recapture.
+  if (nonDp) {
+   const options = d.configuration.fundingOptions;
+   options.expectedPublicKey = options.materialOptions.publicKey;
+   delete options.materialOptions;
+   delete options.materialWaitMs;
+  }
+  selection = (nonDp ? decodeNonDpApiCreditOperatorBootstrap : decode)(canonicalJson(d));
+  assert.equal(selection.product.fundingResourceUrl, h.f.resourceUrl);
+  const owner = await h.open(undefined, generic ? d.limits : selection.limits);
+  const prefix = [prepare, commit, ...(inspect ? [command('i', 'inspect', {})] : []), submit, command('end', 'close', {})];
+  h.input.write(prefix.map(c => encode(c)).join(''));
+  if (admitted) await owner.run();
+  else await assert.rejects(owner.run(), /run_unknown/);
+  const view = owner.inspect();
+  assert.equal(view.admittedOperations, admitted ? 3 : 2);
+  assert.equal(view.fundingOutcomeUnknown, false);
+  assert.equal(view.outputOutcomeUnknown, false);
+  assert.equal(view.held, !admitted);
+  assert.equal(view.currentOwnersClosed, true);
+  assert.equal(r.retains, 1);
+  assert.ok(r.raw);
+  assert.equal(r.queries + r.opens, 0);
+  assert.equal(h.counts.funding, admitted ? 1 : 0);
+  assert.equal(h.counts.grants, h.counts.funding);
+  assert.equal(h.counts.handoffs + h.counts.executions, 0);
+  assert.equal(owner.retainedResult().operation, admitted ? 'submitFunding' : inspect ? 'inspect' : 'commit');
+  assert.equal(owner.retainedResult().writeCallbackCompleted, true);
+  assert.deepEqual(h.replies.map(item => canonicalJson(item) + '\n').slice(0, 2), replies.slice(0, 2));
+ } finally {
+  selection?.release();
+  await r.cleanup();
+ }
+}
+check('operator-byte-budget-exact-remaining-prefix-admits-once-with-pipelined-close', () =>
+ fundingBoundary(() => {}, { admitted: true }));
+check('operator-byte-budget-one-byte-short-of-handoff-and-service-input-stops-before-funding', () =>
+ fundingBoundary(l => { l.maxInputBytes--; }));
+check('operator-byte-budget-one-byte-short-of-bound-and-service-output-stops-before-funding', () =>
+ fundingBoundary(l => { l.maxOutputBytes--; }, { nonDp: true }));
+check('operator-byte-budget-an-inspection-cannot-consume-the-last-required-command', () =>
+ fundingBoundary(l => { l.maxInputBytes = l.maxOutputBytes = 1048576; }, { inspect: true }));
+check('operator-byte-budget-inspection-output-counts-even-with-spare-command-slots', () =>
+ fundingBoundary(l => { l.maxCommands = 128; l.maxInputBytes = 1048576; }, { inspect: true, nonDp: true }));
+check('operator-byte-budget-generic-session-retains-its-independent-command-contract', () =>
+ fundingBoundary(l => { l.maxOutputBytes--; }, { admitted: true, generic: true }));
 
 export const operatorCommandByteBudgetDataCases=F(checks.map(c=>F(c)));
 if(typeof process.argv[1]==='string'&&fileURLToPath(import.meta.url)===process.argv[1]){
