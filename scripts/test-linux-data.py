@@ -48,7 +48,7 @@ SUITES = {
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (44, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
-    "provider": (41, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
+    "provider": (43, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (40, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
@@ -151,6 +151,8 @@ REQUIRED = {
     },
     "provider": {
         "fresh-provider-refuses-impossible-receipt-storage-without-blocking-recovery",
+        "fresh-provider-reserves-the-included-journal-before-tls",
+        "fresh-provider-requires-the-initial-journal-even-with-no-active-records",
         "fresh-provider-bootstrap-checks-funding-and-lookup-limits-before-tls",
         "linux-provider-replays-the-original-buyer-block-at-the-first-confirmation-threshold",
         "handoff-refusal-requires-the-selected-startup-ledger-and-one-settled-intake",

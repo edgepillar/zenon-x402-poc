@@ -2571,8 +2571,8 @@
     },
     {
       "path": "src/issued-provider-native-operator.js",
-      "bytes": 15752,
-      "sha256": "23a4ebb8bbd50a26633de2baae02defebc27638ba66560d85d89c77abd547f24",
+      "bytes": 15810,
+      "sha256": "44047b122a2f47a5e8f370c72ebe2289270fb4dadadbfcbf9ab7fd1f9601e66c",
       "format": "module"
     },
     {
@@ -2583,8 +2583,8 @@
     },
     {
       "path": "src/issued-provider-operator-bootstrap.js",
-      "bytes": 19494,
-      "sha256": "d3bff6398974195e224320a80427d540b32d4180e5ee956bbb5a7d028e6e8a3b",
+      "bytes": 21894,
+      "sha256": "a78dea4d5d15e1fc1d577ada63d2de401b70893bc1adea0b861c76a8afaff830",
       "format": "module"
     },
     {

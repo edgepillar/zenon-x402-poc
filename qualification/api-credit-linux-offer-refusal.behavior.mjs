@@ -553,23 +553,29 @@ check('linux-clean-rpc-requires-room-for-the-included-settlement-journal', async
  const refused = /FIXTURE_PROVIDER_JOURNAL_CAPACITY/u;
  // The empty file, validated record and submission acknowledgement all
  // fit in 2776 bytes. Inclusion needs one more byte for the final LF.
- for (const limit of [1024, 2776, 2777]) {
+ for (const limit of [1024, 2776, 2777, 2885, 2886]) {
   provider.journal.maxFileBytes = limit;
   const providerProfile = canonicalJson(provider);
   const complete = { ...combined, providerProfile };
   edit(complete, 'providerJournalProfile', p => { p.journal.maxFileBytes = limit; });
-  const checks = [
-   () => checkCleanFundingRpcSelection(rpc, buyer, provider, commands, inclusion),
-   () => prepareLinuxRpcFixture({ ...compact, providerProfile }),
-   () => prepareLinuxCleanFixtures(complete),
-  ];
-  for (const run of checks) {
-   if (limit < 2777) await assert.rejects(run(), refused);
-   else assert.equal((await run()).minimumProviderJournalBytes, limit);
+  const exact = () => checkCleanFundingRpcSelection(rpc, buyer, provider, commands, inclusion);
+  if (limit < 2777) await assert.rejects(exact(), refused);
+  else assert.equal((await exact()).minimumProviderJournalBytes, 2777);
+  // Startup has no selected block or confirmation. Both planners also
+  // require the independent full-width reserve before admitting FRESH.
+  const plan = () => prepareLinuxRpcFixture({ ...compact, providerProfile });
+  if (limit < 2886) {
+   await assert.rejects(plan(), { stage: 'PROVIDER_JOURNAL_CAPACITY' });
+   // The outer selection deliberately withholds the inner failure stage.
+   await assert.rejects(prepareLinuxCleanFixtures(complete), /API_CREDIT_LINUX_OFFER_REFUSAL_SELECTION/u);
+  } else {
+   assert.equal((await plan()).minimumProviderJournalBytes, 2777);
+   assert.equal((await prepareLinuxCleanFixtures(complete)).minimumProviderJournalBytes, 2777);
   }
  }
  // The exact confirmation selected by the final lookup controls the width.
  selected.transcript['/'].at(-1).result.confirmationDetail.momentumTimestamp *= 10;
+ provider.journal.maxFileBytes = 2777;
  const wider = () => checkCleanFundingRpcSelection(canonicalJson(selected), buyer, provider, commands, inclusion);
  await assert.rejects(wider(), refused);
  provider.journal.maxFileBytes = 2778;

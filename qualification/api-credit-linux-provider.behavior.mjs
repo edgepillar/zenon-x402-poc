@@ -8,10 +8,13 @@ import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { providerSnapshotPorts } from './api-credit-linux-ledger-probe.mjs';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
-import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderHeaderMinimums } from '../src/issued-provider-operator-bootstrap.js';
+import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderHeaderMinimums,
+  requireInitialIssuedProviderJournal } from '../src/issued-provider-operator-bootstrap.js';
 import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
 import { createIssuedProviderNativeFundingRoles } from '../src/issued-provider-native-funding-roles.js';
-import { SettlementJournal } from '../src/settlement-journal.js';
+import { SettlementJournal, createSettlementJournalInitialization,
+  measureFirstIncludedSettlementJournalBytes } from '../src/settlement-journal.js';
+import { captureOriginalSelectedFundingJournalBinding } from '../src/official-funding-post-original-journal-observation.js';
 import { ExactZenonFacilitator } from '../src/zenon-payment.js';
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
@@ -163,6 +166,7 @@ check('fresh-provider-refuses-impossible-receipt-storage-without-blocking-recove
   raw.serviceStore.maxStateBytes = 65536;
   assert.throws(decode, { code: 'ISSUED_PROVIDER_STATE_CAPACITY' });
   assert.throws(() => capture({ ...input, providerProfile: canonicalJson(raw) }), { stage: 'PROVIDER_STATE_CAPACITY' });
+  raw.journal.maxFileBytes = 1024;
   raw.recovery = { boundRowDigest: 'sha256:' + 'b'.repeat(64), outcomeRecordDigest: 'sha256:' + 'c'.repeat(64) };
   for (const mode of ['RECORDED', 'JOURNAL', 'WITNESSED']) {
     raw.applicationMode = mode;
@@ -170,6 +174,65 @@ check('fresh-provider-refuses-impossible-receipt-storage-without-blocking-recove
       expectedDevice: '1', mode: 'READ_EXISTING' };
     assert.equal(decode().applicationMode, mode);
   }
+});
+
+check('fresh-provider-reserves-the-included-journal-before-tls', async () => {
+  const input = await fixture();
+  const raw = JSON.parse(input.providerProfile);
+  const decode = () => decodeIssuedProviderOperatorBootstrap(canonicalJson(raw));
+  const ready = JSON.parse(JSON.parse(input.commands.split('\n')[1]).input.originalGrantQueryProfile);
+  const { originalBytes } = JSON.parse(ready.originalPayment.serializedCheckpoint);
+  const read = value => decodeB64Json(value, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
+  const payload = read(originalBytes.paymentPayload);
+  const binding = captureOriginalSelectedFundingJournalBinding(
+    payload, payload.accepted, read(originalBytes.paymentRequirements));
+  // Independently size the retained DATA through the real journal codec.
+  // Only numeric widths change. No signing or payment verification.
+  const original = structuredClone(binding.original);
+  const block = original.signedAccountBlock;
+  const width = Number.MAX_SAFE_INTEGER;
+  block.height = block.momentumAcknowledged.height = block.fusedPlasma = block.difficulty = width;
+  const bytes = measureFirstIncludedSettlementJournalBytes(original, {
+    numConfirmations: width, momentumHeight: width, momentumTimestamp: width, momentumHash: '0'.repeat(64),
+  }) + String(width).length - 1;
+  assert.equal(bytes, 2886);
+  for (const limit of [1024, bytes - 1]) {
+    raw.journal.maxFileBytes = limit;
+    assert.throws(decode, { code: 'ISSUED_PROVIDER_JOURNAL_CAPACITY' });
+    assert.throws(() => capture({ ...input, providerProfile: canonicalJson(raw) }), { stage: 'PROVIDER_JOURNAL_CAPACITY' });
+  }
+  raw.journal.maxFileBytes = bytes;
+  assert.equal(decode().applicationMode, 'FRESH');
+  raw.funding.pendingObservationMode = 'ORIGINAL_RPC';
+  assert.equal(decode().applicationMode, 'FRESH');
+  // The public resource URL is stored with the original.
+  raw.transport.bind.port = 44430;
+  raw.transport.origin = 'https://127.0.0.1:44430';
+  raw.funding.resourceUrl = raw.transport.origin + '/funding';
+  assert.throws(decode, { code: 'ISSUED_PROVIDER_JOURNAL_CAPACITY' });
+  raw.journal.maxFileBytes++;
+  assert.equal(decode().applicationMode, 'FRESH');
+  // The inspectable V1 and V2 profiles cannot launch the V3 product.
+  raw.journal.maxFileBytes = 1024;
+  delete raw.executionSetup;
+  raw.providerBootstrapVersion = 2;
+  assert.equal(decode().applicationMode, 'FRESH');
+  raw.providerBootstrapVersion = 1;
+  delete raw.funding.pendingObservationMode;
+  assert.equal(decode().applicationMode, 'FRESH');
+});
+
+check('fresh-provider-requires-the-initial-journal-even-with-no-active-records', () => {
+  const { serialized } = createSettlementJournalInitialization(1, 1024);
+  const { schemaVersion, revision, records } = JSON.parse(serialized);
+  const loaded = { schemaVersion, revision, records: Object.values(records) };
+  assert.equal(requireInitialIssuedProviderJournal(loaded), undefined);
+  // load() deliberately omits tombstones. An empty record list on a
+  // later schema or revision does not prove an unused journal.
+  for (const changed of [
+    { schemaVersion: 2 }, { revision: 1 }, { schemaVersion: 2, revision: 3 },
+    { revision: -0 }, { records: [{}] }, { records: { length: 0 } },
+  ]) assert.throws(() => requireInitialIssuedProviderJournal({ ...loaded, ...changed }));
 });
 
 check('fresh-provider-bootstrap-checks-funding-and-lookup-limits-before-tls', async () => {
