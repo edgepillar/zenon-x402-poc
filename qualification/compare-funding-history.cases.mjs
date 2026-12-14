@@ -9,10 +9,10 @@ import { purchasedGrantRecoveryFixture } from './purchased-grant-recovery.fixtur
 
 const F = Object.freeze;
 
-function payerReceipt(originalPayment, status) {
+function payerReceipt(originalPayment, status, payer) {
   const token = decodeApiCreditFundingInspectionProfile(canonicalJson({
     fundingInspectionVersion: 1, originalPayment,
-    payerOptions: {
+    payerOptions: payer?.options ?? {
       databasePath: '/synthetic/funding/payer.sqlite', allowedRoot: '/synthetic/funding',
       custodyPolicy: { policyVersion: 1, maxRequests: 128,
         serviceResourceUrl: new URL(originalPayment.resourceUrl).origin + '/service-credit/v1/execute' },
@@ -23,7 +23,7 @@ function payerReceipt(originalPayment, status) {
     const present = status !== 'ABSENT';
     return runApiCreditFundingSnapshotInspection(F({
       profile, requireOpening: F(() => {}),
-      readSnapshot: F(() => F({
+      readSnapshot: payer?.readSnapshot ?? F(() => F({
         status, revision: present ? 3 : null, ambiguityLatched: status === 'OUTCOME_UNKNOWN',
         challengeHeader: present ? profile.challengeHeader : null, paymentHeader: present ? profile.paymentHeader : null,
         serializedCheckpoint: present ? profile.serializedCheckpoint : null, serviceRecordsAbsent: true,
@@ -37,7 +37,7 @@ function payerReceipt(originalPayment, status) {
 export async function fundingComparisonFrames(status = 'OUTCOME_UNKNOWN', options = {}) {
   const fixture = purchasedGrantRecoveryFixture(options);
   const profile = fixture.d.envelope;
-  const payer = payerReceipt(profile.originalPayment, status);
+  const payer = payerReceipt(profile.originalPayment, status, options.payer);
   const grant = await fixture.run();
   assert.equal(fixture.s.queries, 1);
   assert.equal(fixture.s.writes, 0);

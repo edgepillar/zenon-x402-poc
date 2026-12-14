@@ -1,6 +1,7 @@
 // Exercise both store implementations over in-memory database and file ports.
 // The grant, proof decision and transport remain declared. No native reopen.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { setTimeout } from 'node:timers';
@@ -18,6 +19,12 @@ import {
 import { decodeApiCreditRecoveryInspectionProfile } from '../src/api-credit-recovery-inspection-profile.js';
 import { compareFundingHistoryCases, fundingComparisonFrames } from './compare-funding-history.cases.mjs';
 import { compareServiceHistoryCases } from './compare-service-history.cases.mjs';
+import { purchasedGrantRecoveryData } from './purchased-grant-recovery.fixture.mjs';
+
+function expectedReceipt(executionId) {
+  const payload = canonicalJson({ domain: 'zenon-x402-execution-receipt-v1', executionId });
+  return 'sha256:' + createHash('sha256').update(payload).digest('hex');
+}
 
 async function retainHistory(fixture, lostResponse) {
   const { databasePath, allowedRoot, fundingResourceUrl, custodyPolicy } = fixture.raw.payerOptions;
@@ -52,10 +59,23 @@ function inspectHistory(fixture, profiles = fixture.profiles(), requireOpening =
 }
 
 async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
-  const { grantId, activationId, consumedUnits, heldUnits, availableUnits } = grant;
+  const { grantId } = grant;
+  const { databasePath, allowedRoot, custodyPolicy } = fixture.raw.payerOptions;
+  payer.trace.length = 0;
   const funding = await fundingComparisonFrames('BOUND', {
-    grant(g) { Object.assign(g, { grantId, activationId, consumedUnits, heldUnits, availableUnits }); },
+    data: purchasedGrantRecoveryData(fixture.purchase),
+    payer: {
+      options: { databasePath, allowedRoot, custodyPolicy },
+      readSnapshot: Object.freeze(({ databasePath, allowedRoot, custodyPolicy, fundingResourceUrl }) => {
+        const snapshot = payer.readFunding({ databasePath, allowedRoot, custodyPolicy, resourceUrl: fundingResourceUrl });
+        assert.equal(snapshot.serviceRecordsAbsent, false);
+        return snapshot;
+      }),
+    },
+    queryRead: s => Promise.resolve(fixture.model.readOriginalFundingGrant(s.ready.query.originalFunding)),
   });
+  assert.deepEqual(payer.trace.filter(Array.isArray), [['open', databasePath, true]]);
+  assert.equal(payer.trace.at(-1), 'close');
   assert.equal(JSON.parse(funding.split('\n')[0]).originalPayment.serializedCheckpoint, fixture.packet.serializedCheckpoint);
   // A separate paired inspection must reproduce the individual command's
   // selected result and retrieve every other result from the two stores.
@@ -73,6 +93,8 @@ async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
   assert.deepEqual(trace.filter(sql => !String(sql).startsWith('PRAGMA ')), [
     ['open', fixture.raw.backendOptions.databasePath], ...Array(201).fill(['BEGIN', 'COMMIT']).flat(), 'close',
   ]);
+  const codes = new Map(fixture.executionState.executions.map(row => [row.request.requestId, expectedReceipt(row.executionId)]));
+  assert.equal(new Set(codes.values()).size, 100);
   const requests = fixture.history.map((local, index) => {
     const { requestId } = local.original;
     const result = results[index];
@@ -86,6 +108,7 @@ async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
     assert.equal(result.mayStartPayment, false);
     assert.equal(result.maySignPayment, false);
     assert.equal(result.cachedResult.resultCode, local.responseObservation.resultCode);
+    assert.equal(result.cachedResult.resultCode, codes.get(requestId));
     assert.equal(result.responseJson, lost ? null : local.responseObservation.responseJson);
     return { requestId, resultCode: lost ? null : local.responseObservation.resultCode };
   });
@@ -95,7 +118,9 @@ async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
   assert.equal(history.cachedSuccesses, 100);
   assert.equal(history.localResponses, lastLost ? 99 : 100);
   assert.equal(history.cacheOnly, lastLost ? 1 : 0);
-  assert.equal(history.consumptionComparison, 'NOT_COMPARABLE');
+  assert.equal(report.localStatus, 'BOUND');
+  assert.equal(history.consumptionComparison, 'EQUAL_COUNTS');
+  assert.ok(history.observations.slice(0, 99).every(row => row.receiptMatch === 'MATCHED'));
   assert.equal(history.observations.at(-1).receiptMatch, lastLost ? 'NOT_SUPPLIED' : 'MATCHED');
   assert.equal(history.observations.at(-1).localReconciliationRequired, true);
   assert.equal(report.serviceDelivery, 'NOT_ESTABLISHED');
@@ -112,7 +137,8 @@ async function paired(scenario, requestCount) {
   const changedProvider = scenario === 'receipt revision changed';
   let payer;
   const fixture = await resultInspectionFixture({
-    fullGrant, requestCount,
+    fullGrant, requestCount, issued: fullGrant || scenario === 'wrong issued identity',
+    costUnits: scenario === 'two units' ? 2 : 1,
     selectLast: lastLost,
     missingResponse,
     editProvider({ activation }) {
@@ -132,12 +158,18 @@ async function paired(scenario, requestCount) {
           originalRequest: null, execution: null, cachedResult: null });
       }
       const selected = r.backendHandle.getOriginalRequestExecutionSnapshot(expected);
+      let execution = selected.execution;
+      if (r.backendReads === 2 && ['repeat identity', 'wrong issued identity'].includes(scenario)) {
+        const executionId = scenario === 'repeat identity' ? r.execution.executionId : 'sha256:' + 'f'.repeat(64);
+        assert.notEqual(execution.executionId, executionId);
+        execution = Object.freeze({ ...execution, executionId });
+      }
       if (changedProvider) row.envelope = storedEnvelope(r.model.exportState(), r.executionState, 8);
       if (changedPayer) payer.rows.original_response_observations.pop();
       return Object.freeze({
         ...receipt, originalRequest: selected.request,
         revision: scenario === 'new revision' && r.backendReads > 1 ? 8 : selected.revision,
-        execution: selected.execution, cachedResult: selected.request.cachedResult,
+        execution, cachedResult: selected.request.cachedResult,
       });
     },
     readFunding(r, grantId, paymentHash) {
@@ -338,6 +370,55 @@ await historyCase('history checks funding again and stops before the next origin
   assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [2, 2, 1]);
 });
 
+async function refusedCharge({ fixture, payer, trace, row, initial, before }, reads) {
+  await assert.rejects(inspectHistory(fixture), { stage: 'RECORDED_FUNDING' });
+  assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [reads, reads, 1]);
+  assert.equal(payer.trace.at(-1), 'close');
+  assert.equal(trace.at(-1), 'close');
+  assert.equal(row.envelope, initial);
+  assert.deepEqual(payer.rows, before.rows);
+}
+
+function changeBalance(fixture, adjust) {
+  const ports = fixture.recordedPorts;
+  fixture.recordedPorts = Object.freeze({ ...ports, readFunding: Object.freeze((...args) => {
+    const snapshot = ports.readFunding(...args);
+    const grant = Object.freeze({ ...snapshot.grant, ...adjust(fixture.fundingReads) });
+    return Object.freeze({ ...snapshot, grant });
+  }) });
+}
+
+await historyCase('history rejects a repeated execution across distinct originals', async () => {
+  await refusedCharge(await paired('repeat identity', 3), 2);
+});
+
+await historyCase('history binds each issued success to its own execution', async () => {
+  await refusedCharge(await paired('wrong issued identity', 3), 2);
+});
+
+await historyCase('history counts charged units and allows a subset of consumed credit', async () => {
+  const good = await paired('two units', 3);
+  const { fixture } = good;
+  assert.equal(fixture.model.getGrant(fixture.key.grantId).consumedUnits, 6);
+  assert.equal((await inspectHistory(fixture, fixture.profiles().slice(1))).length, 2);
+  // Three successes would fit by count. The second two-unit charge cannot fit.
+  const bad = await paired('two units', 3);
+  changeBalance(bad.fixture, () => ({ consumedUnits: 3, availableUnits: 97 }));
+  await refusedCharge(bad, 2);
+});
+
+await historyCase('history requires conserved balances at one provider revision', async () => {
+  for (const change of [{ availableUnits: 96 }, { heldUnits: -1, availableUnits: 98 },
+    { heldUnits: 0.5, availableUnits: 96.5 }, { consumedUnits: 0, availableUnits: 100 }]) {
+    const bad = await paired('matched', 3);
+    changeBalance(bad.fixture, () => change);
+    await refusedCharge(bad, 1);
+  }
+  const drift = await paired('matched', 3);
+  changeBalance(drift.fixture, n => n === 1 ? {} : { heldUnits: 1, availableUnits: 96 });
+  await refusedCharge(drift, 2);
+});
+
 await historyCase('history stops on expiry and rechecks ownership after both closes', async () => {
   for (const afterClose of [false, true]) {
     const { fixture } = await paired('matched', 3);
@@ -377,7 +458,7 @@ for (const scenario of ['matched', 'lost response', 'different amount', 'receipt
     assert.deepEqual(response.cachedResult, fixture.model.getRequest(fixture.key).cachedResult);
     if (lastLost) {
       assert.equal(fixture.key.requestId, 'item.99');
-      assert.equal(response.cachedResult.resultCode, 'api.item.99');
+      assert.equal(response.cachedResult.resultCode, expectedReceipt(fixture.execution.executionId));
     }
     assert.equal(response.status, 'CLIENT_RECONCILIATION_REQUIRED');
     assert.equal(response.localReconciliationRequired, true);
