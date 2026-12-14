@@ -10,6 +10,7 @@ import {
   createServiceCreditCustodiedRequestOwnerV5,
   createServiceCreditCustodiedRequestOwnerV6,
   createServiceCreditCustodiedHistoryOwnerV6,
+  createServiceCreditCustodiedPairedHistoryOwnerV6,
 } from './service-credit-custodied-request-owner.js';
 import {
   createServiceCreditHttpExecuteDispatch,
@@ -121,12 +122,17 @@ export function createServiceCreditCustodiedHttpClientV6(configuration) {
 }
 export function createServiceCreditCustodiedHistoryClientV6(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
-  return createClient(configuration, 6, true);
+  return createClient(configuration, 6, createServiceCreditCustodiedHistoryOwnerV6);
 }
-function createClient(configuration, version, inspectionOnly = false) {
+export function createServiceCreditCustodiedPairedHistoryClientV6(configuration) {
+  if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
+  return createClient(configuration, 6, createServiceCreditCustodiedPairedHistoryOwnerV6);
+}
+function createClient(configuration, version, historyOwner = null) {
+  const inspectionOnly = historyOwner !== null;
   const dispatchIntentEnabled = version >= 3;
   const responseObservationEnabled = version >= 5;
-  const createOwner = inspectionOnly ? createServiceCreditCustodiedHistoryOwnerV6 : OWNER_FACTORY[version];
+  const createOwner = historyOwner ?? OWNER_FACTORY[version];
   let config, policy, selectedKey, owner;
   try {
     config = exact(configuration, CONFIG_FIELDS);

@@ -903,13 +903,25 @@ moves a character across adjacent funding fields while preserving their
 concatenation. Both handle types roll back and refuse the next read.
 The counters exclude byte volumes and native throughput.
 
-The V6 client reads a request in three transactions. Two funding reads
-surround a single snapshot of the original, intent, response and grant
-quarantine. The client compares all three funding views even when the key
-is missing. A quarantined grant or previously observed funding ambiguity
-prevents the client from treating a missing key as a new request. The
-snapshot omits payment headers and checkpoint bytes. These checks do not
-provide atomicity across stores.
+The writable and standalone V6 clients read a request in three transactions.
+Two funding reads surround a snapshot of the original, intent, response and
+grant quarantine. The client compares all three funding views even on a miss.
+
+The paired V6 reader loads funding and the linked records together in one
+read-only transaction. The owner validates the full load against the
+snapshot's funding fields, then reads funding independently in a second
+transaction before returning either a record or a miss. Both reads check
+the opening owner epoch, checkpoint and all four custody tables. The backend
+recovery core still checks the independently pinned checkpoint and reads the
+local state on both sides of the provider query.
+
+The [paired memory cases](../qualification/api-credit-recorded-funding.behavior.mjs)
+count six startup scans and six scans per request. For 100 originals the
+total fell from 806 to 606 complete payer scans. This count covers a complete
+history, a missing final response and a batch of refused queries. It does
+not measure SQLite latency. A quarantined grant or previously observed funding
+ambiguity still prevents an ordinary miss. Returned service records omit payment
+headers and checkpoint bytes. The stores do not share an atomic transaction.
 
 The [funding continuity tests](../test/payer-v6-funding-continuity.test.mjs)
 exercise the payer store through in-memory rows. Each open V6 handle

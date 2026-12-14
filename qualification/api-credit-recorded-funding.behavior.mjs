@@ -59,6 +59,17 @@ function inspectHistory(fixture, profiles = fixture.profiles(), requireOpening =
   return runServiceCreditRecordedHistoryInspectionOwner({ profiles, ports: fixture.recordedPorts, requireOpening });
 }
 
+function checkPayerScans(trace) {
+  // Six startup scans, then two checkpoints and two pairs of reads per key.
+  const total = 6 + 100 * 6;
+  for (const entry of ['BEGIN', 'COMMIT', 'scan original_service_requests', 'scan original_dispatch_intents',
+    'scan original_custody_quarantines', 'scan original_response_observations']) {
+    assert.equal(trace.filter(value => value === entry).length, total, entry);
+  }
+  assert.equal(trace.includes('ROLLBACK'), false);
+  assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
+}
+
 async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
   const { grantId } = grant;
   const { databasePath, allowedRoot, custodyPolicy } = fixture.raw.payerOptions;
@@ -91,7 +102,7 @@ async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
   assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [101, 101, 2]);
   assert.deepEqual(payer.trace.filter(Array.isArray), [['open', fixture.raw.payerOptions.databasePath, true]]);
   assert.equal(payer.trace.filter(entry => entry === 'close').length, 1);
-  assert.equal(payer.trace.includes('BEGIN IMMEDIATE'), false);
+  checkPayerScans(payer.trace);
   // One initial provider snapshot, then one result and one funding read per item.
   assert.deepEqual(trace.filter(sql => !String(sql).startsWith('PRAGMA ')), [
     ['open', fixture.raw.backendOptions.databasePath], ...Array(201).fill(['BEGIN', 'COMMIT']).flat(), 'close',
@@ -149,7 +160,7 @@ async function paired(scenario, requestCount) {
       if (scenario === 'different amount') activation.amount = '6';
     },
     openLocal(manifest) {
-      return payer.clients.openServiceCreditCustodiedSqliteHistoryV6({
+      return payer.clients.openServiceCreditCustodiedSqlitePairedHistoryV6({
         databasePath: manifest.payerDatabasePath, allowedRoot: manifest.allowedRoot,
         fundingResourceUrl: manifest.fundingResourceUrl, custodyPolicy: manifest.custodyPolicy,
         selectedGrantId: manifest.selectedGrantId, deadlineMs: manifest.deadlineMs,
@@ -276,6 +287,7 @@ await historyCase('fixed history preserves all 100 admission refusals through a 
   assert.deepEqual(trace.filter(sql => !String(sql).startsWith('PRAGMA ')), [
     ['open', fixture.raw.backendOptions.databasePath], 'BEGIN', 'COMMIT', 'BEGIN', 'COMMIT', 'close',
   ]);
+  checkPayerScans(payer.trace);
   const single = await inspectServiceCreditCapturedRecordedResult(decodeApiCreditRecoveryInspectionProfile(first), fixture.guard);
   assert.deepEqual(single, results[0]);
   const { selection, payerOptions, backendOptions, requestKey, authorizationHeader } = JSON.parse(first);
