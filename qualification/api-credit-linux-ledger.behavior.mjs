@@ -6,6 +6,7 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
+import { settlementFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract, hydrateServiceCreditExecutionContract, prepareServiceCreditExecution,
   fenceServiceCreditExecution, completeServiceCreditExecution } from '../src/service-credit-execution-contract.js';
@@ -25,16 +26,17 @@ let saved = null;
 const hash = v => 'sha256:' + createHash('sha256').update(canonicalJson(v)).digest('hex');
 function envelope(state, revision = 303) { const v = { schemaVersion: 1, revision, state }; return { ...v, checksum: hash(v) }; }
 function check(id, run) { checks.push(F({ id, run })); }
-function bindGrant(input, model) {
+function bindGrant(input, activate) {
   const profile = JSON.parse(input.runProfile);
   const purchase = JSON.parse(profile.purchaseExpectationJson), commands = input.commands.trimEnd().split('\n').map(JSON.parse);
   const replies = input.runReplies.trimEnd().split('\n').map(JSON.parse), funding = JSON.parse(commands[1].input.originalGrantQueryProfile).originalFunding;
   const a = purchase.authorityProfile, offer = purchase.offer;
-  const grant = model.activateGrantFromTrustedRecord({ activationVersion: 2, evidenceVersion: 1, inclusionAuthorizationDigest: 'sha256:' + 'e'.repeat(64), authorityProfileId: a.profileId, authorityProfileVersion: a.profileVersion,
+  const activation = { activationVersion: 2, evidenceVersion: 1, inclusionAuthorizationDigest: 'sha256:' + 'e'.repeat(64), authorityProfileId: a.profileId, authorityProfileVersion: a.profileVersion,
     verifierVersion: a.verifierVersion, authorityRecordDigest: a.recordDigest, fundingPolicyId: offer.fundingPolicyId, fundingPolicyVersion: offer.fundingPolicyVersion,
-    sourceSettlementId: 'acceptance.synthetic', ...funding, providerId: offer.providerId, serviceId: offer.serviceId, resourceId: offer.resourceId,
+    sourceSettlementId: settlementFixture(a, funding.transactionId), ...funding, providerId: offer.providerId, serviceId: offer.serviceId, resourceId: offer.resourceId,
     resourceBinding: offer.resourceBinding, totalUnits: purchase.terms.totalUnits, expiresAt: purchase.terms.expiresAt,
-    scheme: 'exact', paymentFlow: 'upfront', payer: funding.holderId, evidenceState: 'MOMENTUM_INCLUDED', confirmationPolicy: a.confirmationPolicy });
+    scheme: 'exact', paymentFlow: 'upfront', payer: funding.holderId, evidenceState: 'MOMENTUM_INCLUDED', confirmationPolicy: a.confirmationPolicy };
+  const grant = activate(activation, a, offer);
   commands[3].input.selectedGrantId = grant.grantId;
   for (let i = 4; i < 105; i++) {
     const c = commands[i], request = { ...JSON.parse(c.input.originalRequestJson), grantId: grant.grantId };
@@ -53,12 +55,16 @@ function bindGrant(input, model) {
   return { commands, replies };
 }
 
-async function fixture() {
-  if (saved === null) {
+async function fixture(change) {
+  let sample = change ? null : saved;
+  if (sample === null) {
     const input = await createApiCreditLinuxAcceptanceDataFixture();
     const model = new InMemoryServiceCreditModel({ now: () => 2_000_000_000_000, deriveCost: () => 1 });
-    model.registerOffer(JSON.parse(JSON.parse(input.runProfile).purchaseExpectationJson).offer);
-    const { commands, replies } = bindGrant(input, model);
+    const { commands, replies } = bindGrant(input, (activation, profile, offer) => {
+      change?.(activation, profile, offer);
+      model.registerOffer(offer);
+      return model.activateGrantFromTrustedRecord(activation);
+    });
     const { input: selection, provider } = await createApiCreditLinuxProviderDataFixture();
     const { expectedExecution } = ledgerProbe({ version: 1, maximumOpenMs: 8000, selection });
     const { policy } = provider.executionSetup;
@@ -76,10 +82,11 @@ async function fixture() {
       const commitment = 'sha256:' + createHash('sha256').update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(cachedResult)).digest('hex');
       execution = completeServiceCreditExecution({ state: fenced.state, executionId: fenced.execution.executionId, resultCommitment: commitment, wallClockNowMs: i * 10 + 2 }).state;
     }
-    saved = F({ input: F(input), expectedExecution, before: canonicalJson(envelope(model.exportState())), execution: canonicalJson({ revision: 303, executionState: execution }) });
+    sample = F({ input: F(input), expectedExecution, before: canonicalJson(envelope(model.exportState())), execution: canonicalJson({ revision: 303, executionState: execution }) });
+    if (!change) saved = sample;
   }
-  const input = { ...saved.input };
-  return { input, token: select(input), expectedExecution: saved.expectedExecution, before: saved.before, execution: saved.execution, after: saved.before };
+  const input = { ...sample.input };
+  return { ...sample, input, token: select(input), after: sample.before };
 }
 function mutated(text, change) { const v = JSON.parse(text); change(v); if (v.state) v.checksum = hash({ schemaVersion: v.schemaVersion, revision: v.revision, state: v.state }); return canonicalJson(v); }
 async function refused(change) { const r = await fixture(); change(r); assert.throws(() => verify(r.token, r.before, r.execution, r.after, r.expectedExecution), /API_CREDIT_LINUX_LEDGER_ACCEPTANCE/); }
@@ -288,7 +295,7 @@ async function freshLedger() {
       const text = canonicalJson(initial[key]);
       assert.deepEqual(pins[key], { bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
     }
-    const bound = bindGrant(input, store);
+    const bound = bindGrant(input, activation => store.activateGrantFromTrustedRecord(activation));
     const payerOptions = JSON.parse(input.runProfile).configuration.storeOptions;
     let payer;
     const { expectedExecution } = ledgerProbe({ version: 1, maximumOpenMs: 8000, selection: { ...selection, ...input } });
@@ -325,8 +332,9 @@ async function freshLedger() {
     assert.ok(row.envelope === storedEnvelope(ledger.state, execution.executionState, execution.revision));
     const final = samples.at(-1);
     assert.equal(final.originals, 100);
-    // Ordered hash of all 303 full envelopes with LF separators from f2c5f0e4.
-    assert.equal(history.digest('hex'), '84edbd3617c49c2582084be36e0c59b2a2a5a1a1355677eef9be14ff61c8169f');
+    // All 303 envelopes with LF separators, using the independent settlement
+    // fixture. Each replacement is separately reconstructed by the memory port.
+    assert.equal(history.digest('hex'), '745749068bb0c5160e141f4e7225ef21c70e62c40b35060077b0f1ea4816f0ef');
     assert.equal(final.writes, ledger.revision);
     assert.equal(final.envelopeBytes, Buffer.byteLength(row.envelope));
     assert.equal(final.cumulativeBytes, cumulativeBytes);
@@ -409,6 +417,41 @@ async function checkReceiptHistory() {
     { stage: 'REQUEST_EXECUTION_BINDING' });
   return r.samples;
 }
+// Rebuild the grant, transcript, 100 successful executions and checksums around
+// the changed activation. The independently selected purchase stays untouched.
+async function refuseForeignActivation(change, stage = 'FUNDING_AUTHORITY') {
+  const r = await fixture(change);
+  const p = ports(r);
+  assert.throws(() => verify(r.token, r.before, r.execution, r.after, r.expectedExecution), { stage });
+  assert.throws(() => read(r.token, p.value), { stage });
+  assert.deepEqual(p.trace, ['snapshot', 'close']);
+  assert.throws(() => readPayer(r.token, F(() => assert.fail('unexpected payer read'))), { stage: 'PAYER_HISTORY' });
+}
+check('ledger refuses a settlement for a different transaction after 100 successes', async () => {
+  await refuseForeignActivation((activation, profile) => {
+    const foreign = 'zenontx:' + 'f'.repeat(64);
+    assert.notEqual(activation.transactionId, foreign);
+    activation.sourceSettlementId = settlementFixture(profile, foreign);
+  });
+});
+check('ledger refuses another authority even with a matching settlement and grant', async () => {
+  await refuseForeignActivation((activation, profile) => {
+    activation.authorityProfileVersion++;
+    activation.sourceSettlementId = settlementFixture({ ...profile, profileVersion: activation.authorityProfileVersion }, activation.transactionId);
+  });
+});
+check('ledger requires the selected verifier and confirmation policy for the same settlement', async () => {
+  await refuseForeignActivation(activation => { activation.verifierVersion++; });
+  await refuseForeignActivation(activation => { activation.confirmationPolicy.minimumConfirmations++; });
+});
+check('ledger refuses a substituted resource binding shared by the offer and activation', async () => {
+  await refuseForeignActivation((activation, _profile, offer) => {
+    const foreign = 'sha256:' + 'f'.repeat(64);
+    assert.notEqual(offer.resourceBinding, foreign);
+    activation.resourceBinding = foreign;
+    offer.resourceBinding = foreign;
+  }, 'GRANT_PURCHASE');
+});
 check('deferred receipts must match the real product and both durable request histories', checkReceiptHistory);
 
 check('payer-history-matches-all-100-selected-originals-after-provider-close', async () => {
