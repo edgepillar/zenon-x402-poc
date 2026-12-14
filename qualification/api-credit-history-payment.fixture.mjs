@@ -1,5 +1,5 @@
 // Count only the inspection owner's calls. The payer and provider keep
-// their normal memory ports and all four functions run their real code.
+// their normal memory ports and all five functions run their real code.
 import { registerHooks } from 'node:module';
 
 const owner = new URL('../src/service-credit-recovery-inspection-owner.js?history-payment', import.meta.url);
@@ -8,6 +8,7 @@ const calls = new Map([
   ['./x402-wire.js', 'decodeB64Json'],
   ['./service-credit-original-request-custody-contract.js', 'captureOriginalServiceDispatchIntent'],
   ['./service-credit-zenon-funding-evidence.js', 'deriveZenonFundingObserverTarget'],
+  ['./service-credit-model.js', 'assertServiceCreditGrantSnapshot'],
 ]);
 const modules = [...calls].map(([path, name]) => {
   const url = JSON.stringify(new URL(path, owner).href);

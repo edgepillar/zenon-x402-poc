@@ -15,7 +15,7 @@ import { encodeOriginalPaymentCheckpoint, restoreOriginalPaymentCheckpoint } fro
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { decodeB64Json } from './x402-wire.js';
-import { SERVICE_CREDIT_ACTIVATION_VERSION } from './service-credit-model.js';
+import { assertServiceCreditGrantSnapshot, SERVICE_CREDIT_ACTIVATION_VERSION } from './service-credit-model.js';
 import {
   ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode, matchesIssuedReceiptRequest,
 } from './service-credit-execution-receipt.js';
@@ -215,6 +215,9 @@ function requireRecordedFunding(snapshot, observed, manifest, payment, first) {
   if (first && first.resourceUrl !== resourceUrl) fail('RECORDED_FUNDING');
   requireSameFundingRecord(grant, first?.grant);
   requireSameFundingRecord(offer, first?.offer);
+  // The payment target omits settlement and inclusion evidence. Rebuild
+  // both IDs on the first hit, then require that exact frozen record above.
+  if (!first) assertServiceCreditGrantSnapshot(grant);
   const a = data(grant, 'activation');
   const { payload, paymentHash } = payment, tx = payload.transaction;
   const target = first?.target ?? recordedTarget(grant, a, offer, resourceUrl, payment);
