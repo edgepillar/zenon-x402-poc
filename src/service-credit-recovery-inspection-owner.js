@@ -201,9 +201,10 @@ function requireRecordedFunding(snapshot, observed, manifest, payment) {
       || tx.data !== Buffer.from(payload.intentDigest, 'hex').toString('base64')) fail('RECORDED_FUNDING');
 }
 
-// Keep the charge witnesses inside this inspection. A selection can omit
-// other successful requests, so its cost is a lower bound on consumption.
-function historyChargeCheck() {
+// A single result and a history must agree on the charge for each hit,
+// including cache-only observations. A selection can omit other successes,
+// so its cost is a lower bound on consumption.
+function recordedChargeCheck() {
   const executions = new Set();
   let balance = null, charged = 0;
   return (snapshot, observed, result) => {
@@ -317,7 +318,7 @@ async function runInspection(configuration, recorded, history = null) {
   function requireOpening() {
     requireServiceCreditRecoveryOpeningReceipt(c.requireOpening(), frame.stage, retainOpeningReceipt);
   }
-  const checkCharge = history === null ? null : historyChargeCheck();
+  const checkCharge = recorded ? recordedChargeCheck() : null;
   let historyRevision = null, payment = null;
   function checkHistoryRevision(observed) {
     const backend = data(observed, 'backend');
@@ -369,7 +370,7 @@ async function runInspection(configuration, recorded, history = null) {
         fail(frame.stage);
       }
       requireRecordedFunding(snapshot, observed, item.manifest, payment);
-      if (checkCharge) checkCharge(snapshot, observed, result);
+      checkCharge(snapshot, observed, result);
       requireOpening();
     }
     return result;

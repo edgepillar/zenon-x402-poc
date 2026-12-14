@@ -100,6 +100,14 @@ a clean result. If the inspector detects a new inconsistency, it reports
 `PERSISTENCE_UNKNOWN` with `writeAttempted=false`. Opening the writable
 client with a pending dispatch continues to latch grant quarantine.
 
+Single-result and batch inspections check the charge before returning a
+cache hit. For example, a two-unit request can be one of several requests
+that consumed six units. A grant reporting only one consumed unit cannot
+cover it. Available, held and consumed units must also add up to the grant
+total. For `execution-receipt-unit-v1`, the owner checks the request shape,
+one-unit cost and receipt derived from the selected execution ID even
+when the local response is absent.
+
 An inconsistent record can fail inspection entirely. A failed query supplies
 no result. Inspection leaves the grant counters unchanged and grants no
 authority for payment or service dispatch. See the [operator contract](API_CREDIT_OPERATOR_CLI.md#recorded-execution-identity-binding)

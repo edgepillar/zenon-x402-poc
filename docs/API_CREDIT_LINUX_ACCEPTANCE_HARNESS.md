@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 47 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 54 |
+| Paired payer and provider history | 58 |
 | Buyer response provenance | 61 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1184,6 +1184,14 @@ Nine [service history comparisons](API_CREDIT_FUNDING_INSPECTION.md#compare-serv
 exercise a selection of up to 100 requests against the original purchase,
 grant balances and individual inspection results. These cases use declared
 outputs, including an issued one-unit profile and unequal snapshot counts.
+
+The [single-result cases](../qualification/api-credit-single-recovery-charge.cases.mjs)
+exercise the same charge checks as the batch reader. A selected two-unit
+charge fits six consumed units but cannot fit one. The owner also refuses
+a cache-only hit when the grant counters do not add up. Substituting the
+execution ID of another request on the same grant withholds the output
+both with and without a local response. The mismatches are introduced
+between reads on memory ports. These cases do not modify stored records.
 
 The seven service cases run both stores over memory ports. The suite writes originals, intents and any
 observed responses through the V6 payer store before opening the read-only
