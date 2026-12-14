@@ -34,12 +34,14 @@ const backend = {
     sameProcessObservationOnly: true, currentAuthority: 'NOT_ESTABLISHED', authority: 'NONE' },
 };
 
-function declaredClient({ version, result, respond }, seen) {
+function declaredClient({ version, operation, result, respond }, seen) {
   function observe() { seen.operations++; return respond ? respond() : Promise.resolve(Object.freeze(result)); }
   function unexpected() { assert.fail('unexpected operation'); }
   return Object.freeze({
     prepareOriginalFunding: unexpected, commitOriginalFunding: unexpected, submitOriginalFunding: observe,
-    handoffToService: unexpected, submitOriginal: unexpected, restoreOriginalPayment: unexpected,
+    handoffToService: unexpected, restoreOriginalPayment: unexpected,
+    submitOriginal: operation === 'submitService' ? observe : unexpected,
+    replayOriginal: operation === 'replayService' ? observe : unexpected,
     readOriginalRecoveryState: observe, readOriginalBackendRecoveryState: observe,
     inspect: () => Object.freeze({ [version]: 1, phase: 'OBSERVED', lifecycle: seen.clientStops ? 'CLOSED' : 'OPEN',
       held: false, publicOperationActive: false }),
@@ -186,6 +188,79 @@ test('a lost BOUND reply does not turn the observed funding status into UNKNOWN'
   assert.equal(report.outputOutcomeUnknown, true);
   assert.equal(report.fundingOutcomeUnknown, false);
   assert.equal(report.exitCode, 3);
+});
+
+const serviceCall = {
+  ...funding, operation: 'submitService',
+  input: { grantId: 'grant.one', requestId: 'item.one', originalRequestJson: '{}',
+    originalBodyBase64: '', serviceResourceUrl: 'https://example.invalid/execute', authorizationHeader: 'declared' },
+  result: { apiCreditServiceResultVersion: 1, grantId: 'grant.one', requestId: 'item.one',
+    responseJson: '{"ok":true,"resultCode":"ok"}', resultCode: 'ok', source: 'LOCAL_RECORDED_RESPONSE',
+    replayed: false, newDispatchRequested: true, serviceDelivery: 'NOT_ESTABLISHED', authority: 'NONE' },
+};
+
+for (const [operation, stage] of [['submitService', 'SUBMISSION'], ['replayService', 'HISTORY_READ']]) {
+  const replayed = operation === 'replayService';
+  const result = Object.freeze({ ...serviceCall.result, replayed, newDispatchRequested: !replayed });
+  test(operation + ' stays unresolved after a close interrupts the client', async () => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const { session, run, seen } = exchange({ ...serviceCall, operation,
+      respond() { entered.resolve(); return release.promise; } }, () => assert.fail('late write'));
+    await entered.promise;
+    const stop = session.close();
+    const interrupted = session.inspect();
+    release.resolve(result);
+    await assert.rejects(stop);
+    const report = await run;
+    assert.equal(interrupted.serviceUncertainty, stage);
+    assert.equal(report.serviceUncertainty, stage);
+    assert.equal(report.status, 'OUTCOME_UNKNOWN');
+    assert.equal(report.outputOutcomeUnknown, true);
+    assert.equal(report.fundingOutcomeUnknown, false);
+    assert.equal(report.recoveryOutcomeUnknown, false);
+    assert.equal(session.retainedResult().operation, operation);
+    assert.equal(session.retainedResult().writeCallbackCompleted, false);
+    assert.equal(session.inspect().serviceUncertainty, stage);
+    assert.equal(await runBuyerOriginalCommandHost(session), report);
+    assert.deepEqual([seen.operations, seen.writes, seen.clientStops, seen.channelStops], [1, 0, 1, 1]);
+  });
+
+  test(operation + ' separates a lost write from a missing client result', async () => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const { session, run, seen } = exchange({ ...serviceCall, operation, result },
+      () => { entered.resolve(); return release.promise; });
+    await entered.promise;
+    const before = session.inspect();
+    const stop = session.close();
+    release.resolve();
+    await assert.rejects(stop);
+    const report = await run;
+    assert.equal(Object.hasOwn(before, 'serviceUncertainty'), false);
+    assert.equal(report.serviceUncertainty, 'RESULT_WRITE');
+    assert.equal(report.outputOutcomeUnknown, true);
+    assert.equal(report.localWriteCallbackCompleted, false);
+    assert.equal(report.exitCode, 3);
+    assert.equal(session.retainedResult().line, seen.line);
+    assert.deepEqual([seen.operations, seen.writes], [1, 1]);
+  });
+}
+
+test('a missing service reply stays unresolved after the host returns and a late client settles', async () => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const { session, run, seen } = exchange({ ...serviceCall, limits: { closeWaitMs: 20 },
+    respond() { entered.resolve(); return release.promise; } }, () => assert.fail('late write'));
+  await entered.promise;
+  await assert.rejects(session.close());
+  const report = await run;
+  release.resolve(Object.freeze(serviceCall.result));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(report.status, 'CLOSE_UNKNOWN');
+  assert.equal(report.serviceUncertainty, 'SUBMISSION');
+  assert.equal(report.retainedResult, false);
+  assert.equal(session.inspect().serviceUncertainty, 'SUBMISSION');
+  assert.equal(session.retainedResult().writeCallbackCompleted, false);
+  assert.equal(await runBuyerOriginalCommandHost(session), report);
+  assert.deepEqual([seen.operations, seen.writes, seen.clientStops, seen.channelStops], [1, 0, 1, 1]);
 });
 
 async function queuedFunding(result, writeError, nextOperation = 'submitFunding') {

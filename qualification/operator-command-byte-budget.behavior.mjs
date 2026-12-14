@@ -458,6 +458,7 @@ async function serviceBoundary({ issued = true, nonDp = false, maxOutputBytes = 
   assert.deepEqual([h.counts.funding, h.counts.grants, r.submissions, r.reserves, r.begins, r.completes], [1, 1, spent, spent, spent, spent]);
   assert.equal(last.line, canonicalJson(h.replies.at(-1)) + '\n');
   const sizes = h.replies.map(v => Buffer.byteLength(canonicalJson(v)) + 1);
+  assert.equal(Object.hasOwn(outcome, 'serviceUncertainty'), false);
   assert.equal(submissions, spent);
   assert.equal(lookups, outcome.status === 'CLOSED' ? 1 : 0);
   return { status: outcome.status, view, last, spent, reads: r.reads, replies: sizes.length,
@@ -556,6 +557,9 @@ async function repeatService(mode) {
   const lookup = ['repeat', 'fresh', 'changed-receipt', 'gap', 'wrong-header'].includes(mode);
   assert.deepEqual(calls, lookup ? ['submit', 'history'] : ['submit']);
   assert.equal(r.reads, lookup && mode !== 'wrong-header' ? 3 : 2);
+  const expected = mode === 'void' ? 'SUBMISSION' : lookup && mode !== 'repeat' ? 'HISTORY_READ' : undefined;
+  assert.equal(outcome.serviceUncertainty, expected);
+  assert.equal(owner.inspect().serviceUncertainty, expected);
   if (mode === 'repeat') {
    assert.equal(outcome.status, 'CLOSED');
    assert.equal(h.replies.length, 6);
@@ -582,6 +586,89 @@ check('operator-repeat-with-lost-history-never-returns-the-earlier-reply', () =>
 check('operator-repeat-refuses-a-fresh-dispatch-receipt', () => repeatService('fresh'));
 check('operator-explicit-replay-refuses-a-different-recorded-result', () => repeatService('changed-receipt'));
 check('operator-void-service-result-stops-the-next-command', () => repeatService('void'));
+
+// Drop one reply after a completed memory transaction or history read. The
+// prior successful write is still available, but cannot resolve that loss.
+async function serviceLoss(stage) {
+ const r = recordedResultFixture(), h = r.h;
+ let report, history = 0;
+ const client = F({ ...r.root,
+  submitOriginal: F(async input => {
+   const value = await r.root.submitOriginal(input);
+   if (stage === 'SUBMISSION' && input.requestId === 'second') throw Error('declared loss');
+   return value;
+  }),
+  replayOriginal: F(async input => {
+   history++;
+   await r.root.replayOriginal(input);
+   throw Error('declared history loss');
+  }),
+ });
+ const operator = operators.declaredOperator({
+  openSession(o) {
+   const limits = o.selectedLimits;
+   o.selection.release();
+   h.owner = o.session = session({ client, channel: channel({ input: h.input, output: h.output, limits }), limits });
+   return Promise.resolve(h.owner);
+  },
+  async host() {
+   report = await h.startFunding(() => {
+    if (stage === 'RESULT_WRITE') {
+     h.onWrite = (reply, done) => done(reply.id === 'two' ? Error('declared write loss') : undefined);
+    }
+    const submit = (id, name) => ({ version: 1, id, operation: 'submitService', input: r.request(name) });
+    h.send(submit('one', 'first'), submit('two', stage === 'HISTORY_READ' ? 'first' : 'second'),
+     submit('queued', 'third'), { version: 1, id: 'end', operation: 'close', input: {} });
+   });
+   return report;
+  },
+ });
+ try {
+  const result = await operator.start();
+  const count = stage === 'HISTORY_READ' ? 1 : 2;
+  assert.deepEqual([h.counts.funding, h.counts.grants, r.submissions, r.reserves, r.begins, r.completes, history],
+   [1, 1, count, count, count, count, 2 - count]);
+  assert.equal(r.records.size, count);
+  assert.equal(h.model.getGrant(h.grant.grantId).consumedUnits, count);
+  assert.equal(h.owner.inspect().admittedOperations, 6);
+  assert.equal(h.owner.retainedResult().id, stage === 'RESULT_WRITE' ? 'two' : 'one');
+  assert.equal(report.localWriteCallbackCompleted, stage !== 'RESULT_WRITE');
+  assert.equal(report.outputOutcomeUnknown, true);
+  assert.equal(report.fundingOutcomeUnknown, false);
+  assert.equal(result.status, 'CLOSE_UNKNOWN');
+  assert.equal(result.automaticRetry, false);
+  for (const view of [h.owner.inspect(), report, result]) {
+   assert.equal(view.serviceUncertainty, stage);
+   assert.equal(view.authority, 'NONE');
+   assert.equal(view.serviceDelivery, 'NOT_ESTABLISHED');
+   assert.doesNotMatch(JSON.stringify(view), /declared .*loss|grant_|api\.first|api\.second|authorizationHeader/);
+  }
+ } finally { await r.cleanup(); }
+}
+check('operator-lost-submit-after-commit-keeps-the-earlier-reply-separate', () => serviceLoss('SUBMISSION'));
+check('operator-lost-repeat-submit-reports-a-history-read', () => serviceLoss('HISTORY_READ'));
+check('operator-lost-result-write-preserves-the-new-service-record', () => serviceLoss('RESULT_WRITE'));
+
+check('operator-withholds-unsupported-or-contradictory-service-failure-details', async () => {
+ let reads = 0;
+ const unknown = { buyerOriginalCommandHostResultVersion: 1, mode: 'FUNDING_API_CREDIT',
+  status: 'OUTCOME_UNKNOWN', exitCode: 3, sessionHeld: true, outputOutcomeUnknown: true };
+ for (const host of [
+  F({ ...unknown, serviceUncertainty: 'private detail' }),
+  F({ ...unknown, get serviceUncertainty() { reads++; return 'SUBMISSION'; } }),
+  F({ ...unknown, serviceUncertainty: 'RESULT_WRITE', outputOutcomeUnknown: false }),
+  F({ ...unknown, serviceUncertainty: 'HISTORY_READ', status: 'CLOSED', exitCode: 0,
+   sessionLifecycle: 'CLOSED', sessionHeld: false, ownersClosedObserved: true,
+   outputOutcomeUnknown: false, fundingOutcomeUnknown: false, recoveryOutcomeUnknown: false }),
+ ]) {
+  const operator = operators.declaredOperator({ host: async () => host });
+  const result = await operator.start();
+  assert.equal(result.status, 'CLOSE_UNKNOWN');
+  assert.equal(Object.hasOwn(result, 'serviceUncertainty'), false);
+  assert.equal(operator.calls.host, 1);
+ }
+ assert.equal(reads, 0);
+});
 
 export const operatorCommandByteBudgetDataCases=F(checks.map(c=>F(c)));
 if(typeof process.argv[1]==='string'&&fileURLToPath(import.meta.url)===process.argv[1]){

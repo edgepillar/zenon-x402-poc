@@ -35,7 +35,7 @@ RECOVERY = {
     "test/service-credit-execution-preparation-transaction.test.mjs": 9,
     "test/zenon-funding-intake-official-read.test.mjs": 21,
     "test/original-funding-spending-inspection-transaction.test.mjs": 36,
-    "test/buyer-command-outcome.test.mjs": 21,
+    "test/buyer-command-outcome.test.mjs": 26,
     "test/service-credit-execution-preparation-owner.test.mjs": 18,
     "test/funding-spv-commitment-expectations.test.js": 71,
     "test/durable-integration-reporter.test.mjs": 7,
@@ -51,7 +51,7 @@ SUITES = {
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (48, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
-    "operator-channel": (49, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
+    "operator-channel": (53, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (13, "G1_BUYER_PURCHASE_WINDOW_DATA"),
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
@@ -96,6 +96,10 @@ REQUIRED = {
         )),
     },
     "operator-channel": {
+        "operator-lost-submit-after-commit-keeps-the-earlier-reply-separate",
+        "operator-lost-repeat-submit-reports-a-history-read",
+        "operator-lost-result-write-preserves-the-new-service-record",
+        "operator-withholds-unsupported-or-contradictory-service-failure-details",
         "operator-repeat-after-100-debits-checks-the-reply-budget-before-history",
         "operator-repeat-submit-uses-history-with-the-new-command-id",
         "operator-repeat-refuses-a-missing-or-aliased-history-method",
