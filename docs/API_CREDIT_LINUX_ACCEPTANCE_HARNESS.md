@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 46 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
-| Paired payer and provider history | 38 |
+| Paired payer and provider history | 42 |
 | Buyer response provenance | 40 |
 | Budget | 44 |
 | Signer history | 37 |
@@ -1118,8 +1118,21 @@ through one new read-only payer and one new read-only provider over memory
 ports. The selected result must also match the earlier single query. The
 provider trace contains one opening snapshot, 100 original reads and 100
 funding reads. Every result in the comparison comes from this inspection.
-Both stores remain unchanged. The fixture uses its own cost policy so
-consumption remains `NOT_COMPARABLE`.
+Both stores remain unchanged.
+
+Both full grants use `execution-receipt-unit-v1` from the purchase onward.
+The execution contract supplies a distinct ID for each of the 100 requests.
+The test independently derives all 100 expected receipts. It reads the
+funding checkpoint from the populated V6 store and queries the reconstructed
+provider model for the purchased grant. Both comparisons report
+`EQUAL_COUNTS` with 100 consumed units, zero held and zero available.
+The missing response still has no buyer receipt to compare. This count
+does not establish delivery or an atomic snapshot across stores.
+
+Four charge checks cover repeated execution IDs, a mismatched issued
+receipt, multi-unit costs and inconsistent balances. A partial selection
+can account for fewer units than the grant has consumed. The owner refuses
+the entire selection if a later charge exceeds the recorded consumption.
 
 Six additional checks cover selection before opening, order and absence,
 a provider revision change, a later funding mismatch, expiry and uncertain

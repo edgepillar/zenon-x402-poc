@@ -17,9 +17,10 @@ const F=Object.freeze,NOW=2_000_000_000_000;
 const EMPTY='sha256:'+createHash('sha256').update('').digest('hex');
 const responseDigest=(domain,text)=>'sha256:'+createHash('sha256').update(domain).update('\0').update(text,'utf8').digest('hex');
 export function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};}
-export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=128,wrapDeclaredApplication=null,wrapDeclaredReadState=null,nonDp=false,providerHistory=null}={}){
+export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=128,wrapDeclaredApplication=null,wrapDeclaredReadState=null,
+ nonDp=false,providerHistory=null,purchase,executeRequest,costUnits}={}){
  let h,s;
- h=commands.fixture({nonDp,providerHistory,createLifecycle(c){
+ h=commands.fixture({nonDp,providerHistory,purchase,costUnits,createLifecycle(c){
   s={current:true,revoked:false,closed:false,held:false,currentCalls:0,reads:0,submissions:0,reserves:0,begins:0,completes:0,records:new Map(),onRead,onSubmit};
   const owner=F({backend:c.spending.backend,assertCurrent:F(()=>{s.currentCalls++;if(!s.current||s.revoked){s.held=true;throw Error('declared owner unavailable');}}),
    inspect:F(()=>F({spendingFileOwnerVersion:1,lifecycle:s.held?'HELD':s.closed?'CLOSED':s.revoked?'REVOKED':'OPEN',held:s.held,busy:false,
@@ -32,13 +33,14 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
    s.reserves++;const reserved=h.model.reserveRequest(request);assert.equal(reserved.replayed,false);
    s.begins++;assert.equal(h.model.beginExecution(key).executionAuthorized,true);h.counts.executions++;
    if(s.onSubmit)await s.onSubmit(input);
-   h.model.completeExecution({...key,cachedResult:{statusCode:200,contentType:'application/json',resultCode:'api.'+input.requestId}});s.completes++;
-   s.records.set(input.requestId,s.recordForPayment(input,h.f.candidate.accountBlock.hash));
+   const resultCode=executeRequest?executeRequest(reserved.request):'api.'+input.requestId;
+   h.model.completeExecution({...key,cachedResult:{statusCode:200,contentType:'application/json',resultCode}});s.completes++;
+   s.records.set(input.requestId,s.recordForPayment(input,h.f.candidate.accountBlock.hash,{},resultCode));
    return undefined;
   })});
   // Build a complete declared history without entering the ledger a second time.
-  s.recordForPayment=(input,paymentHash,dispatch={})=>{
-   const responseJson=JSON.stringify({ok:true,resultCode:'api.'+input.requestId});
+  s.recordForPayment=(input,paymentHash,dispatch={},resultCode='api.'+input.requestId)=>{
+   const responseJson=JSON.stringify({ok:true,resultCode});
    const original=captureOriginalServiceRequestCustody({originalRequestJson:input.originalRequestJson,originalBodyBase64:'',serviceResourceUrl:input.serviceResourceUrl},
     {fundingResourceUrl:c.fundingResourceUrl,paymentHash,network:h.policy.network});
    const funding=F({revision:3,status:'BOUND',ambiguityLatched:false,fundingResourceUrl:c.fundingResourceUrl,paymentHash:original.paymentHash,network:original.network});
@@ -54,7 +56,7 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
     custodyPolicy,
     originalDigest:responseDigest('zenon-x402:response-observation-original-v1',serializeOriginalServiceRequestCustody(original)),
     dispatchIntentDigest:responseDigest('zenon-x402:response-observation-intent-v1',serializeOriginalServiceDispatchIntent(dispatchIntent)),
-    responseJson,resultCode:'api.'+input.requestId,authority:'NONE',mayStartPayment:false,maySignPayment:false,mayDispatchService:false,deliveryConfirmed:false,serviceDelivery:'NOT_ESTABLISHED'};
+    responseJson,resultCode,authority:'NONE',mayStartPayment:false,maySignPayment:false,mayDispatchService:false,deliveryConfirmed:false,serviceDelivery:'NOT_ESTABLISHED'};
    const responseObservation=F({...responseCore,checksum:responseDigest('zenon-x402:original-response-observation-v1',canonicalJson(responseCore))});
    return F({original,funding,dispatchIntent,responseObservation,
     uncertainty:F({custody:false,submission:false,undrained:false,declaredFundingAmbiguitySeen:false}),

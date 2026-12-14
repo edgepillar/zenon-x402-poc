@@ -154,6 +154,15 @@ All reported provider revisions must agree. A refusal without a snapshot
 does not establish a revision. A `CLOSED` or `UNAVAILABLE` reader
 invalidates the whole inspection, including on the last request.
 
+Each cache hit must identify a distinct execution. The grant's available,
+held and consumed units must add up to its total and stay consistent across
+hits. The sum of the selected charges may be lower than recorded consumption
+when other requests are omitted. It can never exceed that consumption.
+For `execution-receipt-unit-v1` the owner also checks the request shape,
+one-unit charge and receipt derived from the execution ID. These checks
+use the private store records before close. The output omits execution
+IDs and balances, so comparing detached result lines cannot repeat them.
+
 Only after payer close, provider close and a final guard check can the
 caller receive the frozen array of individual inspection outputs. A failed
 read, funding mismatch, expired guard or uncertain close withholds every

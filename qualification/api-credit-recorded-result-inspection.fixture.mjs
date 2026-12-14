@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
+import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
+import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract, prepareServiceCreditExecution, fenceServiceCreditExecution,
  completeServiceCreditExecution } from '../src/service-credit-execution-contract.js';
@@ -40,14 +42,12 @@ export function providerHistory(purchase, packet) {
 }
 // Build one completed execution per retained request. A full grant must
 // also be readable as a complete provider ledger, including the other 99.
-function executionHistory(model, key) {
+function executionHistory(capacity, issued) {
   const policy = F({ policyId: 'inspection.execution.fixture', policyVersion: 1, maxDurationMs: 100 });
-  const requests = model.exportState().requests;
   let state = createServiceCreditExecutionContract({
-    ledgerId: 'inspection.execution.fixture', policy, capacity: requests.length,
+    ledgerId: 'inspection.execution.fixture', policy, capacity,
   });
-  let selected;
-  for (const row of requests) {
+  function execute(row) {
     const request = {};
     for (const name of ['modelVersion', 'grantId', 'requestId', 'requestDigest', 'method', 'routeId',
       'canonicalBodyDigest', 'selectedContentType', 'maxCostUnits', 'costUnits']) request[name] = row[name];
@@ -58,39 +58,49 @@ function executionHistory(model, key) {
     const fenced = fenceServiceCreditExecution({
       state: prepared.state, executionId, wallClockNowMs: 1,
     }).fenceTransitionCandidate;
+    const resultCode = issued ? issuedExecutionReceiptCode(executionId) : 'api.' + row.requestId;
     const resultCommitment = 'sha256:' + createHash('sha256')
-      .update('zenon-x402:service-credit-sqlite-result-v1\0').update(canonicalJson(row.cachedResult)).digest('hex');
+      .update('zenon-x402:service-credit-sqlite-result-v1\0')
+      .update(canonicalJson({ statusCode: 200, contentType: 'application/json', resultCode })).digest('hex');
     const completed = completeServiceCreditExecution({
       state: fenced.state, executionId, resultCommitment, wallClockNowMs: 2,
     });
     assert.equal(completed.winner, 'SUCCEEDED');
-    if (row.grantId === key.grantId && row.requestId === key.requestId) selected = completed.execution;
     state = completed.state;
+    return resultCode;
   }
-  assert.ok(selected);
-  return { execution: selected, executionState: state };
+  function select(key) {
+    const execution = state.executions.find(({ request }) =>
+      request.grantId === key.grantId && request.requestId === key.requestId);
+    assert.ok(execution);
+    return { execution, executionState: state };
+  }
+  return { execute, select };
 }
 
 export async function resultInspectionFixture(options={}){
- const setup=recordedResultFixture({requestBudget:100,providerHistory(purchase,packet){
+ const count=options.fullGrant?100:options.requestCount??1;
+ const costUnits=options.costUnits??1;
+ const purchase=purchaseExpectationFixture(options.issued ? p=>{p.offer.costPolicyId=ISSUED_RECEIPT_COST_POLICY;} : null);
+ const executions=executionHistory(count,options.issued);
+ const setup=recordedResultFixture({requestBudget:100,purchase,costUnits,executeRequest:executions.execute,providerHistory(purchase,packet){
   const history=providerHistory(purchase,packet);
   if(options.editProvider)options.editProvider(history);
   return history;
  }});
  await setup.start();
- let input=setup.request();
+ let input=setup.request('request.1',{maxCostUnits:costUnits});
  const inputs=new Map([[input.requestId,input]]);
  await setup.root.submitOriginal(input);
- const count=options.fullGrant?100:options.requestCount??1;
  for(let i=1;i<count;i++){
-  const next=setup.request('item.'+i);
+  const next=setup.request('item.'+i,{maxCostUnits:costUnits});
   inputs.set(next.requestId,next);
   await setup.root.submitOriginal(next);
   if(options.selectLast)input=next;
  }
  const packet=setup.h.packet,key=F({grantId:input.grantId,requestId:input.requestId});
  const saved=options.dispatch
-  ? setup.recordForPayment(input,packet.expectedPins.binding.paymentHash,options.dispatch)
+  ? setup.recordForPayment(input,packet.expectedPins.binding.paymentHash,options.dispatch,setup.records.get(input.requestId).responseObservation.resultCode)
   : setup.records.get(input.requestId);
  const model=InMemoryServiceCreditModel.fromState({now:()=>NOW,deriveCost:()=>{throw Error('inspection cannot price');}},JSON.parse(JSON.stringify(setup.h.model.exportState())));
  const originalCounts=F({...setup.h.counts});await setup.cleanup();
@@ -103,7 +113,7 @@ export async function resultInspectionFixture(options={}){
  const r={raw,text:canonicalJson(raw),input,key,packet,model,originalCounts,local,backendHandle:{},trace:[],localClosed:false,readerClosed:false,
   epochCurrent:true,backendClosed:false,payerCloseCalls:0,backendCloseCalls:0,backendReads:0,localReads:0,checkpointReads:0,ownerReads:0,now:0n,timers:[],writes:[],channelClosed:false,channelCloses:0};
  const checkpoint=restoreOriginalPaymentCheckpoint(packet.serializedCheckpoint,packet.expectedPins);
- Object.assign(r, executionHistory(model, key));
+ Object.assign(r, executions.select(key), { purchase });
  r.history = Array.from(setup.records.values());
  r.profiles = () => Array.from(inputs.values(), original => canonicalJson({
   ...raw, requestKey: { grantId: original.grantId, requestId: original.requestId },

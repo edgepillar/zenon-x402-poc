@@ -16,6 +16,9 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { decodeB64Json } from './x402-wire.js';
 import { SERVICE_CREDIT_ACTIVATION_VERSION } from './service-credit-model.js';
+import {
+  ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode, matchesIssuedReceiptRequest,
+} from './service-credit-execution-receipt.js';
 import { deriveZenonFundingObserverTarget } from './service-credit-zenon-funding-evidence.js';
 import {
   captureOriginalServiceDispatchIntent,
@@ -186,6 +189,38 @@ function requireRecordedFunding(snapshot, observed, manifest, checkpoint) {
       || tx.data !== Buffer.from(payload.intentDigest, 'hex').toString('base64')) fail('RECORDED_FUNDING');
 }
 
+// Keep the charge witnesses inside this inspection. A selection can omit
+// other successful requests, so its cost is a lower bound on consumption.
+function historyChargeCheck() {
+  const executions = new Set();
+  let balance = null, charged = 0;
+  return (snapshot, observed, result) => {
+    const grant = data(snapshot, 'grant'), policy = data(data(snapshot, 'offer'), 'costPolicyId');
+    const total = data(grant, 'totalUnits'), consumed = data(grant, 'consumedUnits');
+    const held = data(grant, 'heldUnits'), available = data(grant, 'availableUnits');
+    if (![total, consumed, held, available].every(n => Number.isSafeInteger(n) && n >= 0)
+        || consumed > total || held > total - consumed || total - consumed - held !== available) fail('RECORDED_FUNDING');
+    if (balance === null) balance = { policy, total, consumed, held, available };
+    else if (policy !== balance.policy || total !== balance.total || consumed !== balance.consumed
+        || held !== balance.held || available !== balance.available) fail('RECORDED_FUNDING');
+
+    const execution = data(data(observed, 'backend'), 'execution'), id = data(execution, 'executionId');
+    const request = data(execution, 'request'), cost = data(request, 'costUnits');
+    if (typeof id !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(id) || executions.has(id)
+        || !Number.isSafeInteger(cost) || cost <= 0 || cost > consumed - charged) fail('RECORDED_FUNDING');
+    if (policy === ISSUED_RECEIPT_COST_POLICY) {
+      const original = {};
+      for (const key of ['modelVersion', 'method', 'routeId', 'canonicalBodyDigest', 'selectedContentType']) {
+        original[key] = data(request, key);
+      }
+      if (cost !== 1 || !matchesIssuedReceiptRequest(original)
+          || result.cachedResult.resultCode !== issuedExecutionReceiptCode(id)) fail('RECORDED_FUNDING');
+    }
+    executions.add(id);
+    charged += cost;
+  };
+}
+
 /** Fixed native ports own the real existing stores. DATA controls declare
  * them. An unreturned/unknown payer may already hold a borrowed backend reader:
  * only a returned payer's void stop AND fresh RELEASED view permit backend stop.
@@ -268,6 +303,7 @@ async function runInspection(configuration, recorded, history = null) {
   function requireOpening() {
     requireServiceCreditRecoveryOpeningReceipt(c.requireOpening(), frame.stage, retainOpeningReceipt);
   }
+  const checkCharge = history === null ? null : historyChargeCheck();
   let historyRevision = null;
   function checkHistoryRevision(observed) {
     const backend = data(observed, 'backend');
@@ -317,6 +353,7 @@ async function runInspection(configuration, recorded, history = null) {
         fail(frame.stage);
       }
       requireRecordedFunding(snapshot, observed, item.manifest, checkpoint);
+      if (checkCharge) checkCharge(snapshot, observed, result);
       requireOpening();
     }
     return result;

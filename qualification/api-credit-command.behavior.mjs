@@ -46,8 +46,8 @@ function ledgerRequest(input) {
 function service(grantId, id = 'request.1', body = '') { return { grantId, requestId: id,
   originalRequestJson: '{"method":"POST","url":"https://service.example.test/api"}', originalBodyBase64: body,
   serviceResourceUrl: 'https://service.example.test/api', authorizationHeader: 'Bearer declared-test-proof' }; }
-function fixture({ pending = false, onWrite = null, createLifecycle = join, nonDp = false, providerHistory = null } = {}) {
-  const purchase = purchaseExpectationFixture();
+function fixture({ pending = false, onWrite = null, createLifecycle = join, nonDp = false, providerHistory = null,
+  purchase = purchaseExpectationFixture(), costUnits = 1 } = {}) {
   const f = { ...retainedOriginalInputFixture({ resourceUrl: purchase.resourceUrl, paymentRequired: purchase.paymentRequired }),
     purchaseExpectationJson: purchase.purchaseExpectationJson };
   if (nonDp) f.input.plannerContext.readInput.policy = { policyVersion: 1, maxFusedPlasma: 30000, maxMomentumAdvances: 2 };
@@ -62,7 +62,7 @@ function fixture({ pending = false, onWrite = null, createLifecycle = join, nonD
     assert.equal(account, policy.accountId); if (raw !== expected) return null; raw = next; return next;
   } });
   const history = providerHistory?.(purchase, packet);
-  const model = new InMemoryServiceCreditModel({ now: () => NOW, deriveCost: () => 1 });
+  const model = new InMemoryServiceCreditModel({ now: () => NOW, deriveCost: () => costUnits });
   model.registerOffer(history ? history.offer : offer());
   const h = { f, packet, counts, model, policy, backend, raw: () => raw, grant: null, replies: [], onWrite, input: new PassThrough() };
   const signed = F({ hash: f.candidate.accountBlock.hash, signature: f.candidate.accountBlock.signature, publicKey: f.candidate.accountBlock.publicKey });
