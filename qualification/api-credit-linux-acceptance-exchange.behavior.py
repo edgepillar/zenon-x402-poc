@@ -46,6 +46,25 @@ def buyer_transcript_data(template):
     }
 
 
+def service_refusal_fixture(scope, preflight):
+    pin, encode = scope["pin"], scope["canonical_line"]
+    kinds = ["FOREIGN_GRANT", "CHANGED_REQUEST_ID", "CHANGED_COST_CEILING"]
+    cases = [dict(kind=k, requestPin=pin(b"request-" + k.encode()),
+                  authorizationPin=pin(b"header-" + k.encode())) for k in kinds]
+    inputs = dict(preflight["inputPins"])
+    del inputs["offerRefusalProfile"]
+    selection = dict(providerSelectionDigest=preflight["providerSelectionDigest"], inputPins=inputs, cases=cases)
+    digest = pin(encode(selection)[:-1])["sha256"]
+    preflight.update(negativeSelectionDigest=digest, negativeRequestKinds=kinds)
+    return dict(version=6, status="SERVICE_NEGATIVE_REPLIES_MATCHED", selectionDigest=digest,
+                negativeRequests=3, observations=[dict(case, statusCode=401, bodyPin=pin(b'{"error":"unauthorized"}'))
+                                                  for case in cases],
+                authority="NONE", mayDispatchFunding=False, additionalGrant=False, mayRetry=False,
+                physicalRelease="NOT_ESTABLISHED", negativeServiceAcceptance="NOT_ESTABLISHED",
+                changedOfferAcceptance="NOT_ESTABLISHED", differentPaymentIdentityAcceptance="NOT_ESTABLISHED",
+                G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED")
+
+
 def history_fixture(scope, checkpoint=None):
     encode, marker = scope["canonical_line"], scope["EXECUTION_RECEIPT_TEMPLATE"].decode()
     selection = dict(selectedGrantId="selected.grant", originalPayment=checkpoint or {})
@@ -2416,6 +2435,57 @@ class ExchangeTests(unittest.TestCase):
                                  (1010000, 0, "LEDGER_BEFORE", "refusal-grant"),
                                  (1010000, 0, "LEDGER_BEFORE", "refusal-pending")])
 
+    def test_service_refusals_bind_requests_and_authorizations_to_the_preflight_selection(self):
+        scope = self.harness.__globals__
+        pin, encode, read = scope["pin"], scope["canonical_line"], scope["read_service_refusals"]
+        inputs = {k: pin(k.encode()) for k in scope["CAPS"] if k not in ("observerPreparation", "rpcFixture")}
+        preflight = dict(inputPins=inputs, providerSelectionDigest="f" * 64)
+        result = service_refusal_fixture(scope, preflight)
+        raw = encode(result)
+        self.assertEqual(read(raw, preflight), result)
+        for name in ("negativeProfile", "commands", "providerActivation"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                read(raw, dict(preflight, inputPins={**inputs, name: pin(b"other")}))
+        with self.assertRaises(ValueError):
+            read(raw, dict(preflight, providerSelectionDigest="b" * 64))
+        for key in ("requestPin", "authorizationPin", "bodyPin"):
+            for replacement in (None, pin(b"different"), dict(bytes=True, sha256="d" * 64)):
+                changed = json.loads(raw)
+                changed["observations"][1][key] = replacement
+                with self.subTest(key=key, value=replacement), self.assertRaises(ValueError):
+                    read(encode(changed), preflight)
+        changed = json.loads(raw)
+        first, _, third = changed["observations"]
+        first["authorizationPin"], third["authorizationPin"] = third["authorizationPin"], first["authorizationPin"]
+        with self.assertRaises(ValueError):
+            read(encode(changed), preflight)
+
+    def test_service_refusals_require_one_complete_record_without_added_claims(self):
+        scope = self.harness.__globals__
+        pin, encode, read = scope["pin"], scope["canonical_line"], scope["read_service_refusals"]
+        inputs = {k: pin(k.encode()) for k in scope["CAPS"] if k not in ("observerPreparation", "rpcFixture")}
+        preflight = dict(inputPins=inputs, providerSelectionDigest="a" * 64)
+        result = service_refusal_fixture(scope, preflight)
+        raw = encode(result)
+        for malformed in (raw[:-1], raw + b"\n", raw + raw, raw[:-1] + b"\r\n",
+                          raw.replace(b'"statusCode":401', b'"statusCode":403,"statusCode":401', 1),
+                          raw.replace(b'"statusCode":401', b'"statusCode":401.0', 1),
+                          raw.replace(b'"mayRetry":false', b'"mayRetry":0'),
+                          raw.replace(b'"bodyPin":', b'"extra":1,"bodyPin":', 1)):
+            with self.assertRaises(ValueError):
+                read(malformed, preflight)
+        for key in ("negativeServiceAcceptance", "changedOfferAcceptance", "differentPaymentIdentityAcceptance",
+                    "G1Acceptance", "G2Acceptance"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                read(encode({**result, key: "PASS"}), preflight)
+        del result["G1Acceptance"]
+        with self.assertRaises(ValueError):
+            read(encode(result), preflight)
+
+    def test_service_refusal_mismatch_stops_before_ledger_and_recovery(self):
+        self.exercise_candidate([(1010000, 0, "PREFLIGHT", "bad-refusal-order"),
+                                 (1010000, 0, "SERVICE_REFUSALS", "wrong-authorization")])
+
     def exercise_candidate(self, cases):
         events = self.STARTUP_EVENTS
         scope = runpy.run_path(str(HARNESS))
@@ -2444,7 +2514,7 @@ class ExchangeTests(unittest.TestCase):
                 retained = drift in ("retained", "bad-receipt", "observer-delay", "retained-complete")
                 complete = drift in ("complete", "retained-complete", "late-ledger", "changed-payer-after-close",
                                      "usage-unavailable", "usage-no-baseline", "usage-regressed",
-                                     "journal-size-change", "changed-service-after-close")
+                                     "journal-size-change", "changed-service-after-close", "wrong-authorization")
                 argv[1] = scope["SPV_MODE"] if retained else "--execute-candidate"
                 if retained:
                     fixture_window["maximumInitialAgeSeconds"] = 5
@@ -2480,7 +2550,6 @@ class ExchangeTests(unittest.TestCase):
                     "commandFrames": 106, "runReplyFrames": 105, "afterBuyerReply": 2,
                     "receiptCodesDeferred": True, "originalGrantQueryProofVerified": True,
                     "serviceProofsVerified": 100, "distinctRequests": 100, "minimumProviderStateBytes": 1,
-                    "negativeSelectionDigest": digest, "negativeRequestKinds": ["one", "two", "three"],
                     "ledgerSelectionDigest": digest, "budgetSelectionDigest": digest,
                     "signerSelectionDigest": digest, "providerSelectionDigest": digest,
                     "expectedGrantQueryRecordSha256": digest, "expectedSignerHistoryDigest": digest,
@@ -2490,6 +2559,11 @@ class ExchangeTests(unittest.TestCase):
                     "offerRefusalProfilePin": pin(rejected),
                     "offerRefusalMarkerPin": pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"),
                 }
+                negative = service_refusal_fixture(scope, receipt)
+                if drift == "bad-refusal-order":
+                    receipt["negativeRequestKinds"].reverse()
+                if drift == "wrong-authorization":
+                    negative["observations"][1]["authorizationPin"] = negative["observations"][0]["authorizationPin"]
                 if drift == "journal-overflow":
                     receipt["rpcSelection"]["minimumProviderJournalBytes"] += 1
                 elif drift == "journal-missing":
@@ -2648,11 +2722,7 @@ class ExchangeTests(unittest.TestCase):
                                 officialPhase="PENDING" if drift == "refusal-pending" else "SETTLED",
                                 atomicSnapshot=True, storeCloseReturned=True, authority="NONE")))
                     if path.name == "service-negatives.stdout.private.json":
-                        return encode(dict(version=6, status="SERVICE_NEGATIVE_REPLIES_MATCHED",
-                                           selectionDigest=digest, negativeRequests=3, authority="NONE",
-                                           mayDispatchFunding=False, additionalGrant=False, mayRetry=False,
-                                           physicalRelease="NOT_ESTABLISHED", observations=[
-                                               dict(kind=k, statusCode=401) for k in receipt["negativeRequestKinds"]]))
+                        return encode(negative)
                     if path.name == "payer-setup.stdout.private.json":
                         return encode(dict(payerSetupVersion=1, status="EMPTY_V6_CREATED",
                                            runProfileSha256=pin(data["runProfile"])["sha256"],
@@ -2815,7 +2885,7 @@ class ExchangeTests(unittest.TestCase):
                         else:
                             self.assertIsInstance(diagnostic, scope["LateFundingReply"])
                             self.assertEqual(diagnostic.expires_at, expires_at)
-                    self.assertEqual(samples, [False, True] if complete else [])
+                    self.assertEqual(samples, [False, True] if complete and drift != "wrong-authorization" else [])
                     self.assertEqual(len(live_reads), 6 if complete else {
                         "live-payer": 4, "live-service": 4, "aliased-service": 2,
                     }.get(drift, 0))
@@ -2841,6 +2911,11 @@ class ExchangeTests(unittest.TestCase):
                                 self.assertNotIn("recoveryFileBytes", result)
                                 self.assertEqual(result["buyerClose"], "UNKNOWN")
                                 self.assertEqual(result["G1Acceptance"], "NOT_ESTABLISHED")
+                    elif drift == "wrong-authorization":
+                        self.assertEqual(trace[-1], "run")
+                        self.assertEqual(buyer_credentials, [bytearray(32)])
+                        provider.close.assert_not_called()
+                        rpc.finish.assert_not_called()
                     elif drift in ("changed-payer-after-close", "changed-service-after-close",
                                    "live-payer", "live-service", "aliased-service"):
                         self.assertEqual(trace[-1], "run")
@@ -2851,6 +2926,7 @@ class ExchangeTests(unittest.TestCase):
                         if expected_stage == "RESULT":
                             result = saved["result.private.json"]
                             optional = 3_015_625 if retained else 0
+                            self.assertEqual(result["serviceNegativeObservation"], negative)
                             self.assertEqual(result["version"], 34 if retained else 33)
                             startup = {name: dict(total=15625, pinCheck=15625)
                                        for name in ("offerRefusal", "payerSetup", "journalSetup", "buyerAdmission")}

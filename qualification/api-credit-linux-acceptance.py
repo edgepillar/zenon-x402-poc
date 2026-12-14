@@ -123,6 +123,7 @@ ELF_RUNTIME_TARGETS = {
 EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
 PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation")
+SERVICE_REFUSAL_KINDS = ["FOREIGN_GRANT", "CHANGED_REQUEST_ID", "CHANGED_COST_CEILING"]
 OBSERVER_INPUT = ("providerProfile", "providerActivation", "observerPreparation")
 
 
@@ -776,6 +777,36 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
 
 def reject_json_constant(_value):
     raise ValueError("Non-JSON numeric constant")
+
+
+def read_service_refusals(raw, preflight):
+    # V6 commits to the three ordered request and authorization pins. Use the
+    # already checked input pins, excluding the separate V7 public offer test.
+    require(raw.endswith(b"\n") and raw.count(b"\n") == 1 and b"\r" not in raw)
+    result = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members,
+                        parse_constant=reject_json_constant)
+    require(type(result) is dict and type(result.get("observations")) is list
+            and len(result["observations"]) == len(SERVICE_REFUSAL_KINDS))
+    cases = []
+    for kind, row in zip(SERVICE_REFUSAL_KINDS, result["observations"]):
+        require(type(row) is dict)
+        require_pin(row.get("requestPin"), 1, 4096)
+        require_pin(row.get("authorizationPin"), 1, 1024)
+        cases.append(dict(kind=kind, requestPin=row["requestPin"], authorizationPin=row["authorizationPin"]))
+    selection = dict(providerSelectionDigest=preflight["providerSelectionDigest"], cases=cases,
+                     inputPins={k: preflight["inputPins"][k] for k in (*PROVIDER_INPUT, "negativeProfile")})
+    digest = pin(canonical_line(selection)[:-1])["sha256"]
+    require(digest == preflight["negativeSelectionDigest"])
+    body = pin(b'{"error":"unauthorized"}')
+    expected = dict(version=6, status="SERVICE_NEGATIVE_REPLIES_MATCHED", selectionDigest=digest,
+                    negativeRequests=3, observations=[dict(case, statusCode=401, bodyPin=body) for case in cases],
+                    authority="NONE", mayDispatchFunding=False, additionalGrant=False, mayRetry=False,
+                    physicalRelease="NOT_ESTABLISHED", negativeServiceAcceptance="NOT_ESTABLISHED",
+                    changedOfferAcceptance="NOT_ESTABLISHED", differentPaymentIdentityAcceptance="NOT_ESTABLISHED",
+                    G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED")
+    # Compare complete records including JSON number and boolean types.
+    require(canonical_line(result) == canonical_line(expected))
+    return result
 
 
 def require_history_record(record, version_field, fields):
@@ -2350,6 +2381,10 @@ def main(mark_stage=lambda _stage: None):
     for key in ("ledgerSelectionDigest", "budgetSelectionDigest", "signerSelectionDigest", "providerSelectionDigest",
                 "expectedGrantQueryRecordSha256", "expectedSignerHistoryDigest"):
         require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
+    if not refusal:
+        require(preflight.get("negativeRequestKinds") == SERVICE_REFUSAL_KINDS
+                and type(preflight.get("negativeSelectionDigest")) is str
+                and re.fullmatch(r"[a-f0-9]{64}", preflight["negativeSelectionDigest"]) is not None)
     original = json.loads(commands[3])["input"]["originalPayment"]
     original_pins = original["expectedPins"]
     ledger_expectation = dict(totalUnits=terms["totalUnits"], amount=terms["requirement"]["amount"],
@@ -2527,14 +2562,8 @@ def main(mark_stage=lambda _stage: None):
             rpc.require_running()
             bounded_stage(node, repo, outdir, probes["service-negatives"], deadline, environment,
                           "service-negatives", peer=provider)
-            negative = json.loads(checked(outdir / "service-negatives.stdout.private.json", 4096, True))
-            require(negative["version"] == 6 and negative["status"] == "SERVICE_NEGATIVE_REPLIES_MATCHED"
-                    and negative["selectionDigest"] == preflight["negativeSelectionDigest"] and negative["negativeRequests"] == 3
-                    and [row["kind"] for row in negative["observations"]] == preflight["negativeRequestKinds"]
-                    and all(row["statusCode"] == 401 for row in negative["observations"])
-                    and negative["authority"] == "NONE" and negative["mayDispatchFunding"] is False
-                    and negative["additionalGrant"] is False and negative["mayRetry"] is False
-                    and negative["physicalRelease"] == "NOT_ESTABLISHED")
+            negative = read_service_refusals(
+                checked(outdir / "service-negatives.stdout.private.json", 4096, True), preflight)
             finish_phase("serviceRefusals", time.monotonic())
         mark_stage("PROVIDER_RPC_CLOSE")
         if refusal:
