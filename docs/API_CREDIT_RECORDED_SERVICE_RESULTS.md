@@ -112,10 +112,21 @@ identifiers, response bodies and result codes.
 
 ### Inspect several originals for one grant
 
-The [history owner](../src/service-credit-recovery-inspection-owner.js)
-exports `runServiceCreditRecordedHistoryInspectionOwner`. This JavaScript
-entry takes `profiles`, `ports` and `requireOpening`. The existing
-`--recorded-result-fd` command still selects one original.
+Use the [fixed reader](../src/service-credit-recovery-inspect-cli.js)
+from JavaScript when both stores are stopped and the current process owns
+their read-only inspection. The existing `--recorded-result-fd` command
+still selects one original.
+
+```js
+import { inspectServiceCreditRecordedHistory } from './src/service-credit-recovery-inspect-cli.js';
+
+const results = await inspectServiceCreditRecordedHistory(profiles, requireOpening);
+```
+
+Supply a frozen synchronous `requireOpening` function. It must return
+`undefined` while the caller still owns the inspection and its deadline
+remains open. It must throw on expiry or loss of ownership. The guard
+cannot interrupt an in-progress store call.
 
 Provide an ordered array of 1 to 100 canonical V1 recovery profile strings.
 Each uses the single inspection's 65,536-byte limit. The owner captures
@@ -124,13 +135,24 @@ original payment, exact checkpoint and pins, challenge, store paths, limits
 and policy. Request IDs must be distinct. Supply each original's own proof.
 Keep these profiles private. The owner does not create proofs.
 
-Use the same trusted read-only store ports and synchronous opening guard as
-for a single recorded result. The owner opens one provider and one payer.
+The fixed reader captures the list before loading the store modules. It uses
+the same read-only provider and V6 payer as a single recorded result. There
+is no caller-selected transport or pricing function. The lower-level
+[history owner](../src/service-credit-recovery-inspection-owner.js)
+accepts trusted store ports for component tests.
+
+The provider reader shares the HTTP admission limit of 64 starts per
+1,000 ms. For 65 to 100 selections, allow at least one extra second
+in the original deadline. The owner waits a full window after position
+64, even if some originals were missing. It retains both handles and
+checks the guard before and after waiting. It never repeats a query.
+
 For each entry it checks the checkpoint around the exact query. A missing
 local original skips that provider lookup and occupies its own position in
 the list. Each cache hit must pass the dispatch and funding checks again.
 All reported provider revisions must agree. A refusal without a snapshot
-does not establish a revision.
+does not establish a revision. A `CLOSED` or `UNAVAILABLE` reader
+invalidates the whole inspection, including on the last request.
 
 Only after payer close, provider close and a final guard check can the
 caller receive the frozen array of individual inspection outputs. A failed
@@ -140,8 +162,10 @@ result. These reads do not provide a common transaction across stores,
 confirm delivery or authorize another submission.
 
 The [paired tests](../qualification/api-credit-recorded-funding.behavior.mjs)
-use the two store implementations on memory ports. They declare proof
-decisions and do not establish physical reopen or a fresh Linux process.
+use the two store implementations on memory ports. The fixed entry exercises
+the admission limit with malformed inputs that stop before proof verification.
+Successful reads use declared proof decisions. These tests do not establish
+physical reopen or a fresh Linux process.
 
 ### Which execution produced the receipt?
 
