@@ -65,7 +65,7 @@ async function fixture() {
         responseJson: JSON.stringify({ ok: true, resultCode: 'api.' + requestId }), resultCode: 'api.' + requestId,
         replayed: false, newDispatchRequested: true, source: 'LOCAL_RECORDED_RESPONSE', authority: 'NONE', serviceDelivery: 'NOT_ESTABLISHED' });
     }
-    commands.push(command('replay', 'submitService', commands[4].input), command('close', 'close'));
+    commands.push(command('replay', 'replayService', commands[4].input), command('close', 'close'));
     results.push({ ...results[4], replayed: true, newDispatchRequested: false });
     const recovered = await r.run();
     original = F({ runProfile: canonicalJson(profile), commands: commands.map(c => encodeBuyerApiCreditCommand(c)).join(''),
@@ -129,6 +129,8 @@ check('prepares the clean receipt transcript without changing any original reque
   }
   assert.deepEqual(commands[104].input, commands[4].input);
   assert.notEqual(commands[104].id, commands[4].id);
+  assert.equal(commands[104].operation, 'replayService');
+  assert.equal(replies[104].operation, 'replayService');
   assert.equal(replies[104].result.newDispatchRequested, false);
   assert.equal(replies[104].result.replayed, true);
   assert.equal(commands[105].operation, 'close');
@@ -207,6 +209,13 @@ check('modified-grant-and-proof-identities-refuse', async () => {
 });
 check('a-first-call-marked-replayed-cannot-hide-absent-dispatch-observation', async () => {
   await refused(f => { f.runReplies = editRows(f.runReplies, 4, r => { r.result.replayed = true; r.result.newDispatchRequested = false; }); });
+});
+check('linux-replay-refuses-a-dispatch-capable-command-even-with-a-cache-reply', async () => {
+  await refused(f => {
+    for (const key of ['commands', 'runReplies']) {
+      f[key] = editRows(f[key], 104, row => { row.operation = 'submitService'; });
+    }
+  });
 });
 check('the-exact-replay-cannot-claim-another-dispatch', async () => {
   await refused(f => { f.runReplies = editRows(f.runReplies, 104, r => { r.result.replayed = false; r.result.newDispatchRequested = true; }); });

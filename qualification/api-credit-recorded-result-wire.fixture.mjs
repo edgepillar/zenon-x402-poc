@@ -34,7 +34,7 @@ export function recordedResultWireFixture({ corruptAt = null, corruptReply = nul
     try {
       const line = Buffer.from(chunk).toString('utf8'), reply = JSON.parse(line);
       h.replies.push(reply);
-      if (reply.operation === 'submitService') {
+      if (reply.operation === 'submitService' || reply.operation === 'replayService') {
         state.rawReplies.push(line);
         const observed = state.rawReplies.length === corruptAt ? corruptReply(line) : line;
         // Decode the actual complete line, never reconstructed JSON. One

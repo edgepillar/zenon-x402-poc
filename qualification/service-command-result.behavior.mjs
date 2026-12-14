@@ -65,7 +65,9 @@ check('command-result-original-reply-cannot-be-rebound-to-the-replay-command',()
 });
 check('command-result-explicit-replay-cannot-report-a-new-dispatch-even-before-the-first-reply', () => {
  const r = fixture(), again = replay(r.command, 'repeat');
- const line = encode(again.command, r.result, 262144);
+ assert.throws(() => encode(again.command, r.result, 262144));
+ assert.throws(() => encode(again.command, undefined, 262144));
+ const line = edit(r, v => { v.id = again.command.id; v.operation = 'replayService'; });
  assert.throws(() => decode(again, line), /API_CREDIT_SERVICE_COMMAND/);
  assert.deepEqual(decode(r.command, r.line), r.result);
 });
@@ -113,7 +115,7 @@ check('command-result-one-funding-100-product-replies-and-exact-replay-preserve-
    if(i===0){first=c;firstResult=decoded;}
   }
   const before=JSON.stringify(r.h.model.exportState()),payment=r.h.raw(),again=replay(first,'command.replay');
-  const result=await r.root.submitOriginal(again.command.input),decoded=decode(again,encode(again.command,result,262144));
+  const result=await r.root.replayOriginal(again.command.input),decoded=decode(again,encode(again.command,result,262144));
   assert.equal(decoded.responseJson,firstResult.responseJson);assert.equal(decoded.replayed,true);assert.equal(decoded.newDispatchRequested,false);
   assert.equal(JSON.stringify(r.h.model.exportState()),before);assert.equal(r.h.raw(),payment);
   assert.deepEqual([r.h.counts.funding,r.h.counts.grants,r.submissions,r.reserves,r.begins,r.completes],[1,1,100,100,100,100]);

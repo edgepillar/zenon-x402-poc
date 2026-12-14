@@ -18,7 +18,7 @@ function fields(value, names) {
   return result;
 }
 function command(input, id, maxLineBytes, history = null) {
-  const value = F({ version: 1, id, operation: 'submitService', input });
+  const value = F({ version: 1, id, operation: history === null ? 'submitService' : 'replayService', input });
   const line = encodeBuyerApiCreditCommand(value, maxLineBytes);
   const captured = F({ apiCreditServiceCommandVersion: 1, command: value, line });
   // Keep one bounded response per original, shared even with replays prepared
@@ -47,7 +47,7 @@ export function captureApiCreditServiceCommand(options) {
   } catch { fail(); }
 }
 
-/** Explicit original replay changes only the command-channel correlation ID.
+/** Explicit replay selects the history-only operation with a new command ID.
  * The exact frozen original input and byte budget remain the same. This grants
  * no permission to send, replace a proof/payment or resolve an UNKNOWN result. */
 export function captureApiCreditServiceReplayCommand(original, id) {

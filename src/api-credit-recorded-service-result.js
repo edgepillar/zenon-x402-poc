@@ -288,8 +288,8 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
  function result(expected,text,replayed){return captureApiCreditRecordedServiceResult(F({apiCreditServiceResultVersion:1,
   grantId:expected.grantId,requestId:expected.requestId,responseJson:text,resultCode:responseCode(text),replayed,
   source:'LOCAL_RECORDED_RESPONSE',newDispatchRequested:!replayed,authority:'NONE',serviceDelivery:'NOT_ESTABLISHED'}));}
- const submitOriginal=F(function submitOriginal(input){
-  if(arguments.length!==1)return NP.reject(error('INPUT'));let selected,expected;
+ function service(input,replayOnly){
+  let selected,expected;
   try {
    available();
    ({selected,expected}=candidate(input));
@@ -306,6 +306,9 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
    liveService();
    if(prior!==null){finishResult(out,result(expected,prior,true));}
    else{
+    // Never convert an explicit replay into a new economic operation,
+    // including the first lookup after binding to a different reader.
+    if (replayOnly) fail('RECONCILIATION_REQUIRED');
     submissionEntered = true;
     submissionCallbacksEntered++;const operation=APPLY(methods.submitOriginal,app,[selected]);
     observe(operation,value=>{
@@ -321,10 +324,18 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
    finishFailure(out, submissionEntered ? undefined : caught);
   }finally{selected=null;}
   return out.promise;
+ }
+ const submitOriginal=F(function submitOriginal(input){
+  if(arguments.length!==1)return NP.reject(error('INPUT'));
+  return service(input,false);
  });
  const out={};for(const key of OPS)out[key]=key==='submitOriginal'?submitOriginal:F(function operation(input){
   if(arguments.length!==1)return NP.reject(error('INPUT'));
   try{available();return APPLY(methods[key],app,[input]);}catch{return NP.reject(error('UNAVAILABLE'));}
+ });
+ if (purchase !== null) out.replayOriginal=F(function replayOriginal(input){
+  if(arguments.length!==1)return NP.reject(error('INPUT'));
+  return service(input,true);
  });
  out.inspect=F(function inspect(){
   if(arguments.length!==0||!invariant())fail('INPUT');const view=borrow(methods.inspect,app,[]),copy={};

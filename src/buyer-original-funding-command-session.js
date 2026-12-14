@@ -108,6 +108,7 @@ function createSession(configuration, recovery, apiCredit = false) {
     : apiCredit ? encodeBuyerApiCreditCommandResult : encodeBuyerOriginalFundingCommandResult;
   for (const operation of Object.keys(methods)) operations[operation] = method(client, methods[operation]);
   const CLIENT_VIEW = method(client, 'inspect'), CLIENT_CLOSE = method(client, 'close');
+  const REPLAY = apiCredit && OWN(client, 'replayOriginal') ? method(client, 'replayOriginal') : null;
   const READ = method(channel, 'readCommand'), WRITE = method(channel, 'writeResult');
   const CHANNEL_VIEW = method(channel, 'inspect'), CHANNEL_CLOSE = method(channel, 'close');
   const completion = createServiceCreditBoundedCloseCompletion(limits.closeWaitMs);
@@ -251,6 +252,10 @@ function createSession(configuration, recovery, apiCredit = false) {
         if (commands >= limits.maxCommands) fail('command_limit');
         const command = DECODE(line, limits.maxLineBytes);
         if (ids.has(command.id)) fail('duplicate_id');
+        // Older clients can still submit. A replay requires a separate
+        // history-only operation and may never fall back to submitOriginal.
+        const replay = command.operation === 'replayService';
+        if (replay && (!REPLAY || REPLAY === operations.submitService)) fail('replay_unavailable');
         // A fresh command ID cannot start another funding sequence. Reject
         // before admission so the original intake reply remains observable.
         if (fundingSubmitted && (command.operation === 'prepare' || command.operation === 'commit'
@@ -282,7 +287,7 @@ function createSession(configuration, recovery, apiCredit = false) {
           activeKind = 'EXECUTE'; admittedOperations++;
           unresolvedOperation = command.operation;
           try {
-            result = await native(APPLY(operations[command.operation], client, [command.input]));
+            result = await native(APPLY(replay ? REPLAY : operations[command.operation], client, [command.input]));
           } catch (reason) {
             if (!apiCredit || command.operation !== 'handoff' || !isApiCreditHandoffPaymentHashRefusal(reason, command.input)) throw reason;
             paymentHashRefused = true;

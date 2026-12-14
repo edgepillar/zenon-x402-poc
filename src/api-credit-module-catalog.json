@@ -2457,8 +2457,8 @@
     },
     {
       "path": "src/api-credit-funding-grant-recovery-application.js",
-      "bytes": 21271,
-      "sha256": "e1d47c77458bf5a80a895c969175e555c14f359622b13e179fc6b778a417fb6c",
+      "bytes": 21728,
+      "sha256": "3ad1f198b44900963de6c5a1e05efb961cff505ea4e69e4b65e14acf78fa571e",
       "format": "module"
     },
     {
@@ -2493,8 +2493,8 @@
     },
     {
       "path": "src/api-credit-operator-bootstrap.js",
-      "bytes": 15022,
-      "sha256": "d4c5b7fbcc9a455b76dcf7605cbb4ab695b62e5e6e73177b093034418d151f87",
+      "bytes": 15051,
+      "sha256": "19475c15f62b8b2be0371b21ace60150088fce294be84bdcf2971bcb3099e26f",
       "format": "module"
     },
     {
@@ -2553,8 +2553,8 @@
     },
     {
       "path": "src/api-credit-recorded-service-result.js",
-      "bytes": 21778,
-      "sha256": "b593f6836227bb14d0e606c67f98b0a36bf40ebf2b6291ab99bdb1cebef93d1d",
+      "bytes": 22219,
+      "sha256": "644379ba11582b86bc2c854d52bd39c4c4fc21dbcb836c7cc8888f3c9ff415a4",
       "format": "module"
     },
     {
@@ -2619,14 +2619,14 @@
     },
     {
       "path": "src/buyer-original-funding-command-session.js",
-      "bytes": 24039,
-      "sha256": "93d5176b394bbfbba4d98d99c39636e3b43cc9fff661ffa69b5337719ed6d7d2",
+      "bytes": 24471,
+      "sha256": "485d211733f3b4d750f9b3bd1ab6872706d3bfeee95fd26305ef513d8c3f7f86",
       "format": "module"
     },
     {
       "path": "src/buyer-original-funding-command.js",
-      "bytes": 17650,
-      "sha256": "94d44aefef1de9dab240375513a46b60c7215f6cdbbc35cd628a4645fe05442c",
+      "bytes": 17810,
+      "sha256": "92fb9994c06e3b97fd031fc4eea55bc0ed9525b3de561b968f92aeb887c6b703",
       "format": "module"
     },
     {
@@ -3465,8 +3465,8 @@
     },
     {
       "path": "src/zenon/sdk105-api-credit-product-profile.js",
-      "bytes": 17092,
-      "sha256": "1341c2424563ea808ca4d1701a835734085fdabc6bdcbb0b560017a3d933a4cc",
+      "bytes": 17389,
+      "sha256": "39466c0f69c04035289fc4916ef3bed851ede44e3c93f5553ab13e6fcdac88ce",
       "format": "module"
     },
     {

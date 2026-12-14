@@ -181,11 +181,15 @@ function consumeProductSelection(selection, nonDp) {
 export function bindSdk105ApiCreditProductLifecycle(application, profile) {
   if (arguments.length !== 2 || profile === null || typeof profile !== 'object' || types.isProxy(profile)) fail();
   const fixed = PROFILES.get(profile); if (!fixed) fail();
-  const child = fields(application, [...OPERATIONS, 'inspect', 'close']);
+  const operations = application !== null && typeof application === 'object'
+    && !types.isProxy(application) && OWN(application, 'replayOriginal')
+    ? [...OPERATIONS, 'replayOriginal'] : OPERATIONS;
+  const child = fields(application, [...operations, 'inspect', 'close']);
   if (!Object.isFrozen(application)) fail();
-  for (const name of [...OPERATIONS, 'inspect', 'close']) if (typeof child[name] !== 'function' || types.isProxy(child[name]) || !Object.isFrozen(child[name])) fail();
+  for (const name of [...operations, 'inspect', 'close']) if (typeof child[name] !== 'function' || types.isProxy(child[name]) || !Object.isFrozen(child[name])) fail();
+  if (OWN(child, 'replayOriginal') && child.replayOriginal === child.submitOriginal) fail();
   const out = {};
-  for (const name of OPERATIONS) out[name] = F(function operation(input) {
+  for (const name of operations) out[name] = F(function operation(input) {
     if (arguments.length !== 1) return Promise.reject(new TypeError('SDK105_API_CREDIT_PRODUCT_INPUT'));
     try {
       if (name === 'prepareOriginalFunding') {

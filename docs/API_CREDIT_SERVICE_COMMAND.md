@@ -14,14 +14,21 @@ channel, never to public reports or logs. This helper opens no channel and sends
 nothing. Byte limits are explicit and enforced by the existing command codec.
 
 `captureApiCreditServiceReplayCommand(captured, newCommandId)` requires an actual
-captured command and changes only the command-channel correlation ID. It rejects
-the original ID and the ID of the command passed to it. The command host still
-checks uniqueness across the entire session. The frozen
+captured command. It selects `replayService` and changes the command ID. It
+rejects the original ID and the ID of the command passed to it. The command
+host still checks uniqueness across the entire session. The frozen
 input object, exact original request/proof/URL bytes, empty body and selected
 line-byte limit are retained. It creates no replacement request, proof, payment,
 grant, or authority to resolve an UNKNOWN outcome. Copying a captured result
 does not create a replay preparation. Each command still needs an explicit
 operator action and the existing application's own admission and custody.
+Use `replayService` whenever the caller requires a lookup without sending.
+The fixed product can return the exact local response on the first lookup
+of an existing record. An absent record holds the reader before submission.
+Clients without a separate replay method refuse this operation. Never rewrite
+the line as `submitService` after a refusal. That older operation still
+permits a fresh submission on a miss, regardless of the command ID.
+
 The [reply reader](API_CREDIT_SERVICE_COMMAND_RESULTS.md) checks the recorded
 response across replays derived from this capture.
 
@@ -36,5 +43,5 @@ Proof strings and activation are declared mock DATA in these controls. Grammar
 validation does not authenticate a capability, authorize a grant or sign a
 request. No installed SDK, SQLite, socket/TLS, key/signature, nonce search,
 real PREPARE/payment or native application runs. Reconstruction is not native
-reopen or durability. The helper is additive and does not change either native
-entry or its package catalog. Native/Linux G1/G2 and G0-G5 acceptance remain OPEN.
+reopen or durability. The command and reply carry the operation name. Rebuild
+older acceptance transcripts from their retained inputs before a new run. Native/Linux G1/G2 and G0-G5 acceptance remain OPEN.

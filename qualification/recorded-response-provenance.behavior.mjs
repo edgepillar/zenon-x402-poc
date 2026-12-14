@@ -1,3 +1,4 @@
+import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand } from '../src/api-credit-service-command.js';
 import { checkPurchaseResponses } from './purchase-response-provenance.cases.mjs';
 import { checkIssuedResponses } from './issued-response-provenance.cases.mjs';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +34,65 @@ async function refuse(edit,{afterFirstDispatch=false}={}){
   assert.equal(r.reads,reads);assert.equal(r.submissions,1);
  }finally{await r.cleanup();}
 }
+// The original is captured but never sent. An explicit replay cannot be
+// interpreted as the first submission, even on an empty history reader.
+check('explicit-replay-never-submits-an-absent-original', async () => {
+  for (const mode of ['recorded', 'legacy', 'alias']) {
+    const r = fixture({ requestBudget: 100 }), h = r.h;
+    try {
+      if (mode !== 'recorded') {
+        const { replayOriginal, ...client } = r.root;
+        if (mode === 'alias') client.replayOriginal = client.submitOriginal;
+        h.root = F(client);
+      }
+      await h.open();
+      const outcome = await h.startFunding(() => {
+        const { serviceResourceUrl, originalRequestJson, authorizationHeader } = r.request();
+        const first = captureApiCreditServiceCommand({
+          id: 'unsent', serviceResourceUrl, originalRequestJson, authorizationHeader, maxLineBytes: 262144,
+        });
+        const replay = captureApiCreditServiceReplayCommand(first, 'lookup');
+        h.input.write(replay.line + first.line);
+        h.send({ version: 1, id: 'stop', operation: 'close', input: {} });
+      });
+      // Unsupported clients stop before service entry. A missing record
+      // inside the result owner holds that child and prevents clean close.
+      assert.equal(outcome.status, mode === 'recorded' ? 'CLOSE_UNKNOWN' : 'OUTCOME_UNKNOWN');
+      assert.equal(outcome.ownersClosedObserved, mode !== 'recorded');
+      assert.equal(h.owner.inspect().admittedOperations, mode === 'recorded' ? 5 : 4);
+      assert.equal(outcome.sessionHeld, true);
+      assert.equal(h.replies.length, 4);
+      assert.equal(h.replies.at(-1).operation, 'handoff');
+      assert.equal(r.reads, mode === 'recorded' ? 1 : 0);
+      assert.equal(r.records.size, 0);
+      assert.equal(h.model.getGrant(h.grant.grantId).consumedUnits, 0);
+      assert.deepEqual([r.submissions, r.reserves, r.begins, r.completes], [0, 0, 0, 0]);
+    } finally { await r.cleanup(); }
+  }
+});
+
+check('explicit-replay-after-rebind-holds-on-a-missing-original', async () => {
+  const r = await ready();
+  let rebound;
+  try {
+    const input = r.request();
+    await r.root.submitOriginal(input);
+    const state = r.h.model.exportState(), payment = r.h.raw(), reads = r.reads;
+    rebound = r.bind();
+    r.onRead = () => null;
+    await assert.rejects(rebound.replayOriginal(input), { code: 'UNKNOWN' });
+    await assert.rejects(rebound.submitOriginal(input), { code: 'INPUT_OR_UNAVAILABLE' });
+    assert.equal(rebound.inspect().recordedServiceResults.held, true);
+    assert.equal(r.reads, reads + 1);
+    assert.deepEqual([r.submissions, r.reserves, r.begins, r.completes], [1, 1, 1, 1]);
+    assert.deepEqual(r.h.model.exportState(), state);
+    assert.equal(r.h.raw(), payment);
+  } finally {
+    if (rebound) await rebound.close().catch(() => {});
+    await r.cleanup();
+  }
+});
+
 check('response-provenance-normal-fresh-calls-and-exact-replay-preserve-one-funding',async()=>{
  const r=await ready();try{
   const a=r.request(),first=await r.root.submitOriginal(a),v=r.records.get(a.requestId);
@@ -167,7 +227,7 @@ check('response-provenance-full-grant-replays-every-original-after-rebind-withou
     r.hydrate();
     rebound = r.bind();
     for (const { input, receipt } of originals.reverse()) {
-      const replay = await rebound.submitOriginal(input);
+      const replay = await rebound.replayOriginal(input);
       assert.deepEqual(replay, { ...receipt, replayed: true, newDispatchRequested: false });
     }
 

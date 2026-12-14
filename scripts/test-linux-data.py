@@ -41,11 +41,11 @@ RECOVERY = {
     "test/durable-integration-reporter.test.mjs": 5,
 }
 SUITES = {
-    "acceptance": (53, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
+    "acceptance": (54, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (33, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (48, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (67, "RECORDED_FUNDING_MEMORY"),
-    "response-provenance": (61, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
+    "response-provenance": (63, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (44, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (39, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
@@ -86,6 +86,7 @@ REQUIRED = {
         "linux-handoff-selection-requires-the-complete-unchanged-reference-before-slicing",
     },
     "acceptance": {
+        "linux-replay-refuses-a-dispatch-capable-command-even-with-a-cache-reply",
         "linux-commit-reply-requires-the-original-hash-and-no-publication",
         "purchased-grant-description-binds-the-selected-provider-service-and-resource",
         "purchased-handoff-requires-the-grant-id-derived-from-activation-and-terms",
@@ -101,6 +102,8 @@ REQUIRED = {
         "linux-payer-setup-withholds-receipt-on-uncertain-close",
     },
     "response-provenance": {
+        "explicit-replay-never-submits-an-absent-original",
+        "explicit-replay-after-rebind-holds-on-a-missing-original",
         "handoff-response-foreign-grant-cannot-consult-an-empty-reader",
         "handoff-response-binding-drift-during-empty-read",
         "handoff-response-binding-drift-during-replay",

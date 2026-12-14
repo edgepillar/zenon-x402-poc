@@ -5,7 +5,8 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { captureApiCreditServiceCommand as capture, captureApiCreditServiceReplayCommand as replay } from '../src/api-credit-service-command.js';
-import { decodeBuyerApiCreditCommand as decode } from '../src/buyer-original-funding-command.js';
+import { decodeBuyerApiCreditCommand as decode, decodeBuyerOriginalFundingCommand,
+  decodeBuyerOriginalRecoveryCommand, decodeBuyerOriginalBackendRecoveryCommand } from '../src/buyer-original-funding-command.js';
 import { captureServiceCreditHttpExecuteOriginalInput as captureWire } from '../src/service-credit-http-execute-dispatch.js';
 import { createProviderWireRouteFixture } from './provider-wire-route.behavior.mjs';
 
@@ -77,10 +78,13 @@ check('service-command-rejects-proof-request-identity-or-budget-mismatch', () =>
   }
   assert.equal(r.provider.executions, 0);
 });
-check('service-command-replay-changes-only-the-command-correlation-id', () => {
+check('service-command-replay-selects-history-only-with-the-same-input', () => {
   const r = fixture(), first = capture(r.options), again = replay(first, 'command.replay');
   assert.equal(again.command.input, first.command.input);
-  assert.deepEqual(parsed(again), { ...parsed(first), id: 'command.replay' });
+  assert.deepEqual(parsed(again), { ...parsed(first), id: 'command.replay', operation: 'replayService' });
+  for (const legacy of [decodeBuyerOriginalFundingCommand, decodeBuyerOriginalRecoveryCommand, decodeBuyerOriginalBackendRecoveryCommand]) {
+    assert.throws(() => legacy(again.line.slice(0, -1)));
+  }
   assert.equal(first.command.id, 'command.0'); assert.equal(replay(again, 'command.replay.2').command.input, first.command.input);
 });
 check('service-command-replay-refuses-the-original-or-immediately-preceding-id', () => {
