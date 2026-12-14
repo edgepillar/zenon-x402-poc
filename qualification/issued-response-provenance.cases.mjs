@@ -44,7 +44,7 @@ export function checkIssuedResponses(check) {
     } finally { await r.cleanup(); }
   });
 
-  check('issued-response-refuses-a-duplicate-across-two-replayed-originals', async () => {
+  async function duplicateAfterRebind(conflict) {
     const r = fixture(row => code(row.requestId === 'first' ? 1 : 2), { nonDp: false });
     let rebound;
     try {
@@ -56,15 +56,21 @@ export function checkIssuedResponses(check) {
       validateApiCreditRecordedResponseBinding(row.original, row.funding, row.dispatchIntent, row.responseObservation);
       r.records.set(second.requestId, row);
       rebound = r.bind();
-      assert.equal((await rebound.submitOriginal(first)).replayed, true);
-      await held(r, rebound, second, 1);
+      if (conflict) {
+        await assert.rejects(rebound.submitOriginal(r.request('first', { maxCostUnits: 2 })), { code: 'ORIGINAL_CONFLICT' });
+      } else {
+        assert.equal((await rebound.submitOriginal(first)).replayed, true);
+      }
+      await held(r, rebound, second, conflict ? 0 : 1);
       assert.equal(rebound.inspect().recordedServiceResults.submissionCallbacksEntered, 0);
       assert.equal(r.submissions, 2);
     } finally {
       if (rebound) await rebound.close().catch(() => {});
       await r.cleanup();
     }
-  });
+  }
+  check('issued-response-refuses-a-duplicate-across-two-replayed-originals', () => duplicateAfterRebind(false));
+  check('issued-response-refuses-a-duplicate-after-first-conflict', () => duplicateAfterRebind(true));
 
   check('issued-response-requires-canonical-execution-receipt-codes', async () => {
     for (const invalid of ['api.completed', code(1).slice(0, -1), 'sha256:' + 'A'.repeat(64)]) {

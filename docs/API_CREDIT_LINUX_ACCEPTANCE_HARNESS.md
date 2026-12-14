@@ -44,7 +44,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Ledger | 33 |
 | Recorded result inspection | 48 |
 | Paired payer and provider history | 70 |
-| Buyer response provenance | 63 |
+| Buyer response provenance | 71 |
 | Budget | 44 |
 | Signer history | 37 |
 | Provider | 39 |
@@ -59,7 +59,10 @@ checks for spending history, recorded results and original block replay.
 The [buyer response checks](../qualification/recorded-response-provenance.behavior.mjs)
 run the product lifecycle with in-memory dependencies. They replay all
 100 originals under a new owner and check that a missing or changed
-record cannot start another submission after the owner observed a result.
+record cannot start another submission. This includes a first lookup that
+finds the right grant and request with a different cost ceiling. That
+observation counts toward the custody limit even though the caller got
+no result. The tests count submission entries separately from executions.
 The [purchase checks](../qualification/purchase-response-provenance.cases.mjs)
 use internally consistent records that disagree with the selected challenge,
 payment header or custody limit on first readback or replay after rebinding.

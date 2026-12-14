@@ -27,8 +27,9 @@ export function checkHandoffResponses(check) {
     } finally { await r.cleanup(); }
   });
 
-  for (const present of [false, true]) {
-    check('handoff-response-binding-drift-during-' + (present ? 'replay' : 'empty-read'), async () => {
+  for (const mode of ['empty-read', 'replay', 'conflict']) {
+    check('handoff-response-binding-drift-during-' + mode, async () => {
+      const present = mode !== 'empty-read';
       let armed = false, changed = false;
       const r = recordedResultFixture({ nonDp: true,
         onRead(row) { changed = armed; return row; },
@@ -46,7 +47,8 @@ export function checkHandoffResponses(check) {
         if (present) await r.root.submitOriginal(input);
         const before = r.h.model.exportState(), reads = r.reads;
         armed = true;
-        await assert.rejects(r.root.submitOriginal(input), { code: 'UNKNOWN' });
+        const selected = mode === 'conflict' ? r.request(input.requestId, { maxCostUnits: 2 }) : input;
+        await assert.rejects(r.root.submitOriginal(selected), { code: 'UNKNOWN' });
         assert.equal(r.root.inspect().held, true);
         assert.equal(r.root.inspect().recordedServiceResults.replaysReturned, 0);
         await assert.rejects(r.root.submitOriginal(input), { code: 'INPUT_OR_UNAVAILABLE' });
