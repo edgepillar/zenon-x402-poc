@@ -103,7 +103,19 @@ function serviceFundingHash(view) {
 /** The fixed native product supplies its SAME current V6 reader. DATA controls
  * declare that read/store boundary. No new store, proof, retry or journal. */
 export function createApiCreditRecordedServiceResultApplication(configuration){
- if(arguments.length!==1||!invariant())fail('INPUT');
+ if(arguments.length!==1)fail('INPUT');
+ return recordedApplication(configuration, null);
+}
+
+// Only the fixed execution-receipt purchase gives result codes a uniqueness
+// contract. Other services may legitimately return the same result code.
+export function createApiCreditIssuedServiceResultApplication(configuration) {
+ if(arguments.length!==1)fail('INPUT');
+ return recordedApplication(configuration, new Set());
+}
+
+function recordedApplication(configuration, issuedReceipts) {
+ if(!invariant())fail('INPUT');
  const c=fields(configuration,['application','readState','fundingResourceUrl','serviceResourceUrl','network']);
  const app=c.application,methods=fields(app,[...OPS,'inspect','close'],true);
  for(const key of [...OPS,'inspect','close'])method(app,key);
@@ -194,6 +206,16 @@ export function createApiCreditRecordedServiceResultApplication(configuration){
   // A different caller input remains recoverable only if the previously
   // observed row itself is unchanged.
   if (conflict) fail('ORIGINAL_CONFLICT');
+  // A replay already matched the exact observation checksum for this key.
+  // Bind each new key once, including keys first seen through local replay.
+  // The same custody limit bounds both sets of commitments.
+  if (issuedReceipts !== null && prior === undefined) {
+   const code = own(response, 'resultCode');
+   if (!/^sha256:[0-9a-f]{64}$/.test(code)) fail();
+   const fingerprint = responseDigest('zenon-x402:buyer-issued-receipt-v1', code);
+   if (issuedReceipts.has(fingerprint)) fail();
+   issuedReceipts.add(fingerprint);
+  }
   requestLimit = limit;
   observedChecksums.set(key, checksum);
   return own(response,'responseJson');
