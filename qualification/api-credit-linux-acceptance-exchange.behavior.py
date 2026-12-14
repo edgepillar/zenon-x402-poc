@@ -236,7 +236,7 @@ class Transcript:
         })
 
     def exchange(self, harness, commands, expected, *, phase="run", credential=CREDENTIAL, activate=False, receipts=None,
-                 prepare_observer=None, funding_budget_ms=125, profile=PROFILE):
+                 prepare_observer=None, funding_budget_ms=125, profile=PROFILE, observe_service_files=None):
         peer = None
         if phase == "recovery":
             self.expected_bootstrap_ms = 2000
@@ -244,10 +244,13 @@ class Transcript:
             peer = SimpleNamespace(activate=self.activate, require_running=lambda: None, watch=lambda _: None)
             if prepare_observer is None:
                 prepare_observer = self.prepare_observer
+        if receipts is not None and observe_service_files is None:
+            observe_service_files = Mock(return_value={"payer": "4096", "service": "8192"})
         with self.patched_ports(harness):
             return harness("node", Path("."), Path("."), phase, profile, credential,
                            commands, expected, 2000 if phase == "recovery" else 100, 5, {}, peer, receipts, prepare_observer,
-                           FUNDING_WINDOW if activate else None, funding_budget_ms if activate else None)
+                           FUNDING_WINDOW if activate else None, funding_budget_ms if activate else None,
+                           observe_service_files=observe_service_files)
 
 
 def closed_streams(marker=CLOSED):
@@ -2315,6 +2318,12 @@ class ExchangeTests(unittest.TestCase):
                           (1010000, 4, "FUNDING_WINDOW", event)])
         self.exercise_candidate(cases)
 
+    def test_service_files_must_match_at_each_batch_and_after_provider_close(self):
+        self.exercise_candidate([(1010000, 0, "BUYER_EXCHANGE", "live-payer"),
+                                 (1010000, 0, "BUYER_EXCHANGE", "live-service"),
+                                 (1010000, 0, "BUYER_EXCHANGE", "aliased-service"),
+                                 (1010000, 0, "LEDGER_BEFORE", "changed-service-after-close")])
+
     def test_run_budget_includes_recovery_and_refuses_the_exact_deadline(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete"),
                                  (1010000, 0, "RESULT", "retained-complete"),
@@ -2401,7 +2410,7 @@ class ExchangeTests(unittest.TestCase):
                 retained = drift in ("retained", "bad-receipt", "observer-delay", "retained-complete")
                 complete = drift in ("complete", "retained-complete", "late-ledger", "changed-payer-after-close",
                                      "usage-unavailable", "usage-no-baseline", "usage-regressed",
-                                     "journal-size-change")
+                                     "journal-size-change", "changed-service-after-close")
                 argv[1] = scope["SPV_MODE"] if retained else "--execute-candidate"
                 if retained:
                     fixture_window["maximumInitialAgeSeconds"] = 5
@@ -2539,6 +2548,10 @@ class ExchangeTests(unittest.TestCase):
                                     fundingSubmitBytesWritten=len(commands[2]), fundingObservedBeforeRefusal=True)
                     if name == "run":
                         buyer_credentials.append(credential)
+                        if complete or drift in ("live-payer", "live-service", "aliased-service"):
+                            for n in range(3):
+                                self.assertEqual(_kwargs["observe_service_files"](),
+                                                 dict(payer=str(4096 + n), service=str(8192 + n)))
                         if not complete:
                             raise RuntimeError("declared buyer boundary")
                         clock.now += 1.25
@@ -2657,12 +2670,26 @@ class ExchangeTests(unittest.TestCase):
                     replaced = drift == "replaced-payer" and "listening" in trace
                     return (((7, 43 if replaced else 42, 0), None),)
 
+                live_reads = []
+
+                def live_database(path):
+                    n, index = divmod(len(live_reads), 2)
+                    self.assertEqual(path, databases[2 * index])
+                    live_reads.append(path)
+                    inode = 42 + 2 * index
+                    if index and drift == "aliased-service":
+                        inode = 42
+                    if n == 1 and drift == ("live-service" if index else "live-payer"):
+                        inode += 10
+                    return (7, inode, 12, 0o600, 4096 * (index + 1) + n, 100, 200)
+
                 def closed_files(paths):
                     self.assertEqual(paths, databases)
                     inode = 43 if drift == "changed-payer-after-close" else 42
                     size = 1024 if drift == "journal-size-change" and "recovery" in trace else 512
                     journal = (7, 51, 12, 0o600, size, 100, 200)
-                    return tuple(((7, inode + i, 12, 0o600, 4096 * (i + 1), 100, 200),
+                    service_inode = 49 if drift == "changed-service-after-close" else inode + 2
+                    return tuple(((7, service_inode if i == 2 else inode + i, 12, 0o600, 4096 * (i + 1), 100, 200),
                                   journal if i == 2 else None) for i in range(5))
 
                 samples = []
@@ -2717,7 +2744,7 @@ class ExchangeTests(unittest.TestCase):
                         "optional_lstat": Mock(return_value=None),
                         "verify_sources": verify_sources, "check_reserved_siblings": Mock(),
                         "read_fixture_inputs": Mock(return_value=(data, databases)),
-                        "database_identities": payer_identity,
+                        "database_identities": payer_identity, "database_identity": live_database,
                         "checked_stat": Mock(return_value=SimpleNamespace(st_dev=7)),
                         "bounded_stage": preflight, "checked": read,
                         "save": lambda path, value: saved.update({path.name: json.loads(encode(value))}),
@@ -2740,6 +2767,9 @@ class ExchangeTests(unittest.TestCase):
                     self.assertEqual(stages[-1], expected_stage)
                     self.assertEqual("result.private.json" in saved, expected_stage == "RESULT")
                     self.assertEqual(samples, [False, True] if complete else [])
+                    self.assertEqual(len(live_reads), 6 if complete else {
+                        "live-payer": 4, "live-service": 4, "aliased-service": 2,
+                    }.get(drift, 0))
                     if alternative:
                         provider.close.assert_not_called()
                         provider.activate.assert_not_called()
@@ -2762,7 +2792,8 @@ class ExchangeTests(unittest.TestCase):
                                 self.assertNotIn("recoveryFileBytes", result)
                                 self.assertEqual(result["buyerClose"], "UNKNOWN")
                                 self.assertEqual(result["G1Acceptance"], "NOT_ESTABLISHED")
-                    elif drift == "changed-payer-after-close":
+                    elif drift in ("changed-payer-after-close", "changed-service-after-close",
+                                   "live-payer", "live-service", "aliased-service"):
                         self.assertEqual(trace[-1], "run")
                         self.assertNotIn("recovery", trace)
                     elif complete:
@@ -3524,6 +3555,52 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual([summary[key]["slowestOrdinal"] for key in ("firstBatch", "secondBatch", "allOriginals")],
                          [1, 51, 1])
 
+    def test_database_lengths_follow_matched_replies_before_the_next_command(self):
+        commands, expected, replies, _, exchange_with = self.receipt_dialogue()
+        for stop in (None, 0, 50, 100):
+            with self.subTest(stop=stop):
+                ports, received = exchange_with(replies)
+                observed = {}
+
+                def sample():
+                    count = len(received)
+                    self.assertEqual(count, (0, 50, 100)[len(observed)])
+                    if count == stop:
+                        raise OSError("observation unavailable")
+                    sizes = dict(payer=str(4096 + count), service=str(8192 + 2 * count))
+                    observed[{0: "handoff", 50: "firstBatch", 100: "secondBatch"}[count]] = sizes
+                    return sizes
+
+                def run():
+                    return ports.exchange(self.harness, commands, expected, activate=True, receipts=received,
+                                          observe_service_files=sample)
+
+                if stop is None:
+                    self.assertEqual(run()["status"], "PROCESS_PROTOCOL_PASS")
+                    self.assertEqual(len(observed), 3)
+                else:
+                    with self.assertRaises(OSError):
+                        run()
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                    self.assertEqual(ports.report["commandsWritten"], 4 + stop)
+                    self.assertEqual(next(data for role, data in ports.steps if role == "command"), commands[4 + stop])
+                self.assertEqual(ports.report["serviceDatabaseBytes"], observed)
+
+        # A delayed sample cannot extend the deadline or allow a replay.
+        ports, received = exchange_with(replies)
+
+        def delayed_sample():
+            if len(received) == 100:
+                ports.now = 5
+            return dict(payer="4096", service="8192")
+
+        with self.assertRaises(ValueError):
+            ports.exchange(self.harness, commands, expected, activate=True, receipts=received,
+                           observe_service_files=delayed_sample)
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+        self.assertEqual(ports.report["commandsWritten"], 104)
+        self.assertNotIn("exactReplay", ports.report["commandTimingUs"])
+
     def test_unfinished_service_intervals_stay_absent(self):
         commands, expected, replies, _, exchange_with = self.receipt_dialogue()
         completed = dict(firstBatch=0, admissionPause=1050000, secondBatch=0)
@@ -3540,6 +3617,9 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(ports.report["status"], "UNKNOWN")
                 self.assertEqual(ports.report["repliesMatched"], index)
                 self.assertEqual(ports.report["serviceTimingUs"], intervals)
+                self.assertEqual(set(ports.report["serviceDatabaseBytes"]), {
+                    key for boundary, key in ((4, "handoff"), (54, "firstBatch"), (104, "secondBatch"))
+                    if index >= boundary})
                 self.assertEqual("originalTimingSummary" in ports.report, index == 104)
                 matched = ports.report["commandTimingUs"]
                 self.assertEqual(matched["originals"], [0] * max(0, index - 4))

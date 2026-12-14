@@ -51,7 +51,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Service negatives | 36 |
 | Buyer command channel | 36 |
 | Public offer refusal | 29 |
-| Simulated exchange | 96 |
+| Simulated exchange | 98 |
 
 A zero exit and a matching receipt are required for every suite. Each
 JavaScript receipt must contain distinct passing cases, including named
@@ -767,6 +767,24 @@ original command samples alone. Each reports `count`, `p50Us`, `p95Us`,
 up without interpolation. For 50 requests the ranks are 25 and 48.
 The slowest ordinal is the first request attaining the maximum, numbered
 from 1 through 100 across both batches. The raw list stays in request order.
+
+The private buyer report records `serviceDatabaseBytes` after handoff
+and after the 50th and 100th original replies match. The entries
+`handoff`, `firstBatch` and `secondBatch` give the logical lengths of
+`payer` and `service` in decimal bytes. Subtract adjacent observations
+for each file to compare the two batches. The parent checks file metadata
+before writing the next command. This time counts against the existing
+deadline and falls outside individual command samples. It can contribute
+to aggregate intervals, including the pause and replay.
+
+Each observation requires two distinct private regular files. The payer
+must match the device and inode recorded at setup. The service file must
+match the pair seen at handoff through both batches and the first stopped
+observation. A failed sample leaves the exchange unknown and the next
+command unwritten. Earlier samples remain in the private process report.
+Only the stopped checks compare full metadata across recovery. Live
+samples neither open a database nor inspect journal files. They cannot
+show intervening changes, allocated blocks, write volume or peak usage.
 
 Compare both batches before attributing any change to storage. A summary
 can survive a later replay or close failure. Check the process status and
