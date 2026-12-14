@@ -15,7 +15,7 @@ import { buildApiCreditLinuxBuyerTranscript } from './api-credit-linux-acceptanc
 import { prepareLinuxHandoffRefusal, linuxCleanPurchaseWindowFits, planLinuxCleanGrant, planLinuxCleanRequests,
   planLinuxCleanChannel, prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
-import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
+import { captureApiCreditFundingFrameByteFloor, captureApiCreditOperatorCommandByteFloor, decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { apiCreditProviderStartupPins, apiCreditProviderAcceptancePlan, captureApiCreditProviderAcceptanceSelection } from './api-credit-linux-provider-contract.mjs';
@@ -50,6 +50,24 @@ check('linux-offer-refusal-changes-only-the-preselected-public-purchase-offer-ve
 });
 check('linux-offer-refusal-uses-the-real-decoder-with-a-valid-positive-control',async()=>{
  const input=await fixture(),valid=decodeNonDpApiCreditOperatorBootstrap(input.runProfile);valid.release();assert.throws(()=>decodeNonDpApiCreditOperatorBootstrap(plan(capture(input)).profile));
+});
+check('linux-issued-buyer-refuses-short-service-channel-before-credentials', async () => {
+ const run = JSON.parse((await fixture()).runProfile);
+ const url = run.configuration.storeOptions.custodyPolicy.serviceResourceUrl;
+ const floor = captureApiCreditOperatorCommandByteFloor(run.paymentRequiredHeader, url);
+ const limits = { maxCommands: 106, maxLineBytes: floor.minimumLineBytes,
+  maxInputBytes: floor.minimumInputBytes, maxOutputBytes: floor.minimumOutputBytes + 101 * 140 };
+ const decode = overrides => decodeNonDpApiCreditOperatorBootstrap(canonicalJson({
+  ...run, limits: { ...limits, ...overrides },
+ }));
+ const exact = decode({});
+ try {
+  assert.equal(exact.operatorBootstrapVersion, 3);
+  assert.deepEqual(exact.limits, { ...limits, closeWaitMs: 250 });
+ } finally { exact.release(); }
+ for (const field of ['maxLineBytes', 'maxInputBytes', 'maxOutputBytes']) {
+  assert.throws(() => decode({ [field]: limits[field] - 1 }), /API_CREDIT_OPERATOR_BOOTSTRAP/);
+ }
 });
 check('linux-offer-refusal-requires-the-specific-clean-precredential-cli-marker-and-exit',async()=>{
  const p=plan(capture(await fixture()));assert.equal(p.expectedExitCode,1);assert.equal(p.expectedStderr,marker);assert.equal(p.credentialBytesProvided,0);assert.equal(p.commandFrames,0);assert.equal(p.expectedReplyFrames,0);assert.equal(p.credentialEOFIsNotAProfileRefusal,true);
@@ -334,15 +352,25 @@ async function checkRequestPlan(initial, serviceOriginals, built) {
   authority: 'NONE', grantActivation: 'NOT_ESTABLISHED',
  });
  await checkChannelPlan(input, built, buyerServiceBytes, expected, largestService);
- const challenge = Buffer.byteLength(JSON.parse(initial.runProfile).paymentRequiredHeader);
- for (const limits of [
-  { maxInputBytes: buyerServiceBytes.input + 2 * challenge },
-  { maxOutputBytes: buyerServiceBytes.output + challenge },
- ]) {
-  const limited = { ...input };
-  edit(limited, 'runProfile', b => { b.limits = { maxLineBytes: 8000, ...limits }; });
-  await assert.rejects(planLinuxCleanRequests(limited), /FIXTURE_BUYER_CHANNEL_CAPACITY/u);
+ const header = JSON.parse(initial.runProfile).paymentRequiredHeader;
+ const funding = captureApiCreditFundingFrameByteFloor(header);
+ const minimum = { maxLineBytes: 8000, maxInputBytes: buyerServiceBytes.input + funding.minimumInputBytes,
+  maxOutputBytes: buyerServiceBytes.output + funding.minimumOutputBytes };
+ const withLimits = overrides => {
+  const selected = { ...input };
+  edit(selected, 'runProfile', b => { b.limits = { ...minimum, ...overrides }; });
+  return selected;
+ };
+ const exact = await planLinuxCleanRequests(withLimits({}));
+ assert.deepEqual(exact.buyerServiceBytes, buyerServiceBytes);
+ for (const field of ['maxInputBytes', 'maxOutputBytes']) {
+  await assert.rejects(planLinuxCleanRequests(withLimits({ [field]: minimum[field] - 1 })),
+   /FIXTURE_BUYER_CHANNEL_CAPACITY/u);
  }
+ // The old output check counted the challenge just once. This budget now
+ // fails at the buyer's earlier check even with the shortest request IDs.
+ const short = withLimits({ maxOutputBytes: buyerServiceBytes.output + Buffer.byteLength(header) });
+ assert.throws(() => decodeNonDpApiCreditOperatorBootstrap(short.runProfile), /API_CREDIT_OPERATOR_BOOTSTRAP/);
  const changed = structuredClone(plan);
  changed.originals.reverse();
  changed.originals[0].maxCostUnits = 7;

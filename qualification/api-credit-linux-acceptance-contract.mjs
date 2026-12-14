@@ -6,7 +6,8 @@ import { canonicalJson } from '../src/canonical.js';
 import { captureBuyerApiCreditCommandLimits, decodeBuyerApiCreditCommand,
   encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult,
   encodeBuyerApiCreditHandoffPaymentHashRefusal } from '../src/buyer-original-funding-command.js';
-import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
+import { captureApiCreditFundingFrameByteFloor, decodeNonDpApiCreditOperatorBootstrap,
+  projectApiCreditAuthorizationBytes } from '../src/api-credit-operator-bootstrap.js';
 import { snapshotOriginalServiceRequestCustodyKey } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
 import { decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
@@ -157,10 +158,7 @@ function receiptLine(command, replayed, limit) {
 // Both the grant lookup and service use unpadded base64url. The fixed
 // key and signature widths add no JSON escapes. Neither value is needed.
 export function projectLinuxAuthorizationBytes({ grantId, requestId, maxCostUnits }) {
-  const encodedLength = bytes => Math.ceil(bytes * 4 / 3);
-  const proofBytes = Buffer.byteLength(canonicalJson({ grantId, maxCostUnits, proofVersion: 1,
-    publicKey: '', requestId, signature: '' })) + encodedLength(32) + encodedLength(64);
-  return 'ServiceCredit '.length + encodedLength(proofBytes);
+  return projectApiCreditAuthorizationBytes(grantId, requestId, maxCostUnits);
 }
 
 export function projectLinuxBuyerServiceBytes(buyer, requests) {
@@ -184,10 +182,12 @@ export function projectLinuxBuyerServiceBytes(buyer, requests) {
   }
   requests.forEach((request, i) => count(request, serviceId(i), false));
   count(requests[0], REPLAY_ID, true);
-  // The challenge alone occurs in prepare and handoff, and in the prepare
-  // reply. The full four funding frames still need independent admission.
-  const challenge = Buffer.byteLength(buyer.paymentRequiredHeader);
-  if (longestLine > maxLineBytes || input + 2 * challenge >= maxInputBytes || output + challenge >= maxOutputBytes) {
+  // The service plan already includes its IDs, replay and close. Reserve
+  // the same four funding exchanges as the buyer before returning the plan.
+  const funding = captureApiCreditFundingFrameByteFloor(buyer.paymentRequiredHeader);
+  if (Math.max(longestLine, funding.minimumLineBytes) > maxLineBytes
+      || input + funding.minimumInputBytes > maxInputBytes
+      || output + funding.minimumOutputBytes > maxOutputBytes) {
     throw new TypeError('FIXTURE_BUYER_CHANNEL_CAPACITY');
   }
   return F({ input, output, longestLine, largestAuthorizationBytes });
