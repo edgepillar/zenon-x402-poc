@@ -42,15 +42,15 @@ the target flow. The summary reports the actual platform and runtimes.
 | --- | ---: |
 | Acceptance | 54 |
 | Ledger | 37 |
-| Recorded result inspection | 52 |
-| Paired payer and provider history | 77 |
+| Recorded result inspection | 55 |
+| Paired payer and provider history | 79 |
 | [Expired funding history](EXPIRED_FUNDING_HISTORY.md) | 20 |
 | Buyer response provenance | 71 |
 | Budget | 44 |
 | Signer history | 37 |
 | Provider | 48 |
 | Service negatives | 36 |
-| Buyer command channel | 40 |
+| Buyer command channel | 53 |
 | Buyer purchase expiry | 13 |
 | Public offer refusal | 29 |
 | Simulated exchange | 107 |
@@ -974,8 +974,23 @@ changes between reads on one handle. The counters cover selected digest
 domains. They omit the cost of hashing the tables. SQLite latency and
 lock contention require a native run.
 
+Payer stores reserve the path during acquisition. Once the file is known,
+the same module instance also checks the device and inode before opening
+a database handle. Renaming the file cannot admit a second owner through
+that instance. A confirmed close releases the reservation. An uncertain
+close retains it even if the opening transaction failed.
+
 V6 writers check the committed owner epoch and custody rows in a fresh
-read transaction after opening. A writer or inspector reading a request,
+read transaction after opening. After each subsequent read commits, the
+writer rechecks the path, file identity and open handle before returning
+the result. If the file changes at the last intent read, the request
+owner withholds dispatch and leaves the intent unresolved. The
+[ownership](../test/payer-recovery-ownership.test.mjs) and
+[transaction](../test/payer-transaction-reads.test.mjs) cases model
+these boundaries in memory. They do not establish cross-process exclusion
+or detect a replacement restored entirely between checks.
+
+A writer or inspector reading a request,
 intent, response, grant quarantine or key list selects it during the same
 scan that checks the funding checkpoint and remaining custody records.
 The result is available only after commit. A pending key requires an
