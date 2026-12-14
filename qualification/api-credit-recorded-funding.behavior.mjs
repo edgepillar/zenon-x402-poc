@@ -352,6 +352,10 @@ await historyCase('history decodes the selected payment only on the first hit of
   // and their proofs can differ within an operation.
   for (const kind of ['miss', 'compact', 'individual']) {
     const { fixture } = await paired('matched', 2);
+    // Fresh copies with another field order are still the same terms.
+    if (kind === 'individual') changeGrant(fixture, (n, { activation }) => n === 1 ? {} : {
+      activation: Object.freeze(Object.fromEntries(Object.entries(activation).reverse())),
+    });
     const { selection, payerOptions, backendOptions, authorizationHeader } = fixture.raw;
     const requests = [{ requestId: 'missing.1', authorizationHeader }];
     if (kind === 'compact') {
@@ -372,7 +376,7 @@ await historyCase('history decodes the selected payment only on the first hit of
       restoreOriginalPaymentCheckpoint: hits ? 1 : 0,
       decodeB64Json: hits ? 2 : 0,
       captureOriginalServiceDispatchIntent: hits,
-      deriveZenonFundingObserverTarget: hits,
+      deriveZenonFundingObserverTarget: hits ? 1 : 0,
     });
   }
 });
@@ -471,6 +475,55 @@ function changeGrant(fixture, adjust) {
     return Object.freeze({ ...snapshot, grant });
   }) });
 }
+
+await historyCase('history rejects grant and offer drift at the same revision without calling accessors', async () => {
+  const changed = await paired('matched', 3);
+  assert.equal(changed.state.grants[0].lifecycle, 'ACTIVE');
+  changeGrant(changed.fixture, n => n === 2 ? { lifecycle: 'REVOKED' } : {});
+  await refusedCharge(changed, 2);
+
+  const nested = await paired('matched', 3);
+  changeGrant(nested.fixture, (n, { activation }) => {
+    if (n !== 2) return {};
+    const policy = activation.confirmationPolicy;
+    const confirmationPolicy = Object.freeze({ ...policy, minimumConfirmations: policy.minimumConfirmations + 1 });
+    return { activation: Object.freeze({ ...activation, confirmationPolicy }) };
+  });
+  await refusedCharge(nested, 2);
+
+  let called = false;
+  for (const change of [
+    offer => Object.freeze({ ...offer, resourceBinding: offer.resourceBinding + '0' }),
+    offer => Object.freeze({ ...offer, get resourceBinding() { called = true; return offer.resourceBinding; } }),
+    offer => new Proxy(offer, { ownKeys() { called = true; return Reflect.ownKeys(offer); } }),
+  ]) {
+    const pair = await paired('matched', 3);
+    const { fixture } = pair, ports = fixture.recordedPorts;
+    fixture.recordedPorts = Object.freeze({ ...ports, readFunding: Object.freeze((...args) => {
+      const snapshot = ports.readFunding(...args);
+      if (fixture.fundingReads !== 2) return snapshot;
+      return Object.freeze({ ...snapshot, offer: change(snapshot.offer) });
+    }) });
+    await refusedCharge(pair, 2);
+    assert.equal(called, false);
+  }
+});
+
+await historyCase('history derives one target and checks all 100 originals including a lost response', async () => {
+  const { fixture, row, initial, payer, before } = await paired('last response lost after 100 requests');
+  const { rows, counts } = await countHistoryPaymentCalls(fixture, fixture.profiles());
+  assert.equal(rows.filter(result => result.resultAvailable).length, 100);
+  assert.equal(rows.at(-1).source, 'BACKEND_CACHE');
+  assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [100, 100, 1]);
+  assert.deepEqual(counts, {
+    restoreOriginalPaymentCheckpoint: 1,
+    decodeB64Json: 2,
+    captureOriginalServiceDispatchIntent: 100,
+    deriveZenonFundingObserverTarget: 1,
+  });
+  assert.equal(row.envelope, initial);
+  assert.deepEqual(payer.rows, before.rows);
+});
 
 await historyCase('history rejects changed activation terms after a matching result', async () => {
   const pair = await paired('matched', 3);

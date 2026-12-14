@@ -18,7 +18,7 @@
       "packageRows": 404,
       "path": "src/api-credit-module-catalog.json",
       "role": "buyer",
-      "sha256": "a43999a02acaed9b062c148bedb5ed32293d42a6c650102471c4d2061d5b425d",
+      "sha256": "ec8191f020b0a11c68b69a43ff07f6964d5eff5a878be9b2de0abd709dc6c0bf",
       "sourceRows": 180
     },
     {
@@ -39,13 +39,13 @@
     "sdkVersion": "1.0.5",
     "x402CoreVersion": "2.23.0"
   },
-  "sourceBaseline": "07a8db2ec701730943d138bfeffd3967d7e756b6",
+  "sourceBaseline": "013ecabccc62c9104d10d3e5e0a9881d00709789",
   "supplementalSources": [
     {
       "bytes": 6414,
       "format": "module",
       "path": "src/api-credit-native-package-admission.js",
-      "sha256": "308ec966525100d378ee65a23d15e9f14955e943915224cbe9657658f9027b7e"
+      "sha256": "240c4e31dbf9e73ed81aeafaeccd073ff51a29b241aee872ea7e494b3be3e4df"
     },
     {
       "bytes": 6429,

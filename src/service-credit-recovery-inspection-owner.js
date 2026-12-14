@@ -161,18 +161,32 @@ function requireRecordedDispatch(local, manifest, payment) {
   }
 }
 
+// The first hit establishes a frozen reference for this inspection only.
+// Grant -> activation -> chain profile or confirmation policy is the deepest
+// model record. Compare own data without invoking accessors or serialization.
+function requireSameFundingRecord(current, first = current, levels = 3) {
+  if (levels === 0 || current === null || typeof current !== 'object' || types.isProxy(current)
+      || Object.getPrototypeOf(current) !== Object.prototype || !Object.isFrozen(current)) fail('RECORDED_FUNDING');
+  const keys = KEYS(current);
+  if (first !== current && keys.length !== KEYS(first).length) fail('RECORDED_FUNDING');
+  for (const key of keys) {
+    const entry = DESC(current, key);
+    if (typeof key !== 'string' || !entry?.enumerable || !OWN(entry, 'value')) fail('RECORDED_FUNDING');
+    const reference = first === current ? entry : DESC(first, key);
+    if (!reference) fail('RECORDED_FUNDING');
+    const expected = reference.value;
+    if (expected !== null && typeof expected === 'object') {
+      requireSameFundingRecord(entry.value, expected, levels - 1);
+    } else if ((typeof expected !== 'string' && typeof expected !== 'number') || !Object.is(expected, entry.value)) {
+      fail('RECORDED_FUNDING');
+    }
+  }
+}
+
 // The grant ID selects a service record. It cannot establish which purchase
 // the payer retained. Rebuild the funding commitment with the stored terms
 // and the independently pinned challenge, without pricing or renewing credit.
-function requireRecordedFunding(snapshot, observed, manifest, payment) {
-  const backend = data(observed, 'backend'), request = data(backend, 'originalRequest');
-  const revision = data(snapshot, 'revision'), grant = data(snapshot, 'grant'), offer = data(snapshot, 'offer');
-  if (!Number.isSafeInteger(revision) || revision < 0 || revision !== data(backend, 'revision')
-      || data(grant, 'grantId') !== data(request, 'grantId')
-      || data(grant, 'offerId') !== data(request, 'offerId')
-      || data(grant, 'offerVersion') !== data(request, 'offerVersion')) fail('RECORDED_FUNDING');
-
-  const a = data(grant, 'activation');
+function recordedTarget(grant, a, offer, resourceUrl, payment) {
   const authorityProfile = {
     profileId: data(a, 'authorityProfileId'), profileVersion: data(a, 'authorityProfileVersion'),
     verifierVersion: data(a, 'verifierVersion'), recordDigest: data(a, 'authorityRecordDigest'),
@@ -182,11 +196,28 @@ function requireRecordedFunding(snapshot, observed, manifest, payment) {
   for (const key of ['providerId', 'serviceId', 'resourceId', 'offerId', 'offerVersion',
     'holderId', 'capabilityCommitment', 'totalUnits', 'expiresAt']) activationIntent[key] = data(grant, key);
   const { paymentRequired, payload, paymentHash } = payment, tx = payload.transaction;
-  const target = deriveZenonFundingObserverTarget({
-    offer, authorityProfile, resourceUrl: data(manifest, 'fundingResourceUrl'),
+  return deriveZenonFundingObserverTarget({
+    offer, authorityProfile, resourceUrl,
     challenge: { activationIntent, paymentRequired, fundingCommitment: data(a, 'grantFundingCommitment') },
     transactionHash: paymentHash, payer: tx.address,
   });
+}
+
+function requireRecordedFunding(snapshot, observed, manifest, payment, first) {
+  const backend = data(observed, 'backend'), request = data(backend, 'originalRequest');
+  const revision = data(snapshot, 'revision'), grant = data(snapshot, 'grant'), offer = data(snapshot, 'offer');
+  if (!Number.isSafeInteger(revision) || revision < 0 || revision !== data(backend, 'revision')
+      || data(grant, 'grantId') !== data(request, 'grantId')
+      || data(grant, 'offerId') !== data(request, 'offerId')
+      || data(grant, 'offerVersion') !== data(request, 'offerVersion')) fail('RECORDED_FUNDING');
+
+  const resourceUrl = data(manifest, 'fundingResourceUrl');
+  if (first && first.resourceUrl !== resourceUrl) fail('RECORDED_FUNDING');
+  requireSameFundingRecord(grant, first?.grant);
+  requireSameFundingRecord(offer, first?.offer);
+  const a = data(grant, 'activation');
+  const { payload, paymentHash } = payment, tx = payload.transaction;
+  const target = first?.target ?? recordedTarget(grant, a, offer, resourceUrl, payment);
   // Settlement belongs to the requirement only. The model's activation
   // carries all other target fields and the corresponding chain profile.
   for (const key of Object.keys(target)) {
@@ -195,10 +226,11 @@ function requireRecordedFunding(snapshot, observed, manifest, payment) {
   if (data(grant, 'transactionId') !== target.transactionId || data(a, 'holderId') !== tx.address
       || data(data(data(observed, 'local'), 'funding'), 'network') !== target.network
       || tx.hash !== paymentHash || !Number.isSafeInteger(tx.chainIdentifier)
-      || String(tx.chainIdentifier) !== data(authorityProfile.chainProfile, 'chainIdentifier')
+      || String(tx.chainIdentifier) !== data(data(a, 'chainProfile'), 'chainIdentifier')
       || tx.toAddress !== target.payee || tx.tokenStandard !== target.asset || tx.amount !== target.amount
       || payload.intentDigest !== target.paymentIntentDigest.slice(7)
       || tx.data !== Buffer.from(payload.intentDigest, 'hex').toString('base64')) fail('RECORDED_FUNDING');
+  return first ?? { grant, offer, resourceUrl, target };
 }
 
 // A single result and a history must agree on the charge for each hit,
@@ -319,7 +351,7 @@ async function runInspection(configuration, recorded, history = null) {
     requireServiceCreditRecoveryOpeningReceipt(c.requireOpening(), frame.stage, retainOpeningReceipt);
   }
   const checkCharge = recorded ? recordedChargeCheck() : null;
-  let historyRevision = null, payment = null;
+  let historyRevision = null, payment = null, funding = null;
   function checkHistoryRevision(observed) {
     const backend = data(observed, 'backend');
     if (backend === null) return; // No retained original, no provider read.
@@ -369,7 +401,7 @@ async function runInspection(configuration, recorded, history = null) {
         try { observe(snapshot, () => {}, () => {}); } catch {}
         fail(frame.stage);
       }
-      requireRecordedFunding(snapshot, observed, item.manifest, payment);
+      funding = requireRecordedFunding(snapshot, observed, item.manifest, payment, funding);
       checkCharge(snapshot, observed, result);
       requireOpening();
     }
