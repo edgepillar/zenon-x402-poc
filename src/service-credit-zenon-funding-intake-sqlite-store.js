@@ -21,6 +21,7 @@ import {
   validatePaymentRequired,
 } from './x402-wire.js';
 import { deriveZenonFundingObserverSqliteRecordKey } from './service-credit-zenon-funding-observer-sqlite-store.js';
+import { requireIssuedExpiredFundingSettlement } from './issued-expired-funding-preparation.js';
 import { inspectOfficialFundingPostCustodyRecord, requireOfficialFundingPostCustodyTransition,
   inspectOfficialFundingPostExpiredReceipt } from './official-funding-post-custody-record.js';
 
@@ -686,11 +687,12 @@ function validateOfficialRecord(raw, source) {
           observerRecordKey: b.observerRecordKey, observerFileName: b.observerFileName })) fail('ZENON_FUNDING_INTAKE_STORE_CORRUPT');
     const decoded = JSON.parse(Buffer.from(r.originalHeader, 'base64').toString('utf8'));
     if (canonicalJson(decoded) !== canonicalJson(b.publication.paymentPayload)) fail('ZENON_FUNDING_INTAKE_STORE_CORRUPT');
-    inspectOfficialFundingPostExpiredReceipt(raw, Object.freeze({
+    const expired = inspectOfficialFundingPostExpiredReceipt(raw, Object.freeze({
       transactionHash: b.transactionHash,
       fundingCommitment: source.issue.challenge.fundingCommitment,
       expiresAt: source.issue.challenge.activationIntent.expiresAt,
     }));
+    if (expired !== null) requireIssuedExpiredFundingSettlement(expired, source.issue);
     return r;
   } catch { fail('ZENON_FUNDING_INTAKE_STORE_CORRUPT'); }
 }

@@ -1,8 +1,10 @@
 // Actual existing recovery/admission/command owners; declared memory ports only.
 // No native store, real authentication, socket, signature or process restart.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
+import { settlementFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { createIssuedFundingPostSdkResourceBinding } from '../src/x402-issued-funding-post-sdk-resource.js';
 import { createOfficialFundingPostExpiredRecord, officialFundingPostCustodyRecordDigest } from '../src/official-funding-post-custody-record.js';
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
@@ -11,8 +13,27 @@ import { issuedProviderCliDataFixture as control } from './issued-provider-cli.b
 
 const F=Object.freeze,checks=[],clone=v=>JSON.parse(JSON.stringify(v));
 function check(id,run){checks.push(F({id,run}));}
-function receipt(pins){return F({expiredFundingVersion:1,status:'FUNDED_NO_NEW_GRANT',...pins,
- sourceSettlementId:'settlement_'+'6'.repeat(64),eligibilityObservedAt:pins.expiresAt+1,paymentAt:null,
+function authorityData(accepted, generation = 1) {
+  // Fixed public bytes are only part of the canonical record. No key import or verification.
+  const fields = {
+    authorityRecordVersion: 1, authorityProfileId: 'declared.authority', authorityProfileVersion: 1,
+    verifierVersion: 1, providerAuthorityId: 'provider.fixed', generationId: 'history.fixture',
+    generationVersion: generation, keyId: 'declared.public', algorithm: 'Ed25519',
+    publicKey: Buffer.alloc(32, 7).toString('base64url'), network: accepted.network,
+    chainProfile: accepted.extra.zenonChain,
+    observerPolicy: { policyId: 'declared.observer', policyVersion: 1, verifierVersion: 1 },
+    confirmationPolicy: { policyId: 'zenon.authenticated-momentum-inclusion', policyVersion: 1, minimumConfirmations: 2 },
+    bootstrapCheckpoint: { height: 1, hash: '1'.repeat(64) }, sourcePolicyCommitment: 'sha256:' + 'a'.repeat(64),
+    maximumAttestationBytes: 4096, maximumCanonicalBytes: 8192, maximumInitialAgeSeconds: 60,
+    maximumFutureSkewSeconds: 5, maximumValiditySeconds: 300,
+  };
+  const authorityRecord = canonicalJson(fields);
+  const authorityRecordDigest = 'sha256:' + createHash('sha256')
+    .update('zenon-x402:funding-provider-attestation-authority-v1\0').update(authorityRecord).digest('hex');
+  return { authorityRecord, authorityRecordDigest };
+}
+function receipt(pins, sourceSettlementId){return F({expiredFundingVersion:1,status:'FUNDED_NO_NEW_GRANT',...pins,
+ sourceSettlementId,eligibilityObservedAt:pins.expiresAt+1,paymentAt:null,
  grantActivation:'NOT_ENTERED_THIS_OPERATION',grantExistence:'NOT_QUERIED',deliveryLiability:'RECONCILIATION_REQUIRED',
  serviceDelivery:'NOT_ESTABLISHED',compensation:'NOT_ESTABLISHED',verification:'SELECTED_ORIGINAL_VERIFIER',
  mayStartPayment:false,maySignPayment:false,mayDispatchService:false,mayActivateGrant:false,mayStartCompensation:false,authority:'NONE'});}
@@ -21,7 +42,15 @@ async function fixture(options={}){
  const configure=(config,s,x)=>{
   const selected=createIssuedFundingPostSdkResourceBinding(x.d.config.issuedFrame,x.d.config.resourceUrl).selection();
   const pins=F({transactionHash:x.d.bound.transactionHash,fundingCommitment:'sha256:'+selected.resource.tags[1]+selected.resource.tags[2],expiresAt:20000});
-  value=receipt(pins);oldRecord=s.raw;
+  const accepted = x.row.binding.publication.paymentPayload.accepted;
+  const authority = authorityData(accepted);
+  const profile = { profileId: 'declared.authority', profileVersion: 1, recordDigest: authority.authorityRecordDigest };
+  const transactionId = 'zenontx:' + pins.transactionHash;
+  const settlement = settlementFixture(profile, transactionId);
+  const selectedId = options.otherTransaction ? settlementFixture(profile, 'zenontx:' + 'f'.repeat(64)) : settlement;
+  if (options.otherTransaction) assert.notEqual(selectedId, settlement);
+  Object.assign(x.row.issue, options.otherAuthority ? authorityData(accepted, 2) : authority);
+  value=receipt(pins, selectedId);oldRecord=s.raw;
   x.row.issue.challenge={fundingCommitment:pins.fundingCommitment,activationIntent:{expiresAt:pins.expiresAt}};
   s.raw=createOfficialFundingPostExpiredRecord(s.raw,value,pins);x.raw=s.raw;
   if(options.challenge)options.challenge(x.row.issue);
@@ -75,6 +104,36 @@ check('expired-funding-history-rejects-receipt-expiry-that-differs-from-the-orig
 check('expired-funding-history-requires-the-original-challenge-funding-commitment',async()=>{
  const f=await fixture({challenge(issue){issue.challenge.fundingCommitment='sha256:'+'f'.repeat(64);}});await refused(f);assert.equal(f.t.lookups,0);
 });
+check('expired-funding-history-refuses-a-repinned-receipt-for-another-transaction', async () => {
+  const f = await fixture({ otherTransaction: true });
+  const before = canonicalJson(f.ledger.m.exportState());
+  await refused(f);
+  assert.equal(f.t.lookups, 0);
+  noEffects(f, before);
+});
+check('expired-funding-history-refuses-another-authority-generation-before-service-admission', async () => {
+  for (const operation of ['admitOriginalCommittedServiceGrant', 'admitOriginalCommittedServiceGrantResults']) {
+    const f = await fixture({ otherAuthority: true });
+    f.ledger.activate();
+    const before = canonicalJson(f.ledger.m.exportState());
+    assert.throws(() => f.owner[operation](), { message: 'ISSUED_ORIGINAL_GRANT_ADMISSION' });
+    assert.equal(f.owner.snapshot().held, true);
+    assert.equal(f.t.lookups, 0);
+    noEffects(f, before);
+    await assert.rejects(f.owner.close());
+  }
+});
+check('expired-funding-history-requires-the-canonical-authority-and-its-matching-digest', async () => {
+  for (const challenge of [
+    issue => { delete issue.authorityRecord; },
+    issue => { issue.authorityRecord += ' '; },
+    issue => { issue.authorityRecordDigest = 'sha256:' + '9'.repeat(64); },
+  ]) {
+    const f = await fixture({ challenge });
+    await refused(f);
+    assert.equal(f.t.lookups, 0);
+  }
+});
 check('expired-funding-history-old-v1-digest-cannot-silently-select-the-new-record',async()=>{
  let old=null;const f=await fixture({configure(c,s){old=c.expectation.outcomeRecordDigest;c.expectation={...c.expectation,outcomeRecordDigest:officialFundingPostCustodyRecordDigest(s.oldRecord)};}});
  assert.notEqual(old,f.configuration.expectation.outcomeRecordDigest);await refused(f);assert.equal(f.t.lookups,0);
@@ -118,6 +177,7 @@ check('expired-funding-history-memory-reconstruction-retains-identical-obligatio
  assert.equal(canonicalJson(again),canonicalJson(r));noEffects(next,before);await next.owner.close();
 });
 
+export { fixture as expiredFundingHistoryFixture };
 export const expiredFundingHistoryDataCases=F([...checks]);
 if(process.argv[1]===fileURLToPath(import.meta.url)){
  const cases=[];let current=null,reported=false;

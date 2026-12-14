@@ -1,6 +1,10 @@
 # Stored expiry obligation in original-grant inspection
 
-[17 new and 103 affected DATA controls passed](../qualification/expired-funding-history.actual-local-result.json) over declared memory ports. Another 1,693 retain exact source/runtime matches, for 1,813 distinct source-bound DATA controls. One parser check passed; 48 current source files have exact parser proofs. No SQLite, SDK, socket, key, signature, native process restart or physical release was executed for this change. G0-G5 acceptance remains OPEN.
+The [original 17 history cases](../qualification/expired-funding-history.actual-local-result.json)
+describe the earlier memory fixture. The current offline driver checks the
+[history suite](../qualification/expired-funding-history.behavior.mjs) and
+[intake adapter](../test/zenon-funding-intake-official-read.test.mjs) on the
+selected source. Native persistence and physical release remain open.
 
 The existing local `READ_ORIGINAL_GRANT` operation previously returned only its
 original grant history. For a retained version-two official-outcome record it
@@ -15,6 +19,21 @@ from that pinned BOUND row. Its funding commitment must match the original
 payment identity, and the stored receipt expiry must match the challenge's
 absolute expiry. Missing or conflicting challenge data is refused before the
 grant lookup. A V1 digest cannot silently become a digest for a V2 record.
+
+The grant can be absent, so recovery obtains the authority profile from
+the original issue. It checks the canonical record against its digest and
+derives the Zenon source settlement ID from that profile and the bound
+transaction. Matching the row and outcome digests alone cannot establish
+this relationship. A receipt for a different transaction or authority
+generation stops inspection and both service admission modes before the
+first ledger lookup. The intake adapter also checks the relationship
+before replacing a settled outcome or returning a joined snapshot.
+
+This comparison only reads the public record encoding. It creates no
+verifier authority. The full authority parser still requires the public
+key check. The intake tests supply the file, database and observer key
+ports in memory. Their rollback and commit traces describe the adapter's
+decisions. They do not measure SQLite persistence or authenticate a payment.
 
 The same full BOUND row, exact record and live provider must survive the existing
 synchronous lookup before either history is returned. Reentry, close, changed
@@ -34,9 +53,8 @@ retains its original verification label as historical data. Neither history
 repairs a HELD operation, proves delivery/refund, transfers external ownership,
 or substitutes for a separately authorized admission of an existing grant.
 
-The native provider already routes this operation to the same admission owner;
-that binding remains source-only. The new DATA cases compose the actual memory
-recovery backend, provider/admission owners, reference ledger and command
-controller. Memory reconstruction is not fresh-process SQLite recovery. The
-approved hosted 108-control profile and its 22 inputs remain unchanged and
-exclude this new local DATA entry.
+The native provider routes this operation to the same admission owner.
+That binding remains source-only. Run `npm run test:linux-data` for the
+history cases and `npm run test:recovery` for the memory intake cases.
+The hosted 108-control profile and its 22 inputs remain unchanged and
+exclude these local checks.

@@ -33,7 +33,7 @@ RECOVERY = {
     "qualification/service-credit-execution-contract.cases.mjs": 38,
     "test/service-credit-execution-recovery.test.mjs": 23,
     "test/service-credit-execution-preparation-transaction.test.mjs": 9,
-    "test/zenon-funding-intake-official-read.test.mjs": 18,
+    "test/zenon-funding-intake-official-read.test.mjs": 21,
     "test/original-funding-spending-inspection-transaction.test.mjs": 36,
     "test/buyer-command-outcome.test.mjs": 21,
     "test/service-credit-execution-preparation-owner.test.mjs": 18,
@@ -45,6 +45,7 @@ SUITES = {
     "ledger": (33, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (49, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (76, "RECORDED_FUNDING_MEMORY"),
+    "expired-funding-history": (20, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (44, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
@@ -55,6 +56,7 @@ SUITES = {
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
+    "expired-funding-history": "qualification/expired-funding-history.behavior.mjs",
     "operator-channel": "qualification/operator-command-byte-budget.behavior.mjs",
     "recorded-funding": "qualification/api-credit-recorded-funding.behavior.mjs",
     "recorded-result": "qualification/api-credit-recorded-result-inspection.behavior.mjs",
@@ -63,6 +65,14 @@ SUITE_FILES = {
 ZERO = ("failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures",
         "sockets", "nonceSearches", "nodeChildren", "actualPrepare")
 REQUIRED = {
+    "expired-funding-history": {
+        "expired-funding-history-preserves-obligation-when-no-grant-was-recorded",
+        "expired-funding-history-v1-original-keeps-the-existing-closed-grant-history-bytes",
+        "expired-funding-history-refuses-a-repinned-receipt-for-another-transaction",
+        "expired-funding-history-refuses-another-authority-generation-before-service-admission",
+        "expired-funding-history-requires-the-canonical-authority-and-its-matching-digest",
+        "expired-funding-history-memory-reconstruction-retains-identical-obligation-and-balances",
+    },
     "purchase-window": {
         "a coherent expired offer stops before credentials without proving a changed public offer",
         "the buyer uses each matched absolute expiry without renewing the original offer",
@@ -336,6 +346,12 @@ def validate_data(name, result):
     minimum, label = SUITES[name]
     require(result.get("qualification") == label, "wrong qualification")
     zero = ZERO + (("pythonHarnessExecutions", "installedSDKOrCoreEvaluation") if name == "provider" else ())
+    if name == "expired-funding-history":
+        zero += ("payouts",)
+        require(result.get("ports") == "DECLARED_MEMORY_ONLY" and result.get("G1G2") == "OPEN"
+                and all(result.get(k) == "NOT_ESTABLISHED"
+                        for k in ("nativePersistence", "nativeFreshProcess", "physicalRelease", "LinuxAcceptance")),
+                "wrong expired funding history scope")
     if name == "recorded-funding":
         require(result.get("pairedStoresWithMemoryPortsOnly") is True
                 and result.get("nativeReopenAcceptance") == "NOT_ESTABLISHED",

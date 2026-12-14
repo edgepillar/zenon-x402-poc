@@ -494,7 +494,6 @@ function normalizeAuthorityFields(input) {
   ) {
     failAuthority();
   }
-  validatePublicKey(value.publicKey, failAuthority);
   const chainProfile = normalizeChainProfile(value.chainProfile, failAuthority);
   const observerPolicy = normalizeObserverPolicy(value.observerPolicy, failAuthority);
   const confirmationPolicy = normalizeConfirmationPolicy(
@@ -529,7 +528,22 @@ function normalizeAuthorityFields(input) {
   });
 }
 
+function authorityProfileFor(fields) {
+  return deepFreeze({
+    profileId: fields.authorityProfileId,
+    profileVersion: fields.authorityProfileVersion,
+    verifierVersion: fields.verifierVersion,
+    recordDigest: commitment(AUTHORITY_RECORD_DOMAIN, fields),
+    network: fields.network,
+    chainProfile: fields.chainProfile,
+    confirmationPolicy: fields.confirmationPolicy,
+  });
+}
+
 function decorateAuthority(fields, canonicalText) {
+  // Only this path may create a branded authority. Always import and check
+  // the public key before computing the generation or registering the result.
+  validatePublicKey(fields.publicKey, failAuthority);
   const authorityGeneration = deepFreeze({
     generationId: fields.generationId,
     generationVersion: fields.generationVersion,
@@ -548,20 +562,11 @@ function decorateAuthority(fields, canonicalText) {
       sourcePolicyCommitment: fields.sourcePolicyCommitment,
     }),
   });
-  const authorityRecordDigest = commitment(AUTHORITY_RECORD_DOMAIN, fields);
-  const authorityProfile = deepFreeze({
-    profileId: fields.authorityProfileId,
-    profileVersion: fields.authorityProfileVersion,
-    verifierVersion: fields.verifierVersion,
-    recordDigest: authorityRecordDigest,
-    network: fields.network,
-    chainProfile: fields.chainProfile,
-    confirmationPolicy: fields.confirmationPolicy,
-  });
+  const authorityProfile = authorityProfileFor(fields);
   const decorated = deepFreeze({
     ...fields,
     canonicalText,
-    authorityRecordDigest,
+    authorityRecordDigest: authorityProfile.recordDigest,
     authorityGeneration,
     authorityProfile,
   });
@@ -569,7 +574,7 @@ function decorateAuthority(fields, canonicalText) {
   return decorated;
 }
 
-export function parseZenonFundingProviderAttestationAuthorityRecord(canonicalJsonText) {
+function readAuthorityFields(canonicalJsonText) {
   try {
     if (
       typeof canonicalJsonText !== 'string'
@@ -591,7 +596,27 @@ export function parseZenonFundingProviderAttestationAuthorityRecord(canonicalJso
       MAX_AUTHORITY_RECORD_BYTES,
     ));
     if (canonicalJson(fields) !== canonicalJsonText) failAuthority();
-    return decorateAuthority(fields, canonicalJsonText);
+    return fields;
+  } catch (error) {
+    if (error instanceof ZenonFundingProviderAttestationError) throw error;
+    failAuthority();
+  }
+}
+
+// Historical comparison only. Check the recorded encoding and the independent
+// digest without importing a key, branding an authority or authenticating payment.
+export function projectStoredZenonFundingAuthorityProfile(canonicalJsonText, expectedDigest) {
+  if (arguments.length !== 2) failAuthority();
+  const fields = readAuthorityFields(canonicalJsonText);
+  decodeBase64url(fields.publicKey, RAW_PUBLIC_KEY, 32, failAuthority);
+  const profile = authorityProfileFor(fields);
+  if (profile.recordDigest !== expectedDigest) failAuthority();
+  return profile;
+}
+
+export function parseZenonFundingProviderAttestationAuthorityRecord(canonicalJsonText) {
+  try {
+    return decorateAuthority(readAuthorityFields(canonicalJsonText), canonicalJsonText);
   } catch (error) {
     if (error instanceof ZenonFundingProviderAttestationError) throw error;
     failAuthority();

@@ -23,6 +23,9 @@ def data(name):
         row.update(pythonHarnessExecutions=0, installedSDKOrCoreEvaluation=0)
     if name == "recorded-funding":
         row.update(pairedStoresWithMemoryPortsOnly=True, nativeReopenAcceptance="NOT_ESTABLISHED")
+    if name == "expired-funding-history":
+        row.update(ports="DECLARED_MEMORY_ONLY", G1G2="OPEN", payouts=0, nativePersistence="NOT_ESTABLISHED",
+                   nativeFreshProcess="NOT_ESTABLISHED", physicalRelease="NOT_ESTABLISHED", LinuxAcceptance="NOT_ESTABLISHED")
     if name == "purchase-window":
         row.update(syntheticClock=True, payouts=0, nativeAcceptance="NOT_ESTABLISHED")
     if name == "operator-channel":
@@ -111,6 +114,15 @@ class ReceiptTests(unittest.TestCase):
             result = data(name)
             del result[field]
             for change in ({}, {field: wrong}):
+                with self.subTest(field=field, change=change), self.assertRaises(ValueError):
+                    CHECKS["validate_data"](name, {**result, **change})
+
+    def test_expired_funding_history_requires_memory_ports_and_open_gates(self):
+        name = "expired-funding-history"
+        for field in ("ports", "G1G2", "payouts", "nativePersistence", "nativeFreshProcess", "physicalRelease", "LinuxAcceptance"):
+            result = data(name)
+            del result[field]
+            for change in ({}, {field: 1 if field == "payouts" else "PASS"}):
                 with self.subTest(field=field, change=change), self.assertRaises(ValueError):
                     CHECKS["validate_data"](name, {**result, **change})
 
@@ -247,11 +259,13 @@ class ReceiptTests(unittest.TestCase):
                 if simulated is None:
                     self.assertEqual(report["suites"]["recorded-funding"], 76)
                     self.assertEqual(report["suites"]["recorded-result"], 49)
+                    self.assertEqual(report["suites"]["expired-funding-history"], 20)
                     self.assertEqual(report["suites"]["response-provenance"], 71)
                     paths = [call.args[0][-1] for call in run.call_args_list]
                     self.assertEqual(paths.count("qualification/recorded-response-provenance.behavior.mjs"), 1)
                     self.assertEqual(paths.count("qualification/api-credit-recorded-result-inspection.behavior.mjs"), 1)
                     self.assertEqual(paths.count("qualification/api-credit-recorded-funding.behavior.mjs"), 1)
+                    self.assertEqual(paths.count("qualification/expired-funding-history.behavior.mjs"), 1)
                 self.assertEqual(run.call_count, len(results) + 1)
                 self.assertEqual(report["nativeExecutions"], 0)
 

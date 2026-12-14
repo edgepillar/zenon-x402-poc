@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { canonicalJson, paymentIntentDigest } from '../src/canonical.js';
+import { expiredFundingHistoryFixture } from '../qualification/expired-funding-history.behavior.mjs';
 import { checkIntakeReopens } from '../qualification/sqlite-reopen.fixture.mjs';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 
 const intakeUrl = new URL('../src/service-credit-zenon-funding-intake-sqlite-store.js', import.meta.url).href;
+const historyUrl = intakeUrl + '?declared-observer';
 const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   export const file = { inode: 2n, mtime: 1n, sidecars: [] };
   export const constants = { O_DIRECTORY: 1, O_NOFOLLOW: 2, O_CREAT: 4, O_EXCL: 8, O_RDWR: 16, O_RDONLY: 0 };
@@ -47,15 +51,21 @@ const hooks = registerHooks({
     if (specifier === 'node:sqlite') {
       return { url: databasePortUrl, shortCircuit: true };
     }
-    if (specifier === 'node:fs' && context.parentURL === intakeUrl) {
+    if (specifier === 'node:fs' && [intakeUrl, historyUrl].includes(context.parentURL)) {
       return { url: filePortUrl, shortCircuit: true };
+    }
+    if (context.parentURL === historyUrl && specifier === './service-credit-zenon-funding-observer-sqlite-store.js') {
+      // The observer and its key import are outside this memory-only intake test.
+      const source = 'export const deriveZenonFundingObserverSqliteRecordKey = state => state.declaredRecordKey;';
+      return { url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true };
     }
     return nextResolve(specifier, context);
   },
 });
-let intake;
+let intake, historyIntake;
 try {
   intake = await import(intakeUrl);
+  historyIntake = await import(historyUrl);
 } finally {
   hooks.deregister();
 }
@@ -64,7 +74,7 @@ const { databasePort } = await import(databasePortUrl);
 const configuration = { databasePath: '/declared/intake.sqlite', allowedRoot: '/declared', ledgerDomain: 'synthetic.intake' };
 const selection = { offerId: 'offer.synthetic', offerVersion: 1, holderId: 'holder.synthetic', capabilityCommitment: 'sha256:' + 'a'.repeat(64) };
 
-function fixture(readRow, isTransaction = false) {
+function fixture(readRow, isTransaction = false, adapter = intake) {
   const trace = [];
   const key = intake.deriveZenonFundingIntakeSelectionKey({ ledgerDomain: configuration.ledgerDomain, selection });
   const database = {
@@ -87,7 +97,7 @@ function fixture(readRow, isTransaction = false) {
     },
   };
   const hooks = { beforeCommit() { trace.push('beforeCommit'); }, afterCommit() { trace.push('afterCommit'); } };
-  const store = new intake.ZenonFundingIntakeSqliteStore(configuration, database, { dev: 1n, ino: file.inode }, hooks, true);
+  const store = new adapter.ZenonFundingIntakeSqliteStore(configuration, database, { dev: 1n, ino: file.inode }, hooks, true);
   return { store, custody: store.officialOutcomeCustody(selection), trace };
 }
 
@@ -132,6 +142,126 @@ test('recorded recovery checks the single-original BOUND snapshot in one read', 
     const { store, trace } = fixture(() => rows);
     assert.throws(() => store.readBoundOfficialSnapshot(), { code });
     assert.deepEqual(trace, ['select']);
+  }
+});
+
+test('history uses an unbranded profile while authority parsing still requires the public key check', async () => {
+  const history = await expiredFundingHistoryFixture();
+  const { authorityRecord, authorityRecordDigest } = history.f.x.row.issue;
+  await history.owner.close();
+  const source = new URL('../src/service-credit-zenon-funding-provider-attestation.js?history-test', import.meta.url).href;
+  const port = 'data:text/javascript,' + encodeURIComponent(`
+    export { createHash } from 'node:crypto';
+    export let calls = 0;
+    export function createPublicKey() { calls++; throw Error('declared refusal'); }
+    export function verify() { throw Error('unexpected verification'); }
+  `);
+  const guard = registerHooks({
+    resolve(name, context, next) {
+      if (context.parentURL === source && name === 'node:crypto') return { url: port, shortCircuit: true };
+      return next(name, context);
+    },
+  });
+  try {
+    const api = await import(source);
+    const observer = await import(port);
+    const rejected = { code: 'ZENON_FUNDING_PROVIDER_ATTESTATION_INVALID_AUTHORITY' };
+    const profile = api.projectStoredZenonFundingAuthorityProfile(authorityRecord, authorityRecordDigest);
+    assert.equal(profile.recordDigest, authorityRecordDigest);
+    assert.ok(Object.isFrozen(profile));
+    assert.equal(Object.hasOwn(profile, 'publicKey'), false);
+    assert.throws(() => api.parseZenonFundingProviderAttestationRequest({ authorityRecord: profile, request: {} }), rejected);
+    const malformed = canonicalJson({ ...JSON.parse(authorityRecord), publicKey: 'invalid' });
+    const repinned = 'sha256:' + createHash('sha256')
+      .update('zenon-x402:funding-provider-attestation-authority-v1\0').update(malformed).digest('hex');
+    assert.throws(() => api.projectStoredZenonFundingAuthorityProfile(malformed, repinned), rejected);
+    assert.equal(observer.calls, 0);
+    assert.throws(() => api.parseZenonFundingProviderAttestationAuthorityRecord(authorityRecord), rejected);
+    assert.equal(observer.calls, 1);
+  } finally { guard.deregister(); }
+});
+
+function boundRow({ issue, binding }) {
+  const digest = (domain, data) => 'sha256:' + createHash('sha256').update(domain + '\0').update(canonicalJson(data)).digest('hex');
+  const { ledgerDomain } = configuration;
+  const { selection } = issue;
+  const selectionKey = intake.deriveZenonFundingIntakeSelectionKey({ ledgerDomain, selection });
+  const paymentRequired = JSON.parse(Buffer.from(issue.frame.paymentRequiredHeader, 'base64'));
+  const { paymentPayload } = binding.publication;
+  const { x402Version, resource, accepted, payload: { transaction, intentDigest } } = paymentPayload;
+  const { fundingCommitment, activationIntent } = issue.challenge;
+  const paymentIntent = paymentIntentDigest(paymentRequired, accepted);
+  const payloadDigest = digest('zenon-x402:funding-intake-payment-payload-v1',
+    { x402Version, resource, accepted, transaction, intentDigest });
+  const observerTarget = { transactionId: 'zenontx:' + binding.transactionHash, payer: selection.holderId,
+    grantFundingCommitment: fundingCommitment, paymentIntentDigest: 'sha256:' + paymentIntent };
+  const core = {
+    schemaVersion: 2,
+    issue: { ...issue, version: 1, ledgerDomain, selectionKey, issuedAt: 1, observerRoot: '/declared',
+      offer: { offerId: selection.offerId, offerVersion: selection.offerVersion }, observerCatchUp: {},
+      observerRootIdentity: { dev: '1', ino: '1', mode: '448', uid: '1' },
+      challenge: { paymentRequired, fundingCommitment, activationIntent: { ...activationIntent, ...selection } } },
+    binding: { ...binding, authorizationKey: '1'.repeat(64), payloadDigest, payer: selection.holderId, observerTarget,
+      observerInitialState: { target: observerTarget, declaredRecordKey: binding.observerRecordKey },
+      publication: { version: 1, paymentPayload, acceptedRequirement: accepted, paymentRequired } },
+  };
+  return { selection_key: selectionKey, funding_commitment: fundingCommitment, intent_digest: paymentIntent,
+    status: 'BOUND', transaction_hash: binding.transactionHash, authorization_key: core.binding.authorizationKey,
+    payload_digest: payloadDigest, observer_record_key: binding.observerRecordKey, observer_file_name: binding.observerFileName,
+    envelope: canonicalJson({ ...core, checksum: digest('zenon-x402:funding-intake-envelope-v2', core) }) };
+}
+
+test('joined intake checks the settlement against the original issue before returning a late receipt', async () => {
+  for (const options of [{}, { otherTransaction: true }, { otherAuthority: true }]) {
+    const history = await expiredFundingHistoryFixture(options);
+    const row = boundRow(history.f.x.row);
+    const outcome = history.f.s.raw;
+    await history.owner.close();
+    const { store, trace } = fixture(() => [{ ...row, official_record_json: outcome }], false, historyIntake);
+    if (options.otherTransaction || options.otherAuthority) {
+      assert.throws(() => store.readBoundOfficialSnapshot(), { code: 'ZENON_FUNDING_INTAKE_STORE_CORRUPT' });
+    } else {
+      assert.equal(store.readBoundOfficialSnapshot().outcome, outcome);
+    }
+    assert.deepEqual(trace, ['select']);
+  }
+});
+
+test('late settlement mismatch rolls back before replacing the original custody record', async () => {
+  for (const options of [{}, { otherTransaction: true }, { otherAuthority: true }]) {
+    const history = await expiredFundingHistoryFixture(options);
+    const row = boundRow(history.f.x.row);
+    const proposed = history.f.s.raw;
+    await history.owner.close();
+    const trace = [];
+    let current = history.oldRecord;
+    const database = {
+      isOpen: true,
+      exec(sql) { trace.push(sql); },
+      prepare(sql) {
+        if (sql.startsWith('SELECT * FROM intake_challenges')) return { get: () => row };
+        if (sql.startsWith('SELECT record_json FROM intake_official_outcomes')) return { get: () => ({ record_json: current }) };
+        assert.match(sql, /^UPDATE intake_official_outcomes /);
+        return { run(next, key, previous) {
+          trace.push('update');
+          assert.equal(key, row.selection_key);
+          assert.equal(previous, current);
+          current = next;
+          return { changes: 1 };
+        } };
+      },
+    };
+    const store = new historyIntake.ZenonFundingIntakeSqliteStore(configuration, database, { dev: 1n, ino: file.inode }, null, true);
+    const custody = store.officialOutcomeCustody(history.f.x.row.issue.selection);
+    if (options.otherTransaction || options.otherAuthority) {
+      assert.throws(() => custody.compareAndSwap(history.oldRecord, proposed), { code: 'ZENON_FUNDING_INTAKE_STORE_CORRUPT' });
+      assert.deepEqual(trace, ['BEGIN IMMEDIATE', 'ROLLBACK']);
+      assert.equal(current, history.oldRecord);
+    } else {
+      assert.equal(custody.compareAndSwap(history.oldRecord, proposed), proposed);
+      assert.deepEqual(trace, ['BEGIN IMMEDIATE', 'update', 'COMMIT']);
+      assert.equal(current, proposed);
+    }
   }
 });
 

@@ -2,7 +2,9 @@ import { captureIssuedExpiredFundingResult } from './issued-expired-funding-rece
 export { captureIssuedExpiredFundingResult };
 import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
-import { deriveZenonFundingObserverTarget, verifyZenonIssuedFundingWithoutActivation } from './service-credit-zenon-funding-evidence.js';
+import { deriveZenonFundingObserverTarget, deriveZenonFundingSourceSettlementId,
+  verifyZenonIssuedFundingWithoutActivation } from './service-credit-zenon-funding-evidence.js';
+import { projectStoredZenonFundingAuthorityProfile } from './service-credit-zenon-funding-provider-attestation.js';
 
 const F = Object.freeze, D = Object.getOwnPropertyDescriptor, A = Reflect.apply;
 const NP = Promise, PP = NP.prototype, THEN = PP.then;
@@ -53,8 +55,18 @@ export function captureIssuedFundingActivationTime(expiresAt, readClock) {
   return F({ expired: observedAt >= expiresAt, expiresAt, observedAt, authority: 'NONE' });
 }
 
-/** Closed powerless receipt. No claim that a grant never existed or that no
- * delivery/compensation occurred. Those independent obligations need recovery. */
+/** Both callers first bind the receipt to the original transaction, challenge
+ * and expiry. The settlement must also identify that payment under the exact
+ * authority record retained at issuance, even if no grant was ever created. */
+export function requireIssuedExpiredFundingSettlement(receipt, issue) {
+  if (arguments.length !== 2) fail();
+  const authority = projectStoredZenonFundingAuthorityProfile(
+    own(issue, 'authorityRecord'), own(issue, 'authorityRecordDigest'),
+  );
+  const transactionHash = own(receipt, 'transactionHash');
+  if (!matches(/^[0-9a-f]{64}$/, transactionHash)
+      || own(receipt, 'sourceSettlementId') !== deriveZenonFundingSourceSettlementId(authority, 'zenontx:' + transactionHash)) fail();
+}
 
 /** The fixed native binding supplies its existing committed observer projector
  * and matcher. The existing no-activation verifier authenticates and rebinds the

@@ -9,6 +9,7 @@ import { captureOfficialFundingPostHttpsRoute } from './x402-official-funding-po
 import { captureOfficialFundingPostCustodyContext,requireOfficialFundingPostCustodyContext,projectOfficialFundingPostCustodyRecord,
  projectOfficialFundingPostExpiredReceipt } from './official-funding-post-custody-record.js';
 import { captureServiceCreditOriginalFundingIdentity,captureServiceCreditOriginalFundingGrantResult } from './service-credit-original-funding-grant.js';
+import { requireIssuedExpiredFundingSettlement } from './issued-expired-funding-preparation.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,O=Object.hasOwn,K=Reflect.ownKeys,A=Reflect.apply,NP=Promise,PP=NP.prototype;
 const THEN=D(PP,'then'),CTOR=D(PP,'constructor'),SPECIES=D(NP,Symbol.species),HELD=new Set();
@@ -74,6 +75,7 @@ export function createIssuedOriginalGrantAdmissionOwner(options){
    expiredFundingHistory=projectOfficialFundingPostExpiredReceipt(raw,expected.outcomeRecordDigest,F({
     transactionHash:record.transactionHash,fundingCommitment:originalIdentity.grantFundingCommitment,expiresAt:own(intent,'expiresAt')}));
    if(expiredFundingHistory===null)fail();
+   requireIssuedExpiredFundingSettlement(expiredFundingHistory.receipt,captured.row.issue);
   }
   const selected=F({rowJson:captured.rowJson,recordJson:raw,identity:originalIdentity,expiredFundingHistory});
   if(original!==null&&(original.rowJson!==selected.rowJson||original.recordJson!==raw))fail();
