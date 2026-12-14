@@ -21,6 +21,7 @@ import { compareFundingHistoryCases, fundingComparisonFrames } from './compare-f
 import { compareServiceHistoryCases } from './compare-service-history.cases.mjs';
 import { purchasedGrantRecoveryData } from './purchased-grant-recovery.fixture.mjs';
 import { checkHistoryPacing } from './api-credit-history-pacing.cases.mjs';
+import { checkSingleCharges } from './api-credit-single-recovery-charge.cases.mjs';
 import { countHistoryPaymentCalls } from './api-credit-history-payment.fixture.mjs';
 import { checkHistoryChannel, historyChannel } from './api-credit-recorded-history-channel.cases.mjs';
 
@@ -157,7 +158,7 @@ async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
 }
 
 const cases = [...await compareFundingHistoryCases(), ...await compareServiceHistoryCases()];
-async function paired(scenario, requestCount) {
+async function paired(scenario, requestCount, { otherIssuedExecution = false } = {}) {
   const row = {};
   const lastLost = scenario === 'last response lost after 100 requests';
   const fullGrant = lastLost || scenario === 'first result after 100 requests';
@@ -167,9 +168,9 @@ async function paired(scenario, requestCount) {
   const changedProvider = scenario === 'receipt revision changed';
   let payer;
   const fixture = await resultInspectionFixture({
-    fullGrant, requestCount, issued: fullGrant || scenario === 'wrong issued identity',
+    fullGrant, requestCount, issued: fullGrant || otherIssuedExecution || scenario === 'wrong issued identity',
     costUnits: scenario === 'two units' ? 2 : 1,
-    selectLast: lastLost,
+    selectLast: lastLost || otherIssuedExecution,
     missingResponse,
     editProvider({ activation }) {
       if (scenario === 'different amount') activation.amount = '6';
@@ -189,6 +190,11 @@ async function paired(scenario, requestCount) {
       }
       const selected = r.backendHandle.getOriginalRequestExecutionSnapshot(expected);
       let execution = selected.execution;
+      if (otherIssuedExecution) {
+        const other = r.executionState.executions.find(e => e.request.requestId !== expected.requestId);
+        assert.notEqual(execution.executionId, other.executionId);
+        execution = Object.freeze({ ...execution, executionId: other.executionId });
+      }
       if (r.backendReads === 2 && ['repeat identity', 'wrong issued identity'].includes(scenario)) {
         const executionId = scenario === 'repeat identity' ? r.execution.executionId : 'sha256:' + 'f'.repeat(64);
         assert.notEqual(execution.executionId, executionId);
@@ -243,6 +249,7 @@ async function historyCase(id, check) {
 
 await checkHistoryChannel(historyCase, paired);
 await checkHistoryPacing(historyCase, paired);
+await checkSingleCharges(historyCase, paired, changeGrant);
 
 await historyCase('fixed history admits the full list before module loading and captures it once', async () => {
   const { fixture, trace, payer } = await paired('matched', 2);
