@@ -1522,7 +1522,6 @@ function syncParentDirectory(parent) {
 export class ServiceCreditSqliteStore {
   #database;
   #configuration;
-  #identity;
   #readOnly;
   #stoppedView = null;
   #writerHistory = null;
@@ -1538,7 +1537,6 @@ export class ServiceCreditSqliteStore {
     if (token !== CONSTRUCTOR_TOKEN) failStore('SERVICE_CREDIT_STORE_INVALID_CONFIGURATION');
     this.#configuration = configuration;
     this.#database = database;
-    this.#identity = ownership.identity;
     this.#ownership = ownership;
     this.#readOnly = readOnly;
   }
@@ -1559,7 +1557,7 @@ export class ServiceCreditSqliteStore {
     try {
       store.#initializeNew();
       syncParentDirectory(boundary.parent);
-      store.#refreshIdentity();
+      store.#assertFileIdentity();
       return store;
     } catch (error) {
       store.#failFactory(error, 'SERVICE_CREDIT_STORE_CREATE_FAILED');
@@ -1598,7 +1596,7 @@ export class ServiceCreditSqliteStore {
         store.#readLedger();
         return null;
       }, 'BEGIN');
-      store.#refreshIdentity();
+      store.#assertFileIdentity();
       return store;
     } catch (error) {
       store.#failFactory(error, 'SERVICE_CREDIT_STORE_OPEN_FAILED');
@@ -2913,54 +2911,54 @@ export class ServiceCreditSqliteStore {
     try {
       this.#assertFileIdentity();
     } catch (error) {
-      if (this.#readOnly) this.#quarantine();
+      this.#quarantine();
       throw error;
     }
-    let transactionStarted = false;
-    let rollbackAttempted = false;
     let commitAttempted = false;
-    let committed = false;
+    let commitState;
     try {
       this.#invokeHook('beforeBegin', operation, false);
       try {
         this.#database.exec(begin);
       } catch (error) {
         if (operation === 'prepareDurableExecution' && begin === 'BEGIN IMMEDIATE'
-            && isSqliteBusy(error) && this.#database.isTransaction === false) {
+            && isSqliteBusy(error) && this.#transactionState() === false) {
           this.#assertFileIdentity();
           failStore('SERVICE_CREDIT_STORE_PREPARATION_BUSY');
         }
         throw error;
       }
-      transactionStarted = true;
+      if (this.#transactionState() !== true) {
+        this.#quarantine();
+        failStore('SERVICE_CREDIT_STORE_TRANSACTION_FAILED');
+      }
       this.#invokeHook('afterBegin', operation, false);
       const value = body();
       const changed = value !== null && typeof value === 'object' && value.changed === true;
       this.#invokeHook('beforeCommit', operation, changed);
       commitAttempted = true;
       this.#database.exec('COMMIT');
-      transactionStarted = false;
-      committed = true;
-      this.#refreshIdentity();
-      this.#invokeHook('afterCommit', operation, changed);
+      // Never publish a receipt or promote history that cleanup could roll back.
+      commitState = this.#transactionState();
+      if (commitState !== false) failStore('SERVICE_CREDIT_STORE_COMMIT_FAILED');
+      this.#assertFileIdentity();
+      if (this.#configuration.testHooks.afterCommit) {
+        this.#invokeHook('afterCommit', operation, changed);
+        this.#assertFileIdentity();
+      }
       // A read can observe a peer's commit. A successful local write also
       // protects its new result before the next lookup on this connection.
       if (this.#pendingHistory !== null) this.#writerHistory = this.#pendingHistory;
       return value;
     } catch (error) {
-      if (transactionStarted && this.#database?.isTransaction) {
-        try {
-          rollbackAttempted = true;
-          this.#database.exec('ROLLBACK');
-          transactionStarted = false;
-        } catch {
+      if (!this.#closed) {
+        const active = commitState === undefined ? this.#transactionState() : commitState;
+        if (active === true) this.#rollbackTransaction();
+        if (commitAttempted || active === null) {
           this.#quarantine();
-          throw storeFailure('SERVICE_CREDIT_STORE_ROLLBACK_FAILED');
+          throw storeFailure(commitAttempted
+            ? 'SERVICE_CREDIT_STORE_COMMIT_FAILED' : 'SERVICE_CREDIT_STORE_TRANSACTION_FAILED');
         }
-      }
-      if (committed || commitAttempted) {
-        this.#quarantine();
-        throw storeFailure('SERVICE_CREDIT_STORE_COMMIT_FAILED');
       }
       const modelCode = modelErrorCode(error);
       if (modelCode !== null) throw fixedModelFailure(modelCode);
@@ -2968,23 +2966,6 @@ export class ServiceCreditSqliteStore {
       throw storeFailure(storeCode ?? 'SERVICE_CREDIT_STORE_TRANSACTION_FAILED');
     } finally {
       this.#pendingHistory = null;
-      let transactionStillActive = transactionStarted;
-      if (!this.#closed && !transactionStillActive) {
-        try {
-          transactionStillActive = this.#database?.isOpen === true
-            && this.#database.isTransaction === true;
-        } catch {
-          transactionStillActive = false;
-        }
-      }
-      if (!this.#closed && transactionStillActive && !rollbackAttempted) {
-        try {
-          rollbackAttempted = true;
-          this.#database.exec('ROLLBACK');
-        } catch {
-          this.#quarantine();
-        }
-      }
     }
   }
 
@@ -3048,9 +3029,30 @@ export class ServiceCreditSqliteStore {
     if (value !== undefined) failStore('SERVICE_CREDIT_STORE_TEST_HOOK_FAILED');
   }
 
+  #rollbackTransaction() {
+    try {
+      this.#database.exec('ROLLBACK');
+      if (this.#transactionState() === false) return;
+    } catch {}
+    this.#quarantine();
+    failStore('SERVICE_CREDIT_STORE_ROLLBACK_FAILED');
+  }
+
+  #transactionState() {
+    try {
+      if (readOwnedSqliteOpenState(this.#database, DatabaseSync.prototype) === true) {
+        const active = this.#database.isTransaction;
+        if (typeof active === 'boolean') return active;
+      }
+    } catch {}
+    return null;
+  }
+
   #assertUsable() {
     if (this.#closed) failStore('SERVICE_CREDIT_STORE_CLOSED');
-    if (this.#quarantined || !this.#database?.isOpen) {
+    if (this.#quarantined) failStore('SERVICE_CREDIT_STORE_QUARANTINED');
+    if (this.#transactionState() !== false) {
+      this.#quarantine();
       failStore('SERVICE_CREDIT_STORE_QUARANTINED');
     }
   }
@@ -3065,8 +3067,8 @@ export class ServiceCreditSqliteStore {
       const current = lstatSync(this.#configuration.databasePath, { bigint: true });
       if (
         !safeDatabaseFile(current, process.getuid())
-        || !sameIdentity(this.#identity, current)
-        || (this.#readOnly && !sameInitialGeneration(this.#identity, current))
+        || !sameIdentity(this.#ownership.identity, current)
+        || (this.#readOnly && !sameInitialGeneration(this.#ownership.identity, current))
         || realpathSync(this.#configuration.databasePath) !== this.#configuration.databasePath
       ) {
         failStore('SERVICE_CREDIT_STORE_UNSAFE_FILE');
@@ -3075,11 +3077,6 @@ export class ServiceCreditSqliteStore {
       const code = storeErrorCode(error);
       throw storeFailure(code ?? 'SERVICE_CREDIT_STORE_UNSAFE_FILE');
     }
-  }
-
-  #refreshIdentity() {
-    this.#assertFileIdentity();
-    if (!this.#readOnly) this.#identity = lstatSync(this.#configuration.databasePath, { bigint: true });
   }
 
   #quarantine() {

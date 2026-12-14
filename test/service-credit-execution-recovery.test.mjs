@@ -7,6 +7,76 @@ import { Store, durableStore } from '../qualification/service-credit-ledger-memo
 const { createDurableServiceCreditExecutionOwner: createOwner } =
   await import('../src/service-credit-durable-execution-owner.js');
 
+test('a missing writer reservation stops preparation before pricing or updating the ledger', t => {
+  const boundary = {};
+  const { store, config, trace, calls, prepare } = durableStore(t, 949n, {}, { boundary });
+  const before = store.getDurableLedgerSnapshot();
+  const callbacks = { ...calls };
+  const start = trace.length;
+  boundary.ignore = 'BEGIN IMMEDIATE';
+  assert.throws(() => prepare(1, 1), { code: 'SERVICE_CREDIT_STORE_TRANSACTION_FAILED' });
+  assert.deepEqual(calls, callbacks);
+  assert.deepEqual(trace.slice(start), ['BEGIN IMMEDIATE', 'close']);
+  assert.throws(() => store.load(), { code: 'SERVICE_CREDIT_STORE_CLOSED' });
+  const reopened = Store.openExisting(config);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.getDurableLedgerSnapshot(), before);
+});
+
+for (const [index, cut] of ['persistDurableExecutionFence', 'completeDurableExecution'].entries()) {
+  test('an active transaction after the ' + cut + ' commit withholds the receipt', async t => {
+    const invoked = cut === 'completeDurableExecution';
+    const expectedCalls = invoked ? 1 : 0;
+    let calls = 0;
+    let acknowledgements = 0;
+    const boundary = {};
+    const { store, config, runInput, trace, calls: callbacks } = durableStore(t, 950n + BigInt(index), {
+      beforeCommit({ operation }) {
+        if (operation === cut) boundary.ignore = 'COMMIT';
+      },
+      afterCommit({ operation }) {
+        if (operation === cut) acknowledgements++;
+      },
+    }, { boundary });
+    const original = runInput(1);
+    const deadlineRuntime = { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} };
+    const execute = () => { calls++; return { resultCode: 'once' }; };
+    const owner = createOwner({ store, execute, deadlineRuntime });
+    const held = { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' };
+    await assert.rejects(owner.run(original), held);
+    assert.equal(boundary.ignore, null);
+    assert.equal(calls, expectedCalls);
+    assert.equal(acknowledgements, 0);
+    assert.deepEqual(trace.slice(-3), ['COMMIT', 'ROLLBACK', 'close']);
+    await assert.rejects(owner.run(original), held);
+    await owner.close();
+    assert.throws(() => store.load(), { code: 'SERVICE_CREDIT_STORE_CLOSED' });
+
+    const reopened = Store.openExisting({ ...config, testHooks: {} });
+    t.after(() => reopened.close());
+    const before = reopened.getDurableLedgerSnapshot();
+    const [record] = before.execution.executionState.executions;
+    assert.equal(before.ledger.revision, invoked ? 3 : 2);
+    assert.equal(record.fencePhase, invoked ? 'MAY_HAVE_STARTED' : 'PREPARED');
+    assert.equal(record.terminalClassification, 'NONE');
+    const recovery = reopened.recoverDurableExecutionsAfterRestart({ expectedRevision: before.ledger.revision });
+    assert.equal(recovery.noInvocationCount, 1 - expectedCalls);
+    assert.equal(recovery.outcomeUnknownCount, expectedCalls);
+    const reader = createOwner({ store: reopened, execute, deadlineRuntime });
+    t.after(() => reader.close());
+    const after = reopened.getDurableLedgerSnapshot();
+    assert.deepEqual(await reader.run(original), {
+      status: invoked ? 'OUTCOME_UNKNOWN' : 'NOT_INVOKED', cachedResult: null,
+    });
+    assert.equal(calls, expectedCalls);
+    assert.equal(after.execution.executionState.executions[0].executionId, record.executionId);
+    const [grant] = after.ledger.state.grants;
+    assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], invoked ? [124, 1, 0] : [125, 0, 0]);
+    assert.equal(callbacks.price, 1);
+    assert.deepEqual(reopened.getDurableLedgerSnapshot(), after);
+  });
+}
+
 test('a rolled-back preparation cannot reach the next transaction or change deadline release', t => {
   let refuse = true;
   const { store, trace, prepare, advance, calls } = durableStore(t, 252n, {
