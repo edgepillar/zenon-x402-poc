@@ -47,7 +47,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer response provenance | 71 |
 | Budget | 44 |
 | Signer history | 37 |
-| Provider | 39 |
+| Provider | 40 |
 | Service negatives | 36 |
 | Buyer command channel | 40 |
 | Public offer refusal | 29 |
@@ -1697,6 +1697,9 @@ grant lookup needs five headers. Funding and service each use four.
 | `grantLookupMinimum` | The original funding query and its authorization, each using the shortest request ID. The proof includes the scoped grant ID and the encoded widths of the public key and signature. |
 | `largestService` | Request plan only. The largest projected service header set across all 100 request IDs, cost ceilings and exact replay. |
 
+The FRESH provider checks the funding and grant lookup minimums before
+taking TLS material. The compact planner uses the same bounds and compares
+the lookup size against the supplied original funding identity.
 The planner rejects a limit below any applicable value. RPC preparation
 still measures the actual funding and lookup headers. For example, the
 DATA fixture needs at least 2,167 bytes for funding and 1,858 for lookup.

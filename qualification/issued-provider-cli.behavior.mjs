@@ -8,7 +8,7 @@ import { canonicalJson } from '../src/canonical.js';
 import { issuedProviderDatabasePaths, issuedProviderDatabasePathsOverlap } from '../src/issued-provider-database-paths.js';
 import { captureServiceCreditHttpExecuteOriginalInput as captureBuyerWire } from '../src/service-credit-http-execute-dispatch.js';
 import { captureIssuedProviderCliInvocation as invocation } from '../src/issued-provider-cli-invocation.js';
-import { decodeIssuedProviderOperatorBootstrap as decode,readIssuedProviderOperatorBootstrap as read,bindIssuedProviderOperatorBootstrap as bind,captureIssuedProviderTlsFrame as tls } from '../src/issued-provider-operator-bootstrap.js';
+import { readIssuedProviderHeaderMinimums as headerMinimums, decodeIssuedProviderOperatorBootstrap as decode,readIssuedProviderOperatorBootstrap as read,bindIssuedProviderOperatorBootstrap as bind,captureIssuedProviderTlsFrame as tls } from '../src/issued-provider-operator-bootstrap.js';
 import { createIssuedProviderOperatorControl as create,decodeIssuedProviderControlCommand as command } from '../src/issued-provider-operator-control.js';
 import { captureIssuedProviderOwnedConfiguration as captureOwned } from '../src/issued-provider-owned-configuration.js';
 import { officialOutcomeCustodyDataFixture } from './official-outcome-custody.behavior.mjs';
@@ -92,12 +92,38 @@ check('provider-bootstrap-and-owned-admission-share-the-observer-catch-up-bounds
   assert.throws(() => captureOwned(withCatchUp(accessor)), /ISSUED_PROVIDER_OWNED_CONFIGURATION/u);
   assert.equal(getterCalls, 0);
 });
-check('fresh-provider-admission-requires-the-four-fixed-funding-request-headers', () => {
-  const raw = profile('FRESH');
-  raw.transport.limits.maxHeaderCount = 3;
-  assert.throws(() => decode(canonicalJson(raw)), /ISSUED_PROVIDER_OPERATOR_BOOTSTRAP/u);
-  raw.transport.limits.maxHeaderCount = 4;
-  assert.equal(read(decode(canonicalJson(raw))).transport.limits.maxHeaderCount, 4);
+check('fresh-provider-requires-the-grant-lookup-after-the-funding-post', () => {
+  for (const version of [1, 2]) {
+    const raw = profile('FRESH');
+    raw.providerBootstrapVersion = version;
+    if (version === 2) raw.funding.pendingObservationMode = 'ORIGINAL_RPC';
+    const limits = raw.transport.limits;
+    for (const count of [3, 4]) {
+      limits.maxHeaderCount = count;
+      assert.throws(() => decode(canonicalJson(raw)), { code: 'ISSUED_PROVIDER_HEADER_LIMITS' });
+    }
+    limits.maxHeaderCount = 5;
+    const p = decode(canonicalJson(raw)), budget = headerMinimums(p);
+    assert.ok(Object.isFrozen(budget));
+    assert.deepEqual(budget, { fundingMinimum: 2182, grantLookupMinimum: 1855 });
+    assert.throws(() => headerMinimums({ ...p }));
+    assert.throws(() => headerMinimums(p, 1));
+    bind(p, official(), material(), NOW, null);
+    assert.throws(() => headerMinimums(p));
+    raw.funding.selection.offerId = raw.offer.offerId = 'o'.repeat(128);
+    const longer = headerMinimums(decode(canonicalJson(raw)));
+    assert.equal(longer.fundingMinimum, budget.fundingMinimum);
+    assert.ok(longer.grantLookupMinimum > budget.grantLookupMinimum);
+  }
+});
+check('fresh-provider-header-reservation-does-not-block-original-recovery', () => {
+  for (const mode of ['RECORDED', 'JOURNAL', 'WITNESSED']) {
+    const raw = profile(mode);
+    Object.assign(raw.transport.limits, { maxHeaderCount: 4, maxHeaderBytes: 512 });
+    const prepared = decode(canonicalJson(raw));
+    assert.equal(read(prepared).applicationMode, mode);
+    assert.throws(() => headerMinimums(prepared));
+  }
 });
 check('provider-cli-public-bootstrap-rejects-incomplete-unsupported-or-insufficient-profile',()=>{for(const change of [v=>v.applicationMode='MOCK',v=>v.service.productId='arbitrary.module',v=>v.funding.terms.totalUnits=99,v=>v.serviceStore.maxGrants=2,v=>v.serviceStore.maxRequests=99,v=>v.intakeStore.databasePath=v.serviceStore.databasePath,v=>v.transport.bind.port=0,v=>v.journal.existingOnly=false,v=>v.chain.rpcUrl='ws://untrusted.invalid/']){const v=profile();change(v);assert.throws(()=>decode(canonicalJson(v)));}});
 check('provider-cli-public-start-budgets-cover-100-calls-replay-and-funding-overhead-without-defaulting',()=>{for(const field of ['maxRequestStarts','maxConnectionStarts']){const v=profile();v.transport.limits[field]=105;assert.throws(()=>decode(canonicalJson(v)));v.transport.limits.maxRequestStarts=106;v.transport.limits.maxConnectionStarts=106;assert.equal(read(decode(canonicalJson(v))).transport.limits[field],106);}});

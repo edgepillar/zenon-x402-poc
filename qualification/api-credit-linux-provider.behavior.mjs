@@ -8,6 +8,7 @@ import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { providerSnapshotPorts } from './api-credit-linux-ledger-probe.mjs';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderHeaderMinimums } from '../src/issued-provider-operator-bootstrap.js';
 import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
 import { createIssuedProviderNativeFundingRoles } from '../src/issued-provider-native-funding-roles.js';
 import { SettlementJournal } from '../src/settlement-journal.js';
@@ -153,6 +154,35 @@ check('fixture-grant-prediction-requires-the-exact-original-query-and-space-for-
   serviceStore.maxStateBytes -= 1;
   await assert.rejects(predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding, workload),
     /FIXTURE_PROVIDER_STATE_CAPACITY/u);
+});
+
+check('fresh-provider-bootstrap-checks-funding-and-lookup-limits-before-tls', async () => {
+  const { providerProfile, commands } = await fixture();
+  const raw = JSON.parse(providerProfile);
+  const { origin, limits } = raw.transport;
+  const ready = JSON.parse(JSON.parse(commands.split('\n')[1]).input.originalGrantQueryProfile);
+  const checkpoint = JSON.parse(ready.originalPayment.serializedCheckpoint);
+  const payload = JSON.parse(Buffer.from(checkpoint.originalBytes.paymentPayload, 'base64'));
+  // Collapse only the unknown numeric widths in the independent retained payload.
+  const block = payload.payload.transaction;
+  block.height = block.momentumAcknowledged.height = 1;
+  block.fusedPlasma = block.difficulty = 0;
+  const value = Buffer.from(JSON.stringify(payload)).toString('base64');
+  const framing = 'Host: ' + new URL(origin).host + '\r\nConnection: close\r\nContent-Length: 0\r\n';
+  const fundingMinimum = Buffer.byteLength(framing + 'PAYMENT-SIGNATURE: ' + value + '\r\n\r\n');
+  const query = { queryVersion: 1, requestId: 'a', originalFunding: ready.originalFunding };
+  const proof = { ...ready.query.proof, requestId: 'a', publicKey: '.'.repeat(43), signature: '.'.repeat(86) };
+  const encoded = data => Buffer.from(canonicalJson(data)).toString('base64url');
+  const grantLookupMinimum = Buffer.byteLength(framing + 'Original-Funding-Query: ' + encoded(query)
+    + '\r\nAuthorization: ServiceCredit ' + encoded(proof) + '\r\n\r\n');
+  const minimum = Math.max(fundingMinimum, grantLookupMinimum);
+  const decode = () => decodeIssuedProviderOperatorBootstrap(canonicalJson(raw));
+  for (const [maxHeaderCount, maxHeaderBytes] of [[4, 16384], [5, 512], [5, minimum - 1]]) {
+    Object.assign(limits, { maxHeaderCount, maxHeaderBytes });
+    assert.throws(decode, { code: 'ISSUED_PROVIDER_HEADER_LIMITS' });
+  }
+  Object.assign(limits, { maxHeaderCount: 5, maxHeaderBytes: minimum });
+  assert.deepEqual(readIssuedProviderHeaderMinimums(decode()), { fundingMinimum, grantLookupMinimum });
 });
 
 check('provider-ingress-limits-fit-the-original-funding-and-grant-lookup-frames', async () => {
