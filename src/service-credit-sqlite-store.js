@@ -841,12 +841,37 @@ function publicEnvelopeFor(revision, state, stateJson = canonicalJson(state)) {
   });
 }
 
-// Keep the same canonical object and array order when a transaction
-// can reuse individual rows. Other fields always use the full encoder.
-function encodeStateRows(state, field, encodeRow, offsets = null, reuseRun = null) {
+// Keep the canonical key and array order. Each set of offsets belongs to
+// one array in this transaction's verified text. Execution rows have their
+// own positions because a legacy request may have no linked execution.
+function encodeStateRows(state, field, offsets, source = null) {
+  if (offsets === null) return canonicalJson(state);
   const names = OBJECT_KEYS(state);
   REFLECT_APPLY(ARRAY_SORT, names, []);
   let text = '{';
+  let cursor = 0;
+  function key(row) { return field === 'executions' ? row.request : row; }
+
+  function reuseRun(rows, next) {
+    const { rows: prior, offsets: ranges, start } = source;
+    // A replacement can have the same key but a different fence or outcome.
+    // Only identical frozen objects can share the previous encoding.
+    while (cursor < prior.length && prior[cursor] !== rows[next]
+      && requestSortsBefore(key(prior[cursor]), key(rows[next]))) cursor++;
+    if (cursor === prior.length || prior[cursor] !== rows[next]) return next;
+    const first = ranges[2 * cursor];
+    const shift = text.length - first;
+    do {
+      offsets[2 * next] = ranges[2 * cursor] + shift;
+      offsets[2 * next + 1] = ranges[2 * cursor + 1] + shift;
+      cursor++;
+      next++;
+    } while (cursor < prior.length && next < rows.length && prior[cursor] === rows[next]);
+    // Include canonical commas between consecutive unchanged rows.
+    text += REFLECT_APPLY(STRING_SLICE, source.text, [start + first, start + ranges[2 * cursor - 1]]);
+    return next;
+  }
+
   for (let index = 0; index < names.length; index += 1) {
     const name = names[index];
     if (index > 0) text += ',';
@@ -859,15 +884,14 @@ function encodeStateRows(state, field, encodeRow, offsets = null, reuseRun = nul
     text += '[';
     for (let i = 0; i < rows.length;) {
       if (i > 0) text += ',';
-      const run = reuseRun === null ? null : reuseRun(rows, i, text.length);
-      if (run !== null) {
-        text += run.text;
-        i = run.next;
+      const next = source === null ? i : reuseRun(rows, i);
+      if (next !== i) {
+        i = next;
         continue;
       }
-      if (offsets !== null) offsets[2 * i] = text.length;
-      text += encodeRow(rows[i]);
-      if (offsets !== null) offsets[2 * i + 1] = text.length;
+      offsets[2 * i] = text.length;
+      text += canonicalJson(rows[i]);
+      offsets[2 * i + 1] = text.length;
       i++;
     }
     text += ']';
@@ -875,58 +899,24 @@ function encodeStateRows(state, field, encodeRow, offsets = null, reuseRun = nul
   return text + '}';
 }
 
-// Carry forward only the exact deeply frozen records present in this state.
-// A replacement can have the same ID and a different fence or outcome.
-function encodeExecutionState(state, prior, current) {
-  if (state === null || (prior === null && current === null)) return canonicalJson(state);
-  return encodeStateRows(state, 'executions', record => {
-    const retained = prior === null ? undefined : REFLECT_APPLY(WEAK_MAP_GET, prior, [record]);
-    const encoded = retained ?? canonicalJson(record);
-    if (current !== null) REFLECT_APPLY(WEAK_MAP_SET, current, [record, encoded]);
-    return encoded;
-  });
-}
-
-// Store string offsets only. The envelope limit is well below 2^32
-// UTF-16 code units. Validate the count before allocating for a cold read.
-function requestOffsetsFor(state) {
-  const rows = state?.requests;
+// The envelope limit is well below 2^32 UTF-16 code units. Validate the
+// count before allocating for a cold read.
+function rowOffsetsFor(rows) {
   if (!ARRAY_IS_ARRAY(rows) || rows.length > HARD_MAX_RECORDS) return null;
   return new UINT32_ARRAY(2 * rows.length);
 }
 
-// The source text comes from this transaction's validated read. An insertion
-// can move earlier rows, so match the frozen object before taking its slice.
 function encodeLedgerUpdate(state, previous) {
-  const offsets = previous.executionState === null ? null : requestOffsetsFor(state);
-  if (offsets === null) return { text: canonicalJson(state), offsets };
-  const prior = previous.physicalEnvelope.ledgerState.requests;
-  const ranges = previous.requestOffsets;
-  let cursor = 0;
-  function reuseRun(rows, next, position) {
-    if (ranges === null) return null;
-    while (cursor < prior.length && requestSortsBefore(prior[cursor], rows[next])) cursor++;
-    if (cursor === prior.length || prior[cursor] !== rows[next]) return null;
-
-    // Adjacent unchanged rows already have canonical separators. Copy their
-    // text once and translate each pair of offsets by the same displacement.
-    const start = ranges[2 * cursor];
-    const shift = position - start;
-    do {
-      offsets[2 * next] = ranges[2 * cursor] + shift;
-      offsets[2 * next + 1] = ranges[2 * cursor + 1] + shift;
-      cursor++;
-      next++;
-    } while (cursor < prior.length && next < rows.length && prior[cursor] === rows[next]);
-    const text = REFLECT_APPLY(STRING_SLICE, previous.ledgerStateJson, [start, ranges[2 * cursor - 1]]);
-    return { text, next };
-  }
-  const text = encodeStateRows(state, 'requests', canonicalJson, offsets, reuseRun);
-  return { text, offsets };
+  const offsets = previous.executionState === null ? null : rowOffsetsFor(state.requests);
+  const source = previous.requestOffsets === null ? null : {
+    rows: previous.physicalEnvelope.ledgerState.requests,
+    text: previous.ledgerStateJson, start: 0, offsets: previous.requestOffsets,
+  };
+  return { text: encodeStateRows(state, 'requests', offsets, source), offsets };
 }
 
 function physicalEnvelopeFor(revision, ledgerState, ledgerStateJson, executionState,
-  { prior = null, collect = false, offsets = null } = {}) {
+  { previous = null, offsets = null } = {}) {
   const content = {
     physicalVersion: SERVICE_CREDIT_SQLITE_SCHEMA_VERSION,
     revision,
@@ -936,8 +926,14 @@ function physicalEnvelopeFor(revision, ledgerState, ledgerStateJson, executionSt
   // Hash the canonical payload fragments without assembling another envelope.
   const executionKey = '"executionState":';
   const ledgerKey = ',"ledgerState":';
-  const collected = collect && executionState !== null ? new WEAK_MAP_CONSTRUCTOR() : null;
-  const executionStateJson = encodeExecutionState(executionState, prior, collected);
+  const executionOffsets = offsets === null || executionState === null
+    ? null : rowOffsetsFor(executionState.executions);
+  const prior = previous?.executionLayout ?? null;
+  const source = prior === null ? null : {
+    rows: previous.executionState.executions, text: previous.physicalEnvelopeJson,
+    start: prior.start, offsets: prior.offsets,
+  };
+  const executionStateJson = encodeStateRows(executionState, 'executions', executionOffsets, source);
   const tail = `,"physicalVersion":${JSON_STRINGIFY(content.physicalVersion)},"revision":${JSON_STRINGIFY(revision)}}`;
   const checksum = `sha256:${crypto.createHash('sha256')
     .update(PHYSICAL_V2_CHECKSUM_DOMAIN)
@@ -948,10 +944,12 @@ function physicalEnvelopeFor(revision, ledgerState, ledgerStateJson, executionSt
     .update(tail)
     .digest('hex')}`;
   // The checksum sorts before every content key in the canonical envelope.
-  const text = `{"checksum":${JSON_STRINGIFY(checksum)},${executionKey}${executionStateJson}${ledgerKey}${ledgerStateJson}${tail}`;
+  const header = `{"checksum":${JSON_STRINGIFY(checksum)},${executionKey}`;
+  const text = `${header}${executionStateJson}${ledgerKey}${ledgerStateJson}${tail}`;
   const end = text.length - tail.length;
-  const layout = offsets === null ? null : { start: end - ledgerStateJson.length, end, offsets };
-  return { envelope: OBJECT_FREEZE({ ...content, checksum }), text, recordJson: collected ?? prior, layout };
+  const executionLayout = executionOffsets === null ? null : { start: header.length, offsets: executionOffsets };
+  const layout = offsets === null ? null : { start: end - ledgerStateJson.length, end, offsets, executionLayout };
+  return { envelope: OBJECT_FREEZE({ ...content, checksum }), text, layout };
 }
 
 function preservesRequest(previous, next, grantClosed) {
@@ -1016,7 +1014,7 @@ function advanceGrantHistory(previous, grants) {
 // A peer can advance several revisions and insert keys anywhere in sort
 // order. Merge the two histories without retaining models or result bodies.
 function advanceWriterHistory(previous, encoded, text) {
-  const { envelope, recordJson, layout } = encoded;
+  const { envelope, layout } = encoded;
   const { revision, checksum, ledgerState, executionState } = envelope;
   const generationId = executionState?.generation.generationId ?? null;
   if (previous !== null) {
@@ -1076,7 +1074,6 @@ function advanceWriterHistory(previous, encoded, text) {
     offers: previous?.offers.length === offers.length ? previous.offers : offers,
     fingerprint: reusable ? envelopeFingerprint(text) : null,
     view: reusable ? executionView(envelope) : null,
-    recordJson: reusable ? recordJson : null,
     layout: reusable && encoded.text === text ? layout : null,
   };
 }
@@ -1438,8 +1435,7 @@ function serializeLedgerState(configuration, state, stateJson, offsets = null, a
   ) {
     failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
   }
-  const text = stateJson ?? (offsets === null ? canonicalJson(state)
-    : encodeStateRows(state, 'requests', canonicalJson, offsets));
+  const text = stateJson ?? encodeStateRows(state, 'requests', offsets);
   if (Buffer.byteLength(text) + additionalBytes > configuration.maxStateBytes) {
     failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
   }
@@ -1879,7 +1875,7 @@ export class ServiceCreditSqliteStore {
       const expectedRevision = captureExpectedRevision(input.expectedRevision);
       const outcome = this.#runTransaction('claimDurableExecutionOwnership', () => {
         this.#validateDatabase();
-        const previous = this.#readLedger();
+        const previous = this.#readLedger('update');
         const { executionState, physicalEnvelope } = previous;
         const claim = selectServiceCreditExecutionOwnershipClaim(OBJECT_FREEZE({
           revision: physicalEnvelope.revision, ledgerState: physicalEnvelope.ledgerState,
@@ -2484,7 +2480,7 @@ export class ServiceCreditSqliteStore {
       ledgerState,
       ledgerStateJson,
       executionState,
-      { prior: previous.recordJson, collect: true, offsets: requestOffsets },
+      { previous, offsets: requestOffsets },
     );
     const { envelope: next, text } = encoded;
     assertPhysicalEnvelopeSize(this.#configuration, text, growth?.envelopeBytes);
@@ -2649,7 +2645,7 @@ export class ServiceCreditSqliteStore {
       // A cold read or a peer change builds new ranges from scratch.
       const collect = !this.#readOnly && !confirmed && (updating || history?.revision !== envelope.revision);
       const requestOffsets = layout?.offsets ?? (collect && envelope.executionState !== null
-        ? requestOffsetsFor(envelope.ledgerState) : null);
+        ? rowOffsetsFor(envelope.ledgerState?.requests) : null);
       const confirmedLinks = layout === null ? null : confirmedResultLinks(history, envelope.ledgerState.requests);
       if (mode === 'fence' && layout !== null) {
         // Only a committed canonical row with an identical full fingerprint
@@ -2659,7 +2655,7 @@ export class ServiceCreditSqliteStore {
         assertDurableCrossLinks(this.#configuration, envelope.ledgerState, envelope.executionState, confirmedLinks);
         return {
           physicalEnvelope: envelope, physicalEnvelopeJson: text, ledgerStateJson: confirmedLedgerJson,
-          executionState: envelope.executionState, recordJson: history.recordJson,
+          executionState: envelope.executionState, executionLayout: layout.executionLayout,
           verifiedResults: confirmedLinks, requestOffsets, model: null,
         };
       }
@@ -2696,7 +2692,7 @@ export class ServiceCreditSqliteStore {
         // row for SQL comparison and the restored ledger for model updates.
         return {
           executionState: normalizedExecutionState, verifiedResults,
-          recordJson: history.recordJson, requestOffsets,
+          executionLayout: layout.executionLayout, requestOffsets,
           physicalEnvelope: OBJECT_FREEZE({ ...envelope, ledgerState: normalizedState }),
           physicalEnvelopeJson: text, model, ledgerStateJson,
         };
@@ -2706,9 +2702,9 @@ export class ServiceCreditSqliteStore {
         normalizedState,
         ledgerStateJson,
         normalizedExecutionState,
-        { prior: confirmed ? history.recordJson : null, collect, offsets: requestOffsets },
+        { offsets: requestOffsets },
       );
-      const { envelope: normalizedEnvelope, text: physicalEnvelopeJson, recordJson } = encoded;
+      const { envelope: normalizedEnvelope, text: physicalEnvelopeJson } = encoded;
       if (
         normalizedEnvelope.checksum !== envelope.checksum
         // An independently parsed row must be canonical even if the
@@ -2736,7 +2732,7 @@ export class ServiceCreditSqliteStore {
       return {
         executionState: normalizedExecutionState,
         verifiedResults,
-        recordJson,
+        executionLayout: physicalEnvelopeJson === text ? encoded.layout?.executionLayout ?? null : null,
         requestOffsets,
         physicalEnvelope: normalizedEnvelope,
         physicalEnvelopeJson,

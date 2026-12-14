@@ -540,6 +540,126 @@ function completeLive(store, expectedRevision, input, resultCode) {
   return done.revision;
 }
 
+test('claiming a reopened history changes only its revision and checksum', t => {
+  const row = {};
+  const { store, runInput, config, trace } = durableStore(t, 857n, {}, { row, legacyRelease: true });
+  let revision = 1;
+  for (const id of ['z', 'a', 'j', 't']) {
+    revision = completeLive(store, revision, runInput(id), 'done.' + id);
+  }
+  store.close();
+  const writer = Store.openExisting(config);
+  t.after(() => writer.close());
+  const before = JSON.parse(row.envelope);
+  assert.equal(before.ledgerState.requests.length, 5);
+  assert.equal(before.executionState.executions.length, 4);
+  const records = encodings.records;
+  const requests = encodings.requests;
+  trace.length = 0;
+  const claim = expectedRevision => writer.claimDurableExecutionOwnership({ expectedRevision });
+  assert.equal(claim(revision - 1).disposition, 'STALE');
+  const claimed = claim(revision);
+  assert.equal(claimed.disposition, 'APPLIED');
+  assert.deepEqual(claimed.executionState, before.executionState);
+  assert.equal(row.envelope, storedEnvelope(before.ledgerState, before.executionState, revision + 1));
+  assert.equal(trace.filter(op => op === 'update').length, 1);
+  assert.equal(encodings.records - records, 0);
+  assert.equal(encodings.requests - requests, 0);
+  // A peer inserts between retained records. Rebuild from that exact row.
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  revision = completeLive(peer, claimed.revision, runInput('m'), 'peer');
+  const current = JSON.parse(row.envelope);
+  const prior = encodings.records;
+  assert.equal(claim(claimed.revision).disposition, 'STALE');
+  assert.equal(claim(revision).disposition, 'APPLIED');
+  assert.equal(encodings.records - prior, 5);
+  assert.equal(row.envelope, storedEnvelope(current.ledgerState, current.executionState, revision + 1));
+});
+
+test('a rolled back claim cannot publish a peer execution layout', t => {
+  const row = {};
+  let refuse = false;
+  const { store, config, runInput, trace } = durableStore(t, 860n, {
+    beforeCommit({ operation, changed }) {
+      if (refuse && changed && operation === 'claimDurableExecutionOwnership') throw Error('declared rollback');
+    },
+  }, { row });
+  let revision = completeLive(store, 1, runInput('z'), 'kept');
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  const pending = peer.prepareDurableExecution({ ...runInput('a'), expectedRevision: revision });
+  const claim = () => store.claimDurableExecutionOwnership({ expectedRevision: revision });
+  revision = pending.revision;
+  const before = row.envelope;
+  assert.equal(claim().disposition, 'BUSY');
+  assert.equal(row.envelope, before);
+  const { executionId } = pending.execution;
+  const fenced = peer.persistDurableExecutionFence({ expectedRevision: revision, executionId });
+  revision = peer.completeDurableExecution({
+    expectedRevision: fenced.revision, executionId,
+    cachedResult: { statusCode: 200, contentType: 'application/json', resultCode: 'new' },
+  }).revision;
+  const committed = row.envelope;
+  const { ledgerState, executionState } = JSON.parse(committed);
+  const start = encodings.records;
+  refuse = true;
+  assert.throws(claim, { code: 'SERVICE_CREDIT_STORE_CALLBACK_FAILED' });
+  assert.deepEqual(trace.slice(-2), ['update', 'ROLLBACK']);
+  assert.equal(row.envelope, committed);
+  assert.equal(encodings.records - start, 2);
+  refuse = false;
+  assert.equal(claim().disposition, 'APPLIED');
+  assert.equal(encodings.records - start, 4);
+  assert.equal(row.envelope, storedEnvelope(ledgerState, executionState, revision + 1));
+});
+
+for (const fenced of [false, true]) {
+  test('recovery replaces just the middle execution with fenced=' + fenced, t => {
+    const row = {};
+    let refuse = false;
+    const { store, prepare, runInput, trace, config } = durableStore(t, fenced ? 858n : 859n, {
+      beforeCommit({ operation }) {
+        if (refuse && operation === 'recoverDurableExecutionsAfterRestart') throw Error('declared rollback');
+      },
+    }, { row, legacyRelease: true });
+    let revision = 1;
+    for (const id of ['a', 'q', 'b', 'z']) {
+      revision = completeLive(store, revision, runInput(id), 'ok.' + id);
+    }
+    const pending = prepare(revision, 'mid');
+    const expectedRevision = fenced ? store.persistDurableExecutionFence({
+      expectedRevision: pending.revision, executionId: pending.execution.executionId,
+    }).revision : pending.revision;
+    const before = row.envelope;
+    const original = JSON.parse(before).executionState.executions;
+    assert.equal(original[2].executionId, pending.execution.executionId);
+    const recover = () => store.recoverDurableExecutionsAfterRestart({ expectedRevision });
+    const encoded = encodings.records;
+    refuse = true;
+    assert.throws(recover, { code: 'SERVICE_CREDIT_STORE_CALLBACK_FAILED' });
+    assert.deepEqual(trace.slice(-2), ['update', 'ROLLBACK']);
+    assert.equal(row.envelope, before);
+    refuse = false;
+    const result = recover();
+    assert.equal(result.disposition, 'APPLIED');
+    assert.equal(encodings.records - encoded, 2);
+    const { ledgerState, executionState, revision: saved } = JSON.parse(row.envelope);
+    assert.equal(saved, expectedRevision + 1);
+    const middle = executionState.executions[2];
+    assert.equal(middle.executionId, pending.execution.executionId);
+    assert.equal(middle.terminalClassification, fenced ? 'OUTCOME_UNKNOWN' : 'NOT_INVOKED');
+    original[2] = middle;
+    assert.deepEqual(executionState.executions, original);
+    assert.deepEqual(executionState, result.executionState);
+    assert.equal(row.envelope, storedEnvelope(ledgerState, result.executionState, saved));
+    store.close();
+    const reopened = Store.openExisting(config);
+    t.after(() => reopened.close());
+    assert.deepEqual(reopened.getDurableExecutionSnapshot().executionState, executionState);
+  });
+}
+
 test('a confirmed fence changes only execution state and revision, including replay after reopen', t => {
   const row = {};
   const { store, config, prepare, runInput, calls, trace } = durableStore(t, 851n, {}, { row, legacyRelease: true });

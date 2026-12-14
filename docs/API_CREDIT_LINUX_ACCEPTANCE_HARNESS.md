@@ -145,6 +145,30 @@ preserves the three encodings per original. The encoding count
 excludes ledger fields, hashing and transactions without a change.
 It does not measure elapsed time.
 
+The writer now groups unchanged executions too. It stores two 32-bit
+offsets per execution separately from request offsets. A request from
+before durable execution can lack an execution. A matching key alone
+cannot authorize reuse. The record must be the same frozen object, and
+its text must come from the validated envelope read in this transaction.
+Preparing a new execution or replacing one during fencing, recovery or
+completion splits the group at the changed record.
+
+In the same 100-original fixture, counters inside the encoder observed
+14,850 retained execution records. At `51ca2695` the encoder added those
+records and 300 newly encoded records to per-state weak maps, for 15,150
+entries. The revised encoder copied the 14,850 retained records in 591
+contiguous slices and still encoded 300 new records. Both runs checked
+the same digest over all 303 envelopes. These counts exclude other weak
+maps, including result verification. They do not measure heap use or
+elapsed time.
+
+A revision claim on a matching row can use the confirmed ranges after
+reopen. The [writer tests](../test/service-credit-ledger-writes.test.mjs)
+check that a peer insertion triggers fresh validation, a pending execution
+blocks the claim and rollback discards the new ranges. They also check
+both recovery outcomes for an unfinished execution between completed
+records with an unlinked legacy request in the ledger.
+
 The separate `requestEncodings` count covers the ledger's request records.
 The writer keeps two 32-bit offsets per request in its confirmed view.
 It reads the row again on every transaction and checks the full digest
