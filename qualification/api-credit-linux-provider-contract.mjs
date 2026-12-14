@@ -60,6 +60,7 @@ function decodeProviderProfile(text) {
   try { return decodeIssuedProviderOperatorBootstrap(text); }
   catch (error) {
     if (error?.code === 'ISSUED_PROVIDER_HEADER_LIMITS') fail('PROVIDER_WIRE_LIMITS');
+    if (error?.code === 'ISSUED_PROVIDER_STATE_CAPACITY') fail('PROVIDER_STATE_CAPACITY');
     throw error;
   }
 }
@@ -346,7 +347,8 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     const token=F({providerAcceptanceVersion:1,summary});STATES.set(token,{plan,signer,intake,expectedExecution,
       initialExecution,offer:provider.offer,startupReadEntered:false,intakeReadEntered:false});return token;
   } catch (error) {
-    if (stage === 'PROVIDER_PROFILE' && error?.stage === 'PROVIDER_WIRE_LIMITS') fail('PROVIDER_WIRE_LIMITS');
+    if (stage === 'PROVIDER_PROFILE'
+        && ['PROVIDER_WIRE_LIMITS', 'PROVIDER_STATE_CAPACITY'].includes(error?.stage)) fail(error.stage);
     fail(stage);
   }
 }

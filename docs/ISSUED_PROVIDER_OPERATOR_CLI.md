@@ -211,6 +211,19 @@ All top-level fields are required:
   the other provider's stores and observer names before opening either store.
   This comparison does not grant exclusive ownership of an observer directory.
   Native owners repeat path, private ownership and format admission.
+  Before reading TLS material, a FRESH V3 provider rejects a state limit
+  that cannot hold even the shortest 100 successful receipt pairs. This
+  lower bound omits the future grant and activation. Use the
+  [request planner](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#plan-the-100-original-service-requests)
+  to account for the selected grant, request IDs and cost ceilings.
+  Existing recovery profiles can still open shorter histories.
+- For the fixed receipt policy, each proposed write with a pending execution
+  must leave room for its successful result. The store checks the ledger
+  and the complete envelope separately, including counters and remaining
+  revision numbers. If preparation would exceed either limit, it rolls back
+  before holding units or invoking the service. The owner returns
+  `RECOVERY_REQUIRED`. An existing receipt can still be replayed. Logical
+  byte checks cannot reserve disk space or guarantee a successful commit.
 - `offer` is the existing complete model-v1 fixed offer. `funding` contains the
   public authorityRecord, complete five-field fixed terms, observerRoot,
   observerCatchUp, exact offer/holder/capability selection, resourceUrl,

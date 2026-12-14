@@ -7,7 +7,9 @@ import { dirname,isAbsolute,resolve } from 'node:path';
 import { canonicalJson } from './canonical.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from './service-credit-original-funding-grant.js';
 import { projectServiceCreditAuthorizationBytes } from './service-credit-original-grant-http-binding.js';
-import { InMemoryServiceCreditModel } from './service-credit-model.js';
+import { InMemoryServiceCreditModel, normalizeExportedRequest } from './service-credit-model.js';
+import { createServiceCreditExecutionContract, prepareServiceCreditExecution } from './service-credit-execution-contract.js';
+import { ISSUED_RECEIPT_GROWTH, ISSUED_RECEIPT_REQUEST } from './service-credit-execution-receipt.js';
 import { createFixedZenonFundingPolicy } from './service-credit-zenon-fixed-funding-policy.js';
 import { captureZenonFundingObserverCatchUp } from './service-credit-zenon-funding-observer-state.js';
 import { captureIssuedProviderChainSelection } from './issued-provider-chain-selection.js';
@@ -88,6 +90,38 @@ function freshHeaderMinimums(authority, funding, selection, limits) {
   return F({ fundingMinimum, grantLookupMinimum });
 }
 
+// Reject a V3 profile that cannot fit even the shortest 100 successful
+// originals. Size one pair with the real codecs. No grant or activation is
+// available yet, so their bytes are deliberately absent from this floor.
+function requireFreshReceiptSpace(model, offer, setup, selectedDurationMs, maxStateBytes) {
+  const count = 100;
+  const request = { ...ISSUED_RECEIPT_REQUEST, grantId: 'grant_' + '0'.repeat(64), requestId: 'a',
+    requestDigest: 'sha256:' + '0'.repeat(64), maxCostUnits: 1, costUnits: 1 };
+  const row = normalizeExportedRequest({ ...request, offerId: offer.offerId, offerVersion: offer.offerVersion,
+    state: 'EXECUTING', cachedResult: null });
+  const executionState = createServiceCreditExecutionContract(setup);
+  const { execution } = prepareServiceCreditExecution({
+    state: executionState, request, policy: setup.policy, selectedDurationMs, wallClockStartMs: 0,
+  });
+  // Only 62 distinct request IDs fit in one ASCII byte. Both arrays store
+  // the ID, and both already include their brackets in the empty envelope.
+  const bytes = value => Buffer.byteLength(canonicalJson(value));
+  const separatorsAndIds = count - 1 + (count - 62);
+  const requestBytes = count * (bytes(row) + ISSUED_RECEIPT_GROWTH.request) + separatorsAndIds;
+  const executionBytes = count * (bytes(execution) + ISSUED_RECEIPT_GROWTH.PREPARED) + separatorsAndIds;
+  const ledgerState = model.exportState();
+  const envelope = { physicalVersion: 2, revision: 3 + 3 * count, checksum: request.requestDigest,
+    ledgerState, executionState };
+  // The V2 store limits the ledger itself and allows 4096 extra bytes for
+  // the enclosing record, including all executions.
+  if (bytes(ledgerState) + requestBytes > maxStateBytes
+      || bytes(envelope) + requestBytes + executionBytes > maxStateBytes + 4096) {
+    const error = new TypeError('ISSUED_PROVIDER_OPERATOR_BOOTSTRAP');
+    Object.defineProperty(error, 'code', { value: 'ISSUED_PROVIDER_STATE_CAPACITY' });
+    throw error;
+  }
+}
+
 /** Canonical public configuration; no file, key, clock, native store or user
  * callback is entered. Economics are explicit fixed terms, never defaults.
  * The receipt product hashes the durable execution identity; it performs no
@@ -119,6 +153,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  const limits=captureServiceCreditBoundedHttpsIngressLimits(F(fields(transport.limits,SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_LIMIT_FIELDS)));if(limits===null)fail();
  if(limits.maxRequestStarts<106||limits.maxConnectionStarts<106)fail();
  const headerMinimums=c.applicationMode==='FRESH'?freshHeaderMinimums(u.host,f,selection,limits):null;
+ if(c.applicationMode==='FRESH'&&executionSetup!==null)requireFreshReceiptSpace(model,offer,executionSetup,service.selectedDurationMs,s.maxStateBytes);
  const bind=fields(transport.bind,['host','port','exclusive']);text(bind.host,255);if(!/^[A-Za-z0-9.:[\]-]+$/.test(bind.host)||bind.exclusive!==true)fail();integer(bind.port,1,65535);if(bind.port!==Number(u.port||443))fail();
  const j=fields(c.journal,['directory','allowedRoot','maxRecords','maxFileBytes']);child(j.directory,j.allowedRoot);integer(j.maxRecords,1,10000);integer(j.maxFileBytes,1024,16777216);
  const recovery=c.applicationMode==='FRESH'?null:captureIssuedFundingGrantRecoveryExpectation(c.recovery);if(c.applicationMode==='FRESH'&&c.recovery!==null)fail();

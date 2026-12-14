@@ -49,7 +49,7 @@ import {
   prepareServiceCreditExecution,
   recoverServiceCreditExecutions,
 } from './service-credit-execution-contract.js';
-import { ISSUED_RECEIPT_COST_POLICY, matchesIssuedReceiptExecution } from './service-credit-execution-receipt.js';
+import { ISSUED_RECEIPT_COST_POLICY, ISSUED_RECEIPT_GROWTH, matchesIssuedReceiptExecution } from './service-credit-execution-receipt.js';
 
 export const SERVICE_CREDIT_SQLITE_SCHEMA_VERSION = 2;
 
@@ -1253,7 +1253,7 @@ function confirmedResultLinks(history, requests) {
 }
 
 function assertDurableCrossLinks(configuration, ledgerState, executionState, verifiedResults = null) {
-  if (executionState === null) return;
+  if (executionState === null) return null;
   if (executionState.capacity > configuration.maxRequests) {
     failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
   }
@@ -1261,7 +1261,7 @@ function assertDurableCrossLinks(configuration, ledgerState, executionState, ver
   // is consumed at most once, and unlinked rows must be settled or released.
   const requests = ledgerState.requests;
   let requestIndex = 0;
-  let nonterminalCount = 0;
+  let pending = null;
   let lastResult = null;
   let lastResultCommitment = null;
   for (let index = 0; index < executionState.executions.length; index += 1) {
@@ -1283,7 +1283,8 @@ function assertDurableCrossLinks(configuration, ledgerState, executionState, ver
     }
     requestIndex += 1;
     if (execution.terminalClassification === 'NONE') {
-      nonterminalCount += 1;
+      if (pending !== null) failStore('SERVICE_CREDIT_STORE_CORRUPT');
+      pending = { request, execution };
       if (
         request.state !== REQUEST_STATE.EXECUTING
         || !REFLECT_APPLY(
@@ -1327,10 +1328,32 @@ function assertDurableCrossLinks(configuration, ledgerState, executionState, ver
       failStore('SERVICE_CREDIT_STORE_CORRUPT');
     }
   }
-  if (nonterminalCount > 1) failStore('SERVICE_CREDIT_STORE_CORRUPT');
   for (; requestIndex < requests.length; requestIndex += 1) {
     if (requiresExecutionLink(requests[requestIndex])) failStore('SERVICE_CREDIT_STORE_CORRUPT');
   }
+  return pending;
+}
+
+// Keep space for the single outstanding receipt on every proposed write,
+// including a fence after reopen. A historical read never needs extra room.
+function issuedCompletionGrowth(ledger, pending, revision) {
+  if (pending === null) return null;
+  const { request, execution } = pending;
+  const offer = findLedgerOffer(ledger, request);
+  if (offer === null) failStore('SERVICE_CREDIT_STORE_CORRUPT');
+  if (offer.costPolicyId !== ISSUED_RECEIPT_COST_POLICY) return null;
+  const finalRevision = revision + (execution.fencePhase === 'PREPARED' ? 2 : 1);
+  if (!NUMBER_IS_SAFE_INTEGER(finalRevision)) failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
+  for (let index = 0; index < ledger.grants.length; index++) {
+    const grant = ledger.grants[index];
+    if (grant.grantId !== request.grantId) continue;
+    const ledgerBytes = ISSUED_RECEIPT_GROWTH.request
+      + STRING_FROM(grant.heldUnits - request.costUnits).length - STRING_FROM(grant.heldUnits).length
+      + STRING_FROM(grant.consumedUnits + request.costUnits).length - STRING_FROM(grant.consumedUnits).length;
+    return { ledgerBytes, envelopeBytes: ledgerBytes + ISSUED_RECEIPT_GROWTH[execution.fencePhase]
+      + STRING_FROM(finalRevision).length - STRING_FROM(revision).length };
+  }
+  failStore('SERVICE_CREDIT_STORE_CORRUPT');
 }
 
 function legacyRequestMutation(operation) {
@@ -1361,7 +1384,7 @@ function receipt(value) {
   return frozenSnapshot(value);
 }
 
-function serializeLedgerState(configuration, state, stateJson, offsets = null) {
+function serializeLedgerState(configuration, state, stateJson, offsets = null, additionalBytes = 0) {
   if (
     !exactKeys(state, ['schemaVersion', 'modelVersion', 'offers', 'grants', 'requests'])
     || !Array.isArray(state.offers)
@@ -1379,15 +1402,15 @@ function serializeLedgerState(configuration, state, stateJson, offsets = null) {
   }
   const text = stateJson ?? (offsets === null ? canonicalJson(state)
     : encodeStateRows(state, 'requests', canonicalJson, offsets));
-  if (Buffer.byteLength(text) > configuration.maxStateBytes) {
+  if (Buffer.byteLength(text) + additionalBytes > configuration.maxStateBytes) {
     failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
   }
   return text;
 }
 
-function assertPhysicalEnvelopeSize(configuration, text) {
+function assertPhysicalEnvelopeSize(configuration, text, additionalBytes = 0) {
   if (
-    Buffer.byteLength(text)
+    Buffer.byteLength(text) + additionalBytes
       > configuration.maxStateBytes + MAX_PHYSICAL_ENVELOPE_OVERHEAD_BYTES
   ) {
     failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
@@ -2400,13 +2423,16 @@ export class ServiceCreditSqliteStore {
       const encoded = this.#persistableLedger(ledgerState, candidate, previous);
       ledgerStateJson = encoded.text;
       requestOffsets = encoded.offsets;
-      serializeLedgerState(this.#configuration, ledgerState, ledgerStateJson);
     }
-    if (!sameLedger || executionState !== physicalEnvelope.executionState) {
-      assertDurableCrossLinks(this.#configuration, ledgerState, executionState, previous.verifiedResults);
-    }
+    const pending = !sameLedger || executionState !== physicalEnvelope.executionState
+      ? assertDurableCrossLinks(this.#configuration, ledgerState, executionState, previous.verifiedResults)
+      : null;
     if (physicalEnvelope.revision === Number.MAX_SAFE_INTEGER) {
       failStore('SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED');
+    }
+    const growth = issuedCompletionGrowth(ledgerState, pending, physicalEnvelope.revision + 1);
+    if (!sameLedger || growth !== null) {
+      serializeLedgerState(this.#configuration, ledgerState, ledgerStateJson, null, growth?.ledgerBytes);
     }
     // Stage an independent index. A rollback cannot mutate the confirmed one.
     const encoded = physicalEnvelopeFor(
@@ -2417,7 +2443,7 @@ export class ServiceCreditSqliteStore {
       { prior: previous.recordJson, collect: true, offsets: requestOffsets },
     );
     const { envelope: next, text } = encoded;
-    assertPhysicalEnvelopeSize(this.#configuration, text);
+    assertPhysicalEnvelopeSize(this.#configuration, text, growth?.envelopeBytes);
     this.#stageWriterHistory(encoded, false);
     const updated = this.#database.prepare(
       `UPDATE ${TABLE_NAME} SET envelope = ? WHERE singleton = 1 AND envelope = ?`,

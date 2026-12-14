@@ -47,7 +47,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer response provenance | 71 |
 | Budget | 44 |
 | Signer history | 37 |
-| Provider | 40 |
+| Provider | 41 |
 | Service negatives | 36 |
 | Buyer command channel | 40 |
 | Public offer refusal | 29 |
@@ -232,7 +232,7 @@ can also read its selected test file and the summary reporter.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 132 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 167 |
-| Service ledger, provider admission and execution recovery | 4 | 108 |
+| Service ledger, provider admission and execution recovery | 4 | 111 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 75 |
@@ -1730,6 +1730,12 @@ unchanged. Never substitute a projected value into a signed request.
 Before collecting the service proofs, check the selected grant, request
 order and provider capacity together. This optional step runs the same
 in-memory execution and storage projection used by combined preparation.
+The FRESH V3 startup check counts only the shortest possible request and
+execution rows for 100 distinct IDs, plus the selected offer and execution
+configuration. This planner includes the actual grant, the selected request
+widths and full-width clocks. Both checks concern the encoded state limits.
+The provider also checks the space needed to finish each issued receipt
+before dispatch, including after a change of limits on reopen.
 
 ```sh
 node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src --allow-fs-read=qualification \

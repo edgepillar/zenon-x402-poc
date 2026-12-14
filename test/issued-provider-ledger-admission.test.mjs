@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { canonicalJson } from '../src/canonical.js';
 import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
 import { createIssuedProviderExecutionSetupOwner } from '../src/issued-provider-execution-setup.js';
-import { Store, configuration, useDatabase } from '../qualification/service-credit-ledger-memory.fixture.mjs';
+import { Store, configuration, storedEnvelope, useDatabase } from '../qualification/service-credit-ledger-memory.fixture.mjs';
 
 const { createDurableServiceCreditExecutionOwner: createOwner } =
   await import('../src/service-credit-durable-execution-owner.js');
@@ -113,8 +113,126 @@ async function issuedLedgerFixture(inode) {
     assert.equal(result.outcomeRecordChecked, false);
     assert.equal(result.mayDispatchService, false);
   }
-  return { issued, issuedActivation, admission, match };
+  return { provider, issued, issuedActivation, admission, match };
 }
+
+// Build an independent reference with the real execution owner. Reopen
+// the penultimate snapshot at the measured limit and one byte below it.
+async function receiptBoundary(t, inode, count) {
+  const fixture = await issuedLedgerFixture(inode);
+  const { store, config, runInput } = durableStore(t, inode, fixture);
+  const started = [];
+  function ownerFor(writer) {
+    return createOwner({
+      store: writer, deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
+      execute(identity) { started.push(identity.executionId); return fixture.issued.service.execute(identity); },
+    });
+  }
+  const owner = ownerFor(store);
+  let before, after;
+  try {
+    for (let id = 1; id <= count; id++) {
+      if (id === count) before = store.getDurableLedgerSnapshot();
+      assert.equal((await owner.run(runInput(id))).status, 'SUCCEEDED');
+    }
+    after = store.getDurableLedgerSnapshot();
+  } finally { await owner.close(); store.close(); }
+  started.length = 0;
+  const ledger = Buffer.byteLength(canonicalJson(after.ledger.state));
+  const envelope = Buffer.byteLength(storedEnvelope(after.ledger.state, after.execution.executionState, after.ledger.revision));
+  const limit = Math.max(ledger, envelope - 4096);
+  function reopen(maxStateBytes, snapshot = before, revision = snapshot.ledger.revision) {
+    const row = {};
+    const trace = useDatabase({ readOnly: false, compoundWrites: true, row,
+      state: snapshot.ledger.state, executionState: snapshot.execution.executionState, revision });
+    const writer = Store.openExisting({ ...config, maxStateBytes });
+    t.after(() => writer.close());
+    return { writer, trace, row };
+  }
+  return { provider: fixture.provider, before, after, ledger, limit, reopen, ownerFor, started, runInput };
+}
+
+test('issued ledger reserves the hundredth receipt before dispatch and still replays at capacity', async t => {
+  const { provider, before, after, ledger, limit, reopen, ownerFor, started, runInput } = await receiptBoundary(t, 277n, 100);
+  assert.ok(limit > ledger);
+  // Independently measure the bootstrap floor from actual completed rows,
+  // removing the grant and shortening only the variable IDs and clocks.
+  const { state } = structuredClone(after.ledger);
+  const { executionState } = structuredClone(after.execution);
+  state.grants = [];
+  const chars = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  for (const [index, execution] of executionState.executions.entries()) {
+    const id = index < chars.length ? chars[index] : 'a' + chars[index - chars.length];
+    execution.request.requestId = state.requests[index].requestId = id;
+    execution.wallClockStartMs = 0;
+    execution.wallClockDeadlineMs = execution.selectedDurationMs;
+  }
+  const floor = Buffer.byteLength(storedEnvelope(state, executionState, after.ledger.revision)) - 4096;
+  const { decodeIssuedProviderOperatorBootstrap: decode } = await import('../src/issued-provider-operator-bootstrap.js');
+  provider.serviceStore.maxStateBytes = floor;
+  assert.equal(decode(canonicalJson(provider)).applicationMode, 'FRESH');
+  provider.serviceStore.maxStateBytes--;
+  assert.throws(() => decode(canonicalJson(provider)), { code: 'ISSUED_PROVIDER_STATE_CAPACITY' });
+
+  // A revision of 997 needs one more digit on completion. The reference
+  // already accounts for the consumed-unit counter crossing 99 to 100.
+  for (const [revision, bytes, fits] of [[997, limit, false], [300, limit - 1, false], [300, limit, true]]) {
+    const { writer, trace, row } = reopen(bytes, before, revision);
+    const original = row.envelope;
+    const owner = ownerFor(writer);
+    try {
+      assert.equal((await owner.run(runInput(100))).status, fits ? 'SUCCEEDED' : 'RECOVERY_REQUIRED');
+      assert.equal(started.length, fits ? 1 : 0);
+      if (!fits) assert.equal(row.envelope, original);
+      assert.equal((await owner.run(runInput(1))).status, 'CACHED_SUCCESS');
+      const snapshot = writer.getDurableLedgerSnapshot();
+      if (fits) assert.deepEqual(snapshot, after);
+      else {
+        assert.equal(snapshot.ledger.revision, revision);
+        assert.deepEqual(snapshot.ledger.state, before.ledger.state);
+      }
+      assert.equal(trace.filter(event => event === 'update').length, fits ? 3 : 0);
+    } finally { await owner.close(); writer.close(); }
+  }
+});
+
+test('the ledger limit alone can refuse a first receipt without committing a hold', async t => {
+  const { ledger, limit, reopen, runInput, before } = await receiptBoundary(t, 278n, 1);
+  assert.equal(limit, ledger);
+  const { writer, trace } = reopen(limit - 1);
+  const input = { expectedRevision: before.ledger.revision, ...runInput(1) };
+  assert.throws(() => writer.prepareDurableExecution(input), { code: 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED' });
+  assert.deepEqual(writer.getDurableLedgerSnapshot(), before);
+  assert.equal(trace.includes('update'), false);
+  writer.close();
+  const exact = reopen(limit).writer;
+  assert.equal(exact.prepareDurableExecution(input).disposition, 'APPLIED');
+  const prepared = exact.getDurableLedgerSnapshot();
+  exact.close();
+  const smaller = reopen(limit - 1, prepared);
+  const { executionId } = prepared.execution.executionState.executions[0];
+  assert.throws(() => smaller.writer.persistDurableExecutionFence({ executionId, expectedRevision: prepared.ledger.revision }),
+    { code: 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED' });
+  assert.deepEqual(smaller.writer.getDurableLedgerSnapshot(), prepared);
+  assert.equal(smaller.trace.includes('update'), false);
+  assert.equal(smaller.writer.recoverDurableExecutionsAfterRestart({
+    expectedRevision: prepared.ledger.revision,
+  }).noInvocationCount, 1);
+  assert.equal(smaller.writer.getDurableLedgerSnapshot().ledger.state.grants[0].heldUnits, 0);
+});
+
+test('issued preparation needs revisions for the fence and completion as well as the hold', async t => {
+  const { reopen, before, runInput } = await receiptBoundary(t, 279n, 1);
+  for (const left of [1, 2, 3]) {
+    const expectedRevision = Number.MAX_SAFE_INTEGER - left;
+    const { writer, trace } = reopen(1048576, before, expectedRevision);
+    const prepare = () => writer.prepareDurableExecution({ expectedRevision, ...runInput(1) });
+    if (left === 3) assert.equal(prepare().disposition, 'APPLIED');
+    else assert.throws(prepare, { code: 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED' });
+    assert.equal(trace.includes('update'), left === 3);
+    writer.close();
+  }
+});
 
 test('issued provider refuses a different holder or capability before reopening intake', async t => {
   const fixture = await issuedLedgerFixture(275n);
