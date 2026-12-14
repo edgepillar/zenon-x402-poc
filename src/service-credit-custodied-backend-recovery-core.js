@@ -175,6 +175,25 @@ export function createServiceCreditCustodiedBackendRecoveryCore(client, backend,
     return receipt;
   }
 
+  // Exact reads on this connection share one stopped payer. Independent
+  // checkpoint bytes do not bind the payer revision or its ambiguity latch.
+  // Retain only the six scalar fields, never a proof, checkpoint or result.
+  let stoppedFunding = null;
+  function requireStoppedFunding(funding) {
+    const { revision, status, ambiguityLatched, paymentHash, network, fundingResourceUrl } = funding;
+    if (!Number.isSafeInteger(revision) || revision < 1 || typeof ambiguityLatched !== 'boolean'
+        || !['PREPARED', 'ATTEMPT_FENCED', 'OUTCOME_UNKNOWN', 'BOUND', 'PAYMENT_REJECTED', 'PAYMENT_CONFLICT'].includes(status)) {
+      throw failure('CLIENT_BINDING_CHANGED');
+    }
+    if (stoppedFunding === null) {
+      stoppedFunding = { revision, status, ambiguityLatched, paymentHash, network, fundingResourceUrl };
+    } else if (revision !== stoppedFunding.revision || status !== stoppedFunding.status
+        || ambiguityLatched !== stoppedFunding.ambiguityLatched || paymentHash !== stoppedFunding.paymentHash
+        || network !== stoppedFunding.network || fundingResourceUrl !== stoppedFunding.fundingResourceUrl) {
+      throw failure('CLIENT_BINDING_CHANGED');
+    }
+  }
+
   function readBackendRecoveryState(keyValue, authorizationHeader, expectedPins, exactCheckpoint, actualArity) {
     if (closed) throw failure('CLOSED');
     if (reading) throw failure('BUSY');
@@ -262,6 +281,7 @@ export function createServiceCreditCustodiedBackendRecoveryCore(client, backend,
             || funding.fundingResourceUrl !== original.fundingResourceUrl) {
           throw failure('CLIENT_BINDING_CHANGED');
         }
+        if (exactCheckpoint !== null) requireStoppedFunding(funding);
       }
       expected = PARSE(original.originalRequestJson);
       const uncertaintyText = STRINGIFY(before.uncertainty);
@@ -362,6 +382,7 @@ export function createServiceCreditCustodiedBackendRecoveryCore(client, backend,
     // known client's cleanup, authorize another stop or repair a prior failure.
     closeRequested = true;
     closed = true;
+    stoppedFunding = null;
     // A read without a synchronous receipt can still borrow its owner.
     if (closeFailures.backend === null) {
       try {

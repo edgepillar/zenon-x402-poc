@@ -1,10 +1,87 @@
-// Real paired owner and backend read core on the two memory stores.
+// The paired owner and backend read core use declared ports or in-memory stores.
 import assert from 'node:assert/strict';
-import { runServiceCreditRecordedResultInspectionOwner } from '../src/service-credit-recovery-inspection-owner.js';
+import { resultInspectionFixture } from './api-credit-recorded-result-inspection.fixture.mjs';
+import { runServiceCreditRecordedHistoryInspectionOwner, runServiceCreditRecordedResultInspectionOwner } from '../src/service-credit-recovery-inspection-owner.js';
 
 const commits = payer => payer.trace.filter(entry => entry === 'COMMIT').length;
 
+// Keep the same independent payment bytes and provider revision. Each
+// selected original has a stable local snapshot around its own lookup.
+function payerHistory({ fundingRevision = 3, missingResponse, change, refuseFirst, gap = false }) {
+  return resultInspectionFixture({
+    requestCount: gap ? 3 : 2, selectLast: true, missingResponse, dispatch: { fundingRevision },
+    readLocal(r, key) {
+      if (gap && key.requestId === r.history[1].original.requestId) return null;
+      if (key.requestId !== r.key.requestId) return r.history[0];
+      if (!change) return r.local;
+      return Object.freeze({ ...r.local, funding: Object.freeze({ ...r.local.funding, ...change }) });
+    },
+    outcome(receipt, r, expected) {
+      if (expected.requestId === r.key.requestId) return receipt;
+      if (refuseFirst) return Object.freeze({
+        ...receipt, status: 'UNAUTHORIZED', revision: null, originalRequest: null, execution: null, cachedResult: null,
+      });
+      const request = r.model.getRequest({ grantId: expected.grantId, requestId: expected.requestId });
+      const execution = r.executionState.executions.find(row => row.request.requestId === expected.requestId);
+      return Object.freeze({ ...receipt, originalRequest: request, execution, cachedResult: request.cachedResult });
+    },
+  });
+}
+
+function inspect(fixture) {
+  return runServiceCreditRecordedHistoryInspectionOwner({
+    profiles: fixture.profiles(), ports: fixture.recordedPorts, requireOpening: fixture.guard,
+  });
+}
+
 export async function checkPairedCheckpoints(test, paired) {
+  await test('one stopped history cannot cross payer funding revisions even after response loss', async () => {
+    for (const missingResponse of [false, true]) {
+      for (const fundingRevision of [3, 4]) {
+        const fixture = await payerHistory({ missingResponse, fundingRevision });
+        const before = fixture.model.exportState();
+        if (fundingRevision === 3) {
+          const results = await inspect(fixture);
+          assert.deepEqual(results.map(result => result.source), [
+            'LOCAL_RESPONSE_AND_BACKEND_CACHE',
+            missingResponse ? 'BACKEND_CACHE' : 'LOCAL_RESPONSE_AND_BACKEND_CACHE',
+          ]);
+          assert.deepEqual([fixture.backendReads, fixture.fundingReads], [2, 2]);
+        } else {
+          await assert.rejects(inspect(fixture), { stage: 'ORIGINAL_READ' });
+          assert.deepEqual([fixture.backendReads, fixture.fundingReads], [1, 1]);
+        }
+        assert.deepEqual([fixture.payerCloseCalls, fixture.backendCloseCalls], [1, 1]);
+        assert.deepEqual(fixture.model.exportState(), before);
+      }
+    }
+  });
+
+  await test('a refused lookup still binds the stopped payer before the next provider query', async () => {
+    for (const change of [{ ambiguityLatched: true }, { status: 'ATTEMPT_FENCED' }]) {
+      const fixture = await payerHistory({ change, refuseFirst: true });
+      await assert.rejects(inspect(fixture), { stage: 'ORIGINAL_READ' });
+      assert.deepEqual([fixture.backendReads, fixture.fundingReads], [1, 0]);
+      assert.deepEqual([fixture.payerCloseCalls, fixture.backendCloseCalls], [1, 1]);
+    }
+  });
+
+  await test('a missing original never erases an earlier payer observation', async () => {
+    for (const fundingRevision of [3, 4]) {
+      const fixture = await payerHistory({ gap: true, fundingRevision });
+      if (fundingRevision === 3) {
+        const results = await inspect(fixture);
+        assert.equal(results[1].status, 'CLIENT_ORIGINAL_NOT_RECORDED');
+        assert.deepEqual(results.map(row => row.resultAvailable), [true, false, true]);
+        assert.deepEqual([fixture.backendReads, fixture.fundingReads], [2, 2]);
+      } else {
+        await assert.rejects(inspect(fixture), { stage: 'ORIGINAL_READ' });
+        assert.deepEqual([fixture.backendReads, fixture.fundingReads], [1, 1]);
+      }
+      assert.deepEqual([fixture.payerCloseCalls, fixture.backendCloseCalls], [1, 1]);
+    }
+  });
+
   await test('paired checkpoint reads preserve the standalone result for hits and lost replies', async () => {
     for (const scenario of ['matched', 'lost response']) {
       const prior = await paired(scenario, 1, { pairedHistory: false });
