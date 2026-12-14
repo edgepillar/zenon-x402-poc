@@ -149,6 +149,60 @@ def provider_plan(data):
     }
 
 
+class LateFundingReply:
+    """One possible failed ACTIVATE observation. Never an admission or new authority."""
+
+    def __init__(self, observer_preparation, activation_reply, expires_at):
+        # Preflight has bound this attestation to the purchase and verified
+        # the envelope. Rebuild the settlement ID from those original inputs,
+        # independently of the provider process and its observed reply.
+        observer = json.loads(observer_preparation, object_pairs_hook=unique_json_members,
+                              parse_constant=reject_json_constant)
+        record = observer["attestation"]["request"]["unsignedFundingEvidence"]
+        expected = json.loads(activation_reply)
+        transaction = expected["result"]["transactionHash"]
+        require(expected["id"] == "acceptance-activate" and re.fullmatch("[0-9a-f]{64}", transaction)
+                and record["transactionId"] == "zenontx:" + transaction
+                and type(record["expiresAt"]) is int and record["expiresAt"] == expires_at
+                and 0 < expires_at <= 9007199254740991
+                and re.fullmatch("sha256:[0-9a-f]{64}", record["grantFundingCommitment"]))
+        identity = {key: record[key] for key in ("authorityProfileId", "authorityProfileVersion",
+                                                "authorityRecordDigest", "transactionId")}
+        domain = b"zenon-x402-service-credit-source-settlement-v1\0"
+        settlement = "settlement_" + hashlib.sha256(domain + canonical_line(identity)[:-1]).hexdigest()
+        result = dict(expiredFundingVersion=1, status="FUNDED_NO_NEW_GRANT", transactionHash=transaction,
+                      sourceSettlementId=settlement, fundingCommitment=record["grantFundingCommitment"],
+                      expiresAt=expires_at, eligibilityObservedAt=0, paymentAt=None,
+                      grantActivation="NOT_ENTERED_THIS_OPERATION", grantExistence="NOT_QUERIED",
+                      deliveryLiability="RECONCILIATION_REQUIRED", serviceDelivery="NOT_ESTABLISHED",
+                      compensation="NOT_ESTABLISHED", verification="SELECTED_ORIGINAL_VERIFIER",
+                      mayStartPayment=False, maySignPayment=False, mayDispatchService=False,
+                      mayActivateGrant=False, mayStartCompensation=False, authority="NONE")
+        template = canonical_line(dict(version=1, id=expected["id"], operation="ACTIVATE",
+                                       outcome="RETURNED", result=result))
+        marker = b'"eligibilityObservedAt":'
+        before, self.suffix = template.split(marker + b"0")
+        self.prefix = before + marker
+        self.expires_at = expires_at
+        self.max_bytes = len(self.prefix) + 16 + len(self.suffix)
+
+    def complete(self, data):
+        # Match fragments without parsing any child-controlled JSON. Only
+        # the observed millisecond timestamp may vary, even on this path.
+        if len(data) <= len(self.prefix):
+            require(self.prefix.startswith(data))
+            return False
+        require(data.startswith(self.prefix) and len(data) <= self.max_bytes)
+        remainder = data[len(self.prefix):]
+        digits = re.match(rb"[1-9][0-9]{0,15}", remainder)
+        require(digits is not None and int(digits[0]) <= 9007199254740991)
+        suffix = remainder[digits.end():]
+        if not suffix:
+            return False
+        require(int(digits[0]) >= self.expires_at and self.suffix.startswith(suffix))
+        return suffix == self.suffix
+
+
 def provider_sdk_stdout_lines(provider_profile, transaction_hash):
     # Allow the SDK default and selected chain IDs during readiness.
     # These private console lines are independent of the control FIFO.
@@ -1070,13 +1124,15 @@ class ProviderProcess:
     opener or stop attempt. dispose() closes only known parent endpoints; the
     actual child exit/live observation is retained for the outer task owner.
     """
-    def __init__(self, node, repo, outdir, plan, bootstrap_ms, deadline, environment, *, sdk_stdout_lines=()):
+    def __init__(self, node, repo, outdir, plan, bootstrap_ms, deadline, environment, *,
+                 sdk_stdout_lines=(), late_funding=None):
         self.node, self.repo, self.outdir, self.plan = node, repo, outdir, plan
         self.bootstrap_ms, self.deadline, self.environment = bootstrap_ms, deadline, environment
         self.child = None; self.fds = set(); self.readers = {}; self.writers = {}; self.logs = []
         self.report_file = None
         self.report_reservation_entered = False
         self.sdk_stdout_lines = sdk_stdout_lines
+        self.late_funding = late_funding
         self.stdout_fragment = bytearray()
         self.waiting = None; self.buffer = bytearray(); self.errors = bytearray(); self.control_fd = None
         self.report = dict(status="UNKNOWN", pid=None, repliesMatched=0, commandsWritten=0,
@@ -1152,11 +1208,20 @@ class ProviderProcess:
             if label == "stdout":
                 require(not self.stdout_fragment)
             return
-        accepted = chunk[:max(0, reader["cap"] - reader["size"])]
+        # Permit the longer diagnostic only after the complete ACTIVATE
+        # write. START, clean CLOSE and broken input retain their own caps.
+        cap = reader["cap"]
+        late = None
+        if (label == "output" and self.late_funding is not None and self.report["activationEntered"]
+                and not self.report["closeEntered"] and not self.writers and self.report["commandsWritten"] == 1
+                and self.waiting == self.plan["activationReply"]):
+            late = self.late_funding
+            cap = max(cap, len(self.plan["startupReply"]) + late.max_bytes)
+        accepted = chunk[:max(0, cap - reader["size"])]
         reader["size"] += len(chunk)
         if label == "stdout":
             self.report["stdoutBytes"] = reader["size"]
-        require(reader["stream"].write(accepted) == len(accepted) and reader["size"] <= reader["cap"])
+        require(reader["stream"].write(accepted) == len(accepted) and reader["size"] <= cap)
         if label == "stdout":
             self.stdout_fragment.extend(chunk)
             while b"\n" in self.stdout_fragment:
@@ -1172,7 +1237,15 @@ class ProviderProcess:
             # complete operation write. Do not save an early prefix for later.
             require(self.waiting is not None and not self.writers)
             self.buffer.extend(chunk)
-            require(self.waiting.startswith(self.buffer))
+            if not self.waiting.startswith(self.buffer):
+                require(late is not None)
+                if late.complete(self.buffer):
+                    self.report.update(activationReplyObserved="FUNDED_NO_NEW_GRANT",
+                                       activationReplyPin=pin(self.buffer), reconciliationRequired=True)
+                    # Leave the process UNKNOWN. Never count this as a
+                    # successful reply or release the buyer's handoff.
+                    raise ValueError("API_CREDIT_LINUX_ACCEPTANCE_REFUSED")
+                return
             if bytes(self.buffer) == self.waiting:
                 self.buffer.clear(); self.waiting = None; self.report["repliesMatched"] += 1
 
@@ -2294,6 +2367,8 @@ def main(mark_stage=lambda _stage: None):
     require(preflight["providerReplyPins"] == {k: pin(v) for k, v in plan.items()})
     require(preflight["predictedGrantId"] == json.loads(plan["activationReply"])["result"]["grantId"])
     require(capture_funding_window(preflight["fundingWindow"]) == funding_window)
+    late_funding = None if refusal else LateFundingReply(
+        data["observerPreparation"], plan["activationReply"], funding_window["purchaseExpiresAtMs"])
     if refusal:
         mark_stage("HANDOFF_REFUSAL_INPUTS")
         commands, expected = handoff_refusal_transcript(data["runProfile"], commands, expected, preflight,
@@ -2358,7 +2433,7 @@ def main(mark_stage=lambda _stage: None):
     receipts = []
     stdout_lines = provider_sdk_stdout_lines(data["providerProfile"], ledger_expectation["transactionHash"])
     provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment,
-                               sdk_stdout_lines=stdout_lines)
+                               sdk_stdout_lines=stdout_lines, late_funding=late_funding)
 
     service_file_id = None
 
