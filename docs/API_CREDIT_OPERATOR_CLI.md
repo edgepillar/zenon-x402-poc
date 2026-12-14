@@ -352,13 +352,45 @@ Qualification used three serialized successful tasks with 4, 9 and 16 commands u
 
 ## Operator command byte budgets
 
-Keyless bootstrap now checks command count and line/input/output byte budgets against conservative lower bounds for four funding-stage commands, 100 distinct service calls, one exact replay and close: 106 consumed commands and 105 result frames. The selected challenge header and service URL contribute their actual encoded lengths. The current command/result codecs calculate the wire lengths; framing LF counts toward aggregate input/output but not the line-body limit. Close consumes a command without returning a close result frame.
+Before reading credentials, the fixed buyer checks the limits for four
+funding commands, 100 distinct service requests, one exact replay and close.
+That is 106 commands and 105 replies. Totals count each framing LF. The
+line limit excludes LF. Close has no reply.
 
-The calculation includes the 70-character purchased grant ID in the handoff, service commands and recorded results. All 101 service commands include the escaped original request and the minimum authorization header width, including the prefix and unpadded base64url expansion. The replay uses the local recorded result but still consumes a full input frame.
+The [bootstrap](../src/api-credit-operator-bootstrap.js) counts the selected
+challenge four times on input. Prepare carries it, the committed query
+contains it in the checkpoint and handoff contains it twice. The prepare
+reply carries the challenge separately and inside the checkpoint. The
+Linux request planner reserves the same four funding exchanges before
+returning its service plan.
 
-The calculation uses empty checkpoint and pin placeholders, one-character command and request IDs, and the shortest nonempty metadata strings. It returns only numbers and booleans. Actual checkpoint, query, proof and result data and distinct IDs can require more space. Passing the floor cannot guarantee completion. The operator leaves configured limits and defaults unchanged.
+Each service input includes the escaped original request, the selected
+URL, a 70-character purchased grant ID and the authorization header.
+The calculation uses the unpadded base64url widths of the 32-byte public
+key and 64-byte signature and then counts the encoded proof object. It
+creates no key, signature or proof. The two ID namespaces each allow only
+62 one-byte IDs. At least 38 service request IDs and 44 command IDs need
+another byte. Replay reuses its request ID and consumes a new command ID.
 
-A shortfall is rejected before the prepared credential state is published and before credential/key/session acquisition. Existing RUN package preflight remains separate. Generic small command selections, the actual codecs/channel/session, signer, spending policy and native launch bindings are unchanged. Rejection does not begin preparation, signing, funding or service work. It does not relax UNKNOWN, original-only recovery or close behavior.
+For `execution-receipt-unit-v1`, each of the 101 service replies carries
+a 71-byte receipt in the result and in the embedded response. Compared
+with the generic one-byte result code, this requires 14,140 extra output
+bytes. The buyer selects this rule from the validated purchase. Other
+cost policies keep the generic result-code bound.
+
+These are necessary lower bounds. They omit unknown payment bytes, pin
+values and other fields of the final funding exchanges. Longer IDs and
+higher cost ceilings can increase the totals. Check the [full channel
+plan](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#size-the-full-buyer-channel-before-collecting-service-proofs)
+when the four exchanges are available. Limits, defaults and runtime
+refusals remain unchanged.
+
+The [current memory checks](../qualification/operator-command-byte-budget.behavior.mjs)
+exercise both sides of the limits, including an issued output shortfall
+of one byte before credential acquisition. The 100-call reference session
+uses declared dependencies. Its results establish no native acceptance.
+
+### Earlier qualification
 
 [Eighteen new DATA controls](../qualification/operator-command-byte-budget.actual-local-result.json) include one-below/exact budget boundaries and the actual operator coordinator forwarding a 106-command selection into the actual channel/session/product with declared memory credentials, funding, grants, history, file and native-child ports. That reference scenario returns 100 distinct results and one replay under one declared funding/grant with 100 debits/executions. It is not SDK/core/SQLite/HTTPS, cryptographic key/proof, Linux, persistence, physical-release or native 100-call acceptance. Five hundred affected controls were rerun and 1,073 exact controls retained. One changed package-reader parser check passed with 46 prior receipts retained. All four local commands fit one CLOSED/SUCCESS 4 MiB task under the unchanged sixteen-command policy. The separate hosted 108-control profile and its 22 inputs exclude these new local cases. G0-G5 remain OPEN; native execution remains disabled.
 

@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
+import { ISSUED_RECEIPT_COST_POLICY } from './service-credit-execution-receipt.js';
 import { canonicalJson } from './canonical.js';
 import { captureBuyerApiCreditCommandLimits, encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from './buyer-original-funding-command.js';
 import { captureSdk105ApiCreditProductOperatorData, captureSdk105ApiCreditProductSelection, captureSdk105NonDpApiCreditProductOperatorData, captureSdk105NonDpApiCreditProductSelection } from './zenon/sdk105-api-credit-product-profile.js';
@@ -23,49 +24,93 @@ function freezeJson(value, depth = 0, budget = { nodes: 4096 }) {
   for (const name of Reflect.ownKeys(value)) { const d = DESC(value, name); if (typeof name !== 'string' || !d?.enumerable || !OWN(d, 'value')) fail(); freezeJson(d.value, depth + 1, budget); }
   return F(value);
 }
-/** Conservative arithmetic bounds for the fixed 100-call and one-replay
- * scenario. Empty checkpoint/pin placeholders and one-character request IDs
- * minimize lengths. No credentials or executable command plan are produced. */
-export function captureApiCreditOperatorCommandByteFloor(paymentRequiredHeader,serviceResourceUrl) {
-  if (arguments.length!==2 || typeof paymentRequiredHeader!=='string' || typeof serviceResourceUrl!=='string') fail();
-  const command=(operation,input)=>F({version:1,id:'a',operation,input});
-  // The purchased grant handoff requires grant_ followed by 64 hex digits.
-  // Every original, recorded result and replay refers to this same grant.
-  const grantId='grant_'+'0'.repeat(64);
-  const phases=[
-    [command('prepare',{}),F({phase:'AWAITING_INDEPENDENT_PINS',packet:F({serializedCheckpoint:'',expectedPins:F({}),
-      pair:F({challenge:F({paymentRequiredHeader})})})})],
-    [command('commit',{expectedPins:{},originalGrantQueryProfile:''}),F({phase:'LOCAL_STORE_READBACK_MATCHED'})],
-    [command('submitFunding',{expectedPins:{}}),F({phase:'FUNDING_INTAKE_BOUND',fundingIntakeStatus:'BOUND'})],
-    [command('handoff',{originalPayment:{},selectedGrantId:grantId,paymentRequiredHeader}),F({phase:'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED'})],
-  ];
-  // Match the execute codec's fixed fields and nested JSON escaping. Its
-  // authorization grammar requires nonempty strings and unpadded base64url.
-  // Use only the encoded width, never a proof or a usable header.
-  const originalRequestJson=canonicalJson({modelVersion:1,grantId,requestId:'a',method:'POST',
-    routeId:'service-credit.execute.v1',canonicalBodyDigest:'sha256:'+'0'.repeat(64),
-    selectedContentType:'application/json',maxCostUnits:1});
-  const proofBytes=Buffer.byteLength(canonicalJson({grantId,maxCostUnits:1,proofVersion:1,
-    publicKey:'a',requestId:'a',signature:'a'}));
-  const authorizationHeader='.'.repeat('ServiceCredit '.length+Math.ceil(4*proofBytes/3));
-  const service=command('submitService',{grantId,requestId:'a',originalRequestJson,originalBodyBase64:'',serviceResourceUrl,authorizationHeader});
-  const result=replayed=>F({apiCreditServiceResultVersion:1,grantId,requestId:'a',responseJson:'{"ok":true,"resultCode":"a"}',
-    resultCode:'a',replayed,source:'LOCAL_RECORDED_RESPONSE',newDispatchRequested:!replayed,authority:'NONE',serviceDelivery:'NOT_ESTABLISHED'});
-  const bytes=text=>Buffer.byteLength(text,'utf8');
-  const inputs=phases.map(([c])=>bytes(encodeBuyerApiCreditCommand(c)));
-  const outputs=phases.map(([c,r])=>bytes(encodeBuyerApiCreditCommandResult(c,r)));
-  const serviceInput=bytes(encodeBuyerApiCreditCommand(service));
-  const firstOutput=bytes(encodeBuyerApiCreditCommandResult(service,result(false)));
-  const replayOutput=bytes(encodeBuyerApiCreditCommandResult(service,result(true)));
-  const closeInput=bytes(encodeBuyerApiCreditCommand(command('close',{})));
-  // The current session consumes close without emitting a close reply. Channel
-  // totals include LF; maxLineBytes excludes the single framing LF.
-  return F({version:1,minimumCommands:106,
-    minimumLineBytes:Math.max(...inputs,...outputs,serviceInput,firstOutput,replayOutput,closeInput)-1,
-    minimumInputBytes:inputs.reduce((a,b)=>a+b,0)+101*serviceInput+closeInput,
-    minimumOutputBytes:outputs.reduce((a,b)=>a+b,0)+100*firstOutput+replayOutput,
-    distinctServiceRequests:100,exactReplays:1,lowerBoundOnly:true});
+/** Minimum wire sizes for a successful fixed 100-call scenario. Without
+ * a purchase selection the result code can be as short as one byte. */
+export function captureApiCreditOperatorCommandByteFloor(paymentRequiredHeader, serviceResourceUrl) {
+  if (arguments.length !== 2 || typeof paymentRequiredHeader !== 'string' || typeof serviceResourceUrl !== 'string') fail();
+  return commandByteFloor(paymentRequiredHeader, serviceResourceUrl, false);
 }
+
+const GRANT_ID_WIDTH_SAMPLE = 'grant_' + '0'.repeat(64);
+const bytes = text => Buffer.byteLength(text, 'utf8');
+const command = (operation, input) => F({ version: 1, id: 'a', operation, input });
+
+/** Lower bound for four funding exchanges, with one-byte command IDs.
+ * A service plan with its own IDs can add these totals without counting
+ * the close, replay or any of the 100 service exchanges twice. */
+export function captureApiCreditFundingFrameByteFloor(paymentRequiredHeader) {
+  if (arguments.length !== 1 || typeof paymentRequiredHeader !== 'string'
+      || paymentRequiredHeader.length > 5464) fail();
+  // Count the same challenge in preparation, the committed query and
+  // both handoff fields. Omit the unknown payment payload and pin values.
+  const challenge = F({ paymentRequiredHeader });
+  const serializedCheckpoint = canonicalJson({ originalBytes: { paymentRequirements: paymentRequiredHeader } });
+  const originalPayment = { serializedCheckpoint, expectedPins: {} };
+  const phases = [
+    [command('prepare', { challenge }), F({ phase: 'AWAITING_INDEPENDENT_PINS',
+      packet: F({ serializedCheckpoint, expectedPins: F({}), pair: F({ challenge }) }) })],
+    [command('commit', { expectedPins: {}, originalGrantQueryProfile: canonicalJson({ originalPayment }) }),
+      F({ phase: 'LOCAL_STORE_READBACK_MATCHED' })],
+    [command('submitFunding', { expectedPins: {} }), F({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND' })],
+    [command('handoff', { originalPayment, selectedGrantId: GRANT_ID_WIDTH_SAMPLE, paymentRequiredHeader }),
+      F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' })],
+  ];
+  const inputs = phases.map(([c]) => bytes(encodeBuyerApiCreditCommand(c)));
+  const outputs = phases.map(([c, r]) => bytes(encodeBuyerApiCreditCommandResult(c, r)));
+  const total = sizes => sizes.reduce((sum, n) => sum + n, 0);
+  return F({ commands: phases.length, minimumLineBytes: Math.max(...inputs, ...outputs) - 1,
+    minimumInputBytes: total(inputs), minimumOutputBytes: total(outputs) });
+}
+
+// Unpadded base64url widths for the public key, signature and then the
+// entire proof. Use only the admitted identifiers and cost ceiling.
+export function projectApiCreditAuthorizationBytes(grantId, requestId, maxCostUnits) {
+  if (arguments.length !== 3 || typeof grantId !== 'string' || typeof requestId !== 'string'
+      || !Number.isSafeInteger(maxCostUnits) || maxCostUnits < 1) fail();
+  const identifier = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+  if (!identifier.test(grantId) || !identifier.test(requestId)) fail();
+  const width = size => Math.ceil(4 * size / 3);
+  const proofBytes = bytes(canonicalJson({ grantId, maxCostUnits, proofVersion: 1,
+    publicKey: '', requestId, signature: '' })) + width(32) + width(64);
+  return 'ServiceCredit '.length + width(proofBytes);
+}
+
+function commandByteFloor(paymentRequiredHeader, serviceResourceUrl, issuedReceipts) {
+  const funding = captureApiCreditFundingFrameByteFloor(paymentRequiredHeader);
+  const grantId = GRANT_ID_WIDTH_SAMPLE;
+  const closeInput = bytes(encodeBuyerApiCreditCommand(command('close', {})));
+  const resultCode = issuedReceipts ? 'sha256:' + '0'.repeat(64) : 'a';
+  const responseJson = canonicalJson({ ok: true, resultCode });
+  function serviceBytes(requestId, replayed) {
+    const originalRequestJson = canonicalJson({ modelVersion: 1, grantId, requestId, method: 'POST',
+      routeId: 'service-credit.execute.v1', canonicalBodyDigest: 'sha256:' + '0'.repeat(64),
+      selectedContentType: 'application/json', maxCostUnits: 1 });
+    const service = command('submitService', { grantId, requestId, originalRequestJson,
+      originalBodyBase64: '', serviceResourceUrl, authorizationHeader: '' });
+    const result = F({ apiCreditServiceResultVersion: 1, grantId, requestId, responseJson,
+      resultCode, replayed, source: 'LOCAL_RECORDED_RESPONSE', newDispatchRequested: !replayed,
+      authority: 'NONE', serviceDelivery: 'NOT_ESTABLISHED' });
+    return {
+      input: bytes(encodeBuyerApiCreditCommand(service)) + projectApiCreditAuthorizationBytes(grantId, requestId, 1),
+      output: bytes(encodeBuyerApiCreditCommandResult(service, result)),
+    };
+  }
+  // Both ID grammars start with an ASCII letter or digit. Only 62 IDs
+  // can fit in one byte in each namespace. Replay reuses its request ID
+  // but needs a fresh command ID, and close consumes only an input ID.
+  const oneByteIds = 62;
+  const short = serviceBytes('a', false), longer = serviceBytes('aa', false), replay = serviceBytes('a', true);
+  const serviceTotal = direction => oneByteIds * short[direction]
+    + (100 - oneByteIds) * longer[direction] + replay[direction];
+  const replies = funding.commands + 100 + 1;
+  const minimumCommands = replies + 1;
+  return F({ version: 1, minimumCommands,
+    minimumLineBytes: Math.max(funding.minimumLineBytes, longer.input - 1, longer.output - 1, closeInput - 1),
+    minimumInputBytes: funding.minimumInputBytes + serviceTotal('input') + closeInput + (minimumCommands - oneByteIds),
+    minimumOutputBytes: funding.minimumOutputBytes + serviceTotal('output') + (replies - oneByteIds),
+    distinctServiceRequests: 100, exactReplays: 1, lowerBoundOnly: true });
+}
+
 /** Canonical non-secret operator DATA, completely admitted before reading the
  * separate credential channel. No key/clock placeholder or SDK is constructed. */
 export function decodeApiCreditOperatorBootstrap(text) {
@@ -103,7 +148,8 @@ function decodeBootstrap(text, nonDp) {
         serviceOptions: { ...service, transportOptions: { ...serviceTransport, ca } } }, spendingFile: c.spendingFile, spending: c.spending,
       ...(local ? { localReadOptions: F({ port: loopback.port, ca }) } : {}) });
     const limits = captureBuyerApiCreditCommandLimits(c.limits);
-    const floor = captureApiCreditOperatorCommandByteFloor(c.paymentRequiredHeader, admitted.profile.serviceResourceUrl);
+    const floor = commandByteFloor(c.paymentRequiredHeader, admitted.profile.serviceResourceUrl,
+      admitted.profile.purchase.costPolicyId === ISSUED_RECEIPT_COST_POLICY);
     if (limits.maxCommands < floor.minimumCommands || limits.maxLineBytes < floor.minimumLineBytes
         || limits.maxInputBytes < floor.minimumInputBytes || limits.maxOutputBytes < floor.minimumOutputBytes) fail();
     const state = { admitted, header: c.paymentRequiredHeader, purchaseExpectationJson: c.purchaseExpectationJson, consumed: false, released: false, nonDp, local };

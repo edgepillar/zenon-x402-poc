@@ -33,7 +33,7 @@ python3 -I -S -B scripts/test-linux-data.py
 ```
 
 The command checks the V3 capacity plan without running its 108 cases.
-It then runs ten separate JavaScript DATA suites with Node permissions
+It then runs eleven separate JavaScript DATA suites with Node permissions
 enabled and SQLite and native add-ons disabled. The final Python exchange
 uses simulated processes and storage. Linux in the suite name identifies
 the target flow. The summary reports the actual platform and runtimes.
@@ -49,7 +49,8 @@ the target flow. The summary reports the actual platform and runtimes.
 | Signer history | 37 |
 | Provider | 39 |
 | Service negatives | 36 |
-| Public offer refusal | 28 |
+| Buyer command channel | 22 |
+| Public offer refusal | 29 |
 | Simulated exchange | 96 |
 
 A zero exit and a matching receipt are required for every suite. Each
@@ -208,7 +209,7 @@ The command checks each Node summary against its file name and minimum
 count. An extra pass in one file cannot offset a missing case in another.
 The total includes nested cases. Failed, skipped, cancelled or pending
 tests prevent a success report. The `RECOVERY_CONTRACTS_DATA` total
-excludes the ten DATA suites and the simulated exchange above. The
+excludes the eleven DATA suites and the simulated exchange above. The
 selection does not run a verifier binary, open a database or establish
 restart behavior.
 
@@ -298,7 +299,7 @@ bash scripts/test-offline-integration.sh linux-behavior
 The first command prints the selected Git tree ID. Each DATA command
 checks the checkout before and after its run and releases one summary on
 success. The integration selection runs the simulated exchange with
-recovery. The Linux behavior selection covers the ten JavaScript suites.
+recovery. The Linux behavior selection covers the eleven JavaScript suites.
 This runs the exchange once across both groups. The direct Python commands
 above keep their original grouping.
 
@@ -1611,8 +1612,9 @@ without creating either. Use the full channel planner below to include
 the four funding commands and replies once they are available.
 
 A grant mismatch, insufficient provider state capacity or a buyer channel
-that cannot fit even the service frames and mandatory challenge text
-produces no requests. The complete transcript still checks the funding
+that cannot fit the service frames and the [minimum funding exchanges](API_CREDIT_OPERATOR_CLI.md#operator-command-byte-budgets)
+produces no requests. The service totals omit those funding exchanges.
+The complete transcript still checks the funding
 frames and actual proof headers. This step accepts no proofs or credentials.
 It cannot issue a grant, authorize service or measure physical storage.
 

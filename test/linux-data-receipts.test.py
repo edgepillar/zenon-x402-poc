@@ -23,6 +23,11 @@ def data(name):
         row.update(pythonHarnessExecutions=0, installedSDKOrCoreEvaluation=0)
     if name == "recorded-funding":
         row.update(pairedStoresWithMemoryPortsOnly=True, nativeReopenAcceptance="NOT_ESTABLISHED")
+    if name == "operator-channel":
+        row.update(actualBootstrapCoordinatorCodecChannelAndReferenceProduct=True,
+                   declaredCredentialFundingGrantHistoryAndNativePortsOnly=True, referenceServiceRequests=100,
+                   floorIsNecessaryNotSufficientForAcceptance=True, nativeAdaptersExecuted=False,
+                   payouts=0, nativeHundredCallAcceptance="NOT_ESTABLISHED", fullG1="NOT_ESTABLISHED")
     if name == "response-provenance":
         row.update(actualProductLifecycleAndOriginalIntentByteContracts=True,
                    declaredMemoryHistoryFileFundingAndNativePortsOnly=True, nativeAdaptersExecuted=False,
@@ -101,6 +106,20 @@ class ReceiptTests(unittest.TestCase):
     def test_recorded_funding_requires_paired_memory_stores_and_no_native_claim(self):
         name = "recorded-funding"
         for field, wrong in (("pairedStoresWithMemoryPortsOnly", 1), ("nativeReopenAcceptance", "PASS")):
+            result = data(name)
+            del result[field]
+            for change in ({}, {field: wrong}):
+                with self.subTest(field=field, change=change), self.assertRaises(ValueError):
+                    CHECKS["validate_data"](name, {**result, **change})
+
+    def test_operator_channel_requires_bounded_reference_work_only(self):
+        name = "operator-channel"
+        for field, wrong in (("actualBootstrapCoordinatorCodecChannelAndReferenceProduct", False),
+                             ("declaredCredentialFundingGrantHistoryAndNativePortsOnly", 1),
+                             ("floorIsNecessaryNotSufficientForAcceptance", False),
+                             ("referenceServiceRequests", 99), ("referenceServiceRequests", 100.0),
+                             ("nativeAdaptersExecuted", 0), ("payouts", 1), ("nativeHundredCallAcceptance", "PASS"),
+                             ("fullG1", "PASS")):
             result = data(name)
             del result[field]
             for change in ({}, {field: wrong}):

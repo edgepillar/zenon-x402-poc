@@ -50,9 +50,11 @@ SUITES = {
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (39, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
-    "offer-refusal": (28, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
+    "operator-channel": (22, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
+    "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
+    "operator-channel": "qualification/operator-command-byte-budget.behavior.mjs",
     "recorded-funding": "qualification/api-credit-recorded-funding.behavior.mjs",
     "recorded-result": "qualification/api-credit-recorded-result-inspection.behavior.mjs",
     "response-provenance": "qualification/recorded-response-provenance.behavior.mjs",
@@ -60,7 +62,14 @@ SUITE_FILES = {
 ZERO = ("failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures",
         "sockets", "nonceSearches", "nodeChildren", "actualPrepare")
 REQUIRED = {
+    "operator-channel": {
+        "operator-byte-budget-counts-the-minimum-execute-grammar-including-replay",
+        "operator-byte-budget-counts-the-selected-challenge-in-the-command-and-checkpoint-fields",
+        "operator-byte-budget-issued-receipts-include-both-code-copies-and-replay",
+        "operator-byte-budget-selected-limits-drive-the-actual-100-call-and-replay-data-session",
+    },
     "offer-refusal": {
+        "linux-issued-buyer-refuses-short-service-channel-before-credentials",
         "linux-clean-rpc-requires-room-for-the-included-settlement-journal",
         "linux-handoff-selection-binds-four-frames-and-the-same-stopped-provider",
         "linux-handoff-selection-requires-the-complete-unchanged-reference-before-slicing",
@@ -257,6 +266,15 @@ def validate_data(name, result):
         require(result.get("pairedStoresWithMemoryPortsOnly") is True
                 and result.get("nativeReopenAcceptance") == "NOT_ESTABLISHED",
                 "wrong recorded funding scope")
+    if name == "operator-channel":
+        zero += ("payouts",)
+        require(result.get("actualBootstrapCoordinatorCodecChannelAndReferenceProduct") is True
+                and result.get("declaredCredentialFundingGrantHistoryAndNativePortsOnly") is True
+                and result.get("floorIsNecessaryNotSufficientForAcceptance") is True
+                and type(result.get("referenceServiceRequests")) is int and result["referenceServiceRequests"] == 100
+                and result.get("nativeAdaptersExecuted") is False
+                and result.get("nativeHundredCallAcceptance") == result.get("fullG1") == "NOT_ESTABLISHED",
+                "wrong buyer channel scope")
     if name == "response-provenance":
         zero += ("payouts",)
         require(result.get("actualProductLifecycleAndOriginalIntentByteContracts") is True
