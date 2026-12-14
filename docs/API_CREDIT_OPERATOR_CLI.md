@@ -414,6 +414,18 @@ still gives only a lower bound. Longer IDs and higher cost ceilings can
 increase the totals. Check the [full channel plan](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#size-the-full-buyer-channel-before-collecting-service-proofs)
 when the four exchanges are available.
 
+Before each service submission or replay, the session checks the next
+successful recorded reply against the line and remaining output limits.
+It uses the actual command, grant and request IDs and counts all previous
+replies, including inspections after handoff. The final LF counts toward
+total output only. Issued receipts have a fixed width. Other policies use
+a one-byte result-code minimum, so a longer code can still overflow.
+
+If the reply cannot fit, the session stays HELD before calling the service
+or reading history. It retains the previous reply and its write status.
+Earlier debits stand. Capacity alone cannot guarantee a successful write
+or confirm delivery.
+
 The [current memory checks](../qualification/operator-command-byte-budget.behavior.mjs)
 exercise both sides of the limits, including an issued output shortfall
 of one byte before credential acquisition. The 100-call reference session

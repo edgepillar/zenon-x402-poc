@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { apiCreditOperatorDataFixtures as operators, closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { purchasedGrantHandoffFixture } from './purchased-grant-handoff.fixture.mjs';
+import { providerHistory } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
 import { canonicalJson } from '../src/canonical.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand } from '../src/api-credit-service-command.js';
@@ -205,6 +206,16 @@ check('operator-byte-budget-a-larger-command-count-cannot-compensate-for-insuffi
  await refused((l,b)=>{l.maxCommands=128;l.maxInputBytes=b.minimumInputBytes-1;});
 });
 
+function boundarySelection(d, nonDp) {
+ if (nonDp) {
+  const options = d.configuration.fundingOptions;
+  options.expectedPublicKey = options.materialOptions.publicKey;
+  delete options.materialOptions;
+  delete options.materialWaitMs;
+ }
+ return (nonDp ? decodeNonDpApiCreditOperatorBootstrap : decode)(canonicalJson(d));
+}
+
 // Only the prefix through submitFunding runs here, with a pipelined close.
 // Replace the four minimum frames with their real encoded DATA sizes. Two
 // of the four IDs are long, leaving two more one-byte IDs for later use.
@@ -236,13 +247,7 @@ async function fundingBoundary(change, { admitted = false, inspect = false, gene
     + Buffer.byteLength(replies.join('')) };
   change(d.limits);
   // Go through the actual reserved stream owner, including limit recapture.
-  if (nonDp) {
-   const options = d.configuration.fundingOptions;
-   options.expectedPublicKey = options.materialOptions.publicKey;
-   delete options.materialOptions;
-   delete options.materialWaitMs;
-  }
-  selection = (nonDp ? decodeNonDpApiCreditOperatorBootstrap : decode)(canonicalJson(d));
+  selection = boundarySelection(d, nonDp);
   assert.equal(selection.product.fundingResourceUrl, h.f.resourceUrl);
   const owner = await h.open(undefined, generic ? d.limits : selection.limits);
   const prefix = [prepare, commit, ...(inspect ? [command('i', 'inspect', {})] : []), submit, command('end', 'close', {})];
@@ -291,16 +296,10 @@ async function prepareBoundary({ nonDp = false, inspect = false, generic = false
  try {
   const command = (id, operation, input = {}) => ({ version: 1, id, operation, input });
   const prepare = command('a', 'prepare', h.f.input);
-  if (nonDp) {
-   const options = d.configuration.fundingOptions;
-   options.expectedPublicKey = options.materialOptions.publicKey;
-   delete options.materialOptions;
-   delete options.materialWaitMs;
-  }
   const floor = selectedFloor(d);
   d.limits = { maxCommands: 106, maxLineBytes: 8192, maxInputBytes: 1048576, maxOutputBytes: 1048576,
    ...limits(floor) };
-  selection = (nonDp ? decodeNonDpApiCreditOperatorBootstrap : decode)(canonicalJson(d));
+  selection = boundarySelection(d, nonDp);
   const actualReply = reply(prepare, F({ phase: 'AWAITING_INDEPENDENT_PINS', packet: h.packet }));
   assert.ok(Buffer.byteLength(encode(prepare)) - 1 <= d.limits.maxLineBytes);
   if (d.limits.maxLineBytes === 4096) assert.ok(Buffer.byteLength(actualReply) - 1 > d.limits.maxLineBytes);
@@ -343,6 +342,76 @@ check('operator-byte-budget-inspection-before-prepare-keeps-the-last-reply', () 
 check('operator-byte-budget-spare-command-and-generic-session-both-preserve-prepare', async () => {
  await prepareBoundary({ inspect: true, admitted: true, nonDp: true, limits: () => ({ maxCommands: 107 }) });
  await prepareBoundary({ inspect: true, admitted: true, generic: true });
+});
+
+// Measure the actual LF-terminated replies in a separate, roomy session.
+// Long IDs and an inspection use the headroom left by the bootstrap floor.
+async function serviceBoundary({ issued = true, nonDp = false, maxOutputBytes = 1048576 } = {}) {
+ const purchase = purchaseExpectationFixture(issued ? p => { p.offer.costPolicyId = 'execution-receipt-unit-v1'; } : null);
+ let executions = 0;
+ const r = recordedResultFixture({ purchase, providerHistory, nonDp, requestBudget: 100,
+  executeRequest: () => issued ? 'sha256:' + (++executions).toString(16).padStart(64, '0') : 'x' });
+ const h = r.h, d = operators.publicData();
+ let selection;
+ try {
+  d.paymentRequiredHeader = purchase.paymentRequiredHeader;
+  d.purchaseExpectationJson = purchase.purchaseExpectationJson;
+  d.limits = { maxCommands: 107, maxLineBytes: 16384, maxInputBytes: 1048576, maxOutputBytes };
+  selection = boundarySelection(d, nonDp);
+  const owner = await h.open(undefined, selection.limits);
+  const outcome = await h.startFunding(() => {
+   const request = i => r.request('r'.repeat(110) + i);
+   const commands = [{ version: 1, id: 'view', operation: 'inspect', input: {} }];
+   for (let i = 0; i < 100; i++) commands.push({ version: 1, id: 'service.' + i, operation: 'submitService', input: request(i) });
+   commands.push({ version: 1, id: 'replay', operation: 'replayService', input: request(0) },
+    { version: 1, id: 'end', operation: 'close', input: {} });
+   h.input.write(commands.map(c => encode(c, selection.limits.maxLineBytes)).join(''));
+  });
+  const view = owner.inspect(), last = owner.retainedResult();
+  const spent = h.model.getGrant(h.grant.grantId).consumedUnits;
+  assert.deepEqual([h.counts.funding, h.counts.grants, r.submissions, r.reserves, r.begins, r.completes], [1, 1, spent, spent, spent, spent]);
+  assert.equal(last.line, canonicalJson(h.replies.at(-1)) + '\n');
+  const sizes = h.replies.map(v => Buffer.byteLength(canonicalJson(v)) + 1);
+  return { status: outcome.status, view, last, spent, reads: r.reads, replies: sizes.length,
+   bytes: sizes.reduce((sum, n) => sum + n, 0), replayBytes: sizes.at(-1) };
+ } finally { selection?.release(); await r.cleanup(); }
+}
+function stoppedBefore(next, spent, lastId) {
+ assert.equal(next.spent, spent);
+ assert.equal(next.replies, spent + 5);
+ assert.equal(next.view.commands, next.replies);
+ assert.equal(next.view.admittedOperations, spent + 4);
+ assert.equal(next.view.held, true);
+ assert.equal(next.view.outputOutcomeUnknown, false);
+ assert.equal(next.view.fundingOutcomeUnknown, false);
+ assert.equal(next.last.id, lastId);
+ assert.equal(next.last.writeCallbackCompleted, true);
+}
+check('operator-byte-budget-stops-before-the-hundredth-issued-debit-one-byte-short', async () => {
+ const full = await serviceBoundary();
+ assert.equal(full.status, 'CLOSED');
+ assert.equal(full.replies, 106);
+ const hundred = full.bytes - full.replayBytes;
+ stoppedBefore(await serviceBoundary({ maxOutputBytes: hundred - 1 }), 99, 'service.98');
+ stoppedBefore(await serviceBoundary({ maxOutputBytes: hundred }), 100, 'service.99');
+});
+check('operator-byte-budget-checks-the-replay-before-reading-recorded-history', async () => {
+ const full = await serviceBoundary({ nonDp: true });
+ const short = await serviceBoundary({ nonDp: true, maxOutputBytes: full.bytes - 1 });
+ stoppedBefore(short, 100, 'service.99');
+ assert.equal(short.reads + 1, full.reads);
+ const exact = await serviceBoundary({ nonDp: true, maxOutputBytes: full.bytes });
+ assert.equal(exact.status, 'CLOSED');
+ assert.equal(exact.last.id, 'replay');
+ assert.equal(exact.spent, 100);
+ assert.equal(exact.bytes, full.bytes);
+});
+check('operator-byte-budget-keeps-the-one-byte-result-floor-for-other-policies', async () => {
+ const full = await serviceBoundary({ issued: false });
+ assert.equal(full.status, 'CLOSED');
+ const hundred = full.bytes - full.replayBytes;
+ stoppedBefore(await serviceBoundary({ issued: false, maxOutputBytes: hundred - 1 }), 99, 'service.98');
+ stoppedBefore(await serviceBoundary({ issued: false, maxOutputBytes: hundred }), 100, 'service.99');
 });
 
 export const operatorCommandByteBudgetDataCases=F(checks.map(c=>F(c)));

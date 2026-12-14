@@ -147,6 +147,15 @@ function createSession(configuration, recovery, apiCredit = false) {
     return fits(reserve.remainingCommands, handoff, handoff + reserve.serviceInputBytes,
       reserve.outputBytes + command.id.length - 1);
   }
+  function hasServiceReplyCapacity(command, replay) {
+    const { grantId, requestId } = command.input;
+    if (typeof grantId !== 'string' || typeof requestId !== 'string') return false;
+    // Valid IDs need no JSON escapes. The frame includes its final LF.
+    // Issued receipt codes have a fixed width. Other codes can be longer.
+    const base = replay ? reserve.replayReplyBaseBytes : reserve.submitReplyBaseBytes;
+    const frame = base + command.id.length + Buffer.byteLength(grantId) + Buffer.byteLength(requestId);
+    return frame - 1 <= limits.maxLineBytes && outputBytes + frame <= limits.maxOutputBytes;
+  }
   function hold() {
     held = true; lifecycle = 'HELD';
     // An interrupted client call may already have recorded an outcome. Keep
@@ -275,6 +284,10 @@ function createSession(configuration, recovery, apiCredit = false) {
             hold(); break;
           }
         }
+        if (reserve && (replay || command.operation === 'submitService') && !hasServiceReplyCapacity(command, replay)) {
+          // No service entry or history lookup. Preserve the previous reply.
+          hold(); break;
+        }
         if (command.operation === 'submitFunding') fundingSubmitted = true;
         ids.add(command.id); commands++;
         if (command.operation === 'close') { activeKind = null; break; }
@@ -295,7 +308,7 @@ function createSession(configuration, recovery, apiCredit = false) {
         }
         const resultLine = paymentHashRefused ? encodeBuyerApiCreditHandoffPaymentHashRefusal(command, limits.maxLineBytes)
           : ENCODE(command, result, limits.maxLineBytes);
-        if (reserve && !fundingSubmitted) {
+        if (reserve) {
           outputBytes += Buffer.byteLength(resultLine);
           if (command.operation === 'prepare') {
             const checkpoint = data(data(result, 'packet'), 'serializedCheckpoint');
