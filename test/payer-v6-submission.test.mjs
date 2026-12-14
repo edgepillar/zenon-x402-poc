@@ -255,6 +255,22 @@ test('V6 submission reports only two additional flags from the selected transact
   } finally { reader.close(); }
 });
 
+test('V6 capacity checks require ordered selected, completed and foreign originals on the writer', async () => {
+  for (const [left, right] of [[0, 1], [1, 2], [2, 3]]) {
+    const { writer, trace } = await fixture();
+    const { rows } = populateHistory(config, 4, 2);
+    const store = writer(config);
+    try {
+      assert.equal(store.getOriginalSubmissionSnapshotV6(serviceKey).atCapacity, true);
+      const originals = rows.original_service_requests;
+      [originals[left], originals[right]] = [originals[right], originals[left]];
+      trace.length = 0;
+      assert.throws(() => store.getOriginalSubmissionSnapshotV6(serviceKey), corrupt);
+      assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
+    } finally { store.close(); }
+  }
+});
+
 const otherCheckpoint = () => fundingPostPreparationInputFixture({
   resourceUrl, bodyBase64: 'YQ==',
 }).checkpoint();
