@@ -23,6 +23,8 @@ def data(name):
         row.update(pythonHarnessExecutions=0, installedSDKOrCoreEvaluation=0)
     if name == "recorded-funding":
         row.update(pairedStoresWithMemoryPortsOnly=True, nativeReopenAcceptance="NOT_ESTABLISHED")
+    if name == "purchase-window":
+        row.update(syntheticClock=True, payouts=0, nativeAcceptance="NOT_ESTABLISHED")
     if name == "operator-channel":
         row.update(actualBootstrapCoordinatorCodecChannelAndReferenceProduct=True,
                    declaredCredentialFundingGrantHistoryAndNativePortsOnly=True, referenceServiceRequests=100,
@@ -106,6 +108,15 @@ class ReceiptTests(unittest.TestCase):
     def test_recorded_funding_requires_paired_memory_stores_and_no_native_claim(self):
         name = "recorded-funding"
         for field, wrong in (("pairedStoresWithMemoryPortsOnly", 1), ("nativeReopenAcceptance", "PASS")):
+            result = data(name)
+            del result[field]
+            for change in ({}, {field: wrong}):
+                with self.subTest(field=field, change=change), self.assertRaises(ValueError):
+                    CHECKS["validate_data"](name, {**result, **change})
+
+    def test_purchase_window_requires_a_synthetic_clock_and_no_native_claim(self):
+        name = "purchase-window"
+        for field, wrong in (("syntheticClock", 1), ("payouts", 1), ("nativeAcceptance", "PASS")):
             result = data(name)
             del result[field]
             for change in ({}, {field: wrong}):

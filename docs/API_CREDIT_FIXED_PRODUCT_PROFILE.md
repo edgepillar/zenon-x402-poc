@@ -61,7 +61,33 @@ Before credentials or funding, the fixed buyer compares independently operator-s
 
 The buyer uses the existing fixed-term validator and provider commitment calculation for public metadata only. Its temporary policy callback is not returned, retained, supplied to an owner/store or used for activation. The complete declared requirement and issued resource tags must match the original header. Missing/changed economics, generic untagged headers, duplicate/noncanonical JSON, inconsistent fields and old versions refuse. The header is never rewritten. At least 100 declared units are necessary for the fixed correctness scenario; this does not authenticate the cost policy or promise 100 delivered calls.
 
-No price, lifetime or confirmation default, clock read or expiry refresh is added. An expired-but-equal absolute timestamp can pass metadata comparison; existing issuance/owner clock rules still decide eligibility. Equality authenticates neither provider/policy/chain nor funding/grant/delivery. Selecting coherent new terms is a new operator choice, not permission to replace retained payment bytes. Both product and operator bootstrap require version 2 with the same immutable expectation string; version 1 refuses without migration. The fixed native command binding forwards it unchanged. Generic non-product entries retain their contracts. No expectation table, durable expectation recovery or new grant authority is introduced. Existing original-header preparation/handoff and checkpoint recovery remain; native/restart acceptance stays OPEN.
+Metadata comparison is clock-free. It accepts equal historical terms without
+refreshing the expiry, supplying defaults or authenticating a provider. Both
+version 2 entries require the same immutable expectation. Version 1 still
+refuses without migration. The fixed native command binding forwards the
+expectation unchanged. Choosing new terms never authorizes replacement of a
+retained payment. Generic entries retain their own contracts.
+
+### Buyer funding deadline
+
+The fixed RUN coordinator checks the captured absolute expiry before reading
+the credential, acquiring the key and opening the session. A coherent expired
+offer retains `publicProfileAdmission: ACCEPTED`. Its refusal cannot stand in
+for the changed-offer check. DP and non-DP products check again on entry to
+preparation and submission, including after the recovery owner reads custody.
+These checks use local UTC epoch milliseconds. A reading at or after
+`expiresAt`, an invalid clock reading or a backward step retires that profile
+for fresh funding. The inner and outer application bindings share this state.
+
+Expiry does not discard an already prepared checkpoint. Commit with the
+independent pins, inspection, recorded replay and close keep their existing
+rules. A failed inner check after the submission claim leaves recovery HELD.
+There is no new attempt, release of the reservation or replacement payment.
+
+The clock check covers admission only. It cannot establish clock agreement
+with the provider, cancel an operation already in progress or guarantee that
+issuance or any of the 100 calls will finish in time. The provider still
+decides eligibility. Native and restart acceptance remain open.
 
 ## Purchased grant handoff
 
