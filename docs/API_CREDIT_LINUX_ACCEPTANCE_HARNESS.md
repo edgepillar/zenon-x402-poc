@@ -40,7 +40,7 @@ the target flow. The summary reports the actual platform and runtimes.
 
 | Suite | Minimum passing cases |
 | --- | ---: |
-| Acceptance | 46 |
+| Acceptance | 47 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
 | Paired payer and provider history | 48 |
@@ -50,7 +50,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Provider | 39 |
 | Service negatives | 36 |
 | Public offer refusal | 28 |
-| Simulated exchange | 94 |
+| Simulated exchange | 96 |
 
 A zero exit and a matching receipt are required for every suite. Each
 JavaScript receipt must contain distinct passing cases, including named
@@ -342,10 +342,12 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
    Transfer-Encoding and with Content-Length either omitted or set to zero.
    Provider routing and service admission use the same framing rule.
 3. Exactly 105 expected reply frames. The first four match in full. Each
-   service reply has two copies of one receipt template, in the result code
-   and in its JSON body. A receipt repeated for a distinct original stops the
-   exchange before the next command. The buyer sends the terminal close
-   after reply 105 and waits for the clean close marker, EOF and zero exit.
+   service reply defers only the result code and its copy in the JSON body.
+   If a request ID contains the same placeholder bytes, both the buyer and
+   history comparisons preserve the ID. Reusing a receipt for a distinct
+   original stops the exchange before the next command. The buyer sends the
+   terminal close after reply 105 and waits for the clean close marker, EOF
+   and zero exit.
 4. A canonical keyless recorded-result inspection profile for the same original
    checkpoint, independently retained pins, payer file, grant, request and proof.
 5. The first expected historical response, including its no-authority fields.
