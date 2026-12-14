@@ -197,6 +197,13 @@ checks the guard on both sides of the wait and refuses an early timer
 before another read. Budget for the full 1,001 ms plus scheduling time.
 The owner never repeats a query.
 
+Both input formats bind every request to one payment selection before
+opening either store. On the first available result the owner restores
+that independent checkpoint, hashes the encoded headers and decodes them.
+It reuses these inputs only for the current inspection. The owner still
+reconstructs each retained intent from its own original and funding
+revision and derives each funding target from a fresh provider snapshot.
+
 For each entry it checks the checkpoint around the exact query. A missing
 local original skips that provider lookup and occupies its own position in
 the list. Each cache hit must pass the dispatch and funding checks again.
