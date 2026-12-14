@@ -388,9 +388,21 @@ reopen marker and an independent receipt and successful exit for each file.
 
 The [reporter](../qualification/durable-integration-reporter.mjs) compares
 the observed passes with the Node summary and a minimum for each file.
-The owner suite must include both same-original and distinct-original
-cases under the real-process contention test. The offline tests above
-exercise only the reporter with in-memory events.
+Four suites must also report specific passing tests. The reporter checks
+their names, files and nesting, so unrelated passes cannot make up for a
+missing case.
+
+| Suite | Required results |
+| --- | --- |
+| SQLite store | Process exit before and after commit under the same restart test |
+| Execution owner | Contention on the same original and on distinct originals, restart after preparation, fencing and callback entry, and exact replay after durable completion |
+| HTTP session | Byte-identical replay without another debit |
+| HTTP integration | Disconnect before and after persistence under the same parent, and replay with a competing writer |
+
+Each required top-level test must pass once. The contention, commit and
+disconnect tests must report their two children in the expected order.
+The offline [reporter tests](../test/durable-integration-reporter.test.mjs)
+exercise this decision with in-memory events only.
 
 The proposed job requires separate approval for hosted runner storage,
 physical SQLite, process and contention tests, synthetic keys and signatures,
