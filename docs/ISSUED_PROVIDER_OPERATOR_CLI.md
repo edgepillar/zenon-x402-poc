@@ -298,6 +298,16 @@ All top-level fields are required:
 - `control` explicitly supplies maxCommands, maxLineBytes, maxInputBytes,
   maxOutputBytes, closeWaitMs and operationBudgetMs. Existing channel ceilings
   remain 64 commands, 2 MiB input/output and a 1000 ms close observation maximum.
+  Before TLS, FRESH requires room for START and one ACTIVATE with a one-byte
+  ID followed by EOF. If the offer expires after funding, the provider must
+  be able to return the longer `FUNDED_NO_NEW_GRANT` receipt with both
+  timestamps at full width. The minimum line limit is 883 bytes excluding LF.
+  The minimum total output is 986 bytes including both LFs. Longer IDs and
+  an explicit CLOSE require extra space. Recovery modes skip this check.
+  Before each activation the controller checks the actual ID and deducts
+  all earlier output, including STATUS and RESUME replies. A short budget
+  stops the command before observer entry. A confirmed clean shutdown then
+  reports `INPUT_REFUSED`. An uncertain close still reports `HELD`.
   Each operation/write is observed within its selected 1..60000 ms budget. Idle
   input waits without polling or a claimed wall-time bound. Budget exhaustion
   fences output and retains HELD; it does not cancel a chain transaction.

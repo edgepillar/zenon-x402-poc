@@ -9,7 +9,7 @@ import { captureIssuedProviderChainSelection } from '../src/issued-provider-chai
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { decodeIssuedProviderJournalSetup } from '../src/issued-provider-journal-setup.js';
-import { decodeIssuedProviderControlCommand } from '../src/issued-provider-operator-control.js';
+import { decodeIssuedProviderControlCommand, measureIssuedProviderControlReplies } from '../src/issued-provider-operator-control.js';
 import { captureOfficialFundingPostCustodyContext, requireOfficialFundingPostCustodyContext } from '../src/official-funding-post-custody-record.js';
 import { captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest } from '../src/service-credit-original-grant-http-binding.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
@@ -62,6 +62,8 @@ function decodeProviderProfile(text) {
     if (error?.code === 'ISSUED_PROVIDER_HEADER_LIMITS') fail('PROVIDER_WIRE_LIMITS');
     if (error?.code === 'ISSUED_PROVIDER_STATE_CAPACITY') fail('PROVIDER_STATE_CAPACITY');
     if (error?.code === 'ISSUED_PROVIDER_JOURNAL_CAPACITY') fail('PROVIDER_JOURNAL_CAPACITY');
+    if (error?.code === 'ISSUED_PROVIDER_CONTROL_LIMITS'
+        || error?.code === 'buyer_original_funding_command_limits_rejected') fail('PROVIDER_CONTROL_LIMITS');
     throw error;
   }
 }
@@ -88,6 +90,7 @@ function providerWireFits(commands, origin, limits) {
     linuxProviderRequestHeadersFit(limits, origin.host, { Authorization: input.authorizationHeader, 'Content-Length': '0' }));
 }
 
+const ACTIVATION_ID = 'acceptance-activate';
 function providerControlFrames(activation, grantId, transactionHash) {
   return {
     startupReply: reply('startup', 'START', { status: 'LISTENING' }),
@@ -104,14 +107,18 @@ function providerControlFrames(activation, grantId, transactionHash) {
 function projectedControlFrames() {
   const width = 'x'.repeat(64);
   return providerControlFrames({
-    version: 1, id: 'acceptance-activate', operation: 'ACTIVATE',
+    version: 1, id: ACTIVATION_ID, operation: 'ACTIVATE',
     argument: { observerFileName: 'funding-observer-' + width + '.sqlite', recordKey: 'sha256:' + width },
   }, 'grant_' + width, width);
 }
 
 function providerControlFits(plan, limits) {
   const input = [plan.activationCommand, plan.closeCommand].map(frame => Buffer.byteLength(frame));
-  const output = [plan.startupReply, plan.activationReply, plan.closeReply].map(frame => Buffer.byteLength(frame));
+  // The success transcript still requires ADMITTED. Leave room for the
+  // provider to report a verified late payment instead, and for CLOSE.
+  const { activationBytes } = measureIssuedProviderControlReplies(ACTIVATION_ID);
+  const output = [Buffer.byteLength(plan.startupReply), Math.max(activationBytes, Buffer.byteLength(plan.activationReply)),
+    Buffer.byteLength(plan.closeReply)];
   // The line channel counts LF in stream totals and excludes it from the
   // line limit. Journal initialization uses a separate channel.
   return input.length <= limits.maxCommands
@@ -311,7 +318,7 @@ export function captureApiCreditProviderAcceptanceSelection(input){
     if(journal.expectedDevice!==signed.spendingFile.filePolicy.expectedDevice)fail();
     stage='PROVIDER_ACTIVATION';
     const activation=decodeIssuedProviderControlCommand(c.providerActivation,'FRESH',1024);
-    if(activation.id!=='acceptance-activate'||activation.operation!=='ACTIVATE')fail();
+    if(activation.id!==ACTIVATION_ID||activation.operation!=='ACTIVATE')fail();
     const grantId=commands[3].input.selectedGrantId;
     if(activation.argument.observerFileName!=='funding-observer-'+hashValue+'.sqlite')fail();
     const { serializedCheckpoint, expectedPins } = commands[3].input.originalPayment;
@@ -349,7 +356,8 @@ export function captureApiCreditProviderAcceptanceSelection(input){
       initialExecution,offer:provider.offer,startupReadEntered:false,intakeReadEntered:false});return token;
   } catch (error) {
     if (stage === 'PROVIDER_PROFILE'
-        && ['PROVIDER_WIRE_LIMITS', 'PROVIDER_STATE_CAPACITY', 'PROVIDER_JOURNAL_CAPACITY'].includes(error?.stage)) fail(error.stage);
+        && ['PROVIDER_WIRE_LIMITS', 'PROVIDER_STATE_CAPACITY', 'PROVIDER_JOURNAL_CAPACITY',
+          'PROVIDER_CONTROL_LIMITS'].includes(error?.stage)) fail(error.stage);
     fail(stage);
   }
 }

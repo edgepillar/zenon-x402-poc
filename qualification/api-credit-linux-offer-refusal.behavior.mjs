@@ -19,6 +19,7 @@ import { readApiCreditOperatorByteFloors, decodeNonDpApiCreditOperatorBootstrap 
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { apiCreditProviderStartupPins, apiCreditProviderAcceptancePlan, captureApiCreditProviderAcceptanceSelection } from './api-credit-linux-provider-contract.mjs';
+import { measureIssuedProviderControlReplies } from '../src/issued-provider-operator-control.js';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { captureApiCreditOfferRefusalAcceptanceSelection as capture,apiCreditOfferRefusalAcceptancePlan as plan,
  apiCreditOfferRefusalNegativeSelection as negative } from './api-credit-linux-offer-refusal-contract.mjs';
@@ -710,13 +711,14 @@ async function checkCompactProviderLimits(initial, compact, inputs) {
  const { negativeProfile, offerRefusalProfile, ...full } = await fixture();
  const plan = apiCreditProviderAcceptancePlan(captureApiCreditProviderAcceptanceSelection(full));
  const sent = [plan.activationCommand, plan.closeCommand];
- const received = [plan.startupReply, plan.activationReply, plan.closeReply];
+ const { activationBytes } = measureIssuedProviderControlReplies(JSON.parse(plan.activationCommand).id);
+ assert.ok(activationBytes > Buffer.byteLength(plan.activationReply));
  assert.equal(plan.activationCommand, inputs.providerActivation + '\n');
  const exact = {
   maxCommands: sent.length,
-  maxLineBytes: Math.max(...sent.concat(received).map(frame => Buffer.byteLength(frame) - 1)),
-  maxInputBytes: Buffer.byteLength(sent.join('')),
-  maxOutputBytes: Buffer.byteLength(received.join('')),
+  maxLineBytes: activationBytes - 1,
+  maxInputBytes: Math.max(activationBytes - 1, Buffer.byteLength(sent.join(''))),
+  maxOutputBytes: Buffer.byteLength(plan.startupReply + plan.closeReply) + activationBytes,
  };
  const profile = (control, maxHeaderCount = 5, maxHeaderBytes = 16384) => {
   const provider = JSON.parse(initial.providerProfile);
