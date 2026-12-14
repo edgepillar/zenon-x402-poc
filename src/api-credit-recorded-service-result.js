@@ -12,8 +12,8 @@ const NP=Promise,PP=NP.prototype,THEN=PP.then,CTOR=D(PP,'constructor'),SPECIES=D
 const OPS=['prepareOriginalFunding','commitOriginalFunding','submitOriginalFunding','handoffToService','submitOriginal'];
 const INPUT=['grantId','requestId','originalRequestJson','originalBodyBase64','serviceResourceUrl','authorizationHeader'];
 const RESULT=['apiCreditServiceResultVersion','grantId','requestId','responseJson','resultCode','replayed','source','newDispatchRequested','authority','serviceDelivery'];
-const ERROR_CODES=new WeakMap();
-function error(code){const e=new TypeError('API_CREDIT_SERVICE_RESULT_'+code);Object.defineProperty(e,'code',{value:code});Object.defineProperty(e,'stack',{value:e.message});ERROR_CODES.set(e,code);return F(e);}
+const ORIGINAL_CONFLICT = Symbol('original conflict');
+function error(code){const e=new TypeError('API_CREDIT_SERVICE_RESULT_'+code);Object.defineProperty(e,'code',{value:code});Object.defineProperty(e,'stack',{value:e.message});return F(e);}
 function fail(code='UNKNOWN'){throw error(code);}
 function record(value){
  if(value===null||typeof value!=='object'||types.isProxy(value)||!Object.isFrozen(value)
@@ -140,8 +140,8 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
  let borrowers=0,borrowUnknown=false;const opaqueReceipts=[];
  let submissionCallbacksEntered=0,recordedResults=0,replaysReturned=0;
  let servicePaymentHash=null;
- // A successful readback or replay rules out a later fresh submission for
- // that pair. Keep only validated checksums, never a cached reply or proof.
+ // Seeing a validated row rules out a later fresh submission for that
+ // pair, even if the caller supplied different original bytes.
  const observedChecksums = new Map();
  let requestLimit = purchase?.maxRequests ?? null;
  let serviceHandoff = null, observedRevision = null;
@@ -213,9 +213,11 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
    return null;
   }
   const original=own(view,'original'),funding=own(view,'funding'),uncertainty=own(view,'uncertainty');
-  const conflict = ['grantId','requestId','originalRequestJson','originalBodyBase64','serviceResourceUrl']
-   .some(name => own(original, name) !== expected[name]);
-  if (conflict && prior === undefined) fail('ORIGINAL_CONFLICT');
+  // The key and endpoint are fixed before the read. A foreign row or
+  // missing observation is not a recoverable caller conflict.
+  for (const name of ['grantId', 'requestId', 'originalBodyBase64', 'serviceResourceUrl']) {
+   if (own(original, name) !== expected[name]) fail();
+  }
   if(own(view,'authority')!=='NONE'||own(view,'evidence')!=='LOCAL_STORE_DECLARED_RECOVERY_STATE'
    ||own(view,'qualification')!=='UNQUALIFIED'||own(view,'serviceOutcome')!=='NOT_ESTABLISHED')fail();
   for(const key of ['custody','submission','undrained','declaredFundingAmbiguitySeen'])if(own(uncertainty,key)!==false)fail();
@@ -235,12 +237,8 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
    if (observedRevision !== null && own(response, 'fundingRevision') !== observedRevision) fail();
   }
   if (prior !== undefined && prior !== checksum) fail();
-  // A different caller input remains recoverable only if the previously
-  // observed row itself is unchanged.
-  if (conflict) fail('ORIGINAL_CONFLICT');
-  // A replay already matched the exact observation checksum for this key.
-  // Bind each new key once, including keys first seen through local replay.
-  // The same custody limit bounds both sets of commitments.
+  // Pin the observed row before comparing the caller's request. No
+  // response or proof is retained, and both sets share the custody cap.
   if (issuedReceipts !== null && prior === undefined) {
    const code = own(response, 'resultCode');
    if (!/^sha256:[0-9a-f]{64}$/.test(code)) fail();
@@ -251,6 +249,7 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
   if (purchase !== null) observedRevision ??= own(response, 'fundingRevision');
   requestLimit ??= limit;
   observedChecksums.set(key, checksum);
+  if (own(original, 'originalRequestJson') !== expected.originalRequestJson) return ORIGINAL_CONFLICT;
   return own(response,'responseJson');
  }
  function finishClose(){
@@ -269,7 +268,7 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
  }
  function finishFailure(out, cause) {
   active = false;
-  const conflict = ERROR_CODES.get(cause) === 'ORIGINAL_CONFLICT';
+  const conflict = cause === ORIGINAL_CONFLICT;
   if (!conflict) held = true;
   out.reject(error(conflict ? 'ORIGINAL_CONFLICT' : 'UNKNOWN'));
   finishClose();
@@ -299,30 +298,28 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
        !== serviceHandoff.grantDigest) fail('INPUT');
   } catch { return NP.reject(error('INPUT_OR_UNAVAILABLE')); }
   active=true;const out=capability();
-  let submissionEntered = false;
   try{
    const prior=lookup(expected);if(closed||held)fail();
    // The borrowed read may have changed the service owner's availability.
    liveService();
-   if(prior!==null){finishResult(out,result(expected,prior,true));}
+   // Only a validated pre-submission conflict with a still-current
+   // owner leaves the original available. A readback mismatch is unknown.
+   if (prior === ORIGINAL_CONFLICT) finishFailure(out, prior);
+   else if(prior!==null){finishResult(out,result(expected,prior,true));}
    else{
     // Never convert an explicit replay into a new economic operation,
     // including the first lookup after binding to a different reader.
     if (replayOnly) fail('RECONCILIATION_REQUIRED');
-    submissionEntered = true;
     submissionCallbacksEntered++;const operation=APPLY(methods.submitOriginal,app,[selected]);
     observe(operation,value=>{
      try{
       if(value!==undefined||closed||held||!invariant())fail();liveService();
-      const observed=lookup(expected);if(observed===null||closed||held)fail();liveService();
+      const observed=lookup(expected);if(typeof observed!=='string'||closed||held)fail();liveService();
       finishResult(out,result(expected,observed,false));
      }catch{finishFailure(out);}
     },()=>finishFailure(out));
    }
-  }catch(caught){
-   // A conflict can leave this owner usable only before submission starts.
-   finishFailure(out, submissionEntered ? undefined : caught);
-  }finally{selected=null;}
+  }catch{finishFailure(out);}finally{selected=null;}
   return out.promise;
  }
  const submitOriginal=F(function submitOriginal(input){

@@ -226,7 +226,15 @@ check('response-provenance-full-grant-replays-every-original-after-rebind-withou
     assert.equal(r.h.model.getGrant(r.h.grant.grantId).availableUnits, 0);
     r.hydrate();
     rebound = r.bind();
+    const firstId = originals[0].input.requestId;
+    await assert.rejects(rebound.submitOriginal(r.request(firstId, { maxCostUnits: 2 })), { code: 'ORIGINAL_CONFLICT' });
     for (const { input, receipt } of originals.reverse()) {
+      if (input.requestId === firstId) {
+        // 99 exact replays plus the first conflict filled the selection.
+        const reads = r.reads;
+        await assert.rejects(rebound.submitOriginal(r.request('overflow')), { code: 'INPUT_OR_UNAVAILABLE' });
+        assert.equal(r.reads, reads);
+      }
       const replay = await rebound.replayOriginal(input);
       assert.deepEqual(replay, { ...receipt, replayed: true, newDispatchRequested: false });
     }
@@ -248,6 +256,81 @@ check('response-provenance-full-grant-replays-every-original-after-rebind-withou
     await r.cleanup();
   }
 });
+
+// The first lookup on a new result owner can find a different cost
+// ceiling for an already executed request. No reply was returned yet.
+for (const next of ['absent', 'replaced', 'unchanged']) {
+ check('first-conflict-retains-identity-when-the-original-is-' + next, async () => {
+  const r = fixture({ nonDp: true });
+  let owner;
+  try {
+   await r.start();
+   const original = r.request(), different = r.request(original.requestId, { maxCostUnits: 2 });
+   const first = await r.root.submitOriginal(original);
+   const state = r.h.model.exportState(), payment = r.h.raw();
+   r.hydrate();
+   owner = r.bind();
+   const before = owner.inspect().recordedServiceResults;
+   await assert.rejects(owner.replayOriginal(different), { code: 'ORIGINAL_CONFLICT' });
+   assert.deepEqual(owner.inspect().recordedServiceResults, before);
+   if (next === 'unchanged') {
+    const replay = await owner.replayOriginal(original);
+    assert.deepEqual(replay, { ...first, replayed: true, newDispatchRequested: false });
+   } else {
+    const old = r.records.get(original.requestId);
+    r.onRead = () => next === 'absent' ? null : r.recordForPayment(different, old.funding.paymentHash);
+    await assert.rejects(owner.submitOriginal(next === 'absent' ? original : different), { code: 'UNKNOWN' });
+    assert.deepEqual([r.submissions, r.reserves, r.begins, r.completes], [1, 1, 1, 1]);
+    assert.deepEqual(owner.inspect().recordedServiceResults, { ...before, held: true });
+    const reads = r.reads;
+    r.onRead = null;
+    await assert.rejects(owner.replayOriginal(original), { code: 'INPUT_OR_UNAVAILABLE' });
+    assert.equal(r.reads, reads);
+   }
+   assert.equal(r.h.raw(), payment);
+   assert.deepEqual(r.h.model.exportState(), state);
+   assert.deepEqual([r.h.counts.funding, r.h.counts.grants, r.submissions, r.reserves, r.begins, r.completes],
+    [1, 1, 1, 1, 1, 1]);
+  } finally {
+   if (owner) await owner.close().catch(() => {});
+   await r.cleanup();
+  }
+ });
+}
+
+check('a-valid-but-different-original-after-dispatch-holds-the-owner', async () => {
+ const r = await ready();
+ try {
+  const original = r.request(), different = r.request(original.requestId, { maxCostUnits: 2 });
+  r.onRead = row => row === null ? null : r.recordForPayment(different, row.funding.paymentHash);
+  await assert.rejects(r.root.submitOriginal(original), { code: 'UNKNOWN' });
+  const view = r.root.inspect().recordedServiceResults;
+  assert.equal(view.held, true);
+  assert.equal(view.recordedResults, 0);
+  r.onRead = null;
+  await assert.rejects(r.root.submitOriginal(original), { code: 'INPUT_OR_UNAVAILABLE' });
+  assert.deepEqual([r.reads, r.submissions, r.reserves, r.begins, r.completes], [2, 1, 1, 1, 1]);
+ } finally { await r.cleanup(); }
+});
+
+for (const problem of ['foreign-key', 'missing-response']) {
+ check('first-conflict-cannot-mask-' + problem, async () => {
+  const r = await ready();
+  try {
+   const request = r.request();
+   r.onRead = () => {
+    const row = r.recordForPayment(r.request(problem === 'foreign-key' ? 'another' : request.requestId,
+     { maxCostUnits: 2 }), r.h.packet.expectedPins.binding.paymentHash);
+    return problem === 'foreign-key' ? row : F({ ...row, responseObservation: null, responseStatus: 'NOT_OBSERVED' });
+   };
+   await assert.rejects(r.root.submitOriginal(request), { code: 'UNKNOWN' });
+   assert.equal(r.root.inspect().recordedServiceResults.held, true);
+   r.onRead = null;
+   await assert.rejects(r.root.submitOriginal(request), { code: 'INPUT_OR_UNAVAILABLE' });
+   assert.deepEqual([r.reads, r.submissions, r.reserves, r.begins], [1, 0, 0, 0]);
+  } finally { await r.cleanup(); }
+ });
+}
 
 for (const first of ['readback', 'replay']) {
  check('response-provenance-missing-row-after-' + first + '-cannot-resubmit', async () => {
