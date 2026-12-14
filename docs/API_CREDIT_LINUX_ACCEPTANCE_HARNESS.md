@@ -242,7 +242,7 @@ can also read its selected test file and the summary reporter.
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
-| Payer history and recovery | 5 | 132 |
+| Payer history and recovery | 5 | 134 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 120 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
@@ -1037,13 +1037,27 @@ as it visits each original, including previously validated results. It
 keeps only the preceding entry for that comparison. Explicit catalog
 queries still return the complete ordered list of frozen keys.
 
-For 100 submissions the [memory fixture](../qualification/payer-recovery.fixture.mjs)
-counted 197,250 direct calls from the store to the custody key validator,
-down from 212,300 [with catalog copies](https://github.com/edgepillar/zenon-x402-poc/commit/328722cc39b5302e2587fef70506cab113a288b6).
-The 15,050 removed copies comprised 4,950 keys at admission and 5,050 each
-at original readback and before dispatch. The 5,200 ordered table scans
-remain. The counter records calls, without retaining identifiers or
-measuring heap usage.
+A V6 writer validates each original key and indexes it by grant ID and
+request ID for that scan only. An intent or response must match both
+strings exactly. Only the original can create an entry. The writer still
+checks the stage and fingerprints every row. Records selected for output
+and incomplete records still go through their own validation.
+
+The [memory fixture](../qualification/payer-recovery.fixture.mjs) counts
+direct calls from the payer store to the custody key validator. The
+[transaction test](../test/payer-transaction-reads.test.mjs) checks the
+100 submissions and then reads all 100 results in reverse on the same
+writer. These counts exclude validation inside other modules.
+
+| Work on the V6 writer | [Separate row keys](https://github.com/edgepillar/zenon-x402-poc/commit/0d8f3fb8a37b7a8c041e999a951d055fa7d7f2fd) | Original key index | Row fingerprint updates in each run |
+| --- | ---: | ---: | ---: |
+| 100 submissions | 197,250 | 67,650 | 194,850 |
+| 100 reverse lookups | 30,400 | 10,400 | 30,000 |
+
+For submissions, the writer sees each earlier original in 13 scans and
+the new one in nine. That gives 65,250 original keys plus 2,400 calls
+for other checks and writes. The 5,200 ordered scans remain. The counters
+retain no identifiers and do not measure memory use, SQLite I/O or latency.
 
 The writable and standalone V6 clients read a request in three transactions.
 Two funding reads surround a snapshot of the original, intent, response and

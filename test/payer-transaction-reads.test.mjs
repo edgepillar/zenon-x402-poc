@@ -340,13 +340,13 @@ test('the recorded-result application replays the first of 100 V6 requests witho
       });
       if (dispatched.length === 50) {
         assert.deepEqual(rebuilt(), [700, 600, 200]);
-        assert.equal(keyCalls.count, rowUpdates.writer + 50 * 24);
+        assert.equal(keyCalls.count, 13 * 1225 + 50 * (9 + 24));
       }
     }
     assert.deepEqual(rebuilt(), [1400, 1200, 400]);
-    // Direct store key snapshots include one per writer row and 24
-    // per submission for lookups, checks and writes. No catalog copies.
-    assert.equal(keyCalls.count, rowUpdates.writer + 100 * 24);
+    // Scan each earlier original 13 times and the new original 9 times.
+    // The 24 other key snapshots per submission cover lookups and writes.
+    assert.equal(keyCalls.count, 13 * 4950 + 100 * (9 + 24));
     assert.deepEqual(dispatched, expected.requests.map(request => request.originalRequestJson));
     assert.equal(owner.snapshot().counts.responseReadbackConfirmations, 100);
     assert.equal(owner.snapshot().counts.quarantineWrites, 0);
@@ -359,7 +359,7 @@ test('the recorded-result application replays the first of 100 V6 requests witho
     // Each submission sees all earlier triples in 13 scans. During those
     // scans its own original, intent and response appear 9, 7 and 2 times.
     assert.equal(rowUpdates.writer, 13 * 3 * 4950 + 100 * (9 + 7 + 2));
-    rowUpdates.writer = 0;
+    keyCalls.count = rowUpdates.writer = 0;
     // Read every result on the live writer, including the most recent one.
     trace.length = 0;
     counts.original = counts.intent = counts.response = 0;
@@ -370,6 +370,8 @@ test('the recorded-result application replays the first of 100 V6 requests witho
     assert.deepEqual(rebuilt(), [100, 100, 100]);
     assert.equal(custodyScans(trace).length, 400);
     assert.equal(rowUpdates.writer, 100 * 100 * 3);
+    // Each lookup scans 100 original keys and rebuilds the selected pair.
+    assert.equal(keyCalls.count, 100 * 100 + 100 * 4);
     assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
     assert.deepEqual(rows, before);
   } finally {

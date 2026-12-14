@@ -247,6 +247,47 @@ test('V6 writer rebuilds the selected and pending pairs but still counts all com
   } finally { store.close(); }
 });
 
+test('V6 writer matches repeated request IDs to their original grant during a full scan', async () => {
+  const { writer, keyCalls, rowUpdates, counts } = await payerRecoveryFixture(config, { countDigests: true });
+  const { rows } = populateHistory(config, 4, 2);
+  const store = writer(config);
+  try {
+    const originals = rows.original_service_requests;
+    assert.equal(originals[0].request_id, originals[2].request_id);
+    assert.notEqual(originals[0].grant_id, originals[2].grant_id);
+    keyCalls.count = rowUpdates.writer = 0;
+    counts.original = counts.intent = counts.response = 0;
+    assert.equal(store.load().status, 'BOUND');
+    assert.equal(rowUpdates.writer, 12);
+    assert.deepEqual([counts.original, counts.intent, counts.response], [0, 0, 0]);
+    assert.equal(keyCalls.count, originals.length);
+    // Crossing grants preserves the set of keys but changes the row bindings.
+    const intents = rows.original_dispatch_intents;
+    [intents[0].grant_id, intents[2].grant_id] = [intents[2].grant_id, intents[0].grant_id];
+    assert.throws(() => store.load(), corrupt);
+  } finally { store.close(); }
+});
+
+test('V6 writer never coerces a linked row key to match a validated original', async () => {
+  for (const table of ['original_dispatch_intents', 'original_response_observations']) {
+    for (const field of ['grant_id', 'request_id']) {
+      const { writer, trace } = await fixture();
+      const { rows } = populateHistory(config, 4, 2);
+      const store = writer(config);
+      try {
+        const last = rows[table].at(-1), value = last[field];
+        let coerced = false;
+        last[field] = { toString() { coerced = true; return value; } };
+        trace.length = 0;
+        assert.throws(() => store.getOriginalRecoverySnapshotV6(serviceKey), corrupt);
+        assert.equal(coerced, false);
+        assert.deepEqual(boundaries(trace), ['BEGIN', 'ROLLBACK']);
+        assert.equal(store.inspectFundingOriginalLifecycle().quarantined, true);
+      } finally { store.close(); }
+    }
+  }
+});
+
 test('V6 writer checks every completed sibling before permitting a new insert', async () => {
   for (const change of [
     rows => { rows.original_service_requests[1].service_resource_url += '/'; },
