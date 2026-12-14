@@ -843,7 +843,7 @@ function publicEnvelopeFor(revision, state, stateJson = canonicalJson(state)) {
 
 // Keep the same canonical object and array order when a transaction
 // can reuse individual rows. Other fields always use the full encoder.
-function encodeStateRows(state, field, encodeRow, offsets = null) {
+function encodeStateRows(state, field, encodeRow, offsets = null, reuseRun = null) {
   const names = OBJECT_KEYS(state);
   REFLECT_APPLY(ARRAY_SORT, names, []);
   let text = '{';
@@ -857,11 +857,18 @@ function encodeStateRows(state, field, encodeRow, offsets = null) {
     }
     const rows = state[name];
     text += '[';
-    for (let i = 0; i < rows.length; i += 1) {
+    for (let i = 0; i < rows.length;) {
       if (i > 0) text += ',';
+      const run = reuseRun === null ? null : reuseRun(rows, i, text.length);
+      if (run !== null) {
+        text += run.text;
+        i = run.next;
+        continue;
+      }
       if (offsets !== null) offsets[2 * i] = text.length;
       text += encodeRow(rows[i]);
       if (offsets !== null) offsets[2 * i + 1] = text.length;
+      i++;
     }
     text += ']';
   }
@@ -895,15 +902,26 @@ function encodeLedgerUpdate(state, previous) {
   if (offsets === null) return { text: canonicalJson(state), offsets };
   const prior = previous.physicalEnvelope.ledgerState.requests;
   const ranges = previous.requestOffsets;
-  let index = 0;
-  const text = encodeStateRows(state, 'requests', request => {
-    while (index < prior.length && requestSortsBefore(prior[index], request)) index++;
-    if (ranges !== null && index < prior.length && prior[index] === request) {
-      const start = 2 * index++;
-      return REFLECT_APPLY(STRING_SLICE, previous.ledgerStateJson, [ranges[start], ranges[start + 1]]);
-    }
-    return canonicalJson(request);
-  }, offsets);
+  let cursor = 0;
+  function reuseRun(rows, next, position) {
+    if (ranges === null) return null;
+    while (cursor < prior.length && requestSortsBefore(prior[cursor], rows[next])) cursor++;
+    if (cursor === prior.length || prior[cursor] !== rows[next]) return null;
+
+    // Adjacent unchanged rows already have canonical separators. Copy their
+    // text once and translate each pair of offsets by the same displacement.
+    const start = ranges[2 * cursor];
+    const shift = position - start;
+    do {
+      offsets[2 * next] = ranges[2 * cursor] + shift;
+      offsets[2 * next + 1] = ranges[2 * cursor + 1] + shift;
+      cursor++;
+      next++;
+    } while (cursor < prior.length && next < rows.length && prior[cursor] === rows[next]);
+    const text = REFLECT_APPLY(STRING_SLICE, previous.ledgerStateJson, [start, ranges[2 * cursor - 1]]);
+    return { text, next };
+  }
+  const text = encodeStateRows(state, 'requests', canonicalJson, offsets, reuseRun);
   return { text, offsets };
 }
 

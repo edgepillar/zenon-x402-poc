@@ -153,6 +153,19 @@ results on each update. Only an unchanged frozen request from that
 update's read can supply text to a changed ledger. A new connection
 or a change by another writer requires a fresh encoding of the history.
 
+The writer groups consecutive unchanged requests into one slice of the
+validated ledger text, including the commas between them. The same shift
+applies to each start and end offset in that group. An insertion or a
+different request object ends the group, even if its fields compare equal.
+A rollback discards the new offsets.
+
+In the 100-original memory fixture, counting slices from the previous
+ledger during updates gave 9,900 at `99f65a1c` and 394 with grouping.
+The counter wrapped only the writer's slice call in the measurement run.
+All 303 replacements still totaled 26,712,952 bytes. This reduces string
+operations while retaining the full row write. It does not measure SQLite
+latency or physical I/O.
+
 | Originals | Request encodings at `f2c5f0e4` | With confirmed ranges |
 | ---: | ---: | ---: |
 | 1 | 4 | 2 |
