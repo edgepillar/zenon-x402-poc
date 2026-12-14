@@ -193,6 +193,14 @@ async function paired(scenario, requestCount, { otherIssuedExecution = false, pa
         return Object.freeze({ ...receipt, status: scenario, revision: null,
           originalRequest: null, execution: null, cachedResult: null });
       }
+      if (r.backendReads === 2 && scenario === 'missing revision') {
+        return Object.freeze({ ...r.outcome('NOT_RECORDED'), revision: null });
+      }
+      if (r.backendReads === 2 && scenario === 'other unresolved original') {
+        assert.notEqual(r.key.requestId, expected.requestId);
+        return r.outcome('OUTCOME_UNKNOWN');
+      }
+      if (r.backendReads === 2 && scenario === 'snapshot miss') return r.outcome('NOT_RECORDED');
       const selected = r.backendHandle.getOriginalRequestExecutionSnapshot(expected);
       let execution = selected.execution;
       if (otherIssuedExecution) {
@@ -454,6 +462,27 @@ for (const [id, statuses] of [
     }
   });
 }
+
+await historyCase('a miss or unresolved outcome without its own evidence withholds earlier results', async () => {
+  for (const scenario of ['missing revision', 'other unresolved original']) {
+    const { fixture, payer, trace, initial, row, before } = await paired(scenario, 3);
+    await assert.rejects(inspectHistory(fixture), { stage: 'RECORDED_RESULT' });
+    assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [2, 1, 1]);
+    assert.equal(payer.trace.at(-1), 'close');
+    assert.equal(trace.at(-1), 'close');
+    assert.equal(row.envelope, initial);
+    assert.deepEqual(payer.rows, before.rows);
+  }
+});
+
+await historyCase('a same-revision miss preserves its position between two cache hits', async () => {
+  const { fixture } = await paired('snapshot miss', 3);
+  const rows = await inspectHistory(fixture);
+  assert.deepEqual(rows.map(row => row.backendStatus), ['CACHED_SUCCESS', 'NOT_RECORDED', 'CACHED_SUCCESS']);
+  assert.equal(rows[1].source, 'NONE');
+  assert.equal(rows[1].responseJson, null);
+  assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [3, 2, 1]);
+});
 
 await historyCase('history checks funding again and stops before the next original on mismatch', async () => {
   const { fixture } = await paired('matched', 3);

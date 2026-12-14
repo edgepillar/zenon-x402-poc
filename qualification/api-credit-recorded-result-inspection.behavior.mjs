@@ -89,7 +89,7 @@ check('recorded-and-redacted-inspections-share-the-provider-status-contract', as
  for (const backendStatus of [...allowed, ...rejected]) {
   for (const status of [backendStatus, 'CLIENT_RECONCILIATION_REQUIRED']) {
    const pair = { status, backendStatus, localReconciliationRequired: status === 'CLIENT_RECONCILIATION_REQUIRED' };
-   const observed = F({ ...v, status, backend: F({ ...v.backend, status: backendStatus }) });
+   const observed = F({ ...v, status, backend: r.outcome(backendStatus) });
    if (allowed.includes(backendStatus)) {
     assert.deepEqual(project(observed, m), output(F({ ...recorded, ...pair })));
     assert.deepEqual(redact(observed), redactedOutput(F({ ...legacy, ...pair })));
@@ -101,6 +101,49 @@ check('recorded-and-redacted-inspections-share-the-provider-status-contract', as
    }
   }
  }
+});
+check('recorded-inspection-distinguishes-snapshot-misses-from-admission-refusals', async () => {
+ const r = await fixture(), v = r.observation(), m = r.manifest();
+ const read = backend => project(F({ ...v, backend: F(backend) }), m);
+ for (const status of ['NOT_RECORDED', 'RECONCILIATION_REQUIRED', 'OUTCOME_UNKNOWN', 'NOT_INVOKED']) {
+  const valid = r.outcome(status);
+  assert.equal(read({ ...valid, revision: 0 }).resultAvailable, false);
+  for (const revision of [null, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+   assert.throws(() => read({ ...valid, revision }));
+  }
+ }
+ const refusal = r.outcome('UNAUTHORIZED'), miss = r.outcome('NOT_RECORDED');
+ assert.throws(() => read({ ...refusal, revision: 7 }));
+ for (const row of [refusal, miss]) {
+  assert.throws(() => read({ ...row, originalRequest: v.backend.originalRequest }));
+  assert.throws(() => read({ ...row, execution: v.backend.execution }));
+ }
+});
+check('recorded-inspection-binds-unresolved-and-released-requests-to-the-original-charge', async () => {
+ const r = await fixture({ missingResponse: true }), v = r.observation(), m = r.manifest();
+ for (const status of ['RECONCILIATION_REQUIRED', 'OUTCOME_UNKNOWN', 'NOT_INVOKED']) {
+  const valid = r.outcome(status);
+  const read = change => project(F({ ...v, backend: F({ ...valid, ...change }) }), m);
+  assert.equal(read({}).source, 'NONE');
+  assert.throws(() => read({ originalRequest: null }));
+  for (const change of [{ requestId: 'other' }, { grantId: 'other' }, { costUnits: 0 },
+    { requestDigest: 'sha256:' + '1'.repeat(64) }]) {
+   assert.throws(() => read({ originalRequest: F({ ...valid.originalRequest, ...change }) }));
+  }
+  if (status !== 'RECONCILIATION_REQUIRED') {
+   assert.throws(() => read({ originalRequest: v.backend.originalRequest }));
+   assert.throws(() => read({ execution: v.backend.execution }));
+  }
+ }
+});
+check('recorded-inspection-withholds-an-unbound-unknown-outcome-before-output', async () => {
+ const r = await fixture({ backendStatus: 'OUTCOME_UNKNOWN', missingResponse: true,
+  outcome: value => F({ ...value, originalRequest: F({ ...value.originalRequest, requestId: 'other' }) }) });
+ const before = JSON.stringify(r.model.exportState());
+ assert.equal((await r.coordinate()).status, 'CLOSE_UNKNOWN');
+ assert.deepEqual(r.writes, []);
+ assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls, r.channelCloses], [1, 0, 1, 1, 1]);
+ unchanged(r, before);
 });
 check('recorded-inspection-requires-a-provider-read-exactly-when-the-original-exists', async () => {
  const r = await fixture({ backendStatus: 'NOT_RECORDED' }), v = r.observation(), m = r.manifest();

@@ -102,6 +102,20 @@ status or a client-only label in `backendStatus` invalidates the entire
 inspection, including earlier rows in a batch. `OUTCOME_UNKNOWN` is a valid
 provider observation and carries no cached result.
 
+For both a single result and a batch, the inspector distinguishes a
+refusal before lookup from a completed lookup. A refusal has no ledger
+revision, request or execution. A `NOT_RECORDED` lookup has a revision
+but no request or execution. It occupies its own position in a batch.
+
+For `OUTCOME_UNKNOWN`, `NOT_INVOKED` and `RECONCILIATION_REQUIRED`, the
+inspector compares the provider request with the retained original and
+recomputes its digest from the recorded offer and cost. An unknown outcome
+requires a matching execution that may have started. A non-invocation
+requires a prepared execution and a released request. A legacy request
+without an execution can still require reconciliation. None of these
+observations releases a response body or authorizes a retry. A missing
+revision or a different original invalidates the entire batch.
+
 The read-only V6 inspector compares the pending dispatch keys twice at
 opening and checks the selected key against the linked original, intent
 and response. A stable pending intent requires reconciliation. It cannot

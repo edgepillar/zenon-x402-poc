@@ -15,8 +15,9 @@ function record(v){if(v===null||typeof v!=='object'||types.isProxy(v)||!Object.i
 function data(v,key){record(v);const d=D(v,key);if(!d?.enumerable||!OWN(d,'value'))fail();return d.value;}
 function exact(v,names){record(v);if(Reflect.ownKeys(v).length!==names.length)fail();const out={};for(const k of names)out[k]=data(v,k);return out;}
 
-const BACKEND_STATUSES = new Set(['CACHED_SUCCESS', 'NOT_RECORDED', 'RECONCILIATION_REQUIRED',
-  'OUTCOME_UNKNOWN', 'NOT_INVOKED', 'ORIGINAL_BINDING_MISMATCH', 'REQUEST_ID_CONFLICT',
+const SNAPSHOT_STATUSES = new Set(['CACHED_SUCCESS', 'NOT_RECORDED', 'RECONCILIATION_REQUIRED',
+  'OUTCOME_UNKNOWN', 'NOT_INVOKED']);
+const BACKEND_STATUSES = new Set([...SNAPSHOT_STATUSES, 'ORIGINAL_BINDING_MISMATCH', 'REQUEST_ID_CONFLICT',
   'CLOSED', 'UNAVAILABLE', 'UNAUTHORIZED', 'NOT_FOUND', 'METHOD_NOT_ALLOWED', 'BAD_REQUEST']);
 
 // A missing local original skips the backend read. After a backend read,
@@ -33,24 +34,56 @@ function noAuthority(v){
  for(const key of ['mayStartPayment','maySignPayment','mayDispatchService','deliveryConfirmed'])if(data(v,key)!==false)fail();
  if(data(v,'authority')!=='NONE'||data(v,'serviceDelivery')!=='NOT_ESTABLISHED')fail();
 }
-function verifySuccessfulExecution(original, request, execution) {
-  if (data(request, 'state') !== 'SUCCEEDED'
-      || data(execution, 'terminalClassification') !== 'SUCCEEDED'
-      || data(execution, 'fencePhase') !== 'MAY_HAVE_STARTED'
-      || data(execution, 'terminalReason') !== null
-      || data(execution, 'uncertaintyReason') !== null) fail();
+// Only a completed ledger read can report a missing or unresolved request.
+// Refusals before that read have neither a revision nor a request to compare.
+function verifyProviderObservation(backend, status, original) {
+  const revision = data(backend, 'revision'), request = data(backend, 'originalRequest');
+  const execution = data(backend, 'execution');
+  if (!SNAPSHOT_STATUSES.has(status)) {
+    if (revision !== null || request !== null || execution !== null) fail();
+    return;
+  }
+  if (!Number.isSafeInteger(revision) || revision < 0) fail();
+  if (status === 'NOT_RECORDED') {
+    if (request !== null || execution !== null) fail();
+    return;
+  }
 
-  // Two matching receipt fields alone cannot establish that the recorded
-  // charge fits the buyer's original ceiling or the committed offer terms.
+  // Bind the provider's request to the retained original even when the
+  // caller will receive no result. Never derive a new price on readback.
+  const expected = JSON.parse(data(original, 'originalRequestJson'));
+  for (const name of REQUEST) if (data(request, name) !== expected[name]) fail();
   let digest;
   try {
-    digest = computeServiceCreditRequestDigest(original, {
+    digest = computeServiceCreditRequestDigest(expected, {
       offerId: data(request, 'offerId'),
       offerVersion: data(request, 'offerVersion'),
       costUnits: data(request, 'costUnits'),
     });
   } catch { fail(); }
   if (digest !== data(request, 'requestDigest')) fail();
+
+  // The reader also uses this fallback for legacy requests without an
+  // execution and results outside the supported response format.
+  if (status === 'RECONCILIATION_REQUIRED') return;
+  if (status === 'OUTCOME_UNKNOWN' || status === 'NOT_INVOKED') {
+    const released = status === 'NOT_INVOKED';
+    if (data(execution, 'terminalClassification') !== status
+        || data(request, 'state') !== (released ? 'FAILED_RELEASED' : 'OUTCOME_UNKNOWN')
+        || data(execution, 'fencePhase') !== (released ? 'PREPARED' : 'MAY_HAVE_STARTED')
+        || data(request, 'cachedResult') !== null) fail();
+    return;
+  }
+
+  // Only a successful read selects the execution request and result.
+  if (data(request, 'state') !== 'SUCCEEDED' || data(execution, 'terminalClassification') !== 'SUCCEEDED'
+      || data(execution, 'fencePhase') !== 'MAY_HAVE_STARTED'
+      || data(execution, 'terminalReason') !== null || data(execution, 'uncertaintyReason') !== null) fail();
+  const executedRequest = data(execution, 'request');
+  for (const name of REQUEST) if (data(executedRequest, name) !== expected[name]) fail();
+  for (const name of ['requestDigest', 'costUnits']) {
+    if (data(executedRequest, name) !== data(request, name)) fail();
+  }
 }
 function localResponse(local,key,cached){
  const response=data(local,'responseObservation'),responseStatus=data(local,'responseStatus');
@@ -95,15 +128,9 @@ export function captureApiCreditRecordedResultInspection(observed,manifest){
  if(backend!==null){
   for(const name of ['executionAuthorized','paymentAuthorized','signingAuthorized'])if(data(backend,name)!==false)fail();
   if(data(backend,'deliveryStatus')!=='NOT_ESTABLISHED')fail();
+  verifyProviderObservation(backend, backendStatus, data(local, 'original'));
   if(backendStatus==='CACHED_SUCCESS'){
-   const original=data(local,'original'),request=data(backend,'originalRequest'),execution=data(backend,'execution');
-   const expected=JSON.parse(data(original,'originalRequestJson'));
-   const executedRequest=data(execution,'request');
-   // A cached ledger result and a terminal execution must identify the same
-   // original request before this product projection releases a result.
-   for(const name of REQUEST)if(data(request,name)!==expected[name]||data(executedRequest,name)!==expected[name])fail();
-   for(const name of ['requestDigest','costUnits'])if(data(executedRequest,name)!==data(request,name))fail();
-   verifySuccessfulExecution(expected, request, execution);
+   const request=data(backend,'originalRequest'),execution=data(backend,'execution');
    cached=cache(data(backend,'cachedResult'));const requestCache=cache(data(request,'cachedResult'));
    if(JSON.stringify(cached)!==JSON.stringify(requestCache))fail();
    // Match the existing durable store's v1 result commitment before releasing
