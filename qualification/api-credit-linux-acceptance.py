@@ -103,6 +103,11 @@ MAX_ZENON_AMOUNT = (1 << 255) - 1  # src/x402-wire.js
 # The service accepts at most 64 starts per one-second window. The second
 # batch includes 50 originals, one replay and the three later refusal probes.
 BUYER_SERVICE_BATCH_SIZE = 50
+SERVICE_FILE_CHECKPOINTS = {
+    FIRST_SERVICE_REPLY: "handoff",
+    FIRST_SERVICE_REPLY + BUYER_SERVICE_BATCH_SIZE: "firstBatch",
+    FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS: "secondBatch",
+}
 BUYER_SERVICE_PAUSE_MS = 1050
 # The read-only history owner waits one window plus one millisecond after
 # 64 starts. It uses the same outer deadline, outside the funding window.
@@ -214,24 +219,27 @@ def recovery_file_bytes(identities):
             for role, (database, journal) in zip(roles, identities, strict=True)}
 
 
+def private_file_identity(info):
+    require(info is not None and stat.S_ISREG(info.st_mode)
+            and stat.S_IMODE(info.st_mode) == 0o600 and info.st_uid == os.getuid() and info.st_nlink == 1)
+    return (*identity(info), info.st_ctime_ns)
+
+
+def database_identity(path):
+    require(path.is_absolute() and ".." not in path.parts)
+    for ancestor in reversed(path.parents):
+        require(stat.S_ISDIR(ancestor.lstat().st_mode))
+    return private_file_identity(path.lstat())
+
+
 def database_identities(paths, reserved):
-    uid = os.getuid()
-
-    def private_identity(info):
-        require(info is not None and stat.S_ISREG(info.st_mode)
-                and stat.S_IMODE(info.st_mode) == 0o600 and info.st_uid == uid and info.st_nlink == 1)
-        return (*identity(info), info.st_ctime_ns)
-
     pairs = []
     for path in paths:
-        require(path.is_absolute() and ".." not in path.parts)
-        for ancestor in reversed(path.parents):
-            require(stat.S_ISDIR(ancestor.lstat().st_mode))
-        database = private_identity(path.lstat())
+        database = database_identity(path)
         if path in reserved:
             check_reserved_siblings(path, allow_journal=True)
         journal_info = optional_lstat(path.with_name(path.name + "-journal"))
-        journal = None if journal_info is None else private_identity(journal_info)
+        journal = None if journal_info is None else private_file_identity(journal_info)
         require(journal is None or journal[0] == database[0])
         # These stores use the DELETE journal profile.
         require(all(optional_lstat(path.with_name(path.name + suffix)) is None for suffix in ("-wal", "-shm")))
@@ -1557,7 +1565,7 @@ def summarize_original_timings(samples):
 
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
              peer=None, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=None,
-             *, refusal_pins=None, observe_funding=None):
+             *, refusal_pins=None, observe_funding=None, observe_service_files=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
     socket-backed extra stdio. Only this call's child ends are inherited.
     Every next command waits for the complete, predeclared preceding reply.
@@ -1578,7 +1586,9 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         if credential is not None and not offer_refusal:
             require_unanswered_buyer_close(commands, expected)
     pause_before = None
+    require((receipts is not None) == (observe_service_files is not None))
     if receipts is not None:
+        require(callable(observe_service_files))
         require(name == "run" and credential is not None and peer is not None and not receipts)
         service_parts = buyer_receipt_parts(expected)
         pause_before = FIRST_SERVICE_REPLY + BUYER_SERVICE_BATCH_SIZE
@@ -1598,7 +1608,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
               "launchEntered": False, "launchReturned": False}
     if pause_before is not None:
         report.update(serviceAdmissionPauseEntered=False, serviceAdmissionPauseMatched=False,
-                      serviceTimingUs={}, commandTimingUs={"originals": []})
+                      serviceTimingUs={}, serviceDatabaseBytes={}, commandTimingUs={"originals": []})
     if peer is not None:
         report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
@@ -1817,6 +1827,10 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                             < funding_window["purchaseExpiresAtMs"])
                                 else:
                                     selector.register(command_writer["fd"], selectors.EVENT_WRITE, command_writer)
+                                # Sample only after a complete match, before the next command can write.
+                                if receipts is not None and command_index in SERVICE_FILE_CHECKPOINTS:
+                                    checkpoint = SERVICE_FILE_CHECKPOINTS[command_index]
+                                    report["serviceDatabaseBytes"][checkpoint] = observe_service_files()
         require(not reply_buffer and report["repliesMatched"] == len(expected))
         require(pause_before is None or report["serviceAdmissionPauseMatched"])
         require(credential is None or report["commandsWritten"] == len(commands))
@@ -2346,6 +2360,20 @@ def main(mark_stage=lambda _stage: None):
     provider = ProviderProcess(node, repo, outdir, plan, manifest["bootstrapMs"], deadline, environment,
                                sdk_stdout_lines=stdout_lines)
 
+    service_file_id = None
+
+    def observe_service_files():
+        # The two live databases can grow. Compare only device and inode,
+        # without opening a store or inspecting a live rollback journal.
+        nonlocal service_file_id
+        payer = database_identity(payer_path)
+        service = database_identity(recovery_files[2])
+        require(payer[:2] == prepared_payer[0][:2] and payer[:2] != service[:2])
+        if service_file_id is None:
+            service_file_id = service[:2]
+        require(service[:2] == service_file_id)
+        return {"payer": str(payer[4]), "service": str(service[4])}
+
     def prepare_observer():
         mark_stage("OBSERVER_PREPARATION")
         rpc.observe_funding()
@@ -2409,6 +2437,7 @@ def main(mark_stage=lambda _stage: None):
             run = exchange(node, repo, outdir, "run", data["runProfile"], credential,
                            commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
                            receipts=receipts, prepare_observer=prepare_observer,
+                           observe_service_files=observe_service_files,
                            funding_window=funding_window, funding_budget_ms=funding_budget_ms)
             require(run["status"] == "PROCESS_PROTOCOL_PASS" and run["childObservedLive"] is False
                     and run["providerObserverPreparedBeforeActivation"] is True
@@ -2476,7 +2505,7 @@ def main(mark_stage=lambda _stage: None):
         print("API_CREDIT_LINUX_HANDOFF_REFUSAL_AND_STOPPED_PROVIDER_MATCHED")
         return
     selected_files = recovery_file_identities(recovery_files)
-    require(selected_files[0][0][:2] == prepared_payer[0][:2])
+    require(selected_files[0][0][:2] == prepared_payer[0][:2] and selected_files[2][0][:2] == service_file_id)
     before = ledger_stage(node, repo, outdir, probes["ledger-before"], deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
     receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
