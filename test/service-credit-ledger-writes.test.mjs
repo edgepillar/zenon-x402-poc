@@ -215,15 +215,18 @@ test('100 durable calls validate execution links without restoring the model for
 
 test('encoding reuse stops at an independently copied request even with identical fields', t => {
   const { store, runInput, prepare } = durableStore(t, 654n);
-  const revision = completeLive(store, 1, runInput('first'), 'first');
+  let revision = 1;
+  for (const id of ['before', 'first', 'last']) revision = completeLive(store, revision, runInput(id), id);
   const original = InMemoryServiceCreditModel.prototype.exportState;
   let copied = false;
   const exporter = t.mock.method(InMemoryServiceCreditModel.prototype, 'exportState', function () {
     const state = original.call(this);
-    if (copied || state.requests.length !== 2) return state;
+    if (copied || state.requests.length !== 4) return state;
     copied = true;
-    const [first, next] = state.requests;
-    return Object.freeze({ ...state, requests: Object.freeze([Object.freeze({ ...first }), next]) });
+    const rows = [...state.requests];
+    assert.equal(rows[1].requestId, 'request.first');
+    rows[1] = Object.freeze({ ...rows[1] });
+    return Object.freeze({ ...state, requests: Object.freeze(rows) });
   });
   try {
     const start = encodings.requests;
@@ -947,6 +950,47 @@ test('live execution snapshots report the stored zero for a negative zero clock 
   assert.equal(encodings.requests - beforeRequests, 1);
 });
 
+test('live reads keep every request range across middle inserts, completion and rollback', t => {
+  const row = {};
+  let refuse = false;
+  const { store, runInput, trace } = durableStore(t, 865n, {
+    beforeCommit({ operation }) {
+      if (refuse && operation === 'prepareDurableExecution') throw Error('declared rollback');
+    },
+  }, { row });
+  const results = new Map();
+  let revision = 1;
+  function verifyAll() {
+    for (const [request, code] of results) {
+      const selected = store.getOriginalRequestExecutionSnapshot(request);
+      assert.equal(selected.revision, revision);
+      assert.equal(selected.request.requestId, request.requestId);
+      assert.equal(selected.request.cachedResult.resultCode, code);
+    }
+  }
+
+  // The available balance drops from three digits to two. The last insert
+  // splits the existing sorted history into two runs of different lengths.
+  for (let i = 0; i < 27; i++) {
+    const input = runInput(i === 26 ? '15' : String(2 * i).padStart(2, '0'));
+    if (i === 26) {
+      const prior = row.envelope;
+      refuse = true;
+      assert.throws(() => store.prepareDurableExecution({ expectedRevision: revision, ...input }),
+        { code: 'SERVICE_CREDIT_STORE_CALLBACK_FAILED' });
+      refuse = false;
+      assert.deepEqual(trace.slice(-2), ['update', 'ROLLBACK']);
+      assert.equal(row.envelope, prior);
+      assert.equal(store.getOriginalRequestExecutionSnapshot(input.request).request, null);
+      verifyAll();
+    }
+    const code = 'done.' + i + '.' + 'x'.repeat(i);
+    revision = completeLive(store, revision, input, code);
+    results.set(input.request, code);
+    if (i >= 24) verifyAll();
+  }
+});
+
 test('sorted inserts preserve the two results for the same request ID on different grants', t => {
   const row = {};
   const { store, runInput, otherGrant } = durableStore(t, 334n, {}, { row, twoHolders: true });
@@ -970,6 +1014,10 @@ test('sorted inserts preserve the two results for the same request ID on differe
     for (const key of originals) {
       const match = saved.find(item => item.grantId === key.grantId && item.requestId === key.requestId);
       assert.equal(match.cachedResult.resultCode, key.resultCode);
+      const live = store.getOriginalRequestExecutionSnapshot({
+        ...request, grantId: key.grantId, requestId: key.requestId,
+      });
+      assert.deepEqual(live.request, match);
     }
   }
 });
