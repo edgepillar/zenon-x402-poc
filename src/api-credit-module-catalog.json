@@ -2457,8 +2457,8 @@
     },
     {
       "path": "src/api-credit-funding-grant-recovery-application.js",
-      "bytes": 20595,
-      "sha256": "fb50bbc104335bd035a46d178a82ea40c49ab36481ff50412a7262d2862b8945",
+      "bytes": 21271,
+      "sha256": "e1d47c77458bf5a80a895c969175e555c14f359622b13e179fc6b778a417fb6c",
       "format": "module"
     },
     {
@@ -2493,8 +2493,8 @@
     },
     {
       "path": "src/api-credit-operator-bootstrap.js",
-      "bytes": 14843,
-      "sha256": "257deb9bc8d335ee8d5eeb7f0dc14b4ca4e2f45ebc1f4233fdff348cb5a7b2e1",
+      "bytes": 15022,
+      "sha256": "d4c5b7fbcc9a455b76dcf7605cbb4ab695b62e5e6e73177b093034418d151f87",
       "format": "module"
     },
     {

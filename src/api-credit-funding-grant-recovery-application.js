@@ -73,6 +73,7 @@ function createApplication(configuration,purchased,nonDp=false){
   if(typeof c.paymentId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/.test(c.paymentId))fail();
   captureFundingPostCheckpointRoute(c.fundingResourceUrl);
   let held=false,closed=false,active=false,closing=null,childClose=null,prepared=null,originalDigest=null,retained=null,selected=null;
+  let preparedHash=null;
   let prepareClaimed=false,commitClaimed=false,commitReturned=false,submissionClaimed=false,retains=0,reads=0,currentChecks=0;
   let custodyActive=false,custodyUnknown=false,childCloseRequested=false,childCloseConfirmed=false;
   let childViewDepth=0,childViewUnknown=false;
@@ -150,19 +151,31 @@ function createApplication(configuration,purchased,nonDp=false){
     prepareClaimed=true;originalDigest=original.originalDigest;
     return delegate('prepareOriginalFunding',input,value=>{
       if(data(value,'phase')!=='AWAITING_INDEPENDENT_PINS')fail();const packet=data(value,'packet'),serialized=data(packet,'serializedCheckpoint');
-      if(typeof serialized!=='string'||serialized.length>32768)fail();prepared=serialized;return value;
+      if(typeof serialized!=='string'||serialized.length>32768)fail();
+      if(purchased){
+        const hash=data(packet,'transactionHash');
+        const transaction=data(data(data(packet,'paymentPayload'),'payload'),'transaction');
+        if(typeof hash!=='string'||!/^[0-9a-f]{64}$/.test(hash)||data(transaction,'hash')!==hash
+            ||data(data(data(packet,'expectedPins'),'binding'),'paymentHash')!==hash)fail();
+        preparedHash=hash;
+      }
+      prepared=serialized;return value;
     });
   }
   function commit(input){
     if(prepared===null||commitClaimed)fail();const args=fields(input,['expectedPins','originalGrantQueryProfile']);
     const candidate=captureApiCreditFundingGrantRecoveryProfile(args.originalGrantQueryProfile,F({resourceUrl:c.fundingResourceUrl,serializedCheckpoint:prepared,expectedPins:args.expectedPins}));
+    // Only the independently restored checkpoint can confirm the prepared identity.
+    if(purchased&&preparedHash!==candidate.transactionHash){hold();fail();}
     const purchaseQuery=purchased?captureApiCreditPurchasedGrantQuery(c.purchase,candidate.profileJson,F({resourceUrl:c.fundingResourceUrl,serializedCheckpoint:prepared,expectedPins:candidate.expectedPins}),c.lookupPolicy):null;
     commitClaimed=true;selected=candidate;querySelection=purchaseQuery;
     try{
       current();retains++;const raw=custodyCall('retain',[c.paymentId,candidate.profileJson],'text');
       current();retained=checkRecord(raw);read();
       return delegate('commitOriginalFunding',F({expectedPins:candidate.expectedPins}),value=>{
-        if(data(value,'phase')!=='LOCAL_STORE_READBACK_MATCHED')fail();commitReturned=true;return value;
+        if(data(value,'phase')!=='LOCAL_STORE_READBACK_MATCHED'
+            ||(purchased&&data(value,'transactionHash')!==selected.transactionHash))fail();
+        commitReturned=true;return value;
       });
     }catch{hold();fail();}
   }

@@ -73,7 +73,7 @@ function fixture({ pending = false, onWrite = null, createLifecycle = join, nonD
   close: F(function close() { if (!walletClosed) counts.walletStops++; walletClosed = true; return Promise.resolve(undefined); }) });
   const child = F({ prepareOriginalFunding: F(async function prepare(input) {
     counts.prepares++; assert.notEqual(raw, null); assert.deepEqual(input, f.input); return F({ phase: 'AWAITING_INDEPENDENT_PINS', packet });
-  }), commitOriginalFunding: F(async function commit(input) { assert.deepEqual(input.expectedPins, packet.expectedPins); return F({ phase: 'LOCAL_STORE_READBACK_MATCHED' }); }),
+  }), commitOriginalFunding: F(async function commit(input) { assert.deepEqual(input.expectedPins, packet.expectedPins); return F({ phase: 'LOCAL_STORE_READBACK_MATCHED', transactionHash: packet.transactionHash }); }),
   submitOriginalFunding: F(async function submit(input) {
     counts.funding++; assert.deepEqual(input.expectedPins, packet.expectedPins);
     if (pending) return F({ phase: 'SUBMISSION_OUTCOME_UNKNOWN', fundingIntakeStatus: 'UNKNOWN', transactionHash: packet.transactionHash });

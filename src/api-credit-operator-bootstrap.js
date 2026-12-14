@@ -43,15 +43,17 @@ export function captureApiCreditFundingFrameByteFloor(paymentRequiredHeader) {
       || paymentRequiredHeader.length > 5464) fail();
   // Count the same challenge in preparation, the committed query and
   // both handoff fields. Omit the unknown payment payload and pin values.
+  // Each successful purchased prepare, commit and BOUND reply carries the same hash.
+  const transactionHash = '0'.repeat(64);
   const challenge = F({ paymentRequiredHeader });
   const serializedCheckpoint = canonicalJson({ originalBytes: { paymentRequirements: paymentRequiredHeader } });
   const originalPayment = { serializedCheckpoint, expectedPins: {} };
   const phases = [
     [command('prepare', { challenge }), F({ phase: 'AWAITING_INDEPENDENT_PINS',
-      packet: F({ serializedCheckpoint, expectedPins: F({}), pair: F({ challenge }) }) })],
+      packet: F({ transactionHash, serializedCheckpoint, expectedPins: F({}), pair: F({ challenge }) }) })],
     [command('commit', { expectedPins: {}, originalGrantQueryProfile: canonicalJson({ originalPayment }) }),
-      F({ phase: 'LOCAL_STORE_READBACK_MATCHED' })],
-    [command('submitFunding', { expectedPins: {} }), F({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND' })],
+      F({ phase: 'LOCAL_STORE_READBACK_MATCHED', transactionHash })],
+    [command('submitFunding', { expectedPins: {} }), F({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND', transactionHash })],
     [command('handoff', { originalPayment, selectedGrantId: GRANT_ID_WIDTH_SAMPLE, paymentRequiredHeader }),
       F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' })],
   ];

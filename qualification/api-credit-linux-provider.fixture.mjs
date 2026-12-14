@@ -80,7 +80,8 @@ export async function createApiCreditLinuxProviderDataFixture(){
   commands[2].input={expectedPins:d.packet.expectedPins};
   commands[3].input={...commands[3].input,originalPayment:copy(d.profile.originalPayment),paymentRequiredHeader:header};
   const prepared=encodeBuyerApiCreditCommandResult(commands[0],frozen({phase:'AWAITING_INDEPENDENT_PINS',packet:d.packet}));
-  replies[0]=JSON.parse(prepared);replies[2].result.transactionHash=d.packet.transactionHash;
+  replies[0]=JSON.parse(prepared);
+  for(const i of [1,2])replies[i].result.transactionHash=d.packet.transactionHash;
   const responseJson = JSON.stringify({ ok: true, resultCode: EXECUTION_RECEIPT_TEMPLATE });
   for (const reply of replies.slice(4)) {
     Object.assign(reply.result, { resultCode: EXECUTION_RECEIPT_TEMPLATE, responseJson });
