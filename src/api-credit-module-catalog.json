@@ -2553,8 +2553,8 @@
     },
     {
       "path": "src/api-credit-recorded-service-result.js",
-      "bytes": 19315,
-      "sha256": "dc6bbdba15d67e0b8b8d2f9e799aea11e7118311d7a9fb2c8fdad8354ea12997",
+      "bytes": 20966,
+      "sha256": "598e8ab147a4e02742a82a88aea174562ce6f08e2b8032c20ddd1bdff85abc8e",
       "format": "module"
     },
     {
@@ -3465,8 +3465,8 @@
     },
     {
       "path": "src/zenon/sdk105-api-credit-product-profile.js",
-      "bytes": 17014,
-      "sha256": "9ad1879b42807efee1fd988262d8cda4366cfece6aa8f8b8f80d6bef0ad4233f",
+      "bytes": 17092,
+      "sha256": "1341c2424563ea808ca4d1701a835734085fdabc6bdcbb0b560017a3d933a4cc",
       "format": "module"
     },
     {
