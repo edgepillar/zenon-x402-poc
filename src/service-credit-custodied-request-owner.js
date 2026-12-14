@@ -209,9 +209,17 @@ export function createServiceCreditCustodiedRequestOwnerV6(configuration) {
  * submission rights or attempting to write a grant quarantine. */
 export function createServiceCreditCustodiedHistoryOwnerV6(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
-  return createOwner(configuration, 6, true);
+  return createOwner(configuration, 6, 'STANDALONE');
 }
-function createOwner(configuration, version, inspectionOnly = false) {
+// The backend recovery core checks the original payment checkpoint before
+// and after the provider lookup. Standalone history keeps its three reads.
+export function createServiceCreditCustodiedPairedHistoryOwnerV6(configuration) {
+  if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
+  return createOwner(configuration, 6, 'PAIRED');
+}
+function createOwner(configuration, version, historyMode = null) {
+  const inspectionOnly = historyMode !== null;
+  const pairedHistory = historyMode === 'PAIRED';
   const dispatchIntentEnabled = version >= 3;
   const persistentCustody = version >= 4;
   const responseObservationEnabled = version >= 5;
@@ -223,7 +231,7 @@ function createOwner(configuration, version, inspectionOnly = false) {
     policy = POLICY(config.custodyPolicy, config.fundingResourceUrl);
     selectedKey = KEY({ grantId: config.selectedGrantId, requestId: 'scope' });
     methods = captureMethods(config.store, { dispatchIntentEnabled, persistentCustody,
-      responseObservationEnabled, linkedRecovery });
+      responseObservationEnabled, linkedRecovery, pairedHistory });
     if (responseObservationEnabled) {
       const probe = APPLY(methods.listUnobservedOriginalDispatchKeys, config.store,
         [{ grantId: selectedKey.grantId }]);
@@ -413,7 +421,10 @@ function createOwner(configuration, version, inspectionOnly = false) {
   }
 
   function currentFunding() {
-    const raw = callStore('load', [], 'loadReads');
+    return checkedFunding(callStore('load', [], 'loadReads'));
+  }
+
+  function checkedFunding(raw) {
     if (raw === null) throw failure('FUNDING_REQUIRED');
     try {
       const top = project(raw, LOAD_FIELDS, [], LOAD_PICKS);
@@ -461,7 +472,10 @@ function createOwner(configuration, version, inspectionOnly = false) {
 
   function readLinkedRecovery(key, current, submission = false) {
     const method = submission ? 'getOriginalSubmissionSnapshotV6' : 'getOriginalRecoverySnapshotV6';
-    const raw = callStore(method, [key], 'recoverySnapshotReads');
+    return checkedLinkedRecovery(callStore(method, [key], 'recoverySnapshotReads'), key, current, submission);
+  }
+
+  function checkedLinkedRecovery(raw, key, current, submission) {
     try {
       const snapshot = exact(raw, submission ? SUBMISSION_FIELDS : SNAPSHOT_FIELDS);
       const funding = exact(snapshot.funding, SNAPSHOT_FUNDING_FIELDS);
@@ -478,6 +492,20 @@ function createOwner(configuration, version, inspectionOnly = false) {
     } catch {
       custodyChanged();
     }
+  }
+
+  function readPairedHistory(key) {
+    const raw = callStore('loadWithOriginalRecoverySnapshotV6', [key], 'recoverySnapshotReads');
+    if (closed) throw failure('CLOSED');
+    let pair;
+    try {
+      pair = exact(raw, ['current', 'snapshot']);
+      if (!IS_FROZEN(raw)) throw failure('INVALID_DATA');
+    } catch {
+      custodyChanged();
+    }
+    const current = checkedFunding(pair.current);
+    return { current, snapshot: checkedLinkedRecovery(pair.snapshot, key, current, false) };
   }
 
   function binding(current) {
@@ -1090,9 +1118,14 @@ function createOwner(configuration, version, inspectionOnly = false) {
     try {
       if (persistentCustody && !linkedRecovery) refreshQuarantine();
       if (closed) throw failure('CLOSED');
-      const current = currentFunding();
-      if (closed) throw failure('CLOSED');
-      const snapshot = linkedRecovery ? readLinkedRecovery(key, current) : null;
+      let current, snapshot;
+      if (pairedHistory) {
+        ({ current, snapshot } = readPairedHistory(key));
+      } else {
+        current = currentFunding();
+        if (closed) throw failure('CLOSED');
+        snapshot = linkedRecovery ? readLinkedRecovery(key, current) : null;
+      }
       if (snapshot !== null) refreshQuarantine(snapshot);
       if (closed) throw failure('CLOSED');
       const raw = snapshot === null ? callStore('getOriginalRequest', [key], 'recordReads') : snapshot.original;
@@ -1374,7 +1407,8 @@ function exact(value, fields) {
   return project(value, fields, [], fields);
 }
 
-function captureMethods(store, { dispatchIntentEnabled, persistentCustody, responseObservationEnabled, linkedRecovery }) {
+function captureMethods(store, { dispatchIntentEnabled, persistentCustody, responseObservationEnabled,
+  linkedRecovery, pairedHistory }) {
   if (typeof store !== 'object' || store === null || IS_PROXY(store)) {
     throw failure('INVALID_CONFIGURATION');
   }
@@ -1403,6 +1437,10 @@ function captureMethods(store, { dispatchIntentEnabled, persistentCustody, respo
     found.getOriginalSubmissionSnapshotV6 = null;
     found.retainNewOriginalRequestV6 = null;
   }
+  if (pairedHistory) {
+    names = [...names, 'loadWithOriginalRecoverySnapshotV6'];
+    found.loadWithOriginalRecoverySnapshotV6 = null;
+  }
   let current = store;
   let depth = 0;
   while (current !== null && depth < 8) {
@@ -1428,6 +1466,7 @@ function captureMethods(store, { dispatchIntentEnabled, persistentCustody, respo
     depth++;
   }
   if (current !== null || found.load === null || found.getOriginalRequest === null
+      || (pairedHistory && found.loadWithOriginalRecoverySnapshotV6 === null)
       || (linkedRecovery && (found.getOriginalRecoverySnapshotV6 === null
         || found.getOriginalSubmissionSnapshotV6 === null || found.retainNewOriginalRequestV6 === null))
       || found.retainOriginalRequest === null

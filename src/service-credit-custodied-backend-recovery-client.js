@@ -5,7 +5,7 @@ import { openServiceCreditCustodiedSqliteHttpClientV3 } from './service-credit-c
 import { openServiceCreditCustodiedSqliteHttpClientV4 } from './service-credit-custodied-sqlite-http-client.js';
 import { openServiceCreditCustodiedSqliteHttpClientV5 } from './service-credit-custodied-sqlite-http-client.js';
 import { openServiceCreditCustodiedSqliteHttpClientV6 } from './service-credit-custodied-sqlite-http-client.js';
-import { openServiceCreditCustodiedSqliteHistoryV6 } from './service-credit-custodied-sqlite-http-client.js';
+import { openServiceCreditCustodiedSqlitePairedHistoryV6 } from './service-credit-custodied-sqlite-http-client.js';
 import { openServiceCreditCustodiedSqliteRecoveryReaderV5 } from './service-credit-custodied-sqlite-recovery-reader.js';
 import { openServiceCreditCustodiedSqliteRecoveryReaderV6 } from './service-credit-custodied-sqlite-recovery-reader.js';
 import { createServiceCreditBackendOriginalOutcomeReader } from './service-credit-backend-original-outcome-reader.js';
@@ -410,7 +410,7 @@ async function openOwnedBackendClient(options, serviceDispatchEnabled, sequentia
     }
     const selectedGrantId = KEY({ grantId: config.selectedGrantId, requestId: 'scope' }).grantId;
     backend = CREATE_BACKEND({ store: config.backendStore, admittedGrantId: selectedGrantId });
-    const OPEN = inspectionOnly ? openServiceCreditCustodiedSqliteHistoryV6
+    const OPEN = inspectionOnly ? openServiceCreditCustodiedSqlitePairedHistoryV6
       : originalPaymentCheckpointEnabled ? OPEN_SQLITE_CLIENT_V6
       : responseObservationEnabled ? OPEN_SQLITE_CLIENT_V5
       : persistentCustody ? OPEN_SQLITE_CLIENT_V4 : OPEN_SQLITE_CLIENT;

@@ -2050,16 +2050,26 @@ export class ZenonFundingPayerRecoverySqliteStore {
   /** Single-key V6 DATA. No headers, checkpoint bytes or dispatch authority. */
   getOriginalRecoverySnapshotV6(input) {
     if (arguments.length !== 1) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT');
-    return this.#linkedSnapshotV6(input, false);
+    return this.#linkedSnapshotV6(input, 'RECOVERY');
   }
 
   /** Admission reads include global capacity and pending work on this grant only. */
   getOriginalSubmissionSnapshotV6(input) {
     if (arguments.length !== 1) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT');
-    return this.#linkedSnapshotV6(input, true);
+    return this.#linkedSnapshotV6(input, 'SUBMISSION');
   }
 
-  #linkedSnapshotV6(input, submission) {
+  // Only a stopped reader can pair the full load with the selected records.
+  // The load stays inside the owner. The public recovery snapshot remains redacted.
+  loadWithOriginalRecoverySnapshotV6(input) {
+    if (arguments.length !== 1 || this.#inspection === null) {
+      fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT');
+    }
+    return this.#linkedSnapshotV6(input, 'PAIRED');
+  }
+
+  #linkedSnapshotV6(input, mode) {
+    const submission = mode === 'SUBMISSION';
     if (!originalPaymentCheckpointEnabled(this.#configuration)) {
       fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_ORIGINAL_PAYMENT_CHECKPOINT_NOT_ENABLED');
     }
@@ -2072,7 +2082,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
       const options = submission
         ? { requestKeys: [], unobserved: { grantId: key.grantId, keys: [] } } : undefined;
       const { current, original, intent, response, quarantine } = this.#readV6Custody(key, options);
-      return Object.freeze({
+      const snapshot = Object.freeze({
         grantId: key.grantId, requestId: key.requestId,
         funding: current === null ? null : Object.freeze({
           ...custodyBinding(current), revision: current.revision, status: current.status,
@@ -2084,6 +2094,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
           otherDispatchPending: options.unobserved.keys.some(item => item.requestId !== key.requestId),
         } : {}),
       });
+      return mode === 'PAIRED' ? Object.freeze({ current, snapshot }) : snapshot;
     });
   }
 

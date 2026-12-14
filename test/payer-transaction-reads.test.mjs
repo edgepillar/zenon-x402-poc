@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  createServiceCreditCustodiedHistoryOwnerV6, createServiceCreditCustodiedRequestOwnerV6,
+  createServiceCreditCustodiedHistoryOwnerV6, createServiceCreditCustodiedPairedHistoryOwnerV6,
+  createServiceCreditCustodiedRequestOwnerV6,
 } from '../src/service-credit-custodied-request-owner.js';
 import {
   createServiceCreditCustodiedHistoryClientV6, createServiceCreditCustodiedHttpClientV5,
@@ -262,13 +263,15 @@ test('V6 requires the linked snapshot method before any read on a V5 store', asy
   finally { await legacy.close(); }
 });
 
-test('V6 owned clients read one linked result between independent funding reads after 100 requests', async () => {
+test('V6 owned clients bind one linked result to independent funding reads after 100 requests', async () => {
   const selected = { ...config, custodyPolicy: { ...policy, maxRequests: 100 } };
   const { clients, trace } = await fixture(selected);
   const { expected } = populateHistory(selected, 100, 2);
   for (const open of [clients.openServiceCreditCustodiedSqliteHttpClientV6,
-    clients.openServiceCreditCustodiedSqliteHistoryV6]) {
+    clients.openServiceCreditCustodiedSqliteHistoryV6, clients.openServiceCreditCustodiedSqlitePairedHistoryV6]) {
+    const paired = open === clients.openServiceCreditCustodiedSqlitePairedHistoryV6;
     const client = open(clientOptions(selected));
+    if (paired) assert.equal('submitOriginal' in client, false);
     try {
       const before = client.snapshot().client.owner.counts;
       assert.throws(() => client.readOriginalRecoveryState({ ...serviceKey, grantId: 'grant.1' }),
@@ -286,12 +289,18 @@ test('V6 owned clients read one linked result between independent funding reads 
           validateApiCreditRecordedResponseBinding(state.original, state.funding, state.dispatchIntent,
             state.responseObservation);
         }
-        assert.deepEqual(boundaries(trace), ['BEGIN', 'COMMIT', 'BEGIN', 'COMMIT', 'BEGIN', 'COMMIT']);
-        assert.deepEqual(custodyScans(trace), [...oneScan, ...oneScan, ...oneScan]);
+        const reads = paired ? 2 : 3;
+        assert.deepEqual(boundaries(trace), Array(reads).fill(['BEGIN', 'COMMIT']).flat());
+        assert.deepEqual(custodyScans(trace), Array(reads).fill(oneScan).flat());
+        if (paired && state) {
+          assert.deepEqual(Object.keys(state.funding).sort(),
+            ['ambiguityLatched', 'fundingResourceUrl', 'network', 'paymentHash', 'revision', 'status']);
+          assert.equal('current' in state, false);
+        }
       }
       const { counts } = client.snapshot().client.owner;
       assert.equal(counts.recoverySnapshotReads - before.recoverySnapshotReads, 4);
-      assert.equal(counts.loadReads - before.loadReads, 8);
+      assert.equal(counts.loadReads - before.loadReads, paired ? 4 : 8);
       assert.equal(counts.dispatchCalls, 0);
       assert.equal(counts.retainCalls + counts.intentWrites + counts.responseWrites + counts.quarantineWrites, 0);
     } finally { await client.close(); }
@@ -448,6 +457,86 @@ test('V6 binds the middle snapshot to both funding reads even when the requested
 
 test('V6 readOriginal withholds both a hit and a miss when funding changes between reads',
   () => checkFundingReads('readOriginal'));
+
+test('paired history checks the complete stopped store again before releasing a hit or miss', async () => {
+  for (const key of [serviceKey, { ...serviceKey, requestId: 'absent' }]) {
+    for (const change of ['funding', 'other grant', 'checkpoint', 'commit failure']) {
+      const { clients, controls, trace } = await fixture();
+      const { rows } = populateHistory(config, 4, 2);
+      const reader = clients.openServiceCreditCustodiedSqlitePairedHistoryV6(clientOptions(config));
+      controls.afterCommit = () => {
+        controls.afterCommit = null;
+        if (change === 'funding') populateHistory(config, 4, 2, null, { revision: 4 });
+        if (change === 'other grant') rows.original_response_observations.pop();
+        if (change === 'checkpoint') rows.original_payment_checkpoint[0].envelope += ' ';
+        if (change === 'commit failure') controls.failAt.push('COMMIT');
+      };
+      trace.length = 0;
+      try {
+        assert.throws(() => reader.readOriginalRecoveryState(key), custodyUnknown);
+        assert.deepEqual(boundaries(trace), ['BEGIN', 'COMMIT', 'BEGIN',
+          ...(change === 'commit failure' ? ['COMMIT'] : []), 'ROLLBACK']);
+        const { counts, uncertainty } = reader.snapshot().client.owner;
+        assert.equal(uncertainty.custody, true);
+        assert.equal(counts.dispatchCalls + counts.quarantineWrites, 0);
+      } finally { await assert.rejects(reader.close(), childUnknown); }
+    }
+  }
+});
+
+test('paired history rejects an inconsistent pair without consulting a fallback reader', async () => {
+  const { readOnly, trace } = await fixture();
+  populateHistory(config, 4, 2);
+  const reader = readOnly(config);
+  try {
+    for (const change of ['revision', 'wrong key', 'mutable', 'accessor']) {
+      const store = Object.create(reader);
+      for (const name of ['load', 'getOriginalRequestCustodyQuarantine', 'listUnobservedOriginalDispatchKeys']) {
+        Object.defineProperty(store, name, { value: reader[name].bind(reader) });
+      }
+      let getterCalls = 0;
+      Object.defineProperty(store, 'loadWithOriginalRecoverySnapshotV6', {
+        value(key) {
+          const { current, snapshot } = reader.loadWithOriginalRecoverySnapshotV6(key);
+          if (change === 'mutable') return { current, snapshot };
+          if (change === 'accessor') return Object.freeze({ current, get snapshot() { getterCalls++; return snapshot; } });
+          if (change === 'revision') return Object.freeze({ current: { ...current, revision: 9 }, snapshot });
+          return Object.freeze({ current, snapshot: Object.freeze({ ...snapshot, requestId: 'other' }) });
+        },
+      });
+      const owner = createServiceCreditCustodiedPairedHistoryOwnerV6({
+        store, fundingResourceUrl: resourceUrl, custodyPolicy: policy, selectedGrantId: serviceKey.grantId,
+      });
+      trace.length = 0;
+      assert.throws(() => owner.readOriginalRecoveryState(serviceKey), custodyUnknown);
+      assert.equal(getterCalls, 0);
+      assert.deepEqual(boundaries(trace), ['BEGIN', 'COMMIT']);
+      assert.equal(owner.snapshot().uncertainty.custody, true);
+      await assert.rejects(owner.close(), { code: 'SERVICE_CREDIT_CUSTODIED_REQUEST_OWNER_CLOSE_FAILED' });
+    }
+  } finally { reader.close(); }
+});
+
+test('only stopped V6 handles provide the combined load and linked snapshot', async () => {
+  const { readOnly, writer, trace } = await fixture();
+  populateHistory(config, 4, 2);
+  const live = writer(config);
+  trace.length = 0;
+  try {
+    assert.throws(() => live.loadWithOriginalRecoverySnapshotV6(serviceKey),
+      { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT' });
+    assert.deepEqual(boundaries(trace), []);
+  } finally { live.close(); }
+  const reader = readOnly(config);
+  try {
+    const pair = reader.loadWithOriginalRecoverySnapshotV6(serviceKey);
+    assert.ok(Object.isFrozen(pair));
+    assert.deepEqual(pair.current, reader.load());
+    assert.deepEqual(pair.snapshot, reader.getOriginalRecoverySnapshotV6(serviceKey));
+  } finally { reader.close(); }
+  assert.throws(() => reader.loadWithOriginalRecoverySnapshotV6(serviceKey),
+    { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CLOSED' });
+});
 
 test('V6 withholds a previously observed response that disappears on the next read', async () => {
   const { clients } = await fixture();

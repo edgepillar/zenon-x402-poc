@@ -21,6 +21,7 @@ import {
   createServiceCreditCustodiedHttpClientV5,
   createServiceCreditCustodiedHttpClientV6,
   createServiceCreditCustodiedHistoryClientV6,
+  createServiceCreditCustodiedPairedHistoryClientV6,
 } from './service-credit-custodied-http-client.js';
 import {
   snapshotOriginalServiceRequestCustodyPolicy,
@@ -63,6 +64,7 @@ const CREATE_CLIENT_V4 = createServiceCreditCustodiedHttpClientV4;
 const CREATE_CLIENT_V5 = createServiceCreditCustodiedHttpClientV5;
 const CREATE_CLIENT_V6 = createServiceCreditCustodiedHttpClientV6;
 const CREATE_HISTORY_V6 = createServiceCreditCustodiedHistoryClientV6;
+const CREATE_PAIRED_HISTORY_V6 = createServiceCreditCustodiedPairedHistoryClientV6;
 const POLICY = snapshotOriginalServiceRequestCustodyPolicy;
 const KEY = snapshotOriginalServiceRequestCustodyKey;
 const NATIVE_CLOSE_BOUNDARY = createNativeGuardedStoreCloseBoundary;
@@ -172,7 +174,11 @@ export function openServiceCreditCustodiedSqliteHttpClientV6(configuration) {
 /** Own the V6 payer read for the original-result inspection path. */
 export function openServiceCreditCustodiedSqliteHistoryV6(configuration) {
   if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
-  return openOwnedClient(configuration, true, true, true, true, false, null, true);
+  return openOwnedClient(configuration, true, true, true, true, false, null, CREATE_HISTORY_V6);
+}
+export function openServiceCreditCustodiedSqlitePairedHistoryV6(configuration) {
+  if (arguments.length !== 1) throw failure('INVALID_CONFIGURATION');
+  return openOwnedClient(configuration, true, true, true, true, false, null, CREATE_PAIRED_HISTORY_V6);
 }
 /**
  * SOURCE-ONLY named V6 with a PRIVATE source-owned native-resource close guard.
@@ -194,7 +200,7 @@ export function openServiceCreditCustodiedSqliteHttpClientV6WithNativeCloseAndAp
 }
 function openOwnedClient(configuration, dispatchIntentEnabled, persistentCustody = false,
   responseObservationEnabled = false, originalPaymentCheckpointEnabled = false, nativeGuardEnabled = false,
-  storeAdmission = null, inspectionOnly = false) {
+  storeAdmission = null, historyClient = null) {
 
   let input, policy, selected;
   try {
@@ -258,7 +264,7 @@ function openOwnedClient(configuration, dispatchIntentEnabled, persistentCustody
       resourceUrl: input.fundingResourceUrl, custodyPolicy: policy,
     };
     slot.store = storeAdmission === null
-      ? (inspectionOnly ? OPEN_V6_HISTORY : originalPaymentCheckpointEnabled ? OPEN_V6
+      ? (historyClient !== null ? OPEN_V6_HISTORY : originalPaymentCheckpointEnabled ? OPEN_V6
         : responseObservationEnabled ? OPEN_V5 : persistentCustody ? OPEN_V4
         : dispatchIntentEnabled ? OPEN_V3 : OPEN_V2)(storeOptions)
       : OPEN_OWNED_V6(storeOptions, storeAdmission);
@@ -269,7 +275,7 @@ function openOwnedClient(configuration, dispatchIntentEnabled, persistentCustody
       throw failure('ACQUISITION_HELD');
     }
     const facade = composeOwned(slot, input, policy, selected.grantId,
-      dispatchIntentEnabled, persistentCustody, responseObservationEnabled, originalPaymentCheckpointEnabled, inspectionOnly);
+      dispatchIntentEnabled, persistentCustody, responseObservationEnabled, originalPaymentCheckpointEnabled, historyClient);
     slot.phase = 'OPEN';
     return facade;
   } catch (error) {
@@ -297,8 +303,9 @@ function openOwnedClient(configuration, dispatchIntentEnabled, persistentCustody
 }
 
 function composeOwned(slot, input, policy, selectedGrantId, dispatchIntentEnabled, persistentCustody,
-  responseObservationEnabled, originalPaymentCheckpointEnabled, inspectionOnly) {
-  let child = (inspectionOnly ? CREATE_HISTORY_V6 : originalPaymentCheckpointEnabled ? CREATE_CLIENT_V6
+  responseObservationEnabled, originalPaymentCheckpointEnabled, historyClient) {
+  const inspectionOnly = historyClient !== null;
+  let child = (inspectionOnly ? historyClient : originalPaymentCheckpointEnabled ? CREATE_CLIENT_V6
     : responseObservationEnabled ? CREATE_CLIENT_V5 : persistentCustody ? CREATE_CLIENT_V4
     : dispatchIntentEnabled ? CREATE_CLIENT_V3 : CREATE_CLIENT)({
     store: slot.store,
