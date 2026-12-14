@@ -2481,8 +2481,8 @@
     },
     {
       "path": "src/issued-expired-funding-preparation.js",
-      "bytes": 6239,
-      "sha256": "c0d397f72af0c23e32601cad3631b70ae87188cdf5428d6a21ec8fdcdf29cd6b",
+      "bytes": 6968,
+      "sha256": "8f83fa41c85d0e347802fc1a061713cef6ede848ed31d3745e574a471eb0718d",
       "format": "module"
     },
     {
@@ -2505,8 +2505,8 @@
     },
     {
       "path": "src/issued-original-grant-admission-owner.js",
-      "bytes": 14818,
-      "sha256": "2b6609c50792b939c0b807dc5eba7bd7e7c06c1a3a9b410a848da8410b2c3ff9",
+      "bytes": 15007,
+      "sha256": "796a6327796f3ef6f9c274e9bc927f1bb6f618eb2fc1a200ebc4ee1f919a95c9",
       "format": "module"
     },
     {
@@ -2865,8 +2865,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-intake-sqlite-store.js",
-      "bytes": 46945,
-      "sha256": "9b681afd896f91281b87e7b14fdf7cb06ba3317bec09fa06e957592f513f8c3d",
+      "bytes": 47146,
+      "sha256": "715b577a47b32d50d750cb7ead74fd7b3fc93f176b6d1ffb78ecea92882bcd09",
       "format": "module"
     },
     {
@@ -2889,8 +2889,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-provider-attestation.js",
-      "bytes": 33736,
-      "sha256": "87329f823d9459539246974909e8974db0792f047724f2a3d55c239af080cbdc",
+      "bytes": 34747,
+      "sha256": "a8757afb2583ff98d9f69d6e7b8d740e8a5241a0df49a89189311bee947b1a4c",
       "format": "module"
     },
     {
