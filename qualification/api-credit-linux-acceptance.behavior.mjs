@@ -49,7 +49,8 @@ async function fixture() {
     const commands = [command('prepare', 'prepare', f.input),
       command('commit', 'commit', { expectedPins: r.packet.expectedPins, originalGrantQueryProfile: ready.text }),
       command('funding', 'submitFunding', { expectedPins: r.packet.expectedPins }), command('handoff', 'handoff', selection)];
-    const results = [{ phase: 'AWAITING_INDEPENDENT_PINS', packet: r.packet }, { phase: 'LOCAL_STORE_READBACK_MATCHED' },
+    const results = [{ phase: 'AWAITING_INDEPENDENT_PINS', packet: r.packet },
+      { phase: 'LOCAL_STORE_READBACK_MATCHED', transactionHash: r.packet.transactionHash },
       { phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND', transactionHash: r.packet.transactionHash },
       { phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' }];
     const proof = JSON.parse(Buffer.from(r.input.authorizationHeader.slice('ServiceCredit '.length), 'base64url'));
@@ -230,10 +231,95 @@ check('declared-success-does-not-become-delivery-or-grant-authority', async () =
 check('prepare-output-cannot-silently-select-new-independent-pins', async () => {
   await refused(f => { f.runReplies = editRows(f.runReplies, 0, r => { r.result.candidatePins = {}; }); });
   await refused(f => {
-    f.runReplies = editRows(f.runReplies, 0, r => { r.result.transactionHash = 'f'.repeat(64); });
-    f.runReplies = editRows(f.runReplies, 2, r => { r.result.transactionHash = 'f'.repeat(64); });
+    for (const i of [0, 1, 2]) f.runReplies = editRows(f.runReplies, i, r => { r.result.transactionHash = 'f'.repeat(64); });
   });
 });
+function differentHash(hash) { return (hash[0] === '0' ? '1' : '0') + hash.slice(1); }
+
+check('linux-commit-reply-requires-the-original-hash-and-no-publication', async () => {
+  const original = await fixture(), selection = await refusalSelection();
+  const commit = JSON.parse(original.commands.split('\n')[1]);
+  const transactionHash = commit.input.expectedPins.binding.paymentHash;
+  const line = encodeBuyerApiCreditCommandResult(commit, F({ phase: 'LOCAL_STORE_READBACK_MATCHED', transactionHash }));
+  assert.equal(line, original.runReplies.split('\n')[1] + '\n');
+  for (const change of [
+    r => { delete r.result.transactionHash; },
+    r => { r.result.transactionHash = differentHash(transactionHash); },
+    r => { r.result.publication = 'PERFORMED'; },
+    r => { r.result.extra = true; },
+  ]) {
+    refusedByBoth({ ...original, runReplies: editRows(original.runReplies, 1, change) });
+    const fundingReplies = editRows(selection.fundingReplies, 1, change);
+    assert.throws(() => planLinuxHandoffRefusal({ ...selection, fundingReplies }), /API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT/);
+  }
+});
+
+check('purchased-prepare-rejects-a-hash-that-disagrees-with-the-packet', async () => {
+  for (const nonDp of [false, true]) {
+    const f = purchasedGrantHandoffFixture({ nonDp, wrapDeclaredApplication: (_, child) => F({ ...child,
+      prepareOriginalFunding: F(async input => {
+        const result = await child.prepareOriginalFunding(input), { packet } = result;
+        return F({ ...result, packet: F({ ...packet, transactionHash: differentHash(packet.transactionHash) }) });
+      }),
+    }) });
+    try {
+      await assert.rejects(f.prepare());
+      assert.equal(f.root.inspect().grantQueryRecovery.phase, 'HELD');
+      await assert.rejects(f.commit());
+      assert.equal(f.retains + f.h.counts.funding + f.queries, 0);
+    } finally { await f.cleanup(); }
+  }
+});
+
+check('purchased-commit-compares-the-prepared-hash-with-the-restored-original-before-retain', async () => {
+  const f = purchasedGrantHandoffFixture({ wrapDeclaredApplication: (_, child) => F({ ...child,
+    prepareOriginalFunding: F(async input => {
+      const result = await child.prepareOriginalFunding(input), packet = copy(result.packet);
+      // The declared fields agree with one another but not the independently pinned checkpoint.
+      packet.transactionHash = differentHash(packet.transactionHash);
+      packet.paymentPayload.payload.transaction.hash = packet.expectedPins.binding.paymentHash = packet.transactionHash;
+      return F({ ...result, packet: frozen(packet) });
+    }),
+  }) });
+  try {
+    await f.prepare();
+    await assert.rejects(f.commit());
+    const state = f.root.inspect().grantQueryRecovery;
+    assert.equal(state.phase, 'HELD');
+    assert.equal(state.commitClaimed, false);
+    await assert.rejects(f.submit());
+    assert.equal(f.retains + f.h.counts.funding + f.queries, 0);
+  } finally { await f.cleanup(); }
+});
+
+check('purchased-commit-holds-the-retained-original-on-absent-or-foreign-readback', async () => {
+  for (const nonDp of [false, true]) for (const missing of [false, true]) {
+    let commits = 0;
+    const f = purchasedGrantHandoffFixture({ nonDp, wrapDeclaredApplication: (_, child) => F({ ...child,
+      commitOriginalFunding: F(async input => {
+        const receipt = { ...await child.commitOriginalFunding(input) };
+        commits++;
+        if (missing) delete receipt.transactionHash;
+        else receipt.transactionHash = differentHash(receipt.transactionHash);
+        return F(receipt);
+      }),
+    }) });
+    try {
+      const { packet } = await f.prepare();
+      await assert.rejects(f.commit());
+      const state = f.root.inspect().grantQueryRecovery, retained = f.raw;
+      assert.equal(JSON.parse(retained).transactionHash, packet.transactionHash);
+      assert.equal(state.phase, 'HELD');
+      assert.deepEqual([state.commitClaimed, state.commitReturned, state.submissionClaimed], [true, false, false]);
+      await assert.rejects(f.submit());
+      await assert.rejects(f.commit());
+      assert.deepEqual([commits, f.retains, f.raw], [1, 1, retained]);
+      assert.equal(f.h.counts.funding + f.queries + f.opens, 0);
+      assert.equal(JSON.parse(f.h.raw()).reservations[0].status, 'RESERVED');
+    } finally { await f.cleanup(); }
+  }
+});
+
 check('committed-pins-and-submit-pins-must-be-the-same-predeclared-original', async () => {
   await refused(f => { f.commands = editRows(f.commands, 2, c => { c.input.expectedPins = {}; }); });
 });

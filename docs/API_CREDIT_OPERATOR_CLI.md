@@ -360,9 +360,19 @@ line limit excludes LF. Close has no reply.
 The [bootstrap](../src/api-credit-operator-bootstrap.js) counts the selected
 challenge four times on input. Prepare carries it, the committed query
 contains it in the checkpoint and handoff contains it twice. The prepare
-reply carries the challenge separately and inside the checkpoint. The
-Linux request planner reserves the same four funding exchanges before
-returning its service plan.
+reply carries the challenge separately and inside the checkpoint.
+Prepare, commit and a successful funding submission each include the
+same 64-character `transactionHash`. The three fields add 255 bytes to
+the minimum output budget. The Linux request planner reserves the same
+four funding exchanges before returning its service plan.
+
+The fixed buyer compares the prepared hash with the transaction and
+candidate pins. It still requires independent pins at commit. The
+checkpoint restored with those pins must identify the same transaction
+before the buyer retains a grant query. If local readback omits or
+changes the hash after retention, the buyer holds the original and
+refuses submission. The commit reply keeps `publication` at
+`NOT_PERFORMED`.
 
 Each service input includes the escaped original request, the selected
 URL, a 70-character purchased grant ID and the authorization header.

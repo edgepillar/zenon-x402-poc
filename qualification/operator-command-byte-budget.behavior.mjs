@@ -89,6 +89,17 @@ check('operator-byte-budget-counts-the-minimum-execute-grammar-including-replay'
  assert.equal(lines.length, 106);
  assert.equal(Buffer.byteLength(lines.join('')), b.minimumInputBytes);
  const funding = captureApiCreditFundingFrameByteFloor(d.paymentRequiredHeader);
+ // Measure the four mandatory replies independently of the bootstrap.
+ const transactionHash = 'c'.repeat(64);
+ const packet = F({ transactionHash, serializedCheckpoint: originalPayment.serializedCheckpoint,
+  expectedPins: F({}), pair: F({ challenge: F(challenge) }) });
+ const fundingReplies = [
+  F({ phase: 'AWAITING_INDEPENDENT_PINS', packet }),
+  F({ phase: 'LOCAL_STORE_READBACK_MATCHED', transactionHash }),
+  F({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND', transactionHash }),
+  F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' }),
+ ].map((value, i) => reply(JSON.parse(lines[i]), value));
+ assert.equal(funding.minimumOutputBytes, Buffer.byteLength(fundingReplies.join('')));
  assert.equal(funding.minimumOutputBytes + Buffer.byteLength(replies.join('')), b.minimumOutputBytes);
  assert.equal(Math.max(funding.minimumLineBytes, ...lines.concat(replies).map(line => Buffer.byteLength(line) - 1)),
   b.minimumLineBytes);
@@ -210,7 +221,7 @@ async function fundingBoundary(change, { admitted = false, inspect = false, gene
   const commands = [prepare, commit, submit, handoff];
   const replies = [
    reply(prepare, F({ phase: 'AWAITING_INDEPENDENT_PINS', packet })),
-   reply(commit, F({ phase: 'LOCAL_STORE_READBACK_MATCHED' })),
+   reply(commit, F({ phase: 'LOCAL_STORE_READBACK_MATCHED', transactionHash: packet.transactionHash })),
    reply(submit, F({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND', transactionHash: packet.transactionHash })),
    reply(handoff, F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' })),
   ];

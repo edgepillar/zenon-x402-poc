@@ -40,7 +40,7 @@ the target flow. The summary reports the actual platform and runtimes.
 
 | Suite | Minimum passing cases |
 | --- | ---: |
-| Acceptance | 47 |
+| Acceptance | 51 |
 | Ledger | 33 |
 | Recorded result inspection | 48 |
 | Paired payer and provider history | 63 |
@@ -1639,9 +1639,15 @@ LF. The planner checks the original funding identity, transaction hash
 and selected grant together. Funding command IDs must leave the generated
 service, replay and close IDs available.
 
+The prepare, commit and BOUND replies must carry the same
+`transactionHash` as the independently pinned checkpoint. A local
+commit with `publication` set to `NOT_PERFORMED` still needs that hash.
+The handoff reply carries no transaction hash.
+
 For example, the fixed DATA selection projects 59,270 service reply
-bytes. Its four funding replies add 6,272 bytes. A 65,536-byte output
-limit can therefore pass request planning and still be six bytes short.
+bytes. Its four funding replies add 6,357 bytes, including the 299-byte
+commit reply. A 65,536-byte output limit can therefore pass request
+planning and still fall 91 bytes short of the required 65,627 bytes.
 The channel planner rejects that selection before returning any requests.
 
 Here `providerHeaderBytes.funding` and `providerHeaderBytes.grantLookup`

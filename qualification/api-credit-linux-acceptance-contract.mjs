@@ -273,8 +273,9 @@ function requireFundingExchange(bootstrap, profile, commands, replies) {
     'candidatePins', 'independentPinsRequired', 'persistence', 'transactionHash']);
   if (prepared.independentPinsRequired !== true || prepared.persistence !== 'NOT_PERFORMED'
       || prepared.paymentRequiredHeader !== profile.paymentRequiredHeader) fail();
-  shape(replies[1].result, ['phase', 'authority', 'serviceDelivery', 'publication']);
-  if (replies[1].result.publication !== 'NOT_PERFORMED') fail();
+  const committed = replies[1].result;
+  shape(committed, ['phase', 'authority', 'serviceDelivery', 'publication', 'transactionHash']);
+  if (committed.publication !== 'NOT_PERFORMED' || committed.transactionHash !== prepared.transactionHash) fail();
   shape(replies[2].result, ['phase', 'authority', 'serviceDelivery', 'fundingIntakeStatus', 'chainPublication', 'inclusion', 'grant', 'transactionHash']);
   if (replies[2].result.fundingIntakeStatus !== 'BOUND' || replies[2].result.chainPublication !== 'NOT_ESTABLISHED'
       || replies[2].result.inclusion !== 'NOT_ESTABLISHED' || replies[2].result.grant !== 'NOT_ESTABLISHED'
