@@ -440,12 +440,27 @@ missing case.
 | SQLite store | Process exit before and after commit under the same restart test |
 | Execution owner | Contention on the same original and on distinct originals, restart after preparation, fencing and callback entry, and exact replay after durable completion |
 | HTTP session | Byte-identical replay without another debit |
-| HTTP integration | Disconnect before and after persistence under the same parent, and replay with a competing writer |
+| HTTP integration | Disconnect before and after persistence under the same parent, identical request overlap, two holders sharing a request ID, and replay with a competing writer |
 
 Each required top-level test must pass once. The contention, commit and
 disconnect tests must report their two children in the expected order.
 The offline [reporter tests](../test/durable-integration-reporter.test.mjs)
 exercise this decision with in-memory events only.
+
+The [two-holder case](../qualification/service-credit-holder-isolation.fixture.mjs)
+uses separate grants and the same request ID. It holds the first callback
+open while the other holder attempts a fresh request. The second request
+must leave both ledger and execution history unchanged. An explicit retry
+after the first commit must produce a separate result. Each grant loses
+exactly the cost of its own request. Fresh handles then replay both
+results in reverse order.
+
+The memory-backed writer suite runs this schedule with declared grants
+and execution owners. The proposed HTTP integration case adds two mock
+settlements, scoped proof checks, SQLite handles and recorded-only replay.
+It requires a 401 for both a foreign proof and the wrong holder's key,
+including after reopen. It uses direct handlers without a listening socket.
+This is a separate isolation case, outside the single-payment 100-call run.
 
 The proposed job requires separate approval for hosted runner storage,
 physical SQLite, process and contention tests, synthetic keys and signatures,

@@ -11,7 +11,7 @@ const MINIMUM = new Map([
   [SQLITE, 150],
   [OWNER, 71],
   [SESSION, 17],
-  [HTTP, 18],
+  [HTTP, 19],
   ['test/service-credit-durable-loopback-demo.test.js', 48],
   ['test/service-credit-durable-local-load-pilot.test.js', 24],
   ['test/service-credit-local-benchmark.test.js', 27],
@@ -33,6 +33,8 @@ const REQUIRED = new Map([
   ['real socket disconnects around durable success never cause double execution or debit', { path: HTTP, children: [
     'disconnect before terminal persistence', 'disconnect after durable success',
   ] }],
+  ['two durable HTTP sessions converge an overlapping identical request through cached replay', { path: HTTP }],
+  ['two holders sharing one request ID keep separate charges and private replay after reopen', { path: HTTP }],
   ['a fresh durable HTTP session replays the committed response during a peer writer reservation', { path: HTTP }],
 ]);
 

@@ -6,7 +6,7 @@ import durableSummary from '../qualification/durable-integration-reporter.mjs';
 const owner = 'durable-execution-owner';
 const suites = [
   ['sqlite-store', 150], [owner, 71], ['durable-http-session', 17],
-  ['durable-http-integration', 18], ['durable-loopback-demo', 48],
+  ['durable-http-integration', 19], ['durable-loopback-demo', 48],
   ['durable-local-load-pilot', 24], ['local-benchmark', 27],
 ];
 const path = suite => `test/service-credit-${suite}.test.js`;
@@ -32,6 +32,8 @@ const groups = new Map([
   ['durable-http-integration', [
     ['real socket disconnects around durable success never cause double execution or debit',
       'disconnect before terminal persistence', 'disconnect after durable success'],
+    ['two durable HTTP sessions converge an overlapping identical request through cached replay'],
+    ['two holders sharing one request ID keep separate charges and private replay after reopen'],
     ['a fresh durable HTTP session replays the committed response during a peer writer reservation'],
   ]],
 ]);
