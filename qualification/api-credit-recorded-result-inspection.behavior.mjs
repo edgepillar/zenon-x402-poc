@@ -1,6 +1,10 @@
 // New product-only result inspection. Declared DATA I/O and reconstructed
 // reference state do not qualify native SQL, proof verification or restart.
 import assert from 'node:assert/strict';
+import { commitServiceCreditExecutionResult, createServiceCreditExecutionContract, prepareServiceCreditExecution,
+ fenceServiceCreditExecution, recoverServiceCreditExecutions } from '../src/service-credit-execution-contract.js';
+import { recordedExecutionBindingDataCases } from './recorded-execution-binding.behavior.mjs';
+import { recordedResultCommitmentDataCases } from './recorded-result-commitment.behavior.mjs';
 import { resultInspectionFixture as fixture,deferred } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { captureApiCreditRecordedResultInspection as project,captureApiCreditRecordedResultInspectionOutput as output } from '../src/api-credit-recorded-result-inspection.js';
 import { captureServiceCreditRecoveryInspectionResult as redact,captureServiceCreditRecoveryInspectionOutput as redactedOutput } from '../src/service-credit-recovery-inspection-owner.js';
@@ -133,8 +137,83 @@ check('recorded-inspection-binds-unresolved-and-released-requests-to-the-origina
   if (status !== 'RECONCILIATION_REQUIRED') {
    assert.throws(() => read({ originalRequest: v.backend.originalRequest }));
    assert.throws(() => read({ execution: v.backend.execution }));
+   for (const change of [{ requestId: 'other' }, { grantId: 'other' }, { costUnits: 2 },
+     { routeId: 'other' }, { requestDigest: 'sha256:' + '1'.repeat(64) }]) {
+    const request = F({ ...valid.execution.request, ...change });
+    assert.throws(() => read({ execution: F({ ...valid.execution, request }) }));
+   }
+   for (const change of [{ resultCommitment: v.backend.execution.resultCommitment },
+     { terminalReason: null, uncertaintyReason: null },
+     { terminalReason: 'RECOVERY_PREPARED', uncertaintyReason: 'DISCONNECTED' }]) {
+    assert.throws(() => read({ execution: F({ ...valid.execution, ...change }) }));
+   }
   }
  }
+});
+// Rebuild the same execution up to either side of the dispatch fence.
+// Recovery must classify those two interruption points differently.
+function interrupted(state, execution, fenced) {
+ const { ledgerId, policy, capacity } = state;
+ const { request, selectedDurationMs, wallClockStartMs, executionId } = execution;
+ const prepared = prepareServiceCreditExecution({
+  state: createServiceCreditExecutionContract({ ledgerId, policy, capacity }),
+  policy, request, selectedDurationMs, wallClockStartMs,
+ });
+ assert.equal(prepared.execution.executionId, executionId);
+ const pending = fenced ? fenceServiceCreditExecution({
+  state: prepared.state, executionId, wallClockNowMs: wallClockStartMs + 1,
+ }).fenceTransitionCandidate : prepared;
+ const recovered = recoverServiceCreditExecutions({ state: pending.state, wallClockNowMs: wallClockStartMs + 2 });
+ return { pending: pending.execution, recovered: recovered.state.executions[0] };
+}
+check('recorded-inspection-withholds-a-different-execution-under-the-same-grant', async () => {
+ for (const backendStatus of ['OUTCOME_UNKNOWN', 'NOT_INVOKED', 'RECONCILIATION_REQUIRED']) {
+  const r = await fixture({ requestCount: 2, missingResponse: true, backendStatus, outcome(value, state) {
+   const other = state.executionState.executions.find(e => e.request.requestId !== state.key.requestId);
+   assert.equal(other.request.grantId, state.key.grantId);
+   const { pending, recovered } = interrupted(state.executionState, other, backendStatus === 'OUTCOME_UNKNOWN');
+   if (backendStatus === 'RECONCILIATION_REQUIRED') {
+    const originalRequest = F({ ...value.originalRequest, state: 'EXECUTING', cachedResult: null });
+    return F({ ...value, originalRequest, execution: pending });
+   }
+   return F({ ...value, execution: recovered });
+  } });
+  const before = JSON.stringify(r.model.exportState());
+  assert.equal((await r.coordinate()).status, 'CLOSE_UNKNOWN');
+  assert.deepEqual(r.writes, []);
+  assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls, r.channelCloses], [1, 0, 1, 1, 1]);
+  unchanged(r, before);
+ }
+});
+check('recorded-inspection-reconciles-only-matching-pending-or-unsupported-executions', async () => {
+ const r = await fixture({ missingResponse: true }), v = r.observation(), m = r.manifest();
+ const read = (originalRequest, execution) => project(F({ ...v, backend: F({
+  ...r.outcome('RECONCILIATION_REQUIRED'), originalRequest, execution,
+ }) }), m);
+ const request = F({ ...v.backend.originalRequest, state: 'EXECUTING', cachedResult: null });
+ for (const fenced of [false, true]) {
+  const { pending, recovered } = interrupted(r.executionState, r.execution, fenced);
+  const status = fenced ? 'OUTCOME_UNKNOWN' : 'NOT_INVOKED';
+  assert.equal(recovered.terminalClassification, status);
+  const after = project(F({ ...v, backend: F({ ...r.outcome(status), execution: recovered }) }), m);
+  powerless(after);
+  assert.equal(after.backendStatus, status);
+  assert.equal(after.source, 'NONE');
+  const result = read(request, pending);
+  powerless(result);
+  assert.equal(result.source, 'NONE');
+  assert.throws(() => read(v.backend.originalRequest, pending));
+  assert.throws(() => read(request, F({ ...pending, resultCommitment: v.backend.execution.resultCommitment })));
+  assert.throws(() => read(request, F({ ...pending, request: F({ ...pending.request, costUnits: 2 }) })));
+ }
+ const cachedResult = F({ ...v.backend.cachedResult, statusCode: 202 });
+ const unsupported = F({ ...v.backend.originalRequest, cachedResult });
+ const completed = F({ ...v.backend.execution, resultCommitment: commitServiceCreditExecutionResult(cachedResult) });
+ assert.equal(read(unsupported, completed).source, 'NONE');
+ assert.throws(() => read(unsupported, v.backend.execution));
+ assert.throws(() => read(unsupported, F({ ...completed, request: F({ ...completed.request, requestId: 'other' }) })));
+ assert.throws(() => read(request, r.outcome('NOT_INVOKED').execution));
+ assert.equal(read(v.backend.originalRequest, null).source, 'NONE');
 });
 check('recorded-inspection-withholds-an-unbound-unknown-outcome-before-output', async () => {
  const r = await fixture({ backendStatus: 'OUTCOME_UNKNOWN', missingResponse: true,
@@ -341,6 +420,7 @@ check('recorded-inspection-output-does-not-echo-capability-proof-payment-checkpo
  assert.equal(Object.hasOwn(v,'paymentHash'),false);assert.equal(Object.hasOwn(v,'originalRequestJson'),false);assert.equal(v.originalCheckpointPinsMatched,true);
 });
 
+checks.push(...recordedExecutionBindingDataCases, ...recordedResultCommitmentDataCases);
 const cases=[];for(const{id,run}of checks){try{await run();cases.push({id,status:'PASS'});}catch(e){cases.push({id,status:'FAIL',error:String(e?.message??e)});}}
 const failed=cases.filter(c=>c.status!=='PASS').length;
 console.log(JSON.stringify({qualification:'G1_G2_RECORDED_RESULT_INSPECTION_DATA',passed:cases.length-failed,failed,cases,

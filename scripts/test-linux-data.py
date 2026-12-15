@@ -55,7 +55,7 @@ RECOVERY = {
 SUITES = {
     "acceptance": (54, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (37, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
-    "recorded-result": (55, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
+    "recorded-result": (102, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (79, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (20, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
@@ -330,6 +330,10 @@ REQUIRED = {
     "recorded-result": {
         "recorded-inspection-distinguishes-snapshot-misses-from-admission-refusals",
         "recorded-inspection-binds-unresolved-and-released-requests-to-the-original-charge",
+        "recorded-inspection-withholds-a-different-execution-under-the-same-grant",
+        "recorded-inspection-reconciles-only-matching-pending-or-unsupported-executions",
+        "execution-binding-unknown-backend-rejects-request-accessor-without-getter-entry",
+        "result-commitment-unknown-history-rejects-accessor-without-getter-entry",
         "recorded-inspection-withholds-an-unbound-unknown-outcome-before-output",
         "recorded-inspection-withholds-unknown-provider-status-before-writing",
         "recorded-and-redacted-inspections-share-the-provider-status-contract",

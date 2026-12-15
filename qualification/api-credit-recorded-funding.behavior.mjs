@@ -202,6 +202,12 @@ async function paired(scenario, requestCount, { otherIssuedExecution = false, pa
       }
       if (r.backendReads === 2 && scenario === 'snapshot miss') return r.outcome('NOT_RECORDED');
       const selected = r.backendHandle.getOriginalRequestExecutionSnapshot(expected);
+      if (r.backendReads === 2 && scenario === 'other unresolved execution') {
+        const other = r.outcome('OUTCOME_UNKNOWN');
+        assert.notEqual(other.execution.request.requestId, selected.request.requestId);
+        return Object.freeze({ ...other, revision: selected.revision,
+          originalRequest: Object.freeze({ ...selected.request, state: 'OUTCOME_UNKNOWN', cachedResult: null }) });
+      }
       let execution = selected.execution;
       if (otherIssuedExecution) {
         const other = r.executionState.executions.find(e => e.request.requestId !== expected.requestId);
@@ -464,7 +470,7 @@ for (const [id, statuses] of [
 }
 
 await historyCase('a miss or unresolved outcome without its own evidence withholds earlier results', async () => {
-  for (const scenario of ['missing revision', 'other unresolved original']) {
+  for (const scenario of ['missing revision', 'other unresolved original', 'other unresolved execution']) {
     const { fixture, payer, trace, initial, row, before } = await paired(scenario, 3);
     await assert.rejects(inspectHistory(fixture), { stage: 'RECORDED_RESULT' });
     assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [2, 1, 1]);

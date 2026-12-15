@@ -139,11 +139,14 @@ check('execution-binding-coordinator-withholds-output-without-requery-or-new-deb
   assert.equal(r.ownerReads, 1); assert.equal(r.payerCloseCalls, 1); assert.equal(r.backendCloseCalls, 1); assert.equal(r.channelCloses, 1);
   assert.equal(JSON.stringify(r.model.exportState()), before); assert.equal(r.originalCounts.funding, 1); assert.equal(r.originalCounts.grants, 1);
 });
-check('execution-binding-unknown-backend-withholds-cache-without-reading-execution-request', async () => {
+check('execution-binding-unknown-backend-rejects-request-accessor-without-getter-entry', async () => {
   const r = await fixture({ backendStatus: 'OUTCOME_UNKNOWN' }), observed = r.observation(); let getters = 0;
   const execution = { ...observed.backend.execution };
   Object.defineProperty(execution, 'request', { enumerable: true, get() { getters++; throw Error('unexpected request read'); } });
-  const result = project(F({ ...observed, backend: F({ ...observed.backend, execution: F(execution) }) }), r.manifest());
+  const manifest = r.manifest();
+  assert.throws(() => project(F({ ...observed, backend: F({ ...observed.backend, execution: F(execution) }) }), manifest),
+    /API_CREDIT_RECORDED_RESULT_INSPECTION/);
+  const result = project(observed, manifest);
   assert.equal(result.resultAvailable, false); assert.equal(result.cachedResult, null); assert.equal(result.responseJson, null);
   assert.equal(result.mayDispatchService, false); assert.equal(result.localReconciliationRequired, true); assert.equal(getters, 0);
 });
