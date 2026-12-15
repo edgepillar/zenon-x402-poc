@@ -3,7 +3,8 @@ import { decodeApiCreditPayerInspectionProfile } from './api-credit-funding-insp
 import { canonicalJson } from './canonical.js';
 import { quarantinedHistorySelection } from './api-credit-quarantined-history.js';
 import { captureBuyerApiCreditCommandLimits, decodeBuyerApiCreditCommand } from './buyer-original-funding-command.js';
-import { matchesBuyerApiCreditInterruptedWrite, matchesBuyerApiCreditServiceRefusal } from './buyer-original-funding-command-session.js';
+import { matchesBuyerApiCreditInterruptedWrite, matchesBuyerApiCreditServiceCancellation,
+  matchesBuyerApiCreditServiceRefusal } from './buyer-original-funding-command-session.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand, decodeApiCreditServiceCommandResult } from './api-credit-service-command.js';
 import { decodeApiCreditRecoveryInspectionProfile, decodeApiCreditRecordedResultProfile, decodeApiCreditRecordedHistoryProfile } from './api-credit-recovery-inspection-profile.js';
 
@@ -45,6 +46,13 @@ export function prepareApiCreditRefusedServiceRecoveryInputs(firstProfileText, i
   return prepare(firstProfileText, issuedText, completedText, 'refused', retained);
 }
 
+/** A confirmed close during pacing cancelled one decoded original. Only
+ * this buyer's last completed reply can identify the undispatched tail. */
+export function prepareApiCreditCancelledServiceRecoveryInputs(firstProfileText, issuedText, completedText, retained) {
+  if (arguments.length !== 4 || new.target) refuse();
+  return prepare(firstProfileText, issuedText, completedText, 'cancelled', retained);
+}
+
 /** Select only a final unanswered original. The profile is a question for
  * the stopped payer, never evidence that the grant is actually held. */
 export function prepareApiCreditQuarantinedRequestInspection(firstProfileText, issuedText, completedText) {
@@ -84,15 +92,18 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
     const { maxCommands, maxLineBytes, maxInputBytes, maxOutputBytes } = captureBuyerApiCreditCommandLimits();
     const count = Math.min(100, payerOptions.custodyPolicy.maxRequests, backendOptions.limits.maxRequests);
     const interrupted = mode === 'interrupted', stopped = mode === 'stopped';
-    const refused = mode === 'refused';
+    const cancelled = mode === 'cancelled', undispatched = mode === 'refused' || cancelled;
     const quarantine = mode === 'quarantine' || mode === 'held-result' || mode === 'held-history';
     // Prepare, commit, funding submission and handoff precede service.
     // Every read consumes a command, but only originals consume custody rows.
     const commands = lines(commandsText, maxInputBytes, mode === 'originals' ? count : maxCommands - 4);
     const replies = lines(repliesText, maxOutputBytes, commands.length);
     if (!commands.length || replies.length < commands.length - 1) refuse();
-    if (refused && (!replies.length || replies.length !== commands.length - 1
-        || !matchesBuyerApiCreditServiceRefusal(retained, canonicalJson(selection), commandsText, repliesText))) refuse();
+    if (undispatched) {
+      const matches = cancelled ? matchesBuyerApiCreditServiceCancellation : matchesBuyerApiCreditServiceRefusal;
+      if (!replies.length || replies.length !== commands.length - 1
+          || !matches(retained, canonicalJson(selection), commandsText, repliesText)) refuse();
+    }
     if (interrupted) {
       if (replies.length !== commands.length - 1
           || !matchesBuyerApiCreditInterruptedWrite(retained, canonicalJson(selection), commandsText, repliesText)
@@ -109,7 +120,7 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
       const final = index === commands.length - 1;
       // A held request must end in a new, unanswered submission. A missing
       // reply to a history read cannot select a different original for it.
-      const allowRepeat = mode !== 'originals' && !((quarantine || refused) && final);
+      const allowRepeat = mode !== 'originals' && !((quarantine || undispatched) && final);
       const reply = index < replies.length ? replies[index] + '\n' : null;
       if (allowRepeat && operation === 'replayService') {
         const prior = originals.get(input.requestId);
@@ -130,9 +141,9 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
         authorizationHeader: input.authorizationHeader, maxLineBytes });
       // Includes the wire-derived grant and request IDs and the empty body.
       if (original.line !== line + '\n') refuse();
-      // The refused command consumed input and a command slot, but no
-      // custody row. Check it even when every original slot is occupied.
-      if (refused && final) continue;
+      // The last command was read but created no custody row. Check its
+      // full original even when every prior slot is occupied.
+      if (undispatched && final) continue;
       const result = reply === null ? null : decodeApiCreditServiceCommandResult(original, reply);
       const resultCode = result?.resultCode ?? null;
       // An exact repeated submit enters the session's history reader while
@@ -192,7 +203,7 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
     return Object.freeze(Object.defineProperties({}, {
       recordedHistoryText: { value: recordedHistoryText },
       serviceSelectionText: { value: serviceSelectionText },
-      ...(refused ? { refusedCommand: { value: Object.freeze({
+      ...(undispatched ? { [cancelled ? 'cancelledCommand' : 'refusedCommand']: { value: Object.freeze({
         operation: 'submitService', serviceCommandNumber: commands.length, dispatchStarted: false, authority: 'NONE',
       }) } } : {}),
       ...(interrupted ? { interruptedWrite: { value: Object.freeze({

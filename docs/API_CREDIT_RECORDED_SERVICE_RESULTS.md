@@ -475,6 +475,43 @@ helper cannot tell whether a planned command actually ran or whether
 the process exited. Do not replace an interrupted session's private
 object with a copy to claim an in-process match.
 
+### Recover after closing during a service wait
+
+The fixed buyer may have decoded request 65 when the operator closes
+the session during the pacing wait. The command has no reply. The
+ordinary stopped reader keeps it in the selection because the transcript
+alone cannot distinguish cancellation from an unanswered dispatch.
+
+An embedded caller can use the following selection after the original
+session finishes closing. Include the decoded submission as the last
+service command. Include every earlier service reply. Exclude queued
+commands, inspections and their replies. Keep the inputs private.
+
+```js
+import { prepareApiCreditCancelledServiceRecoveryInputs }
+  from './src/api-credit-prepare-service-recovery.js';
+
+const { recordedHistoryText, serviceSelectionText, cancelledCommand } =
+  prepareApiCreditCancelledServiceRecoveryInputs(
+    firstProfileText, issuedServiceLines, completedReplyLines, session.retainedResult(),
+  );
+```
+
+Both owners must confirm close. The session binds the original handoff,
+completed service exchange and final command to the last completed reply
+object. That object can be an intervening inspection. A copy, an earlier
+reply, a different grant or a changed command cannot establish cancellation.
+The same rule applies if the timer has fired but the session closes before
+command admission resumes.
+
+For 64 completed originals followed by the cancelled submission,
+`cancelledCommand.serviceCommandNumber` is 65 and `dispatchStarted` is
+false. Two intervening exact repeats make the number 67. Both selections
+contain only the 64 originals. Cancellation does not erase existing
+records, establish physical release or authorize retry. A refusal uses
+the separate path below. After process loss use the full stopped
+transcript without inferring which commands the session cancelled.
+
 ### Recover the completed requests after a refusal
 
 An embedded fixed buyer can stop before starting a new submission when

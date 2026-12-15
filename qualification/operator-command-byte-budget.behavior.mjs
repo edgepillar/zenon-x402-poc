@@ -961,10 +961,14 @@ const clockUrl = 'data:text/javascript,' + encodeURIComponent(`
  export const clearTimeout = token => clock.cancel(token);
 `);
 const sessionUrl = new URL('../src/buyer-original-funding-command-session.js?service-window', import.meta.url);
+const recoveryUrl = new URL('../src/api-credit-prepare-service-recovery.js?service-window', import.meta.url);
 const pacingUrl = new URL('../src/api-credit-service-pacing.js?service-window', import.meta.url);
 const { clock } = await import(clockUrl);
 const hook = registerHooks({
  resolve(name, context, next) {
+  if (context.parentURL === recoveryUrl.href && name === './buyer-original-funding-command-session.js') {
+   return { url: sessionUrl.href, shortCircuit: true };
+  }
   if (context.parentURL === sessionUrl.href && name === './api-credit-service-pacing.js') {
    return { url: pacingUrl.href, shortCircuit: true };
   }
@@ -974,14 +978,18 @@ const hook = registerHooks({
   return next(name, context);
  },
 });
-let pacedSession, matchesPacedRefusal;
+let pacedSession, matchesPacedRefusal, cancelledHistory;
 try {
  ({ createBuyerApiCreditFundingCommandSession: pacedSession,
   matchesBuyerApiCreditServiceRefusal: matchesPacedRefusal } = await import(sessionUrl.href));
+ ({ prepareApiCreditCancelledServiceRecoveryInputs: cancelledHistory } = await import(recoveryUrl.href));
 } finally { hook.deregister(); }
 
 async function serviceWindow(mode) {
  const early = ['early', 'other-grant', 'uncertain-close'].includes(mode);
+ const cancel = ['stop', 'stop-ready', 'stop-inspect', 'stop-foreign', 'stop-unknown'].includes(mode);
+ const prefixLength = mode === 'stop-ready' ? 64 : 66;
+ const missingClose = mode === 'uncertain-close' || mode === 'stop-unknown';
  // The pre-existing row occupies one of the 100 distinct custody slots.
  const distinct = mode === 'cached' ? 99 : 100;
  const starts = [], alarms = [], cancelled = [];
@@ -993,7 +1001,7 @@ async function serviceWindow(mode) {
  const h = r.h, selection = boundarySelection(operators.publicData(), true);
  const limits = mode === 'generic' ? {} : selection.limits;
  try {
-  const client = mode === 'uncertain-close' ? F({ ...r.root, close: F(async () => {
+  const client = missingClose ? F({ ...r.root, close: F(async () => {
    await r.root.close();
    throw Error('declared missing client close receipt');
   }) }) : r.root;
@@ -1003,9 +1011,14 @@ async function serviceWindow(mode) {
   let late, serviceLines;
   clock.arm = (resume, ms) => {
    alarms.push([starts.length, h.replies.length, ms]);
-   if (mode === 'stop') {
+   if (cancel) {
     late = resume;
-    queueMicrotask(() => { owner.close().catch(() => {}); });
+    const close = () => { owner.close().catch(() => {}); };
+    if (mode === 'stop-ready') {
+     // Let the timer finish. Close after the wait resolves, before the
+     // session can admit the already decoded 65th original.
+     queueMicrotask(() => { clock.now += ms; resume(); queueMicrotask(close); });
+    } else queueMicrotask(close);
    } else {
     clock.now += early ? ms - 1.5 : ms;
     queueMicrotask(resume);
@@ -1024,7 +1037,8 @@ async function serviceWindow(mode) {
    };
    const lines = [];
    const send = (id, i, operation = 'submitService') => lines.push(encode({ version: 1, id, operation,
-    input: r.request('item.' + i, i === 65 && mode === 'other-grant' ? { grantId: 'grant_' + 'f'.repeat(64) } : {}) }));
+    input: r.request('item.' + i, i === 65 && (mode === 'other-grant' || mode === 'stop-foreign')
+     ? { grantId: 'grant_' + 'f'.repeat(64) } : {}) }));
    for (let i = 1; i <= distinct; i++) {
     if (i === 64 && mode === 'cached') {
      const prior = r.request('item.0');
@@ -1032,47 +1046,77 @@ async function serviceWindow(mode) {
      send('cached', 0);
     }
     send('s.' + i, i);
-    if (i === 64) {
+    if (i === 64 && mode !== 'stop-ready') {
      send('repeat', 1);
      send('history', 2, 'replayService');
     }
    }
    send('replay', 1, 'replayService');
-   serviceLines = lines;
+   serviceLines = lines.slice();
+   if (mode === 'stop-inspect') lines.splice(66, 0, encode({ version: 1, id: 'view', operation: 'inspect', input: {} }));
    lines.push(encode({ version: 1, id: 'end', operation: 'close', input: {} }));
    h.input.write(lines.join(''));
   });
-  const stopped = early || ['stop', 'backwards', 'invalid'].includes(mode);
+  const stopped = early || cancel || ['backwards', 'invalid'].includes(mode);
   const spent = stopped ? 64 : distinct;
   const view = owner.inspect();
-  if (mode === 'stop') {
+  if (cancel) {
    assert.equal(typeof late, 'function');
-   assert.deepEqual(cancelled, [late]);
+   assert.deepEqual(cancelled, mode === 'stop-ready' ? [] : [late]);
    late();
    await Promise.resolve();
   }
   assert.deepEqual([h.counts.funding, h.counts.grants, r.submissions, r.begins, r.completes,
    h.model.getGrant(h.grant.grantId).consumedUnits], [1, 1, spent, spent, spent, spent]);
-  for (const id of mode === 'cached' ? ['cached', 'repeat', 'history'] : ['repeat', 'history']) {
+  const repeats = mode === 'stop-ready' ? [] : ['repeat', 'history'];
+  if (mode === 'cached') repeats.unshift('cached');
+  for (const id of repeats) {
    assert.equal(h.replies.find(reply => reply.id === id).result.replayed, true);
   }
   assert.equal(view.outputOutcomeUnknown, false);
   assert.equal(Object.hasOwn(view, 'serviceUncertainty'), false);
   assert.equal(view.currentOwnersClosed, true);
   if (stopped) {
-   assert.deepEqual([view.commands, view.admittedOperations, h.replies.length], [70, 70, 70]);
-   assert.equal(owner.retainedResult().id, 'history');
-   assert.equal(view.held, mode !== 'stop');
-   // Two repeats follow the first 64 submissions. Include the decoded
-   // 65th original in the evidence only when the session refused it.
-   const replies = h.replies.slice(4).map(row => canonicalJson(row) + '\n').join('');
+   const admitted = 4 + prefixLength, completed = admitted + (mode === 'stop-inspect' ? 1 : 0);
+   assert.deepEqual([view.commands, view.admittedOperations, h.replies.length], [completed, admitted, completed]);
+   assert.equal(owner.retainedResult().id, mode === 'stop-inspect' ? 'view' : mode === 'stop-ready' ? 's.64' : 'history');
+   assert.equal(view.held, !cancel || missingClose);
+   // A voluntary cancellation cannot serve as a refusal.
+   const replies = h.replies.slice(4).filter(row => row.operation !== 'inspect').map(row => canonicalJson(row) + '\n').join('');
    const matches = n => matchesPacedRefusal(owner.retainedResult(), canonicalJson(h.handoff()),
     serviceLines.slice(0, n).join(''), replies);
-   assert.equal(matches(67), ['early', 'backwards', 'invalid'].includes(mode));
-   if (mode === 'uncertain-close') assert.equal(view.clientClose, 'UNKNOWN');
+   assert.equal(matches(prefixLength + 1), ['early', 'backwards', 'invalid'].includes(mode));
+   if (missingClose) assert.equal(view.clientClose, 'UNKNOWN');
    if (mode === 'other-grant') assert.notEqual(JSON.parse(serviceLines[66]).input.grantId, h.grant.grantId);
-   assert.equal(matches(66), false);
-   assert.equal(matches(68), false);
+   assert.equal(matches(prefixLength), false);
+   assert.equal(matches(prefixLength + 2), false);
+   const profile = firstServiceRecoveryProfile(h.handoff(), JSON.parse(serviceLines[0]).input);
+   const beforeWait = serviceLines.slice(0, prefixLength).join(''), issued = beforeWait + serviceLines[prefixLength];
+   const retained = owner.retainedResult();
+   const recover = (input = issued, output = replies, original = retained) =>
+    cancelledHistory(profile, input, output, original);
+   const refusal = { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' };
+   if (mode === 'stop' || mode === 'stop-inspect' || mode === 'stop-ready') {
+    assert.equal(result.status, 'CLOSED');
+    const unanswered = stoppedHistory(profile, issued, replies);
+    assert.equal(JSON.parse(unanswered.recordedHistoryText).requests.length, 65);
+    const resolved = recover();
+    assert.deepEqual(resolved.cancelledCommand, {
+     operation: 'submitService', serviceCommandNumber: prefixLength + 1, dispatchStarted: false, authority: 'NONE',
+    });
+    const prefix = stoppedHistory(profile, beforeWait, replies);
+    assert.equal(JSON.parse(resolved.recordedHistoryText).requests.length, 64);
+    assert.equal(resolved.recordedHistoryText, prefix.recordedHistoryText);
+    assert.equal(resolved.serviceSelectionText, prefix.serviceSelectionText);
+    assert.throws(() => recover(issued, replies, F({ ...retained })), refusal);
+    assert.throws(() => recover(beforeWait), refusal);
+    assert.throws(() => recover(issued + serviceLines[prefixLength + 1]), refusal);
+    assert.throws(() => recover(beforeWait + serviceLines[prefixLength + 1]), refusal);
+    assert.throws(() => recover(issued, replies.replace('"s.2"', '"other"')), refusal);
+    assert.throws(() => recover(issued.replace('"s.65"', '"another"')), refusal);
+   } else {
+    assert.throws(() => recover(), refusal);
+   }
   } else {
    assert.equal(result.status, 'CLOSED');
    assert.equal(h.replies.at(-1).result.replayed, true);
@@ -1095,6 +1139,18 @@ check('operator-window-does-not-double-wait-after-the-50th-reply', async () => {
 });
 check('operator-window-close-cancels-before-command-admission', async () => {
  assert.deepEqual(await serviceWindow('stop'), [[64, 70, 1001]]);
+});
+check('operator-window-close-after-the-alarm-preserves-64-originals', async () => {
+ assert.deepEqual(await serviceWindow('stop-ready'), [[64, 68, 1001]]);
+});
+check('operator-window-cancel-keeps-the-service-prefix-across-inspection', async () => {
+ assert.deepEqual(await serviceWindow('stop-inspect'), [[64, 71, 1001]]);
+});
+check('operator-window-cancel-requires-the-selected-grant', async () => {
+ assert.deepEqual(await serviceWindow('stop-foreign'), [[64, 70, 1001]]);
+});
+check('operator-window-cancel-requires-confirmed-close', async () => {
+ assert.deepEqual(await serviceWindow('stop-unknown'), [[64, 70, 1001]]);
 });
 check('operator-window-refuses-an-early-alarm-without-submission', async () => {
  assert.deepEqual(await serviceWindow('early'), [[64, 70, 1001]]);
