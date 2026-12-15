@@ -5,7 +5,7 @@ import { canonicalJson } from './canonical.js';
 import { decodeB64Json,validatePaymentPayloadEnvelope,sameResource,sameRequirements } from './x402-wire.js';
 import { createIssuedFundingPostSdkResourceBinding } from './x402-issued-funding-post-sdk-resource.js';
 import { captureIssuedFundingPostServiceSelection,createIssuedFundingPostApplicationBinding } from './x402-issued-funding-post-application-binding.js';
-import { captureIssuedExpiredFundingResult } from './issued-expired-funding-receipt.js';
+import { captureIssuedExpiredFundingResult, maximumIssuedExpiredFundingResultBytes } from './issued-expired-funding-receipt.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,O=Object.hasOwn,K=Reflect.ownKeys;
 const KEYS=['version','resourceUrl','issuedFrameJson','serviceSelectionJson','originalHeader','transactionHash','boundJson','maximumPendingReconciliations','observations','phase','outcomeJson'];
@@ -176,8 +176,16 @@ export function projectOfficialFundingPostCustodyRecord(raw,selectedDigest){
 export function projectOfficialFundingPostExpiredReceipt(raw,selectedDigest,selected){
  if(arguments.length!==3||officialFundingPostCustodyRecordDigest(raw)!==selectedDigest)fail();
  const receipt=inspectOfficialFundingPostExpiredReceipt(raw,selected);if(receipt===null)return null;
+ return expiredHistory(selectedDigest,receipt);
+}
+function expiredHistory(selectedDigest,receipt){
  return F({expiredFundingHistoryVersion:1,recordDigest:selectedDigest,receipt,
   verification:'STORED_HISTORY_NOT_REVALIDATED',authority:'NONE',mayEnterSdk:false,mayStartFunding:false,
   mayReverifyFunding:false,mayActivateGrant:false,mayDispatchService:false,mayStartCompensation:false,
   physicalRelease:'NOT_ESTABLISHED'});
+}
+export function maximumOfficialFundingPostExpiredHistoryBytes() {
+  if (arguments.length !== 0) fail();
+  const empty = expiredHistory('sha256:' + 'x'.repeat(64), null);
+  return canonicalJson(empty).length - 'null'.length + maximumIssuedExpiredFundingResultBytes();
 }

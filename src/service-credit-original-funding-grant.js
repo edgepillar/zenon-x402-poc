@@ -83,10 +83,29 @@ export function createServiceCreditOriginalFundingGrantResult(identity, grant) {
     for (const key of RECORD) values[key] = data(grant, key === 'storedLifecycle' ? 'lifecycle' : key, true);
     retained = record(F(values), q);
   }
+  return grantResult(q, retained);
+}
+function grantResult(q, retained) {
   return F({ originalFundingGrantVersion: 1, status: retained === null ? 'NOT_RECORDED' : 'RECORDED', originalFunding: q,
     record: retained, historicalObservation: true, reconciliationRequired: true,
     mayStartPayment: false, maySignPayment: false, mayDispatchService: false, mayActivateGrant: false,
     grantAuthority: 'NOT_REVALIDATED', deliveryLiability: 'NOT_QUERIED', spendingReservation: 'UNCHANGED', authority: 'NONE' });
+}
+
+// RECORDED is larger than NOT_RECORDED even with the shorter status.
+// All validated fields are unescaped ASCII. Size the projection using
+// non-hex padding and full-width counters, without constructing a grant.
+export function maximumServiceCreditOriginalFundingGrantResultBytes() {
+  if (arguments.length !== 0) fail();
+  const width = 'x'.repeat(64), id = 'x'.repeat(128), max = Number.MAX_SAFE_INTEGER;
+  const shared = { transactionId: 'zenontx:' + width, offerId: id, offerVersion: max,
+    holderId: id, capabilityCommitment: 'sha256:' + width };
+  const identity = { ...shared, network: 'zenon:' + 'x'.repeat(110), asset: id, payee: id, amount: '9'.repeat(77),
+    chainProfile: { version: 1, chainIdentifier: '9'.repeat(16), genesisMomentumHash: width } };
+  for (const key of DIGESTS) identity[key] = 'sha256:' + width;
+  const stored = { ...shared, grantId: 'grant_' + width, activationId: 'activation_' + width,
+    totalUnits: max, expiresAt: max, storedLifecycle: 'EXPIRED', availableUnits: max, heldUnits: max, consumedUnits: max };
+  return canonicalJson(grantResult(identity, stored)).length;
 }
 export function captureServiceCreditOriginalFundingGrantResult(input, expectedIdentity) {
   if (arguments.length !== 2) fail(); const c = fields(input, RESULT, true), q = captureServiceCreditOriginalFundingIdentity(expectedIdentity);
