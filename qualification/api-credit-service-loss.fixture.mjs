@@ -200,7 +200,7 @@ export async function inspectQuarantinedOriginal(payer, firstProfile) {
 
 // The original proof is compared on a declared admission port. The payer and
 // provider use their real read-only store implementations over memory rows.
-export async function inspectHeldProviderReceipt({ payer, input, row, backend, codes }) {
+export async function inspectHeldProviderReceipt({ payer, input, row, backend, codes }, { injectCoordinatorFaults = true } = {}) {
   const { selection: config, issued, delivered } = payer;
   const image = files.get(config.databasePath), before = structuredClone(image), initial = row.envelope;
   const { readOnly, trace } = await payerRecoveryFixture(config, { initialize: false });
@@ -210,7 +210,8 @@ export async function inspectHeldProviderReceipt({ payer, input, row, backend, c
   const { recordedResultText: text } = question, frame = JSON.parse(text);
   const commands = issued.trimEnd().split('\n').map(line => JSON.parse(line).input);
   const last = commands.at(-1), expected = JSON.parse(last.originalRequestJson);
-  assert.equal(commands.length, 100);
+  assert.equal(new Set(commands.map(command => command.requestId)).size, 100);
+  assert.equal(last.requestId, JSON.parse(input.commands.split('\n')[103]).input.requestId);
   assert.equal(frame.authorizationHeader, last.authorizationHeader);
   assert.notEqual(frame.authorizationHeader, commands[0].authorizationHeader);
   assert.equal(frame.originalRequestJson, last.originalRequestJson);
@@ -304,9 +305,12 @@ export async function inspectHeldProviderReceipt({ payer, input, row, backend, c
   assert.deepEqual(events.slice(-3), ['checkpoint', 'provider close', 'payer close']);
   files.set(config.databasePath, image);
 
-  for (const change of [null, { selectionDigest: '0'.repeat(64) }, { custodyStatus: 'CLEARED' },
+  // Failed coordinators retain their ownership slots. Exercise each injected
+  // fault once per suite and the complete positive read on both transcripts.
+  const faults = [{ selectionDigest: '0'.repeat(64) }, { custodyStatus: 'CLEARED' },
     { mayDispatchService: true }, { responseJson: '{}' }, { requestId: 'foreign' }, { recordedResultInspectionVersion: 1 },
-    'provider-close', 'payer-close']) {
+    'provider-close', 'payer-close'];
+  for (const change of injectCoordinatorFaults ? [null, ...faults] : [null]) {
     let closed = false;
     const lines = [];
     events.length = 0;
@@ -375,8 +379,7 @@ function interruptedSelection(profile, payer, loss) {
     return rows.join('\n');
   };
   const reordered = swap(issued), otherReplies = swap(delivered);
-  const submitted = lines => lines.split('\n').slice(0, 100).join('\n') + '\n';
-  prepare(profile, submitted(reordered), otherReplies);
+  stopped(profile, reordered, otherReplies);
   refuse(reordered, otherReplies, retained);
   // Replace a result with a different internally consistent response.
   const rows = delivered.split('\n'), reply = JSON.parse(rows[1]);
@@ -385,7 +388,7 @@ function interruptedSelection(profile, payer, loss) {
   reply.result.resultCode = resultCode;
   reply.result.responseJson = JSON.stringify({ ok: true, resultCode });
   rows[1] = canonicalJson(reply);
-  prepare(profile, submitted(issued), rows.join('\n'));
+  stopped(profile, issued, rows.join('\n'));
   refuse(issued, rows.join('\n'), retained);
   return pair;
 }
@@ -394,8 +397,10 @@ export async function recoverIssuedServiceLoss({ input, payer, codes, row, backe
   const writeLoss = ['submit-write', 'replay-write', 'repeat-write'].includes(loss);
   const pair = writeLoss ? interruptedSelection(input.recoveryProfile, payer, loss)
     : prepare(input.recoveryProfile, payer.issued, payer.delivered);
-  const originals = payer.issued.trimEnd().split('\n').map(JSON.parse)
-    .slice(0, 100).map(command => command.input);
+  // The provider reference contains the 100 distinct requests independently
+  // of any extra history reads sent on the buyer command channel.
+  const originals = input.commands.trimEnd().split('\n').map(JSON.parse)
+    .slice(4, 104).map(command => command.input);
   const selection = JSON.parse(pair.serviceSelectionText);
   assert.equal(originals.length, 100);
   assert.equal(codes.size, 100);

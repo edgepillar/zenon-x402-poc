@@ -30,7 +30,7 @@ export function prepareApiCreditServiceRecoveryInputs(firstProfileText, commands
 }
 
 /** Rebuild a read-only selection from a stopped buyer's issued transcript.
- * An optional final repeat references the existing row. Never substitute
+ * Every exact repeat references its earlier original. Never substitute
  * a retained object or a cache result for an absent wire reply. */
 export function prepareApiCreditStoppedServiceRecoveryInputs(firstProfileText, issuedText, completedText) {
   if (arguments.length !== 3 || new.target) refuse();
@@ -53,7 +53,7 @@ export function prepareApiCreditQuarantinedResultInspection(firstProfileText, is
 
 /** A failed local output write has a complete retained result, but no
  * acknowledgement. Only the exact object from that session can supply it.
- * A final replay verifies the original receipt without adding a row.
+ * Replays verify the original receipt without adding a row.
  */
 export function prepareApiCreditInterruptedServiceRecoveryInputs(firstProfileText, issuedText, completedText, retained) {
   if (arguments.length !== 4 || new.target || retained === null || typeof retained !== 'object') refuse();
@@ -66,11 +66,13 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
     first.release();
     const { selection, payerOptions, backendOptions, requestKey, authorizationHeader } = JSON.parse(firstProfileText);
     const { selectedGrantId: grantId } = selection;
-    const { maxLineBytes, maxInputBytes, maxOutputBytes } = captureBuyerApiCreditCommandLimits();
+    const { maxCommands, maxLineBytes, maxInputBytes, maxOutputBytes } = captureBuyerApiCreditCommandLimits();
     const count = Math.min(100, payerOptions.custodyPolicy.maxRequests, backendOptions.limits.maxRequests);
     const interrupted = mode === 'interrupted', stopped = mode === 'stopped';
-    const allowRepeat = interrupted || stopped;
-    const commands = lines(commandsText, maxInputBytes, count + (allowRepeat ? 1 : 0));
+    const quarantine = mode === 'quarantine' || mode === 'held-result';
+    // Prepare, commit, funding submission and handoff precede service.
+    // Every read consumes a command, but only originals consume custody rows.
+    const commands = lines(commandsText, maxInputBytes, mode === 'originals' ? count : maxCommands - 4);
     const replies = lines(repliesText, maxOutputBytes, commands.length);
     if (!commands.length || replies.length < commands.length - 1) refuse();
     if (interrupted) {
@@ -86,9 +88,12 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
       const { operation, id, input } = decodeBuyerApiCreditCommand(line, maxLineBytes);
       if (ids.has(id)) refuse();
       ids.add(id);
-      const final = allowRepeat && index === commands.length - 1;
+      const final = index === commands.length - 1;
+      // A held request must end in a new, unanswered submission. A missing
+      // reply to a history read cannot select a different original for it.
+      const allowRepeat = mode !== 'originals' && !(quarantine && final);
       const reply = index < replies.length ? replies[index] + '\n' : null;
-      if (final && operation === 'replayService') {
+      if (allowRepeat && operation === 'replayService') {
         const prior = originals.get(input.requestId);
         if (!prior) refuse();
         const replay = captureApiCreditServiceReplayCommand(prior.captured, id);
@@ -101,7 +106,7 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
           || input.serviceResourceUrl !== payerOptions.custodyPolicy.serviceResourceUrl) refuse();
       const { requestId, originalRequestJson, serviceResourceUrl } = input;
       const prior = originals.get(requestId);
-      if (prior && !final) refuse();
+      if (prior && !allowRepeat) refuse();
       if (!index && (requestId !== requestKey.requestId || input.authorizationHeader !== authorizationHeader)) refuse();
       const original = captureApiCreditServiceCommand({ id, serviceResourceUrl, originalRequestJson,
         authorizationHeader: input.authorizationHeader, maxLineBytes });
@@ -124,7 +129,7 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
       if (final) lastCommand = { operation, position: requests.length, repeat: false, replayed: result?.replayed };
     }
 
-    if (mode === 'quarantine' || mode === 'held-result') {
+    if (quarantine) {
       if (replies.length !== commands.length - 1) refuse();
       const { requestId, authorizationHeader: proof } = requests.at(-1);
       const { originalRequestJson } = originals.get(requestId).captured.command.input;

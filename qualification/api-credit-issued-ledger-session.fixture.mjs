@@ -59,8 +59,7 @@ async function queryLedger(text, guard, lookup) {
 
 // Feed the next frame only after matching the previous complete reply.
 // Resolve deferred receipts by the planned request ID, never by output order.
-async function runExchange(client, limits, input, replies, codes, selectRecovery, loss) {
-  const failedWrite = loss === 'submit-write' ? 103 : ['replay-write', 'repeat-write'].includes(loss) ? 104 : null;
+async function runExchange(client, limits, input, replies, codes, selectRecovery, loss, interleaved) {
   const lines = input.commands.trimEnd().split('\n');
   assert.equal(lines.length, 106);
   assert.equal(replies.length, 105);
@@ -70,6 +69,24 @@ async function runExchange(client, limits, input, replies, codes, selectRecovery
     lines[104] = canonicalJson({ ...JSON.parse(lines[104]), operation: 'submitService' });
     replies = replies.with(104, { ...replies[104], operation: 'submitService' });
   }
+  if (interleaved) {
+    // Exercise extra buyer history reads without changing the 100 originals,
+    // their order at the provider or the independent acceptance reference.
+    replies = replies.slice();
+    function insert(index, original, operation, id) {
+      const command = JSON.parse(lines[original]);
+      const reply = replies[original];
+      lines.splice(index, 0, canonicalJson({ ...command, operation, id }));
+      replies.splice(index, 0, { ...reply, operation, id, result: {
+        ...reply.result, replayed: true, newDispatchRequested: false,
+      } });
+    }
+    insert(54, 29, 'submitService', 'repeat-26');
+    insert(29, 4, 'replayService', 'read-1');
+  }
+  const lastOriginal = replies.length - 2;
+  const failedWrite = loss === 'submit-write' ? lastOriginal
+    : ['replay-write', 'repeat-write'].includes(loss) ? lastOriginal + 1 : null;
   const source = new PassThrough(), seen = new Set();
   const delivered = [];
   const handoff = canonicalJson(JSON.parse(input.recoveryProfile).selection);
@@ -83,9 +100,12 @@ async function runExchange(client, limits, input, replies, codes, selectRecovery
         const resultCode = codes.get(reply.result.requestId);
         assert.ok(resultCode);
         const responseJson = JSON.stringify({ ok: true, resultCode });
-        if (index === 104) {
+        if (index === lastOriginal + 1) {
           assert.equal(responseJson, first.responseJson);
           assert.equal(reply.result.replayed, true);
+        }
+        if (reply.result.replayed) {
+          assert.ok(seen.has(resultCode));
           assert.equal(reply.result.newDispatchRequested, false);
         } else {
           assert.ok(!seen.has(resultCode));
@@ -120,7 +140,11 @@ async function runExchange(client, limits, input, replies, codes, selectRecovery
     assert.equal(state.fundingOutcomeUnknown, false);
     assert.equal(state.outputOutcomeUnknown, true);
     assert.equal(state.commands, index + 1);
-    assert.equal(index, failedWrite ?? 103);
+    assert.equal(index, failedWrite ?? lastOriginal);
+    if (interleaved) {
+      assert.equal(index, 105);
+      assert.equal(seen.size, failedWrite === null ? 99 : 100);
+    }
     assert.equal(delivered.length, index - 4);
     const retained = session.retainedResult();
     if (failedWrite === null) assert.equal(retained.line, delivered.at(-1));
@@ -362,7 +386,7 @@ async function recoverAfterLoss({ selection, readFunding, retained, reservation,
   }
 }
 
-export async function runIssuedLedgerSession({ fixture, input, commands, replies, activate, lookup, dispatch, codes, loss }) {
+export async function runIssuedLedgerSession({ fixture, input, commands, replies, activate, lookup, dispatch, codes, loss, interleaved }) {
   const { run, packet, signerRecord } = fixture;
   const selection = run.configuration.storeOptions;
   const { resourceUrl: fundingResourceUrl, custodyPolicy } = selection;
@@ -524,10 +548,10 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
       assert.equal(raw, before);
       return;
     }
-    const exchange = await runExchange(root, bootstrap.limits, input, replies, codes, selectRecovery, loss);
+    const exchange = await runExchange(root, bootstrap.limits, input, replies, codes, selectRecovery, loss, interleaved);
     // Callback loss precedes readback. Output loss follows the readback.
     const expectedReads = loss === 'after-service-commit' ? 199 : loss === 'submit-write' ? 200 : 201;
-    assert.deepEqual([submissions, queries, historyReads], [1, 1, expectedReads]);
+    assert.deepEqual([submissions, queries, historyReads], [1, 1, expectedReads + (interleaved ? 2 : 0)]);
     const budget = JSON.parse(raw);
     assert.equal(budget.revision, 2);
     assert.equal(budget.reservations.length, 1);

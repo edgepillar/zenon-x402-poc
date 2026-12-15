@@ -45,9 +45,11 @@ The [selection helper](../src/api-credit-prepare-service-recovery.js)
 takes the existing first-request recovery profile, one to 100 original
 `submitService` lines and their complete replies except for the last.
 Include LF after each command and each reply. Omit queued commands.
-A torn reply, missing earlier reply, repeated request or final replay
-cannot select a new unanswered original. The helper verifies the transcript
-structure without authenticating proofs or deciding whether a hold exists.
+Keep any earlier exact repeats and their matching replies in order.
+The limit is 124 service commands including repeats. A torn reply, missing
+earlier reply or final repeat cannot select a new unanswered original.
+The helper verifies the transcript structure without authenticating proofs
+or deciding whether a hold exists.
 
 Pass its private, non-enumerable `fundingInspectionText` followed by EOF.
 The 65536-byte canonical frame carries the same `originalPayment` and

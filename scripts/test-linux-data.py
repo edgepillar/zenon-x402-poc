@@ -54,7 +54,7 @@ RECOVERY = {
 }
 SUITES = {
     "acceptance": (61, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
-    "ledger": (52, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
+    "ledger": (57, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (109, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (87, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (28, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
@@ -86,6 +86,11 @@ REQUIRED = {
         "service recovery refuses foreign selectors and repeated originals even with fresh command IDs",
         "service recovery refuses torn frames, reply gaps, queued replays and extra output",
         "stopped service recovery accepts one exact final repeat without inferring a reply",
+        "stopped recovery keeps interleaved replies on their original rows",
+        "interleaved history refuses a changed repeat or a gap before the last original",
+        "repeated service reads share the session command budget without consuming original slots",
+        "lost buyer output after interleaved reads matches exactly 100 provider executions",
+        "quarantine after interleaved reads still selects the unanswered last original",
         "a lost final service response distinguishes a pending cut from callback quarantine",
         "a quarantined grant identifies only its exact unanswered original without releasing custody",
         "a stopped buyer matches the held last original to its provider receipt with no new service call",
