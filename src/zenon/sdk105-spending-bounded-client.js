@@ -51,15 +51,26 @@ function bindSpending(client, fundingResourceUrl, configuration, singleOriginal)
   const journal = createOriginalFundingSpendingReservations(c.policy, c.backend);
   let started = false, originalDigest = null, active = false, closed = false, held = false, closing = null;
   function available() { if (closed || held || active) fail('UNAVAILABLE'); }
-  function now() {
+  // Commit and submit inspect the journal without advancing its stored day.
+  // Keep those admissions as a lower bound until this owner stops. The
+  // journal still validates each day and enforces the persisted lower bound.
+  let lastAdmissionDay = 0;
+  function readDay() {
     const value = Reflect.apply(c.readDay, undefined, []);
+    if (singleOriginal && typeof value === 'number' && value < lastAdmissionDay) fail('CLOCK_ROLLBACK');
+    return value;
+  }
+  function now() {
+    const value = readDay();
     if (closed || held) fail('UNAVAILABLE'); return value;
+  }
+  function recordUnknown() {
+    // If the clock regresses, the unresolved reservation remains charged.
+    try { journal.observe(c.paymentId, originalDigest, 'UNKNOWN', readDay()); } catch {}
   }
   function uncertain() {
     held = true;
-    if (!closed && originalDigest !== null) {
-      try { journal.observe(c.paymentId, originalDigest, 'UNKNOWN', Reflect.apply(c.readDay, undefined, [])); } catch {}
-    }
+    if (!closed && originalDigest !== null) recordUnknown();
   }
   async function invoke(name, input, count) {
     if (count !== 1) fail('INPUT'); available(); active = true;
@@ -91,8 +102,11 @@ function bindSpending(client, fundingResourceUrl, configuration, singleOriginal)
         // before counting, so a peer's replacement cannot supply that row.
         // A change during the child call still has to pass the final CAS.
         let current;
-        try { current = journal.inspect(now()); }
-        catch { held = true; fail('JOURNAL_UNKNOWN'); }
+        try {
+          const day = now();
+          current = journal.inspect(day);
+          lastAdmissionDay = day;
+        } catch { held = true; fail('JOURNAL_UNKNOWN'); }
         if (current.unresolved !== 1) fail('RESERVATION_REQUIRED');
       }
       if (closed || held) fail('UNAVAILABLE');
@@ -144,7 +158,7 @@ function bindSpending(client, fundingResourceUrl, configuration, singleOriginal)
     closed = true;
     if (active && originalDigest !== null) {
       held = true;
-      try { journal.observe(c.paymentId, originalDigest, 'UNKNOWN', Reflect.apply(c.readDay, undefined, [])); } catch {}
+      recordUnknown();
     }
     journal.close();
     try {

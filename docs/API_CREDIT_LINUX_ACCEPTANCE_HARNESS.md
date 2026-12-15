@@ -46,7 +46,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Paired payer and provider history | 79 |
 | [Expired funding history](EXPIRED_FUNDING_HISTORY.md) | 20 |
 | Buyer response provenance | 71 |
-| Budget | 44 |
+| Budget | 68 |
 | Signer history | 37 |
 | Provider | 48 |
 | Service negatives | 36 |
@@ -1375,6 +1375,20 @@ payment as spent and reserve another, leaving the count unchanged. The
 byte comparison catches that change. A missing or unreadable record, a
 changed journal or a day before the reservation stops the call. The buyer
 leaves the stored record intact.
+
+The buyer remembers the UTC day of each successful commit and submit
+check for the lifetime of the owner. These reads do not update the stored
+day. If the clock moves back before submission, the buyer stops before
+calling the child. If it moves back while a receipt is pending, even a
+matching BOUND cannot move the spend to the earlier day or start service.
+The owner becomes HELD. An unresolved reservation continues to count on
+later days. A forward midnight crossing charges the day BOUND is observed.
+This check cannot detect clock changes between samples or authenticate time.
+
+The [receipt cases](../qualification/original-funding-receipt.behavior.mjs)
+exercise the funding lifecycle with a declared client, wallet and memory
+journal. They include a delayed matching receipt, a read from a new journal
+owner and a check that neither handoff nor service ran after rollback.
 
 The [admission cases](../qualification/original-funding-spending-admission.cases.mjs)
 use a shared memory backend and declared child callbacks. They check both

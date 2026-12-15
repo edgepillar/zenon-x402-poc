@@ -66,6 +66,30 @@ check('exact-original-bound-keeps-normal-handoff-and-service-available', async (
   assert.equal(h.counts.handoffs, 1); assert.equal(h.counts.services, 1); assert.equal(h.counts.prepares, 1);
   await h.root.close(); assert.equal(h.root.inspect().lifecycle, 'CLOSED');
 });
+check('matching-bound-after-clock-rollback-keeps-exposure-and-blocks-service', async () => {
+  const h = fixture();
+  await h.ready();
+  const before = h.db.read();
+  h.day(11);
+  h.submitGate = gate();
+  const pending = h.submit();
+  assert.equal(h.counts.submits, 1);
+  h.day(10);
+  h.submitGate.resolve(h.reply);
+  await assert.rejects(pending, /JOURNAL_UNKNOWN/);
+  assert.equal(h.root.inspect().held, true);
+  h.day(11);
+  await assert.rejects(h.root.handoffToService(h.request()), /UNAVAILABLE/);
+  await assert.rejects(h.root.submitOriginal(F({ request: 'late.1' })), /UNAVAILABLE/);
+  assert.equal(h.counts.handoffs + h.counts.services, 0);
+  await assert.rejects(h.root.close(), /CLOSE_UNKNOWN/);
+  assert.equal(h.db.read(), before);
+  const reopened = journal(h.policy, h.db.backend);
+  const exposure = reopened.inspect(11);
+  assert.equal(exposure.dailyExposure, h.row().amount);
+  assert.equal(exposure.unresolved, 1);
+  reopened.close();
+});
 check('foreign-bound-hash-retains-unknown-budget-and-no-service', async () => {
   const h = fixture(); await h.ready(); h.reply = F({ ...h.reply, transactionHash: 'b'.repeat(64) }); await refused(h);
 });
