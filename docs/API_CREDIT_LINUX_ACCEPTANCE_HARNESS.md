@@ -45,7 +45,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Recorded result inspection | 110 |
 | Paired payer and provider history | 98 |
 | [Expired funding and buyer reconciliation](EXPIRED_FUNDING_HISTORY.md) | 28 |
-| Buyer response provenance | 100 |
+| Buyer response provenance | 108 |
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 139 |
 | Signer history | 39 |
 | Provider | 58 |
@@ -83,6 +83,9 @@ caller changes during handoff and binding changes during a history read.
 The [issued receipt cases](../qualification/issued-response-provenance.cases.mjs)
 also check 100 new results followed by 100 exact replays in reverse order.
 With room for 128 requests they check purchases of 100 and 101 units.
+The DP and non-DP fixtures also start with 99 or 100 consumed units.
+With one prior result on the buyer, they check replay and count new
+submissions when the last unit is available, held or already spent.
 The command session preserves the last replay when the next request
 would exceed the purchase. Extra units cannot expand a smaller store.
 They reject malformed receipt codes and reuse across requests on readback

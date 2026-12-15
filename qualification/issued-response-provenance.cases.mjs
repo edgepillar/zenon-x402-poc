@@ -8,8 +8,9 @@ import { prepareApiCreditStoppedServiceRecoveryInputs as stopped,
 import { providerHistory } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
-import { isRecordedServiceWindowRefusal, validateApiCreditRecordedResponseBinding } from '../src/api-credit-recorded-service-result.js';
+import { isRecordedServiceWindowRefusal, limitIssuedServiceDispatches, validateApiCreditRecordedResponseBinding } from '../src/api-credit-recorded-service-result.js';
 import { purchasedGrantHandoffFixture } from './purchased-grant-handoff.fixture.mjs';
+import { isApiCreditServiceWindowRefusal } from '../src/api-credit-funding-grant-recovery-application.js';
 import { bindSdk105ApiCreditProductLifecycle, bindSdk105ApiCreditProductLifecycleWithRecordedResults } from '../src/zenon/sdk105-api-credit-product-profile.js';
 import { encodeBuyerApiCreditCommand } from '../src/buyer-original-funding-command.js';
 import { apiCreditOperatorDataFixtures as operators } from './api-credit-operator.behavior.mjs';
@@ -40,6 +41,99 @@ async function held(r, owner, request, completed) {
 }
 
 export function checkIssuedResponses(check) {
+  for (const nonDp of [false, true]) {
+    for (const [consumed, held] of [[99, 0], [99, 1], [100, 0]]) {
+      const mode = nonDp ? 'non-dp' : 'dp';
+      check(`issued-handoff-${mode}-${consumed}-consumed-${held}-held`, async () => {
+        const purchase = purchaseExpectationFixture(p => { p.offer.costPolicyId = ISSUED_RECEIPT_COST_POLICY; });
+        const f = purchasedGrantHandoffFixture({
+          nonDp, purchase, providerHistory, requestBudget: 128, executeRequest: () => code(101),
+          history(s, reply) {
+            const { availableUnits, heldUnits, consumedUnits } = s.h.model.getGrant(s.h.grant.grantId);
+            return Object.freeze({ ...reply, record: Object.freeze({ ...reply.record, availableUnits, heldUnits, consumedUnits }) });
+          },
+        });
+        const { h, r } = f;
+        try {
+          await f.fund();
+          const first = r.request('prior.1');
+          // One grant, some prior provider work and just one locally retained response.
+          for (let i = 1; i <= consumed + held; i++) {
+            const input = r.request('prior.' + i);
+            const key = { grantId: input.grantId, requestId: input.requestId };
+            h.model.reserveRequest(JSON.parse(input.originalRequestJson));
+            if (i > consumed) continue;
+            h.model.beginExecution(key);
+            h.model.completeExecution({ ...key, cachedResult: {
+              statusCode: 200, contentType: 'application/json', resultCode: code(i),
+            } });
+          }
+          r.records.set(first.requestId, r.recordForPayment(first, h.f.candidate.accountBlock.hash, {}, code(1)));
+          await f.handoff();
+          const available = 100 - consumed - held;
+          assert.equal(f.lastOutput.history.record.availableUnits, available);
+          assert.equal((await f.root.submitOriginal(first)).replayed, true);
+          const other = r.bind();
+          if (available) {
+            const last = r.request('last', { maxCostUnits: 3 });
+            assert.equal((await other.submitOriginal(last)).newDispatchRequested, true);
+            assert.equal((await f.root.submitOriginal(last)).replayed, true);
+          }
+          const before = h.model.exportState(), spending = h.raw();
+          // A second observation cannot replenish this reader family's allowance.
+          limitIssuedServiceDispatches(other.submitOriginal, 100);
+          const next = r.request('extra'), denied = f.root.submitOriginal(next);
+          await assert.rejects(denied);
+          assert.equal(r.submissions, available, 'unexpected submission after the last available unit');
+          assert.equal(isApiCreditServiceWindowRefusal(next, denied), true);
+          assert.equal(f.root.inspect().held, false);
+          await assert.rejects(r.bind().submitOriginal(next), { code: 'SERVICE_UNITS_EXHAUSTED' });
+          assert.equal((await f.root.replayOriginal(first)).resultCode, code(1));
+          assert.equal((await other.submitOriginal(first)).replayed, true);
+          assert.deepEqual([r.submissions, r.starts, r.reserves, r.completes], Array(4).fill(available));
+          assert.deepEqual([h.counts.funding, h.counts.grants, f.queries], [1, 1, 1]);
+          assert.equal(h.raw(), spending);
+          assert.deepEqual(h.model.exportState(), before);
+          const grant = h.model.getGrant(first.grantId);
+          assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [0, held, consumed + available]);
+        } finally { await f.cleanup(); }
+      });
+    }
+  }
+
+  check('issued-handoff-cannot-apply-a-partial-balance-to-an-unrecognized-reader', async () => {
+    const purchase = purchaseExpectationFixture(p => { p.offer.costPolicyId = ISSUED_RECEIPT_COST_POLICY; });
+    const f = purchasedGrantHandoffFixture({
+      nonDp: true, purchase, providerHistory,
+      history: (_, reply) => Object.freeze({ ...reply, record: Object.freeze({
+        ...reply.record, availableUnits: 99, heldUnits: 1,
+      }) }),
+      wrapDeclaredApplication: (_, app) => Object.freeze({ ...app,
+        submitOriginal: Object.freeze(input => app.submitOriginal(input)),
+      }),
+    });
+    try {
+      await f.fund();
+      await assert.rejects(f.handoff());
+      assert.equal(f.root.inspect().held, true);
+      assert.deepEqual([f.queries, f.queryCloses, f.handoffs, f.r.submissions], [1, 1, 0, 0]);
+    } finally { await f.cleanup(); }
+  });
+
+  check('issued-handoff-budget-is-local-to-one-reader-family', async () => {
+    const a = fixture(() => code(1)), b = fixture(() => code(1));
+    try {
+      await a.start();
+      await b.start();
+      const restrict = units => limitIssuedServiceDispatches(a.root.submitOriginal, units);
+      for (const value of [-1, -0, NaN, 0.5, '0', null]) assert.throws(() => restrict(value));
+      restrict(0);
+      await assert.rejects(a.bind().submitOriginal(a.request()), { code: 'SERVICE_UNITS_EXHAUSTED' });
+      assert.equal((await b.root.submitOriginal(b.request())).resultCode, code(1));
+      assert.deepEqual([a.submissions, b.submissions], [0, 1]);
+    } finally { await a.cleanup(); await b.cleanup(); }
+  });
+
   check('issued-response-rejects-a-reused-receipt-on-fresh-readback', async () => {
     const r = fixture(() => code(1));
     try {
