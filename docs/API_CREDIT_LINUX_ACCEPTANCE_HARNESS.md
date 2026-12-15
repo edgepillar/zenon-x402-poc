@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 65 |
 | Ledger | 59 |
 | Recorded result inspection | 109 |
-| Paired payer and provider history | 90 |
+| Paired payer and provider history | 94 |
 | [Expired funding and buyer reconciliation](EXPIRED_FUNDING_HISTORY.md) | 28 |
 | Buyer response provenance | 71 |
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 123 |
@@ -1723,10 +1723,12 @@ funding reads. Every result in the comparison comes from this inspection.
 Both stores remain unchanged.
 
 The [memory fixture](../qualification/api-credit-history-payment.fixture.mjs)
-counts calls from the inspection owner separately from store and profile validation.
-An all-miss inspection skips payment decoding. For each inspection with
-hits, the owner restores the selected checkpoint once and decodes two
-headers. With 100 originals and a lost last response, it derives the
+counts calls from the inspection owner and its funding check separately
+from store and profile validation. Before opening either store, the owner
+restores the checkpoint once, decodes both headers and recomputes the
+UserSend hash once. This also applies when every request is missing. In
+that case it does not query the provider or derive grant terms.
+With 100 originals and a lost last response, it derives the
 funding target once, validates one grant snapshot, checks 100 dispatch
 intents and reads funding 100 times. On the first hit the owner uses
 the ledger model to recompute the activation and grant IDs and check

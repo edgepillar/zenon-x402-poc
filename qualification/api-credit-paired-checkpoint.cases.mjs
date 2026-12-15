@@ -1,7 +1,11 @@
 // The paired owner and backend read core use declared ports or in-memory stores.
 import assert from 'node:assert/strict';
 import { resultInspectionFixture } from './api-credit-recorded-result-inspection.fixture.mjs';
-import { runServiceCreditRecordedHistoryInspectionOwner, runServiceCreditRecordedResultInspectionOwner } from '../src/service-credit-recovery-inspection-owner.js';
+import { Buffer } from 'node:buffer';
+import { canonicalJson } from '../src/canonical.js';
+import { editedPayment } from './compare-funding-history.cases.mjs';
+import { decodeApiCreditRecordedHistoryProfile, decodeApiCreditRecordedResultProfile } from '../src/api-credit-recovery-inspection-profile.js';
+import { runServiceCreditQuarantinedResultInspection, runServiceCreditRecordedHistoryInspectionOwner, runServiceCreditRecordedResultInspectionOwner } from '../src/service-credit-recovery-inspection-owner.js';
 
 const commits = payer => payer.trace.filter(entry => entry === 'COMMIT').length;
 
@@ -44,6 +48,54 @@ function fundingSnapshot(status, ambiguityLatched) {
 }
 
 export async function checkPairedCheckpoints(test, paired) {
+  await test('a single recorded request checks the retained funding block before opening either store', async () => {
+    const fixture = await resultInspectionFixture({ absentOriginal: true });
+    const { selection } = fixture.raw;
+    const stale = editedPayment(selection.originalPayment, tx => { tx.momentumAcknowledged.height++; });
+    assert.equal(stale.expectedPins.binding.paymentHash, selection.originalPayment.expectedPins.binding.paymentHash);
+    fixture.text = canonicalJson({ ...fixture.raw, selection: { ...selection, originalPayment: stale } });
+    // The surrounding frame and external byte pins agree. Even an absent
+    // original must not defer the block check to a provider snapshot.
+    await assert.rejects(fixture.run(), { stage: 'RECORDED_FUNDING' });
+    assert.deepEqual(fixture.trace, []);
+    assert.equal(fixture.checkpointReads, 0);
+    fixture.text = canonicalJson(fixture.raw);
+    assert.equal((await fixture.run()).status, 'CLIENT_ORIGINAL_NOT_RECORDED');
+  });
+
+  await test('a missing service history cannot skip the retained funding check', async () => {
+    const { fixture, trace, payer } = await paired('matched', 1);
+    const { selection, payerOptions, backendOptions, authorizationHeader } = fixture.raw;
+    const changed = editedPayment(selection.originalPayment, tx => { tx.amount += '0'; }, true);
+    const requests = Array.from({ length: 100 }, (_, i) => ({ requestId: 'missing.' + i, authorizationHeader }));
+    const profiles = decodeApiCreditRecordedHistoryProfile(canonicalJson({
+      recordedHistoryVersion: 1, selection: { ...selection, originalPayment: changed }, payerOptions, backendOptions, requests,
+    }));
+    await assert.rejects(runServiceCreditRecordedHistoryInspectionOwner({
+      profiles, ports: fixture.recordedPorts, requireOpening: fixture.guard,
+    }), { stage: 'RECORDED_FUNDING' });
+    assert.deepEqual([trace, payer.trace, fixture.trace], [[], [], []]);
+    assert.equal(fixture.backendReads, 0);
+  });
+
+  await test('a held result checks its payment before reading quarantine', async () => {
+    const { raw, input } = await resultInspectionFixture();
+    const { selection } = raw;
+    const changed = editedPayment(selection.originalPayment, tx => { tx.data = Buffer.alloc(32).toString('base64'); }, true);
+    const profile = decodeApiCreditRecordedResultProfile(canonicalJson({
+      ...raw, recoveryInspectionVersion: 2, selection: { ...selection, originalPayment: changed },
+      originalRequestJson: input.originalRequestJson,
+    }));
+    let calls = 0;
+    const unexpected = Object.freeze(() => { calls++; });
+    const ports = Object.freeze({
+      openPayer: unexpected, readCheckpoint: unexpected, readCustody: unexpected, closePayer: unexpected,
+      openBackend: unexpected, readExactOriginal: unexpected, readFunding: unexpected, closeBackend: unexpected,
+    });
+    assert.throws(() => runServiceCreditQuarantinedResultInspection(profile, ports, unexpected), { stage: 'RECORDED_FUNDING' });
+    assert.equal(calls, 0);
+  });
+
   await test('contradictory funding status and ambiguity stop the first lookup', async () => {
     for (const [status, ambiguityLatched] of [
       ['OUTCOME_UNKNOWN', false], ['PREPARED', true], ['PAYMENT_REJECTED', true], ['PAYMENT_CONFLICT', true],
@@ -149,10 +201,9 @@ export async function checkPairedCheckpoints(test, paired) {
       await assert.rejects(runServiceCreditRecordedResultInspectionOwner({
         manifest, serializedCheckpoint, authorizationHeader: fixture.raw.authorizationHeader,
         ports: fixture.recordedPorts, requireOpening: fixture.guard,
-      }), { stage: 'ORIGINAL_READ' });
-      assert.equal(commits(payer), 6 + 2);
-      assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [0, 0, 1]);
-      assert.equal(payer.trace.at(-1), 'close');
+      }), { stage: 'RECORDED_FUNDING' });
+      assert.deepEqual([fixture.trace, payer.trace], [[], []]);
+      assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [0, 0, 0]);
     }
   });
 

@@ -436,7 +436,7 @@ await historyCase('expiration during the admission pause closes without reading 
   assert.equal(trace.at(-1), 'close');
 });
 
-await historyCase('history decodes the selected payment only on the first hit of each inspection', async () => {
+await historyCase('history checks one payment per inspection and derives terms only for a provider hit', async () => {
   // Inspect the same payment in separate operations. Only request keys
   // and their proofs can differ within an operation.
   for (const kind of ['miss', 'compact', 'individual']) {
@@ -462,8 +462,9 @@ await historyCase('history decodes the selected payment only on the first hit of
     assert.equal(rows.filter(row => row.resultAvailable).length, hits);
     assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [hits, hits, 1]);
     assert.deepEqual(counts, {
-      restoreOriginalPaymentCheckpoint: hits ? 1 : 0,
-      decodeB64Json: hits ? 2 : 0,
+      restoreOriginalPaymentCheckpoint: 1,
+      decodeB64Json: 2,
+      validateZenonUnsignedUserSendHash: 1,
       captureOriginalServiceDispatchIntent: hits,
       deriveZenonFundingObserverTarget: hits ? 1 : 0,
       assertServiceCreditGrantSnapshot: hits ? 1 : 0,
@@ -726,6 +727,7 @@ await historyCase('history derives one target and checks all 100 originals inclu
   assert.deepEqual(counts, {
     restoreOriginalPaymentCheckpoint: 1,
     decodeB64Json: 2,
+    validateZenonUnsignedUserSendHash: 1,
     captureOriginalServiceDispatchIntent: 100,
     deriveZenonFundingObserverTarget: 1,
     assertServiceCreditGrantSnapshot: 1,
