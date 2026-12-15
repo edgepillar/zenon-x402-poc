@@ -48,12 +48,12 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer response provenance | 71 |
 | Budget | 68 |
 | Signer history | 37 |
-| Provider | 48 |
+| Provider | 51 |
 | Service negatives | 36 |
 | Buyer command channel | 53 |
 | Buyer purchase expiry | 13 |
 | Public offer refusal | 29 |
-| Simulated exchange | 107 |
+| Simulated exchange | 109 |
 
 The [buyer expiry checks](../qualification/api-credit-linux-purchase-window.behavior.mjs)
 use a synthetic clock in a separate process. They advance it during credential
@@ -580,7 +580,7 @@ its own checks at execution time.
 The fixture must fit the provider's configured header and control channel
 limits. Preflight checks both commands and reserves output for START, the
 larger of the ADMITTED and FUNDED_NO_NEW_GRANT replies to `acceptance-activate`,
-and the explicit CLOSE reply. Line limits exclude LF and stream totals include
+and the explicit CLOSE_RECEIPTS reply. Line limits exclude LF and stream totals include
 it. The late funding reply requires reconciliation. Only ADMITTED matches
 the expected successful activation in this run.
 
@@ -734,10 +734,22 @@ profile and the three ordered request and authorization pin pairs. The probe
 must record the pin of the exact `{"error":"unauthorized"}` body for each 401.
 Duplicate fields, missing pins, extra claims or any mismatch stop the run
 before ledger inspection and recovery. On success the parent sends one explicit
-CLOSE command to that provider. Its exact CLOSED response, EOF, zero exit and
+CLOSE_RECEIPTS command to that provider. Its exact CLOSED response, EOF, zero exit and
 existing clean provider marker must all match before either ledger probe can
 open the provider file. An activation/start/close ambiguity prevents later
 stages. Parent endpoint closure does not establish physical release.
+
+The [provider close observation](ISSUED_PROVIDER_OPERATOR_CLI.md)
+counts calls at the receipt service itself. The parent expects exactly 100
+entries and the SHA-256 digest of the ordered JSON array of the original
+buyer result codes. The replay and three refused requests must add no
+entries. Both preflight implementations pin a 64-character non-hex
+placeholder to reserve the wire size. The placeholder cannot pass as a
+digest. The buyer supplies the expectation before the provider replies.
+The stopped ledger must then reproduce that same digest before and after
+recovery. The clean result includes `providerExecutionCalls` and
+`executionReceiptCodesDigest`. These checks count the local service
+callback, without making any external delivery claim.
 
 Only a zero exit, complete matching output, EOF and the existing clean CLI
 status allow the first fixed provider-ledger probe. That separate process
@@ -1817,8 +1829,8 @@ attribute the whole interval to SDK loading or SQLite.
 
 ### Locate startup costs
 
-The private result includes `startupTimingUs` for the clean run (version 33),
-retained funding run (34) and handoff refusal (35). The parent measures
+The private result includes `startupTimingUs` for the clean run (version 36),
+retained funding run (37) and handoff refusal (38). The parent measures
 the following steps in order. Each step starts where the preceding one ends.
 
 | Step | Last observation in the step |
@@ -2211,13 +2223,14 @@ ACTIVATE command. It expects the correlated refusal, EOF on all buyer
 outputs, exit 4 and the exact close-unknown marker under the existing SQLite
 diagnostic rule. A generic error or a clean exit cannot satisfy this check.
 
-The provider must match LISTENING and one CLOSE, then exit cleanly.
+The provider must match LISTENING and one CLOSE_RECEIPTS reply with zero
+execution calls and the digest of the empty array, then exit cleanly.
 The parent records the device and inode of each provider database after
 LISTENING. It checks both identities before buyer launch, at the funding
 checkpoint and before the stopped probe. The metadata for both stores
 and their journals must remain unchanged across the probe. The parent
 never reopens the held buyer or sends a service, recovery or retry command.
-Version 35 adds startup timing to the version 26 protocol observations.
+Version 38 retains startup timing and adds the provider callback count and digest.
 Buyer close remains UNKNOWN. A process exit cannot
 establish physical release, absence of a transient grant lookup or G1 acceptance.
 
@@ -2387,7 +2400,7 @@ the submitted bytes, including their final newline, releases the reservation.
 The runner checks time and capacity again before starting RPC. A mismatch
 stops the run before RPC, provider startup or buyer credential access.
 
-The retained variant includes `fundingSpvObservation` in its version 34 result.
+The retained variant includes `fundingSpvObservation` in its version 37 result.
 A matching receipt has `authority: "NONE"`. Provider activation, grant
 accounting and recovery checks remain required. The combined profile has
 no native acceptance evidence.
@@ -2629,7 +2642,7 @@ is used. Application children have no Node flags or loader environment. Binary
 and full selected source/package pins are rechecked before each application
 entry. Binary hashing streams 64-KiB chunks without copying the runtime.
 
-The provider normally has room for START, ADMITTED and CLOSE. Only after
+The provider normally has room for START, ADMITTED and CLOSE_RECEIPTS. Only after
 the entire ACTIVATE command has been written can the parent instead retain
 START and one longer `FUNDED_NO_NEW_GRANT` frame. The parent derives the
 settlement ID from the selected authority and transaction in the original
@@ -2724,7 +2737,7 @@ tracked handles/timers and no unknown state before the next case. An error stops
 the sequence; the token cannot retry, resume or create a fourth request.
 
 The parent drains the same provider's control output while the probe runs. It
-then requires the existing explicit provider CLOSE/EOF/zero-exit barrier. Both
+then requires the explicit provider CLOSE_RECEIPTS/EOF/zero-exit barrier. Both
 ledger/intake/payer/spending/signer probes remain: one before fresh keyless recovery
 and one afterward. The existing whole-original ledger verifier still requires
 one grant, exactly 100 original successful requests/executions, 100 consumed

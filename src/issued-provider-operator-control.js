@@ -1,5 +1,6 @@
 import { requireIssuedProviderClosedAuxiliary, requireIssuedProviderClosedOwners } from './issued-provider-close-observation.js';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from './canonical.js';
 import { captureBuyerOriginalFundingCommandLimits } from './buyer-original-funding-command.js';
@@ -8,7 +9,7 @@ import { maximumIssuedExpiredFundingResultBytes } from './issued-expired-funding
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply,NP=Promise,PP=NP.prototype;
 const THEN=D(PP,'then'),CTOR=D(PP,'constructor'),SPECIES=D(NP,Symbol.species),HELD=new Set();
 const NS_PER_MS = 1_000_000n;
-const OPS=F({FRESH:F(['STATUS','RESUME','ACTIVATE','CLOSE']),RECORDED:F(['STATUS','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','CLOSE']),
+const OPS=F({FRESH:F(['STATUS','RESUME','ACTIVATE','CLOSE','CLOSE_RECEIPTS']),RECORDED:F(['STATUS','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','CLOSE']),
  JOURNAL:F(['STATUS','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','RECONCILE','RECOVER_FIRST','CLOSE']),WITNESSED:F(['STATUS','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','RECONCILE','RECOVER_FIRST','HISTORY','CLOSE'])});
 const PORTS=F(['startProvider','inspectProvider','closeProvider','resumeOriginalSettlement','activateOriginalCommittedFunding','admitOriginalCommittedServiceGrant','admitOriginalCommittedServiceGrantResults',
  'inspectOriginalCommittedServiceGrant','reconcileOriginalFunding','recoverOriginalFundingFirstResult','inspectOriginalFundingHistory','readCommand','writeResult','closeChannel','inspectChannel','closeAuxiliary','inspectAuxiliary','clock','armTimer','cancelTimer']);
@@ -57,6 +58,53 @@ export function decodeIssuedProviderControlCommand(line,mode,maximumBytes){
  else if(c.argument!==null)fail();return F(c);
 }
 
+// The fixed receipt service returns synchronously. Observe the actual callback,
+// independently of store rows, transport replies and the buyer's replay flag.
+// The stream hashes exactly the canonical JSON array in invocation order.
+const observations = new WeakMap();
+export function observeIssuedProviderReceiptService(service) {
+  if (arguments.length !== 1 || new.target) fail();
+  const { execute, selectedDurationMs } = fields(service, ['execute', 'selectedDurationMs']);
+  if (typeof execute !== 'function' || types.isProxy(execute) || !Object.isFrozen(execute)) fail();
+  const hash = createHash('sha256').update('[');
+  let entered = 0, returned = 0, sealed = null, invalid = false;
+  const measured = F(function executeReceipt(input) {
+    if (sealed) { invalid = true; fail(); }
+    // Invalid observations cannot produce a receipt. They must not suppress
+    // another service call or convert its outcome into an observer error.
+    if (arguments.length !== 1 || new.target || entered !== returned || entered >= Number.MAX_SAFE_INTEGER) invalid = true;
+    if (invalid) return A(execute, undefined, arguments);
+    entered++;
+    let result;
+    try { result = A(execute, undefined, [input]); }
+    catch (error) { invalid = true; throw error; }
+    try {
+      const { resultCode } = fields(result, ['resultCode']);
+      if (typeof resultCode !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(resultCode)) fail();
+      hash.update((returned ? ',' : '') + canonicalJson(resultCode));
+      returned++;
+    } catch { invalid = true; }
+    return result;
+  });
+  const observation = F({});
+  observations.set(observation, {
+    claimed: false,
+    check() { if (sealed && invalid) fail(); },
+    seal() {
+      if (invalid || sealed || returned !== entered) fail();
+      sealed = F({ status: 'CLOSED', executionCalls: entered, receiptCodesDigest: hash.update(']').digest('hex') });
+      return sealed;
+    },
+  });
+  return F({ service: F({ execute: measured, selectedDurationMs }), observation });
+}
+
+// Recheck after the final asynchronous channel and pipe shutdown steps.
+export function requireIssuedProviderReceiptObservationCurrent(observation) {
+  if (arguments.length !== 1 || !observations.has(observation)) fail();
+  observations.get(observation).check();
+}
+
 /** The same actual provider/channel are supplied by the fixed native launcher.
  * No HTTP operation chooses an operator capability. No command signs, submits,
  * replaces, activates from ACK/history, clears HELD or resets a budget. Pending
@@ -65,9 +113,14 @@ export function decodeIssuedProviderControlCommand(line,mode,maximumBytes){
  * operation/write and the whole shutdown have explicit observation budgets.
  */
 export function createIssuedProviderOperatorControl(options){
- if(arguments.length!==1||!invariant()||HELD.size>=32)fail();const c=fields(options,['mode','limits','operationBudgetMs','ports']);
+ if(arguments.length!==1||!invariant()||HELD.size>=32||!options||types.isProxy(options))fail();
+ const observed = Object.hasOwn(options, 'receiptObservation');
+ const c=fields(options,['mode','limits','operationBudgetMs','ports',...(observed ? ['receiptObservation'] : [])]);
+ const receipts = observed ? observations.get(c.receiptObservation) : null;
+ if (observed && (c.mode !== 'FRESH' || !receipts || receipts.claimed)) fail();
  if(!Object.hasOwn(OPS,c.mode)||!Number.isSafeInteger(c.operationBudgetMs)||c.operationBudgetMs<1||c.operationBudgetMs>60000)fail();
  const limits=captureBuyerOriginalFundingCommandLimits(c.limits),p=fields(c.ports,PORTS);for(const v of Object.values(p))if(typeof v!=='function'||types.isProxy(v)||!Object.isFrozen(v))fail();
+ if (observed) receipts.claimed = true;
  let running=null,stopping=null,closed=false,held=false,phase='NEW',commands=0,providerClosed=false,channelClosed=false,auxiliaryClosed=false,writeUnknown=false,faults=0,closeReply=null;
  const ids=new Set(),pending=new Set(),opaque=[],retained=F(()=>[c,p,ids,pending,opaque]);
  function hold(v){held=true;faults++;phase='HELD';HELD.add(retained);if(v!==undefined)opaque.push(v);}
@@ -153,6 +206,7 @@ export function createIssuedProviderOperatorControl(options){
   const provider=inspect(p.inspectProvider),auxiliary=inspect(p.inspectAuxiliary);
   if(includeChannel)requireIssuedProviderClosedOwners(provider,auxiliary,inspect(p.inspectChannel));
   else requireIssuedProviderClosedAuxiliary(provider,auxiliary);
+  if (observed) receipts.check();
  }
  const close=F(function close(){
   if(arguments.length!==0)fail();closed=true;if(stopping!==null)return stopping.promise;stopping=cap();if(!held)phase='CLOSING';
@@ -178,7 +232,8 @@ export function createIssuedProviderOperatorControl(options){
     requireBefore(deadline);
     auxiliaryClosed = true;
     if (closeReply !== null && !held) {
-     await write(closeReply, F({ status: 'CLOSED' }), budget, deadline);
+     const result = closeReply.operation === 'CLOSE_RECEIPTS' ? receipts.seal() : F({ status: 'CLOSED' });
+     await write(closeReply, result, budget, deadline);
      cleanReturnedOwners();
      requireBefore(deadline);
     }
@@ -227,7 +282,11 @@ export function createIssuedProviderOperatorControl(options){
       }
      }
      ids.add(command.id);commands++;let result;
-     if(command.operation==='CLOSE'){closeReply=command;break;}
+     if(command.operation==='CLOSE'||command.operation==='CLOSE_RECEIPTS'){
+      if(command.operation==='CLOSE_RECEIPTS'&&!observed)refused=true;
+      else closeReply=command;
+      break;
+     }
      if(command.operation==='STATUS')result=inspect(p.inspectProvider);
      else{const name={RESUME:'resumeOriginalSettlement',ACTIVATE:'activateOriginalCommittedFunding',READ_ORIGINAL_GRANT:'inspectOriginalCommittedServiceGrant',ADMIT_ORIGINAL_RESULTS:'admitOriginalCommittedServiceGrantResults',ADMIT_ORIGINAL:'admitOriginalCommittedServiceGrant',RECONCILE:'reconcileOriginalFunding',RECOVER_FIRST:'recoverOriginalFundingFirstResult',HISTORY:'inspectOriginalFundingHistory'}[command.operation];
       result=await requireCall(p[name],command.operation==='ACTIVATE'?[command.argument]:[],c.operationBudgetMs,['READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','HISTORY'].includes(command.operation));}

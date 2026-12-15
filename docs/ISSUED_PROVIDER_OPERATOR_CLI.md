@@ -364,7 +364,7 @@ are not reset, and a duplicate ID never reenters an operation.
 | Mode | Explicit operations |
 | --- | --- |
 | All | STATUS, CLOSE |
-| FRESH | RESUME, ACTIVATE |
+| FRESH | RESUME, ACTIVATE, CLOSE_RECEIPTS |
 | RECORDED | READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL |
 | JOURNAL | READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL, RECONCILE, RECOVER_FIRST |
 | WITNESSED | READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL, RECONCILE, RECOVER_FIRST, HISTORY |
@@ -382,7 +382,25 @@ observation. Recorded recovery does not regain a live continuation. HISTORY is
 a none-authority read. No control operation replaces/resigns/resubmits a payment,
 clears UNKNOWN, issues a second grant or resets spending/observation budgets.
 
-CLOSE or input EOF fences new commands and closes the same provider first.
+A FRESH operator may end the session with `CLOSE_RECEIPTS` and a null
+argument. The ordinary `CLOSE` result is unchanged. The measured form
+returns `status: "CLOSED"`, `executionCalls` and `receiptCodesDigest` together
+in the result object. Reserve enough line and stream space for all three
+fields. The receipt service counts actual callback entries, including
+duplicates. It hashes the canonical JSON array of their result codes in
+invocation order with SHA-256, without an LF. The lowercase hexadecimal
+digest has no prefix. An empty session hashes `[]`. The observer streams the
+hash and retains no list of codes.
+
+Only the fixed FRESH service supplies the observation. A failed, reentrant
+or malformed callback prevents a measured success. It cannot convert a
+service error into a successful execution. The observation is sealed after
+provider and auxiliary closure. A later entry is refused and invalidates
+the observation on subsequent shutdown checks. Require clean channel and
+process exit even after matching the reply. This is one process's callback
+history. It establishes neither physical release nor external delivery.
+
+CLOSE, CLOSE_RECEIPTS or input EOF fences new commands and closes the same provider first.
 Only its known quiescent CLOSED/released view permits auxiliary observer/witness
 retirement. A CLOSE reply follows those observations, then both command streams
 close. One exact monotonic deadline covers provider and auxiliary close

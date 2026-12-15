@@ -61,7 +61,7 @@ SUITES = {
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (68, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
-    "provider": (48, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
+    "provider": (51, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (53, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (13, "G1_BUYER_PURCHASE_WINDOW_DATA"),
@@ -213,6 +213,9 @@ REQUIRED = {
         "response-provenance-full-history-keeps-the-first-replay-without-eviction",
     },
     "provider": {
+        "provider-close-counts-callbacks-including-duplicate-receipts-in-wire-order",
+        "provider-close-cannot-certify-a-failed-or-malformed-receipt",
+        "provider-close-rechecks-late-execution-across-reply-and-channel-close",
         "provider-control-sizing-keeps-the-expired-receipt-contract-closed",
         "fresh-provider-reserves-startup-and-late-funding-before-tls-but-recovery-does-not",
         "provider-control-delivers-the-largest-expired-receipt-followed-by-eof",
@@ -471,7 +474,7 @@ def validate_recovery(path, result):
 def validate_exchange(result):
     require(set(result) == {"scope", "cases", "passed", "nativeExecutions"}
             and result["scope"] == "SIMULATED_TRANSCRIPT" and result["passed"] is True
-            and type(result["cases"]) is int and result["cases"] >= 107
+            and type(result["cases"]) is int and result["cases"] >= 109
             and type(result["nativeExecutions"]) is int and result["nativeExecutions"] == 0,
             "incomplete simulated exchange")
     return result["cases"]
