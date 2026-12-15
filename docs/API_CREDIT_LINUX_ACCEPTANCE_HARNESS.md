@@ -45,7 +45,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Recorded result inspection | 110 |
 | Paired payer and provider history | 98 |
 | [Expired funding and buyer reconciliation](EXPIRED_FUNDING_HISTORY.md) | 28 |
-| Buyer response provenance | 71 |
+| Buyer response provenance | 76 |
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 132 |
 | Signer history | 39 |
 | Provider | 51 |
@@ -81,6 +81,9 @@ check foreign grants before lookup, pending and failed restoration,
 caller changes during handoff and binding changes during a history read.
 The [issued receipt cases](../qualification/issued-response-provenance.cases.mjs)
 also check 100 new results followed by 100 exact replays in reverse order.
+With room for 128 requests they check purchases of 100 and 101 units.
+The command session preserves the last replay when the next request
+would exceed the purchase. Extra units cannot expand a smaller store.
 They reject malformed receipt codes and reuse across requests on readback
 and on a newly bound reader. The separate inspection suite checks the
 evidence used during recovery.

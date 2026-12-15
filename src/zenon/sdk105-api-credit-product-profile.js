@@ -241,7 +241,7 @@ export function bindSdk105ApiCreditProductLifecycleWithRecordedResults(applicati
     application: bindSdk105ApiCreditProductLifecycle(application, profile), readState,
     fundingResourceUrl: profile.fundingResourceUrl, serviceResourceUrl: profile.serviceResourceUrl, network: profile.network,
   }, F({ paymentRequiredHeader: fixed.header, maxRequests: fixed.maxRequests,
-    issuedReceipts: profile.purchase.costPolicyId === ISSUED_RECEIPT_COST_POLICY,
+    issuedUnits: profile.purchase.costPolicyId === ISSUED_RECEIPT_COST_POLICY ? profile.purchase.totalUnits : null,
     // Only the result owner knows when a submit is actually a history hit.
     serviceWindowOpen: F(() => {
       try { fixed.requireCurrent(); return true; }

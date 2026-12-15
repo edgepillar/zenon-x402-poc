@@ -424,7 +424,7 @@ function createSession(configuration, recovery, apiCredit = false) {
           } catch (reason) {
             if (apiCredit && unresolvedOperation === 'submitService'
                 && isApiCreditServiceWindowRefusal(command.input, operation)) {
-              // History missed, but the purchase clock stopped dispatch.
+              // The purchase deadline or issued unit limit stopped dispatch.
               // Keep the previous reply and any earlier uncertainty intact.
               unresolvedOperation = null;
               hold(); break;
