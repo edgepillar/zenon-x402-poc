@@ -45,7 +45,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Recorded result inspection | 110 |
 | Paired payer and provider history | 98 |
 | [Expired funding and buyer reconciliation](EXPIRED_FUNDING_HISTORY.md) | 28 |
-| Buyer response provenance | 76 |
+| Buyer response provenance | 100 |
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 132 |
 | Signer history | 39 |
 | Provider | 54 |

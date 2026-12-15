@@ -103,12 +103,18 @@ the first response. A new ID first gets a history lookup. On a miss, the
 buyer refuses the call before submitting a new original to V6, so that
 call cannot leave a dispatch intent. The remaining unit stays on the grant.
 
-The service client handles one request at a time. A history lookup must
-leave the counter unchanged. A fresh response requires one additional
-start, with the same count after readback. A missing, decreasing or
-inconsistent count holds the owner. The counter measures transport
-starts. The provider ledger separately establishes debit and execution
-counts.
+The service client handles one request at a time. The first observation
+can include earlier transport starts. Every reader on this application
+shares that baseline. Each fresh response requires one additional start
+and the count must stay unchanged through readback. History reads and
+the intervals between calls must also leave it unchanged.
+
+For example, if the count rises from 99 to 100 between calls, the buyer
+holds all readers before another history lookup or submission. Even at
+the configured limit this gap cannot establish which request started.
+The operator retains the previous reply and cannot certify a refusal
+before dispatch. A missing or decreasing count also holds the owner.
+The provider ledger separately establishes debit and execution counts.
 
 ### Service deadline and recorded results
 

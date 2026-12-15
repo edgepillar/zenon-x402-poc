@@ -166,7 +166,9 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
  const issuedUnits = purchase?.issuedUnits ?? null;
  let requestLimit = purchase?.maxRequests ?? null;
  let serviceHandoff = null, observedRevision = null;
- let serviceStarts = 0;
+ // Accept an existing transport's first count once for the whole purchase.
+ // Only a submission by this reader family can advance it after that.
+ let serviceStarts = null;
  function historyKey({ grantId, requestId }) {
   // Neither identifier can contain NUL.
   return grantId + '\0' + requestId;
@@ -187,7 +189,7 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
    if(!known){held=true;borrowUnknown=true;if(receipt!==undefined)opaqueReceipts.push(receipt);discard(receipt);}throw caught;
   }finally{borrowers--;requestBaseClose();finishClose();}
  }
- function liveService(expectedStarts = null){
+ function liveService(expectedStarts = serviceStarts){
   const view=borrow(methods.inspect,app,[]);
   if(closed||held||!invariant()||own(view,'lifecycle')!=='OPEN'||own(view,'held')!==false||own(view,'publicOperationActive')!==false
    ||own(view,'closeRequested')!==false||own(view,'phase')!=='SERVICE')fail('UNAVAILABLE');
@@ -216,7 +218,7 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
     if (own(service, 'lifecycle') !== 'OPEN' || own(service, 'operationActive') !== false
         || own(transport, 'phase') !== 'OPEN' || own(transport, 'unknown') !== false
         || !Number.isSafeInteger(starts) || Object.is(starts, -0)
-        || starts < serviceStarts || starts > purchase.maxRequestStarts
+        || starts < 0 || starts > purchase.maxRequestStarts
         || (expectedStarts !== null && starts !== expectedStarts)) fail();
     serviceStarts = starts;
    }
@@ -355,7 +357,7 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
    if (refusal !== null) return refuseDispatch(input, out, refusal);
    const prior=lookup(expected);if(closed||held)fail();
    // A history lookup cannot start a service request, even on a miss.
-   liveService(serviceStarts);
+   liveService();
    // A conflict before dispatch leaves the stored original readable.
    // A mismatch after submission still has an unknown outcome.
    if (prior === ORIGINAL_CONFLICT) finishFailure(out, prior);
@@ -376,7 +378,7 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
     }
     // The fixed client is serial and each fresh V6 success requires exactly
     // one service start. A counter mismatch after entry remains uncertain.
-    const expectedStarts = serviceStarts + 1;
+    const expectedStarts = purchase === null ? null : serviceStarts + 1;
     counts.submissionCallbacksEntered++;const operation=APPLY(methods.submitOriginal,app,[selected]);
     observe(operation,value=>{
      try{
