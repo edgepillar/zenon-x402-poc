@@ -10,6 +10,14 @@ import { createRetainedDynamicPlasmaReadSessionCore } from '../src/zenon/dynamic
 import { createNativeOriginalFundingCloseSession } from '../src/zenon/dynamic-plasma-native-funding-close-session.js';
 import { createOriginalFundingBoundedReadCloseCoordinator } from '../src/zenon/dynamic-plasma-original-funding-bounded-read-close.js';
 import { apiCreditApplicationDataFixtures } from '../qualification/api-credit-application.behavior.mjs';
+import { canonicalJson } from '../src/canonical.js';
+import { runApiCreditFundingSnapshotInspection } from '../src/api-credit-funding-inspection-owner.js';
+import { decodeApiCreditFundingInspectionProfile, consumeApiCreditFundingInspectionProfile,
+  releaseApiCreditFundingInspectionProfile } from '../src/api-credit-funding-inspection-profile.js';
+import { resolveApiCreditStoredGrantQueryOwner } from '../src/api-credit-stored-grant-query-owner.js';
+import { createServiceCreditOriginalFundingGrantReaderCore } from '../src/service-credit-original-funding-grant-reader-core.js';
+import { storedGrantQueryDataFixture } from '../qualification/stored-grant-query.behavior.mjs';
+import { captured } from '../qualification/purchased-grant-recovery.fixture.mjs';
 
 const freeze = Object.freeze;
 
@@ -200,5 +208,88 @@ await test('late tracing keeps the application file open until its in-memory wal
     assert.equal(root.inspect().lifecycle, 'CLOSED');
     assert.deepEqual(file.trace, ['revoke', 'physical-close']);
     assert.equal(root.close(), closing);
+  });
+});
+
+async function checkRefusedPromise(refuse) {
+  await withTracing(async () => {
+    const { promise, reject } = Promise.withResolvers();
+    const check = refuse(promise);
+    reject(new Error('late failure from a synchronous port'));
+    // Let Node report any unhandled rejection before checking the retained state.
+    await new Promise(resolve => setImmediate(resolve));
+    check();
+  });
+}
+
+for (const stage of ['verification', 'read']) {
+  await test(`traced original grant ${stage} rejection holds the reader without another read`, async () => {
+    const { originalFunding, query: { requestId, proof } } = storedGrantQueryDataFixture().profile;
+    const query = { queryVersion: 1, requestId, originalFunding };
+    await checkRefusedPromise(promise => {
+      let symbolReads = 0;
+      if (stage === 'read') {
+        Object.defineProperty(promise, 'constructor', { value: Promise });
+        Object.defineProperty(promise, Symbol('trace'), { get() { symbolReads++; } });
+      }
+      const reader = createServiceCreditOriginalFundingGrantReaderCore({
+        verifyCapability: freeze(({ request }) => stage === 'verification' ? promise : freeze({
+          verified: true, proofVersion: 1, grantId: request.grantId, requestId: request.requestId, maxCostUnits: 1,
+        })),
+        readOriginalFundingGrant: freeze(() => promise),
+      });
+      const refused = () => assert.throws(() => reader.read(query, proof),
+        { code: 'SERVICE_CREDIT_ORIGINAL_FUNDING_GRANT_QUERY_REJECTED' });
+      refused();
+      assert.equal(reader.inspect().lifecycle, 'HELD');
+      return () => {
+        refused();
+        const state = reader.inspect();
+        assert.equal(state.lifecycle, 'HELD');
+        assert.equal(state.proofChecks, 1);
+        assert.equal(state.storeReads, stage === 'verification' ? 0 : 1);
+        assert.equal(symbolReads, 0);
+      };
+    });
+  });
+}
+
+await test('traced stored grant opening rejection never enters the file port', async () => {
+  const profile = captured(storedGrantQueryDataFixture().envelope);
+  await checkRefusedPromise(promise => {
+    let guards = 0, opens = 0;
+    const ports = freeze({ openFile: freeze(() => { opens++; }) });
+    const requireOpening = freeze(() => { guards++; return promise; });
+    assert.throws(() => resolveApiCreditStoredGrantQueryOwner(freeze({ profile, ports, requireOpening })),
+      /API_CREDIT_STORED_GRANT_QUERY_UNAVAILABLE/);
+    return () => {
+      assert.equal(guards, 1);
+      assert.equal(opens, 0);
+    };
+  });
+});
+
+await test('traced funding snapshot rejection keeps the inspection profile consumed', async () => {
+  const { originalPayment } = storedGrantQueryDataFixture().profile;
+  const token = decodeApiCreditFundingInspectionProfile(canonicalJson({
+    fundingInspectionVersion: 1, originalPayment,
+    payerOptions: { databasePath: '/synthetic/funding/payer.sqlite', allowedRoot: '/synthetic/funding',
+      custodyPolicy: { policyVersion: 1, maxRequests: 128,
+        serviceResourceUrl: new URL(originalPayment.resourceUrl).origin + '/service-credit/v1/execute' } },
+  }));
+  let profile;
+  try { profile = consumeApiCreditFundingInspectionProfile(token); }
+  finally { releaseApiCreditFundingInspectionProfile(token); }
+  await checkRefusedPromise(promise => {
+    let reads = 0;
+    const input = freeze({ profile, requireOpening: freeze(() => {}),
+      readSnapshot: freeze(() => { reads++; return promise; }) });
+    const refused = () => assert.throws(() => runApiCreditFundingSnapshotInspection(input),
+      /API_CREDIT_FUNDING_INSPECTION_UNKNOWN/);
+    refused();
+    return () => {
+      refused();
+      assert.equal(reads, 1);
+    };
   });
 });
