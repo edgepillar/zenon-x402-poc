@@ -466,12 +466,13 @@ method. Both a repeated `submitService` and an explicit `replayService` call
 the history reader. The reply keeps the caller's command ID and operation
 and must report `replayed: true` and `newDispatchRequested: false`.
 
-The session compares digests of the original request JSON, body and service
-URL before calling the reader. The reader checks the current authorization
-header and reads the record again. The response must match the first
-validated response. A changed original, unavailable reader, missing record
-or inconsistent reply stops the session. A void service callback cannot
-supply a recorded result to this operator.
+For the same grant and request ID, the session compares a digest of the
+entire command input before calling the reader. Keep the authorization
+header byte for byte, as required by [stopped history recovery](API_CREDIT_RECORDED_SERVICE_RESULTS.md#prepare-recovery-after-the-buyer-stops).
+A changed input stops the session before a lookup or a new output write.
+The last confirmed reply remains available. A match still requires a
+fresh history read and the same validated response. An unavailable reader,
+missing record, inconsistent reply or void callback stops the session.
 
 The index contains only digests and is bounded by the command limit.
 It cannot answer a read, replace the payer store or establish provider

@@ -226,14 +226,11 @@ function createSession(configuration, recovery, apiCredit = false) {
   }
   function selectService(command) {
     if (!recorded || (command.operation !== 'submitService' && command.operation !== 'replayService')) return null;
-    const { grantId, requestId, originalRequestJson, originalBodyBase64, serviceResourceUrl } = command.input;
+    const { grantId, requestId } = command.input;
     const key = sha256Hex([grantId, requestId]);
-    // The reader still checks the authorization header on every lookup.
-    // Never retain the proof or answer a replay from the session itself.
-    const original = sha256Hex([originalRequestJson, originalBodyBase64, serviceResourceUrl]);
-    const prior = recorded.get(key);
-    if (prior && prior.original !== original) fail('original_conflict');
-    return { key, original, prior };
+    // The stopped reader requires the entire original input, including
+    // the header. Only the command ID and operation may change on repeat.
+    return { key, original: sha256Hex(command.input), prior: recorded.get(key) };
   }
   function confirmService({ key, original, prior }, result) {
     // Encoding checked the wire result and both IDs. A legacy void
@@ -369,6 +366,10 @@ function createSession(configuration, recovery, apiCredit = false) {
         // history-only operation and may never fall back to submitOriginal.
         const replay = command.operation === 'replayService';
         const service = selectService(command);
+        if (service?.prior && service.prior.original !== service.original) {
+          // No read or write started. Preserve the last confirmed receipt.
+          hold(); break;
+        }
         const historyOnly = replay || (service !== null && service.prior !== undefined);
         if (historyOnly && (!REPLAY || REPLAY === operations.submitService)) fail('replay_unavailable');
         // A fresh command ID cannot start another funding sequence. Reject

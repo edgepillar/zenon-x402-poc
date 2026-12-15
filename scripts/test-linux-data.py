@@ -64,7 +64,7 @@ SUITES = {
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (51, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
-    "operator-channel": (63, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
+    "operator-channel": (65, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (20, "G1_BUYER_PURCHASE_WINDOW_DATA"),
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
@@ -158,6 +158,8 @@ REQUIRED = {
         "operator-withholds-unsupported-or-contradictory-service-failure-details",
         "operator-repeat-after-100-debits-checks-the-reply-budget-before-history",
         "operator-repeat-submit-uses-history-with-the-new-command-id",
+        "operator-repeat-submitService-matches-stopped-history-after-100-requests",
+        "operator-repeat-replayService-matches-stopped-history-after-100-requests",
         "operator-repeat-refuses-a-missing-or-aliased-history-method",
         "operator-repeat-rejects-changed-original-before-client-entry",
         "operator-repeat-checks-the-current-header-before-reading-history",
