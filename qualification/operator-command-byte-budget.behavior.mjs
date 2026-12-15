@@ -7,12 +7,14 @@ import { purchasedGrantHandoffFixture } from './purchased-grant-handoff.fixture.
 import { providerHistory } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { firstServiceRecoveryProfile, recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
 import { canonicalJson } from '../src/canonical.js';
-import { prepareApiCreditStoppedServiceRecoveryInputs as stoppedHistory } from '../src/api-credit-prepare-service-recovery.js';
+import { prepareApiCreditRefusedServiceRecoveryInputs as refusedHistory,
+ prepareApiCreditStoppedServiceRecoveryInputs as stoppedHistory } from '../src/api-credit-prepare-service-recovery.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand } from '../src/api-credit-service-command.js';
 import { readApiCreditOperatorByteFloors, decodeNonDpApiCreditOperatorBootstrap, captureApiCreditFundingFrameByteFloor, captureApiCreditOperatorCommandByteFloor as floor, decodeApiCreditOperatorBootstrap as decode } from '../src/api-credit-operator-bootstrap.js';
 import { captureBuyerOriginalFundingCommandLimits as legacyLimits, encodeBuyerApiCreditCommand as encode,
  encodeBuyerApiCreditCommandResult as reply } from '../src/buyer-original-funding-command.js';
-import { createBuyerApiCreditFundingCommandSession as session } from '../src/buyer-original-funding-command-session.js';
+import { createBuyerApiCreditFundingCommandSession as session,
+ matchesBuyerApiCreditServiceRefusal } from '../src/buyer-original-funding-command-session.js';
 import { createBuyerApiCreditCommandLineChannel as channel } from '../src/buyer-command-line-channel.js';
 
 // Actual bootstrap/coordinator, codecs, channel/session, product and reference
@@ -464,7 +466,7 @@ async function serviceBoundary({ issued = true, nonDp = false, maxOutputBytes = 
    }
    commands.push({ version: 1, id: 'replay', operation: repeatOperation, input: repeated },
     { version: 1, id: 'end', operation: 'close', input: {} });
-   if (checkRepeat) serviceCommands = commands.slice(1, -1);
+   serviceCommands = commands.slice(1, -1);
    h.input.write(commands.map(c => encode(c, selection.limits.maxLineBytes)).join(''));
   });
   const view = owner.inspect(), last = owner.retainedResult();
@@ -474,6 +476,31 @@ async function serviceBoundary({ issued = true, nonDp = false, maxOutputBytes = 
   const sizes = h.replies.map(v => Buffer.byteLength(canonicalJson(v)) + 1);
   assert.equal(Object.hasOwn(outcome, 'serviceUncertainty'), false);
   assert.equal(submissions, spent);
+  if (view.held) {
+   const profile = firstServiceRecoveryProfile(h.handoff(), serviceCommands[0].input);
+   const lines = commands => commands.map(c => encode(c, selection.limits.maxLineBytes)).join('');
+   const replies = h.replies.slice(5).map(row => canonicalJson(row) + '\n').join('');
+   const prefix = serviceCommands.slice(0, spent + 1);
+   const select = (commands, retained = last) => refusedHistory(profile, lines(commands), replies, retained);
+   const refusal = { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' };
+   if (spent === 99) {
+    const result = select(prefix);
+    assert.deepEqual(result.refusedCommand, {
+     operation: 'submitService', serviceCommandNumber: 100, dispatchStarted: false, authority: 'NONE',
+    });
+    const previous = stoppedHistory(profile, lines(prefix.slice(0, -1)), replies);
+    assert.equal(result.recordedHistoryText, previous.recordedHistoryText);
+    assert.equal(result.serviceSelectionText, previous.serviceSelectionText);
+    assert.equal(JSON.parse(result.recordedHistoryText).requests.length, 99);
+    assert.throws(() => select(prefix, F({ ...last })), refusal);
+    assert.throws(() => select([...prefix.slice(0, -1), { ...prefix.at(-1), id: 'different' }]), refusal);
+    assert.throws(() => select(serviceCommands), refusal);
+   } else {
+    // A replay or repeated submit is a history read, never a refused new original.
+    assert.equal(matchesBuyerApiCreditServiceRefusal(last, canonicalJson(h.handoff()), lines(prefix), replies), false);
+    assert.throws(() => select(prefix), refusal);
+   }
+  }
   if (checkRepeat) {
    checkStoppedHistory(h, serviceCommands, view.admittedOperations - 4, checkRepeat === 'changed');
    assert.equal(lookups, checkRepeat === 'changed' ? 0 : 1);
@@ -746,12 +773,14 @@ const hook = registerHooks({
   return next(name, context);
  },
 });
-let pacedSession;
+let pacedSession, matchesPacedRefusal;
 try {
- ({ createBuyerApiCreditFundingCommandSession: pacedSession } = await import(sessionUrl.href));
+ ({ createBuyerApiCreditFundingCommandSession: pacedSession,
+  matchesBuyerApiCreditServiceRefusal: matchesPacedRefusal } = await import(sessionUrl.href));
 } finally { hook.deregister(); }
 
 async function serviceWindow(mode) {
+ const early = ['early', 'other-grant', 'uncertain-close'].includes(mode);
  // The pre-existing row occupies one of the 100 distinct custody slots.
  const distinct = mode === 'cached' ? 99 : 100;
  const starts = [], alarms = [], cancelled = [];
@@ -763,17 +792,21 @@ async function serviceWindow(mode) {
  const h = r.h, selection = boundarySelection(operators.publicData(), true);
  const limits = mode === 'generic' ? {} : selection.limits;
  try {
-  const owner = h.owner = pacedSession({ client: r.root, limits,
+  const client = mode === 'uncertain-close' ? F({ ...r.root, close: F(async () => {
+   await r.root.close();
+   throw Error('declared missing client close receipt');
+  }) }) : r.root;
+  const owner = h.owner = pacedSession({ client, limits,
    channel: channel({ input: h.input, output: h.output, limits }) });
   clock.now = 0;
-  let late;
+  let late, serviceLines;
   clock.arm = (resume, ms) => {
    alarms.push([starts.length, h.replies.length, ms]);
    if (mode === 'stop') {
     late = resume;
     queueMicrotask(() => { owner.close().catch(() => {}); });
    } else {
-    clock.now += mode === 'early' ? ms - 1.5 : ms;
+    clock.now += early ? ms - 1.5 : ms;
     queueMicrotask(resume);
    }
    return resume;
@@ -790,7 +823,7 @@ async function serviceWindow(mode) {
    };
    const lines = [];
    const send = (id, i, operation = 'submitService') => lines.push(encode({ version: 1, id, operation,
-    input: r.request('item.' + i) }));
+    input: r.request('item.' + i, i === 65 && mode === 'other-grant' ? { grantId: 'grant_' + 'f'.repeat(64) } : {}) }));
    for (let i = 1; i <= distinct; i++) {
     if (i === 64 && mode === 'cached') {
      const prior = r.request('item.0');
@@ -804,10 +837,11 @@ async function serviceWindow(mode) {
     }
    }
    send('replay', 1, 'replayService');
+   serviceLines = lines;
    lines.push(encode({ version: 1, id: 'end', operation: 'close', input: {} }));
    h.input.write(lines.join(''));
   });
-  const stopped = ['stop', 'early', 'backwards', 'invalid'].includes(mode);
+  const stopped = early || ['stop', 'backwards', 'invalid'].includes(mode);
   const spent = stopped ? 64 : distinct;
   const view = owner.inspect();
   if (mode === 'stop') {
@@ -828,6 +862,16 @@ async function serviceWindow(mode) {
    assert.deepEqual([view.commands, view.admittedOperations, h.replies.length], [70, 70, 70]);
    assert.equal(owner.retainedResult().id, 'history');
    assert.equal(view.held, mode !== 'stop');
+   // Two repeats follow the first 64 submissions. Include the decoded
+   // 65th original in the evidence only when the session refused it.
+   const replies = h.replies.slice(4).map(row => canonicalJson(row) + '\n').join('');
+   const matches = n => matchesPacedRefusal(owner.retainedResult(), canonicalJson(h.handoff()),
+    serviceLines.slice(0, n).join(''), replies);
+   assert.equal(matches(67), ['early', 'backwards', 'invalid'].includes(mode));
+   if (mode === 'uncertain-close') assert.equal(view.clientClose, 'UNKNOWN');
+   if (mode === 'other-grant') assert.notEqual(JSON.parse(serviceLines[66]).input.grantId, h.grant.grantId);
+   assert.equal(matches(66), false);
+   assert.equal(matches(68), false);
   } else {
    assert.equal(result.status, 'CLOSED');
    assert.equal(h.replies.at(-1).result.replayed, true);
@@ -853,6 +897,12 @@ check('operator-window-close-cancels-before-command-admission', async () => {
 });
 check('operator-window-refuses-an-early-alarm-without-submission', async () => {
  assert.deepEqual(await serviceWindow('early'), [[64, 70, 1001]]);
+});
+check('operator-window-does-not-attach-a-foreign-grant-to-the-prefix', async () => {
+ assert.deepEqual(await serviceWindow('other-grant'), [[64, 70, 1001]]);
+});
+check('operator-window-requires-confirmed-close-for-the-refused-prefix', async () => {
+ assert.deepEqual(await serviceWindow('uncertain-close'), [[64, 70, 1001]]);
 });
 check('operator-window-refuses-a-clock-regression-before-submission', async () => {
  assert.deepEqual(await serviceWindow('backwards'), []);
