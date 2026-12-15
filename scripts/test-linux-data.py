@@ -44,7 +44,7 @@ RECOVERY = {
     DEMO_SOURCE: 9,
     ISSUED_PROJECT: 3,
     "test/issued-x402-bridge.test.mjs": 4,
-    "test/issued-provider-ledger-admission.test.mjs": 21,
+    "test/issued-provider-ledger-admission.test.mjs": 27,
     "qualification/service-credit-execution-contract.cases.mjs": 38,
     "test/service-credit-execution-recovery.test.mjs": 26,
     "test/service-credit-execution-preparation-transaction.test.mjs": 9,
@@ -53,7 +53,7 @@ RECOVERY = {
     "test/buyer-command-outcome.test.mjs": 26,
     "test/service-credit-execution-preparation-owner.test.mjs": 18,
     "test/funding-spv-commitment-expectations.test.js": 71,
-    "test/durable-integration-reporter.test.mjs": 7,
+    "test/durable-integration-reporter.test.mjs": 8,
 }
 SUITES = {
     "acceptance": (65, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
