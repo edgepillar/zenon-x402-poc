@@ -48,7 +48,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer response provenance | 100 |
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 132 |
 | Signer history | 39 |
-| Provider | 54 |
+| Provider | 57 |
 | Service negatives | 36 |
 | Buyer command channel | 67 |
 | Buyer purchase expiry | 23 |
