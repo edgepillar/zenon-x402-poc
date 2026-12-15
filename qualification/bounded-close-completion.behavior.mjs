@@ -57,10 +57,11 @@ await selected('budget and constructor arity reject without coercion or object h
   assert.equal(CLOSE(1).inspect().budgetMs, 1); assert.equal(CLOSE(1000).inspect().budgetMs, 1000);
   assert.equal(totals.hooks, 0);
 });
-await selected('public methods and reserved prehandled Promise are frozen exact source surfaces', () => {
+await selected('public methods are frozen and the completion Promise accepts runtime metadata', () => {
   const c = CLOSE(1000);
   assert.deepEqual(Reflect.ownKeys(c), ['promise', 'start', 'complete', 'inspect']);
-  for (const value of [c, c.promise, c.start, c.complete, c.inspect, c.inspect()]) assert.equal(Object.isFrozen(value), true);
+  assert.equal(Object.isExtensible(c.promise), true);
+  for (const value of [c, c.start, c.complete, c.inspect, c.inspect()]) assert.equal(Object.isFrozen(value), true);
   const ctor = Object.getOwnPropertyDescriptor(c.promise, 'constructor');
   assert.equal(ctor.value, Promise); assert.equal(ctor.enumerable, false);
   assert.equal(ctor.writable, false); assert.equal(ctor.configurable, false);

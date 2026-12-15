@@ -342,7 +342,10 @@ alone would still pass the same JSON values to the store.
 python3 -I -S -B scripts/test-linux-data.py --recovery-contracts
 ```
 
-The 27 suites run separately so their memory hooks cannot affect each
+The ledger DATA suite uses Node's async-hooks implementation of async local storage
+so the buyer session encounters runtime metadata on its promises during recovery.
+
+The 28 suites run separately so their memory hooks cannot affect each
 other. Each process can read its test and reporter. The [demo source
 suite](../test/service-credit-demo-source.test.js) and the [issued POST
 project checks](../test/issued-x402-project.test.mjs) also read the import
@@ -354,6 +357,7 @@ needed for the offline checks.
 
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
+| Close completion with runtime tracing | 1 | 1 |
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 134 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |

@@ -87,7 +87,8 @@ function pending() {
   const promise = new NativePromise((yes, no) => { resolve = yes; reject = no; });
   put(promise, 'constructor', NativePromise, false);
   APPLY(THEN, promise, [discard, discard]);
-  return record({ promise: F(promise), resolve, reject });
+  // Node can attach tracing metadata after construction. The constructor is already fixed.
+  return record({ promise, resolve, reject });
 }
 function invariant() {
   return INITIAL_OBJECT_THEN === undefined && DESC(OBJECT, 'then') === undefined

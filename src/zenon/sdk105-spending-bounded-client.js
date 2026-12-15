@@ -19,7 +19,8 @@ function own(value, name) {
 }
 function safePromise(value) {
   if (PP.then !== THEN || !types.isPromise(value) || types.isProxy(value) || Object.getPrototypeOf(value) !== PP) return false;
-  if (Reflect.ownKeys(value).some(k => k !== 'constructor')) return false;
+  // Node attaches symbol metadata to traced promises. Only named overrides affect this await.
+  if (Object.getOwnPropertyNames(value).some(k => k !== 'constructor')) return false;
   const d = Object.getOwnPropertyDescriptor(value, 'constructor');
   return d === undefined || Object.hasOwn(d, 'value') && d.value === NP;
 }

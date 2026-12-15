@@ -484,14 +484,10 @@ test('the recorded-result application replays the first of 100 V6 requests witho
   } finally {
     const stop = root.close();
     const child = reader.close();
-    // node:test may attach async tracking symbols to the child's promise.
-    // Keep the strict wrapper contract and verify the child's own close.
-    const tracking = Object.getOwnPropertySymbols(Promise.resolve());
-    assert.deepEqual(Reflect.ownKeys(child), tracking);
-    if (tracking.length) await assert.rejects(stop, { code: 'CLOSE_UNKNOWN' });
-    else await stop;
+    // Completion requires the child's actual close, including under node:test tracing.
+    await stop;
     await child;
-    assert.equal(root.inspect().recordedServiceResults.held, tracking.length > 0);
+    assert.equal(root.inspect().recordedServiceResults.held, false);
     assert.equal(reader.snapshot().resource.storeCloseAttempts, 1);
     assert.equal(reader.snapshot().resource.storeCloseOutcome, 'RETURNED');
   }

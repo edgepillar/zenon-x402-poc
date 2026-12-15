@@ -21,7 +21,7 @@ function data(v, key) {
 function fields(v, keys) { const out = {}; for (const key of keys) out[key] = data(v, key); if (Reflect.ownKeys(v).length !== keys.length) fail(); return out; }
 function observe(value, yes, no) {
   if (!invariant() || !types.isPromise(value) || types.isProxy(value) || Object.getPrototypeOf(value) !== PP
-      || Reflect.ownKeys(value).some(k => k !== 'constructor')) fail();
+      || Object.getOwnPropertyNames(value).some(k => k !== 'constructor')) fail();
   const ctor = D(value, 'constructor'); if (ctor && (!OWN(ctor, 'value') || ctor.value !== NP)) fail();
   const branch = A(THEN, value, [yes, no]); A(THEN, branch, [() => {}, () => {}]);
 }
