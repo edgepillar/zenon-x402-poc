@@ -62,10 +62,13 @@ check('result-commitment-fixed-vector-matches-the-v1-store-byte-contract',async(
  const out=project(execution(caches(r.observation(),c),{resultCommitment:expected}),r.manifest());
  assert.equal(out.cachedResult.resultCode,'fixed.vector');assert.equal(out.responseJson,null);assert.equal(out.currentAuthority,'NOT_ESTABLISHED');
 });
-check('result-commitment-unknown-history-does-not-consume-a-late-commitment',async()=>{
+check('result-commitment-unknown-history-rejects-accessor-without-getter-entry',async()=>{
  const r=await fixture({backendStatus:'OUTCOME_UNKNOWN'}),v=r.observation();let getters=0;const e={...v.backend.execution};
  Object.defineProperty(e,'resultCommitment',{enumerable:true,get(){getters++;throw Error('unselected');}});
- const out=project(F({...v,backend:F({...v.backend,execution:F(e)})}),r.manifest());
+ const manifest = r.manifest();
+ assert.throws(() => project(F({ ...v, backend: F({ ...v.backend, execution: F(e) }) }), manifest),
+  /API_CREDIT_RECORDED_RESULT_INSPECTION/);
+ const out = project(v, manifest);
  assert.equal(out.resultAvailable,false);assert.equal(out.cachedResult,null);assert.equal(out.responseJson,null);assert.equal(getters,0);
 });
 check('result-commitment-absent-local-response-still-needs-the-original-commitment',async()=>{

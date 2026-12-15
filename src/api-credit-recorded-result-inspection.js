@@ -63,26 +63,44 @@ function verifyProviderObservation(backend, status, original) {
   } catch { fail(); }
   if (digest !== data(request, 'requestDigest')) fail();
 
-  // The reader also uses this fallback for legacy requests without an
-  // execution and results outside the supported response format.
-  if (status === 'RECONCILIATION_REQUIRED') return;
+  // Legacy requests can lack an execution. Every execution that is
+  // present must belong to this original, even when no result is returned.
+  if (execution === null) {
+    if (status !== 'RECONCILIATION_REQUIRED') fail();
+    return;
+  }
+  const executedRequest = data(execution, 'request');
+  for (const name of REQUEST) if (data(executedRequest, name) !== expected[name]) fail();
+  if (data(executedRequest, 'requestDigest') !== digest
+      || data(executedRequest, 'costUnits') !== data(request, 'costUnits')) fail();
+
+  const terminal = data(execution, 'terminalClassification'), fence = data(execution, 'fencePhase');
+  const state = data(request, 'state'), result = data(request, 'cachedResult');
+  const commitment = data(execution, 'resultCommitment');
+  const reason = data(execution, 'terminalReason'), uncertainty = data(execution, 'uncertaintyReason');
   if (status === 'OUTCOME_UNKNOWN' || status === 'NOT_INVOKED') {
     const released = status === 'NOT_INVOKED';
-    if (data(execution, 'terminalClassification') !== status
-        || data(request, 'state') !== (released ? 'FAILED_RELEASED' : 'OUTCOME_UNKNOWN')
-        || data(execution, 'fencePhase') !== (released ? 'PREPARED' : 'MAY_HAVE_STARTED')
-        || data(request, 'cachedResult') !== null) fail();
+    const explanation = released ? reason : uncertainty;
+    if (terminal !== status || state !== (released ? 'FAILED_RELEASED' : 'OUTCOME_UNKNOWN')
+        || fence !== (released ? 'PREPARED' : 'MAY_HAVE_STARTED')
+        || typeof explanation !== 'string' || explanation.length === 0 || (released ? uncertainty : reason) !== null
+        || result !== null || commitment !== null) fail();
     return;
   }
 
-  // Only a successful read selects the execution request and result.
-  if (data(request, 'state') !== 'SUCCEEDED' || data(execution, 'terminalClassification') !== 'SUCCEEDED'
-      || data(execution, 'fencePhase') !== 'MAY_HAVE_STARTED'
-      || data(execution, 'terminalReason') !== null || data(execution, 'uncertaintyReason') !== null) fail();
-  const executedRequest = data(execution, 'request');
-  for (const name of REQUEST) if (data(executedRequest, name) !== expected[name]) fail();
-  for (const name of ['requestDigest', 'costUnits']) {
-    if (data(executedRequest, name) !== data(request, name)) fail();
+  if (reason !== null || uncertainty !== null) fail();
+  if (status === 'RECONCILIATION_REQUIRED' && terminal === 'NONE') {
+    if (state !== 'EXECUTING' || (fence !== 'PREPARED' && fence !== 'MAY_HAVE_STARTED')
+        || result !== null || commitment !== null) fail();
+    return;
+  }
+  if (state !== 'SUCCEEDED' || terminal !== 'SUCCEEDED' || fence !== 'MAY_HAVE_STARTED') fail();
+  // A completed request outside the supported HTTP format is still
+  // committed. Check its binding without exposing its response.
+  if (status === 'RECONCILIATION_REQUIRED') {
+    let expectedCommitment;
+    try { expectedCommitment = commitServiceCreditExecutionResult(record(result)); } catch { fail(); }
+    if (commitment !== expectedCommitment) fail();
   }
 }
 function localResponse(local,key,cached){

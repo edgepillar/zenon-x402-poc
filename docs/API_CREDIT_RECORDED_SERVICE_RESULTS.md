@@ -107,14 +107,24 @@ refusal before lookup from a completed lookup. A refusal has no ledger
 revision, request or execution. A `NOT_RECORDED` lookup has a revision
 but no request or execution. It occupies its own position in a batch.
 
-For `OUTCOME_UNKNOWN`, `NOT_INVOKED` and `RECONCILIATION_REQUIRED`, the
-inspector compares the provider request with the retained original and
-recomputes its digest from the recorded offer and cost. An unknown outcome
-requires a matching execution that may have started. A non-invocation
-requires a prepared execution and a released request. A legacy request
-without an execution can still require reconciliation. None of these
-observations releases a response body or authorizes a retry. A missing
-revision or a different original invalidates the entire batch.
+For every recorded provider request, the inspector recomputes the digest
+from the retained original, recorded offer and cost. When an execution
+exists, its eight request fields, digest and charge must match. Even two
+requests under the same grant cannot exchange execution records. A
+mismatch withholds the entire batch, including earlier successful results.
+
+- `OUTCOME_UNKNOWN` requires a request with an uncertain outcome and an
+  execution that may have started. `NOT_INVOKED` requires a released
+  request and an execution that stayed prepared. Neither can carry a
+  committed result.
+- `RECONCILIATION_REQUIRED` allows a legacy request without an execution.
+  A pending execution must match an executing request with no cached
+  result. For a completed execution outside the supported HTTP format,
+  the stored result must still match the execution commitment.
+
+These statuses grant no authority to retry and expose no response body.
+The provider store remains responsible for validating execution IDs,
+generations and reason codes.
 
 The read-only V6 inspector compares the pending dispatch keys twice at
 opening and checks the selected key against the linked original, intent
