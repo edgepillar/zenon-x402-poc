@@ -109,9 +109,9 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
  s.h=h;s.profile=profile;s.base=wrapDeclaredApplication?wrapDeclaredApplication(s,h.root):h.root;s.profileFixture=profileFixture;s.selection=selected;
  s.bind=()=>bindSdk105ApiCreditProductLifecycleWithRecordedResults(s.base,profile,s.readState);
  h.root=s.bind();s.root=h.root;
- s.request=(id='request.1',changes={})=>{
+ s.request=(id='request.1',changes={},publicKey='DECLARED_PUBLIC_BYTES')=>{
   const request={modelVersion:1,grantId:h.grant.grantId,requestId:id,method:'POST',routeId:'service-credit.execute.v1',canonicalBodyDigest:EMPTY,selectedContentType:'application/json',maxCostUnits:1,...changes};
-  const proof={grantId:request.grantId,maxCostUnits:request.maxCostUnits,proofVersion:1,publicKey:'DECLARED_PUBLIC_BYTES',requestId:request.requestId,signature:'DECLARED_INVALID_SIGNATURE_BYTES'};
+  const proof={grantId:request.grantId,maxCostUnits:request.maxCostUnits,proofVersion:1,publicKey,requestId:request.requestId,signature:'DECLARED_INVALID_SIGNATURE_BYTES'};
   return{grantId:request.grantId,requestId:request.requestId,originalRequestJson:JSON.stringify(request),originalBodyBase64:'',
    serviceResourceUrl:new URL(h.f.resourceUrl).origin+'/service-credit/v1/execute',authorizationHeader:'ServiceCredit '+Buffer.from(JSON.stringify(proof)).toString('base64url')};
  };

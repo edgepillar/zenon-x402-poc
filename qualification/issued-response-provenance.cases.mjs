@@ -237,6 +237,70 @@ export function checkIssuedResponses(check) {
     } finally { await r.cleanup(); }
   });
 
+  check('live-input-exact-replay-at-full-capacity-across-readers', async () => {
+    const r = fixture(row => code(Number(row.requestId)));
+    try {
+      await r.start();
+      const original = r.request('1'), first = await r.root.submitOriginal(original);
+      for (let i = 2; i <= 100; i++) await r.root.submitOriginal(r.request(String(i)));
+      const view = r.bind(), state = r.h.model.exportState(), spending = r.h.raw();
+      const other = r.request('1', {}, 'OTHER_DECLARED_PUBLIC_BYTES');
+      for (const buyer of [r.root, view]) {
+        await assert.rejects(buyer.submitOriginal(other), { code: 'ORIGINAL_CONFLICT' });
+        await assert.rejects(buyer.replayOriginal(other), { code: 'ORIGINAL_CONFLICT' });
+        assert.equal(buyer.inspect().recordedServiceResults.held, false);
+      }
+      assert.equal(view.inspect().recordedServiceResults.recordedResults, 0);
+      assert.deepEqual(await view.replayOriginal(original), { ...first, replayed: true, newDispatchRequested: false });
+      assert.deepEqual([r.reads, r.starts, r.reserves, r.completes], [205, 100, 100, 100]);
+      assert.deepEqual(r.h.model.exportState(), state);
+      assert.equal(r.h.raw(), spending);
+    } finally { await r.cleanup(); }
+  });
+
+  check('live-input-first-conflict-does-not-select-a-header-for-stored-history', async () => {
+    const r = fixture(() => code(2), { nonDp: false });
+    try {
+      await r.start();
+      const original = r.request('one'), hash = r.h.packet.expectedPins.binding.paymentHash;
+      r.records.set('one', r.recordForPayment(original, hash, {}, code(1)));
+      await assert.rejects(r.root.submitOriginal(r.request('one', { maxCostUnits: 2 })), { code: 'ORIGINAL_CONFLICT' });
+      const reader = r.bind();
+      assert.equal((await reader.replayOriginal(original)).resultCode, code(1));
+      await assert.rejects(r.root.replayOriginal(r.request('one', {}, 'OTHER_DECLARED_PUBLIC_BYTES')),
+        { code: 'ORIGINAL_CONFLICT' });
+      assert.equal((await r.root.submitOriginal(original)).replayed, true);
+      assert.deepEqual([r.reads, r.starts, r.submissions], [4, 0, 0]);
+    } finally { await r.cleanup(); }
+  });
+
+  check('live-input-missing-history-takes-priority-over-caller-conflict', async () => {
+    const r = fixture(() => code(1));
+    try {
+      await r.start();
+      await r.root.submitOriginal(r.request('one'));
+      r.onRead = () => null;
+      await assert.rejects(r.bind().replayOriginal(r.request('one', {}, 'OTHER_DECLARED_PUBLIC_BYTES')),
+        { code: 'UNKNOWN' });
+      assert.equal(r.root.inspect().held, true);
+      assert.deepEqual([r.reads, r.starts, r.completes], [3, 1, 1]);
+    } finally { await r.cleanup(); }
+  });
+
+  check('live-input-captures-the-submitted-value-before-caller-mutation', async () => {
+    const r = fixture(() => 'api.completed', { issued: false });
+    try {
+      await r.start();
+      const input = r.request('one'), original = { ...input };
+      const pending = r.root.submitOriginal(input);
+      input.authorizationHeader = r.request('one', {}, 'OTHER_DECLARED_PUBLIC_BYTES').authorizationHeader;
+      assert.equal((await pending).replayed, false);
+      await assert.rejects(r.bind().submitOriginal(input), { code: 'ORIGINAL_CONFLICT' });
+      assert.equal((await r.root.replayOriginal(original)).replayed, true);
+      assert.deepEqual([r.reads, r.starts, r.completes], [4, 1, 1]);
+    } finally { await r.cleanup(); }
+  });
+
   check('issued-response-first-missing-row-after-rebind-cannot-start-again', async () => {
     const r = fixture(() => code(1));
     try {
