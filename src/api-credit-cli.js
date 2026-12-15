@@ -16,7 +16,7 @@ const HELP = 'API credit operator source candidate (native acceptance is OPEN).\
   + 'History only: node src/api-credit-cli.js --inspect-fd 3 --output-fd 6 --bootstrap-ms 1000\n'
   + 'Inspect input: one canonical recovery envelope and its existing service proof, then EOF.\n'
   + 'Recorded result: node src/api-credit-cli.js --recorded-result-fd 3 --output-fd 6 --bootstrap-ms 1000\n'
-  + 'Same original/proof envelope; returns bounded cache DATA without dispatch authority.\n'
+  + 'V1 uses the original and proof. V2 also requires the exact unanswered request under grant quarantine. Neither permits dispatch.\n'
   + 'Recorded history: node src/api-credit-cli.js --recorded-history-fd 3 --output-fd 6 --bootstrap-ms 60000\n'
   + 'One grant and 1 to 100 original IDs with existing proofs. Returns one ordered array after both stores close.\n'
   + 'Funding or quarantine history: node src/api-credit-cli.js --funding-inspect-fd 3 --output-fd 6 --bootstrap-ms 1000\n'

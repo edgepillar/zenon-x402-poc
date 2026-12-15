@@ -6,15 +6,19 @@ import { consumeApiCreditFundingInspectionProfile as consume, decodeApiCreditFun
   decodeApiCreditPayerInspectionProfile as decode } from '../src/api-credit-funding-inspection-profile.js';
 import { captureApiCreditFundingInspectionOutput as captureFunding, runApiCreditQuarantinedRequestInspection as inspectHeld }
   from '../src/api-credit-funding-inspection-owner.js';
-import { runApiCreditFundingInspectionCoordinator as coordinate } from '../src/api-credit-recovery-inspection-coordinator.js';
+import { runApiCreditFundingInspectionCoordinator as coordinate,
+  runApiCreditRecordedResultInspectionCoordinator as coordinateResult } from '../src/api-credit-recovery-inspection-coordinator.js';
 import { canonicalJson } from '../src/canonical.js';
 import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStoppedServiceRecoveryInputs as stopped,
   prepareApiCreditInterruptedServiceRecoveryInputs as prepareInterrupted,
-  prepareApiCreditQuarantinedRequestInspection as quarantine } from '../src/api-credit-prepare-service-recovery.js';
-import { decodeApiCreditRecordedHistoryProfile } from '../src/api-credit-recovery-inspection-profile.js';
+  prepareApiCreditQuarantinedRequestInspection as quarantine,
+  prepareApiCreditQuarantinedResultInspection as prepareHeldResult } from '../src/api-credit-prepare-service-recovery.js';
+import { decodeApiCreditRecordedHistoryProfile, decodeApiCreditRecordedResultProfile as resultProfile,
+  decodeApiCreditRecoveryInspectionProfile as ordinary, consumeApiCreditRecoveryInspectionProfile as consumeOrdinary } from '../src/api-credit-recovery-inspection-profile.js';
 import { compareApiCreditServiceHistory, compareApiCreditIssuedHistory } from '../src/api-credit-compare-funding-history.js';
 import { createServiceCreditCustodiedBackendRecoveryCore } from '../src/service-credit-custodied-backend-recovery-core.js';
-import { runServiceCreditRecordedHistoryInspectionOwner } from '../src/service-credit-recovery-inspection-owner.js';
+import { runServiceCreditRecordedHistoryInspectionOwner,
+  runServiceCreditQuarantinedResultInspection as readHeldResult } from '../src/service-credit-recovery-inspection-owner.js';
 import { createDurableServiceCreditExecutionOwner } from '../src/service-credit-durable-execution-owner.js';
 import { Store, useDatabase } from './service-credit-ledger-memory.fixture.mjs';
 import { files, payerRecoveryFixture } from './payer-recovery.fixture.mjs';
@@ -191,6 +195,154 @@ export async function inspectQuarantinedOriginal(payer, firstProfile) {
   const attempts = trace.length;
   assert.throws(() => local(frame), /OWNER_BUSY|API_CREDIT_OWNER_HELD/);
   assert.equal(trace.length, attempts);
+  assert.deepEqual(image, before);
+}
+
+// The original proof is compared on a declared admission port. The payer and
+// provider use their real read-only store implementations over memory rows.
+export async function inspectHeldProviderReceipt({ payer, input, row, backend, codes }) {
+  const { selection: config, issued, delivered } = payer;
+  const image = files.get(config.databasePath), before = structuredClone(image), initial = row.envelope;
+  const { readOnly, trace } = await payerRecoveryFixture(config, { initialize: false });
+  files.set(config.databasePath, image);
+  const question = prepareHeldResult(input.recoveryProfile, issued, delivered);
+  assert.equal(JSON.stringify(question), '{}');
+  const { recordedResultText: text } = question, frame = JSON.parse(text);
+  const commands = issued.trimEnd().split('\n').map(line => JSON.parse(line).input);
+  const last = commands.at(-1), expected = JSON.parse(last.originalRequestJson);
+  assert.equal(commands.length, 100);
+  assert.equal(frame.authorizationHeader, last.authorizationHeader);
+  assert.notEqual(frame.authorizationHeader, commands[0].authorizationHeader);
+  assert.equal(frame.originalRequestJson, last.originalRequestJson);
+  assert.throws(() => ordinary(text));
+  assert.throws(() => resultProfile(canonicalJson({ ...frame, originalRequestJson: commands[0].originalRequestJson })));
+  const { limits } = frame.backendOptions;
+  const service = useDatabase({ row, reuse: true, busyTimeoutMs: limits.busyTimeoutMs });
+  const events = [];
+  const ports = F({
+    openPayer: F(c => {
+      assert.equal(c.payerDatabasePath, config.databasePath);
+      events.push('payer');
+      return readOnly(config);
+    }),
+    readCheckpoint: F((store, pins) => { events.push('checkpoint'); return store.getOriginalPaymentCheckpoint(pins); }),
+    readCustody: F((store, key) => { events.push('custody'); return store.loadWithOriginalRecoverySnapshotV6(key).snapshot; }),
+    closePayer: F(store => { events.push('payer close'); store.close(); assert.equal(store.inspectFundingOriginalLifecycle().databaseOpen, false); }),
+    openBackend: F(c => {
+      assert.equal(c.backendDatabasePath, backend.databasePath);
+      events.push('provider');
+      return Store.openExistingReadOnly({ ...backend, ...limits, now: forbidden, deriveCost: forbidden });
+    }),
+    readExactOriginal: F((store, envelope, request) => {
+      events.push('proof');
+      assert.deepEqual(request, expected);
+      assert.equal(envelope.method, 'POST');
+      assert.equal(envelope.url, '/service-credit/v1/execute');
+      if (envelope.rawHeaders[1] !== last.authorizationHeader) return F({ status: 'UNAUTHORIZED' });
+      events.push('lookup');
+      const { revision, request: originalRequest, execution } = store.getOriginalRequestExecutionSnapshot(request);
+      return F({ status: 'CACHED_SUCCESS', revision, originalRequest, execution, cachedResult: originalRequest.cachedResult,
+        executionAuthorized: false, paymentAuthorized: false, signingAuthorized: false, deliveryStatus: 'NOT_ESTABLISHED' });
+    }),
+    readFunding: F((store, grant, payment) => { events.push('funding'); return store.getStoppedFundingSnapshot(grant, payment); }),
+    closeBackend: F(store => { events.push('provider close'); store.close(); }),
+  });
+  const run = (selection = text, overrides = {}) => {
+    events.length = 0;
+    const token = resultProfile(selection);
+    assert.throws(() => consumeOrdinary(token));
+    try { return readHeldResult(token, F({ ...ports, ...overrides }), F(() => {})); }
+    finally { token.release(); }
+  };
+  const result = run();
+  assert.deepEqual(events, ['payer', 'checkpoint', 'custody', 'provider', 'proof', 'lookup', 'funding',
+    'checkpoint', 'custody', 'provider close', 'payer close']);
+  assert.deepEqual(trace.filter(Array.isArray), [['open', config.databasePath, true]]);
+  assert.equal(result.cachedResult.resultCode, codes.get(last.requestId));
+  assert.equal(result.recordedResultInspectionVersion, 2);
+  assert.equal(result.selectionDigest, createHash('sha256').update(text).digest('hex'));
+  assert.equal(result.custodyStatus, 'CUSTODY_OUTCOME_UNKNOWN');
+  assert.equal(result.source, 'BACKEND_CACHE');
+  assert.equal(result.responseJson, null);
+  assert.equal(result.status, 'CLIENT_RECONCILIATION_REQUIRED');
+  assert.equal(result.authority, 'NONE');
+  assert.equal(result.spendingReservation, 'UNCHANGED');
+  assert.equal(result.deliveryConfirmed, false);
+  assert.equal(result.snapshotAtomicAcrossStores, false);
+  assert.equal(result.mayDispatchService, false);
+  assert.equal(result.mayStartPayment, false);
+  assert.equal(result.maySignPayment, false);
+  assert.equal(result.serviceDelivery, 'NOT_ESTABLISHED');
+  assert.throws(() => prepareHeldResult(input.recoveryProfile, issued, delivered.slice(0, -1)));
+  assert.throws(() => prepareHeldResult(input.recoveryProfile, issued + issued.split('\n')[0] + '\n', delivered));
+  assert.throws(() => run(canonicalJson({ ...frame, authorizationHeader: commands[0].authorizationHeader })));
+  assert.ok(events.includes('proof') && !events.includes('lookup') && !events.includes('funding'));
+  const different = JSON.stringify({ ...expected, maxCostUnits: expected.maxCostUnits + 1 });
+  assert.throws(() => run(canonicalJson({ ...frame, originalRequestJson: different })));
+  assert.deepEqual(events, ['payer', 'checkpoint', 'custody', 'payer close']);
+  files.set(config.databasePath, payer.cut);
+  assert.throws(() => run());
+  assert.ok(!events.includes('provider'));
+  files.set(config.databasePath, image);
+  for (const change of [
+    { readExactOriginal: F((...args) => F({ ...ports.readExactOriginal(...args), cachedResult: null })) },
+    { readFunding: F((...args) => F({ ...ports.readFunding(...args), revision: 302 })) },
+    { readFunding: F((store, grant) => ports.readFunding(store, grant, 'a'.repeat(64))) },
+    { readCheckpoint: F((...args) => F({ ...ports.readCheckpoint(...args), version: 0 })) },
+  ]) {
+    assert.throws(() => run(text, change));
+    assert.equal(events.at(-1), 'payer close');
+  }
+  // Mutate only a separate image between the two stopped payer reads.
+  const stale = structuredClone(image);
+  files.set(config.databasePath, stale);
+  assert.throws(() => run(text, { readFunding: F((...args) => {
+    const saved = ports.readFunding(...args);
+    stale.meta.owner_epoch++;
+    return saved;
+  }) }));
+  assert.deepEqual(events.slice(-3), ['checkpoint', 'provider close', 'payer close']);
+  files.set(config.databasePath, image);
+
+  for (const change of [null, { selectionDigest: '0'.repeat(64) }, { custodyStatus: 'CLEARED' },
+    { mayDispatchService: true }, { responseJson: '{}' }, { requestId: 'foreign' }, { recordedResultInspectionVersion: 1 },
+    'provider-close', 'payer-close']) {
+    let closed = false;
+    const lines = [];
+    events.length = 0;
+    const lifecycle = F({
+      readProfile: F(async () => text),
+      inspectOriginal: F(async (token, guard) => {
+        const closeFailure = stop => F(store => { stop(store); throw Error('unconfirmed close'); });
+        const selected = change === 'provider-close' ? F({ ...ports, closeBackend: closeFailure(ports.closeBackend) })
+          : change === 'payer-close' ? F({ ...ports, closePayer: closeFailure(ports.closePayer) }) : ports;
+        const value = readHeldResult(token, selected, guard);
+        assert.throws(() => readHeldResult(token, selected, guard));
+        return change === null ? value : F({ ...value, ...change });
+      }),
+      writeResult: F(async line => { assert.deepEqual(events.slice(-2), ['provider close', 'payer close']); lines.push(line); }),
+      close: F(async () => { closed = true; }),
+      inspect: F(() => F({ lifecycle: closed ? 'CLOSED' : 'OPEN', held: false, reading: false, writing: false })),
+      clock: F(() => 0n), armTimer: F(() => ({})), cancelTimer: F(() => {}),
+    });
+    const receipt = await coordinateResult({ arguments: { mode: 'RECORDED_RESULT', recordedResultFd: 3,
+      outputFd: 6, bootstrapMs: 1000 }, ports: lifecycle });
+    assert.equal(receipt.status, change === null ? 'CLOSED' : 'CLOSE_UNKNOWN');
+    assert.deepEqual(lines, change === null ? [canonicalJson(result) + '\n'] : []);
+    assert.deepEqual(events.slice(-2), ['provider close', 'payer close']);
+  }
+  // An unjoined provider read may still own the handle. Do not race its
+  // close, but still retire the independent payer. Use no store for it.
+  for (const opaque of [Promise.resolve(null), Object.create({ get then() { throw Error(); } })]) {
+    assert.throws(() => run(text, {
+      openBackend: F(() => { events.push('provider'); return F({}); }),
+      readExactOriginal: F(() => opaque),
+      closeBackend: F(() => { events.push('unexpected close'); }),
+    }));
+    assert.deepEqual(events, ['payer', 'checkpoint', 'custody', 'provider', 'payer close']);
+  }
+  assert.equal(service.includes('update'), false);
+  assert.equal(row.envelope, initial);
   assert.deepEqual(image, before);
 }
 

@@ -1,13 +1,14 @@
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { canonicalJson } from './canonical.js';
 import { decodeB64Json, validateActiveUpfrontRequirement } from './x402-wire.js';
 import { captureBuyerOriginalRecoverySelection } from './buyer-original-recovery-client.js';
-import { snapshotOriginalServiceRequestCustodyPolicy, snapshotOriginalServiceRequestCustodyKey } from './service-credit-original-request-custody-contract.js';
+import { captureOriginalServiceRequestCustody, snapshotOriginalServiceRequestCustodyPolicy, snapshotOriginalServiceRequestCustodyKey } from './service-credit-original-request-custody-contract.js';
 
 const F = Object.freeze, DESC = Object.getOwnPropertyDescriptor, OWN = Object.hasOwn, PROFILES = new WeakMap();
-const HISTORIES = new WeakMap();
+const HISTORIES = new WeakMap(), QUARANTINED = new WeakMap();
 export const RECORDED_HISTORY_LINE_BYTES = 262144;
 function fail() { throw new TypeError('API_CREDIT_RECOVERY_PROFILE'); }
 function fields(value, names) {
@@ -45,9 +46,22 @@ function checkProof(proof) {
  * Captured secret strings are not persisted/echoed; erasure is not promised. */
 export function decodeApiCreditRecoveryInspectionProfile(text) {
   if (arguments.length !== 1) fail();
+  return decodeOriginal(text, false);
+}
+
+// Only an explicit single recorded-result request may select the held path.
+// Ordinary inspections, histories and the proof-free V2 funding query stay separate.
+export function decodeApiCreditRecordedResultProfile(text) {
+  if (arguments.length !== 1) fail();
+  return decodeOriginal(text, true);
+}
+
+function decodeOriginal(text, recorded) {
   const raw = parse(text, 65536);
-  const c = fields(raw, ['recoveryInspectionVersion', 'selection', 'payerOptions', 'backendOptions', 'requestKey', 'authorizationHeader']);
-  if (c.recoveryInspectionVersion !== 1) fail();
+  const held = recorded && raw?.recoveryInspectionVersion === 2;
+  const names = ['recoveryInspectionVersion', 'selection', 'payerOptions', 'backendOptions', 'requestKey', 'authorizationHeader'];
+  const c = fields(raw, held ? [...names, 'originalRequestJson'] : names);
+  if (c.recoveryInspectionVersion !== (held ? 2 : 1)) fail();
   const selection = captureBuyerOriginalRecoverySelection(c.selection);
   const challenge = decodeB64Json(selection.paymentRequiredHeader, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
   if (challenge.accepts.length !== 1) fail(); validateActiveUpfrontRequirement(challenge.accepts[0]);
@@ -68,10 +82,30 @@ export function decodeApiCreditRecoveryInspectionProfile(text) {
   const manifest = F({ inspectionVersion: 1, payerDatabasePath: payerPath, backendDatabasePath: backendPath, allowedRoot: root,
     fundingResourceUrl: payer.fundingResourceUrl, custodyPolicy: policy, selectedGrantId: selection.selectedGrantId,
     deadlineMs: payer.deadlineMs, requestKey: key, expectedCheckpointPins: selection.originalPayment.expectedPins, backendLimits: F(limits) });
+  if (held) {
+    const { resourceUrl, serializedCheckpoint, expectedPins } = selection.originalPayment;
+    const original = captureOriginalServiceRequestCustody({
+      originalRequestJson: c.originalRequestJson, originalBodyBase64: '', serviceResourceUrl: policy.serviceResourceUrl,
+    }, { fundingResourceUrl: resourceUrl, paymentHash: expectedPins.binding.paymentHash, network: challenge.accepts[0].network });
+    if (key.grantId !== original.grantId || key.requestId !== original.requestId) fail();
+    const selectionDigest = createHash('sha256').update(text).digest('hex');
+    const token = F({ recoveryInspectionVersion: 2, requestKey: key, selectionDigest, release: F(() => { QUARANTINED.delete(token); }) });
+    QUARANTINED.set(token, F({ manifest, original, serializedCheckpoint, selectionDigest, authorizationHeader: proof }));
+    return token;
+  }
   const state = { manifest, selection, authorizationHeader: proof, consumed: false, released: false };
   const release = F(function release() { if (arguments.length !== 0) fail(); if (state.released) return;
     state.released = true; state.manifest = null; state.selection = null; state.authorizationHeader = null; });
   const out = F({ recoveryInspectionVersion: 1, requestKey: key, release }); PROFILES.set(out, state); return out;
+}
+export function isApiCreditQuarantinedResultProfile(token) {
+  return arguments.length === 1 && QUARANTINED.has(token);
+}
+export function consumeApiCreditQuarantinedResultProfile(token) {
+  if (arguments.length !== 1 || !QUARANTINED.has(token)) fail();
+  const item = QUARANTINED.get(token);
+  QUARANTINED.delete(token);
+  return item;
 }
 export function consumeApiCreditRecoveryInspectionProfile(profile) {
   if (arguments.length !== 1 || profile === null || typeof profile !== 'object' || types.isProxy(profile)) fail();

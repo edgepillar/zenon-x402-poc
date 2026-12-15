@@ -4,7 +4,7 @@ import { canonicalJson } from './canonical.js';
 import { captureBuyerApiCreditCommandLimits, decodeBuyerApiCreditCommand } from './buyer-original-funding-command.js';
 import { matchesBuyerApiCreditInterruptedWrite } from './buyer-original-funding-command-session.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand, decodeApiCreditServiceCommandResult } from './api-credit-service-command.js';
-import { decodeApiCreditRecoveryInspectionProfile, decodeApiCreditRecordedHistoryProfile } from './api-credit-recovery-inspection-profile.js';
+import { decodeApiCreditRecoveryInspectionProfile, decodeApiCreditRecordedResultProfile, decodeApiCreditRecordedHistoryProfile } from './api-credit-recovery-inspection-profile.js';
 
 function refuse() { throw new TypeError('API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE'); }
 
@@ -42,6 +42,13 @@ export function prepareApiCreditStoppedServiceRecoveryInputs(firstProfileText, i
 export function prepareApiCreditQuarantinedRequestInspection(firstProfileText, issuedText, completedText) {
   if (arguments.length !== 3 || new.target) refuse();
   return prepare(firstProfileText, issuedText, completedText, 'quarantine');
+}
+
+/** Use the retained proof of the unanswered request, never the first
+ * proof as a substitute. Keep it outside serializable return fields. */
+export function prepareApiCreditQuarantinedResultInspection(firstProfileText, issuedText, completedText) {
+  if (arguments.length !== 3 || new.target) refuse();
+  return prepare(firstProfileText, issuedText, completedText, 'held-result');
 }
 
 /** A failed local output write has a complete retained result, but no
@@ -117,10 +124,17 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
       if (final) lastCommand = { operation, position: requests.length, repeat: false, replayed: result?.replayed };
     }
 
-    if (mode === 'quarantine') {
+    if (mode === 'quarantine' || mode === 'held-result') {
       if (replies.length !== commands.length - 1) refuse();
+      const { requestId, authorizationHeader: proof } = requests.at(-1);
+      const { originalRequestJson } = originals.get(requestId).captured.command.input;
+      if (mode === 'held-result') {
+        const text = canonicalJson({ recoveryInspectionVersion: 2, selection, payerOptions, backendOptions,
+          requestKey: { grantId, requestId }, originalRequestJson, authorizationHeader: proof });
+        decodeApiCreditRecordedResultProfile(text).release();
+        return Object.freeze(Object.defineProperty({}, 'recordedResultText', { value: text }));
+      }
       const { databasePath, allowedRoot, custodyPolicy } = payerOptions;
-      const { originalRequestJson } = originals.get(requests.at(-1).requestId).captured.command.input;
       const text = canonicalJson({ fundingInspectionVersion: 2, originalPayment: selection.originalPayment,
         payerOptions: { databasePath, allowedRoot, custodyPolicy }, originalRequestJson });
       decodeApiCreditPayerInspectionProfile(text).release();

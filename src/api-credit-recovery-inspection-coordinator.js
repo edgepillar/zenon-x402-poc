@@ -1,4 +1,4 @@
-import { captureApiCreditRecordedResultInspectionOutput } from './api-credit-recorded-result-inspection.js';
+import { captureApiCreditRecordedResultInspectionOutput, captureApiCreditQuarantinedResultOutput } from './api-credit-recorded-result-inspection.js';
 import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -7,7 +7,7 @@ import { captureApiCreditFundingInspectionOutput, captureApiCreditQuarantinedReq
 import { decodeApiCreditOriginalGrantQueryProfile } from './api-credit-original-grant-query-profile.js';
 import { captureApiCreditOriginalGrantQueryOutput } from './api-credit-original-grant-query-owner.js';
 import { canonicalJson } from './canonical.js';
-import { decodeApiCreditRecoveryInspectionProfile, decodeApiCreditRecordedHistoryProfile, RECORDED_HISTORY_LINE_BYTES } from './api-credit-recovery-inspection-profile.js';
+import { decodeApiCreditRecoveryInspectionProfile, decodeApiCreditRecordedResultProfile, decodeApiCreditRecordedHistoryProfile, RECORDED_HISTORY_LINE_BYTES } from './api-credit-recovery-inspection-profile.js';
 import { captureServiceCreditRecoveryInspectionOutput } from './service-credit-recovery-inspection-owner.js';
 import { decodeApiCreditSignerInspectionProfile } from './api-credit-signer-inspection-profile.js';
 import { captureApiCreditSignerInspectionOutput } from './original-funding-signer-inspection-owner.js';
@@ -96,7 +96,7 @@ const MODES = {
   },
   RECORDED_RESULT: {
     fd: 'recordedResultFd', version: 'apiCreditRecordedResultInspectionVersion',
-    decodeProfile: decodeApiCreditRecoveryInspectionProfile, captureOutput: captureApiCreditRecordedResultInspectionOutput,
+    decodeProfile: decodeApiCreditRecordedResultProfile, captureOutput: captureApiCreditRecordedResultInspectionOutput,
   },
   RECORDED_HISTORY: {
     fd: 'recordedHistoryFd', version: 'apiCreditRecordedHistoryInspectionVersion',
@@ -241,10 +241,13 @@ function createCoordinator(configuration, mode) {
     frame.prepared = decodeProfile(text); guard(); frame.stage = 'INSPECTION';
     await stage(g => { frame.inspectionEntered = true; return p.inspectOriginal(frame.prepared, g); });
     const held = funding && frame.prepared.fundingInspectionVersion === 2;
-    const result = held ? captureApiCreditQuarantinedRequestOutput(frame.value)
-      : history ? captureOutput(frame.value, frame.prepared.requestKeys) : captureOutput(frame.value);
+    const heldResult = recorded && frame.prepared.recoveryInspectionVersion === 2;
+    let result;
+    if (held) result = captureApiCreditQuarantinedRequestOutput(frame.value);
+    else if (heldResult) result = captureApiCreditQuarantinedResultOutput(frame.value);
+    else result = history ? captureOutput(frame.value, frame.prepared.requestKeys) : captureOutput(frame.value);
     frame.value = null;
-    if (held && result.selectionDigest !== frame.prepared.selectionDigest) fail();
+    if ((held || heldResult) && result.selectionDigest !== frame.prepared.selectionDigest) fail();
     if (grantQuery && ['fundingResourceUrl', 'paymentHash', 'requestId', 'checkpointDigest', 'queryDigest'].some(k => result[k] !== frame.prepared[k])) fail();
     if (funding && !held && (result.fundingResourceUrl !== frame.prepared.fundingResourceUrl || result.paymentHash !== frame.prepared.paymentHash
       || result.recordPresent && createHash('sha256').update(result.serializedCheckpoint).digest('hex') !== frame.prepared.checkpointDigest)) fail();
