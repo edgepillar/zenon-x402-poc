@@ -340,6 +340,43 @@ the admission limit with malformed inputs that stop before proof verification.
 Successful reads use declared proof decisions. These tests do not establish
 physical reopen or a fresh Linux process.
 
+### Prepare recovery after the buyer stops
+
+After the buyer has stopped, use the private V1 inspection profile and
+the exact service frames saved by the operator. This path needs no session
+object. Check release of both store owners independently before inspection.
+
+```js
+import { prepareApiCreditStoppedServiceRecoveryInputs }
+  from './src/api-credit-prepare-service-recovery.js';
+
+const { recordedHistoryText, serviceSelectionText, stoppedCommand } =
+  prepareApiCreditStoppedServiceRecoveryInputs(
+    firstProfileText, issuedServiceLines, completedReplyLines,
+  );
+```
+
+Keep the original grant, policy, store paths and proofs. Use only the
+issued commands, in order. The 1 to 100 distinct original submissions
+may end with one additional `replayService` or identical `submitService`
+under a fresh command ID. An earlier repeat or a change to the input
+fails selection. Include every complete reply through the final command,
+or omit only the absent final reply. A partial line fails selection.
+
+`stoppedCommand.position` identifies the original row, starting at one.
+`repeat` describes the command, even if no reply was observed.
+`replyPresent` describes the supplied transcript. Neither proves delivery.
+An unanswered original keeps a null result code. An unanswered repeat
+keeps the original result code and adds no row. A supplied repeat reply
+must report replay and reproduce the original result.
+
+Use the two private texts as above. With an independently recorded
+provider close, [compare the ordered receipts](API_CREDIT_FUNDING_INSPECTION.md#compare-a-stopped-batch-with-provider-close).
+The operator must preserve the provenance of the saved frames. This
+helper cannot tell whether a planned command actually ran or whether
+the process exited. Do not replace an interrupted session's private
+object with a copy to claim an in-process match.
+
 ### Recover an interrupted command write
 
 A buyer can record a service result and then fail while writing the reply

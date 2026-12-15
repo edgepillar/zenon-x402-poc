@@ -2,10 +2,10 @@
 // ports. Proof acceptance is declared. No socket, disk, key or real payment.
 import assert from 'node:assert/strict';
 import { canonicalJson } from '../src/canonical.js';
-import { prepareApiCreditServiceRecoveryInputs as prepare,
+import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStoppedServiceRecoveryInputs as stopped,
   prepareApiCreditInterruptedServiceRecoveryInputs as prepareInterrupted } from '../src/api-credit-prepare-service-recovery.js';
 import { decodeApiCreditRecordedHistoryProfile } from '../src/api-credit-recovery-inspection-profile.js';
-import { compareApiCreditServiceHistory } from '../src/api-credit-compare-funding-history.js';
+import { compareApiCreditServiceHistory, compareApiCreditIssuedHistory } from '../src/api-credit-compare-funding-history.js';
 import { createServiceCreditCustodiedBackendRecoveryCore } from '../src/service-credit-custodied-backend-recovery-core.js';
 import { runServiceCreditRecordedHistoryInspectionOwner } from '../src/service-credit-recovery-inspection-owner.js';
 import { createDurableServiceCreditExecutionOwner } from '../src/service-credit-durable-execution-owner.js';
@@ -130,7 +130,7 @@ function interruptedSelection(profile, payer, loss) {
   return pair;
 }
 
-export async function recoverIssuedServiceLoss({ input, payer, codes, row, backend, selectedDurationMs, expectedExecution }, loss) {
+export async function recoverIssuedServiceLoss({ input, payer, codes, row, backend, selectedDurationMs, expectedExecution, closeFrames }, loss) {
   const writeLoss = ['submit-write', 'replay-write', 'repeat-write'].includes(loss);
   const pair = writeLoss ? interruptedSelection(input.recoveryProfile, payer, loss)
     : prepare(input.recoveryProfile, payer.issued, payer.delivered);
@@ -160,7 +160,15 @@ export async function recoverIssuedServiceLoss({ input, payer, codes, row, backe
   const initial = row.envelope;
   const { limits } = JSON.parse(input.recoveryProfile).backendOptions;
   const trace = useDatabase({ row, reuse: true, busyTimeoutMs: limits.busyTimeoutMs });
-  const results = await inspect(pair, reopenedPayer, originals, backend);
+  // Only persisted wire strings cross this boundary. The failed output and
+  // the original session object supply no input to the stopped comparison.
+  const detached = stopped(input.recoveryProfile, payer.issued, payer.delivered);
+  assert.equal(detached.recordedHistoryText, pair.recordedHistoryText);
+  const repeat = ['replay-write', 'repeat-write'].includes(loss);
+  assert.equal(detached.stoppedCommand.position, repeat ? 1 : 100);
+  assert.equal(detached.stoppedCommand.repeat, repeat);
+  assert.equal(detached.stoppedCommand.replyPresent, false);
+  const results = await inspect(detached, reopenedPayer, originals, backend);
   assert.deepEqual(trace.filter(sql => !String(sql).startsWith('PRAGMA ')), [
     ['open', backend.databasePath], ...Array(201).fill(['BEGIN', 'COMMIT']).flat(), 'close',
   ]);
@@ -196,6 +204,17 @@ export async function recoverIssuedServiceLoss({ input, payer, codes, row, backe
     });
     const compare = text => compareApiCreditServiceHistory(funding + text + '\n' + canonicalJson(results) + '\n');
     const report = compare(pair.serviceSelectionText);
+    const detachedReport = compareApiCreditIssuedHistory(funding + detached.serviceSelectionText + '\n'
+      + canonicalJson(results) + '\n' + closeFrames);
+    const detachedHistory = detachedReport.serviceHistory;
+    assert.deepEqual(detachedHistory.providerClose, {
+      executionCalls: 100, orderedReceipts: 'MATCHED', processExit: 'NOT_ESTABLISHED',
+    });
+    assert.equal(detachedHistory.localResponses, writeLoss ? 100 : 99);
+    assert.equal(detachedHistory.observations.at(-1).receiptMatch, repeat ? 'MATCHED' : 'NOT_SUPPLIED');
+    assert.equal(detachedReport.serviceDelivery, 'NOT_ESTABLISHED');
+    assert.equal(detachedReport.mayDispatchService, false);
+    assert.equal(detachedReport.authority, 'NONE');
     const wrong = structuredClone(selection);
     wrong.requests[0].resultCode = codes.get(originals.at(-1).requestId);
     assert.throws(() => compare(canonicalJson(wrong)), /FUNDING_HISTORY_COMPARISON_UNAVAILABLE/);

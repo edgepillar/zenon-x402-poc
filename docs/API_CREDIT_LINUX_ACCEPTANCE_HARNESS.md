@@ -41,9 +41,9 @@ the target flow. The summary reports the actual platform and runtimes.
 | Suite | Minimum passing cases |
 | --- | ---: |
 | Acceptance | 61 |
-| Ledger | 49 |
+| Ledger | 50 |
 | Recorded result inspection | 109 |
-| Paired payer and provider history | 83 |
+| Paired payer and provider history | 87 |
 | [Expired funding history](EXPIRED_FUNDING_HISTORY.md) | 20 |
 | Buyer response provenance | 71 |
 | Budget | 68 |
@@ -131,6 +131,15 @@ The [same-process selector](API_CREDIT_RECORDED_SERVICE_RESULTS.md#recover-an-in
 rejects a still-active write, a copied result, an altered handoff and a
 different command or reply history. The controls use memory streams and
 stores. There is no process restart or observation of remote delivery.
+
+The same loss cases also pass just the saved service frames and first
+profile to the stopped buyer helper. The [comparison](API_CREDIT_FUNDING_INSPECTION.md#compare-a-stopped-batch-with-provider-close)
+checks the actual FRESH controller's close reply against all 100 ordered
+cache receipts. An absent final original reply remains absent even when
+the buyer's store has that result. The separate provider observation
+detects a reordered batch or a substituted final cache result even when
+the ordinary comparison accepts the supplied rows. The stores and
+control channel use memory ports throughout.
 
 ### Measure the encoded ledger on memory ports
 

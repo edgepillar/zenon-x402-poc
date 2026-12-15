@@ -54,9 +54,9 @@ RECOVERY = {
 }
 SUITES = {
     "acceptance": (61, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
-    "ledger": (49, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
+    "ledger": (50, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (109, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
-    "recorded-funding": (83, "RECORDED_FUNDING_MEMORY"),
+    "recorded-funding": (87, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (20, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (68, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
@@ -85,6 +85,7 @@ REQUIRED = {
         "service recovery binds the original profile to one or one hundred private requests",
         "service recovery refuses foreign selectors and repeated originals even with fresh command IDs",
         "service recovery refuses torn frames, reply gaps, queued replays and extra output",
+        "stopped service recovery accepts one exact final repeat without inferring a reply",
         "a lost final service response distinguishes a pending cut from callback quarantine",
         "service recovery matches the retained result after submit-write interruption",
         "service recovery matches the retained result after replay-write interruption",
@@ -274,6 +275,10 @@ REQUIRED = {
         "linux-signer-a-later-budget-cannot-reopen-a-spent-original-or-move-its-spend-day",
     },
     "recorded-funding": {
+        "issued comparison matches serial callback order across a stopped batch without exposing receipts",
+        "provider close requires the original command ID and one exact closed result",
+        "counts alone cannot hide reordered callbacks or a changed final cache entry",
+        "measured comparison requires bound funding, complete consumption and a single stopped batch",
         "recovery releases a prepared request and keeps a fenced request held",
         "an underfunded pending or uncertain reservation withholds earlier successes",
         "issued history keeps the final unit held after 99 receipts and a fenced interruption",

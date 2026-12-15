@@ -6,7 +6,7 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
-import { prepareApiCreditServiceRecoveryInputs as prepare } from '../src/api-credit-prepare-service-recovery.js';
+import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStoppedServiceRecoveryInputs as stopped } from '../src/api-credit-prepare-service-recovery.js';
 import { settlementFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract, hydrateServiceCreditExecutionContract, prepareServiceCreditExecution,
@@ -322,7 +322,8 @@ async function freshLedger(loss) {
       assert.equal(calls, 100);
     } finally { await runner.close(); }
     const { observeReceiptClose } = await import('./api-credit-linux-provider.behavior.mjs');
-    const { outcome, writes: control } = await observeReceiptClose(observation);
+    const closeCommand = canonicalJson({ version: 1, id: 'ledger-close', operation: 'CLOSE_RECEIPTS', argument: null });
+    const { outcome, writes: control } = await observeReceiptClose(observation, { input: [closeCommand] });
     assert.equal(outcome.exitCode, 0);
     const closed = control.at(-1).result;
     assert.deepEqual(closed, { status: 'CLOSED', executionCalls: 100,
@@ -354,7 +355,8 @@ async function freshLedger(loss) {
     if (serviceLoss) {
       assert.equal(lookups, 1);
       assert.equal(trace[0][1], JSON.parse(input.recoveryProfile).backendOptions.databasePath);
-      return { input, payer, codes, row, backend, selectedDurationMs, expectedExecution, closed };
+      const closeFrames = closeCommand + '\n' + canonicalJson(control.at(-1)) + '\n';
+      return { input, payer, codes, row, backend, selectedDurationMs, expectedExecution, closed, closeFrames };
     }
     return { input, expectedExecution, codes, samples, payer, closed, before: canonicalJson(ledger), execution: canonicalJson(execution) };
   } finally { store.close(); }
@@ -536,6 +538,42 @@ check('service recovery refuses torn frames, reply gaps, queued replays and extr
     [profile, one, ''], [profile, one + '\n', first], [profile + '\n', one + '\n', ''],
     [profile, one + '\n', first + '\n', null],
   ]) assert.throws(() => prepare(...args), /API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE/);
+});
+check('stopped service recovery accepts one exact final repeat without inferring a reply', async () => {
+  const [profile, commands, replies] = serviceFrames((await createApiCreditLinuxProviderDataFixture()).input);
+  const [one, two] = commands, [answer, second] = replies;
+  const replay = JSON.parse(commands[100]);
+  const receipt = JSON.parse(replies[100]);
+  const run = (issued, completed) => stopped(profile, frame(issued), frame(completed));
+  const reject = (issued, completed) => assert.throws(() => run(issued, completed),
+    { name: 'TypeError', message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' });
+  const first = run([one], []);
+  assert.equal(first.stoppedCommand.replyPresent, false);
+  assert.equal(JSON.parse(first.serviceSelectionText).requests[0].resultCode, null);
+  const original = run([one, two], [answer, second]);
+  for (const operation of ['replayService', 'submitService']) {
+    const last = canonicalJson({ ...replay, operation });
+    const reply = canonicalJson({ ...receipt, operation });
+    const issued = [one, two, last];
+    for (const replyPresent of [true, false]) {
+      const pair = run(issued, replyPresent ? [answer, second, reply] : [answer, second]);
+      assert.equal(JSON.stringify(pair), '{}');
+      assert.deepEqual(pair.stoppedCommand, {
+        operation, position: 1, repeat: true, replyPresent, authority: 'NONE', deliveryConfirmed: false,
+      });
+      assert.equal(pair.recordedHistoryText, original.recordedHistoryText);
+      assert.equal(pair.serviceSelectionText, original.serviceSelectionText);
+    }
+    reject([one, last, two], [answer, reply]);
+    reject([one, canonicalJson({ ...replay, operation, id: JSON.parse(one).id })], [answer]);
+    reject([one, canonicalJson({ ...replay, operation, input: { ...replay.input,
+      authorizationHeader: JSON.parse(two).input.authorizationHeader } })], [answer]);
+    reject(issued, [answer]);
+    reject(issued, [answer, second, reply.slice(0, -1)]);
+    reject(issued, [answer, second, canonicalJson({ ...JSON.parse(answer), id: replay.id, operation })]);
+  }
+  reject([commands[100]], []);
+  reject([one, commands[101]], [answer]);
 });
 check('a lost final service response distinguishes a pending cut from callback quarantine', async () => {
   const result = await freshLedger('after-service-commit');

@@ -1,6 +1,7 @@
 import { matchesServiceCreditGrantDescription } from './service-credit-model.js';
 import { Buffer, isUtf8 } from 'node:buffer';
-import { canonicalJson } from './canonical.js';
+import { canonicalJson, sha256Hex } from './canonical.js';
+import { decodeIssuedProviderControlCommand } from './issued-provider-operator-control.js';
 import { captureApiCreditFundingInspectionOutput } from './api-credit-funding-inspection-owner.js';
 import { captureApiCreditOriginalGrantQueryOutput } from './api-credit-original-grant-query-owner.js';
 import { decodeApiCreditStoredGrantQueryProfile, releaseApiCreditStoredGrantQueryProfile } from './api-credit-stored-grant-query-profile.js';
@@ -16,6 +17,11 @@ const SELECTION_BYTES = 32768;
 const RESULT_BYTES = 4096 + 1;
 const MAX_BYTES = 32768 + 1 + 65536 + 8192;
 const SERVICE_MAX_BYTES = MAX_BYTES + SELECTION_BYTES + MAX_REQUESTS * RESULT_BYTES;
+const CLOSE_FRAME_BYTES = 512;
+const FUNDING = { bytes: MAX_BYTES, min: 3, max: 3 };
+const SERVICE = { bytes: SERVICE_MAX_BYTES, min: 5, max: 4 + MAX_REQUESTS };
+const ISSUED = { bytes: MAX_BYTES + SELECTION_BYTES + RECORDED_HISTORY_LINE_BYTES + 1 + 2 * CLOSE_FRAME_BYTES,
+  min: 7, max: 7 };
 const FAILURE = 'FUNDING_HISTORY_COMPARISON_UNAVAILABLE';
 function refuse() { throw new TypeError(FAILURE); }
 
@@ -53,7 +59,20 @@ function captureSelection(value) {
   }) };
 }
 
-function compareServices(lines, terms, record) {
+// The measured FRESH provider hashes only actual callback results. Use
+// the independently captured close command for correlation and the stopped
+// inspection for every code, including a missing final buyer reply.
+function compareProviderClose([command, reply], batch) {
+  const { id, operation } = decodeIssuedProviderControlCommand(command, 'FRESH', CLOSE_FRAME_BYTES - 1);
+  if (operation !== 'CLOSE_RECEIPTS' || Buffer.byteLength(reply) + 1 > CLOSE_FRAME_BYTES) refuse();
+  const executionCalls = batch.length;
+  const receiptCodesDigest = sha256Hex(batch.map(row => row.cachedResult.resultCode));
+  const result = { status: 'CLOSED', executionCalls, receiptCodesDigest };
+  if (reply !== canonicalJson({ version: 1, id, operation, outcome: 'RETURNED', result })) refuse();
+  return Object.freeze({ executionCalls, orderedReceipts: 'MATCHED', processExit: 'NOT_ESTABLISHED' });
+}
+
+function compareServices(lines, terms, record, close) {
   const { grantId, requests } = receipt(lines[0], SELECTION_BYTES, captureSelection);
   if (!record || record.grantId !== grantId) refuse();
   // A batch replaces all individual result lines. Keep the independent
@@ -65,6 +84,7 @@ function compareServices(lines, terms, record) {
     }) : null;
   if (!batch && lines.length !== requests.length + 1) refuse();
   const unitReceipts = terms.costPolicyId === ISSUED_RECEIPT_COST_POLICY;
+  if (close && (!batch || !unitReceipts || record.heldUnits !== 0 || record.consumedUnits !== requests.length)) refuse();
   const codes = new Set();
   let localResponses = 0, cacheOnly = 0;
   const observations = requests.map(({ requestId, resultCode }, index) => {
@@ -73,6 +93,7 @@ function compareServices(lines, terms, record) {
     if (result.grantId !== grantId || result.requestId !== requestId) refuse();
     const cached = result.cachedResult?.resultCode ?? null;
     if (resultCode !== null && cached !== null && resultCode !== cached) refuse();
+    if (close && (cached === null || (resultCode === null && index !== requests.length - 1))) refuse();
     const code = resultCode ?? cached;
     if (unitReceipts && code !== null) {
       if (!/^sha256:[0-9a-f]{64}$/.test(code) || codes.has(code)) refuse();
@@ -98,14 +119,16 @@ function compareServices(lines, terms, record) {
     serviceHistoryVersion: 1, selectedRequests: requests.length, cachedSuccesses,
     localResponses, cacheOnly, noResult: requests.length - cachedSuccesses, consumptionComparison,
     snapshotAtomicAcrossStores: false, observations: Object.freeze(observations),
+    ...(close && { providerClose: compareProviderClose(close, batch) }),
   });
 }
 
-function compare(profile, payer, grant, services) {
+function compare(profile, payer, grant, services, close) {
   // The V3 decoder binds the retained checkpoint and purchase to the account
   // and independent pins. No file or proof is opened by this offline comparison.
   const selected = decodeApiCreditStoredGrantQueryProfile(profile);
   try {
+    if (close && (!payer.recordPresent || payer.localStatus !== 'BOUND')) refuse();
     if (selected.originalGrantQueryVersion !== 3
         || payer.fundingResourceUrl !== selected.fundingResourceUrl || payer.paymentHash !== selected.paymentHash
         || grant.fundingResourceUrl !== selected.fundingResourceUrl || grant.paymentHash !== selected.paymentHash
@@ -127,7 +150,7 @@ function compare(profile, payer, grant, services) {
         || record && !matchesServiceCreditGrantDescription(record, terms)) refuse();
 
     return Object.freeze({
-      ...(services && { serviceHistory: compareServices(services, terms, record) }),
+      ...(services && { serviceHistory: compareServices(services, terms, record, close) }),
       fundingHistoryComparisonVersion: 1, historicalObservation: true,
       localStatus: payer.localStatus, revision: payer.revision, ambiguityLatched: payer.ambiguityLatched,
       payerCheckpoint: payer.recordPresent ? 'MATCHED' : 'ABSENT',
@@ -146,17 +169,17 @@ function compare(profile, payer, grant, services) {
   }
 }
 
-function compareFrames(text, withServices) {
+function compareFrames(text, format) {
   try {
-    if (typeof text !== 'string' || Buffer.byteLength(text) > (withServices ? SERVICE_MAX_BYTES : MAX_BYTES)) refuse();
-    const maxFrames = withServices ? 4 + MAX_REQUESTS : 3;
+    if (typeof text !== 'string' || text.length > format.bytes || Buffer.byteLength(text) > format.bytes) refuse();
     // Allow the trailing empty segment and one more to detect overflow.
-    const frames = text.split('\n', maxFrames + 2);
-    if (frames.pop() !== '' || frames.length > maxFrames || frames.length < (withServices ? 5 : 3)) refuse();
+    const frames = text.split('\n', format.max + 2);
+    if (frames.pop() !== '' || frames.length > format.max || frames.length < format.min) refuse();
+    const close = format === ISSUED ? frames.splice(5) : null;
     if (Buffer.byteLength(frames[0]) > 32768) refuse();
     const payer = receipt(frames[1], 65536, captureApiCreditFundingInspectionOutput);
     const grant = receipt(frames[2], 8192, captureApiCreditOriginalGrantQueryOutput);
-    return compare(frames[0], payer, grant, withServices ? frames.slice(3) : null);
+    return compare(frames[0], payer, grant, format === FUNDING ? null : frames.slice(3), close);
   } catch {
     refuse();
   }
@@ -165,20 +188,32 @@ function compareFrames(text, withServices) {
 /** Exactly three canonical LF-terminated frames. No owner, clock or transport. */
 export function compareApiCreditFundingHistory(text) {
   if (arguments.length !== 1) refuse();
-  return compareFrames(text, false);
+  return compareFrames(text, FUNDING);
 }
 
 /** The funding frames followed by a selection and one inspection per request. */
 export function compareApiCreditServiceHistory(text) {
   if (arguments.length !== 1) refuse();
-  return compareFrames(text, true);
+  return compareFrames(text, SERVICE);
+}
+
+/** One serial grant, one stopped batch and the original measured close pair.
+ * No session reference, signature, store access or dispatch authority. */
+export function compareApiCreditIssuedHistory(text) {
+  if (arguments.length !== 1 || new.target) refuse();
+  return compareFrames(text, ISSUED);
 }
 
 if (import.meta.main) {
   try {
-    const withServices = process.argv.length === 3 && process.argv[2] === '--service-history';
-    if ((!withServices && process.argv.length !== 2) || process.stdin.isTTY) refuse();
-    const input = Buffer.alloc(withServices ? SERVICE_MAX_BYTES : MAX_BYTES);
+    if (![2, 3].includes(process.argv.length) || process.stdin.isTTY) refuse();
+    let format = FUNDING;
+    if (process.argv.length === 3) {
+      if (process.argv[2] === '--issued-history') format = ISSUED;
+      else if (process.argv[2] === '--service-history') format = SERVICE;
+      else refuse();
+    }
+    const input = Buffer.alloc(format.bytes);
     let length = 0;
     for await (const chunk of process.stdin) {
       if (length + chunk.length > input.length) refuse();
@@ -186,7 +221,7 @@ if (import.meta.main) {
     }
     const data = input.subarray(0, length);
     if (!isUtf8(data)) refuse();
-    const summary = compareFrames(data.toString('utf8'), withServices);
+    const summary = compareFrames(data.toString('utf8'), format);
     process.stdout.write(canonicalJson(summary) + '\n');
   } catch {
     process.exitCode = 1;

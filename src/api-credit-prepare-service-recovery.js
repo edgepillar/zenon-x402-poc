@@ -25,7 +25,15 @@ function lines(text, maximum, count) {
  */
 export function prepareApiCreditServiceRecoveryInputs(firstProfileText, commandsText, repliesText) {
   if (arguments.length !== 3 || new.target) refuse();
-  return prepare(firstProfileText, commandsText, repliesText, null);
+  return prepare(firstProfileText, commandsText, repliesText, 'originals');
+}
+
+/** Rebuild a read-only selection from a stopped buyer's issued transcript.
+ * An optional final repeat references the existing row. Never substitute
+ * a retained object or a cache result for an absent wire reply. */
+export function prepareApiCreditStoppedServiceRecoveryInputs(firstProfileText, issuedText, completedText) {
+  if (arguments.length !== 3 || new.target) refuse();
+  return prepare(firstProfileText, issuedText, completedText, 'stopped');
 }
 
 /** A failed local output write has a complete retained result, but no
@@ -34,10 +42,10 @@ export function prepareApiCreditServiceRecoveryInputs(firstProfileText, commands
  */
 export function prepareApiCreditInterruptedServiceRecoveryInputs(firstProfileText, issuedText, completedText, retained) {
   if (arguments.length !== 4 || new.target || retained === null || typeof retained !== 'object') refuse();
-  return prepare(firstProfileText, issuedText, completedText, retained);
+  return prepare(firstProfileText, issuedText, completedText, 'interrupted', retained);
 }
 
-function prepare(firstProfileText, commandsText, repliesText, retained) {
+function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
   try {
     const first = decodeApiCreditRecoveryInspectionProfile(firstProfileText);
     first.release();
@@ -45,8 +53,9 @@ function prepare(firstProfileText, commandsText, repliesText, retained) {
     const { selectedGrantId: grantId } = selection;
     const { maxLineBytes, maxInputBytes, maxOutputBytes } = captureBuyerApiCreditCommandLimits();
     const count = Math.min(100, payerOptions.custodyPolicy.maxRequests, backendOptions.limits.maxRequests);
-    const interrupted = retained !== null;
-    const commands = lines(commandsText, maxInputBytes, count + (interrupted ? 1 : 0));
+    const interrupted = mode === 'interrupted', stopped = mode === 'stopped';
+    const allowRepeat = interrupted || stopped;
+    const commands = lines(commandsText, maxInputBytes, count + (allowRepeat ? 1 : 0));
     const replies = lines(repliesText, maxOutputBytes, commands.length);
     if (!commands.length || replies.length < commands.length - 1) refuse();
     if (interrupted) {
@@ -57,49 +66,47 @@ function prepare(firstProfileText, commandsText, repliesText, retained) {
     }
 
     const ids = new Set(), originals = new Map(), requests = [], receipts = [];
-    let interruptedPosition, replayed;
+    let lastCommand;
     for (const [index, line] of commands.entries()) {
       const { operation, id, input } = decodeBuyerApiCreditCommand(line, maxLineBytes);
       if (ids.has(id)) refuse();
       ids.add(id);
-      const lastWrite = interrupted && index === commands.length - 1;
-      if (lastWrite && operation === 'replayService') {
+      const final = allowRepeat && index === commands.length - 1;
+      const reply = index < replies.length ? replies[index] + '\n' : null;
+      if (final && operation === 'replayService') {
         const prior = originals.get(input.requestId);
         if (!prior) refuse();
         const replay = captureApiCreditServiceReplayCommand(prior.captured, id);
         if (replay.line !== line + '\n') refuse();
-        decodeApiCreditServiceCommandResult(replay, retained.line);
-        interruptedPosition = prior.position;
-        replayed = true;
+        if (reply !== null) decodeApiCreditServiceCommandResult(replay, reply);
+        lastCommand = { operation, position: prior.position, repeat: true };
         continue;
       }
       if (operation !== 'submitService' || input.grantId !== grantId
           || input.serviceResourceUrl !== payerOptions.custodyPolicy.serviceResourceUrl) refuse();
       const { requestId, originalRequestJson, serviceResourceUrl } = input;
       const prior = originals.get(requestId);
-      if (prior && !lastWrite) refuse();
+      if (prior && !final) refuse();
       if (!index && (requestId !== requestKey.requestId || input.authorizationHeader !== authorizationHeader)) refuse();
       const original = captureApiCreditServiceCommand({ id, serviceResourceUrl, originalRequestJson,
         authorizationHeader: input.authorizationHeader, maxLineBytes });
       // Includes the wire-derived grant and request IDs and the empty body.
       if (original.line !== line + '\n') refuse();
-      const result = index < replies.length
-        ? decodeApiCreditServiceCommandResult(original, replies[index] + '\n') : null;
+      const result = reply === null ? null : decodeApiCreditServiceCommandResult(original, reply);
       const resultCode = result?.resultCode ?? null;
-      if (lastWrite) replayed = result.replayed;
       // An exact repeated submit enters the session's history reader while
       // retaining submitService as its wire operation.
       if (prior) {
-        if (!replayed || canonicalJson(prior.captured.command.input) !== canonicalJson(input)
-            || resultCode !== receipts[prior.position - 1].resultCode) refuse();
-        interruptedPosition = prior.position;
+        if (canonicalJson(prior.captured.command.input) !== canonicalJson(input)
+            || (result && (!result.replayed || resultCode !== receipts[prior.position - 1].resultCode))) refuse();
+        lastCommand = { operation, position: prior.position, repeat: true };
         continue;
       }
       if (requests.length >= count) refuse();
       requests.push({ requestId, authorizationHeader: input.authorizationHeader });
       receipts.push({ requestId, resultCode });
       originals.set(requestId, { captured: original, position: requests.length });
-      if (lastWrite) interruptedPosition = requests.length;
+      if (final) lastCommand = { operation, position: requests.length, repeat: false, replayed: result?.replayed };
     }
 
     const recordedHistoryText = canonicalJson({ recordedHistoryVersion: 1, selection, payerOptions, backendOptions, requests });
@@ -112,7 +119,12 @@ function prepare(firstProfileText, commandsText, repliesText, retained) {
       recordedHistoryText: { value: recordedHistoryText },
       serviceSelectionText: { value: serviceSelectionText },
       ...(interrupted ? { interruptedWrite: { value: Object.freeze({
-        operation: retained.operation, position: interruptedPosition, replayed, deliveryConfirmed: false, authority: 'NONE',
+        operation: retained.operation, position: lastCommand.position, replayed: lastCommand.repeat || lastCommand.replayed,
+        deliveryConfirmed: false, authority: 'NONE',
+      }) } } : {}),
+      ...(stopped ? { stoppedCommand: { value: Object.freeze({
+        operation: lastCommand.operation, position: lastCommand.position, repeat: lastCommand.repeat,
+        replyPresent: replies.length === commands.length, deliveryConfirmed: false, authority: 'NONE',
       }) } } : {}),
     }));
   } catch { refuse(); }
