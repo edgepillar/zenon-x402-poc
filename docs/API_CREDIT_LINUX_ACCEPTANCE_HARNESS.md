@@ -379,6 +379,14 @@ once and a funding observation whose close remains uncertain. These four
 components are outside the current buyer and provider catalogs. The tests
 use memory ports and open no server, socket or database.
 
+The [reader tests](../test/service-credit-close-tracing.test.js) also enable
+tracing before a synchronous port returns an unexpected Promise. The owner
+must refuse the result immediately and observe its later rejection even when
+Node attaches tracing symbols. A failed verification cannot reach the grant
+store. A failed grant read cannot run twice. A refused opening guard cannot
+open a file, and a failed snapshot leaves the inspection profile consumed.
+These cases use declared data and exercise no cryptographic verification.
+
 The 30 suites run separately so their hooks cannot affect each
 other. Each process can read its test and reporter. The [demo source
 suite](../test/service-credit-demo-source.test.js) and the [issued POST
@@ -392,7 +400,7 @@ needed for the offline checks.
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
 | [Shared module guard with local Node imports](API_CREDIT_MODULE_ADMISSION.md#evidence-boundary) | 1 | 4 |
-| Funding, observation, read and application close and local pilot quarantine with runtime tracing | 2 | 10 |
+| Close, pilot quarantine and rejected funding and grant reads under tracing | 2 | 14 |
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 134 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |

@@ -7,6 +7,7 @@ const F = Object.freeze, D = Object.getOwnPropertyDescriptor, OWN = Object.hasOw
 const HELD_SNAPSHOT_RECEIPTS = new Set();
 const NP = Promise, PP = NP.prototype, THEN = PP.then;
 const APPLY = Reflect.apply, PROTOTYPE = Object.getPrototypeOf, KEYS = Reflect.ownKeys;
+const NAMES = Object.getOwnPropertyNames;
 const OBJECT_PROTOTYPE = Object.prototype, IS_PROXY = types.isProxy, IS_PROMISE = types.isPromise;
 const THEN_DESCRIPTOR = D(PP, 'then'), CONSTRUCTOR_DESCRIPTOR = D(PP, 'constructor'), SPECIES_DESCRIPTOR = D(NP, Symbol.species);
 const STATUSES = F(['PREPARED', 'ATTEMPT_FENCED', 'OUTCOME_UNKNOWN', 'BOUND', 'PAYMENT_REJECTED', 'PAYMENT_CONFLICT']);
@@ -73,7 +74,8 @@ function discard(value) {
         || !sameDescriptor(D(PP, 'then'), THEN_DESCRIPTOR)
         || !sameDescriptor(D(PP, 'constructor'), CONSTRUCTOR_DESCRIPTOR)
         || !sameDescriptor(D(NP, Symbol.species), SPECIES_DESCRIPTOR)) return;
-    const keys = KEYS(value);
+    // Node tracing adds symbol slots. Only inspect named overrides on the Promise.
+    const keys = NAMES(value);
     for (let i = 0; i < keys.length; i++) if (keys[i] !== 'constructor') return;
     const ctor = D(value, 'constructor');
     if (ctor && (!OWN(ctor, 'value') || ctor.value !== NP)) return;

@@ -2469,8 +2469,8 @@
     },
     {
       "path": "src/api-credit-funding-inspection-owner.js",
-      "bytes": 18212,
-      "sha256": "309e8cb3d9450176984cb59ec987236bbfc97f681d8d7963c9d59af883b879bb",
+      "bytes": 18339,
+      "sha256": "07a53906bd871a065fe4c50e9f223e0519d316e3f04f5a69458e9d338828ff8c",
       "format": "module"
     },
     {
@@ -2589,8 +2589,8 @@
     },
     {
       "path": "src/api-credit-stored-grant-query-owner.js",
-      "bytes": 9203,
-      "sha256": "813bc7866b6ff2faa28f33635ae984342f766efa30e19ab53818ccd2134547d8",
+      "bytes": 9330,
+      "sha256": "91b0caa81605a3fad7f132b267c48b6b22b96c0a538806bbfa476ac5d70a296f",
       "format": "module"
     },
     {

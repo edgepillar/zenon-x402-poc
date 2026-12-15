@@ -9,6 +9,7 @@ import { claimApiCreditPurchasedGrantRecoverySelection,bindApiCreditPurchasedGra
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,O=Object.hasOwn,A=Reflect.apply,NP=Promise,PP=NP.prototype;
 const THEN=D(PP,'then'),CTOR=D(PP,'constructor'),SPECIES=D(NP,Symbol.species),ACTIVE=new Set(),HELD=new Set(),SEEN=new WeakSet();
 const PROTOTYPE=Object.getPrototypeOf,KEYS=Reflect.ownKeys,OBJECT_PROTOTYPE=Object.prototype,IS_PROXY=types.isProxy,IS_PROMISE=types.isPromise;
+const NAMES=Object.getOwnPropertyNames;
 function fail(){throw new TypeError('API_CREDIT_STORED_GRANT_QUERY_UNAVAILABLE');}
 function fields(v,names,frozen=false){if(v===null||typeof v!=='object'||types.isProxy(v)||Object.getPrototypeOf(v)!==Object.prototype||Reflect.ownKeys(v).length!==names.length||frozen&&!Object.isFrozen(v))fail();
   const out={};for(const name of names)Object.defineProperty(out,name,{value:data(v,name),enumerable:true});return out;}
@@ -22,7 +23,8 @@ function discardPromise(v){
   // enter then/constructor/species getters or borrowed mutable array methods.
   try{if(IS_PROXY(v)||!IS_PROMISE(v)||PROTOTYPE(v)!==PP||D(OBJECT_PROTOTYPE,'then')!==undefined||D(OBJECT_PROTOTYPE,'toJSON')!==undefined
       ||!same(D(PP,'then'),THEN)||!same(D(PP,'constructor'),CTOR)||!same(D(NP,Symbol.species),SPECIES))return;
-    const keys=KEYS(v);for(let i=0;i<keys.length;i++)if(keys[i]!=='constructor')return;
+    // Ignore Node tracing symbols without reading them or accepting named overrides.
+    const keys=NAMES(v);for(let i=0;i<keys.length;i++)if(keys[i]!=='constructor')return;
     const c=D(v,'constructor');if(c!==undefined&&(!O(c,'value')||c.value!==NP))return;
     const p=A(THEN.value,v,[()=>{},()=>{}]);A(THEN.value,p,[()=>{},()=>{}]);
   }catch{}

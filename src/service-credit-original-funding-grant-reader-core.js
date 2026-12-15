@@ -3,6 +3,7 @@ import { captureServiceCreditOriginalFundingGrantQuery, captureServiceCreditOrig
 
 const F = Object.freeze, D = Object.getOwnPropertyDescriptor, OWN = Object.hasOwn, APPLY = Reflect.apply;
 const NP = Promise, PP = NP.prototype, THEN = PP.then;
+const NAMES = Object.getOwnPropertyNames;
 const BASE = [[PP, 'then', D(PP, 'then')], [PP, 'constructor', D(PP, 'constructor')], [NP, Symbol.species, D(NP, Symbol.species)]];
 function promiseIntrinsics() {
   return D(Object.prototype, 'then') === undefined && BASE.every(([object, key, expected]) => {
@@ -22,8 +23,10 @@ function fields(value, names, frozen = false) {
 function callback(value) { if (typeof value !== 'function' || types.isProxy(value) || !Object.isFrozen(value)) fail(); return value; }
 function discard(value) {
   try {
-    if (!promiseIntrinsics() || types.isProxy(value) || !types.isPromise(value) || Object.getPrototypeOf(value) !== PP
-        || Reflect.ownKeys(value).some(k => k !== 'constructor')) return;
+    if (!promiseIntrinsics() || types.isProxy(value) || !types.isPromise(value) || Object.getPrototypeOf(value) !== PP) return;
+    // Node tracing adds symbol slots. Check named overrides without reading those slots.
+    const keys = NAMES(value);
+    for (let i = 0; i < keys.length; i++) if (keys[i] !== 'constructor') return;
     const ctor = D(value, 'constructor'); if (ctor && (!OWN(ctor, 'value') || ctor.value !== NP)) return;
     const bridge = APPLY(THEN, value, [() => {}, () => {}]); APPLY(THEN, bridge, [() => {}, () => {}]);
   } catch {}

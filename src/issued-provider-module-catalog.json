@@ -2799,8 +2799,8 @@
     },
     {
       "path": "src/service-credit-original-funding-grant-reader-core.js",
-      "bytes": 5236,
-      "sha256": "1cd5da104ea30503cb48e3951b09b3b00b593236f02a5b70dea332943ec6e7a6",
+      "bytes": 5415,
+      "sha256": "34aaaa63b9e4a060ae627065afde5228ac06121f76be0df549cf7bf4a0960e6c",
       "format": "module"
     },
     {
