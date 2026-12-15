@@ -51,13 +51,14 @@ the target flow. The summary reports the actual platform and runtimes.
 | Provider | 58 |
 | Service negatives | 36 |
 | Buyer command channel | 83 |
-| Buyer purchase expiry | 23 |
+| Buyer purchase expiry | 30 |
 | Public offer refusal | 29 |
 | Simulated exchange | 109 |
 
 The [buyer expiry checks](../qualification/api-credit-linux-purchase-window.behavior.mjs)
-use a synthetic clock in a separate process. They advance it during credential
-acquisition, checkpoint retention and custody readback. Both DP and non-DP
+use a synthetic clock in a separate process. They distinguish 1,000 ms
+from 1,001 ms remaining for new funding and advance the clock during
+credential acquisition, checkpoint retention and custody readback. Both DP and non-DP
 cases check that expiry stops new funding and fresh service dispatches
 while preserving recorded replay. The non-DP command cases distinguish
 expiry before request 65 from an interruption after its execution starts.

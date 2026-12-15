@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { ISSUED_RECEIPT_COST_POLICY } from './service-credit-execution-receipt.js';
+import { FIXED_API_CREDIT_REQUESTS as DISTINCT_REQUESTS } from './api-credit-purchase-expectation.js';
 import { canonicalJson } from './canonical.js';
 import { projectServiceCreditAuthorizationBytes, SERVICE_CREDIT_PROOF_VALUE_BYTES } from './service-credit-original-grant-http-binding.js';
 import { captureBuyerApiCreditOperatorCommandLimits, encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from './buyer-original-funding-command.js';
@@ -100,7 +101,6 @@ export function projectApiCreditAuthorizationBytes(grantId, requestId, maxCostUn
 }
 
 const ONE_BYTE_IDS = 62;
-const DISTINCT_REQUESTS = 100;
 
 function serviceByteFloor(serviceResourceUrl, issuedReceipts) {
   const grantId = GRANT_ID_WIDTH_SAMPLE;

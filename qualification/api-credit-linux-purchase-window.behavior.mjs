@@ -25,13 +25,16 @@ const checks = [], owned = [];
 function check(id, run) { checks.push({ id, run }); }
 
 const expiresAt = 2_000_000_010_000;
+// The fixed contract needs 100 starts. The 65th needs a full second
+// after the first completion, and the absolute deadline is exclusive.
+const lastFundingMs = expiresAt - 1_001;
 const refused = /SDK105_API_CREDIT_PRODUCT_INPUT/;
 function buyer(options = {}) {
   const f = purchasedGrantHandoffFixture(options);
   owned.push(f);
   assert.equal(f.purchase.expiresAt, expiresAt);
   f.root = product.bindSdk105ApiCreditProductLifecycle(f.root, f.r.profile);
-  now = expiresAt - 1;
+  now = lastFundingMs;
   return f;
 }
 
@@ -48,7 +51,7 @@ check('a coherent expired offer stops before credentials without proving a chang
 
 check('the buyer uses each matched absolute expiry without renewing the original offer', async () => {
   now = expiresAt;
-  for (const delta of [-1, 1]) {
+  for (const delta of [-1, 0, 1, 999, 1_000, 1_001]) {
     const offer = purchaseExpectationFixture(e => { e.terms.expiresAt = now + delta; });
     const op = operators.declaredOperator({ edit: d => {
       d.purchaseExpectationJson = offer.purchaseExpectationJson;
@@ -56,70 +59,95 @@ check('the buyer uses each matched absolute expiry without renewing the original
     } });
     const result = await op.start();
     assert.equal(result.publicProfileAdmission, 'ACCEPTED');
-    assert.equal(result.status, delta > 0 ? 'CLOSED' : 'BOOTSTRAP_REFUSED');
-    assert.equal(result.credentialReadEntered, delta > 0);
-    assert.equal(op.calls.session, delta > 0 ? 1 : 0);
+    const eligible = delta > 1_000;
+    assert.equal(result.status, eligible ? 'CLOSED' : 'BOOTSTRAP_REFUSED');
+    assert.equal(result.credentialReadEntered, eligible);
+    assert.equal(op.calls.session, eligible ? 1 : 0);
+    if (!eligible) assert.deepEqual(op.trace, ['profile', 'inputs-close']);
   }
 });
 
-check('expiry while reading the credential clears it before the key lease', async () => {
-  now = expiresAt - 1;
-  const op = operators.declaredOperator({ readCredential: async r => {
-    now = expiresAt;
-    return r.credential;
-  } });
-  const result = await op.start();
-  assert.equal(result.status, 'BOOTSTRAP_REFUSED');
-  assert.deepEqual(op.trace, ['profile', 'credential', 'inputs-close']);
-  assert.equal(op.credential.every(b => b === 0), true);
-});
+const fundingStops = [['expiry', expiresAt], ['loss of the service window', lastFundingMs + 1]];
+for (const [reason, stopAt] of fundingStops) {
+  check(reason + ' while reading the credential clears it before the key lease', async () => {
+    now = lastFundingMs;
+    const op = operators.declaredOperator({ readCredential: async r => {
+      now = stopAt;
+      return r.credential;
+    } });
+    const result = await op.start();
+    assert.equal(result.status, 'BOOTSTRAP_REFUSED');
+    assert.deepEqual(op.trace, ['profile', 'credential', 'inputs-close']);
+    assert.equal(op.credential.every(b => b === 0), true);
+  });
 
-check('expiry during key acquisition closes the known key and withholds the session', async () => {
-  now = expiresAt - 1;
-  const op = operators.declaredOperator({ createKey: async r => {
-    now = expiresAt;
-    return r.key;
-  } });
-  const result = await op.start();
-  assert.equal(result.status, 'CLOSE_UNKNOWN');
-  assert.equal(op.calls.keyStop, 1);
-  assert.equal(op.calls.session + op.calls.host, 0);
-  assert.equal(op.keyClosed, true);
-});
+  check(reason + ' during key acquisition closes the known key and withholds the session', async () => {
+    now = lastFundingMs;
+    const op = operators.declaredOperator({ createKey: async r => {
+      now = stopAt;
+      return r.key;
+    } });
+    const result = await op.start();
+    assert.equal(result.status, 'CLOSE_UNKNOWN');
+    assert.equal(op.calls.keyStop, 1);
+    assert.equal(op.calls.session + op.calls.host, 0);
+    assert.equal(op.keyClosed, true);
+  });
+
+  check(reason + ' during custody readback stops at the inner binding and keeps the claimed operation held', async () => {
+    const f = buyer({ read: s => {
+      if (s.reads === 2) now = stopAt;
+      return s.raw;
+    } });
+    await f.prepare();
+    await f.commit();
+    const retained = f.raw;
+    await assert.rejects(f.submit());
+    const state = f.root.inspect().grantQueryRecovery;
+    assert.equal(state.submissionClaimed, true);
+    assert.equal(state.phase, 'HELD');
+    assert.equal(f.raw, retained);
+    assert.equal(f.h.counts.funding, 0);
+  });
+}
 
 for (const nonDp of [false, true]) {
   const mode = nonDp ? 'non-DP' : 'DP';
-  check(mode + ' refuses at expiry before recovery claim or spending, including after clock rollback', async () => {
-    const f = buyer({ nonDp });
-    now = expiresAt;
-    await assert.rejects(f.prepare(), refused);
-    now--;
-    await assert.rejects(f.prepare(), refused);
-    assert.equal(f.root.inspect().grantQueryRecovery.prepareClaimed, false);
-    assert.equal(f.h.raw(), null);
-    assert.equal(f.h.counts.prepares, 0);
-  });
+  for (const [reason, stopAt] of fundingStops) {
+    check(mode + ' refuses at ' + reason + ' before recovery claim or spending, including after clock rollback', async () => {
+      const f = buyer({ nonDp });
+      now = stopAt;
+      await assert.rejects(f.prepare(), refused);
+      now = lastFundingMs;
+      await assert.rejects(f.prepare(), refused);
+      assert.equal(f.root.inspect().grantQueryRecovery.prepareClaimed, false);
+      assert.equal(f.h.raw(), null);
+      assert.equal(f.h.counts.prepares, 0);
+    });
 
-  check(mode + ' retains an existing checkpoint at expiry but withholds the first funding post', async () => {
-    const f = buyer({ nonDp });
-    await f.prepare();
-    now = expiresAt;
-    await f.commit();
-    assert.equal(f.retains, 1);
-    const retained = f.raw, spending = f.h.raw();
-    assert.ok(retained && spending);
-    await assert.rejects(f.submit(), refused);
-    now--;
-    await assert.rejects(f.submit(), refused);
-    assert.equal(f.root.inspect().grantQueryRecovery.submissionClaimed, false);
-    assert.equal(f.raw, retained);
-    assert.equal(f.h.raw(), spending);
-    assert.equal(f.h.counts.funding + f.queries, 0);
-  });
+    check(mode + ' retains an existing checkpoint at ' + reason + ' but withholds the first funding post', async () => {
+      const f = buyer({ nonDp });
+      await f.prepare();
+      now = stopAt;
+      await f.commit();
+      assert.equal(f.retains, 1);
+      const retained = f.raw, spending = f.h.raw();
+      assert.ok(retained && spending);
+      await assert.rejects(f.submit(), refused);
+      now = lastFundingMs;
+      await assert.rejects(f.submit(), refused);
+      assert.equal(f.root.inspect().grantQueryRecovery.submissionClaimed, false);
+      assert.equal(f.raw, retained);
+      assert.equal(f.h.raw(), spending);
+      assert.equal(f.h.counts.funding + f.queries, 0);
+    });
+  }
 
   check(mode + ' admits the final millisecond and keeps exact recorded replay readable after expiry', async () => {
     const f = buyer({ nonDp });
     await f.fund();
+    now = expiresAt - 1;
+    assert.throws(() => product.requireCurrentSdk105ApiCreditPurchase(f.r.profile));
     await f.handoff();
     const first = await f.root.submitOriginal(f.r.request());
     now = expiresAt + 1;
@@ -179,6 +207,7 @@ check('an unreliable service clock blocks new work across bindings without suppr
     const f = buyer({ nonDp: true });
     await f.fund();
     await f.handoff();
+    now = expiresAt - 1;
     const input = f.r.request(), first = await f.root.submitOriginal(input);
     now = invalid;
     await assert.rejects(f.root.submitOriginal(f.r.request('different')));
@@ -286,21 +315,6 @@ check('an inspection cannot turn an interrupted submission into a deadline refus
 check('an inspection alone cannot stand in for a completed service reply',
   () => runQueuedServices({ prior: 0, inspect: true }));
 
-check('expiry during custody readback stops at the inner binding and keeps the claimed operation held', async () => {
-  const f = buyer({ read: s => {
-    if (s.reads === 2) now = expiresAt;
-    return s.raw;
-  } });
-  await f.prepare();
-  await f.commit();
-  const retained = f.raw;
-  await assert.rejects(f.submit());
-  const state = f.root.inspect().grantQueryRecovery;
-  assert.equal(state.submissionClaimed, true);
-  assert.equal(state.phase, 'HELD');
-  assert.equal(f.raw, retained);
-  assert.equal(f.h.counts.funding, 0);
-});
 
 check('clock rollback before expiry cannot reopen the same purchase through a second binding', async () => {
   const f = buyer();
@@ -323,7 +337,7 @@ check('invalid clock readings retire only the selected profile without coercion 
     requireCurrent(profile);
     now = invalid;
     assert.throws(() => requireCurrent(profile));
-    now = expiresAt - 1;
+    now = lastFundingMs;
     assert.throws(() => requireCurrent(profile));
   }
   assert.equal(called, false);

@@ -71,14 +71,26 @@ retained payment. Generic entries retain their own contracts.
 ### Buyer funding deadline
 
 The fixed RUN coordinator checks the captured absolute expiry before reading
-the credential, acquiring the key and opening the session. A coherent expired
-offer retains `publicProfileAdmission: ACCEPTED`. Its refusal cannot stand in
+the credential, acquiring the key and opening the session. An otherwise valid
+offer with too little time left retains `publicProfileAdmission: ACCEPTED`. Its refusal cannot stand in
 for the changed-offer check. DP and non-DP products check again on entry to
 preparation and submission, including after the recovery owner reads custody.
 These checks use local UTC epoch milliseconds. A reading at or after
 `expiresAt`, an invalid clock reading or a backward step retires that profile
 for fresh funding and new service dispatches. The inner and outer
 application bindings share this state.
+
+For new funding the buyer also requires more than 1,000 ms remaining.
+The [session](../src/buyer-original-funding-command-session.js) allows 64
+starts per 1,000 ms. Request 65 of 100 must wait until at least one full
+window after the first completion. Exactly 1,000 ms would put that start
+at or beyond the exclusive deadline, even with instant funding and replies.
+The buyer derives this minimum from the fixed request count and the
+[service limits](../src/service-credit-http.js). It compares remaining
+wall time without changing the session's monotonic pacing clock.
+
+After funding, new service calls need only pass the existing expiry check
+and service rules. They do not each require another full window.
 
 Expiry does not discard an already prepared checkpoint. Commit with the
 independent pins, inspection, recorded replay and close keep their existing

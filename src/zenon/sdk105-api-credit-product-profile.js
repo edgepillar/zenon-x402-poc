@@ -1,4 +1,5 @@
-import { captureApiCreditPurchaseExpectation } from '../api-credit-purchase-expectation.js';
+import { captureApiCreditPurchaseExpectation, FIXED_API_CREDIT_REQUESTS } from '../api-credit-purchase-expectation.js';
+import { MAX_REQUEST_STARTS_PER_WINDOW, REQUEST_START_WINDOW_MS } from '../service-credit-http.js';
 import { Buffer } from 'node:buffer';
 import { createApiCreditFixedRecordedServiceResultReaders } from '../api-credit-recorded-service-result.js';
 import { ISSUED_RECEIPT_COST_POLICY } from '../service-credit-execution-receipt.js';
@@ -97,7 +98,8 @@ function captureProductOperatorData(configuration, nonDp) {
       || file.storageProfile.databasePath === store.databasePath || fixed.challenge.resource.url !== store.resourceUrl
       || policy.network !== requirement.network || policy.asset !== requirement.asset || policy.recipients.length !== 1
       || policy.recipients[0] !== requirement.payTo || BigInt(requirement.amount) > BigInt(policy.maxPayment)
-      || store.custodyPolicy.maxRequests < 100 || admitted.serviceOptions.transportOptions.maxRequestStarts < 100) fail();
+      || store.custodyPolicy.maxRequests < FIXED_API_CREDIT_REQUESTS
+      || admitted.serviceOptions.transportOptions.maxRequestStarts < FIXED_API_CREDIT_REQUESTS) fail();
   // Funding POST has its separate one-start transport. An exact recorded
   // service replay reads the same V6 history and allocates no new wire request.
   // The minimum service wire/custody budget therefore covers 100 distinct calls.
@@ -180,23 +182,29 @@ function consumeProductSelection(selection, nonDp) {
   const state = SELECTED.get(selection); if (!state || state.nonDp !== nonDp || state.consumed || state.released) fail();
   state.consumed = true; return F({ selection: state.selected, profile: state.profile });
 }
-// Fresh funding and fresh service share the purchase clock. Reading an
-// existing checkpoint or a recorded service result needs no new admission.
+// The first group can start immediately. Each further group needs a full
+// window after a previous completion. Recorded replay needs no start.
+const FUNDING_PACING_FLOOR_MS =
+  Math.floor((FIXED_API_CREDIT_REQUESTS - 1) / MAX_REQUEST_STARTS_PER_WINDOW) * REQUEST_START_WINDOW_MS;
+
 function purchaseWindow(expiresAt) {
   let lastMs = 0;
-  return F(function requireCurrent() {
+  return F(function requireCurrent(pacingMs = 0) {
     if (lastMs === null) fail();
     const previous = lastMs;
     lastMs = null; // A failed reading retires new work on this profile.
     const now = NOW();
     if (!Number.isSafeInteger(now) || Object.is(now, -0) || now < previous || now >= expiresAt) fail();
     lastMs = now;
+    // A short but live offer still admits service on an existing purchase.
+    // Keep the observation so a clock rollback cannot restore funding time.
+    if (expiresAt - now <= pacingMs) fail();
   });
 }
 export function requireCurrentSdk105ApiCreditPurchase(profile) {
   const fixed = PROFILES.get(profile);
   if (arguments.length !== 1 || !fixed) fail();
-  fixed.requireCurrent();
+  fixed.requireCurrent(FUNDING_PACING_FLOOR_MS);
 }
 /** Gate the ACTUAL application's preparation before its spending reservation
  * and signer/read work. The child still owns all ambiguity, original-only
@@ -218,12 +226,12 @@ export function bindSdk105ApiCreditProductLifecycle(application, profile) {
       if (name === 'prepareOriginalFunding') {
         const selected = captureZenonDynamicPlasmaFundingPostPreparationInput(input, profile.fundingResourceUrl);
         if (selected.challenge.paymentRequiredHeader !== fixed.header || canonicalJson(selected.challenge.paymentRequired) !== fixed.challengeText) fail();
-        fixed.requireCurrent();
+        fixed.requireCurrent(FUNDING_PACING_FLOOR_MS);
         return Reflect.apply(child[name], application, [selected]);
       }
       // A prepared checkpoint must still be retained, even if time ran out
       // while waiting for the independent pins. Recheck before the first POST.
-      if (name === 'submitOriginalFunding') fixed.requireCurrent();
+      if (name === 'submitOriginalFunding') fixed.requireCurrent(FUNDING_PACING_FLOOR_MS);
       if (name === 'handoffToService') {
         if (input === null || typeof input !== 'object' || types.isProxy(input) || Object.getPrototypeOf(input) !== Object.prototype) fail();
         const d = DESC(input, 'paymentRequiredHeader'); if (!d?.enumerable || !OWN(d, 'value') || d.value !== fixed.header) fail();
