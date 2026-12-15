@@ -88,8 +88,10 @@ function bindSpending(client, fundingResourceUrl, configuration, singleOriginal)
         let receipt;
         try {
           const reserve = singleOriginal ? journal.reserveSingleOriginal : journal.reserve;
+          const day = now();
           receipt = Reflect.apply(reserve, journal, [{ paymentId: c.paymentId, originalDigest: digest,
-            network: accepted.network, asset: accepted.asset, recipient: accepted.payTo, amount: accepted.amount }, now()]);
+            network: accepted.network, asset: accepted.asset, recipient: accepted.payTo, amount: accepted.amount }, day]);
+          if (singleOriginal) lastAdmissionDay = day;
         } catch (error) {
           if (!singleOriginal) throw error;
           if (journal.snapshot().held) held = true; fail('RESERVATION_REFUSED');
@@ -118,6 +120,13 @@ function bindSpending(client, fundingResourceUrl, configuration, singleOriginal)
       let result;
       try { result = await returned; } catch { uncertain(); fail('CHILD_UNKNOWN'); }
       if (closed || held) fail('UNAVAILABLE');
+      if (singleOriginal && (name === 'prepareOriginalFunding' || name === 'commitOriginalFunding')) {
+        // The child ran outside the reservation transaction. Confirm the
+        // same bytes before returning its result, without another clock read
+        // or a write over a peer's observation. Submit has its own final CAS.
+        try { journal.inspect(lastAdmissionDay); }
+        catch { held = true; fail('JOURNAL_UNKNOWN'); }
+      }
       if (name === 'submitOriginalFunding') {
         let bound;
         try {

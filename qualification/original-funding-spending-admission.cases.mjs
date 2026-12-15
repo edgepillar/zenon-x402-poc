@@ -15,7 +15,7 @@ function fixture({ bind = bindSdk105SingleOriginalFundingSpending, onePerDay = f
   const policy = { version: 1, policyId: 'budget.single', accountId: payerAddress, network: accepted.network,
     asset: accepted.asset, recipients: [accepted.payTo], maxPayment: onePerDay ? accepted.amount : '10',
     maxDaily: onePerDay ? accepted.amount : '30', maxTotal: '100', maxRecords: 10 };
-  const state = { calls: [], raw: null, reads: 0, writes: 0, day: 10, onLoad: null, onSubmit: null };
+  const state = { calls: [], raw: null, reads: 0, writes: 0, day: 10, dayReads: 0, onLoad: null, onSubmit: null };
   const backend = Object.freeze({
     load() { state.reads++; state.onLoad?.(); return state.raw; },
     compareAndSwap(account, expected, proposed) {
@@ -37,7 +37,7 @@ function fixture({ bind = bindSdk105SingleOriginalFundingSpending, onePerDay = f
     handoffToService: call('handoff'), submitOriginal: call('service'),
     inspect: () => Object.freeze({ held: false, lifecycle: 'OPEN' }), close: () => Promise.resolve(),
   });
-  const open = paymentId => bind(client, resourceUrl, { policy, backend, paymentId, readDay: () => state.day });
+  const open = paymentId => bind(client, resourceUrl, { policy, backend, paymentId, readDay() { state.dayReads++; return state.day; } });
   const owner = open('original');
   function observe(status) {
     const peer = createOriginalFundingSpendingReservations(policy, backend);
@@ -54,7 +54,8 @@ check('single-original-admits-one-bound-and-keeps-service-available', async () =
   await owner.commitOriginalFunding({});
   state.day++;
   await owner.submitOriginalFunding({});
-  assert.equal(state.reads, 3); // Open, commit admission and submit admission.
+  assert.equal(state.reads, 5); // Open, prepare return, both commit checks and submit admission.
+  assert.equal(state.dayReads, 4); // Reserve, commit, submit and BOUND.
   await assert.rejects(owner.submitOriginalFunding({}), /RESERVATION_REQUIRED/);
   const reads = state.reads;
   await owner.handoffToService({});
@@ -95,6 +96,35 @@ for (const step of ['commit', 'submit']) {
       assert.equal(state.raw, raw);
       assert.equal(state.writes, writes);
       await assert.rejects(owner.close(), /CLOSE_UNKNOWN/);
+    });
+  }
+}
+
+for (const step of ['prepare', 'commit']) {
+  for (const change of ['UNKNOWN', 'SPENT', 'read-error', 'close']) {
+    check('single-original-withholds-' + step + '-result-on-' + change.toLowerCase(), async () => {
+      const { owner, input, observe, state } = fixture();
+      if (step === 'commit') await owner.prepareOriginalFunding(input);
+      const pending = step === 'prepare' ? owner.prepareOriginalFunding(input) : owner.commitOriginalFunding({});
+      const calls = step === 'prepare' ? ['prepare'] : ['prepare', 'commit'];
+      assert.deepEqual(state.calls, calls);
+      // The child has entered. Change the journal before the owner resumes.
+      let stopped;
+      if (change === 'close') state.onLoad = () => { stopped = assert.rejects(owner.close(), /CLOSE_UNKNOWN/); };
+      else if (change === 'read-error') state.onLoad = () => { throw Error('unavailable'); };
+      else observe(change);
+      const { raw, writes } = state;
+      await assert.rejects(pending, /JOURNAL_UNKNOWN/);
+      state.onLoad = null;
+      assert.equal(owner.inspect().held, true);
+      await assert.rejects(owner.submitOriginalFunding({}), /UNAVAILABLE/);
+      if (change === 'close') {
+        assert.ok(stopped);
+        await stopped;
+      } else await assert.rejects(owner.close(), /CLOSE_UNKNOWN/);
+      assert.deepEqual(state.calls, calls);
+      assert.equal(state.raw, raw);
+      assert.equal(state.writes, writes);
     });
   }
 }

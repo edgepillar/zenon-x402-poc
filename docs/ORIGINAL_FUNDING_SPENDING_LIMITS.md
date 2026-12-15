@@ -59,6 +59,17 @@ budget. With the spending store backend this also checks the owner epoch
 in the transaction. A changed record or uncertain read leaves the journal
 held. The caller must open a fresh journal to inspect a later revision.
 
+The single-original buyer checks the reservation again when preparation
+and commit return. A peer can record UNKNOWN under the same owner epoch
+while the child is running. An epoch check alone accepts that valid next
+revision. The buyer also requires the exact journal it reserved. A changed
+record, failed read or close during this check withholds the result and
+leaves the buyer HELD. No child call is retried or undone.
+
+Each check uses one load and the day already selected for that operation.
+Submission still uses its final compare-and-swap. This adds no reads to
+handoff or service calls. The general spending wrapper is unchanged.
+
 A successful inspection describes the confirmed read. It provides no
 reservation and cannot prevent another writer from committing afterward.
 An inspection on a later day calculates that day's exposure without
