@@ -204,10 +204,17 @@ test('fresh funding admission reserves the terminal grant with 100 distinct rece
   const wider = { ...authorityProfile, profileId: authorityProfile.profileId + 'x', profileVersion: 10 };
   assert.throws(() => admit(minimum + 1, wider), refusal);
   assert.equal(admit(minimum + 2, wider), undefined);
-  // Both total fields grow by one digit. The 1,000 remaining units add three.
+  // Increasing the offer alone cannot create more durable slots.
   provider.funding.terms.totalUnits = 1100;
-  assert.throws(() => admit(minimum + 4), refusal);
-  assert.equal(admit(minimum + 5), undefined);
+  assert.throws(() => admit(16777216), refusal);
+  provider.executionSetup.capacity = provider.serviceStore.maxRequests = 1100;
+  // Every additional ID still fits in two bytes. Count a comma in each
+  // array and wider capacity, activation total, grant total and debit count.
+  const pairBytes = Buffer.byteLength(canonicalJson(state.requests.at(-1)))
+    + Buffer.byteLength(canonicalJson(executionState.executions.at(-1))) + 2;
+  const expanded = minimum + 1000 * pairBytes + 4;
+  assert.throws(() => admit(expanded - 1), refusal);
+  assert.equal(admit(expanded), undefined);
 });
 
 test('funding admission keeps the fresh expiry check and restores smaller histories without a clock', async () => {
@@ -222,6 +229,7 @@ test('funding admission keeps the fresh expiry check and restores smaller histor
   assert.equal(requireFunding(fresh, authorityProfile, now), undefined);
   bind(fresh, null, null, now, null);
   assert.throws(() => requireFunding(fresh, authorityProfile, now), /ISSUED_PROVIDER_OPERATOR_BOOTSTRAP/);
+  provider.funding.terms.totalUnits = 101;
   provider.serviceStore.maxStateBytes = 65536;
   provider.recovery = { boundRowDigest: 'sha256:' + 'b'.repeat(64), outcomeRecordDigest: 'sha256:' + 'c'.repeat(64) };
   for (const mode of ['RECORDED', 'JOURNAL', 'WITNESSED']) {

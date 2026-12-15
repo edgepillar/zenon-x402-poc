@@ -148,8 +148,13 @@ The native source entry now requires providerBootstrapVersion=3. It keeps the
 version-2 funding observation selection and adds executionSetup with exactly
 ledgerId, policy and capacity. policy has policyId, policyVersion and
 maxDurationMs. The selected service duration must fit that explicit 1..60000 ms
-policy. Capacity is 100..serviceStore.maxRequests. No ledger identity, policy or
-capacity is generated or defaulted. Version-1/2 DATA decoders remain available
+policy. Capacity is 100..serviceStore.maxRequests. For a new FRESH offer it
+must also cover `funding.terms.totalUnits`. Each distinct successful request
+costs one unit and permanently occupies one request and one execution slot.
+For example, selling 101 units requires at least 101 request slots and 101
+execution slots, even if the buyer plans to use only 100 in its first session.
+Transport budgets apply separately. No ledger identity, policy or capacity is
+generated or defaulted. Version-1/2 DATA decoders remain available
 for historical inspection; native startup refuses them before reading TLS or
 opening the journal/stores. A direct owned native application also requires the
 explicit setup before opening its stores.
@@ -216,10 +221,10 @@ All top-level fields are required:
   This comparison does not grant exclusive ownership of an observer directory.
   Native owners repeat path, private ownership and format admission.
   FRESH V3 checks the state limit twice before reading TLS material.
-  Decoding rejects limits that cannot hold even the shortest 100 successful
-  request and execution pairs. Once the authority profile and funding terms
-  are known, the operator adds the grant with its nested activation, room
-  for expiry or revocation after 100 debits, and full-width execution clocks
+  Decoding rejects limits that cannot hold even the shortest successful
+  request and execution pair for each unit. Once the authority profile and
+  funding terms are known, the operator adds the grant with its nested activation, room
+  for expiry or revocation after the last debit, and full-width execution clocks
   and revision. This check sizes a single grant without issuing one.
   It assumes the shortest distinct request IDs and one-unit ceilings. Use the
   [request planner](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#plan-the-100-original-service-requests)

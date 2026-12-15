@@ -48,7 +48,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer response provenance | 108 |
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 139 |
 | Signer history | 39 |
-| Provider | 58 |
+| Provider | 60 |
 | Service negatives | 36 |
 | Buyer command channel | 83 |
 | Buyer purchase expiry and request pacing | 38 |
@@ -751,8 +751,9 @@ does not measure SQLite allocations or establish runtime capacity.
 
 The [provider startup check](ISSUED_PROVIDER_OPERATOR_CLI.md) has the
 funding terms and authority profile but no list of requests. It reserves
-the closed grant and 100 successful receipts with the shortest distinct
-IDs and one-unit ceilings. The [memory test](../test/issued-provider-ledger-admission.test.mjs)
+the closed grant and one successful receipt per purchased unit with the
+shortest distinct IDs and one-unit ceilings. For the 100-unit offer,
+the [memory test](../test/issued-provider-ledger-admission.test.mjs)
 measures the corresponding state limit at 165,112 bytes without the grant
 and 168,130 bytes with it. The latter includes 3,018 bytes for the grant
 and its nested activation. These figures apply only to that fixture.
