@@ -66,7 +66,7 @@ SUITES = {
     "signer": (39, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (57, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
-    "operator-channel": (73, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
+    "operator-channel": (79, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (23, "G1_BUYER_PURCHASE_WINDOW_DATA"),
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
@@ -147,6 +147,12 @@ REQUIRED = {
         )),
     },
     "operator-channel": {
+        "operator-funded-handoff-exact-channel-replays-the-first-of-100",
+        "operator-funded-handoff-one-input-byte-short-keeps-bound",
+        "operator-funded-handoff-one-output-byte-short-keeps-bound",
+        "operator-funded-handoff-inspection-spends-the-last-command",
+        "operator-funded-handoff-counts-intervening-output",
+        "operator-funded-handoff-allows-inspection-with-spare-capacity",
         "operator-commit-room-exact-prefix-retains-once-and-submits",
         "operator-commit-room-short-input-keeps-the-prepare-reply",
         "operator-commit-room-short-output-keeps-the-prepare-reply",

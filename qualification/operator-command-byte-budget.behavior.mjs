@@ -293,21 +293,17 @@ function boundarySelection(d, nonDp) {
  return (nonDp ? decodeNonDpApiCreditOperatorBootstrap : decode)(canonicalJson(d));
 }
 
-// Only the prefix through submitFunding runs here, with a pipelined close.
 // Replace the four minimum frames with their real encoded DATA sizes.
 // Each long command ID leaves one more one-byte ID for later use.
-async function fundingBoundary(change, { last = 'commit', inspectAfter, generic = false, nonDp = false, submitId = 'funding' } = {}) {
- const r = purchasedGrantHandoffFixture({ nonDp }), h = r.h, d = operators.publicData();
- h.root = r.root;
- let selection;
- try {
+function fundingPlan(r, d, submitId, handoffId) {
+  const h = r.h;
   const packet = h.packet, expectedPins = packet.expectedPins;
   const command = (id, operation, input) => ({ version: 1, id, operation, input });
   const prepare = command('a', 'prepare', h.f.input);
   const commit = command('commit', 'commit', { expectedPins, originalGrantQueryProfile: r.d.text });
   const submit = command(submitId, 'submitFunding', { expectedPins });
   const originalPayment = { resourceUrl: h.f.resourceUrl, serializedCheckpoint: packet.serializedCheckpoint, expectedPins };
-  const handoff = command('b', 'handoff', { originalPayment, selectedGrantId: 'grant_' + '0'.repeat(64),
+  const handoff = command(handoffId, 'handoff', { originalPayment, selectedGrantId: 'grant_' + '0'.repeat(64),
    paymentRequiredHeader: d.paymentRequiredHeader });
   const commands = [prepare, commit, submit, handoff];
   const extraShortIds = commands.filter(c => c.id.length > 1).length;
@@ -317,12 +313,23 @@ async function fundingBoundary(change, { last = 'commit', inspectAfter, generic 
    reply(submit, F({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND', transactionHash: packet.transactionHash })),
    reply(handoff, F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' })),
   ];
-  const minimum = selectedFloor(d), funding = captureApiCreditFundingFrameByteFloor(d.paymentRequiredHeader);
+  const { command: minimum, funding } = selectedBudget(d);
   d.limits = { maxCommands: 106, maxLineBytes: 16384,
    maxInputBytes: minimum.minimumInputBytes - funding.minimumInputBytes - extraShortIds
     + Buffer.byteLength(commands.map(c => encode(c)).join('')),
    maxOutputBytes: minimum.minimumOutputBytes - funding.minimumOutputBytes - extraShortIds
     + Buffer.byteLength(replies.join('')) };
+  return { commands, replies, command };
+}
+
+// Only the prefix through submitFunding runs here, with a pipelined close.
+async function fundingBoundary(change, { last = 'commit', inspectAfter, generic = false, nonDp = false, submitId = 'funding' } = {}) {
+ const r = purchasedGrantHandoffFixture({ nonDp }), h = r.h, d = operators.publicData();
+ h.root = r.root;
+ let selection;
+ try {
+  const { commands, replies, command } = fundingPlan(r, d, submitId, 'b');
+  const [prepare, commit, submit] = commands;
   change(d.limits);
   // Go through the actual reserved stream owner, including limit recapture.
   selection = boundarySelection(d, nonDp);
@@ -385,6 +392,106 @@ check('operator-byte-budget-inspection-output-counts-even-with-spare-command-slo
  fundingBoundary(l => { l.maxCommands = 128; l.maxInputBytes = 1048576; }, { inspectAfter: 'commit', nonDp: true }));
 check('operator-byte-budget-generic-session-retains-its-independent-command-contract', () =>
  fundingBoundary(l => { l.maxOutputBytes--; }, { last: 'submitFunding', generic: true }));
+
+// A three-byte handoff ID frees one short ID but consumes two extra bytes.
+// Before BOUND the selection could still fit with a shorter handoff ID.
+async function fundedHandoff(mode, nonDp = true) {
+ const purchase = purchaseExpectationFixture(p => { p.offer.costPolicyId = 'execution-receipt-unit-v1'; });
+ let executions = 0, sent = 0, selection;
+ const r = purchasedGrantHandoffFixture({ nonDp, purchase, providerHistory,
+  executeRequest: () => 'sha256:' + (++executions).toString(16).padStart(64, '0') });
+ const { h, r: reader } = r, d = operators.publicData();
+ h.root = r.root;
+ try {
+  d.paymentRequiredHeader = purchase.paymentRequiredHeader;
+  d.purchaseExpectationJson = purchase.purchaseExpectationJson;
+  const { commands, command } = fundingPlan(r, d, 'funding', 'use');
+  const inspect = mode === 'commands' || mode === 'inspection' || mode === 'spare';
+  if (mode === 'input') d.limits.maxInputBytes--;
+  if (mode === 'output') d.limits.maxOutputBytes--;
+  if (inspect) d.limits.maxInputBytes = 1048576;
+  if (mode === 'commands' || mode === 'spare') d.limits.maxOutputBytes = 1048576;
+  if (mode === 'inspection' || mode === 'spare') d.limits.maxCommands++;
+  selection = boundarySelection(d, nonDp);
+  const owner = await h.open(undefined, selection.limits);
+  function send(frame) {
+   const line = encode(frame);
+   sent += Buffer.byteLength(line);
+   h.input.write(line);
+  }
+  h.onWrite = (row, done) => {
+   if (row.operation === 'submitFunding') {
+    if (inspect) send(command('view', 'inspect', {}));
+    send(command('use', 'handoff', h.handoff()));
+    if (mode !== 'exact') send(command('end', 'close', {}));
+   }
+   if (row.operation === 'handoff' && mode === 'exact') {
+    const abc = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    const id = i => abc[i] ?? 'a' + abc[i - abc.length];
+    // The prepare command already used "a". Request IDs are independent.
+    let first;
+    for (let i = 0; i < 100; i++) {
+     const input = reader.request(id(i));
+     // Match the projected lengths with invalid placeholder text only.
+     const metadata = { grantId: input.grantId, maxCostUnits: 1, proofVersion: 1,
+      publicKey: '.'.repeat(43), requestId: input.requestId, signature: '.'.repeat(86) };
+     input.authorizationHeader = 'ServiceCredit ' + Buffer.from(JSON.stringify(metadata)).toString('base64url');
+     first ??= input;
+     send(command(id(i + 1), 'submitService', input));
+    }
+    send(command(id(101), 'replayService', first));
+    send(command(id(102), 'close', {}));
+   }
+   done();
+  };
+  commands.slice(0, 3).forEach(send);
+  const accepted = mode === 'exact' || mode === 'spare';
+  const result = await owner.run().then(() => 'closed', error => error.message);
+  const view = owner.inspect(), lookup = r.root.inspect().grantQueryRecovery.purchasedGrantHandoff;
+  assert.deepEqual([r.queries, r.opens, r.queryReads, r.queryCloses, r.handoffs], Array(5).fill(Number(accepted)));
+  assert.equal(result, accepted ? 'closed' : 'buyer_original_funding_command_session_run_unknown');
+  assert.equal(view.currentOwnersClosed, true);
+  assert.equal(view.held, !accepted);
+  assert.equal(view.fundingOutcomeUnknown, false);
+  assert.equal(view.outputOutcomeUnknown, false);
+  assert.equal(h.replies[2].result.fundingIntakeStatus, 'BOUND');
+  assert.equal(JSON.parse(h.raw()).reservations[0].status, 'SPENT');
+  assert.deepEqual([r.retains, h.counts.funding, h.counts.grants], [1, 1, 1]);
+  assert.equal(lookup.fundingReturned, true);
+  assert.equal(lookup.handoffClaimed, accepted);
+  assert.equal(lookup.queryCloseObserved, accepted);
+  assert.equal(lookup.purchaseMatched, accepted);
+  assert.equal(owner.retainedResult().line, canonicalJson(h.replies.at(-1)) + '\n');
+  assert.equal(owner.retainedResult().writeCallbackCompleted, true);
+  const spent = mode === 'exact' ? 100 : 0, grant = h.model.getGrant(h.grant.grantId);
+  assert.deepEqual([reader.starts, reader.reserves, reader.begins, reader.completes, executions], Array(5).fill(spent));
+  assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [100 - spent, 0, spent]);
+  if (mode === 'exact') {
+   assert.equal(view.commands, 106);
+   assert.equal(h.replies.length, 105);
+   assert.equal(sent, d.limits.maxInputBytes);
+   assert.equal(Buffer.byteLength(h.replies.map(row => canonicalJson(row) + '\n').join('')), d.limits.maxOutputBytes);
+   const originals = h.replies.slice(4, -1).map(row => row.result), replay = h.replies.at(-1).result;
+   assert.equal(new Set(originals.map(row => row.requestId)).size, 100);
+   assert.equal(new Set(originals.map(row => row.resultCode)).size, 100);
+   assert.deepEqual(replay, { ...originals[0], replayed: true, newDispatchRequested: false });
+  } else if (accepted) {
+   assert.equal(owner.retainedResult().operation, 'handoff');
+  } else {
+   assert.equal(view.admittedOperations, 3);
+   assert.equal(owner.retainedResult().operation, inspect ? 'inspect' : 'submitFunding');
+  }
+ } finally {
+  selection?.release();
+  await r.cleanup();
+ }
+}
+check('operator-funded-handoff-exact-channel-replays-the-first-of-100', () => fundedHandoff('exact'));
+check('operator-funded-handoff-one-input-byte-short-keeps-bound', () => fundedHandoff('input'));
+check('operator-funded-handoff-one-output-byte-short-keeps-bound', () => fundedHandoff('output', false));
+check('operator-funded-handoff-inspection-spends-the-last-command', () => fundedHandoff('commands'));
+check('operator-funded-handoff-counts-intervening-output', () => fundedHandoff('inspection'));
+check('operator-funded-handoff-allows-inspection-with-spare-capacity', () => fundedHandoff('spare'));
 
 // The bootstrap sees the challenge but not the actual prepare input.
 // Feed complete lines through the real operator channel and command owner.

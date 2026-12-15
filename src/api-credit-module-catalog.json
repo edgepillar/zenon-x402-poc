@@ -2619,8 +2619,8 @@
     },
     {
       "path": "src/buyer-original-funding-command-session.js",
-      "bytes": 35532,
-      "sha256": "492c60e24a04fc63f85b50d5282d675b977a6cb7ec61f3d9d9305e0eb09b8dfb",
+      "bytes": 36820,
+      "sha256": "c6e38fcf745ec721a4307c4705dcda7d3bd275956ec0a231be868e97ddbfb26f",
       "format": "module"
     },
     {

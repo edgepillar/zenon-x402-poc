@@ -423,12 +423,19 @@ the escaped checkpoint and independent pins, 100 requests, replay and
 close. Only numeric sizes pass from the operator to the session. The
 generic command and recovery modes keep their own limits.
 
-If capacity runs short after commit, the session stops before submission
+If capacity runs short at submission, the session stops before sending
 and stays HELD. It keeps the last reply and does not undo the
 local commit, free the spending reservation or retry. A successful check
 still gives only a lower bound. Longer IDs and higher cost ceilings can
 increase the totals. Check the [full channel plan](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#size-the-full-buyer-channel-before-collecting-service-proofs)
 when the four exchanges are available.
+
+After a BOUND reply, the buyer checks the actual handoff command before
+using the single grant lookup. The handoff ID and any intervening
+inspections can consume capacity reserved for the 100 requests, replay
+and close. A shortfall leaves the session HELD with the last completed
+reply. The recorded spend stands. The buyer neither queries the grant
+nor requests another funding operation.
 
 Before each service submission or replay, the session checks the next
 successful recorded reply against the line and remaining output limits.
@@ -488,8 +495,11 @@ command sessions keep their existing behavior.
 
 The [current memory checks](../qualification/operator-command-byte-budget.behavior.mjs)
 exercise both sides of the limits, including an issued output shortfall
-of one byte before credential acquisition. The 100-call reference session
-uses declared dependencies. Its results establish no native acceptance.
+of one byte before credential acquisition. The 106-command reference
+session uses the entire input and output budgets. It checks one grant
+lookup, 100 distinct charged requests and an exact replay with no extra
+execution. The proof fields contain invalid text of the projected sizes.
+These memory checks establish no native acceptance.
 
 ### Earlier qualification
 

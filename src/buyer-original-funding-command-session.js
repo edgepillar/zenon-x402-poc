@@ -179,6 +179,7 @@ function createSession(configuration, recovery, apiCredit = false) {
   const serviceCompletions = [];
   let lastTime = 0, cancelWait = null;
   let inputBytes = 0, outputBytes = 0, checkpointBytes = null, shortIdsLeft = 62;
+  let handoffOutputFloor = null;
   let running = null, closing = null, executionDone = true, activeKind = null, held = false;
   let lifecycle = 'OPEN', clientLeg = 'NOT_REQUESTED', channelLeg = 'NOT_REQUESTED';
   let clientStop = null, channelStop = null, historicalClose = 'NOT_REQUESTED', closeTerminal = false;
@@ -218,6 +219,13 @@ function createSession(configuration, recovery, apiCredit = false) {
         submitInput + input, commitReply + reserve.outputBytes);
     }
     return fits(reserve.remainingCommands, handoff, input, reserve.outputBytes + command.id.length - 1);
+  }
+  function hasHandoffCapacity(command) {
+    // The current handoff input is already counted. Only the 100
+    // submissions, exact replay and close still need command slots.
+    const reply = encodeBuyerApiCreditCommandResult(command, F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' }));
+    return fits(reserve.remainingCommands - 1, Buffer.byteLength(reply), reserve.serviceInputBytes,
+      handoffOutputFloor + command.id.length - 1);
   }
   function hasServiceReplyCapacity(command, replay) {
     const { grantId, requestId } = command.input;
@@ -426,7 +434,7 @@ function createSession(configuration, recovery, apiCredit = false) {
         // before admission so the original intake reply remains observable.
         if (fundingSubmitted && (command.operation === 'prepare' || command.operation === 'commit'
             || command.operation === 'submitFunding')) fail('funding_already_submitted');
-        if (reserve && !fundingSubmitted) {
+        if (reserve && serviceHistory === null) {
           // A read can buffer later commands. Count only the decoded prefix
           // and its LF so pipelined handoff/service bytes are never doubled.
           inputBytes += Buffer.byteLength(line) + 1;
@@ -438,6 +446,11 @@ function createSession(configuration, recovery, apiCredit = false) {
           if ((command.operation === 'commit' || command.operation === 'submitFunding') && !hasFundingCapacity(command)) {
             // Stop before retaining the query or submitting the original.
             // Preserve the preceding reply and its known callback state.
+            hold(); break;
+          }
+          if (command.operation === 'handoff' && handoffOutputFloor !== null && !hasHandoffCapacity(command)) {
+            // Funding already bound. Stop before claiming the one grant
+            // lookup, preserving the last reply and the recorded spend.
             hold(); break;
           }
         }
@@ -499,10 +512,17 @@ function createSession(configuration, recovery, apiCredit = false) {
           serviceGrantDigest = sha256Hex(command.input.selectedGrantId);
         }
         if (reserve) {
-          outputBytes += Buffer.byteLength(resultLine);
+          const size = Buffer.byteLength(resultLine);
+          outputBytes += size;
           if (command.operation === 'prepare') {
             const checkpoint = data(data(result, 'packet'), 'serializedCheckpoint');
             checkpointBytes = Buffer.byteLength(canonicalJson(checkpoint)) - 2;
+          } else if (command.operation === 'submitFunding' && data(result, 'phase') === 'FUNDING_INTAKE_BOUND'
+              && data(result, 'fundingIntakeStatus') === 'BOUND') {
+            // The reserve includes a BOUND reply with a one-byte ID.
+            // Remove that frame exactly once. Intervening inspections
+            // still count in outputBytes, including each final LF.
+            handoffOutputFloor = reserve.outputBytes - (size - command.id.length + 1);
           }
         }
         // Keep the validated operation outcome even if the output callback
