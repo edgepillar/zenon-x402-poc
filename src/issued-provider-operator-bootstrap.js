@@ -6,7 +6,7 @@ import { types } from 'node:util';
 import { dirname,isAbsolute,resolve } from 'node:path';
 import { canonicalJson } from './canonical.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from './service-credit-original-funding-grant.js';
-import { projectServiceCreditAuthorizationBytes } from './service-credit-original-grant-http-binding.js';
+import { ORIGINAL_FUNDING_GRANT_PATH, projectServiceCreditAuthorizationBytes } from './service-credit-original-grant-http-binding.js';
 import { InMemoryServiceCreditModel, normalizeExportedRequest, measureClosedServiceCreditGrantBytes,
   SERVICE_CREDIT_ZENON_ACTIVATION_RECORD_VERSION } from './service-credit-model.js';
 import { captureIssuedProviderFundingResourceAdmission } from './issued-provider-funding-resource-admission.js';
@@ -107,6 +107,19 @@ export function requireInitialIssuedProviderJournal(loaded) {
       || !Array.isArray(records) || records.length !== 0) fail();
 }
 
+// The ingress owner accepts equality for its canonical raw header count.
+// Node 24.19.0 TrackHeader counts the request target and field names and
+// values, excluding ": ", line endings and the blank line. Equality fails.
+export function requiredIssuedProviderHeaderBytes(rawBytes, fieldCount, requestTarget) {
+  if (arguments.length !== 3) fail();
+  integer(fieldCount, 1, 256);
+  integer(rawBytes, 2 + 4 * fieldCount, Number.MAX_SAFE_INTEGER);
+  if (typeof requestTarget !== 'string' || !requestTarget.startsWith('/')) fail();
+  const parserBytes = rawBytes - 2 - 4 * fieldCount + Buffer.byteLength(requestTarget);
+  if (!Number.isSafeInteger(parserBytes + 1)) fail();
+  return Math.max(rawBytes, parserBytes + 1);
+}
+
 // No transaction, credential or signature is available at this point.
 // Use the shortest lookup ID and the selected terms. Unknown identifiers
 // and digests have fixed wire widths, including the lookup namespace.
@@ -128,7 +141,10 @@ function freshHeaderMinimums(authority, funding, selection, limits, layout) {
   const fundingMinimum = common + 'PAYMENT-SIGNATURE: \r\n'.length
     + layout.minimumHeaderValueBytes;
   const grantLookupMinimum = common + 'Original-Funding-Query: \r\nAuthorization: \r\n'.length + queryBytes + proofBytes;
-  if (Math.max(fundingMinimum, grantLookupMinimum) > limits.maxHeaderBytes) refuseHeaders();
+  if (requiredIssuedProviderHeaderBytes(fundingMinimum, 4, '/funding') > limits.maxHeaderBytes
+      || requiredIssuedProviderHeaderBytes(grantLookupMinimum, 5, ORIGINAL_FUNDING_GRANT_PATH) > limits.maxHeaderBytes) {
+    refuseHeaders();
+  }
   return F({ fundingMinimum, grantLookupMinimum });
 }
 

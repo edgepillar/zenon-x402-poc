@@ -271,7 +271,10 @@ All top-level fields are required:
   checks both header sets against the per-request byte limit. The estimate
   counts the selected authority, funding terms and holder, fixed transaction
   widths and the shortest lookup ID. It includes separators and the final
-  blank line. Larger numeric values or a longer ID can require more room.
+  blank line. The same limit must fit the HTTP parser's separate count
+  of the request target, names and values with one byte to spare. This
+  requires 20 bytes above the raw lookup count. Larger numeric values
+  or a longer ID can require more room.
   The [Linux planner](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#plan-the-clean-grant-before-preparing-service-requests)
   also checks the supplied original and the full request headers when
   available. Existing recovery modes keep their original admission rules.

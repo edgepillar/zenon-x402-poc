@@ -9,7 +9,7 @@ import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { providerSnapshotPorts } from './api-credit-linux-ledger-probe.mjs';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
-import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderHeaderMinimums,
+import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderHeaderMinimums, requiredIssuedProviderHeaderBytes,
   requireInitialIssuedProviderJournal, requireIssuedProviderOperatorFunding } from '../src/issued-provider-operator-bootstrap.js';
 import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
 import { createIssuedProviderNativeFundingRoles } from '../src/issued-provider-native-funding-roles.js';
@@ -20,6 +20,7 @@ import { ExactZenonFacilitator } from '../src/zenon-payment.js';
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
+import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { applyZenonFundingInclusionObservation, applyZenonFundingMomentumVersionLineage, applyZenonFundingObserverPage,
   createZenonFundingObserverState, planZenonFundingObserverBackfill, projectZenonFundingObservationCandidate,
   deriveZenonFundingObserverStoreRecordKey } from '../src/service-credit-zenon-funding-observer-state.js';
@@ -37,7 +38,7 @@ import { createBuyerCommandLineChannel } from '../src/buyer-command-line-channel
 import { captureIssuedExpiredFundingResult } from '../src/issued-expired-funding-receipt.js';
 import { createIssuedProviderOperatorControl, measureIssuedProviderControlReplies, decodeIssuedProviderControlCommand,
   observeIssuedProviderReceiptService, requireIssuedProviderReceiptObservationCurrent } from '../src/issued-provider-operator-control.js';
-import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
+import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan, linuxProviderRequestHeadersFit,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
   apiCreditProviderStartupPins as startupPins, readHandoffRefusalProvider as readRefusal,
   readApiCreditProviderAcceptanceIntake as readIntake } from './api-credit-linux-provider-contract.mjs';
@@ -277,7 +278,10 @@ check('fresh-provider-bootstrap-checks-funding-and-lookup-limits-before-tls', as
   const encoded = data => Buffer.from(canonicalJson(data)).toString('base64url');
   const grantLookupMinimum = Buffer.byteLength(framing + 'Original-Funding-Query: ' + encoded(query)
     + '\r\nAuthorization: ServiceCredit ' + encoded(proof) + '\r\n\r\n');
-  const minimum = Math.max(fundingMinimum, grantLookupMinimum);
+  const minimum = Math.max(fundingMinimum, grantLookupMinimum + 20);
+  assert.equal(requiredIssuedProviderHeaderBytes(fundingMinimum, 4, '/funding'), fundingMinimum);
+  assert.equal(requiredIssuedProviderHeaderBytes(grantLookupMinimum, 5, '/service-credit/v1/original-funding-grant'),
+    grantLookupMinimum + 20);
   const decode = () => decodeIssuedProviderOperatorBootstrap(canonicalJson(raw));
   for (const [maxHeaderCount, maxHeaderBytes] of [[4, 16384], [5, 512], [5, minimum - 1]]) {
     Object.assign(limits, { maxHeaderCount, maxHeaderBytes });
@@ -305,6 +309,45 @@ check('provider-ingress-limits-fit-the-original-funding-and-grant-lookup-frames'
   assert.throws(() => capture(withLimits(4, 16384)), { stage: 'PROVIDER_WIRE_LIMITS' });
   assert.throws(() => capture(withLimits(5, fundingBytes - 1)), { stage: 'PROVIDER_WIRE_LIMITS' });
   assert.equal(capture(withLimits(5, fundingBytes)).summary.status, 'PREFLIGHT_PASS');
+});
+
+check('provider-preflight-budgets-the-lookup-target-before-funding', async () => {
+  const input = await fixture();
+  const commands = input.commands.trimEnd().split('\n').map(JSON.parse);
+  const commit = commands[1].input;
+  const profile = JSON.parse(commit.originalGrantQueryProfile);
+  const { query, request } = captureServiceCreditOriginalFundingGrantQuery({
+    queryVersion: 1, requestId: 'q'.repeat(128), originalFunding: profile.originalFunding,
+  });
+  // Fixed-width DATA only. No credentials are generated or authenticated.
+  const proof = { ...profile.query.proof, requestId: query.requestId, publicKey: '.'.repeat(43), signature: '.'.repeat(86) };
+  profile.query = { requestId: query.requestId, proof, expectedQueryDigest: request.canonicalBodyDigest };
+  commit.originalGrantQueryProfile = canonicalJson(profile);
+  input.commands = commands.map(command => canonicalJson(command) + '\n').join('');
+
+  const encoded = data => Buffer.from(canonicalJson(data)).toString('base64url');
+  const fields = {
+    Host: new URL(profile.originalPayment.resourceUrl).host, Connection: 'close', 'Content-Length': '0',
+    'Original-Funding-Query': encoded(query), Authorization: 'ServiceCredit ' + encoded(proof),
+  };
+  const entries = Object.entries(fields);
+  const rawBytes = Buffer.byteLength(entries.map(([k, v]) => k + ': ' + v + '\r\n').join('') + '\r\n');
+  const parserBytes = Buffer.byteLength('/service-credit/v1/original-funding-grant'
+    + entries.map(([k, v]) => k + v).join(''));
+  const select = maxHeaderBytes => {
+    edit(input, 'providerProfile', p => Object.assign(p.transport.limits, { maxHeaderCount: 5, maxHeaderBytes }));
+    return capture(input);
+  };
+  assert.equal(parserBytes - rawBytes, 19);
+  assert.equal(select(parserBytes + 1).summary.status, 'PREFLIGHT_PASS');
+  for (const limit of [rawBytes, parserBytes]) assert.throws(() => select(limit), { stage: 'PROVIDER_WIRE_LIMITS' });
+
+  const service = { 'Content-Length': '0', Authorization: 'ServiceCredit ' + 'x'.repeat(512) };
+  const serviceBytes = Buffer.byteLength('/service-credit/v1/execute' + 'Host' + fields.Host
+    + 'Connectionclose' + 'Content-Length0' + 'Authorization' + service.Authorization);
+  const fits = maxHeaderBytes => linuxProviderRequestHeadersFit({ maxHeaderCount: 4, maxHeaderBytes }, fields.Host, service);
+  assert.equal(fits(serviceBytes), false);
+  assert.equal(fits(serviceBytes + 1), true);
 });
 
 // Independent full-width receipt and actual JSONL bytes. The provider
