@@ -271,17 +271,21 @@ alone would still pass the same JSON values to the store.
 python3 -I -S -B scripts/test-linux-data.py --recovery-contracts
 ```
 
-This selection runs 24 files in separate Node processes so their in-memory
-file and database hooks cannot affect another suite. It uses the same
-capacity plan and Node restrictions as the default command. Each process
-can also read its selected test file and the summary reporter.
+The 25 suites run separately so their memory hooks cannot affect each
+other. Each process can read its test and reporter. Only the [demo source
+suite](../test/service-credit-demo-source.test.js) also reads the import
+helper, dependency contract, manifests and three demo references. It uses
+VM modules to parse imports without linking or running the application.
+The native suites reuse the same import rules. No child permission is
+needed for the offline checks.
 
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 134 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
-| Service ledger, provider admission and execution recovery | 4 | 131 |
+| Service ledger, provider admission and execution recovery | 4 | 132 |
+| Demo, client and loopback source boundaries | 1 | 9 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 78 |

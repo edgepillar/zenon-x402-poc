@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { assertLoopbackDependencies, assertServiceImports } from './helpers/service-credit-source-boundaries.js';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { Server } from 'node:http';
@@ -15,9 +16,8 @@ import {
   rmSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import * as vm from 'node:vm';
 
 const TEST_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(TEST_DIRECTORY, '..');
@@ -45,16 +45,6 @@ const EXPECTED_SUMMARY = Object.freeze({
 });
 const SUCCESS_OUTPUT = 'SERVICE_CREDIT_DURABLE_LOOPBACK_DEMO_SUCCESS\n';
 const FAILURE_OUTPUT = 'SERVICE_CREDIT_DURABLE_LOOPBACK_DEMO_FAILED\n';
-const MODULE_EDGE_PARSER = [
-  "import { readFileSync } from 'node:fs';",
-  "import { SourceTextModule } from 'node:vm';",
-  "const parsed = new SourceTextModule(readFileSync(0, 'utf8'));",
-  'process.stdout.write(JSON.stringify(',
-  'parsed.moduleRequests.map(request => request.specifier)',
-  '));',
-].join('');
-const DYNAMIC_IMPORT_GUARD = /\bimport(?:(?:\s+)|(?:\/\*[\s\S]*?\*\/)|(?:\/\/[^\r\n\u2028\u2029]*(?:\r\n?|\n|\u2028|\u2029|$)))*\(/u;
-
 function privateTempParent(prefix = 'service-credit-durable-loopback-demo-test-') {
   const parent = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   chmodSync(parent, 0o700);
@@ -106,54 +96,6 @@ function moduleMockChild(source, parent) {
     encoding: 'utf8',
     env: { ...process.env, TMPDIR: parent },
   });
-}
-
-function staticImportSpecifiers(source) {
-  assert.doesNotMatch(source, DYNAMIC_IMPORT_GUARD);
-  if (typeof vm.SourceTextModule === 'function') {
-    const parsed = new vm.SourceTextModule(source);
-    return parsed.moduleRequests.map(request => request.specifier);
-  }
-  const parsed = spawnSync(process.execPath, [
-    '--no-warnings',
-    '--experimental-vm-modules',
-    '--input-type=module',
-    '--eval',
-    MODULE_EDGE_PARSER,
-  ], {
-    encoding: 'utf8',
-    input: source,
-  });
-  assert.equal(parsed.status, 0);
-  return JSON.parse(parsed.stdout);
-}
-
-function importClosure(entry) {
-  const visited = new Set();
-  const external = new Set();
-  const pending = [entry];
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (visited.has(current)) continue;
-    visited.add(current);
-    for (const specifier of staticImportSpecifiers(readFileSync(current, 'utf8'))) {
-      if (!specifier.startsWith('.')) {
-        external.add(specifier);
-        continue;
-      }
-      const target = resolve(dirname(current), specifier);
-      const fromSourceRoot = relative(join(ROOT, 'src'), target);
-      assert.equal(
-        fromSourceRoot !== ''
-          && fromSourceRoot !== '..'
-          && !fromSourceRoot.startsWith('../')
-          && !isAbsolute(fromSourceRoot),
-        true,
-      );
-      pending.push(target);
-    }
-  }
-  return { external, visited };
 }
 
 test('durable loopback demo returns the exact frozen aggregate and cleans owned state', async () => {
@@ -1686,41 +1628,7 @@ test('short fixed descriptor writes fail without raw output or residual state', 
 });
 
 test('source closure, package command, and active imports remain bounded', () => {
-  const closure = importClosure(CORE_PATH);
-  const relativeFiles = [...closure.visited].map(path => relative(ROOT, path)).sort();
-  assert.deepEqual(relativeFiles, [
-    'src/canonical.js',
-    'src/mock-payment.js',
-    'src/service-credit-activation.js',
-    'src/service-credit-backend-original-outcome-reader.js',
-    'src/service-credit-capability.js',
-    'src/service-credit-client.js',
-    'src/service-credit-durable-execution-owner.js',
-    'src/service-credit-durable-http-session.js',
-    'src/service-credit-durable-loopback-demo.js',
-    'src/service-credit-durable-session-close.js',
-    'src/service-credit-execution-contract.js',
-    'src/service-credit-execution-revision-owner.js',
-    'src/service-credit-http.js',
-    'src/service-credit-loopback-server.js',
-    'src/service-credit-model.js',
-    'src/service-credit-original-funding-grant.js',
-    'src/service-credit-recorded-http-session-core.js',
-    'src/service-credit-sqlite-store.js',
-    'src/x402-wire.js',
-  ]);
-  assert.deepEqual([...closure.external].sort(), [
-    'node:async_hooks',
-    'node:crypto',
-    'node:fs',
-    'node:http',
-    'node:os',
-    'node:path',
-    'node:perf_hooks',
-    'node:sqlite',
-    'node:url',
-    'node:util',
-  ]);
+  assertServiceImports(CORE_PATH);
   const source = readFileSync(CORE_PATH, 'utf8');
   assert.doesNotMatch(source, /\b(?:fetch|WebSocket|wallet|rpc|child_process|worker_threads)\b/i);
   assert.doesNotMatch(source, /console\.|process\.(?:stdout|stderr)|rmSync/);
@@ -1759,17 +1667,7 @@ test('CLI source is fixed-output only and package dependencies match the lockfil
   assert.doesNotMatch(source, /error\.(?:message|stack)|JSON\.stringify\(error/);
   assert.doesNotMatch(SUCCESS_OUTPUT, /(?:https?:|127\.0\.0\.1|authorization|signature|public.?key|grant|request|transaction|ledger|sqlite|\/)/i);
   assert.doesNotMatch(FAILURE_OUTPUT, /(?:https?:|127\.0\.0\.1|authorization|signature|public.?key|grant|request|transaction|ledger|sqlite|\/)/i);
-  const packageJson = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  const lockRoot = JSON.parse(readFileSync(join(ROOT, 'package-lock.json'), 'utf8')).packages[''];
-  assert.deepEqual(Object.keys(packageJson.dependencies).sort(), [
-    '@noble/ed25519',
-    '@noble/hashes',
-    '@x402/core',
-    'znn-typescript-sdk',
-  ]);
-  assert.deepEqual(packageJson.devDependencies ?? {}, {});
-  assert.deepEqual(lockRoot.dependencies, packageJson.dependencies);
-  assert.deepEqual(lockRoot.devDependencies ?? {}, packageJson.devDependencies ?? {});
+  assertLoopbackDependencies();
 });
 
 test('public documentation bounds the synthetic durable loopback milestone', () => {

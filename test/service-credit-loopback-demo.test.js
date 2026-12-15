@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { assertLoopbackDependencies, assertServiceImports } from './helpers/service-credit-source-boundaries.js';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { Server } from 'node:http';
@@ -15,7 +16,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { runServiceCreditLoopbackDemo } from '../src/service-credit-loopback-demo.js';
@@ -46,16 +47,6 @@ const EXPECTED_SUMMARY = Object.freeze({
 });
 const SUCCESS_OUTPUT = 'SERVICE_CREDIT_LOOPBACK_DEMO_SUCCESS\n';
 const FAILURE_OUTPUT = 'SERVICE_CREDIT_LOOPBACK_DEMO_FAILED\n';
-const MODULE_EDGE_PARSER = [
-  "import { readFileSync } from 'node:fs';",
-  "import { SourceTextModule } from 'node:vm';",
-  "const parsed = new SourceTextModule(readFileSync(0, 'utf8'));",
-  'process.stdout.write(JSON.stringify(',
-  'parsed.moduleRequests.map(request => request.specifier)',
-  '));',
-].join('');
-const DYNAMIC_IMPORT_GUARD = /\bimport(?:(?:\s+)|(?:\/\*[\s\S]*?\*\/)|(?:\/\/[^\r\n\u2028\u2029]*(?:\r\n?|\n|\u2028|\u2029|$)))*\(/u;
-
 function privateTempParent(prefix = 'service-credit-loopback-demo-test-') {
   const parent = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   chmodSync(parent, 0o700);
@@ -107,50 +98,6 @@ function moduleMockChild(source, parent) {
     encoding: 'utf8',
     env: { ...process.env, TMPDIR: parent },
   });
-}
-
-function staticImportSpecifiers(source) {
-  const parsed = spawnSync(process.execPath, [
-    '--no-warnings',
-    '--experimental-vm-modules',
-    '--input-type=module',
-    '--eval',
-    MODULE_EDGE_PARSER,
-  ], {
-    encoding: 'utf8',
-    input: source,
-  });
-  assert.equal(parsed.status, 0);
-  assert.doesNotMatch(source, DYNAMIC_IMPORT_GUARD);
-  return JSON.parse(parsed.stdout);
-}
-
-function importClosure(entry) {
-  const visited = new Set();
-  const external = new Set();
-  const pending = [entry];
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (visited.has(current)) continue;
-    visited.add(current);
-    for (const specifier of staticImportSpecifiers(readFileSync(current, 'utf8'))) {
-      if (!specifier.startsWith('.')) {
-        external.add(specifier);
-        continue;
-      }
-      const target = resolve(dirname(current), specifier);
-      const fromSourceRoot = relative(join(ROOT, 'src'), target);
-      assert.equal(
-        fromSourceRoot !== ''
-          && fromSourceRoot !== '..'
-          && !fromSourceRoot.startsWith('../')
-          && !isAbsolute(fromSourceRoot),
-        true,
-      );
-      pending.push(target);
-    }
-  }
-  return { external, visited };
 }
 
 test('core import is inert and creates no listener, timer, process listener, or file', () => {
@@ -720,35 +667,7 @@ test('a swapped temporary directory is quarantined and never recursively deleted
 });
 
 test('source closure, package command, active paths, and documentation stay bounded', () => {
-  const closure = importClosure(CORE_PATH);
-  const relativeFiles = [...closure.visited].map(path => relative(ROOT, path)).sort();
-  assert.deepEqual(relativeFiles, [
-    'src/canonical.js',
-    'src/mock-payment.js',
-    'src/service-credit-activation.js',
-    'src/service-credit-capability.js',
-    'src/service-credit-client.js',
-    'src/service-credit-composition.js',
-    'src/service-credit-execution-contract.js',
-    'src/service-credit-http.js',
-    'src/service-credit-loopback-demo.js',
-    'src/service-credit-loopback-server.js',
-    'src/service-credit-model.js',
-    'src/service-credit-sqlite-store.js',
-    'src/x402-wire.js',
-  ]);
-  assert.deepEqual([...closure.external].sort(), [
-    'node:async_hooks',
-    'node:crypto',
-    'node:fs',
-    'node:http',
-    'node:os',
-    'node:path',
-    'node:perf_hooks',
-    'node:sqlite',
-    'node:url',
-    'node:util',
-  ]);
+  assertServiceImports(CORE_PATH);
   const source = readFileSync(CORE_PATH, 'utf8');
   assert.doesNotMatch(source, /\b(?:fetch|WebSocket|wallet|rpc|child_process|worker_threads)\b/i);
   assert.doesNotMatch(source, /console\.|process\.(?:stdout|stderr)/);
@@ -798,21 +717,7 @@ test('CLI source uses only fixed synchronous descriptor writes', () => {
   assert.doesNotMatch(source, /error\.(?:message|stack)|JSON\.stringify\(error/);
 });
 
-test('package lock and dependencies remain untouched by the focused patch', () => {
-  const changed = spawnSync('git', ['status', '--short'], {
-    cwd: ROOT,
-    encoding: 'utf8',
-  });
-  assert.equal(changed.status, 0);
-  assert.doesNotMatch(changed.stdout, /package-lock\.json/);
-  const packageJson = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  assert.deepEqual(Object.keys(packageJson.dependencies).sort(), [
-    '@noble/ed25519',
-    '@noble/hashes',
-    'znn-typescript-sdk',
-  ]);
-  assert.deepEqual(Object.keys(packageJson.devDependencies), ['@x402/core']);
-});
+test('the loopback demo uses the locked runtime dependency contract', assertLoopbackDependencies);
 
 test('CLI descriptors can be closed without creating local artifacts', () => {
   const parent = privateTempParent('service-credit-loopback-demo-closed-both-');

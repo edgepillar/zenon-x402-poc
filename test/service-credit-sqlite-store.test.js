@@ -2265,8 +2265,8 @@ test('durable prepare, fence, completion, replay, and public projection converge
     capacity: 8,
   });
   const input = request(activeGrant.grantId);
-  // Each transaction hydrates its input. Only a changed ledger needs
-  // a second hydration to verify that the new balances can be restored.
+  // Balance changes restore the input and verify the new balances.
+  // A fence on the same confirmed row only changes the execution.
   const restores = t.mock.method(InMemoryServiceCreditModel, 'fromState').mock;
   function expectRestores(count) {
     assert.equal(restores.callCount(), count);
@@ -2285,11 +2285,18 @@ test('durable prepare, fence, completion, replay, and public projection converge
   assert.equal(prepared.execution.terminalClassification, 'NONE');
   assert.equal(clockCalls, callsBeforePrepare + 1);
 
+  const beforeFence = readPersistedEnvelope(options(directory)).envelope;
   const fenced = store.persistDurableExecutionFence({
     expectedRevision: prepared.revision,
     executionId: prepared.execution.executionId,
   });
-  expectRestores(1);
+  expectRestores(0);
+  const afterFence = readPersistedEnvelope(options(directory)).envelope;
+  assert.equal(beforeFence.revision, prepared.revision);
+  assert.equal(afterFence.revision, beforeFence.revision + 1);
+  assert.equal(afterFence.revision, fenced.revision);
+  assert.deepEqual(afterFence.ledgerState, beforeFence.ledgerState);
+  assert.deepEqual(afterFence.executionState.executions, [fenced.execution]);
   assert.equal(fenced.disposition, 'APPLIED');
   assert.equal(fenced.execution.fencePhase, 'MAY_HAVE_STARTED');
   assert.equal(fenced.execution.terminalClassification, 'NONE');
@@ -2913,7 +2920,8 @@ test('durable store-local snapshot and cross-link helpers use captured String an
   } finally {
     Object.defineProperty(globalThis, 'Set', originalSetDescriptor);
   }
-  assert.equal(durableHydrationSetCalls, nullHydrationSetCalls);
+  assert.equal(nullHydrationSetCalls, 0);
+  assert.equal(durableHydrationSetCalls, 0);
 
   durableStore.registerOffer(offer());
   const activeGrant = durableStore.activateGrantFromTrustedRecord(grant());
@@ -2943,7 +2951,12 @@ test('durable store-local snapshot and cross-link helpers use captured String an
     nullStore.close();
     durableStore.close();
   }
-  assert.equal(snapshotStringCalls, metadataStringCalls);
+  // Metadata restores the ledger. A matching snapshot can reuse the
+  // confirmed execution. Neither path may consult the replaced global.
+  assert.equal(metadataStringCalls, 0);
+  assert.equal(snapshotStringCalls, 0);
+  assert.equal(snapshot.revision, prepared.revision);
+  assert.deepEqual(snapshot.executionState.executions[0], prepared.execution);
   assert.equal(prepared.disposition, 'APPLIED');
   assert.equal(prepared.request.state, REQUEST_STATE.EXECUTING);
   assert.equal(snapshot.executionState.executions.length, 1);

@@ -1,75 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { assertLoopbackDependencies, assertServiceImports, checkImport, staticImportSpecifiers }
+  from './helpers/service-credit-source-boundaries.js';
 import { readFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CORE_PATH = join(ROOT, 'src', 'service-credit-demo.js');
-
-const MODULE_EDGE_PARSER = [
-  "import { readFileSync } from 'node:fs';",
-  "import { SourceTextModule } from 'node:vm';",
-  "const parsed = new SourceTextModule(readFileSync(0, 'utf8'));",
-  'process.stdout.write(JSON.stringify(',
-  'parsed.moduleRequests.map(request => request.specifier)',
-  '));',
-].join('');
-const DYNAMIC_IMPORT_GUARD = /\bimport(?:(?:\s+)|(?:\/\*[\s\S]*?\*\/)|(?:\/\/[^\r\n\u2028\u2029]*(?:\r\n?|\n|\u2028|\u2029|$)))*\(/u;
-
-function staticImportSpecifiers(source) {
-  const parsed = spawnSync(process.execPath, [
-    '--no-warnings',
-    '--experimental-vm-modules',
-    '--input-type=module',
-    '--eval',
-    MODULE_EDGE_PARSER,
-  ], {
-    encoding: 'utf8',
-    input: source,
-    timeout: 5_000,
-    maxBuffer: 64 * 1024,
-  });
-  assert.equal(parsed.status, 0);
-  assert.doesNotMatch(source, DYNAMIC_IMPORT_GUARD);
-  const specifiers = JSON.parse(parsed.stdout);
-  assert.equal(Array.isArray(specifiers), true);
-  assert.equal(specifiers.every(specifier => typeof specifier === 'string'), true);
-  return specifiers;
-}
-
-function localImportSpecifiers(path) {
-  return staticImportSpecifiers(readFileSync(path, 'utf8'));
-}
-
-function importClosure(entry) {
-  const visited = new Set();
-  const external = new Set();
-  const pending = [entry];
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (visited.has(current)) continue;
-    visited.add(current);
-    for (const specifier of localImportSpecifiers(current)) {
-      if (!specifier.startsWith('.')) {
-        external.add(specifier);
-        continue;
-      }
-      const target = resolve(dirname(current), specifier);
-      const fromSourceRoot = relative(join(ROOT, 'src'), target);
-      assert.equal(
-        fromSourceRoot !== ''
-          && fromSourceRoot !== '..'
-          && !fromSourceRoot.startsWith('../')
-          && !isAbsolute(fromSourceRoot),
-        true,
-      );
-      pending.push(target);
-    }
-  }
-  return external;
-}
 
 test('module-edge extraction covers same-line imports and both re-export forms', () => {
   assert.deepEqual(staticImportSpecifiers([
@@ -95,22 +33,25 @@ test('module-edge extraction covers same-line imports and both re-export forms',
   }
 });
 
-test('core imports stay within local source and the offline Node interfaces', () => {
-  const allowedBuiltins = new Set([
-    'node:async_hooks',
-    'node:buffer',
-    'node:crypto',
-    'node:fs',
-    'node:os',
-    'node:path',
-    'node:perf_hooks',
-    'node:sqlite',
-    'node:util',
-  ]);
-  for (const specifier of importClosure(CORE_PATH)) {
-    assert.ok(allowedBuiltins.has(specifier), `unexpected demo dependency: ${specifier}`);
+for (const role of ['client', 'loopback-server', 'demo', 'loopback-demo', 'durable-loopback-demo']) {
+  test(role + ' imports only its reviewed service credit layers and Node interfaces', () => {
+    assertServiceImports(join(ROOT, 'src', 'service-credit-' + role + '.js'));
+  });
+}
+
+test('the client cannot inherit demo permissions through a new import or re-export', () => {
+  for (const edge of [
+    'node:http', 'node:fs', 'node:sqlite', 'node:child_process', 'child_process', 'node:net',
+    'znn-typescript-sdk', '@x402/core', '../outside.js', './file.js?alias', 'file:///other.js',
+    './service-credit-sqlite-store.js', './service-credit-loopback-server.js',
+  ]) {
+    assert.throws(() => checkImport('service-credit-client', edge), /cannot import/);
   }
+  assert.throws(() => checkImport('service-credit-model', 'node:http'), /cannot import/);
+  assert.throws(() => checkImport('service-credit-loopback-server', 'node:sqlite'), /cannot import/);
 });
+
+test('both loopback demos use the locked runtime dependency contract', assertLoopbackDependencies);
 
 test('package script and documentation preserve the isolated non-benchmark boundary', () => {
   const packageJson = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));

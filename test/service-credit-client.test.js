@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { assertServiceImports } from './helpers/service-credit-source-boundaries.js';
 import assert from 'node:assert/strict';
 import {
   createHash,
@@ -14,7 +15,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -55,16 +56,6 @@ const EMPTY_BODY_DIGEST = `sha256:${createHash('sha256')
   .update(Buffer.alloc(0))
   .digest('hex')}`;
 const SPKI_ED25519_PREFIX_HEX = '302a300506032b6570032100';
-const MODULE_EDGE_PARSER = [
-  "import { readFileSync } from 'node:fs';",
-  "import { SourceTextModule } from 'node:vm';",
-  "const parsed = new SourceTextModule(readFileSync(0, 'utf8'));",
-  'process.stdout.write(JSON.stringify(',
-  'parsed.moduleRequests.map(request => request.specifier)',
-  '));',
-].join('');
-const DYNAMIC_IMPORT_GUARD = /\bimport(?:(?:\s+)|(?:\/\*[\s\S]*?\*\/)|(?:\/\/[^\r\n\u2028\u2029]*(?:\r\n?|\n|\u2028|\u2029|$)))*\(/u;
-
 function canonicalJson(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -182,50 +173,6 @@ function grantAccounting(store, grantId) {
 
 function reverseObject(value) {
   return Object.fromEntries(Object.entries(value).reverse());
-}
-
-function staticImportSpecifiers(source) {
-  const parsed = spawnSync(process.execPath, [
-    '--no-warnings',
-    '--experimental-vm-modules',
-    '--input-type=module',
-    '--eval',
-    MODULE_EDGE_PARSER,
-  ], {
-    encoding: 'utf8',
-    input: source,
-  });
-  assert.equal(parsed.status, 0);
-  assert.doesNotMatch(source, DYNAMIC_IMPORT_GUARD);
-  return JSON.parse(parsed.stdout);
-}
-
-function importClosure(entry) {
-  const visited = new Set();
-  const external = new Set();
-  const pending = [entry];
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (visited.has(current)) continue;
-    visited.add(current);
-    for (const specifier of staticImportSpecifiers(readFileSync(current, 'utf8'))) {
-      if (!specifier.startsWith('.')) {
-        external.add(specifier);
-        continue;
-      }
-      const target = resolve(dirname(current), specifier);
-      const fromSourceRoot = relative(join(ROOT, 'src'), target);
-      assert.equal(
-        fromSourceRoot !== ''
-          && fromSourceRoot !== '..'
-          && !fromSourceRoot.startsWith('../')
-          && !isAbsolute(fromSourceRoot),
-        true,
-      );
-      pending.push(target);
-    }
-  }
-  return { external, visited };
 }
 
 function fullGrant(keys) {
@@ -356,16 +303,7 @@ test('client import is inert and creates no local state', () => {
 });
 
 test('client import closure is exact and excludes effectful runtime capabilities', () => {
-  const closure = importClosure(CLIENT_PATH);
-  assert.deepEqual(
-    [...closure.visited].map(path => path.slice(ROOT.length + 1)).sort(),
-    [
-      'src/service-credit-capability.js',
-      'src/service-credit-client.js',
-      'src/service-credit-model.js',
-    ],
-  );
-  assert.deepEqual([...closure.external].sort(), ['node:crypto', 'node:util']);
+  assertServiceImports(CLIENT_PATH);
 });
 
 test('authorization is canonical, deterministic, unpadded, bounded, and primitive', () => {

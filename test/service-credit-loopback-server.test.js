@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { assertServiceImports } from './helpers/service-credit-source-boundaries.js';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { Server, request as httpRequest } from 'node:http';
@@ -12,13 +13,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import {
-  dirname,
-  isAbsolute,
-  join,
-  relative,
-  resolve,
-} from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -65,16 +60,6 @@ const EMPTY_BODY_DIGEST = `sha256:${createHash('sha256')
 const SPKI_ED25519_PREFIX_HEX = '302a300506032b6570032100';
 const SUCCESS_BODY = Buffer.from('{"ok":true,"resultCode":"service.loopback.completed"}', 'utf8');
 const FUNDING_RESOURCE_URL = 'https://service.example/loopback/fund';
-const MODULE_EDGE_PARSER = [
-  "import { readFileSync } from 'node:fs';",
-  "import { SourceTextModule } from 'node:vm';",
-  "const parsed = new SourceTextModule(readFileSync(0, 'utf8'));",
-  'process.stdout.write(JSON.stringify(',
-  'parsed.moduleRequests.map(request => request.specifier)',
-  '));',
-].join('');
-const DYNAMIC_IMPORT_GUARD = /\bimport(?:(?:\s+)|(?:\/\*[\s\S]*?\*\/)|(?:\/\/[^\r\n\u2028\u2029]*(?:\r\n?|\n|\u2028|\u2029|$)))*\(/u;
-
 function digest(fill) {
   return `sha256:${fill.repeat(64)}`;
 }
@@ -328,51 +313,6 @@ function deferred() {
   let resolveDeferred;
   const promise = new Promise(resolvePromise => { resolveDeferred = resolvePromise; });
   return Object.freeze({ promise, resolve: resolveDeferred });
-}
-
-function staticImportSpecifiers(source) {
-  const parsed = spawnSync(process.execPath, [
-    '--no-warnings',
-    '--experimental-vm-modules',
-    '--input-type=module',
-    '--eval',
-    MODULE_EDGE_PARSER,
-  ], {
-    encoding: 'utf8',
-    input: source,
-  });
-  assert.equal(parsed.status, 0);
-  assert.doesNotMatch(source, DYNAMIC_IMPORT_GUARD);
-  return JSON.parse(parsed.stdout);
-}
-
-function importClosure(entry) {
-  const visited = new Set();
-  const external = new Set();
-  const pending = [entry];
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (visited.has(current)) continue;
-    visited.add(current);
-    const source = readFileSync(current, 'utf8');
-    for (const specifier of staticImportSpecifiers(source)) {
-      if (!specifier.startsWith('.')) {
-        external.add(specifier);
-        continue;
-      }
-      const target = resolve(dirname(current), specifier);
-      const sourceRelative = relative(join(ROOT, 'src'), target);
-      assert.equal(
-        sourceRelative !== ''
-          && sourceRelative !== '..'
-          && !sourceRelative.startsWith('../')
-          && !isAbsolute(sourceRelative),
-        true,
-      );
-      pending.push(target);
-    }
-  }
-  return Object.freeze({ external, visited });
 }
 
 function fundingRequirement() {
@@ -1120,20 +1060,7 @@ test('source closure, active paths, output, package surface, and docs stay bound
   assert.match(source, /connectionsCheckingInterval: CONNECTION_CHECK_INTERVAL_MS/);
   assert.match(source, /STARTUP_DEADLINE_MS = 2_000/);
   assert.match(source, /SERVICE_CREDIT_LOOPBACK_INVALID_INVOCATION/);
-  const closure = importClosure(MODULE_PATH);
-  assert.deepEqual(
-    [...closure.visited].map(path => relative(ROOT, path)).sort(),
-    [
-      'src/service-credit-capability.js',
-      'src/service-credit-http.js',
-      'src/service-credit-loopback-server.js',
-      'src/service-credit-model.js',
-    ],
-  );
-  assert.deepEqual(
-    [...closure.external].sort(),
-    ['node:crypto', 'node:http', 'node:perf_hooks', 'node:util'],
-  );
+  assertServiceImports(MODULE_PATH);
   for (const relativePath of [
     'src/resource-server.js',
     'src/server-cli.js',
