@@ -54,7 +54,7 @@ RECOVERY = {
 }
 SUITES = {
     "acceptance": (61, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
-    "ledger": (50, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
+    "ledger": (51, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (109, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (87, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (20, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
@@ -87,6 +87,7 @@ REQUIRED = {
         "service recovery refuses torn frames, reply gaps, queued replays and extra output",
         "stopped service recovery accepts one exact final repeat without inferring a reply",
         "a lost final service response distinguishes a pending cut from callback quarantine",
+        "a quarantined grant identifies only its exact unanswered original without releasing custody",
         "service recovery matches the retained result after submit-write interruption",
         "service recovery matches the retained result after replay-write interruption",
         "service recovery matches the retained result after repeat-write interruption",

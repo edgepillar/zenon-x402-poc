@@ -94,12 +94,40 @@ function inspectionResult(profile, observed) {
     nativeResourceRelease: 'NOT_ESTABLISHED', authority: 'NONE' });
 }
 
+const QUARANTINE = F({
+  apiCreditFundingInspectionVersion: 2, localStatus: 'BOUND', originalCheckpointMatched: true, originalRequestMatched: true,
+  custodyStatus: 'CUSTODY_OUTCOME_UNKNOWN', quarantineScope: 'GRANT', dispatchIntentPresent: true, localResponsePresent: false,
+  historicalObservation: true, reconciliationRequired: true, storeCloseObserved: true, nativeResourceRelease: 'NOT_ESTABLISHED',
+  mayStartPayment: false, maySignPayment: false, maySubmitFunding: false, mayDispatchService: false, mayActivateGrant: false,
+  fundingAcknowledgement: 'NOT_ESTABLISHED', providerFundingStatus: 'NOT_QUERIED', providerServiceStatus: 'NOT_QUERIED',
+  grantActivation: 'NOT_ESTABLISHED', serviceDelivery: 'NOT_ESTABLISHED', spendingReservation: 'UNCHANGED', authority: 'NONE',
+});
+
+export function captureApiCreditQuarantinedRequestOutput(input) {
+  if (arguments.length !== 1) fail();
+  const c = fields(input, [...Object.keys(QUARANTINE), 'selectionDigest', 'revision', 'ambiguityLatched']);
+  for (const [key, value] of Object.entries(QUARANTINE)) if (c[key] !== value) fail();
+  if (typeof c.selectionDigest !== 'string' || !/^[0-9a-f]{64}$/.test(c.selectionDigest)
+      || !Number.isSafeInteger(c.revision) || c.revision < 1 || typeof c.ambiguityLatched !== 'boolean') fail();
+  return F(c);
+}
+
+export function runApiCreditQuarantinedRequestInspection(configuration) {
+  if (arguments.length !== 1) fail();
+  return inspectSnapshot(configuration, true);
+}
+
 /** The fixed snapshot reader returns only after its read transaction closes.
  * Compare that observation with independent original bytes before output. */
 export function runApiCreditFundingSnapshotInspection(configuration) {
-  if (arguments.length !== 1 || HELD_SNAPSHOT_RECEIPTS.size >= 16) fail();
+  if (arguments.length !== 1) fail();
+  return inspectSnapshot(configuration, false);
+}
+
+function inspectSnapshot(configuration, held) {
+  if (HELD_SNAPSHOT_RECEIPTS.size >= 16) fail();
   const c = fields(configuration, ['profile', 'readSnapshot', 'requireOpening']);
-  const profile = fields(c.profile, PROFILE);
+  const profile = fields(c.profile, held ? [...PROFILE, 'original', 'selectionDigest'] : PROFILE);
   for (const fn of [c.readSnapshot, c.requireOpening]) {
     if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail();
   }
@@ -117,8 +145,17 @@ export function runApiCreditFundingSnapshotInspection(configuration) {
   guard();
   const raw = c.readSnapshot(c.profile);
   if (IS_PROXY(raw) || IS_PROMISE(raw)) retain(raw);
-  const observed = fields(raw, SNAPSHOT);
+  const observed = fields(raw, held ? [...SNAPSHOT, 'originalRequestJson', 'custodyChecksum', 'custodyStatus',
+    'dispatchIntentPresent', 'localResponsePresent'] : SNAPSHOT);
   guard();
+  if (held) {
+    const { status, revision, ambiguityLatched } = fundingState(observed, profile);
+    if (status !== 'BOUND' || observed.serviceRecordsAbsent !== false || observed.serializedCheckpoint !== profile.serializedCheckpoint
+        || observed.custodyStatus !== QUARANTINE.custodyStatus || observed.dispatchIntentPresent !== true
+        || observed.localResponsePresent !== false || observed.originalRequestJson !== data(profile.original, 'originalRequestJson')
+        || observed.custodyChecksum !== data(profile.original, 'checksum')) fail();
+    return captureApiCreditQuarantinedRequestOutput(F({ ...QUARANTINE, selectionDigest: profile.selectionDigest, revision, ambiguityLatched }));
+  }
   if (typeof observed.serviceRecordsAbsent !== 'boolean') fail();
   if (observed.status === 'ABSENT') {
     if (observed.revision !== null || observed.ambiguityLatched !== false || observed.challengeHeader !== null

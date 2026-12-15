@@ -6,7 +6,8 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
-import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStoppedServiceRecoveryInputs as stopped } from '../src/api-credit-prepare-service-recovery.js';
+import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStoppedServiceRecoveryInputs as stopped,
+  prepareApiCreditQuarantinedRequestInspection as quarantine } from '../src/api-credit-prepare-service-recovery.js';
 import { settlementFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract, hydrateServiceCreditExecutionContract, prepareServiceCreditExecution,
@@ -547,6 +548,10 @@ check('stopped service recovery accepts one exact final repeat without inferring
   const run = (issued, completed) => stopped(profile, frame(issued), frame(completed));
   const reject = (issued, completed) => assert.throws(() => run(issued, completed),
     { name: 'TypeError', message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' });
+  const question = quarantine(profile, frame([one]), '');
+  assert.equal(JSON.parse(question.fundingInspectionText).originalRequestJson, JSON.parse(one).input.originalRequestJson);
+  assert.throws(() => quarantine(profile, frame([one]), frame([answer])));
+  assert.throws(() => quarantine(profile, frame([one, two]), ''));
   const first = run([one], []);
   assert.equal(first.stoppedCommand.replyPresent, false);
   assert.equal(JSON.parse(first.serviceSelectionText).requests[0].resultCode, null);
@@ -555,6 +560,7 @@ check('stopped service recovery accepts one exact final repeat without inferring
     const last = canonicalJson({ ...replay, operation });
     const reply = canonicalJson({ ...receipt, operation });
     const issued = [one, two, last];
+    assert.throws(() => quarantine(profile, frame(issued), frame([answer, second])));
     for (const replyPresent of [true, false]) {
       const pair = run(issued, replyPresent ? [answer, second, reply] : [answer, second]);
       assert.equal(JSON.stringify(pair), '{}');
@@ -581,6 +587,11 @@ check('a lost final service response distinguishes a pending cut from callback q
   const observed = await recoverIssuedServiceLoss(result);
   assert.equal(observed.successfulExecutions, result.closed.executionCalls);
   assert.equal(observed.receiptCodesDigest, result.closed.receiptCodesDigest);
+});
+check('a quarantined grant identifies only its exact unanswered original without releasing custody', async () => {
+  const { payer, input } = await freshLedger('after-service-commit');
+  const { inspectQuarantinedOriginal } = await import('./api-credit-service-loss.fixture.mjs');
+  await inspectQuarantinedOriginal(payer, input.recoveryProfile);
 });
 for (const loss of ['submit-write', 'replay-write', 'repeat-write']) {
   check('service recovery matches the retained result after ' + loss + ' interruption', async () => {
