@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { checkSpendingReopens, spendingOptions } from '../qualification/sqlite-reopen.fixture.mjs';
 import { test } from 'node:test';
+import { exerciseSpendingOwner, exerciseSpendingWorker, readSpendingBarrier, runSpendingRace, spendingCases } from '../qualification/spending-reservation-race.fixture.mjs';
 import { requireOriginalFundingSpendingFileCapacity } from '../src/original-funding-spending-file-profile.js';
 import { inspectOriginalFundingUncertaintyAge } from '../src/original-funding-uncertainty-age.js';
 import {
@@ -445,6 +446,108 @@ test('a competing journal loses the reservation and reopening preserves unresolv
       { message: 'ORIGINAL_FUNDING_SPENDING_UNRESOLVED_ORIGINAL' });
     assert.equal(peer.snapshot().lastRevision, 2);
   } finally { reopened.close(); peer.close(); }
+});
+
+for (const status of spendingCases) {
+  test('separate spending handles fence a stale peer and preserve ' + status + ' on restart', async () => {
+    const f = fixture(true);
+    const { policy, databasePath } = f.existing;
+    const { existing } = spendingOptions({ databasePath, allowedRoot: '/declared' }, 1n);
+    const events = [], opens = [];
+    files.set(databasePath, { opens, port: f.port });
+    try {
+      await runSpendingRace(status, async (role, selected, commitPeer) => {
+        events.push('open ' + role);
+        // Each process has its own file-owner registry. Use a separate
+        // connection to the shared statement port for the overlapping peer.
+        if (role === 'winner') {
+          const connection = new f.database.constructor(f.port);
+          const writer = f.openWriter(connection, f.existing);
+          try { await exerciseSpendingWorker(role, selected, writer, policy); }
+          finally { writer.close(); connection.close(); }
+          assert.equal(writer.snapshot().held, false);
+        } else {
+          const owner = spendingFileOwner.openOriginalFundingSpendingGrantRecoveryFileOwner(existing);
+          await exerciseSpendingOwner(role, selected, owner, policy, commitPeer);
+        }
+        events.push('close ' + role);
+        return role;
+      });
+      assert.deepEqual(events, ['open stale', 'open winner', 'close winner', 'close stale', 'open restart', 'close restart']);
+      assert.deepEqual(opens.map(o => o.readOnly), [false, false]);
+      assert.equal(f.port.closes, 3);
+    } finally { files.delete(databasePath); }
+  });
+}
+
+test('a missing barrier or unconfirmed writer exit prevents a spending restart', async () => {
+  assert.deepEqual(spendingCases, ['RESERVED', 'UNKNOWN']);
+  for (const failure of ['no peer', 'winner', 'stale', 'restart']) {
+    const entered = [];
+    await assert.rejects(runSpendingRace('UNKNOWN', async (role, status, commitPeer) => {
+      entered.push(role);
+      if (role === 'stale' && failure !== 'no peer') await commitPeer();
+      return role === failure ? undefined : role;
+    }));
+    assert.equal(entered.includes('restart'), failure === 'restart');
+  }
+});
+
+test('a spending winner cannot confirm exit when its database close is uncertain', async () => {
+  const f = fixture(true);
+  const { policy, databasePath } = f.existing;
+  const { existing } = spendingOptions({ databasePath, allowedRoot: '/declared' }, 1n);
+  files.set(databasePath, { opens: [], port: f.port });
+  try {
+    const owner = spendingFileOwner.openOriginalFundingSpendingGrantRecoveryFileOwner(existing);
+    let inspected = false;
+    const uncertain = { ...owner, inspect() {
+      inspected = true;
+      return { ...owner.inspect(), databaseOpen: true };
+    } };
+    await assert.rejects(exerciseSpendingOwner('winner', 'RESERVED', uncertain, policy), { code: 'ERR_ASSERTION' });
+    assert.equal(inspected, true);
+    assert.equal(f.port.closes, 1);
+  } finally { files.delete(databasePath); }
+});
+
+test('spending worker accepts fragmented evidence only after the empty-state barrier', async () => {
+  const events = [];
+  async function* frames() {
+    yield Buffer.from('EMP');
+    assert.deepEqual(events, []);
+    yield Buffer.from('TY\n');
+    assert.deepEqual(events, ['committed']);
+    yield Buffer.from('stale RE');
+    yield Buffer.from('SERVED\n');
+  }
+  await readSpendingBarrier(frames(), 'stale RESERVED', async () => { events.push('committed'); });
+  await readSpendingBarrier([Buffer.from('COMMIT'), Buffer.from('TED\n')], 'COMMITTED');
+  await assert.rejects(readSpendingBarrier([Buffer.from('COMMITTED\nextra')], 'COMMITTED'));
+});
+
+test('a partial or premature spending result cannot launch another writer', async () => {
+  for (const bytes of ['EMPTY', 'EMPTY\ns', 'EMPTY\nstale UNKNOWN\n', 'stale UNKNOWN\n', 'EMPTY\r\n']) {
+    let launched = false;
+    await assert.rejects(readSpendingBarrier([Buffer.from(bytes)], 'stale UNKNOWN', () => { launched = true; }));
+    assert.equal(launched, false);
+  }
+  for (const bytes of ['', 'stale RESERVED\n', 'stale UNKNOWN\n\n', 'winner UNKNOWN\n']) {
+    const chunks = [Buffer.from('EMPTY\n'), Buffer.from(bytes)];
+    await assert.rejects(readSpendingBarrier(chunks, 'stale UNKNOWN', async () => {}));
+  }
+});
+
+test('matching exposure cannot substitute for the exact retained winner on restart', async () => {
+  const f = fixture(true);
+  const { policy } = f.existing;
+  const peer = f.openWriter(f.database, f.existing);
+  try {
+    const alternate = journal(policy, 'b');
+    f.setState(alternate.reserved);
+    await assert.rejects(exerciseSpendingWorker('restart', 'RESERVED', peer, policy), { code: 'ERR_ASSERTION' });
+    assert.equal(peer.load(policy.accountId), alternate.reserved);
+  } finally { peer.close(); }
 });
 
 function original(policy, id) {

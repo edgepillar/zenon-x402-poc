@@ -354,7 +354,7 @@ needed for the offline checks.
 | Issued funding POST bridge and isolated project inputs | 2 | 7 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
-| Funding intake, spending and buyer outcomes | 3 | 78 |
+| Funding intake, spending and buyer outcomes | 3 | 85 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
 | Durable test reporter with synthetic events | 1 | 7 |
 
@@ -425,6 +425,42 @@ The separate P0 selection allows spending and payer writers to advance
 the same file. Both selections require the spending capacity floor plus
 196,608 bytes for this synthetic configuration with zero reserved bytes. Neither runs in the DATA command.
 
+### Two spending writers and a fresh reader
+
+The [reservation schedule](../qualification/spending-reservation-race.fixture.mjs)
+covers two workers for the same synthetic account. Both start from an
+empty four-table grant recovery store. One loads revision zero, then waits
+outside its transaction. The other reserves one unit and closes. In the
+first case it leaves the original RESERVED. In the second it records an
+UNKNOWN outcome before closing.
+
+The stale worker must lose its compare-and-swap with a conflict, both
+for the same original in the first case and for a different original in
+the second. Two units fit the daily budget, so the ceiling alone cannot
+explain these refusals. A lock error cannot pass as a conflict.
+
+After both writers close, a third worker opens the same store. On the
+next accounting day it must find exactly one unresolved unit in both
+total and daily exposure, with the original identifier, digest, terms,
+status and revision intact. It must refuse the same and a different
+original on separate admission attempts without changing the journal.
+
+The offline checks run this schedule on distinct handles over one memory
+statement port. They also test fragmented control messages, premature
+results, unconfirmed exits and substitution of another original with the
+same exposure. No process or database is created by these cases.
+
+The [proposed Linux entry](../qualification/spending-reservation-race.linux.draft.mjs)
+uses one coordinator for both cases and three Node children per case, at most two
+children active at a time. The first creates a fresh private database.
+Only a complete ready line permits the second to start. The coordinator
+requires matching receipts, EOF and successful exits before restart.
+It checks the original directory and file identities throughout. Each
+worker checks for absent signer and grant records and a returned close.
+This is a controlled overlap of writer lifetimes, without simultaneous
+SQLite transactions, process termination or a change of owner epoch.
+It exercises no signer or funding dispatch. Linux execution is pending.
+
 ### Check an integration revision offline
 
 Use a clean checkout with no ignored files. Set `SOURCE_REVISION` to the
@@ -488,9 +524,10 @@ cat qualification/offline-integration.workflow.diff qualification/durable-integr
 
 The additional job requires the offline job to pass. It checks the same
 revision, ordered PR parents and tree on a fresh hosted Ubuntu runner with
-Node 24.19.0. It uses the current four-store reopen adapter and seven test
-files directly, without installing packages. The job requires the exact
-reopen marker and an independent receipt and successful exit for each file.
+Node 24.19.0. It uses the four-store reopen adapter, the spending restart
+schedule and seven test files directly, without installing packages.
+The job requires the exact marker from each adapter and an independent
+receipt and successful exit for each file.
 
 The [reporter](../qualification/durable-integration-reporter.mjs) compares
 the observed passes with the Node summary and a minimum for each file.
@@ -528,7 +565,8 @@ This is a separate isolation case, outside the single-payment 100-call run.
 The proposed job requires separate approval for hosted runner storage,
 physical SQLite, process and contention tests, synthetic keys and signatures,
 and loopback HTTP. Each suite gets its own runner temporary directory.
-Only the reopen adapter receives that directory as `SPV_TASK_SCRATCH`.
+The reopen and spending restart adapters each receive a separate fresh
+directory as `SPV_TASK_SCRATCH`.
 This is a hosted fixture path with no local task-storage lease. Some suites
 create link fixtures. Keep them out of local managed scratch.
 No hosted execution of this proposal or Linux G1 result is established.

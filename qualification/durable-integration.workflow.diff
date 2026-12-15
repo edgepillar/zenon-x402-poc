@@ -18,7 +18,7 @@ diff --git a/.github/workflows/integration.yml b/.github/workflows/integration.y
      runs-on: ubuntu-24.04
      timeout-minutes: 10
      defaults:
-@@ -71,3 +73,75 @@
+@@ -71,3 +73,86 @@
            tree=$(bash scripts/test-offline-integration.sh source-tree)
            test -n "$EXPECTED_TREE"
            test "$tree" = "$EXPECTED_TREE"
@@ -70,6 +70,17 @@ diff --git a/.github/workflows/integration.yml b/.github/workflows/integration.y
 +          marker=SQLITE_INSTANCE_OPEN_STATE_SMOKE_PASS
 +          env -i PATH="$PATH" LANG=C TMPDIR="$scratch" SPV_TASK_SCRATCH="$scratch" \
 +            node --no-addons qualification/sqlite-reopen.linux.draft.mjs \
++            | cmp -s - <(printf '%s\n' "$marker")
++          printf '%s\n' "$marker"
++
++      - name: Fence a stale spending writer and reopen unresolved credit
++        run: |
++          set -euo pipefail
++          umask 077
++          scratch=$(mktemp -d "${RUNNER_TEMP:?}/reservation.XXXXXXXX")
++          marker=SPENDING_RESERVATION_RESTART_PASS
++          env -i PATH="$PATH" LANG=C TMPDIR="$scratch" SPV_TASK_SCRATCH="$scratch" \
++            node --no-addons qualification/spending-reservation-race.linux.draft.mjs \
 +            | cmp -s - <(printf '%s\n' "$marker")
 +          printf '%s\n' "$marker"
 +
