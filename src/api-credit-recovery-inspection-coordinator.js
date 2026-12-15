@@ -35,7 +35,7 @@ function fields(value, names) {
 }
 function observe(p, yes, no) {
   if (PP.then !== THEN || DESC(Object.prototype, 'then') !== undefined || !types.isPromise(p) || types.isProxy(p)
-      || Object.getPrototypeOf(p) !== PP || Reflect.ownKeys(p).some(k => k !== 'constructor')) fail();
+      || Object.getPrototypeOf(p) !== PP || Object.getOwnPropertyNames(p).some(k => k !== 'constructor')) fail();
   const d = DESC(p, 'constructor'); if (d && (!OWN(d, 'value') || d.value !== Promise)) fail();
   const bridge = Reflect.apply(THEN, p, [yes, no]); Reflect.apply(THEN, bridge, [() => {}, () => {}]);
 }

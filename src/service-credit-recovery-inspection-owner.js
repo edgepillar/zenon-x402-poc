@@ -58,7 +58,7 @@ function observe(p, yes, no) {
       || !sameDescriptor(DESC(NATIVE_PROMISE, Symbol.species), SPECIES)
       || DESC(Object.prototype, 'then') !== undefined || !types.isPromise(p) || types.isProxy(p)
       || Object.getPrototypeOf(p) !== PP) fail('PROMISE');
-  const keys = KEYS(p);
+  const keys = Object.getOwnPropertyNames(p);
   for (let i = 0; i < keys.length; i++) if (keys[i] !== 'constructor') fail('PROMISE');
   const d = DESC(p, 'constructor'); if (d && (!OWN(d, 'value') || d.value !== NATIVE_PROMISE)) fail('PROMISE');
   const bridge = APPLY(THEN.value, p, [yes, no]); APPLY(THEN.value, bridge, [() => {}, () => {}]);

@@ -30,7 +30,7 @@ function same(a,b){return !!a&&!!b&&Reflect.ownKeys(a).length===Reflect.ownKeys(
 function invariant(){return PP.then===THEN&&D(Object.prototype,'then')===undefined&&same(D(PP,'constructor'),CTOR)&&same(D(NP,Symbol.species),SPECIES);}
 function safePromise(value){
  if(!invariant()||!types.isPromise(value)||types.isProxy(value)||Object.getPrototypeOf(value)!==PP)return false;
- const d=D(value,'constructor');return (!d||OWN(d,'value')&&d.value===NP)&&Reflect.ownKeys(value).every(k=>k==='constructor');
+ const d=D(value,'constructor');return (!d||OWN(d,'value')&&d.value===NP)&&Object.getOwnPropertyNames(value).every(k=>k==='constructor');
 }
 function discard(value){
  if(types.isPromise(value)&&!types.isProxy(value)&&Object.getPrototypeOf(value)===PP&&invariant()){
