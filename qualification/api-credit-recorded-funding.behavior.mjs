@@ -161,19 +161,77 @@ async function compareFullHistory(fixture, grant, lastLost, payer, trace) {
 const cases = [...await compareFundingHistoryCases(), ...await compareServiceHistoryCases()];
 // A failed payer close holds its borrowed provider. Give each memory fixture its own identity.
 let nextProvider = 833n;
-async function paired(scenario, requestCount, { otherIssuedExecution = false, pairedHistory = true } = {}) {
+function omitProviderRequest(fixture, index) {
+  const state = structuredClone(fixture.model.exportState());
+  const executionState = structuredClone(fixture.executionState);
+  const { requestId, originalRequestJson } = fixture.history[index].original;
+  const omitted = state.requests.find(row => row.requestId === requestId);
+  state.requests = state.requests.filter(row => row !== omitted);
+  executionState.executions = executionState.executions.filter(e => e.request.requestId !== requestId);
+  state.grants[0].consumedUnits -= omitted.costUnits;
+  state.grants[0].availableUnits += omitted.costUnits;
+  return { state, executionState, request: JSON.parse(originalRequestJson), cost: omitted.costUnits };
+}
+
+// Use the store's own transitions on memory ports. Only the last original
+// lacks a payer response. Stop the writer before or after the dispatch fence.
+function interruptedHistory(fixture, backend, { fenced, recover }) {
+  const { state, executionState, request, cost } = omitProviderRequest(fixture, fixture.history.length - 1);
+  assert.equal(request.requestId, fixture.key.requestId);
+  // Offer, execution initialization and grant, then prepare, fence and
+  // complete for each prior request in the declared prefix.
+  const revision = 3 + 3 * state.requests.length;
+  const row = {};
+  useDatabase({ state, executionState, revision, row, readOnly: false, compoundWrites: true });
+  const options = { ...backend, now: () => 2_000_000_000_000, deriveCost: () => cost };
+  const writer = Store.openExisting(options);
+  let current;
+  try {
+    const prepared = writer.prepareDurableExecution({ expectedRevision: revision, request, selectedDurationMs: 100 });
+    assert.equal(prepared.revision, revision + 1);
+    current = prepared.revision;
+    if (fenced) {
+      const fence = writer.persistDurableExecutionFence({
+        expectedRevision: current, executionId: prepared.execution.executionId,
+      });
+      assert.equal(fence.revision, current + 1);
+      current = fence.revision;
+    }
+  } finally { writer.close(); }
+  if (recover) {
+    const reopened = Store.openExisting(options);
+    try {
+      const outcome = reopened.recoverDurableExecutionsAfterRestart({ expectedRevision: current });
+      assert.deepEqual([outcome.noInvocationCount, outcome.outcomeUnknownCount], fenced ? [0, 1] : [1, 0]);
+      assert.equal(outcome.revision, current + 1);
+      current = outcome.revision;
+      const recovered = row.envelope;
+      assert.equal(reopened.recoverDurableExecutionsAfterRestart({ expectedRevision: current }).disposition, 'UNCHANGED');
+      const replay = reopened.prepareDurableExecution({ expectedRevision: current, request, selectedDurationMs: 100 });
+      assert.equal(replay.disposition, 'UNCHANGED');
+      assert.equal(replay.execution.terminalClassification, fenced ? 'OUTCOME_UNKNOWN' : 'NOT_INVOKED');
+      assert.equal(replay.revision, current);
+      assert.equal(row.envelope, recovered);
+    } finally { reopened.close(); }
+  }
+  const saved = JSON.parse(row.envelope);
+  assert.equal(saved.revision, current);
+  return { state: saved.ledgerState, executionState: saved.executionState, revision: current };
+}
+
+async function paired(scenario, requestCount, { otherIssuedExecution = false, pairedHistory = true, cut = null } = {}) {
   const row = {};
   const lastLost = scenario === 'last response lost after 100 requests';
-  const fullGrant = lastLost || scenario === 'first result after 100 requests';
+  const fullGrant = (cut !== null && requestCount === 100) || lastLost || scenario === 'first result after 100 requests';
   const lost = lastLost || scenario === 'lost response';
-  const missingResponse = lost || scenario === 'different amount' || scenario === 'receipt revision changed';
+  const missingResponse = cut !== null || lost || scenario === 'different amount' || scenario === 'receipt revision changed';
   const changedPayer = scenario === 'payer response disappeared';
   const changedProvider = scenario === 'receipt revision changed';
   let payer;
   const fixture = await resultInspectionFixture({
     fullGrant, requestCount, issued: fullGrant || otherIssuedExecution || scenario === 'wrong issued identity',
     costUnits: scenario === 'two units' ? 2 : 1,
-    selectLast: lastLost || otherIssuedExecution,
+    selectLast: cut !== null || lastLost || otherIssuedExecution,
     missingResponse,
     editProvider({ activation }) {
       if (scenario === 'different amount') activation.amount = '6';
@@ -201,6 +259,12 @@ async function paired(scenario, requestCount, { otherIssuedExecution = false, pa
         return r.outcome('OUTCOME_UNKNOWN');
       }
       const selected = r.backendHandle.getOriginalRequestExecutionSnapshot(expected);
+      if (cut !== null && expected.requestId === r.key.requestId) {
+        const terminal = selected.execution.terminalClassification;
+        const status = terminal === 'NONE' ? 'RECONCILIATION_REQUIRED' : terminal;
+        return Object.freeze({ ...receipt, status, revision: selected.revision, cachedResult: null,
+          originalRequest: selected.request, execution: selected.execution });
+      }
       if (scenario === 'snapshot miss' && r.backendReads === 2) {
         assert.equal(selected.request, null);
         assert.equal(selected.execution, null);
@@ -244,20 +308,14 @@ async function paired(scenario, requestCount, { otherIssuedExecution = false, pa
   fixture.text = canonicalJson(fixture.raw);
   payer = await retainHistory(fixture, missingResponse);
   const before = structuredClone({ meta: payer.file.meta, rows: payer.rows });
-  let state = fixture.model.exportState(), { executionState } = fixture;
-  if (scenario === 'snapshot miss') {
-    state = structuredClone(state);
-    executionState = structuredClone(executionState);
-    // Only the payer retained the second original. Keep the provider's
-    // ledger and consumed units consistent with the other two executions.
-    const { requestId } = fixture.history[1].original;
-    const omitted = state.requests.find(request => request.requestId === requestId);
-    state.requests = state.requests.filter(request => request !== omitted);
-    state.grants[0].consumedUnits -= omitted.costUnits;
-    state.grants[0].availableUnits += omitted.costUnits;
-    executionState.executions = executionState.executions.filter(e => e.request.requestId !== requestId);
+  let snapshot = { state: fixture.model.exportState(), executionState: fixture.executionState, revision: 7 };
+  if (cut !== null) snapshot = interruptedHistory(fixture, backend, cut);
+  else if (scenario === 'snapshot miss') {
+    const { state, executionState } = omitProviderRequest(fixture, 1);
+    snapshot = { state, executionState, revision: 7 };
   }
-  const trace = useDatabase({ state, executionState, row, revision: 7 });
+  const { state } = snapshot;
+  const trace = useDatabase({ ...snapshot, row });
   const initial = row.envelope;
   const declared = fixture.recordedPorts;
   fixture.recordedPorts = Object.freeze({
@@ -538,6 +596,63 @@ function changeGrant(fixture, adjust) {
     return Object.freeze({ ...snapshot, grant });
   }) });
 }
+
+await historyCase('recovery releases a prepared request and keeps a fenced request held', async () => {
+  for (const fenced of [false, true]) {
+    const { fixture, state, row, initial, before, payer } = await paired('two units', 3, { cut: { fenced, recover: true } });
+    const grant = state.grants[0];
+    assert.deepEqual([grant.consumedUnits, grant.heldUnits, grant.availableUnits], [4, fenced ? 2 : 0, fenced ? 94 : 96]);
+    const rows = await inspectHistory(fixture);
+    assert.deepEqual(rows.map(r => r.backendStatus), ['CACHED_SUCCESS', 'CACHED_SUCCESS', fenced ? 'OUTCOME_UNKNOWN' : 'NOT_INVOKED']);
+    const last = rows.at(-1);
+    assert.equal(last.resultAvailable, false);
+    assert.equal(last.authority, 'NONE');
+    assert.equal(last.mayDispatchService, false);
+    assert.equal(row.envelope, initial);
+    assert.deepEqual(payer.rows, before.rows);
+  }
+});
+
+await historyCase('an underfunded pending or uncertain reservation withholds earlier successes', async () => {
+  for (const cut of [{ fenced: false, recover: false }, { fenced: true, recover: false }, { fenced: true, recover: true }]) {
+    if (!cut.recover) {
+      const pending = await paired('two units', 3, { cut });
+      const results = await inspectHistory(pending.fixture);
+      assert.equal(results.at(-1).backendStatus, 'RECONCILIATION_REQUIRED');
+      assert.equal(results.at(-1).resultAvailable, false);
+      assert.equal(pending.row.envelope, pending.initial);
+    }
+    const pair = await paired('two units', 3, { cut });
+    const { state, fixture } = pair;
+    assert.equal(state.grants[0].heldUnits, 2);
+    // Keep the same balanced grant across all reads. The final two-unit
+    // request cannot use the four units already consumed by the first two.
+    changeGrant(fixture, () => ({ heldUnits: 1, availableUnits: 95 }));
+    await refusedCharge(pair, 3);
+  }
+});
+
+await historyCase('issued history keeps the final unit held after 99 receipts and a fenced interruption', async () => {
+  const { fixture, state, row, initial, before, payer } = await paired('interrupted', 100, { cut: { fenced: true, recover: true } });
+  const grant = state.grants[0];
+  assert.deepEqual([grant.consumedUnits, grant.heldUnits, grant.availableUnits], [99, 1, 0]);
+  const rows = await inspectHistory(fixture);
+  assert.equal(rows.length, 100);
+  assert.equal(payer.rows.original_response_observations.length, 99);
+  assert.equal(new Set(rows.slice(0, 99).map(r => r.cachedResult.resultCode)).size, 99);
+  for (const [index, result] of rows.entries()) {
+    const local = fixture.history[index];
+    assert.equal(result.requestId, local.original.requestId);
+    assert.equal(result.authority, 'NONE');
+    assert.equal(result.mayDispatchService, false);
+    assert.equal(result.responseJson, index === 99 ? null : local.responseObservation.responseJson);
+  }
+  assert.equal(rows.at(-1).backendStatus, 'OUTCOME_UNKNOWN');
+  assert.equal(rows.at(-1).source, 'NONE');
+  assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [100, 100, 1]);
+  assert.equal(row.envelope, initial);
+  assert.deepEqual(payer.rows, before.rows);
+});
 
 await historyCase('an internally consistent grant for a different settlement withholds the entire history', async () => {
   await refusedCharge(await paired('different settlement', 3), 1);

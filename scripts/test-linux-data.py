@@ -55,8 +55,8 @@ RECOVERY = {
 SUITES = {
     "acceptance": (54, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (42, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
-    "recorded-result": (106, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
-    "recorded-funding": (80, "RECORDED_FUNDING_MEMORY"),
+    "recorded-result": (109, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
+    "recorded-funding": (83, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (20, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (68, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
@@ -260,6 +260,9 @@ REQUIRED = {
         "linux-signer-a-later-budget-cannot-reopen-a-spent-original-or-move-its-spend-day",
     },
     "recorded-funding": {
+        "recovery releases a prepared request and keeps a fenced request held",
+        "an underfunded pending or uncertain reservation withholds earlier successes",
+        "issued history keeps the final unit held after 99 receipts and a fenced interruption",
         "a missing funding snapshot on a request miss withholds earlier hits",
         "a miss or unresolved outcome without its own evidence withholds earlier results",
         "a same-revision miss preserves its position between two cache hits",
@@ -337,6 +340,9 @@ REQUIRED = {
         "comparison requires the purchased profile and exactly three bounded canonical frames",
     },
     "recorded-result": {
+        "recorded-inspection-withholds-an-unknown-charge-without-enough-held-units",
+        "recorded-inspection-checks-legacy-charges-even-without-an-execution-or-result",
+        "recorded-inspection-sums-selected-reservations-without-counting-omitted-rows",
         "recorded-inspection-checks-dispatch-before-funding-without-a-cached-result",
         "recorded-inspection-withholds-uncached-observations-for-different-payment",
         "recorded-inspection-withholds-uncached-observations-for-different-offer-version",
