@@ -34,7 +34,8 @@ import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-prov
 import { issuedProviderCliDataFixture } from './issued-provider-cli.behavior.mjs';
 import { createBuyerCommandLineChannel } from '../src/buyer-command-line-channel.js';
 import { captureIssuedExpiredFundingResult } from '../src/issued-expired-funding-receipt.js';
-import { createIssuedProviderOperatorControl, measureIssuedProviderControlReplies } from '../src/issued-provider-operator-control.js';
+import { createIssuedProviderOperatorControl, measureIssuedProviderControlReplies, decodeIssuedProviderControlCommand,
+  observeIssuedProviderReceiptService, requireIssuedProviderReceiptObservationCurrent } from '../src/issued-provider-operator-control.js';
 import { captureApiCreditProviderAcceptanceSelection as capture,apiCreditProviderAcceptancePlan as plan,
   apiCreditProviderAcceptanceSignerSelection as signer, captureApiCreditProviderLedgerProbeEnvelope as ledgerProbe,
   apiCreditProviderStartupPins as startupPins, readHandoffRefusalProvider as readRefusal,
@@ -323,6 +324,70 @@ function minimumControl(id) {
   return { maxCommands: 1, maxLineBytes, maxInputBytes: maxLineBytes,
     maxOutputBytes: Buffer.byteLength(startLine + activation), closeWaitMs: 100 };
 }
+
+const closeReceipts = canonicalJson({ version: 1, id: 'acceptance-close', operation: 'CLOSE_RECEIPTS', argument: null });
+export async function observeReceiptClose(observation, options = {}) {
+  const { s, ports } = issuedProviderCliDataFixture({ input: [closeReceipts], ...options });
+  const limits = { maxCommands: 2, maxLineBytes: 2048, maxInputBytes: 4096, maxOutputBytes: 4096, closeWaitMs: 100 };
+  const owner = createIssuedProviderOperatorControl({ mode: 'FRESH', limits, operationBudgetMs: 1000, ports,
+    ...(observation === undefined ? {} : { receiptObservation: observation }) });
+  const outcome = await owner.run();
+  return { outcome, writes: s.writes };
+}
+
+function counter(execute) {
+  return observeIssuedProviderReceiptService(F({ execute: F(execute), selectedDurationMs: 100 }));
+}
+
+check('provider-close-counts-callbacks-including-duplicate-receipts-in-wire-order', async () => {
+  const measured = counter(value => F({ resultCode: value }));
+  const codes = ['b', 'a', 'b'].map(value => 'sha256:' + value.repeat(64));
+  for (const code of codes) assert.equal(measured.service.execute(code).resultCode, code);
+  const { outcome, writes } = await observeReceiptClose(measured.observation);
+  assert.equal(outcome.exitCode, 0);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[1].result, { status: 'CLOSED', executionCalls: 3, receiptCodesDigest: sha256Hex(codes) });
+  assert.equal(writes[1].operation, 'CLOSE_RECEIPTS');
+  requireIssuedProviderReceiptObservationCurrent(measured.observation);
+  await assert.rejects(observeReceiptClose(measured.observation));
+  await assert.rejects(observeReceiptClose(F({})));
+  assert.equal((await observeReceiptClose()).outcome.status, 'INPUT_REFUSED');
+  assert.throws(() => decodeIssuedProviderControlCommand(closeReceipts, 'RECORDED', 1024));
+  assert.throws(() => decodeIssuedProviderControlCommand(closeReceipts.replace('null', '{}'), 'FRESH', 1024));
+});
+
+check('provider-close-cannot-certify-a-failed-or-malformed-receipt', async () => {
+  for (const shouldThrow of [true, false]) {
+    const measured = counter(value => {
+      if (value === null && shouldThrow) throw new Error('declared failure');
+      return F({ resultCode: value });
+    });
+    if (shouldThrow) assert.throws(() => measured.service.execute(null), /declared failure/);
+    else assert.equal(measured.service.execute(null).resultCode, null);
+    const next = 'sha256:' + 'a'.repeat(64);
+    assert.equal(measured.service.execute(next).resultCode, next);
+    const { outcome, writes } = await observeReceiptClose(measured.observation);
+    assert.equal(outcome.status, 'HELD');
+    assert.equal(writes.length, 1);
+  }
+});
+
+check('provider-close-rechecks-late-execution-across-reply-and-channel-close', async () => {
+  for (const cut of ['write', 'channel', 'final']) {
+    let calls = 0;
+    const measured = counter(() => { calls++; return F({ resultCode: 'sha256:' + 'a'.repeat(64) }); });
+    const enter = () => assert.throws(() => measured.service.execute('late'));
+    const { outcome, writes } = await observeReceiptClose(measured.observation, {
+      write: async s => { if (cut === 'write' && s.writes.length === 2) enter(); },
+      closeChannel: async () => { if (cut === 'channel') enter(); },
+    });
+    assert.deepEqual(writes[1].result, { status: 'CLOSED', executionCalls: 0, receiptCodesDigest: sha256Hex([]) });
+    assert.equal(outcome.status, cut === 'final' ? 'CLOSED' : 'HELD');
+    if (cut === 'final') enter();
+    assert.throws(() => requireIssuedProviderReceiptObservationCurrent(measured.observation));
+    assert.equal(calls, 0);
+  }
+});
 
 async function runActivation(id, limits, prefix = []) {
   const command = { version: 1, id, operation: 'ACTIVATE', argument: {
@@ -835,8 +900,9 @@ check('linux-provider-intake-refuses-expired-funding-despite-the-preserved-settl
 });
 check('linux-provider-start-and-close-frames-match-the-existing-control-protocol',async()=>{
   const p=plan(capture(await fixture()));assert.deepEqual(JSON.parse(p.startupReply),{version:1,id:'startup',operation:'START',outcome:'RETURNED',result:{status:'LISTENING'}});
-  assert.deepEqual(JSON.parse(p.closeCommand),{version:1,id:'acceptance-close',operation:'CLOSE',argument:null});
-  assert.deepEqual(JSON.parse(p.closeReply),{version:1,id:'acceptance-close',operation:'CLOSE',outcome:'RETURNED',result:{status:'CLOSED'}});
+  assert.equal(p.closeCommand, closeReceipts + '\n');
+  assert.deepEqual(JSON.parse(p.closeReply), { version: 1, id: 'acceptance-close', operation: 'CLOSE_RECEIPTS',
+    outcome: 'RETURNED', result: { status: 'CLOSED', executionCalls: 100, receiptCodesDigest: 'x'.repeat(64) } });
 });
 check('linux-provider-explicit-journal-initialization-retains-no-authority-or-release-claim',async()=>{
   const p=plan(capture(await fixture())),v=JSON.parse(p.journalReply);

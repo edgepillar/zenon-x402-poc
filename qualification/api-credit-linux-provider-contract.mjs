@@ -97,8 +97,12 @@ function providerControlFrames(activation, grantId, transactionHash) {
     activationCommand: line(activation),
     activationReply: reply(activation.id, 'ACTIVATE', { status: 'ADMITTED', grantId,
       transactionHash, activation: 'EXPLICIT_LOCAL_OPERATOR', authority: 'NONE' }),
-    closeCommand: line({ version: 1, id: 'acceptance-close', operation: 'CLOSE', argument: null }),
-    closeReply: reply('acceptance-close', 'CLOSE', { status: 'CLOSED' }),
+    closeCommand: line({ version: 1, id: 'acceptance-close', operation: 'CLOSE_RECEIPTS', argument: null }),
+    // Pin a fixed-width template. Only the buyer's original replies can
+    // supply the expected digest. A provider cannot supply its own target.
+    closeReply: reply('acceptance-close', 'CLOSE_RECEIPTS', {
+      status: 'CLOSED', executionCalls: 100, receiptCodesDigest: 'x'.repeat(64),
+    }),
   };
 }
 

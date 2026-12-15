@@ -11,7 +11,8 @@ import { canonicalJson } from './canonical.js';
 import { decodeIssuedProviderOperatorBootstrap,readIssuedProviderOperatorBootstrap,bindIssuedProviderOperatorBootstrap,
   captureIssuedProviderTlsFrame,requireInitialIssuedProviderJournal,
   requireIssuedProviderOperatorFunding } from './issued-provider-operator-bootstrap.js';
-import { createIssuedProviderOperatorControl } from './issued-provider-operator-control.js';
+import { createIssuedProviderOperatorControl, observeIssuedProviderReceiptService,
+  requireIssuedProviderReceiptObservationCurrent } from './issued-provider-operator-control.js';
 import { createIssuedProviderStartupStop } from './issued-provider-startup-stop.js';
 import { createNativeIssuedProviderOperatorPipes } from './issued-provider-native-pipes.js';
 import { createBuyerCommandLineChannel } from './buyer-command-line-channel.js';
@@ -37,7 +38,7 @@ function brand(v,proto,name,method){if(v===null||typeof v!=='object'||types.isPr
  */
 export async function runNativeIssuedProviderOperator(args,readPackageState){
  if(arguments.length!==2||entered||FAILED.size!==0||typeof readPackageState!=='function'||types.isProxy(readPackageState))fail();entered=true;
-  const frame={pipes:null,pipesEntered:false,prepared:null,config:null,tls:null,journal:null,roles:null,witness:null,witnessEntered:false,app:null,appEntered:false,
+  const frame={receiptObservation:null,pipes:null,pipesEntered:false,prepared:null,config:null,tls:null,journal:null,roles:null,witness:null,witnessEntered:false,app:null,appEntered:false,
   channel:null,channelEntered:false,commandsEntered:false,observer:null,observerEntered:false,observerName:null,observerKey:null,observerClosed:false,auxEntered:false,auxClosed:false,auxHeld:false,control:null,deadline:null,pendingJournal:null};
   const now=F(()=>A(NOW,DATE,[])),clock=F(()=>A(CLOCK,hrtime,[]));
  function hold(){frame.auxHeld=true;FAILED.add(frame);}
@@ -108,7 +109,12 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
   let observation=null;
   if(c.applicationMode==='WITNESSED'){frame.witnessEntered=true;frame.witness=openNativeFundingTransitionWitness({...c.witness,expectation:c.recovery});observation=F({journal:frame.journal,transitionWitness:frame.witness});}
   else if(c.applicationMode==='JOURNAL')observation=F({journal:frame.journal});
-  const configuration=bindIssuedProviderOperatorBootstrap(frame.prepared,official,frame.tls.material,now,observation);
+  let configuration=bindIssuedProviderOperatorBootstrap(frame.prepared,official,frame.tls.material,now,observation);
+  if (c.applicationMode === 'FRESH') {
+    const measured = observeIssuedProviderReceiptService(configuration.service);
+    frame.receiptObservation = measured.observation;
+    configuration = F({ ...configuration, service: measured.service });
+  }
   frame.appEntered=true;frame.app=createOwnedIssuedFundingGrantNativeApplication(configuration);frame.tls.release();guard();
   frame.commandsEntered=true;const streams=frame.pipes.adoptCommands(guard);frame.channelEntered=true;frame.channel=createBuyerCommandLineChannel({input:streams.input,output:streams.output,limits:frame.prepared.channelLimits});
   const invoke=F((name,a)=>{guard();const value=frame.app[name](...a);return value;});
@@ -132,7 +138,8 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
    readCommand:frame.channel.readCommand,writeResult:frame.channel.writeResult,closeChannel:frame.channel.close,inspectChannel:frame.channel.inspect,
    closeAuxiliary,inspectAuxiliary:F(()=>F({closed:frame.auxClosed,held:frame.auxHeld,active:frame.roles?.snapshot().busy??false})),clock,
    armTimer:F((ms,fn)=>setTimeout(fn,ms)),cancelTimer:F(token=>{clearTimeout(token);})});
-  frame.control=createIssuedProviderOperatorControl({mode:c.applicationMode,limits:frame.prepared.channelLimits,operationBudgetMs:frame.prepared.operationBudgetMs,ports});
+  frame.control=createIssuedProviderOperatorControl({mode:c.applicationMode,limits:frame.prepared.channelLimits,operationBudgetMs:frame.prepared.operationBudgetMs,ports,
+    ...(frame.receiptObservation ? { receiptObservation: frame.receiptObservation } : {}) });
    stopping.attachControl(frame.control.close);guard();
   result=await frame.control.run();exitCode=result.exitCode;
  }catch{hold();exitCode=4;}
@@ -150,6 +157,7 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
    // cannot repair HELD, repeat a stop or establish atomic/physical release.
    try{if(exitCode===0||exitCode===1){
      if(frame.control===null||frame.app===null||frame.channel===null)fail();
+     if (frame.receiptObservation) requireIssuedProviderReceiptObservationCurrent(frame.receiptObservation);
      requireIssuedProviderClosedOwners(frame.app.snapshot(),
        F({closed:frame.auxClosed,held:frame.auxHeld,active:frame.roles?.snapshot().busy??false}),frame.channel.inspect());
    }}catch{hold();}

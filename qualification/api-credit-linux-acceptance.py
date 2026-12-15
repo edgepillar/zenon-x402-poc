@@ -132,6 +132,21 @@ def canonical_line(value):
     return (json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
 
 
+def provider_close_reply(count, digest):
+    return canonical_line(dict(version=1, id="acceptance-close", operation="CLOSE_RECEIPTS", outcome="RETURNED",
+                               result=dict(status="CLOSED", executionCalls=count, receiptCodesDigest=digest)))
+
+
+def provider_execution_digest(receipts, expected_count):
+    # Original buyer responses only. Never include the cached replay, service
+    # refusals or any data from the provider control stream in this selection.
+    require(type(receipts) is list and len(receipts) == expected_count
+            and all(type(code) is bytes and re.fullmatch(rb"sha256:[0-9a-f]{64}", code)
+                    and code != EXECUTION_RECEIPT_TEMPLATE for code in receipts)
+            and len(set(receipts)) == expected_count)
+    return pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
+
+
 def provider_plan(data):
     # Inputs have already passed the actual pure provider and buyer codecs.
     # None of these expectations may be populated from a process response.
@@ -146,8 +161,8 @@ def provider_plan(data):
         "activationCommand": data["providerActivation"] + b"\n",
         "activationReply": reply(activation["id"], "ACTIVATE", dict(status="ADMITTED", grantId=commands[3]["input"]["selectedGrantId"],
             transactionHash=commands[1]["input"]["expectedPins"]["binding"]["paymentHash"], activation="EXPLICIT_LOCAL_OPERATOR", authority="NONE")),
-        "closeCommand": canonical_line(dict(version=1, id="acceptance-close", operation="CLOSE", argument=None)),
-        "closeReply": reply("acceptance-close", "CLOSE", dict(status="CLOSED")),
+        "closeCommand": canonical_line(dict(version=1, id="acceptance-close", operation="CLOSE_RECEIPTS", argument=None)),
+        "closeReply": provider_close_reply(DISTINCT_SERVICE_REQUESTS, "x" * 64),
     }
 
 
@@ -1343,21 +1358,23 @@ class ProviderProcess:
         require(self.report["repliesMatched"] == 2 and self.report["commandsWritten"] == 1)
         self.report.update(activationMatched=True, activationUs=elapsed_since_us(activation_start))
 
-    def close(self):
+    def close(self, receipts):
         require(self.report.get("activationMatched") is True)
-        self._close(1)
+        self._close(1, receipts)
 
     def close_before_activation(self):
         require(self.report.get("startupMatched") is True and self.report["activationEntered"] is False
                 and "activationMatched" not in self.report)
-        self._close(0)
+        self._close(0, [])
 
-    def _close(self, prior_commands):
+    def _close(self, prior_commands, receipts):
         self.require_running()
         require(self.waiting is None and not self.writers and self.report["commandsWritten"] == prior_commands
                 and self.report["repliesMatched"] == prior_commands + 1)
+        count = DISTINCT_SERVICE_REQUESTS if prior_commands else 0
+        digest = provider_execution_digest(receipts, count)
         self.report["closeEntered"] = True
-        self.waiting = self.plan["closeReply"]
+        self.waiting = provider_close_reply(count, digest)
         self.writers[self.control_fd] = dict(data=self.plan["closeCommand"], offset=0, label="command")
         self.observe(True)
         remaining = self.deadline - time.monotonic()
@@ -1367,7 +1384,8 @@ class ProviderProcess:
         require(time.monotonic() < self.deadline and code == 0
                 and matches_sqlite_diagnostics(self.child.pid, self.errors, b"ISSUED_PROVIDER_CLOSED\n")
                 and self.report["repliesMatched"] == prior_commands + 2 and self.report["commandsWritten"] == prior_commands + 1)
-        self.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", closeMatched=True)
+        self.report.update(status="PROVIDER_PROCESS_PROTOCOL_PASS", closeMatched=True,
+                           executionCalls=count, receiptCodesDigest=digest)
 
     def dispose(self):
         try:
@@ -2591,7 +2609,7 @@ def main(mark_stage=lambda _stage: None):
             # The buyer and probes have already been waited for. Only the
             # provider is reaped here. Sample again before waiting for RPC.
             before_provider_wait = waited_child_usage()
-            provider.close()
+            provider.close(receipts)
             provider_usage = usage_delta(before_provider_wait, waited_child_usage())
         rpc_observation = rpc.finish()
     finally:
@@ -2603,6 +2621,10 @@ def main(mark_stage=lambda _stage: None):
             rpc.dispose()
     mark_stage("LEDGER_BEFORE")
     require(provider.report["status"] == "PROVIDER_PROCESS_PROTOCOL_PASS" and provider.report["childObservedLive"] is False)
+    count = 0 if refusal else DISTINCT_SERVICE_REQUESTS
+    receipt_digest = provider_execution_digest(receipts, count)
+    require(type(provider.report["executionCalls"]) is int and provider.report["executionCalls"] == count
+            and provider.report["receiptCodesDigest"] == receipt_digest)
     finish_phase("providerAndRpcClose", time.monotonic())
     if refusal:
         require(provider.report["activationEntered"] is False and provider.report["commandsWritten"] == 1
@@ -2614,7 +2636,7 @@ def main(mark_stage=lambda _stage: None):
         require(time.monotonic() < deadline)
         mark_stage("RESULT")
         save(outdir / "result.private.json", {
-            "version": 35, "status": "HANDOFF_REFUSAL_AND_STOPPED_PROVIDER_MATCHED",
+            "version": 38, "status": "HANDOFF_REFUSAL_AND_STOPPED_PROVIDER_MATCHED",
             "startupTimingUs": startup_timing,
             "inputSelection": input_selection, "referencePreflight": preflight, "buyer": run,
             "publicOfferRefusal": offer_refusal, "provider": provider.report, "stoppedProvider": observed,
@@ -2632,7 +2654,6 @@ def main(mark_stage=lambda _stage: None):
     require_stopped_provider_files(selected_files[2:4], provider_ids)
     before = ledger_stage(node, repo, outdir, probes["ledger-before"], deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
-    receipt_digest = pin(canonical_line([code.decode("ascii") for code in receipts])[:-1])["sha256"]
     require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
     finish_phase("ledgerBefore", time.monotonic())
     mark_stage("RECOVERY")
@@ -2656,7 +2677,7 @@ def main(mark_stage=lambda _stage: None):
     require(matched < deadline)
     finish_phase("ledgerAfter", matched)
     mark_stage("RESULT")
-    save(outdir / "result.private.json", {"version": 34 if retained_funding else 33, **spv_observation,
+    save(outdir / "result.private.json", {"version": 37 if retained_funding else 36, **spv_observation,
          "startupTimingUs": startup_timing,
          "recoveryResultsMatched": len(history_templates), "recoveryOutputPin": pin(expected_history),
          "buyerWaitUsage": run["waitUsage"], "providerWaitUsage": provider_usage,
@@ -2673,6 +2694,7 @@ def main(mark_stage=lambda _stage: None):
          "rpcFixtureObservation": rpc_observation,
          "observerPreparationProcesses": 1, "providerObserverPreparedBeforeActivation": True,
          "negativeProbeProcesses": 1, "serviceNegativeObservation": negative, "negativeRequests": 3,
+         "providerExecutionCalls": provider.report["executionCalls"],
          "executionReceiptCodesDigest": receipt_digest, "serviceAdmissionPauseMatched": run["serviceAdmissionPauseMatched"],
          "changedOfferAcceptance": "NOT_ESTABLISHED", "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
          "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED"})

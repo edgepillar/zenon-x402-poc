@@ -11,6 +11,7 @@ import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract, hydrateServiceCreditExecutionContract, prepareServiceCreditExecution,
   fenceServiceCreditExecution, completeServiceCreditExecution } from '../src/service-credit-execution-contract.js';
 import { bindIssuedProviderOperatorBootstrap, decodeIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
+import { observeIssuedProviderReceiptService } from '../src/issued-provider-operator-control.js';
 import { providerLedgerPorts } from './api-credit-linux-ledger-probe.mjs';
 import { createServiceCreditOriginalFundingGrantResult } from '../src/service-credit-original-funding-grant.js';
 import { createIssuedProviderExecutionSetupOwner } from '../src/issued-provider-execution-setup.js';
@@ -193,8 +194,9 @@ async function freshLedger(loss) {
   const { runProfile, commands, runReplies, recoveryProfile, recoveryReply } = selection;
   const input = { runProfile, commands, runReplies, recoveryProfile, recoveryReply };
   const bootstrap = decodeIssuedProviderOperatorBootstrap(selection.providerProfile);
-  const { serviceStore, offer, service: { execute, selectedDurationMs }, executionSetup } =
+  const { serviceStore, offer, service, executionSetup } =
     bindIssuedProviderOperatorBootstrap(bootstrap, null, null, F(() => 2_000_000_000_000), null);
+  const { service: { execute, selectedDurationMs }, observation } = observeIssuedProviderReceiptService(service);
   const writes = [], row = {}, samples = [];
   const history = createHash('sha256');
   let atRead = 0, recordEncodings = 0, requestsAtRead = 0, requestEncodings = 0;
@@ -312,6 +314,12 @@ async function freshLedger(loss) {
       assert.equal(hashes.resultHashes - initialResultHashes, samples.at(-1).resultHashes);
       assert.equal(calls, 100);
     } finally { await runner.close(); }
+    const { observeReceiptClose } = await import('./api-credit-linux-provider.behavior.mjs');
+    const { outcome, writes: control } = await observeReceiptClose(observation);
+    assert.equal(outcome.exitCode, 0);
+    const closed = control.at(-1).result;
+    assert.deepEqual(closed, { status: 'CLOSED', executionCalls: 100,
+      receiptCodesDigest: hash([...codes.values()]).slice('sha256:'.length) });
     const { ledger, execution } = store.getDurableLedgerSnapshot();
     assert.equal(ledger.revision, 303);
     assert.equal(trace.filter(step => step === 'update').length, 303);
@@ -336,7 +344,7 @@ async function freshLedger(loss) {
       assert.equal(point.physicalChecksumBytes,
         point.cumulativeBytes - samples[0].cumulativeBytes - removedBytes * point.physicalChecksums);
     }
-    return { input, expectedExecution, codes, samples, payer, before: canonicalJson(ledger), execution: canonicalJson(execution) };
+    return { input, expectedExecution, codes, samples, payer, closed, before: canonicalJson(ledger), execution: canonicalJson(execution) };
   } finally { store.close(); }
 }
 
@@ -348,8 +356,10 @@ async function checkReceiptHistory() {
   const replies = r.input.runReplies.trimEnd().split('\n').map(JSON.parse);
   const originalRequestIds = replies.slice(4, 104).map(row => row.result.requestId);
   r.token = select(r.input);
-  assert.equal(read(r.token, ports(r).value).receiptCodesDigest,
-    hash(originalRequestIds.map(id => codes.get(id))).slice('sha256:'.length));
+  const observation = read(r.token, ports(r).value);
+  assert.equal(observation.receiptCodesDigest, hash(originalRequestIds.map(id => codes.get(id))).slice('sha256:'.length));
+  assert.equal(observation.receiptCodesDigest, r.closed.receiptCodesDigest);
+  assert.equal(observation.successfulExecutions, r.closed.executionCalls);
 
   // Both halves agree and the ledger checksum is valid, but the revision
   // cannot come from the selected clean trace.

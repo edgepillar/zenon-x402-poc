@@ -113,6 +113,15 @@ def declared_funding_record(transaction, expires_at):
                 grantFundingCommitment="sha256:" + "a" * 64, expiresAt=expires_at)
 
 
+def original_receipts():
+    return [f"sha256:{i:064x}".encode() for i in range(1, 101)]
+
+
+def measured_close(scope, codes):
+    return scope["provider_close_reply"](len(codes), scope["pin"](
+        scope["canonical_line"]([c.decode("ascii") for c in codes])[:-1])["sha256"])
+
+
 def activation_fixture(scope):
     encode = scope["canonical_line"]
     tx = "7" * 64
@@ -1952,7 +1961,7 @@ class ExchangeTests(unittest.TestCase):
 
                 def observed(closing):
                     self.assertTrue(closing)
-                    self.assertEqual(provider.waiting, provider.plan["closeReply"])
+                    self.assertEqual(provider.waiting, measured_close(scope, original_receipts()))
                     self.assertEqual(provider.writers.pop(6)["data"], provider.plan["closeCommand"])
                     provider.waiting = None
                     provider.errors.extend(diagnostics)
@@ -1961,7 +1970,7 @@ class ExchangeTests(unittest.TestCase):
                 with patch.object(provider, "observe", side_effect=observed), \
                         patch.dict(provider.close.__globals__, {"time": SimpleNamespace(monotonic=lambda: 0)}), \
                         contextlib.nullcontext() if accepted else self.assertRaises(ValueError):
-                    provider.close()
+                    provider.close(original_receipts())
                 self.assertEqual(provider.report["status"], "PROVIDER_PROCESS_PROTOCOL_PASS" if accepted else "UNKNOWN")
                 self.assertEqual(provider.report["childExit"], 0)
                 self.assertTrue(provider.report["outputEOF"])
@@ -1977,7 +1986,7 @@ class ExchangeTests(unittest.TestCase):
         def observed(closing):
             self.assertTrue(closing)
             self.assertEqual(provider.writers.pop(6)["data"], b"only close\n")
-            self.assertEqual(provider.waiting, b"closed\n")
+            self.assertEqual(provider.waiting, measured_close(scope, []))
             provider.waiting = None
             provider.errors.extend(b"ISSUED_PROVIDER_CLOSED\n")
             provider.report.update(repliesMatched=2, commandsWritten=1)
@@ -1988,7 +1997,7 @@ class ExchangeTests(unittest.TestCase):
                 provider.close_before_activation()
             provider.report.update(repliesMatched=1, startupMatched=True)
             with self.assertRaises(ValueError):
-                provider.close()
+                provider.close(original_receipts())
             with patch.dict(provider.report, {"activationEntered": True}), self.assertRaises(ValueError):
                 provider.close_before_activation()
             observe.assert_not_called()
@@ -2778,7 +2787,8 @@ class ExchangeTests(unittest.TestCase):
                 databases = tuple(scratch / (name + ".sqlite") for name in ("payer", "spending", "service", "intake", "observer"))
                 if alternative:
                     provider.report = dict(status="PROVIDER_PROCESS_PROTOCOL_PASS", childObservedLive=False,
-                                           activationEntered=False, closeMatched=True, commandsWritten=1, repliesMatched=2)
+                                           activationEntered=False, closeMatched=True, commandsWritten=1, repliesMatched=2,
+                                           executionCalls=0, receiptCodesDigest=pin(b"[]")["sha256"])
                     rpc.report = dict(fundingCheckpointMatched=True)
                     rpc.finish.return_value = {}
 
@@ -2857,7 +2867,8 @@ class ExchangeTests(unittest.TestCase):
 
                 if complete:
                     codes = [f"sha256:{i:064x}".encode() for i in range(1, 101)]
-                    provider.report = dict(status="PROVIDER_PROCESS_PROTOCOL_PASS", childObservedLive=False)
+                    provider.report = dict(status="PROVIDER_PROCESS_PROTOCOL_PASS", childObservedLive=False,
+                                           executionCalls=100, receiptCodesDigest=pin(encode([c.decode() for c in codes])[:-1])["sha256"])
                     rpc.report = dict(fundingCheckpointMatched=True)
                     rpc.finish.side_effect = finish_rpc
 
@@ -2937,7 +2948,9 @@ class ExchangeTests(unittest.TestCase):
                             self.assertEqual(buyer_credentials, [bytearray(32)])
                             if drift == "refusal-ok":
                                 result = saved["result.private.json"]
-                                self.assertEqual(result["version"], 35)
+                                self.assertEqual(result["version"], 38)
+                                self.assertEqual(result["provider"]["executionCalls"], 0)
+                                self.assertEqual(result["provider"]["receiptCodesDigest"], pin(b"[]")["sha256"])
                                 self.assertEqual(sum(step["total"] for step in result["startupTimingUs"].values()),
                                                  result["runTimingUs"]["startup"])
                                 self.assertNotIn("buyerWaitUsage", result)
@@ -2963,7 +2976,10 @@ class ExchangeTests(unittest.TestCase):
                             result = saved["result.private.json"]
                             optional = 3_015_625 if retained else 0
                             self.assertEqual(result["serviceNegativeObservation"], negative)
-                            self.assertEqual(result["version"], 34 if retained else 33)
+                            self.assertEqual(result["version"], 37 if retained else 36)
+                            provider.close.assert_called_once_with(codes)
+                            self.assertEqual(result["providerExecutionCalls"], 100)
+                            self.assertEqual(result["executionReceiptCodesDigest"], provider.report["receiptCodesDigest"])
                             startup = {name: dict(total=15625, pinCheck=15625)
                                        for name in ("offerRefusal", "payerSetup", "journalSetup", "buyerAdmission")}
                             startup.update(preflight=dict(total=15625), rpcFixture=dict(total=31250, pinCheck=15625),
@@ -3233,10 +3249,10 @@ class ExchangeTests(unittest.TestCase):
                 provider.child = SimpleNamespace(pid=41, poll=lambda: None, wait=wait)
                 with patch.dict(provider.close.__globals__, {"time": SimpleNamespace(monotonic=lambda: clock.now)}):
                     if on_time:
-                        provider.close()
+                        provider.close(original_receipts())
                     else:
                         with self.assertRaises(ValueError):
-                            provider.close()
+                            provider.close(original_receipts())
                 self.assertEqual(provider.report["childExit"], 0)
                 self.assertFalse(provider.report["childObservedLive"])
                 self.assertTrue(provider.report["outputEOF"])
@@ -3374,12 +3390,13 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual((ports.report["repliesMatched"], ports.observer_preparations), (2, 0))
         peer.activate.assert_not_called()
 
-    def simulate_activation(self, plan, late, chunks, *, admitted=False, capture=None):
+    def simulate_activation(self, plan, late, chunks, *, admitted=False, capture=None, observed=None):
         scope = self.harness.__globals__
         steps = [("profile", PROFILE), ("tls", b"test"), ("output", plan["startupReply"]),
                  ("command", plan["activationCommand"]), *(("output", part) for part in chunks)]
         if admitted:
-            steps.extend([("command", plan["closeCommand"]), ("output", plan["closeReply"]),
+            reply = observed if observed is not None else measured_close(scope, original_receipts())
+            steps.extend([("command", plan["closeCommand"]), ("output", reply),
                           *closed_streams(b"ISSUED_PROVIDER_CLOSED\n")])
         ports = Transcript(steps)
         provider = scope["ProviderProcess"]("node", Path("."), Path("."), plan, 100, 5, {}, late_funding=late)
@@ -3388,11 +3405,12 @@ class ExchangeTests(unittest.TestCase):
                 provider.start(PROFILE, b"test")
                 provider.activate(FUNDING_WINDOW, 1050)
                 self.assertTrue(admitted)
-                provider.close()
+                provider.close(original_receipts())
             finally:
                 provider.dispose()
                 self.assertFalse(ports.open_fds)
-                self.assertFalse(ports.steps)
+                if observed is None:
+                    self.assertFalse(ports.steps)
                 if capture is not None:
                     capture.update(report=ports.report, wire=ports.files["provider.output.private.bin"])
                 if not admitted:
@@ -3488,8 +3506,34 @@ class ExchangeTests(unittest.TestCase):
         success = plan["activationReply"]
         ports = self.simulate_activation(plan, late, [success[:55], success[55:]], admitted=True)
         self.assertEqual(ports.report["status"], "PROVIDER_PROCESS_PROTOCOL_PASS")
-        self.assertEqual(ports.files["provider.output.private.bin"], plan["startupReply"] + success + plan["closeReply"])
+        self.assertEqual(ports.files["provider.output.private.bin"], plan["startupReply"] + success
+                         + measured_close(self.harness.__globals__, original_receipts()))
+        self.assertEqual(ports.report["executionCalls"], 100)
+        self.assertEqual(ports.report["receiptCodesDigest"], json.loads(measured_close(
+            self.harness.__globals__, original_receipts()))["result"]["receiptCodesDigest"])
         self.assertNotIn("activationReplyObserved", ports.report)
+
+    def test_provider_close_cannot_count_replay_or_reorder_the_originals(self):
+        scope = self.harness.__globals__
+        codes = original_receipts()
+        plan, late, _ = activation_fixture(scope)
+        for reply in (plan["closeReply"], measured_close(scope, codes[:-1]), measured_close(scope, codes + codes[:1]),
+                      measured_close(scope, codes[::-1]), measured_close(scope, codes[:-1] + codes[:1])):
+            capture = {}
+            with self.subTest(reply=reply), self.assertRaises(ValueError):
+                self.simulate_activation(plan, late, [plan["activationReply"]], admitted=True,
+                                         observed=reply, capture=capture)
+            self.assertEqual(capture["report"]["status"], "UNKNOWN")
+            self.assertNotIn("executionCalls", capture["report"])
+
+    def test_observed_execution_digest_requires_exact_buyer_receipts(self):
+        scope = self.harness.__globals__
+        codes = original_receipts()
+        self.assertEqual(scope["provider_execution_digest"]([], 0), scope["pin"](b"[]")["sha256"])
+        for wrong in (codes[:-1], codes + codes[:1], codes[:-1] + codes[:1], codes[:-1] + [b"wrong"],
+                      codes[:-1] + [scope["EXECUTION_RECEIPT_TEMPLATE"]]):
+            with self.assertRaises(ValueError):
+                scope["provider_execution_digest"](wrong, 100)
 
     def test_provider_first_byte_requires_startup_and_operation_writes(self):
         provider_type = self.harness.__globals__["ProviderProcess"]
@@ -3518,7 +3562,7 @@ class ExchangeTests(unittest.TestCase):
                             if at >= 1:
                                 provider.activate(FUNDING_WINDOW, 1050)
                             if at >= 2:
-                                provider.close()
+                                provider.close(original_receipts())
                     finally:
                         provider.dispose()
                 self.assertEqual(ports.steps[0], (channel, data[-1:]))
