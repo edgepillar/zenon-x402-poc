@@ -3,10 +3,8 @@ import { types } from 'node:util';
 import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { canonicalJson, paymentIntentDigest } from './canonical.js';
-import { decodeB64Json } from './x402-wire.js';
 import { validateZenonUnsignedUserSendHash } from './zenon/transaction-planner.js';
-import { createFundingPostOriginalPaymentCheckpointClient } from './x402-original-payment-checkpoint-client.js';
-import { restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
+import { captureFundingPostCheckpointData } from './x402-original-payment-checkpoint-client.js';
 import { captureOriginalServiceRequestCustody, snapshotOriginalServiceRequestCustodyPolicy } from './service-credit-original-request-custody-contract.js';
 
 const F = Object.freeze, D = Object.getOwnPropertyDescriptor, OWN = Object.hasOwn, PROFILES = new WeakMap();
@@ -26,7 +24,7 @@ function path(value) {
   if (typeof value !== 'string' || value.length < 2 || Buffer.byteLength(value) > 4096 || /[\x00-\x1f\x7f]/.test(value)
       || Buffer.from(value).toString('utf8') !== value || !isAbsolute(value) || resolve(value) !== value) fail(); return value;
 }
-/** Payer inspection, ready queries and purchased recovery must agree on the
+/** Payer, grant and recorded service inspections must agree on the
  * original before reading a store or contacting a provider. The POST codec
  * binds the headers and pins. Independently check the UserSend preimage and
  * its economic terms. No signature, work or chain state is authenticated. */
@@ -38,27 +36,19 @@ export function captureApiCreditFundingOriginal(originalPayment) {
   const digests = F(fields(pins.digests, ['requestBody', 'paymentPayload', 'paymentRequirements', 'context']));
   for (const value of [...Object.values(binding), ...Object.values(digests)]) if (typeof value !== 'string') fail();
   const original = F({ ...input, expectedPins: F({ binding, digests }) });
-  const checkpoint = restoreOriginalPaymentCheckpoint(original.serializedCheckpoint, original.expectedPins);
-  const core = createFundingPostOriginalPaymentCheckpointClient({ ...original,
-    readOriginalPaymentCheckpoint: F(function noPreflightReader() { fail(); }) });
-  try {
-    const accepted = core.selection().requirement;
-    const options = { maxEncodedBytes: 5464, maxDecodedBytes: 4096 };
-    const required = decodeB64Json(checkpoint.originalBytes.paymentRequirements, options);
-    const { payload } = decodeB64Json(checkpoint.originalBytes.paymentPayload, options);
-    const tx = payload.transaction;
-    if (!OWN(tx, 'signature') || typeof tx.signature !== 'string' || tx.signature.length !== 88) fail();
-    const signatureBytes = Buffer.from(tx.signature, 'base64');
-    if (signatureBytes.length !== 64 || signatureBytes.toString('base64') !== tx.signature) fail();
-    const { accountBlock } = validateZenonUnsignedUserSendHash({ ...tx, signature: '' });
-    const intentDigest = paymentIntentDigest(required, accepted);
-    if (accountBlock.publicKey === '' || accountBlock.hash !== binding.paymentHash || accountBlock.amount !== accepted.amount
-        || accountBlock.tokenStandard !== accepted.asset || accountBlock.toAddress !== accepted.payTo
-        || String(accountBlock.chainIdentifier) !== accepted.extra.zenonChain.chainIdentifier
-        || payload.intentDigest !== intentDigest || accountBlock.data !== Buffer.from(intentDigest, 'hex').toString('base64')) fail();
-    freezeJson(required);
-    return F({ original, checkpoint, required, accepted, holderId: accountBlock.address, intentDigest });
-  } finally { core.close(); }
+  const { checkpoint, required, payload } = captureFundingPostCheckpointData(original);
+  const accepted = required.accepts[0];
+  const tx = payload.transaction;
+  if (!OWN(tx, 'signature') || typeof tx.signature !== 'string' || tx.signature.length !== 88) fail();
+  const signatureBytes = Buffer.from(tx.signature, 'base64');
+  if (signatureBytes.length !== 64 || signatureBytes.toString('base64') !== tx.signature) fail();
+  const { accountBlock } = validateZenonUnsignedUserSendHash({ ...tx, signature: '' });
+  const intentDigest = paymentIntentDigest(required, accepted);
+  if (accountBlock.publicKey === '' || accountBlock.hash !== binding.paymentHash || accountBlock.amount !== accepted.amount
+      || accountBlock.tokenStandard !== accepted.asset || accountBlock.toAddress !== accepted.payTo
+      || String(accountBlock.chainIdentifier) !== accepted.extra.zenonChain.chainIdentifier
+      || payload.intentDigest !== intentDigest || accountBlock.data !== Buffer.from(intentDigest, 'hex').toString('base64')) fail();
+  return F({ original, checkpoint, required, accepted, holderId: accountBlock.address, intentDigest });
 }
 
 /** One existing funding original, before any grant/proof is known. Independent

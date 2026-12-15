@@ -51,6 +51,47 @@ export function createFundingPostOriginalPaymentCheckpointClient(configuration) 
   return createCheckpointClient(configuration, true);
 }
 
+// Both the reader and the read-only funding comparison need the same
+// canonical headers, resource and independently selected payment hash.
+function decodeCheckpointHeaders(original, resource) {
+  if (original.binding.origin !== new URL(resource).origin || original.originalBytes.requestBody !== '')
+    fail('configuration_rejected');
+  const fixedRequired = DECODE(original.originalBytes.paymentRequirements,
+    { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
+  const fixedPayload = DECODE(original.originalBytes.paymentPayload,
+    { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
+  validatePaymentRequired(fixedRequired); validatePaymentPayloadEnvelope(fixedPayload);
+  if (fixedRequired.accepts.length !== 1 || fixedRequired.resource.url !== resource
+      || fixedPayload.resource.url !== resource
+      || !sameResource(fixedRequired.resource, fixedPayload.resource)
+      || !sameRequirements(fixedRequired.accepts[0], fixedPayload.accepted)
+      || fixedPayload.payload.transaction.hash !== original.binding.paymentHash
+      || ENCODE(fixedRequired) !== original.originalBytes.paymentRequirements
+      || ENCODE(fixedPayload) !== original.originalBytes.paymentPayload) fail('configuration_rejected');
+  validateActiveUpfrontRequirement(fixedRequired.accepts[0]);
+  return { fixedRequired, fixedPayload };
+}
+
+/** Check a retained POST without creating a client or accepting a reader.
+ * The returned private data comes only from the supplied original. */
+export function captureFundingPostCheckpointData(configuration) {
+  if (arguments.length !== 1 || new.target !== undefined) fail('configuration_rejected');
+  try {
+    if (!invariant()) fail('configuration_rejected');
+    const c = record(configuration, ['resourceUrl', 'serializedCheckpoint', 'expectedPins']);
+    const { resourceUrl } = captureFundingPostCheckpointRoute(c.resourceUrl);
+    const checkpoint = RESTORE(c.serializedCheckpoint, deepFreeze(snapshot(c.expectedPins)));
+    const { fixedRequired, fixedPayload } = decodeCheckpointHeaders(checkpoint, resourceUrl);
+    // Restrict these private bytes to explicit reads, including at log
+    // and object-spread boundaries.
+    return FREEZE(Object.defineProperties({}, {
+      checkpoint: { value: checkpoint },
+      required: { value: deepFreeze(snapshot(fixedRequired)) },
+      payload: { value: deepFreeze(snapshot(fixedPayload.payload)) },
+    }));
+  } catch { fail('configuration_rejected'); }
+}
+
 function createCheckpointClient(configuration, fundingPost) {
   let resource, original, fixedRequired, fixedPayload, readCheckpoint, fixedPins, retainedSerialized;
   let requestProfile = null;
@@ -70,21 +111,7 @@ function createCheckpointClient(configuration, fundingPost) {
     // RESTORE already checked full canonical bytes and every external pin.
     // Retain that exact validated input, not another encoded comparison copy.
     retainedSerialized = c.serializedCheckpoint;
-    if (original.binding.origin !== new URL(resource).origin || original.originalBytes.requestBody !== '')
-      fail('configuration_rejected');
-    fixedRequired = DECODE(original.originalBytes.paymentRequirements,
-      { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
-    fixedPayload = DECODE(original.originalBytes.paymentPayload,
-      { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
-    validatePaymentRequired(fixedRequired); validatePaymentPayloadEnvelope(fixedPayload);
-    if (fixedRequired.accepts.length !== 1 || fixedRequired.resource.url !== resource
-        || fixedPayload.resource.url !== resource
-        || !sameResource(fixedRequired.resource, fixedPayload.resource)
-        || !sameRequirements(fixedRequired.accepts[0], fixedPayload.accepted)
-        || fixedPayload.payload.transaction.hash !== original.binding.paymentHash
-        || ENCODE(fixedRequired) !== original.originalBytes.paymentRequirements
-        || ENCODE(fixedPayload) !== original.originalBytes.paymentPayload) fail('configuration_rejected');
-    validateActiveUpfrontRequirement(fixedRequired.accepts[0]);
+    ({ fixedRequired, fixedPayload } = decodeCheckpointHeaders(original, resource));
     readCheckpoint = c.readOriginalPaymentCheckpoint;
   } catch { fail('configuration_rejected'); }
   let REQUIRED_TEXT = CANONICAL(fixedRequired), PAYLOAD_TEXT = TEXT(fixedPayload);

@@ -326,8 +326,13 @@ before another read. Budget for the full 1,001 ms plus scheduling time.
 The owner never repeats a query.
 
 Both input formats bind every request to one payment selection before
-opening either store. On the first completed lookup the owner restores
-that independent checkpoint, hashes the encoded headers and decodes them.
+opening either store. The single-result, held-result and batch readers
+restore the independent checkpoint and check the original funding POST
+before opening a store. They recompute the UserSend hash and compare the
+transaction fields and intent with the retained funding requirement.
+A mismatch stops the inspection even when all requests are absent.
+The check does not verify a signature, proof of work or settlement.
+The batch reader performs this check once for the selection.
 The owner derives the funding target from the checkpoint and the first
 matching provider snapshot. It recomputes the source settlement ID from the
 original Zenon transaction and the authority bound by the challenge. The

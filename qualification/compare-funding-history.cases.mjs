@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
+import { captureFundingPostCheckpointData } from '../src/x402-original-payment-checkpoint-client.js';
 import { computeZenonUnsignedUserSendHash } from '../src/zenon/transaction-planner.js';
 import { captureOriginalPaymentCheckpoint, encodeOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { captureApiCreditOriginalGrantPayment } from '../src/api-credit-original-grant-query-profile.js';
@@ -63,7 +64,7 @@ function powerless(result) {
 
 // These are independent memory checkpoints. Recompute the outer byte pins
 // so a mismatched block cannot be refused just because its header changed.
-function editedPayment(source, edit, rehash = false) {
+export function editedPayment(source, edit, rehash = false) {
   const { binding, originalBytes } = JSON.parse(source.serializedCheckpoint);
   const payment = decodeB64Json(originalBytes.paymentPayload);
   const block = payment.payload.transaction;
@@ -82,6 +83,17 @@ function editedPayment(source, edit, rehash = false) {
 function originalPaymentCases(pass) {
   const { envelope, profile } = purchasedGrantRecoveryData();
   const original = freeze(envelope.originalPayment);
+  const captured = captureFundingPostCheckpointData(original);
+  assert.equal(JSON.stringify(captured), '{}');
+  assert.deepEqual({ ...captured }, {});
+  assert.equal(encodeOriginalPaymentCheckpoint(captured.checkpoint), original.serializedCheckpoint);
+  assert.equal(encodeB64Json(captured.required), captured.checkpoint.originalBytes.paymentRequirements);
+  assert.deepEqual(captured.payload, decodeB64Json(captured.checkpoint.originalBytes.paymentPayload).payload);
+  assert.ok(Object.isFrozen(captured.required.accepts[0]) && Object.isFrozen(captured.payload.transaction));
+  assert.throws(() => captureFundingPostCheckpointData({ ...original, resourceUrl: original.resourceUrl + '/other' }), TypeError);
+  assert.throws(() => captureFundingPostCheckpointData({ ...original, readOriginalPaymentCheckpoint: () => {} }), TypeError);
+  pass('funding preflight preserves exact private headers without a reader or enumerable fields');
+
   const purchase = input => captureApiCreditPurchasedGrantRecoverySelection(envelope.purchaseExpectationJson, input);
   const ready = input => captureApiCreditOriginalGrantPayment(input, profile.originalFunding);
   const { checkpointDigest } = ready(original);
