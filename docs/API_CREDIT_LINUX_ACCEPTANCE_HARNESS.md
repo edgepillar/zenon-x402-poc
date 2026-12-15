@@ -648,9 +648,24 @@ The setup uses the startup budget. Neither file checks nor recovery can
 initialize a missing payer. An interrupted attempt cannot reuse its files.
 
 The four setup DATA cases use in-memory file and database ports. The
-clean ledger check also drives the V6 funding and custody owners against
-the provider's execution owner on memory ports. It compares the resulting
-100 recorded responses with an independently built payer history.
+[clean ledger check](../qualification/api-credit-issued-ledger-session.fixture.mjs)
+also runs one buyer command session against both histories on memory
+ports. It sends the next command only after matching the preceding reply
+byte for byte. The session consumes 106 commands including close and
+returns 105 replies.
+
+A single spending reservation and a fenced V6 funding attempt precede
+provider grant activation. The buyer reads the grant from that ledger
+before handing off to the service owner. The check resolves each deferred
+receipt from the provider execution result for the planned request ID.
+It requires 100 distinct receipts, then replays the first request from
+the buyer's V6 history with no new dispatch. A separate provider retry
+must return the same cached receipt. The check retains the original
+303-revision digest and compares the closed histories independently.
+
+The prepared packet, wallet observation, activation evidence, clock and
+transport are declared data. This check does not authenticate a payment
+or capability, run the Linux process harness or measure physical I/O.
 
 For this fresh selection the payer epoch must equal three in both stopped
 observations. Creation advances it from zero to one. The funding writer
