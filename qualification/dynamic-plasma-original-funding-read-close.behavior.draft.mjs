@@ -29,7 +29,9 @@ function fixture({read,operation=null,funding,guard,readCallback,snapshotCallbac
 }
 await test('construction is inert and reserves one frozen prehandled public Promise before any resource callback',OPTIONS,()=>{
  const f=fixture();assert.deepEqual(f.counts,{read:0,snapshot:0,funding:0,guard:0});
- assert.deepEqual(Object.keys(f.join),['promise','start','inspect']);assert.ok(Object.isFrozen(f.join)&&Object.isFrozen(f.join.promise));
+ assert.deepEqual(Object.keys(f.join),['promise','start','inspect']);assert.ok(Object.isFrozen(f.join)&&Object.isExtensible(f.join.promise));
+ assert.deepEqual(Object.getOwnPropertyDescriptor(f.join.promise, 'constructor'),
+   { value: Promise, enumerable: false, writable: false, configurable: false });
  assert.equal(f.join.inspect().lifecycle,'OPEN');assert.equal(f.join.inspect().started,false);
 });
 await test('invalid configuration proxies getters and mutable callbacks refuse without touching any capability',OPTIONS,()=>{

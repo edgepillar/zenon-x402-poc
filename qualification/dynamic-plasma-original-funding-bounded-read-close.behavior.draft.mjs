@@ -45,7 +45,9 @@ async function selected(name, callback) {
 await selected('construction is inert and reserves one cached close before clocks probes or callbacks', () => {
   const f = fixture(), state = f.api.inspect();
   assert.deepEqual(f.counts, { read: 0, snapshot: 0, funding: 0, guard: 0 });
-  assert.ok(Object.isFrozen(f.api) && Object.isFrozen(f.api.promise));
+  assert.ok(Object.isFrozen(f.api) && Object.isExtensible(f.api.promise));
+  assert.deepEqual(Object.getOwnPropertyDescriptor(f.api.promise, 'constructor'),
+    { value: Promise, enumerable: false, writable: false, configurable: false });
   assert.equal(state.lifecycle, 'OPEN'); assert.equal(state.completionProbeEntries, 0);
   assert.equal(f.api.canCloseFunding(), false);
 });

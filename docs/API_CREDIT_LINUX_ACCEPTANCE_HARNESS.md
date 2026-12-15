@@ -344,6 +344,9 @@ python3 -I -S -B scripts/test-linux-data.py --recovery-contracts
 
 The ledger DATA suite uses Node's async-hooks implementation of async local storage
 so the buyer session encounters runtime metadata on its promises during recovery.
+The close tests enable tracing after reserving the promises. They exercise the
+read and funding close coordinators with memory ports, including a refused
+read close that must leave the store open. No HTTPS or database is opened.
 
 The 28 suites run separately so their memory hooks cannot affect each
 other. Each process can read its test and reporter. The [demo source
@@ -357,7 +360,7 @@ needed for the offline checks.
 
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
-| Close completion with runtime tracing | 1 | 1 |
+| Funding, read and application close with runtime tracing | 1 | 5 |
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 134 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |

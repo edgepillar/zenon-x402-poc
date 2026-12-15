@@ -820,8 +820,12 @@ test('call admission drift is unavailable with no input inspection, handoff or I
     }
     await assert.rejects(pending, error => assertFixedError(error, 'unavailable'));
     await assert.rejects(ignoredInput, error => assertFixedError(error, 'unavailable'));
-    assert.equal(Object.isFrozen(pending), true);
-    assert.deepEqual(Object.getOwnPropertyNames(pending), []);
+    assert.equal(Object.isExtensible(pending), true);
+    assert.deepEqual(Object.getOwnPropertyNames(pending), ['constructor', 'then']);
+    for (const [name, value] of [['constructor', Promise], ['then', Promise.prototype.then]]) {
+      assert.deepEqual(Object.getOwnPropertyDescriptor(pending, name),
+        { value, enumerable: false, writable: false, configurable: false });
+    }
     assert.throws(() => { pending.then = () => {}; }, TypeError);
     assert.equal(h.calls.length, 0);
     assert.equal(await h.transport.callRead(candidate), '{}');

@@ -22,7 +22,7 @@ function own(value, name) {
 function method(value, name) { const fn = own(value, name); if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail(); return fn; }
 function observe(promise, yes, no) {
   if (PP.then !== THEN || DESC(Object.prototype, 'then') !== undefined || !types.isPromise(promise) || types.isProxy(promise)
-      || Object.getPrototypeOf(promise) !== PP || Reflect.ownKeys(promise).some(k => k !== 'constructor')) fail();
+      || Object.getPrototypeOf(promise) !== PP || Object.getOwnPropertyNames(promise).some(k => k !== 'constructor')) fail();
   const d = DESC(promise, 'constructor'); if (d && (!OWN(d, 'value') || d.value !== NP)) fail();
   const bridge = Reflect.apply(THEN, promise, [yes, no]); Reflect.apply(THEN, bridge, [() => {}, () => {}]);
 }

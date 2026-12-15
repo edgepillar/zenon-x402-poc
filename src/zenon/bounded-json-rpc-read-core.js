@@ -86,9 +86,8 @@ export function createBoundedJsonRpcReadTransportCore(
     throw fixedError(profile ?? internalProfile(), 'configuration_rejected');
   }
 
-  // Immutable, prehandled failures remain safe to return even when a later
-  // runtime drift prevents attaching any new native reaction. Callers cannot
-  // decorate a cached promise and contaminate a subsequent admission failure.
+  // Reserve failures while native reactions are trusted. Subsequent refusal
+  // must not require attaching a new handler after intrinsic drift.
   const busy = prehandledFailure(profile, 'busy');
   const exhausted = prehandledFailure(profile, 'exhausted');
   const inputRejected = prehandledFailure(profile, 'input_rejected');
@@ -222,7 +221,11 @@ function prehandledPending() {
 function prehandledFailure(profile, kind) {
   const pending = prehandledPending();
   pending.reject(fixedError(profile, kind));
-  return freeze(pending.promise);
+  // Protect reaction dispatch on reused refusals while allowing Node to add
+  // tracing symbols later. Successful exchange promises keep their empty shape.
+  put(pending.promise, 'constructor', NativePromise, false);
+  put(pending.promise, 'then', promiseThen, false);
+  return pending.promise;
 }
 
 function settle(pending) {

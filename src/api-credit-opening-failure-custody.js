@@ -18,7 +18,7 @@ function data(value, name) {
 function method(value, name) { const fn = data(value, name); if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail(); return fn; }
 function observe(promise, yes, no) {
   if (!invariant() || types.isProxy(promise) || !types.isPromise(promise) || Object.getPrototypeOf(promise) !== PP
-      || Reflect.ownKeys(promise).some(key => key !== 'constructor')) fail();
+      || Object.getOwnPropertyNames(promise).some(key => key !== 'constructor')) fail();
   const ctor = D(promise, 'constructor'); if (ctor && (!OWN(ctor, 'value') || ctor.value !== NP)) fail();
   const bridge = APPLY(THEN, promise, [yes, no]); APPLY(THEN, bridge, [() => {}, () => {}]);
 }

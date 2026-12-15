@@ -61,7 +61,8 @@ function prehandledFailure() {
   const promise = new NativePromise((_, rejectPromise) => rejectPromise(problem()));
   const d = CREATE(null); d.value = NativePromise; DEFINE(promise, 'constructor', d);
   APPLY(THEN, promise, [undefined, () => undefined]);
-  return FREEZE(promise);
+  const then = CREATE(null); then.value = THEN; DEFINE(promise, 'then', then);
+  return promise;
 }
 function problem() {
   const code = 'retained_account_state_exchange_unavailable', error = new ErrorType(code);

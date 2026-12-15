@@ -2487,8 +2487,8 @@
     },
     {
       "path": "src/api-credit-opening-failure-custody.js",
-      "bytes": 8905,
-      "sha256": "ba0d9684cb8bdcc8d232131ee4e1eb5cccc0782c1e728d4440b107941c29cef8",
+      "bytes": 8916,
+      "sha256": "d7934e23a6c002f18280231ea4b4e1c18de7b6544403ca0988b28dc05f121e2c",
       "format": "module"
     },
     {
@@ -2505,8 +2505,8 @@
     },
     {
       "path": "src/api-credit-operator-coordinator.js",
-      "bytes": 21932,
-      "sha256": "21554f093c6ce83b1696909608e6e2b79071da9dc205af81b3b71357f42e7bab",
+      "bytes": 21943,
+      "sha256": "7df87944bac6c4053ada76d973accae4a7b3f1d1144be782e70c1ec7876d3076",
       "format": "module"
     },
     {
@@ -2571,8 +2571,8 @@
     },
     {
       "path": "src/api-credit-returned-opening-custody.js",
-      "bytes": 8483,
-      "sha256": "7ae82c161f22c3eb1f202c6cf46d0bfed7eb24a116ea08b11841dad42f49fc22",
+      "bytes": 8494,
+      "sha256": "2411fde311cb8b61a2070cb51ab978f2cb99ddd243a8f355b6b78e56af38eb4a",
       "format": "module"
     },
     {
@@ -3045,8 +3045,8 @@
     },
     {
       "path": "src/zenon/bounded-json-rpc-https-exchange-owner.js",
-      "bytes": 45050,
-      "sha256": "80aa78c36ab525bfa0fb25ef8d93925bac4530f5f3dc31a1ebf36f3870b990d0",
+      "bytes": 45335,
+      "sha256": "dd0eab71ea0ec9ab4cc593bd23e6e8f474d682a72a957cbd7a9bab3d57277107",
       "format": "module"
     },
     {
@@ -3057,8 +3057,8 @@
     },
     {
       "path": "src/zenon/bounded-json-rpc-read-core.js",
-      "bytes": 22116,
-      "sha256": "1d8873868274045825717ee70b9a402d91cd6235fdaf410d93ddb365fc2d7ca3",
+      "bytes": 22292,
+      "sha256": "95ea8c3437ccf0953b6363eed1ce5ff9062170e8c8114365a5474a188e4e8196",
       "format": "module"
     },
     {
@@ -3099,8 +3099,8 @@
     },
     {
       "path": "src/zenon/dynamic-plasma-native-funding-close-session.js",
-      "bytes": 11968,
-      "sha256": "642ba6edf4983818145b973116638e63f15eaa0fcc4fe342052d927a096d2bc7",
+      "bytes": 12033,
+      "sha256": "e5e3352580639a0650a7a2e294a9cb96b605d571391311875b1836cdcd59cb9e",
       "format": "module"
     },
     {
@@ -3159,8 +3159,8 @@
     },
     {
       "path": "src/zenon/dynamic-plasma-original-funding-bounded-read-close.js",
-      "bytes": 10732,
-      "sha256": "69fe92b9460aba5f5ecb671a4befe059f0686f4ca2e50ffeaf468e25893f0f9c",
+      "bytes": 10797,
+      "sha256": "e6fdae45cc8d337cbcf3496894079117f84fa4f9533120fb39cc4e7cb487a895",
       "format": "module"
     },
     {
@@ -3177,8 +3177,8 @@
     },
     {
       "path": "src/zenon/dynamic-plasma-original-funding-read-close.js",
-      "bytes": 9801,
-      "sha256": "b7b33770b774a506b09cef81550a5b39d62480968f1a3c567ad9bc018ad79470",
+      "bytes": 9866,
+      "sha256": "b9298727b985f74e47f8d3bf576e18b7bd01eec69023589d18858c9e08c5fcf6",
       "format": "module"
     },
     {
@@ -3219,8 +3219,8 @@
     },
     {
       "path": "src/zenon/dynamic-plasma-retained-account-exchange-gate.js",
-      "bytes": 4659,
-      "sha256": "3304fee96333a0544c9ad3be0c5d465ff6d2377ae3ae657ac11f84482bb357f9",
+      "bytes": 4730,
+      "sha256": "b53e95ca497c1c4967c543e5c3d89c1248d3913ce3d52a4726338d5214ab77f4",
       "format": "module"
     },
     {
@@ -3237,8 +3237,8 @@
     },
     {
       "path": "src/zenon/dynamic-plasma-retained-read-session-core.js",
-      "bytes": 10450,
-      "sha256": "a0f91046c47cfa770f30bf299f620086351ee15977f669d9ec6016dd08d65794",
+      "bytes": 10515,
+      "sha256": "ee2b7fab435733c89de16c7e238dc6ee4a4bc29013a18a6c48d9210172f3c13b",
       "format": "module"
     },
     {
@@ -3453,14 +3453,14 @@
     },
     {
       "path": "src/zenon/sdk105-api-credit-application-lifecycle.js",
-      "bytes": 7954,
-      "sha256": "b05d9a5feef6bba32919c540684d77cac9f77bf6a737cdc0eb60d63256a5abfa",
+      "bytes": 7965,
+      "sha256": "069182eda61ddc0792e40b0ffc14d79d277f42db5f09426e27d792de2a05e65a",
       "format": "module"
     },
     {
       "path": "src/zenon/sdk105-api-credit-existing-key-lease.js",
-      "bytes": 9318,
-      "sha256": "48527a74d9284a12a73a40d9edc75bd55ee0ff05669c830f399866b63af946e6",
+      "bytes": 9329,
+      "sha256": "e9f7904fd3eecabf8c0304a86006712cd6d47b9ef8e7f2ae8d4053e2e09705b5",
       "format": "module"
     },
     {
