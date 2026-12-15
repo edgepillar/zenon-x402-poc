@@ -7,6 +7,9 @@ import { canonicalJson } from '../src/canonical.js';
 import { captureOriginalFundingSpendingSqliteProfile } from '../src/original-funding-spending-sqlite-profile.js';
 import { createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
 import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zenon/dynamic-plasma-funding-post-preparation-input.js';
+import { apiCreditCommandDataFixtures as commands } from './api-credit-command.behavior.mjs';
+import { apiCreditFileOwnerDataCases } from './api-credit-application.behavior.mjs';
+import { createSdk105ApiCreditApplicationLifecycle as application } from '../src/zenon/sdk105-api-credit-application-lifecycle.js';
 import { fundingAdmissionCases } from './original-funding-spending-admission.cases.mjs';
 import { originalFundingReceiptDataCases } from './original-funding-receipt.behavior.mjs';
 import { createApiCreditLinuxLedgerDataFixture, ledgerDataFundingLookup } from './api-credit-linux-ledger.behavior.mjs';
@@ -14,7 +17,7 @@ import { captureApiCreditBudgetAcceptanceSelection as select, apiCreditBudgetPro
   verifyApiCreditAcceptanceSpending as verify, readApiCreditAcceptanceSpending as read,
   readApiCreditAcceptanceProviderLedger as readLedger } from './api-credit-linux-budget-contract.mjs';
 
-const F = Object.freeze, checks = [...fundingAdmissionCases, ...originalFundingReceiptDataCases], copy = v => JSON.parse(JSON.stringify(v));
+const F = Object.freeze, checks = [...fundingAdmissionCases, ...originalFundingReceiptDataCases, ...apiCreditFileOwnerDataCases], copy = v => JSON.parse(JSON.stringify(v));
 const hash = text => 'sha256:' + createHash('sha256').update(text).digest('hex');
 function check(id, run) { checks.push(F({ id, run })); }
 async function fixture() {
@@ -195,6 +198,56 @@ check('matching-budget-history-does-not-establish-native-atomicity-release-or-au
   assert.equal(v.authority, 'NONE'); assert.equal(v.mayDispatchService, false); assert.equal(v.mayPrepareFunding, false); assert.equal(v.atomicSnapshot, false);
   assert.equal(v.physicalRelease, 'NOT_ESTABLISHED'); assert.equal(v.G1Acceptance, 'NOT_ESTABLISHED'); assert.equal(v.G2Acceptance, 'NOT_ESTABLISHED');
 });
+
+for (const fault of ['epoch-change', 'writer-contention']) {
+  check('spending-owner-' + fault + '-at-prepare-completion-preserves-the-original', async () => {
+    const { spendingInspectionFixture, spendingFileOwner, files } = await import('./original-funding-spending-inspection.fixture.mjs');
+    const allowedRoot = '/declared/' + fault, databasePath = allowedRoot + '/budget.sqlite';
+    const opens = [];
+    let h, store, owner, before;
+    assert.equal(files.has(databasePath), false);
+    function createLifecycle({ spending, client, walletOwner, fundingResourceUrl }) {
+      const { policy, paymentId, readDay } = spending;
+      const storeId = 'budget.synthetic', ownerId = 'worker.synthetic';
+      const creation = { allowedRoot, filePolicy: { expectedDevice: '1', reservedBytes: '8192', maxDatabaseBytes: 65536 },
+        storageProfile: { version: 1, mode: 'CREATE_NEW', databasePath, policy, storeId, ownerId } };
+      const existing = { version: 1, mode: 'OPEN_EXISTING', databasePath, policy,
+        ownerToken: { version: 1, storeId, ownerId, accountId: policy.accountId, epoch: 1, minimumRevision: 0 } };
+      store = spendingInspectionFixture(true, { creation, existing, raw: null, signedRecord: null, grantRecord: null });
+      files.set(databasePath, { opens, port: store.port });
+      owner = spendingFileOwner.openOriginalFundingSpendingGrantRecoveryFileOwner({ ...creation, storageProfile: existing });
+      // Use this store instead of the command fixture's in-memory CAS.
+      const prepareOriginalFunding = F(async function prepare(input) {
+        assert.deepEqual(input, h.f.input);
+        h.counts.prepares++;
+        before = owner.backend.load(policy.accountId);
+        return F({ phase: 'AWAITING_INDEPENDENT_PINS', packet: h.packet });
+      });
+      return application({ fileOwner: owner, spending: { policy, paymentId, readDay },
+        client: F({ ...client, prepareOriginalFunding }), walletOwner, fundingResourceUrl });
+    }
+    try {
+      h = commands.fixture({ createLifecycle });
+      const operation = h.root.prepareOriginalFunding(h.f.input);
+      assert.deepEqual(JSON.parse(before).reservations.map(r => r.status), ['RESERVED']);
+      store.statements.length = 0;
+      if (fault === 'epoch-change') store.advanceEpoch();
+      else store.port.writerReserved = true;
+      assert.equal(owner.inspect().lifecycle, 'OPEN');
+      await assert.rejects(operation, /FILE_OWNER/);
+      assert.deepEqual(store.statements, fault === 'epoch-change' ? ['BEGIN IMMEDIATE', 'ROLLBACK'] : ['BEGIN IMMEDIATE']);
+      assert.equal(owner.inspect().held, true);
+      assert.equal(h.root.inspect().lifecycle, 'HELD');
+      store.port.writerReserved = false;
+      await assert.rejects(h.root.prepareOriginalFunding(h.f.input), /UNAVAILABLE/);
+      await assert.rejects(h.root.close(), /CLOSE_UNKNOWN/);
+      assert.equal(h.counts.prepares, 1); assert.equal(h.counts.funding, 0);
+      assert.equal(opens.length, 1); assert.equal(owner.inspect().physicalCloseEntered, false);
+      const [row] = store.port.prepare('SELECT * FROM main.original_spending_state_v1').all();
+      assert.equal(row.state_json, before);
+    } finally { files.delete(databasePath); }
+  });
+}
 
 export const createApiCreditLinuxBudgetDataFixture = fixture;
 export const apiCreditLinuxBudgetDataCases = F(checks);

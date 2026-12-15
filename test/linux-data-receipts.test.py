@@ -22,6 +22,9 @@ def data(name):
     if name == "ledger":
         row.update(fixtureProvenance="DECLARED_MEMORY_MODEL_AND_EXECUTION_CONTRACT",
                    LinuxAcceptance="NOT_ESTABLISHED", G1="OPEN", G2="OPEN")
+    if name == "budget":
+        row.update(fixtureProvenance="DECLARED_MEMORY_SPENDING_JOURNAL_AND_LEDGER",
+                   LinuxAcceptance="NOT_ESTABLISHED", G1="OPEN", G2="OPEN")
     if name == "provider":
         row.update(pythonHarnessExecutions=0, installedSDKOrCoreEvaluation=0)
     if name == "recorded-funding":
@@ -111,13 +114,14 @@ class ReceiptTests(unittest.TestCase):
                 with self.subTest(name=name, index=index), self.assertRaises(ValueError):
                     CHECKS["validate_data"](name, result)
 
-    def test_ledger_requires_memory_evidence_and_open_product_gates(self):
-        for field in ("fixtureProvenance", "LinuxAcceptance", "G1", "G2"):
-            result = data("ledger")
-            del result[field]
-            for change in ({}, {field: "PASS"}):
-                with self.subTest(field=field, change=change), self.assertRaises(ValueError):
-                    CHECKS["validate_data"]("ledger", {**result, **change})
+    def test_ledger_and_budget_require_memory_evidence_and_open_product_gates(self):
+        for name in ("ledger", "budget"):
+            for field in ("fixtureProvenance", "LinuxAcceptance", "G1", "G2"):
+                result = data(name)
+                del result[field]
+                for change in ({}, {field: "PASS"}):
+                    with self.subTest(name=name, field=field, change=change), self.assertRaises(ValueError):
+                        CHECKS["validate_data"](name, {**result, **change})
 
     def test_recorded_funding_requires_paired_memory_stores_and_no_native_claim(self):
         name = "recorded-funding"
