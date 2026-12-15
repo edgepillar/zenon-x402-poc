@@ -2619,8 +2619,8 @@
     },
     {
       "path": "src/issued-provider-store-owner.js",
-      "bytes": 14878,
-      "sha256": "61ec0e59dac351521b4506cf939f72d07fb0f99da924be80b7be13ab4b831581",
+      "bytes": 16004,
+      "sha256": "88962be8886d8eeaad414801ebc0d69c8c79e12facfea4b3d8b9eef2031f5479",
       "format": "module"
     },
     {

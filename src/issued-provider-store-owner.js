@@ -1,5 +1,5 @@
 import { types } from 'node:util';
-import { createIssuedProviderExecutionSetupOwner } from './issued-provider-execution-setup.js';
+import { createIssuedProviderExecutionSetupOwner, ISSUED_RECEIPT_COST_POLICY } from './issued-provider-execution-setup.js';
 
 const OFFER_MISMATCH = 'ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH';
 export const ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH = Symbol(OFFER_MISMATCH);
@@ -38,6 +38,26 @@ function singleton(state, name) {
  return result(own(rows, '0'));
 }
 
+// The generic store can initialize execution tracking after legacy requests
+// settle. The fixed receipt product needs a linked execution for each unit
+// still charged or held. Setup has already checked each execution's unit cost.
+function matchesIssuedUsage(grant, execution) {
+ const rows = own(own(execution, 'executionState'), 'executions');
+ if (types.isProxy(rows) || !Array.isArray(rows) || !Object.isFrozen(rows)) fail();
+ if (grant === null) return rows.length === 0;
+ const grantId = own(grant, 'grantId');
+ let consumed = 0, held = 0;
+ for (let i = 0; i < rows.length; i++) {
+  const row = own(rows, i);
+  if (own(own(row, 'request'), 'grantId') !== grantId) return false;
+  const status = own(row, 'terminalClassification');
+  if (status === 'SUCCEEDED') consumed++;
+  else if (status === 'NONE' || status === 'OUTCOME_UNKNOWN') held++;
+  else if (status !== 'NOT_INVOKED') fail();
+ }
+ return consumed === own(grant, 'consumedUnits') && held === own(grant, 'heldUnits');
+}
+
 /** The owned opener supplies the validated configuration and the store's
  * detached compound snapshot. Keep offer, grant selection and execution on
  * one revision. Only the store handle crosses the admission boundary. */
@@ -74,6 +94,7 @@ export function admitRecordedIssuedProviderStore(service, selection, readLedger)
  const result = setup.run();
  if (result.status === 'OFFER_MISMATCH') return mismatch();
  if (result.status !== 'EXISTING') fail();
+ if (costPolicyId === ISSUED_RECEIPT_COST_POLICY && !matchesIssuedUsage(grant, execution)) return mismatch();
  return service;
 }
 

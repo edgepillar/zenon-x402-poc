@@ -13,16 +13,14 @@ const { createDurableServiceCreditExecutionOwner: createOwner } =
   await import('../src/service-credit-durable-execution-owner.js');
 const quarantined = { code: 'SERVICE_CREDIT_STORE_QUARANTINED' };
 
-function durableStore(t, inode, { issued, issuedActivation: activation }) {
+function issuedStoreInputs(inode, { issued, issuedActivation: activation }) {
   const start = 2_000_000_000_000;
   const { offer, serviceStore } = issued;
-  const { costPolicyId } = offer;
   const price = serviceStore.deriveCost;
   const model = new InMemoryServiceCreditModel({ deriveCost: price, now: () => start });
   model.registerOffer(offer);
   const expectedGrant = model.activateGrantFromTrustedRecord(activation);
   const { grantId } = expectedGrant;
-  const trace = useDatabase({ readOnly: false, compoundWrites: true });
   const calls = { now: 0, price: 0 };
   const config = {
     ...serviceStore,
@@ -30,20 +28,6 @@ function durableStore(t, inode, { issued, issuedActivation: activation }) {
     now() { calls.now++; return start; },
     deriveCost(context) { calls.price++; return price(context); },
   };
-  const store = Store.openExisting(config);
-  t.after(() => store.close());
-  // Start at an empty memory row. Register the offer and initialize the
-  // execution policy before accepting the declared activation record.
-  assert.deepEqual(store.registerOffer(offer), offer);
-  const setup = createIssuedProviderExecutionSetupOwner(issued.executionSetup, 'CREATE_NEW', Object.freeze({
-    read: Object.freeze(() => store.getDurableExecutionSnapshot()),
-    initialize: Object.freeze(input => store.initializeDurableExecution(input)),
-  }), Object.freeze({ costPolicyId, selectedDurationMs: issued.service.selectedDurationMs }));
-  assert.deepEqual(setup.run(), { status: 'INITIALIZED', revision: 2, generationState: 'OPEN', authority: 'NONE' });
-  assert.deepEqual(store.activateGrantFromTrustedRecord(activation), expectedGrant);
-  const initial = store.load();
-  assert.equal(initial.revision, 3);
-  assert.deepEqual(initial.state, model.exportState());
   function runInput(id) {
     const request = {
       modelVersion: SERVICE_CREDIT_MODEL_VERSION, grantId, requestId: `request.${id}`,
@@ -53,6 +37,28 @@ function durableStore(t, inode, { issued, issuedActivation: activation }) {
     };
     return { request, selectedDurationMs: issued.service.selectedDurationMs };
   }
+  return { config, calls, runInput, expectedGrant, model };
+}
+
+function durableStore(t, inode, fixture) {
+  const { issued, issuedActivation: activation } = fixture;
+  const { offer } = issued;
+  const { config, calls, runInput, expectedGrant, model } = issuedStoreInputs(inode, fixture);
+  const trace = useDatabase({ readOnly: false, compoundWrites: true });
+  const store = Store.openExisting(config);
+  t.after(() => store.close());
+  // Start at an empty memory row. Register the offer and initialize the
+  // execution policy before accepting the declared activation record.
+  assert.deepEqual(store.registerOffer(offer), offer);
+  const setup = createIssuedProviderExecutionSetupOwner(issued.executionSetup, 'CREATE_NEW', Object.freeze({
+    read: Object.freeze(() => store.getDurableExecutionSnapshot()),
+    initialize: Object.freeze(input => store.initializeDurableExecution(input)),
+  }), Object.freeze({ costPolicyId: offer.costPolicyId, selectedDurationMs: issued.service.selectedDurationMs }));
+  assert.deepEqual(setup.run(), { status: 'INITIALIZED', revision: 2, generationState: 'OPEN', authority: 'NONE' });
+  assert.deepEqual(store.activateGrantFromTrustedRecord(activation), expectedGrant);
+  const initial = store.load();
+  assert.equal(initial.revision, 3);
+  assert.deepEqual(initial.state, model.exportState());
   return { store, trace, calls, runInput, config, activation };
 }
 
@@ -544,6 +550,118 @@ test('restoration binds both settlement references to the original transaction a
   }
 });
 
+const readCompound = Object.freeze(reader => reader.getDurableLedgerSnapshot());
+
+// Use the generic store's supported transition from settled legacy work.
+function initializeAfterLegacyWork({ issued, issuedActivation }, { config, runInput }, history) {
+  const row = {};
+  useDatabase({ readOnly: false, row, compoundWrites: true });
+  const store = Store.openExisting(config);
+  try {
+    store.registerOffer(issued.offer);
+    if (history !== 'EMPTY') {
+      store.activateGrantFromTrustedRecord(issuedActivation);
+      const { request } = runInput(1);
+      const key = { grantId: request.grantId, requestId: request.requestId };
+      store.reserveRequest(request);
+      if (history === 'RELEASED') store.releaseBeforeExecution(key);
+      else {
+        assert.equal(history, 'CHARGED');
+        store.beginExecution(key);
+        store.completeExecution({ ...key, cachedResult: {
+          statusCode: 200, contentType: 'application/json', resultCode: 'sha256:' + 'a'.repeat(64),
+        } });
+      }
+    }
+    const initialized = store.initializeDurableExecution({
+      expectedRevision: store.load().revision, ...issued.executionSetup,
+    });
+    assert.equal(initialized.disposition, 'APPLIED');
+    assert.equal(initialized.executionState.executions.length, 0);
+    if (history === 'CHARGED') assert.equal(store.load().state.grants[0].consumedUnits, 1);
+    return row;
+  } finally { store.close(); }
+}
+
+test('recorded admission permits an empty history before activation or after a legacy release', async () => {
+  const { admitRecordedIssuedProviderStore } = await import('../src/issued-provider-store-owner.js');
+  const fixture = await issuedLedgerFixture(289n);
+  const inputs = issuedStoreInputs(289n, fixture);
+  const { config } = inputs, { admission } = fixture;
+  for (const history of ['EMPTY', 'RELEASED']) {
+    const row = initializeAfterLegacyWork(fixture, inputs, history);
+    const prior = row.envelope;
+    const reads = useDatabase({ readOnly: false, row, reuse: true });
+    const reader = Store.openExisting(config);
+    try {
+      assert.equal(admitRecordedIssuedProviderStore(reader, admission, readCompound), reader);
+      assert.equal(row.envelope, prior);
+      assert.equal(reads.includes('update'), false);
+    } finally { reader.close(); }
+  }
+});
+
+test('a charge from before execution initialization cannot count as an issued receipt', async () => {
+  const fixture = await issuedLedgerFixture(287n);
+  const { issued, admission } = fixture;
+  const inputs = issuedStoreInputs(287n, fixture);
+  const { config, calls, runInput } = inputs;
+  const row = initializeAfterLegacyWork(fixture, inputs, 'CHARGED');
+  async function refuse() {
+    const prior = row.envelope, effects = { ...calls };
+    const reads = useDatabase({ readOnly: false, row, reuse: true });
+    await checkReceiptRefusal(config, admission, readCompound, reads, true);
+    assert.equal(row.envelope, prior);
+    assert.deepEqual(calls, effects);
+  }
+  await refuse();
+
+  // Fill the remaining balance through the generic execution owner. All
+  // 99 receipts match their executions, but the grant has 100 charges.
+  useDatabase({ readOnly: false, row, reuse: true, compoundWrites: true });
+  const writer = Store.openExisting(config);
+  const owner = createOwner({
+    store: writer, deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
+    execute: issued.service.execute,
+  });
+  try {
+    for (let id = 2; id <= 100; id++) assert.equal((await owner.run(runInput(id))).status, 'SUCCEEDED');
+    const { ledger, execution } = writer.getDurableLedgerSnapshot();
+    assert.equal(ledger.state.grants[0].consumedUnits, 100);
+    assert.equal(execution.executionState.executions.length, 99);
+  } finally { await owner.close(); writer.close(); }
+  await refuse();
+});
+
+test('recorded admission preserves held and released work alongside an issued success', async t => {
+  const { admitRecordedIssuedProviderStore } = await import('../src/issued-provider-store-owner.js');
+  const fixture = await issuedLedgerFixture(288n);
+  const { before, reopen, runInput } = await receiptBoundary(t, 288n, 2, fixture);
+  for (const stage of ['PREPARED', 'MAY_HAVE_STARTED', 'NOT_INVOKED', 'OUTCOME_UNKNOWN']) {
+    const { writer } = reopen(1048576);
+    const prepared = writer.prepareDurableExecution({ expectedRevision: before.ledger.revision, ...runInput(2) });
+    if (stage === 'MAY_HAVE_STARTED' || stage === 'OUTCOME_UNKNOWN') {
+      writer.persistDurableExecutionFence({ executionId: prepared.execution.executionId, expectedRevision: prepared.revision });
+    }
+    if (stage === 'NOT_INVOKED' || stage === 'OUTCOME_UNKNOWN') {
+      writer.recoverDurableExecutionsAfterRestart({ expectedRevision: writer.load().revision });
+    }
+    const snapshot = writer.getDurableLedgerSnapshot();
+    writer.close();
+    const { consumedUnits, heldUnits, availableUnits } = snapshot.ledger.state.grants[0];
+    const held = stage === 'NOT_INVOKED' ? 0 : 1;
+    assert.deepEqual([consumedUnits, heldUnits, availableUnits], [1, held, 99 - held]);
+    const pending = snapshot.execution.executionState.executions[1];
+    assert.equal(pending.terminalClassification === 'NONE' ? pending.fencePhase : pending.terminalClassification, stage);
+    const { writer: reader, trace } = reopen(1048576, snapshot);
+    try {
+      assert.equal(admitRecordedIssuedProviderStore(reader, fixture.admission, readCompound), reader);
+      assert.deepEqual(reader.getDurableLedgerSnapshot(), snapshot);
+      assert.equal(trace.includes('update'), false);
+    } finally { reader.close(); }
+  }
+});
+
 test('issued pricing charges 100 originals once and a new owner replays every receipt on reopen', async t => {
   const fixture = await issuedLedgerFixture(273n);
   const { issued, admission: selection } = fixture;
@@ -679,13 +797,13 @@ async function checkReceiptRefusal(config, selection, read, reads, confirmedClos
     providerView: () => stores.snapshot(), closeProvider: () => stores.close(),
   });
   const refusal = await control.owner.run();
+  assert.equal(stores.snapshot().intakeOpenCalls, 0);
   assert.equal(refusal.status, confirmedClose ? 'INPUT_REFUSED' : 'HELD');
   assert.equal(refusal.exitCode, confirmedClose ? 1 : 4);
   assert.deepEqual(control.s.trace, confirmedClose
     ? ['start', 'provider-close', 'aux-close', 'channel-close']
     : ['start', 'provider-close', 'channel-close']);
   assert.deepEqual(control.s.writes, []);
-  assert.equal(stores.snapshot().intakeOpenCalls, 0);
   assert.equal(stores.snapshot().providerOpenCalls, 0);
   assert.equal(stores.snapshot().held, !confirmedClose);
   assert.equal(stores.snapshot().released, confirmedClose);
