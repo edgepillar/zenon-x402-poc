@@ -4,14 +4,17 @@ import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap, readIssuedProviderHeaderMinimums } from '../src/issued-provider-operator-bootstrap.js';
+import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap, readIssuedProviderHeaderMinimums,
+  requiredIssuedProviderHeaderBytes } from '../src/issued-provider-operator-bootstrap.js';
 import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { decodeIssuedProviderJournalSetup } from '../src/issued-provider-journal-setup.js';
 import { decodeIssuedProviderControlCommand, measureIssuedProviderControlReplies } from '../src/issued-provider-operator-control.js';
 import { captureOfficialFundingPostCustodyContext, requireOfficialFundingPostCustodyContext } from '../src/official-funding-post-custody-record.js';
-import { captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest } from '../src/service-credit-original-grant-http-binding.js';
+import { captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest,
+  ORIGINAL_FUNDING_GRANT_PATH } from '../src/service-credit-original-grant-http-binding.js';
+import { SERVICE_CREDIT_HTTP_PATH } from '../src/service-credit-http.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
@@ -36,22 +39,22 @@ function reply(id,operation,result){return line({version:1,id,operation,outcome:
 function state(token){if(token===null||typeof token!=='object'||types.isProxy(token)||!STATES.has(token))fail();return STATES.get(token);}
 function loopbackOrigin(text){const u=new URL(text);if(u.protocol!=='https:'||u.origin!==text||u.hostname!=='127.0.0.1')fail();return u;}
 
-// Match the ingress owner's explicit raw header accounting. Its native
-// HTTP parser can apply additional limits.
-function measureHeaders(limits, authority, explicitHeaders, projectedValueBytes) {
+// Keep raw counts in reports. Admission must also fit the HTTP parser.
+function measureHeaders(limits, authority, requestTarget, explicitHeaders, projectedValueBytes) {
   const headers = [['Host', authority], ['Connection', 'close'], ...Object.entries(explicitHeaders)];
   const bytes = headers.reduce((total, [name, value]) =>
     total + Buffer.byteLength(name) + Buffer.byteLength(value) + 4, 2 + projectedValueBytes);
-  return headers.length <= limits.maxHeaderCount && bytes <= limits.maxHeaderBytes ? bytes : null;
+  if (headers.length > limits.maxHeaderCount) return null;
+  return requiredIssuedProviderHeaderBytes(bytes, headers.length, requestTarget) <= limits.maxHeaderBytes ? bytes : null;
 }
 
 export function linuxProviderRequestHeadersFit(limits, authority, explicitHeaders) {
-  return measureHeaders(limits, authority, explicitHeaders, 0) !== null;
+  return measureHeaders(limits, authority, SERVICE_CREDIT_HTTP_PATH, explicitHeaders, 0) !== null;
 }
 
-function projectedHeaders(provider, headers, valueBytes) {
+function projectedHeaders(provider, requestTarget, headers, valueBytes) {
   const { limits, origin } = provider.transport;
-  const bytes = measureHeaders(limits, new URL(origin).host, headers, valueBytes);
+  const bytes = measureHeaders(limits, new URL(origin).host, requestTarget, headers, valueBytes);
   if (bytes === null) fail('PROVIDER_WIRE_LIMITS');
   return bytes;
 }
@@ -78,8 +81,8 @@ function fundingHeaderBytes(commands, origin, limits) {
   }, ready.query.proof);
   const fundingHeaders = { 'Content-Length': '0', 'PAYMENT-SIGNATURE': checkpoint.originalBytes.paymentPayload };
   // Allow for the larger of the two supported empty POST framings.
-  const funding = measureHeaders(limits, origin.host, fundingHeaders, 0);
-  const grantLookup = measureHeaders(limits, route.authority, grantRequest.headers, 0);
+  const funding = measureHeaders(limits, origin.host, '/funding', fundingHeaders, 0);
+  const grantLookup = measureHeaders(limits, route.authority, route.requestTarget, grantRequest.headers, 0);
   if (funding === null || grantLookup === null) fail('PROVIDER_WIRE_LIMITS');
   return { funding, grantLookup };
 }
@@ -241,7 +244,7 @@ export function captureLinuxGrantSelection(input) {
   // Use the shortest query ID in both the query and its authorization.
   // RPC preparation still checks the actual funding and lookup values.
   const { query, request } = captureServiceCreditOriginalFundingGrantQuery({ queryVersion: 1, requestId: 'a', originalFunding });
-  const grantLookupMinimum = projectedHeaders(provider, { 'Content-Length': '0',
+  const grantLookupMinimum = projectedHeaders(provider, ORIGINAL_FUNDING_GRANT_PATH, { 'Content-Length': '0',
     'Original-Funding-Query': Buffer.from(canonicalJson(query)).toString('base64url'), Authorization: '',
   }, projectLinuxAuthorizationBytes(request));
   if (grantLookupMinimum !== minimums.grantLookupMinimum) fail('PROVIDER_PURCHASE');
@@ -253,7 +256,8 @@ export function captureLinuxRequestSelection(input) {
   const { selection, requests } = captureLinuxRequestPlan(input);
   const grant = captureLinuxGrantSelection(selection);
   const { largestAuthorizationBytes, ...buyerServiceBytes } = projectLinuxBuyerServiceBytes(grant.buyer, requests);
-  const largestService = projectedHeaders(grant.provider, { Authorization: '', 'Content-Length': '0' }, largestAuthorizationBytes);
+  const largestService = projectedHeaders(grant.provider, SERVICE_CREDIT_HTTP_PATH,
+    { Authorization: '', 'Content-Length': '0' }, largestAuthorizationBytes);
   return F({ ...grant, requests, buyerServiceBytes: F(buyerServiceBytes),
     providerHeaderBytes: F({ ...grant.providerHeaderBytes, largestService }) });
 }

@@ -48,7 +48,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer response provenance | 100 |
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 132 |
 | Signer history | 39 |
-| Provider | 57 |
+| Provider | 58 |
 | Service negatives | 36 |
 | Buyer command channel | 79 |
 | Buyer purchase expiry | 23 |
@@ -2164,9 +2164,9 @@ three replies before returning a selection. They count line feeds in the
 input and output totals and exclude them from the longest line. The
 transaction hash, observer record key and grant ID have fixed widths.
 
-Grant and request planning return `providerHeaderBytes`. Compare each
-value individually with `maxHeaderBytes`. The provider applies its limit
-to one request at a time. Counts include Host, Connection, Content-Length,
+Grant and request planning return raw counts in `providerHeaderBytes`.
+The provider applies `maxHeaderBytes` to one request at a time.
+Counts include Host, Connection, Content-Length,
 the route-specific fields, separators and the final blank line. The
 grant lookup needs five headers. Funding and service each use four.
 
@@ -2183,9 +2183,18 @@ The planner rejects a limit below any applicable value. RPC preparation
 still measures the actual funding and lookup headers. For example, the
 DATA fixture needs at least 2,167 bytes for funding and 1,858 for lookup.
 The retained funding header set takes 2,175 bytes, so setting the limit
-to exactly 2,167 passes the plan and fails RPC preparation. These counts
-describe the provider's raw header check. The native HTTP parser can
-apply additional limits.
+to exactly 2,167 passes the plan and fails RPC preparation.
+
+The same limit must also exceed the sum of the request target, field
+names and values. [Node 24.19.0](https://github.com/nodejs/node/blob/v24.19.0/src/node_http_parser.cc#L324-L379)
+counts those bytes and [rejects equality](https://github.com/nodejs/node/blob/v24.19.0/src/node_http_parser.cc#L971-L978).
+For these canonical frames, subtract four separator bytes per field and
+two bytes for the blank line from the raw count, then add the target
+length and one byte. Use the larger of this value and the raw count.
+This adds 20 bytes for lookup, nine for service and zero for funding.
+With a 128-character lookup ID and fixed-width proof placeholders, the
+DATA fixture needs 2,217 bytes even though the raw count is 2,197.
+The preflight checks both budgets without opening a connection.
 
 The grant, request, RPC and combined preparations require three distinct
 unprivileged loopback ports for buyer reads, provider reads and HTTPS.
