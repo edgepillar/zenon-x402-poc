@@ -72,7 +72,14 @@ export function createSdk105ApiCreditApplicationLifecycle(configuration) {
     active = true;
     try {
       requireOpen(true);
-      const result = await Reflect.apply(client[name], client, [input]);
+      let result;
+      try { result = await Reflect.apply(client[name], client, [input]); }
+      catch (error) {
+        // The journal can be the first reader to see a lost file owner.
+        // Keep the file error and hold without starting another transaction.
+        if (closing === null && (name === 'prepareOriginalFunding' || name === 'commitOriginalFunding')) requireOpen(false);
+        throw error;
+      }
       // The local file can still look open after another owner took over.
       // Recheck in a fresh transaction. Never roll back or repeat child work.
       requireOpen(true);

@@ -46,7 +46,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Paired payer and provider history | 98 |
 | [Expired funding and buyer reconciliation](EXPIRED_FUNDING_HISTORY.md) | 28 |
 | Buyer response provenance | 71 |
-| Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 123 |
+| Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 132 |
 | Signer history | 37 |
 | Provider | 51 |
 | Service negatives | 36 |

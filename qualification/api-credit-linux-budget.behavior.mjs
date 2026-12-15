@@ -199,7 +199,7 @@ check('matching-budget-history-does-not-establish-native-atomicity-release-or-au
   assert.equal(v.physicalRelease, 'NOT_ESTABLISHED'); assert.equal(v.G1Acceptance, 'NOT_ESTABLISHED'); assert.equal(v.G2Acceptance, 'NOT_ESTABLISHED');
 });
 
-for (const fault of ['epoch-change', 'writer-contention']) {
+for (const fault of ['epoch-change', 'writer-contention', 'peer-observation']) {
   check('spending-owner-' + fault + '-at-prepare-completion-preserves-the-original', async () => {
     const { spendingInspectionFixture, spendingFileOwner, files } = await import('./original-funding-spending-inspection.fixture.mjs');
     const allowedRoot = '/declared/' + fault, databasePath = allowedRoot + '/budget.sqlite';
@@ -230,13 +230,28 @@ for (const fault of ['epoch-change', 'writer-contention']) {
       h = commands.fixture({ createLifecycle });
       const operation = h.root.prepareOriginalFunding(h.f.input);
       assert.deepEqual(JSON.parse(before).reservations.map(r => r.status), ['RESERVED']);
-      store.statements.length = 0;
-      if (fault === 'epoch-change') store.advanceEpoch();
+      const changed = fault === 'peer-observation';
+      let expected = before;
+      if (changed) {
+        // A valid next revision can share the original file ownership epoch.
+        const writer = store.openWriter(store.database, store.existing);
+        const peer = createOriginalFundingSpendingReservations(store.existing.policy, writer);
+        const [row] = JSON.parse(before).reservations;
+        try {
+          peer.observe(row.paymentId, row.originalDigest, 'UNKNOWN', row.reservedDay);
+          expected = writer.load(store.existing.policy.accountId);
+          assert.equal(JSON.parse(expected).reservations[0].status, 'UNKNOWN');
+        } finally { peer.close(); writer.close(); }
+      } else if (fault === 'epoch-change') store.advanceEpoch();
       else store.port.writerReserved = true;
+      store.statements.length = 0;
       assert.equal(owner.inspect().lifecycle, 'OPEN');
-      await assert.rejects(operation, /FILE_OWNER/);
-      assert.deepEqual(store.statements, fault === 'epoch-change' ? ['BEGIN IMMEDIATE', 'ROLLBACK'] : ['BEGIN IMMEDIATE']);
-      assert.equal(owner.inspect().held, true);
+      await assert.rejects(operation, changed ? /SDK105_SPENDING_JOURNAL_UNKNOWN/ : /SDK105_API_CREDIT_FILE_OWNER/);
+      const statements = ['BEGIN IMMEDIATE'];
+      if (changed) statements.push('COMMIT');
+      if (fault === 'epoch-change') statements.push('ROLLBACK');
+      assert.deepEqual(store.statements, statements);
+      assert.equal(owner.inspect().held, !changed);
       assert.equal(h.root.inspect().lifecycle, 'HELD');
       store.port.writerReserved = false;
       await assert.rejects(h.root.prepareOriginalFunding(h.f.input), /UNAVAILABLE/);
@@ -244,7 +259,7 @@ for (const fault of ['epoch-change', 'writer-contention']) {
       assert.equal(h.counts.prepares, 1); assert.equal(h.counts.funding, 0);
       assert.equal(opens.length, 1); assert.equal(owner.inspect().physicalCloseEntered, false);
       const [row] = store.port.prepare('SELECT * FROM main.original_spending_state_v1').all();
-      assert.equal(row.state_json, before);
+      assert.equal(row.state_json, expected);
     } finally { files.delete(databasePath); }
   });
 }
