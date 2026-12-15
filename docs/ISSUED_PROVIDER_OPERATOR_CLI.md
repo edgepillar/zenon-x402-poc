@@ -313,7 +313,7 @@ All top-level fields are required:
   stops the command before observer entry. A confirmed clean shutdown then
   reports `INPUT_REFUSED`. An uncertain close still reports `HELD`.
   Each operation/write is observed within its selected 1..60000 ms budget. Idle
-  input waits without polling or a claimed wall-time bound. Budget exhaustion
+  input waits without polling or a claimed wall-time bound. A timeout
   fences output and retains HELD; it does not cancel a chain transaction.
 
 ## Fixed receipt API candidate
@@ -404,6 +404,16 @@ duplicates. It hashes the canonical JSON array of their result codes in
 invocation order with SHA-256, without an LF. The lowercase hexadecimal
 digest has no prefix. An empty session hashes `[]`. The observer streams the
 hash and retains no list of codes.
+
+Before each write the controller measures the serialized reply in bytes.
+The line limit excludes LF. The total includes every LF and all prior
+replies. An exact fit is accepted. If a STATUS, CLOSE or CLOSE_RECEIPTS
+reply cannot fit, the controller skips that write, stops reading commands
+and reports `INPUT_REFUSED` (exit 1) only after clean shutdown. There is no
+partial receipt or retry. A missing receipt cannot establish the callback
+count. An uncertain write, invalid measurement or failed shutdown retains
+`HELD` (exit 4). An operation such as RESUME that has already run also
+retains `HELD` if its result cannot fit.
 
 Only the fixed FRESH service supplies the observation. A failed, reentrant
 or malformed callback prevents a measured success. It cannot convert a

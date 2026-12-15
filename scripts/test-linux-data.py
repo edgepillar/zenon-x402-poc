@@ -63,7 +63,7 @@ SUITES = {
     "response-provenance": (95, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (132, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (39, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
-    "provider": (51, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
+    "provider": (54, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (65, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (23, "G1_BUYER_PURCHASE_WINDOW_DATA"),
@@ -293,6 +293,9 @@ REQUIRED = {
         "response-provenance-full-history-keeps-the-first-replay-without-eviction",
     },
     "provider": {
+        "provider-close-fits-the-actual-hundred-receipt-digest-after-status-replies",
+        "provider-status-output-refusal-stops-before-the-next-operation",
+        "provider-reply-budget-does-not-clear-uncertain-close-or-write-results",
         "provider-close-counts-callbacks-including-duplicate-receipts-in-wire-order",
         "provider-close-cannot-certify-a-failed-or-malformed-receipt",
         "provider-close-rechecks-late-execution-across-reply-and-channel-close",
