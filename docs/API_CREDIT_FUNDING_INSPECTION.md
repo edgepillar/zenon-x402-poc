@@ -225,9 +225,50 @@ a grant was recorded. A missing grant stays `NOT_RECORDED` even for local
 The outputs do not authenticate their source, prove freshness or establish
 that the two snapshots were simultaneous. They cannot verify the stored file,
 proof or TLS configuration offline. Delivery liability remains `NOT_QUERIED`.
-Keep the provider's [separate expiry history](EXPIRED_FUNDING_HISTORY.md)
-for that question. This tool preserves the spending reservation and cannot
-authorize a retry, release, service dispatch or compensation.
+Use the separate expiry comparison below for a retained late payment.
+This tool preserves the spending reservation and cannot authorize a retry,
+release, service dispatch or compensation.
+
+## Compare a provider's stored expiry obligation
+
+A buyer can lose the funding response before it has a grant ID. A provider
+may have retained a verified late payment with no new grant. To reconcile
+these two observations offline, use the provider's existing
+[READ_ORIGINAL_GRANT](ISSUED_PROVIDER_OPERATOR_CLI.md#read-original-grant-without-service-admission)
+reply for a [version-two outcome](EXPIRED_FUNDING_HISTORY.md). This mode needs
+no HTTP grant query, service proof, new payment or recovery write.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src src/api-credit-compare-funding-history.js --expiry-history
+```
+
+Supply exactly five private canonical JSON lines followed by EOF. Each
+limit includes the final LF. Keep the checkpoint and command stream private.
+
+1. Use the same independently retained V3 buyer query profile as above (32769 bytes).
+2. Supply the V1 payer funding inspection output (65536 bytes).
+3. Supply an object with only `outcomeRecordDigest` from the original provider
+   recovery selection (128 bytes). Never learn this digest from the reply.
+4. Supply the exact `READ_ORIGINAL_GRANT` command with its ID and null argument
+   (512 bytes).
+5. Supply its complete returned reply including both histories (8192 bytes).
+
+The JavaScript entry `compareApiCreditExpiredFundingHistory(text)` accepts
+the same stream as one string. A mismatch or a grant-only reply withholds
+the comparison. It checks the command ID and reported digest, recomputes
+the original query digest and binds the payment, commitment, expiry and
+source settlement to the buyer's checkpoint and selected authority. It
+checks a recorded grant against the purchased terms if one exists.
+
+The summary keeps the buyer state, grant history and delivery liability
+separate. For example, `OUTCOME_UNKNOWN` and `NOT_RECORDED` can coexist with
+`deliveryLiability` set to `RECONCILIATION_REQUIRED`. A revoked grant does
+not clear that obligation either. The stored observation time is not a
+payment timestamp. The provider checks the full outcome against its digest
+when reading it. This comparison has only the projected receipt and cannot
+rehash the full record, authenticate the streams, establish process exit or
+confirm delivery. Retain the original evidence. No release, payment, service
+dispatch or compensation is authorized.
 
 ## Compare service results for one recorded grant
 

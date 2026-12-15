@@ -9,7 +9,7 @@ import { freeze, purchasedGrantRecoveryData, purchasedGrantRecoveryFixture } fro
 
 const F = Object.freeze;
 
-function payerReceipt(originalPayment, status, payer) {
+export function payerReceipt(originalPayment, status, payer) {
   const token = decodeApiCreditFundingInspectionProfile(canonicalJson({
     fundingInspectionVersion: 1, originalPayment,
     payerOptions: payer?.options ?? {

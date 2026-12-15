@@ -18,8 +18,8 @@ function check(id,run){checks.push({id,run});}
 function deep(v){if(v!==null&&typeof v==='object'){for(const k of Object.keys(v))deep(v[k]);F(v);}return v;}
 function deferred(){let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
 async function flush(){for(let i=0;i<24;i++)await Promise.resolve();}
-function data(phase='SETTLED',maximum=2){
- const d=officialOutcomeCustodyDataFixture(maximum);let raw=entered(d.selected,d.header,d.bound);
+function data(phase='SETTLED',maximum=2,purchaseData){
+ const d=officialOutcomeCustodyDataFixture(maximum,purchaseData);let raw=entered(d.selected,d.header,d.bound);
  if(phase!=='FIRST_IN_FLIGHT'){
   if(phase==='SETTLED')raw=outcome(raw,d.result());
   else{raw=outcome(raw,d.result('PENDING'));
@@ -37,7 +37,7 @@ function data(phase='SETTLED',maximum=2){
 function request(d,header=d.header){return {method:'POST',url:'/funding',httpVersion:'1.1',socket:{encrypted:true},
  rawHeaders:['Host',new URL(d.config.resourceUrl).host,'Content-Length','0',...(header===null?[]:['PAYMENT-SIGNATURE',header])]};}
 function fixture(options={}){
- const x=data(options.phase??'SETTLED',options.maximum??2),s={rows:[x.row],raw:x.raw,reads:0,loads:0,storeCloses:0,SDK:0,observations:0,writes:0};let owner=null;
+ const x=data(options.phase??'SETTLED',options.maximum??2,options.purchaseData),s={rows:[x.row],raw:x.raw,reads:0,loads:0,storeCloses:0,SDK:0,observations:0,writes:0};let owner=null;
  const port=F({loadBound:F(()=>{s.loads++;return options.load?options.load(s,x,owner):s.rows;}),
    readOfficialOutcome:F(()=>{s.reads++;return options.read?options.read(s,x,owner):s.raw;})});
  const config={expectation:x.expected,serviceSelection:x.d.config.serviceSelection,resourceUrl:x.d.config.resourceUrl,

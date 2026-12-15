@@ -53,6 +53,12 @@ retains its original verification label as historical data. Neither history
 repairs a HELD operation, proves delivery/refund, transfers external ownership,
 or substitutes for a separately authorized admission of an existing grant.
 
+The [buyer comparison](API_CREDIT_FUNDING_INSPECTION.md#compare-a-providers-stored-expiry-obligation)
+can use the complete operator read and independent outcome digest when a buyer
+has no funding acknowledgement. The memory controls pair the actual control
+reply with a separately inspected buyer checkpoint. They include both a missing
+grant and a revoked grant. The comparison never queries or activates a grant.
+
 The native provider routes this operation to the same admission owner.
 That binding remains source-only. Run `npm run test:linux-data` for the
 history cases and `npm run test:recovery` for the memory intake cases.
