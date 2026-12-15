@@ -444,6 +444,37 @@ helper cannot tell whether a planned command actually ran or whether
 the process exited. Do not replace an interrupted session's private
 object with a copy to claim an in-process match.
 
+### Recover the completed requests after a refusal
+
+An embedded fixed buyer can stop before starting a new submission when
+the purchase expires or all purchased units have receipts. After
+`session.run()` rejects, keep the last completed service reply and every
+service command through the refusal. Exclude commands still in the queue.
+Supply the exact completed reply lines. Keep the private inputs local.
+
+```js
+import { prepareApiCreditRefusedServiceRecoveryInputs }
+  from './src/api-credit-prepare-service-recovery.js';
+
+const { recordedHistoryText, serviceSelectionText, refusedCommand } =
+  prepareApiCreditRefusedServiceRecoveryInputs(
+    firstProfileText, issuedServiceLines, completedReplyLines, session.retainedResult(),
+  );
+```
+
+The session must have observed both owners close and retained a completed
+service reply immediately before the refusal. The helper checks the original
+handoff, ordered commands and replies against that session. It counts the
+refused command against the input and command limits and excludes it from
+both history queries. After 100 originals and an exact repeat, a refused
+submission has `serviceCommandNumber` 102. The selection keeps all 100 rows.
+
+A missing reply alone cannot establish a refusal. Without the original
+in-process object, preserve the full transcript and use the ordinary stopped
+reader within its limits. Never shorten a list to fit. A started submission
+with an unknown outcome remains subject to reconciliation. This comparison
+cannot establish physical release, delivery or permission to retry.
+
 ### Recover an interrupted command write
 
 A buyer can record a service result and then fail while writing the reply

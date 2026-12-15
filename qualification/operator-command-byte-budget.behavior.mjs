@@ -5,7 +5,7 @@ import { apiCreditOperatorDataFixtures as operators, closeApiCreditOperatorDataF
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { purchasedGrantHandoffFixture } from './purchased-grant-handoff.fixture.mjs';
 import { providerHistory } from './api-credit-recorded-result-inspection.fixture.mjs';
-import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
+import { firstServiceRecoveryProfile, recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
 import { canonicalJson } from '../src/canonical.js';
 import { prepareApiCreditStoppedServiceRecoveryInputs as stoppedHistory } from '../src/api-credit-prepare-service-recovery.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand } from '../src/api-credit-service-command.js';
@@ -486,13 +486,7 @@ async function serviceBoundary({ issued = true, nonDp = false, maxOutputBytes = 
 // Project the exact service prefix from the same run into the stopped reader.
 // The paths below are profile strings only. No store is opened.
 function checkStoppedHistory(h, commands, count, changed) {
- const { grantId, requestId, authorizationHeader, serviceResourceUrl } = commands[0].input;
- const selection = h.handoff(), allowedRoot = '/synthetic/recovery';
- const profile = canonicalJson({ recoveryInspectionVersion: 1, selection, requestKey: { grantId, requestId }, authorizationHeader,
-  payerOptions: { allowedRoot, databasePath: allowedRoot + '/payer.sqlite', selectedGrantId: grantId, deadlineMs: 500,
-   fundingResourceUrl: selection.originalPayment.resourceUrl, custodyPolicy: { policyVersion: 1, maxRequests: 100, serviceResourceUrl } },
-  backendOptions: { databasePath: allowedRoot + '/backend.sqlite',
-   limits: { busyTimeoutMs: 20, maxStateBytes: 1048576, maxOffers: 8, maxGrants: 8, maxRequests: 100 } } });
+ const profile = firstServiceRecoveryProfile(h.handoff(), commands[0].input);
  const selected = lines => lines.map(row => canonicalJson(row) + '\n').join('');
  const replies = selected(h.replies.slice(5)); // Four funding replies and an inspection.
  if (changed) assert.throws(() => stoppedHistory(profile, selected(commands), replies),

@@ -1,7 +1,10 @@
 // The buyer sees declared funding and memory records. A correctly bound
 // local observation alone cannot establish which execution produced it.
 import assert from 'node:assert/strict';
-import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
+import { firstServiceRecoveryProfile, recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
+import { prepareApiCreditStoppedServiceRecoveryInputs as stopped,
+  prepareApiCreditInterruptedServiceRecoveryInputs as interrupted,
+  prepareApiCreditRefusedServiceRecoveryInputs as selectRefused } from '../src/api-credit-prepare-service-recovery.js';
 import { providerHistory } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
@@ -190,9 +193,13 @@ export function checkIssuedResponses(check) {
 
   check('issued-response-command-stops-before-extra-dispatch-and-keeps-the-exact-replay', async () => {
     const purchase = purchaseExpectationFixture(p => { p.offer.costPolicyId = ISSUED_RECEIPT_COST_POLICY; });
-    let executions = 0;
+    let executions = 0, checkClosing, checkedClosing = false;
     // At equal limits the buyer still knows the extra call never started.
     const f = purchasedGrantHandoffFixture({ nonDp: true, purchase, providerHistory,
+      wrapDeclaredApplication: (_, client) => Object.freeze({ ...client, close: Object.freeze(() => {
+        checkClosing?.();
+        return client.close();
+      }) }),
       executeRequest: () => code(++executions) });
     const { h, r } = f;
     let bootstrap;
@@ -210,7 +217,20 @@ export function checkIssuedResponses(check) {
       bootstrap = decodeNonDpApiCreditOperatorBootstrap(canonicalJson(data));
       h.root = bindSdk105ApiCreditProductLifecycle(f.root, r.profile);
       const session = await h.open(undefined, bootstrap.limits);
-      const send = (id, operation, input = {}) => h.input.write(encodeBuyerApiCreditCommand({ version: 1, id, operation, input }));
+      const serviceLines = [];
+      const reject = { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' };
+      const firstProfile = () => firstServiceRecoveryProfile(h.handoff(), JSON.parse(serviceLines[0]).input);
+      const serviceReplies = () => h.replies.slice(4).map(row => canonicalJson(row) + '\n');
+      checkClosing = () => {
+        assert.throws(() => selectRefused(firstProfile(), serviceLines.slice(0, 102).join(''),
+          serviceReplies().join(''), session.retainedResult()), reject);
+        checkedClosing = true;
+      };
+      const send = (id, operation, input = {}) => {
+        const line = encodeBuyerApiCreditCommand({ version: 1, id, operation, input });
+        if (operation === 'submitService' || operation === 'replayService') serviceLines.push(line);
+        h.input.write(line);
+      };
       h.onWrite = (reply, done) => {
         if (reply.operation === 'prepare') send('commit', 'commit', {
           expectedPins: h.packet.expectedPins, originalGrantQueryProfile: f.d.text,
@@ -239,6 +259,32 @@ export function checkIssuedResponses(check) {
       assert.equal(Object.hasOwn(view, 'serviceUncertainty'), false);
       assert.deepEqual([h.counts.funding, h.counts.grants, f.queries, r.submissions, executions], [1, 1, 1, 100, 100]);
       assert.equal(h.model.getGrant(h.grant.grantId).consumedUnits, 100);
+      assert.equal(checkedClosing, true);
+      const profile = firstProfile();
+      const issued = serviceLines.slice(0, view.commands - 4).join('');
+      const replies = serviceReplies();
+      const completed = replies.join(''), retained = session.retainedResult();
+      // A transcript alone cannot distinguish an unstarted submission from a lost reply.
+      assert.throws(() => stopped(profile, issued, completed), reject);
+      const prefix = stopped(profile, serviceLines.slice(0, 101).join(''), completed);
+      assert.equal(JSON.parse(prefix.recordedHistoryText).requests.length, 100);
+      const pair = selectRefused(profile, issued, completed, retained);
+      assert.equal(pair.recordedHistoryText, prefix.recordedHistoryText);
+      assert.equal(pair.serviceSelectionText, prefix.serviceSelectionText);
+      assert.deepEqual(pair.refusedCommand, { operation: 'submitService', serviceCommandNumber: 102,
+        dispatchStarted: false, authority: 'NONE' });
+      assert.equal(JSON.stringify(pair), '{}');
+      assert.ok(Object.isFrozen(pair) && Object.isFrozen(pair.refusedCommand));
+      assert.throws(() => interrupted(profile, issued, completed, retained), reject);
+      assert.throws(() => selectRefused(profile, issued, completed, Object.freeze({ ...retained })), reject);
+      assert.throws(() => selectRefused(profile, issued.replace('"extra"', '"another"'), completed, retained), reject);
+      assert.throws(() => selectRefused(profile, issued + serviceLines.at(-1), completed, retained), reject);
+      assert.throws(() => selectRefused(profile, issued, completed.slice(0, -1), retained), reject);
+      const swap = ([first, a, b, ...rest]) => [first, b, a, ...rest].join('');
+      assert.throws(() => selectRefused(profile, swap(serviceLines.slice(0, 102)), swap(replies), retained), reject);
+      // Removing the repeat still leaves the same 100 original receipts.
+      assert.throws(() => selectRefused(profile, issued.replace(serviceLines[100], ''), replies.slice(0, -1).join(''), retained), reject);
+      assert.equal(r.submissions, 100);
     } finally {
       bootstrap?.release();
       await f.cleanup();
