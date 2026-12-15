@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { recordedResultFixture as fixture } from './api-credit-recorded-result.fixture.mjs';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
-import { validateApiCreditRecordedResponseBinding } from '../src/api-credit-recorded-service-result.js';
+import { isRecordedServiceWindowRefusal, validateApiCreditRecordedResponseBinding } from '../src/api-credit-recorded-service-result.js';
 import { captureOriginalServiceRequestCustody, captureOriginalServiceDispatchIntent,
  serializeOriginalServiceRequestCustody, serializeOriginalServiceDispatchIntent } from '../src/service-credit-original-request-custody-contract.js';
 
@@ -395,7 +395,9 @@ check('response-provenance-full-history-keeps-the-first-replay-without-eviction'
   await r.start();
   for (let i = 0; i < 100; i++) await r.root.submitOriginal(r.request('entry.' + i));
   const reads = r.reads;
-  await assert.rejects(r.root.submitOriginal(r.request('entry.100')), { code: 'INPUT_OR_UNAVAILABLE' });
+  const extra = r.request('entry.100'), pending = r.root.submitOriginal(extra);
+  await assert.rejects(pending, { code: 'INPUT_OR_UNAVAILABLE' });
+  assert.equal(isRecordedServiceWindowRefusal(extra, pending), true);
   assert.equal(r.reads, reads);
   assert.equal((await r.root.submitOriginal(r.request('entry.0'))).replayed, true);
   assert.equal(r.reads, reads + 1);

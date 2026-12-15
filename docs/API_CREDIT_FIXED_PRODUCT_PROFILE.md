@@ -187,8 +187,10 @@ repeat still requires a fresh read. Neither a repeat nor a higher
 `maxCostUnits` consumes another slot. A larger purchase cannot increase
 the selected custody limit.
 
-The command session stops on this refusal and retains the preceding
-reply. It does not report an uncertain dispatch for the refused call.
+The command session stops at either limit and retains the preceding
+reply. For example, a buyer with 101 units and 100 custody slots stops
+after 100 distinct receipts. The unused unit stays on the grant. The
+session does not report an uncertain dispatch for the refused call.
 An embedded buyer can [select the completed requests](API_CREDIT_RECORDED_SERVICE_RESULTS.md#recover-the-completed-requests-after-a-refusal)
 using the original session and transcript, even at the custody limit.
 The count only covers receipts validated by this owner. It cannot tell

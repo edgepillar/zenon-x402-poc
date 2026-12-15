@@ -2553,8 +2553,8 @@
     },
     {
       "path": "src/api-credit-recorded-service-result.js",
-      "bytes": 23902,
-      "sha256": "93c80ddea243dc2699da8c487d164e22b5ca235ddb43c2d8cd7796e292799f6b",
+      "bytes": 24111,
+      "sha256": "09e4960431cfeb10efdfdd071bac33485c96ff2519282d56e36da48ec4b652fc",
       "format": "module"
     },
     {
@@ -2619,8 +2619,8 @@
     },
     {
       "path": "src/buyer-original-funding-command-session.js",
-      "bytes": 33942,
-      "sha256": "f96c9cb13a99ea44f0cfdd74d3783c534ec379cf0d175383db3244d0a96b38d5",
+      "bytes": 33948,
+      "sha256": "02f4638b26cb2184759777dfd39c51c193b339f4db11d7b36b9c6d963e8a3e41",
       "format": "module"
     },
     {

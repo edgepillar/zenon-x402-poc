@@ -8,7 +8,7 @@ import { prepareApiCreditStoppedServiceRecoveryInputs as stopped,
 import { providerHistory } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
-import { validateApiCreditRecordedResponseBinding } from '../src/api-credit-recorded-service-result.js';
+import { isRecordedServiceWindowRefusal, validateApiCreditRecordedResponseBinding } from '../src/api-credit-recorded-service-result.js';
 import { purchasedGrantHandoffFixture } from './purchased-grant-handoff.fixture.mjs';
 import { bindSdk105ApiCreditProductLifecycle } from '../src/zenon/sdk105-api-credit-product-profile.js';
 import { encodeBuyerApiCreditCommand } from '../src/buyer-original-funding-command.js';
@@ -157,7 +157,20 @@ export function checkIssuedResponses(check) {
       await r.start();
       for (let i = 1; i <= 100; i++) await r.root.submitOriginal(r.request(String(i)));
       const reads = r.reads;
-      await assert.rejects(r.root.submitOriginal(r.request('101')), { code: 'INPUT_OR_UNAVAILABLE' });
+      // Neither the public error nor a different grant proves this refusal.
+      const foreign = r.request('101', { grantId: 'another.grant' });
+      const wrong = r.root.submitOriginal(foreign);
+      await assert.rejects(wrong, { code: 'INPUT_OR_UNAVAILABLE' });
+      assert.equal(isRecordedServiceWindowRefusal(foreign, wrong), false);
+      const next = r.request('101');
+      const read = r.root.replayOriginal(next);
+      await assert.rejects(read, { code: 'INPUT_OR_UNAVAILABLE' });
+      assert.equal(isRecordedServiceWindowRefusal(next, read), false);
+      const submit = r.root.submitOriginal(next);
+      await assert.rejects(submit, { code: 'INPUT_OR_UNAVAILABLE' });
+      assert.equal(isRecordedServiceWindowRefusal(next, submit), true);
+      assert.equal(isRecordedServiceWindowRefusal(r.request('101'), submit), false);
+      assert.equal(isRecordedServiceWindowRefusal(next, read), false);
       assert.equal(r.reads, reads);
       assert.equal(r.submissions, 100);
       assert.equal(r.h.model.getGrant(r.h.grant.grantId).availableUnits, 1);
@@ -191,10 +204,15 @@ export function checkIssuedResponses(check) {
     }
   });
 
-  check('issued-response-command-stops-before-extra-dispatch-and-keeps-the-exact-replay', async () => {
-    const purchase = purchaseExpectationFixture(p => { p.offer.costPolicyId = ISSUED_RECEIPT_COST_POLICY; });
+  check('issued-response-command-stops-before-extra-dispatch-and-keeps-the-exact-replay', () => stopAfterReplay(100));
+  check('issued-response-command-recovers-full-custody-with-one-unit-left', () => stopAfterReplay(101));
+  async function stopAfterReplay(units) {
+    const purchase = purchaseExpectationFixture(p => {
+      p.offer.costPolicyId = ISSUED_RECEIPT_COST_POLICY;
+      p.terms.totalUnits = units;
+    });
     let executions = 0, checkClosing, checkedClosing = false;
-    // At equal limits the buyer still knows the extra call never started.
+    // The custody limit can be reached before the grant is exhausted.
     const f = purchasedGrantHandoffFixture({ nonDp: true, purchase, providerHistory,
       wrapDeclaredApplication: (_, client) => Object.freeze({ ...client, close: Object.freeze(() => {
         checkClosing?.();
@@ -258,7 +276,9 @@ export function checkIssuedResponses(check) {
       assert.equal(view.outputOutcomeUnknown, false);
       assert.equal(Object.hasOwn(view, 'serviceUncertainty'), false);
       assert.deepEqual([h.counts.funding, h.counts.grants, f.queries, r.submissions, executions], [1, 1, 1, 100, 100]);
-      assert.equal(h.model.getGrant(h.grant.grantId).consumedUnits, 100);
+      const grant = h.model.getGrant(h.grant.grantId);
+      assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [units - 100, 0, 100]);
+      assert.deepEqual([r.reads, r.reserves, r.begins, r.completes], [201, 100, 100, 100]);
       assert.equal(checkedClosing, true);
       const profile = firstProfile();
       const issued = serviceLines.slice(0, view.commands - 4).join('');
@@ -289,7 +309,7 @@ export function checkIssuedResponses(check) {
       bootstrap?.release();
       await f.cleanup();
     }
-  });
+  }
 
   check('generic-response-retains-shared-non-receipt-result-codes', async () => {
     const r = fixture(() => 'api.completed', { issued: false });

@@ -305,7 +305,7 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
   return out.promise;
  }
  function service(input,replayOnly){
-  let selected,expected,exhausted;
+  let selected,expected,refusal=null;
   try {
    available();
    ({selected,expected}=candidate(input));
@@ -313,8 +313,12 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
    // and rows seen during a caller conflict. Never evict a known pair.
    const spent = issuedUnits !== null && observedChecksums.size >= issuedUnits;
    const full = requestLimit !== null && observedChecksums.size >= requestLimit;
-   exhausted = (spent || full) && !observedChecksums.has(historyKey(expected));
-   if (exhausted && (!spent || replayOnly)) fail('UNAVAILABLE');
+   if ((spent || full) && !observedChecksums.has(historyKey(expected))) {
+    if (replayOnly || purchase === null) fail('UNAVAILABLE');
+    // Custody may fill with units remaining. Preserve the public error,
+    // but confirm non-dispatch only after checking the live grant below.
+    refusal = spent ? 'SERVICE_UNITS_EXHAUSTED' : 'INPUT_OR_UNAVAILABLE';
+   }
    liveService();
    // A foreign caller input consumes no read, dispatch or original.
    if (purchase !== null && responseDigest('zenon-x402:buyer-service-grant-v1', expected.grantId)
@@ -322,7 +326,7 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
   } catch { return NP.reject(error('INPUT_OR_UNAVAILABLE')); }
   active=true;const out=capability();
   try{
-   if (exhausted) return refuseDispatch(input, out, 'SERVICE_UNITS_EXHAUSTED');
+   if (refusal !== null) return refuseDispatch(input, out, refusal);
    const prior=lookup(expected);if(closed||held)fail();
    // The borrowed read may have changed the service owner's availability.
    liveService();
