@@ -7,8 +7,9 @@ import { captureIssuedFundingGrantRecoveryExpectation,captureIssuedFundingGrantR
 import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-post-application-binding.js';
 import { captureOfficialFundingPostHttpsRoute } from './x402-official-funding-post-https-request-binding.js';
 import { captureOfficialFundingPostCustodyContext,requireOfficialFundingPostCustodyContext,projectOfficialFundingPostCustodyRecord,
- projectOfficialFundingPostExpiredReceipt } from './official-funding-post-custody-record.js';
-import { captureServiceCreditOriginalFundingIdentity,captureServiceCreditOriginalFundingGrantResult } from './service-credit-original-funding-grant.js';
+ projectOfficialFundingPostExpiredReceipt,maximumOfficialFundingPostExpiredHistoryBytes } from './official-funding-post-custody-record.js';
+import { captureServiceCreditOriginalFundingIdentity,captureServiceCreditOriginalFundingGrantResult,
+ maximumServiceCreditOriginalFundingGrantResultBytes } from './service-credit-original-funding-grant.js';
 import { requireIssuedExpiredFundingSettlement } from './issued-expired-funding-preparation.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,O=Object.hasOwn,K=Reflect.ownKeys,A=Reflect.apply,NP=Promise,PP=NP.prototype;
@@ -35,6 +36,30 @@ function identity(record,selection){
   asset:accepted.asset,amount:accepted.amount,payee:accepted.payTo,offerId:selection.offerId,offerVersion:selection.offerVersion,holderId:selection.holderId,capabilityCommitment:selection.capabilityCommitment,
   paymentResourceDigest:digest('zenon-x402-service-credit-payment-resource-v1',required.resource),paymentRequirementDigest:digest('zenon-x402-service-credit-payment-requirement-v1',accepted),
   paymentIntentDigest:'sha256:'+intent,grantFundingCommitment:'sha256:'+t[1]+t[2]});
+}
+
+function combinedHistory(grantHistory, expiredFundingHistory) {
+  return F({ originalFundingHistoryVersion: 1, grantHistory, expiredFundingHistory,
+    historicalObservation: true, verification: 'STORED_HISTORY_NOT_REVALIDATED', authority: 'NONE',
+    mayStartPayment: false, maySignPayment: false, mayActivateGrant: false, mayDispatchService: false, mayStartCompensation: false });
+}
+function admitted(grantId, history, serviceMode) {
+  return F({ status: 'ADMITTED', grantId, history, serviceMode, admission: 'EXPLICIT_LOCAL_OPERATOR', authority: 'NONE' });
+}
+
+// A read can include the retained expiry receipt. Both admissions can
+// return RECORDED_RESULT_ONLY and the complete recorded grant. NOT_READY
+// with or without missing history is shorter.
+export function maximumIssuedOriginalGrantControlResultBytes(operation) {
+  if (arguments.length !== 1) fail();
+  const history = maximumServiceCreditOriginalFundingGrantResultBytes();
+  if (operation === 'READ_ORIGINAL_GRANT') {
+    return canonicalJson(combinedHistory(null, null)).length - 2 * 'null'.length
+      + history + maximumOfficialFundingPostExpiredHistoryBytes();
+  }
+  if (operation !== 'ADMIT_ORIGINAL' && operation !== 'ADMIT_ORIGINAL_RESULTS') fail();
+  const empty = admitted('grant_' + 'x'.repeat(64), null, 'RECORDED_RESULT_ONLY');
+  return canonicalJson(empty).length - 'null'.length + history;
 }
 
 /** Local operator admission of an EXISTING grant. Pin validation precedes the
@@ -101,10 +126,7 @@ export function createIssuedOriginalGrantAdmissionOwner(options){
    // V1 keeps its original closed result. Retained V2 history makes the
    // separate obligation visible without treating a grant lookup as delivery,
    // refund, fresh verification, or authority to perform another operation.
-   live();return selected.expiredFundingHistory===null?history:F({originalFundingHistoryVersion:1,
-    grantHistory:history,expiredFundingHistory:selected.expiredFundingHistory,
-    historicalObservation:true,verification:'STORED_HISTORY_NOT_REVALIDATED',authority:'NONE',
-    mayStartPayment:false,maySignPayment:false,mayActivateGrant:false,mayDispatchService:false,mayStartCompensation:false});
+   live();return selected.expiredFundingHistory===null?history:combinedHistory(history,selected.expiredFundingHistory);
   }catch{hold();requestClose();fail();}finally{active=false;}
  });
  function admitOriginal(resultsOnly){
@@ -122,7 +144,7 @@ export function createIssuedOriginalGrantAdmissionOwner(options){
    const after=inspect();if(own(after,'phase')!=='OPEN'||own(after,'uncertain')||own(after,'admissionRevoked')||own(after,'serviceAdmissionOpen')!==true||own(after,'admittedGrantId')!==id)fail();
    const mode=own(after,'serviceAdmissionMode');if(!['DURABLE_EXECUTION','RECORDED_RESULT_ONLY'].includes(mode)
      ||(resultsOnly||history.record.storedLifecycle!=='ACTIVE')&&mode!=='RECORDED_RESULT_ONLY')fail();
-   current();live();admittedGrantId=id;serviceMode=mode;return F({status:'ADMITTED',grantId:id,history,serviceMode,admission:'EXPLICIT_LOCAL_OPERATOR',authority:'NONE'});
+   current();live();admittedGrantId=id;serviceMode=mode;return admitted(id,history,mode);
   }catch{hold();requestClose();fail();}finally{active=false;}
  }
  const admitOriginalCommittedServiceGrant=F(function admitOriginalCommittedServiceGrant(){if(arguments.length!==0)fail();return admitOriginal(false);});

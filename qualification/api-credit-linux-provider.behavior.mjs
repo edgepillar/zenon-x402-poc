@@ -20,7 +20,7 @@ import { ExactZenonFacilitator } from '../src/zenon-payment.js';
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
-import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
+import { captureServiceCreditOriginalFundingGrantQuery, createServiceCreditOriginalFundingGrantResult } from '../src/service-credit-original-funding-grant.js';
 import { applyZenonFundingInclusionObservation, applyZenonFundingMomentumVersionLineage, applyZenonFundingObserverPage,
   createZenonFundingObserverState, planZenonFundingObserverBackfill, projectZenonFundingObservationCandidate,
   deriveZenonFundingObserverStoreRecordKey } from '../src/service-credit-zenon-funding-observer-state.js';
@@ -488,13 +488,13 @@ check('provider-close-rechecks-late-execution-across-reply-and-channel-close', a
   }
 });
 
-async function runControlStream(commands, limits, overrides, observation) {
+async function runControlStream(commands, limits, overrides, observation, mode = 'FRESH') {
   const input = new Readable({ read() {} });
   let wire = '';
   const output = new Writable({ write(bytes, encoding, done) { wire += bytes.toString('utf8'); done(); } });
   const channel = createBuyerCommandLineChannel({ input, output, limits });
   const { ports, s } = issuedProviderCliDataFixture();
-  const owner = createIssuedProviderOperatorControl({ mode: 'FRESH', limits, operationBudgetMs: 1000,
+  const owner = createIssuedProviderOperatorControl({ mode, limits, operationBudgetMs: 1000,
     ...(observation ? { receiptObservation: observation } : {}),
     ports: F({ ...ports, ...overrides, readCommand: channel.readCommand, writeResult: channel.writeResult,
       inspectChannel: channel.inspect, closeChannel: channel.close }) });
@@ -507,6 +507,122 @@ async function runControlStream(commands, limits, overrides, observation) {
   assert.equal(channel.inspect().outputBytes, Buffer.byteLength(wire));
   return { wire, outcome };
 }
+
+const recoveredPorts = {
+  READ_ORIGINAL_GRANT: 'inspectOriginalCommittedServiceGrant',
+  ADMIT_ORIGINAL: 'admitOriginalCommittedServiceGrant',
+  ADMIT_ORIGINAL_RESULTS: 'admitOriginalCommittedServiceGrantResults',
+};
+const recoveredCommand = (operation, id) => ({ version: 1, argument: null, operation, id });
+async function recoveredOwner() {
+  const { expiredFundingHistoryFixture } = await import('./expired-funding-history.behavior.mjs');
+  const f = await expiredFundingHistoryFixture();
+  f.ledger.activate();
+  return f.owner;
+}
+
+// Measure independently of the budget functions. Start with the actual
+// returned objects and widen only variable fields to their codec limits.
+async function widestRecoveredResults() {
+  const owner = await recoveredOwner();
+  const read = owner.inspectOriginalCommittedServiceGrant();
+  const admission = owner.admitOriginalCommittedServiceGrantResults();
+  await owner.close();
+  const max = Number.MAX_SAFE_INTEGER, id = 'a'.repeat(128);
+  const original = { ...read.grantHistory.originalFunding, asset: id, payee: id, holderId: id, offerId: id,
+    offerVersion: max, amount: '9'.repeat(77), network: 'zenon:' + 'a'.repeat(110),
+    chainProfile: F({ ...read.grantHistory.originalFunding.chainProfile, chainIdentifier: String(max) }) };
+  const history = createServiceCreditOriginalFundingGrantResult(original, F({ ...read.grantHistory.record,
+    activation: F(original), offerVersion: max, offerId: id, holderId: id, lifecycle: 'REVOKED', expiresAt: max,
+    availableUnits: 3000000000000000, consumedUnits: 3000000000000000, heldUnits: 3000000000000000,
+    totalUnits: 9000000000000000 }));
+  const admitted = { ...admission, history };
+  return { READ_ORIGINAL_GRANT: { ...read, grantHistory: history,
+    expiredFundingHistory: { ...read.expiredFundingHistory, receipt: late } },
+    ADMIT_ORIGINAL: admitted, ADMIT_ORIGINAL_RESULTS: admitted };
+}
+
+check('provider-recovered-grant-replies-fit-at-the-exact-wire-boundary', async () => {
+  const results = await widestRecoveredResults();
+  for (const [operation, name] of Object.entries(recoveredPorts)) {
+    for (const id of ['a', 'a'.repeat(128)]) {
+      const line = reply(id, operation, results[operation]);
+      const limits = { maxCommands: 1, maxInputBytes: 8192, maxLineBytes: Buffer.byteLength(line) - 1,
+        maxOutputBytes: Buffer.byteLength(startLine + line), closeWaitMs: 100 };
+      const { outcome, wire } = await runControlStream([recoveredCommand(operation, id)], limits,
+        { [name]: F(() => results[operation]) }, undefined, 'RECORDED');
+      assert.equal(outcome.status, 'CLOSED');
+      assert.equal(wire, startLine + line);
+    }
+  }
+});
+
+check('provider-short-grant-replies-consume-no-read-or-admission-attempt', async () => {
+  const results = await widestRecoveredResults();
+  const status = recoveredCommand('STATUS', 'before');
+  const prior = startLine + reply(status.id, status.operation, {
+    phase: 'OPEN', held: false, released: false, activeOperations: 0 });
+  for (const mode of ['RECORDED', 'JOURNAL', 'WITNESSED']) {
+    for (const [operation, name] of Object.entries(recoveredPorts)) {
+      const command = recoveredCommand(operation, 'r'.repeat(128));
+      const line = reply(command.id, operation, results[operation]);
+      for (const field of ['maxLineBytes', 'maxOutputBytes']) {
+        const limits = { maxCommands: 2, maxInputBytes: 8192, maxLineBytes: Buffer.byteLength(line) - 1,
+          maxOutputBytes: Buffer.byteLength(prior + line), closeWaitMs: 100 };
+        limits[field]--;
+        const owner = await recoveredOwner();
+        const { outcome, wire } = await runControlStream([status, command], limits, { [name]: owner[name] }, undefined, mode);
+        const { attempts, lookupCalls, admissionCalls, admissionEntered } = owner.snapshot();
+        await owner.close();
+        assert.deepEqual([attempts, lookupCalls, admissionCalls, admissionEntered], [0, 0, 0, false]);
+        assert.deepEqual([outcome.status, outcome.commands, wire], ['INPUT_REFUSED', 1, prior]);
+      }
+    }
+  }
+});
+
+check('provider-recovered-read-charges-only-the-actual-bytes-before-admission', async () => {
+  const owner = await recoveredOwner();
+  const read = recoveredCommand('READ_ORIGINAL_GRANT', 'check');
+  const admit = recoveredCommand('ADMIT_ORIGINAL_RESULTS', 'results');
+  const sample = await recoveredOwner();
+  const first = reply(read.id, read.operation, sample.inspectOriginalCommittedServiceGrant());
+  const last = reply(admit.id, admit.operation, sample.admitOriginalCommittedServiceGrantResults());
+  await sample.close();
+  const widest = await widestRecoveredResults();
+  const limits = { maxCommands: 2, maxInputBytes: 8192,
+    maxLineBytes: Buffer.byteLength(reply(read.id, read.operation, widest[read.operation])) - 1,
+    maxOutputBytes: Buffer.byteLength(startLine + first + reply(admit.id, admit.operation, widest[admit.operation])),
+    closeWaitMs: 100 };
+  const { outcome, wire } = await runControlStream([read, admit], limits, {
+    inspectOriginalCommittedServiceGrant: owner.inspectOriginalCommittedServiceGrant,
+    admitOriginalCommittedServiceGrantResults: owner.admitOriginalCommittedServiceGrantResults,
+  }, undefined, 'JOURNAL');
+  const { attempts, admissionCalls, serviceMode } = owner.snapshot();
+  await owner.close();
+  assert.deepEqual([attempts, admissionCalls, serviceMode], [2, 1, 'RECORDED_RESULT_ONLY']);
+  assert.equal(outcome.status, 'CLOSED');
+  assert.equal(wire, startLine + first + last);
+});
+
+check('provider-recovered-reply-refusal-preserves-close-and-write-uncertainty', async () => {
+  for (const short of [false, true]) {
+    const owner = await recoveredOwner();
+    const { ports, s } = issuedProviderCliDataFixture({ mode: 'RECORDED',
+      input: [canonicalJson(recoveredCommand('ADMIT_ORIGINAL', 'admit'))],
+      write: async state => { if (state.writes.length === 2) throw new Error('declared write loss'); },
+      closeChannel: async () => { if (short) throw new Error('declared close loss'); } });
+    const limits = { maxCommands: 1, maxInputBytes: 4096, maxLineBytes: short ? 256 : 4096,
+      maxOutputBytes: 8192, closeWaitMs: 100 };
+    const control = createIssuedProviderOperatorControl({ mode: 'RECORDED', limits, operationBudgetMs: 1000,
+      ports: F({ ...ports, admitOriginalCommittedServiceGrant: owner.admitOriginalCommittedServiceGrant }) });
+    const outcome = await control.run();
+    const { attempts, admissionCalls } = owner.snapshot();
+    await owner.close();
+    assert.deepEqual([outcome.status, outcome.outputOutcomeUnknown], ['HELD', !short]);
+    assert.deepEqual([attempts, admissionCalls, s.writes.length], short ? [0, 0, 1] : [1, 1, 2]);
+  }
+});
 
 async function runActivation(id, limits, prefix = []) {
   const command = { version: 1, id, operation: 'ACTIVATE', argument: {

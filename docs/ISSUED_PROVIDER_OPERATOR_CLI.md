@@ -603,7 +603,25 @@ remain HELD. Lost output is not retried and does not repair the old operation.
 A later explicit read in a newly admitted recorded process observes existing
 records only; it does not reconstruct a missing verification receipt or reopen
 HELD ownership in the old process. No store, schema, migration or HTTP endpoint
-is added. SQLite and original-history comparison library bytes are unchanged.
+is added. The SQLite format and original-history comparison rules stay the same.
+
+Before each read or admission, the controller checks that the largest permitted
+reply fits the line limit and the remaining output budget. The read includes
+space for a recorded grant and the retained expiry receipt. Either admission
+can return the original history in RECORDED_RESULT_ONLY mode. Even a shorter
+actual result requires this space before entry. Only bytes written count
+against the next command.
+
+| Command with a one-byte ID | Minimum line bytes, excluding LF | Minimum remaining output bytes, including LF |
+| --- | ---: | ---: |
+| READ_ORIGINAL_GRANT | 4357 | 4358 |
+| ADMIT_ORIGINAL | 3065 | 3066 |
+| ADMIT_ORIGINAL_RESULTS | 3073 | 3074 |
+
+Add one byte to both values per additional ID byte. Include START and all
+earlier replies in the total output limit. A short budget consumes no command
+slot or grant attempt and opens no session. Clean shutdown then reports
+`INPUT_REFUSED`. A lost write or uncertain shutdown still reports `HELD`.
 
 The 22 new DATA cases use memory store, provider, channel and timer ports and
 synthetic unauthenticated activation metadata. State reconstruction here is

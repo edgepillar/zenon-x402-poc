@@ -2511,8 +2511,8 @@
     },
     {
       "path": "src/issued-original-grant-admission-owner.js",
-      "bytes": 15007,
-      "sha256": "796a6327796f3ef6f9c274e9bc927f1bb6f618eb2fc1a200ebc4ee1f919a95c9",
+      "bytes": 16123,
+      "sha256": "15a25b382df0c63f58da6a6bc8c396d3f162651724ae7fd2b53c48c3b7624c6a",
       "format": "module"
     },
     {
@@ -2595,8 +2595,8 @@
     },
     {
       "path": "src/issued-provider-operator-control.js",
-      "bytes": 19829,
-      "sha256": "5d7a93a8050c992c9375727c548eee48533366f251fc3be42d8f02301e8d382e",
+      "bytes": 20372,
+      "sha256": "c7b2d10aa74cca69b25900f0826926db1b7d3400f804549497fd525b79147736",
       "format": "module"
     },
     {
@@ -2667,8 +2667,8 @@
     },
     {
       "path": "src/official-funding-post-custody-record.js",
-      "bytes": 15211,
-      "sha256": "01e4d22ba96b4bed7c8d77e28ea26af360db40a5d94c519203cfd1b9a3ea5f60",
+      "bytes": 15619,
+      "sha256": "968cf1861faa8a41446fe011d237d21b660b8ee216688c046b5b0ce2cf1bdb1f",
       "format": "module"
     },
     {
@@ -2805,8 +2805,8 @@
     },
     {
       "path": "src/service-credit-original-funding-grant.js",
-      "bytes": 7995,
-      "sha256": "61fd9aee09949462ae6fa0e1a0c0fd4e67f15f8c7be78612bfe9928559b6be70",
+      "bytes": 9184,
+      "sha256": "3d9b6b87828a5d782f3528002acf0b8454b80feb8abfa23728d9522c566e36f9",
       "format": "module"
     },
     {

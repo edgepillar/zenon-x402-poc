@@ -5,12 +5,18 @@ import { types } from 'node:util';
 import { canonicalJson } from './canonical.js';
 import { captureBuyerOriginalFundingCommandLimits } from './buyer-original-funding-command.js';
 import { maximumIssuedExpiredFundingResultBytes } from './issued-expired-funding-receipt.js';
+import { maximumIssuedOriginalGrantControlResultBytes } from './issued-original-grant-admission-owner.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply,NP=Promise,PP=NP.prototype;
 const THEN=D(PP,'then'),CTOR=D(PP,'constructor'),SPECIES=D(NP,Symbol.species),HELD=new Set();
 const NS_PER_MS = 1_000_000n;
-const OPS=F({FRESH:F(['STATUS','RESUME','ACTIVATE','CLOSE','CLOSE_RECEIPTS']),RECORDED:F(['STATUS','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','CLOSE']),
- JOURNAL:F(['STATUS','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','RECONCILE','RECOVER_FIRST','CLOSE']),WITNESSED:F(['STATUS','READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','RECONCILE','RECOVER_FIRST','HISTORY','CLOSE'])});
+const GRANT_OPERATIONS = F(['READ_ORIGINAL_GRANT', 'ADMIT_ORIGINAL_RESULTS', 'ADMIT_ORIGINAL']);
+const OPS = F({
+  FRESH: F(['STATUS', 'RESUME', 'ACTIVATE', 'CLOSE', 'CLOSE_RECEIPTS']),
+  RECORDED: F(['STATUS', ...GRANT_OPERATIONS, 'CLOSE']),
+  JOURNAL: F(['STATUS', ...GRANT_OPERATIONS, 'RECONCILE', 'RECOVER_FIRST', 'CLOSE']),
+  WITNESSED: F(['STATUS', ...GRANT_OPERATIONS, 'RECONCILE', 'RECOVER_FIRST', 'HISTORY', 'CLOSE']),
+});
 const PORTS=F(['startProvider','inspectProvider','closeProvider','resumeOriginalSettlement','activateOriginalCommittedFunding','admitOriginalCommittedServiceGrant','admitOriginalCommittedServiceGrantResults',
  'inspectOriginalCommittedServiceGrant','reconcileOriginalFunding','recoverOriginalFundingFirstResult','inspectOriginalFundingHistory','readCommand','writeResult','closeChannel','inspectChannel','closeAuxiliary','inspectAuxiliary','clock','armTimer','cancelTimer']);
 function fail(){throw new TypeError('ISSUED_PROVIDER_OPERATOR_CONTROL');}
@@ -295,6 +301,14 @@ export function createIssuedProviderOperatorControl(options){
       // A prior STATUS or RESUME may have used the remaining output budget.
       const { activationBytes } = measureIssuedProviderControlReplies(command.id);
       if (!fitsOutput(activationBytes)) { refused = true; break; }
+     } else if (GRANT_OPERATIONS.includes(command.operation)) {
+      // These commands share a finite attempt budget. Admission may also
+      // open the only service session before the reply reaches the writer.
+      const envelope = Buffer.byteLength(replyLine(command.id, command.operation, null)) - 'null'.length;
+      if (!fitsOutput(envelope + maximumIssuedOriginalGrantControlResultBytes(command.operation))) {
+       refused = true;
+       break;
+      }
      }
      ids.add(command.id);commands++;let result;
      if(command.operation==='CLOSE'||command.operation==='CLOSE_RECEIPTS'){
@@ -304,7 +318,7 @@ export function createIssuedProviderOperatorControl(options){
      }
      if(command.operation==='STATUS')result=inspect(p.inspectProvider);
      else{const name={RESUME:'resumeOriginalSettlement',ACTIVATE:'activateOriginalCommittedFunding',READ_ORIGINAL_GRANT:'inspectOriginalCommittedServiceGrant',ADMIT_ORIGINAL_RESULTS:'admitOriginalCommittedServiceGrantResults',ADMIT_ORIGINAL:'admitOriginalCommittedServiceGrant',RECONCILE:'reconcileOriginalFunding',RECOVER_FIRST:'recoverOriginalFundingFirstResult',HISTORY:'inspectOriginalFundingHistory'}[command.operation];
-      result=await requireCall(p[name],command.operation==='ACTIVATE'?[command.argument]:[],c.operationBudgetMs,['READ_ORIGINAL_GRANT','ADMIT_ORIGINAL_RESULTS','ADMIT_ORIGINAL','HISTORY'].includes(command.operation));}
+      result=await requireCall(p[name],command.operation==='ACTIVATE'?[command.argument]:[],c.operationBudgetMs,GRANT_OPERATIONS.includes(command.operation)||command.operation==='HISTORY');}
      if(closed||held)fail();await write(command,result);
     }
    }catch{hold();}finally{try{await close();}catch{hold();}}
