@@ -42,8 +42,8 @@ the target flow. The summary reports the actual platform and runtimes.
 | --- | ---: |
 | Acceptance | 65 |
 | Ledger | 59 |
-| Recorded result inspection | 109 |
-| Paired payer and provider history | 94 |
+| Recorded result inspection | 110 |
+| Paired payer and provider history | 98 |
 | [Expired funding and buyer reconciliation](EXPIRED_FUNDING_HISTORY.md) | 28 |
 | Buyer response provenance | 71 |
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 123 |
@@ -1701,6 +1701,12 @@ Nine [service history comparisons](API_CREDIT_FUNDING_INSPECTION.md#compare-serv
 exercise a selection of up to 100 requests against the original purchase,
 grant balances and individual inspection results. These cases use declared
 outputs, including an issued one-unit profile and unequal snapshot counts.
+
+The stopped reader counts requests under the selected grant at open.
+The [balance checks](API_CREDIT_RECORDED_SERVICE_RESULTS.md#inspect-several-originals-for-one-grant)
+require exact consumption and reservations once the selection covers
+that count. After 99 one-unit successes, a released final request leaves
+one unit available. An uncertain final request keeps that unit held.
 
 The [single-result cases](../qualification/api-credit-single-recovery-charge.cases.mjs)
 exercise the same charge checks as the batch reader. A selected two-unit

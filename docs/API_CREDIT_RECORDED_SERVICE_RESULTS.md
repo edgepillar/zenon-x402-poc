@@ -367,9 +367,19 @@ invalidates the whole inspection, including on the last request.
 
 Each supplied execution must have a distinct ID. The grant's available,
 held and consumed units must add up to its total and stay consistent across
-all snapshots. A partial selection can omit other requests. Its committed
-charges and outstanding reservations may each be smaller than the respective
-grant balance but cannot exceed it. The reader never reprices a request.
+all snapshots. At open, the stopped provider counts the stored requests
+for each grant, including released requests and those without executions.
+The funding read returns the selected grant's count to the inspector at
+the same revision as its balances. A changed count invalidates the batch.
+
+Only distinct provider request rows count toward coverage. A lookup miss
+takes a position in the output but contributes no row. A partial selection
+can account for fewer consumed or held units than the grant records.
+Neither sum may exceed its balance. Once all rows are accounted for, both
+sums must match exactly. An empty history must have zero consumed and held
+units. A discrepancy withholds the entire result. The reader never reprices
+a request or publishes the count in the inspection output.
+
 For `execution-receipt-unit-v1` the owner also checks the request shape,
 one-unit charge and receipt derived from the execution ID. These checks
 use the private store records before close. The output omits execution

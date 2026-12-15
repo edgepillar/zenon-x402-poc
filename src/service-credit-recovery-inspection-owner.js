@@ -268,22 +268,36 @@ function requireRecordedFunding(snapshot, observed, manifest, payment, first) {
 }
 
 // A partial selection can omit both successes and outstanding reservations.
-// Accumulate each lower bound independently, without repricing any request.
-function recordedChargeCheck() {
+// Both lower bounds become exact once every provider row is accounted for.
+function recordedChargeCheck(manifest) {
+  const maxRequests = data(data(manifest, 'backendLimits'), 'maxRequests');
+  if (!Number.isSafeInteger(maxRequests) || maxRequests < 1 || maxRequests > 1024) fail('INPUT');
   const executions = new Set();
-  let balance = null, charged = 0, reserved = 0;
+  let balance = null, matched = 0, charged = 0, reserved = 0;
   return (snapshot, observed, result) => {
     const grant = data(snapshot, 'grant'), policy = data(data(snapshot, 'offer'), 'costPolicyId');
     const total = data(grant, 'totalUnits'), consumed = data(grant, 'consumedUnits');
     const held = data(grant, 'heldUnits'), available = data(grant, 'availableUnits');
     if (![total, consumed, held, available].every(n => Number.isSafeInteger(n) && n >= 0)
         || consumed > total || held > total - consumed || total - consumed - held !== available) fail('RECORDED_FUNDING');
-    if (balance === null) balance = { policy, total, consumed, held, available };
-    else if (policy !== balance.policy || total !== balance.total || consumed !== balance.consumed
+    const count = data(snapshot, 'grantRequestCount');
+    if (!Number.isSafeInteger(count) || count < 0 || Object.is(count, -0) || count > maxRequests) fail('RECORDED_FUNDING');
+    if (balance === null) balance = { policy, total, consumed, held, available, count };
+    else if (count !== balance.count || policy !== balance.policy || total !== balance.total || consumed !== balance.consumed
         || held !== balance.held || available !== balance.available) fail('RECORDED_FUNDING');
 
     const backend = data(observed, 'backend'), request = data(backend, 'originalRequest');
-    if (request === null) return; // No ledger row for this original.
+    // The profile and projection already bind distinct keys to this grant.
+    // Misses contribute no row. Released requests count even at zero debit.
+    if (request !== null) {
+      matched++;
+      if (matched > count) fail('RECORDED_FUNDING');
+      checkRequest(backend, request, result);
+    }
+    if (matched === count && (charged !== consumed || reserved !== held)) fail('RECORDED_FUNDING');
+  };
+  function checkRequest(backend, request, result) {
+    const { total, consumed, held, policy } = balance;
     const cost = data(request, 'costUnits'), state = data(request, 'state');
     if (!Number.isSafeInteger(cost) || cost <= 0 || cost > total) fail('RECORDED_FUNDING');
     if (state === REQUEST_STATE.SUCCEEDED) {
@@ -310,7 +324,7 @@ function recordedChargeCheck() {
       if (cost !== 1 || !matchesIssuedReceiptRequest(original)
           || (result.resultAvailable && result.cachedResult.resultCode !== issuedExecutionReceiptCode(id))) fail('RECORDED_FUNDING');
     }
-  };
+  }
 }
 
 /** Single synchronous historical query over stopped stores. The V6 handle
@@ -382,7 +396,7 @@ export function runServiceCreditQuarantinedResultInspection(profile, ports, requ
     const cached = captureApiCreditRecordedResultInspection(observed, manifest);
     const snapshot = read('backend', p.readFunding, frame.backend, original.grantId, payment.paymentHash);
     requireRecordedFunding(snapshot, observed, manifest, payment);
-    recordedChargeCheck()(snapshot, observed, cached);
+    recordedChargeCheck(manifest)(snapshot, observed, cached);
     const after = localSnapshot();
     if (local.funding.revision !== after.funding.revision || local.funding.ambiguityLatched !== after.funding.ambiguityLatched) {
       fail('HELD_ORIGINAL');
@@ -478,6 +492,7 @@ async function runInspection(configuration, recorded, history = null) {
   // One original covers the entire selection, including an all-miss
   // history. Do not open either store before checking that original.
   const payment = recorded ? captureRecordedPayment(c) : null;
+  const checkCharge = recorded ? recordedChargeCheck(c.manifest) : null;
   const frame = { backend: null, backendEntered: false, backendKnown: false, payer: null, payerKnown: false, payerEntered: false,
     payerStopEntered: false, payerStop: null, backendStopEntered: false, backendStopReturned: false,
     openingUnknown: false, openingReceipt: null, stage: 'INPUT' };
@@ -491,7 +506,6 @@ async function runInspection(configuration, recorded, history = null) {
   function requireOpening() {
     requireServiceCreditRecoveryOpeningReceipt(c.requireOpening(), frame.stage, retainOpeningReceipt);
   }
-  const checkCharge = recorded ? recordedChargeCheck() : null;
   let historyRevision = null, funding = null;
   function checkHistoryRevision(backend) {
     if (backend === null) return; // No retained original, no provider read.

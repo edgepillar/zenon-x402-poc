@@ -296,7 +296,7 @@ async function paired(scenario, requestCount, { otherIssuedExecution = false, pa
       });
     },
     readFunding(r, grantId, paymentHash) {
-      const snapshot = r.backendHandle.getStoppedFundingSnapshot(grantId, paymentHash);
+      const snapshot = r.backendHandle.getStoppedGrantAccountingSnapshot(grantId, paymentHash);
       return scenario === 'new revision' && r.backendReads > 1 ? Object.freeze({ ...snapshot, revision: 8 }) : snapshot;
     },
   });
@@ -766,6 +766,46 @@ await historyCase('history counts charged units and allows a subset of consumed 
   const bad = await paired('two units', 3);
   changeGrant(bad.fixture, () => ({ consumedUnits: 3, availableUnits: 97 }));
   await refusedCharge(bad, 2);
+});
+
+await historyCase('complete grant history rejects unexplained consumption or reservations', async () => {
+  for (const extra of [{ consumedUnits: 7 }, { heldUnits: 1 }]) {
+    const pair = await paired('two units', 3);
+    // All three two-unit originals succeeded. The counters still add up,
+    // but no other request under this grant can explain the seventh unit.
+    changeGrant(pair.fixture, () => ({ ...extra, availableUnits: 93 }));
+    await refusedCharge(pair, 3);
+  }
+});
+
+await historyCase('a provider miss cannot hide a surplus on the two recorded requests', async () => {
+  const pair = await paired('snapshot miss', 3);
+  changeGrant(pair.fixture, () => ({ consumedUnits: 3, availableUnits: 97 }));
+  await refusedCharge(pair, 3);
+});
+
+await historyCase('a released final request cannot leave an extra unit held after 99 receipts', async () => {
+  const pair = await paired('matched', 100, { cut: { fenced: false, recover: true } });
+  const [grant] = pair.state.grants;
+  assert.deepEqual([grant.consumedUnits, grant.heldUnits, grant.availableUnits], [99, 0, 1]);
+  changeGrant(pair.fixture, () => ({ heldUnits: 1, availableUnits: 0 }));
+  await refusedCharge(pair, 100);
+});
+
+await historyCase('grant coverage requires one stable count within the selected provider limit', async () => {
+  for (const count of [undefined, -1, -0, 0, 1.5, 101, '3', 4]) {
+    const pair = await paired('matched', 3);
+    const { fixture } = pair;
+    const ports = fixture.recordedPorts;
+    fixture.recordedPorts = Object.freeze({ ...ports, readFunding: Object.freeze((...args) => {
+      const snapshot = ports.readFunding(...args);
+      assert.equal(snapshot.grantRequestCount, 3);
+      // Change a valid count only after the first read at this revision.
+      if (count === 4 && fixture.fundingReads === 1) return snapshot;
+      return Object.freeze({ ...snapshot, grantRequestCount: count });
+    }) });
+    await refusedCharge(pair, count === 4 ? 2 : 1);
+  }
 });
 
 await historyCase('history requires conserved balances at one provider revision', async () => {

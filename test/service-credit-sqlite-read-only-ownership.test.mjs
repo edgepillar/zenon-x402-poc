@@ -302,6 +302,9 @@ test('stopped history separates payments and identical request IDs across holder
       const query = originalFunding(input);
       const history = reader.readOriginalFundingGrant(query);
       assert.deepEqual(history, model.readOriginalFundingGrant(query));
+      const accounting = reader.getStoppedGrantAccountingSnapshot(grants[i].grantId, input.transactionId.slice('zenontx:'.length));
+      assert.equal(accounting.grantRequestCount, 1);
+      assert.equal(accounting.grant.grantId, grants[i].grantId);
       assert.equal(history.record.storedLifecycle, i ? 'EXPIRED' : 'REVOKED');
       assert.equal(history.record.consumedUnits, 1);
       assert.deepEqual(reader.getActivation(grants[i].activationId), model.getActivation(grants[i].activationId));
@@ -346,6 +349,10 @@ test('stopped funding snapshot keeps the original payment, offer and execution r
     const snapshot = read();
     assert.deepEqual(snapshot, { revision: 47, grant: state.grants[0], offer: offer });
     assert.equal(snapshot.grant.lifecycle, 'REVOKED');
+    const accounting = reader.getStoppedGrantAccountingSnapshot(grantId, paymentHash);
+    assert.deepEqual(accounting, { ...snapshot, grantRequestCount: 0 });
+    assert.ok(Object.isFrozen(accounting));
+    assert.equal(reader.getStoppedGrantAccountingSnapshot(grantId, '2'.repeat(64)), null);
     assert.ok(Object.isFrozen(snapshot) && Object.isFrozen(snapshot.grant.activation) && Object.isFrozen(snapshot.offer));
     assert.equal(reader.getStoppedFundingSnapshot(grantId, '2'.repeat(64)), null);
     assert.equal(reader.getStoppedFundingSnapshot('grant_' + '3'.repeat(64), paymentHash), null);
@@ -366,8 +373,11 @@ test('funding snapshot refuses a writer or malformed payment before opening a tr
     try {
       const bad = [[grantId, hash + '\n'], [grantId, null], [grantId], [grantId, hash, null], ['other', hash]];
       if (!readOnly) bad.push([grantId, hash]);
-      for (const args of bad) assert.throws(() => store.getStoppedFundingSnapshot(...args),
-        { code: 'SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT' });
+      for (const args of bad) {
+        const invalid = { code: 'SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT' };
+        assert.throws(() => store.getStoppedFundingSnapshot(...args), invalid);
+        assert.throws(() => store.getStoppedGrantAccountingSnapshot(...args), invalid);
+      }
       assert.equal(trace.length, start);
     } finally { store.close(); }
   }
@@ -535,7 +545,8 @@ test('100 recorded results use one validated opening history and recheck the ful
       const result = reader.getOriginalRequestExecutionSnapshot(request);
       assert.equal(result.request.cachedResult.resultCode, issuedExecutionReceiptCode(result.execution.executionId));
       assert.deepEqual(reader.getRequest(key), result.request);
-      const funding = reader.getStoppedFundingSnapshot(grantId, paymentHash);
+      const funding = reader.getStoppedGrantAccountingSnapshot(grantId, paymentHash);
+      assert.equal(funding.grantRequestCount, 100);
       assert.equal(funding.revision, result.revision);
       assert.deepEqual(funding.offer, offer);
     }

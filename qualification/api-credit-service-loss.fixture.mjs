@@ -63,7 +63,7 @@ async function inspect(pair, payer, originals, backend) {
     }),
     readFunding: F((store, grantId, paymentHash) => {
       checks++;
-      return store.getStoppedFundingSnapshot(grantId, paymentHash);
+      return store.getStoppedGrantAccountingSnapshot(grantId, paymentHash);
     }),
     closeBackend: F(store => {
       assert.equal(payer.trace.at(-1), 'close');
@@ -245,7 +245,7 @@ export async function inspectHeldProviderReceipt({ payer, input, row, backend, c
       return F({ status: 'CACHED_SUCCESS', revision, originalRequest, execution, cachedResult: originalRequest.cachedResult,
         executionAuthorized: false, paymentAuthorized: false, signingAuthorized: false, deliveryStatus: 'NOT_ESTABLISHED' });
     }),
-    readFunding: F((store, grant, payment) => { events.push('funding'); return store.getStoppedFundingSnapshot(grant, payment); }),
+    readFunding: F((store, grant, payment) => { events.push('funding'); return store.getStoppedGrantAccountingSnapshot(grant, payment); }),
     closeBackend: F(store => { events.push('provider close'); store.close(); }),
   });
   const run = (selection = text, overrides = {}) => {
