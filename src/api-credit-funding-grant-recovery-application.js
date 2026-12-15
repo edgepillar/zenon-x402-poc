@@ -4,7 +4,9 @@ import { captureApiCreditOriginalGrantQueryOutput } from './api-credit-original-
 import { captureOriginalFundingServiceHandoffRequest } from './zenon/dynamic-plasma-original-funding-service-handoff-request.js';
 import { restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
 import { types } from 'node:util';
-import { paymentIntentDigest } from './canonical.js';
+import {
+  snapshotZenonUnsignedUserSendFields, snapshotZenonUserSendPolicyBinding, validateZenonUnsignedUserSendHash,
+} from './zenon/transaction-planner.js';
 import { decodeB64Json, encodeB64Json, sameRequirements, sameResource, validatePaymentPayloadEnvelope } from './x402-wire.js';
 import { captureFundingPostCheckpointRoute } from './x402-funding-post-checkpoint-route.js';
 import { captureOriginalFundingSignerPreparation, captureNonDpOriginalFundingSignerPreparation } from './original-funding-signer-context-custody.js';
@@ -52,7 +54,6 @@ function checkPreparedPurchase(packet, serialized, input, route) {
   const transaction = frozenRecord(payload, 'transaction');
   const hash = data(packet, 'transactionHash');
   if (hash !== binding.paymentHash || !/^[0-9a-f]{64}$/.test(hash)
-      || data(transaction, 'hash') !== hash
       || binding.origin !== 'https://' + route.authority
       || binding.requestId !== request.requestId || binding.contextId !== request.contextId
       || originalBytes.requestBody !== request.requestBodyBase64 || originalBytes.context !== request.contextBase64
@@ -65,12 +66,25 @@ function checkPreparedPurchase(packet, serialized, input, route) {
   const wire = decodeB64Json(originalBytes.paymentPayload, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
   validatePaymentPayloadEnvelope(wire);
   const required = input.challenge.paymentRequired;
-  const payer = input.plannerContext.readInput.payerAddress;
+  const read = input.plannerContext.readInput;
   if (encodeB64Json(wire) !== originalBytes.paymentPayload
-      || !sameResource(wire.resource, required.resource) || !sameRequirements(wire.accepted, required.accepts[0])
-      || data(wire.payload.transaction, 'hash') !== hash || data(wire.payload.transaction, 'address') !== payer
-      || data(transaction, 'address') !== payer || data(payload, 'intentDigest') !== wire.payload.intentDigest
-      || wire.payload.intentDigest !== paymentIntentDigest(required, required.accepts[0])) fail();
+      || !sameResource(wire.resource, required.resource) || !sameRequirements(wire.accepted, required.accepts[0])) fail();
+
+  // A block can have a valid hash and still pay for different terms. Check
+  // the wire preimage, then bind the matching packet to the original offer.
+  const block = wire.payload.transaction;
+  const checked = validateZenonUnsignedUserSendHash({ ...block, signature: '' });
+  const candidate = fields(transaction, K(checked.accountBlock), true);
+  frozenRecord(candidate, 'momentumAcknowledged');
+  if (checked.computedHash !== hash || typeof candidate.signature !== 'string'
+      || candidate.signature !== data(block, 'signature')) fail();
+  const { subject, fieldDigest } = snapshotZenonUnsignedUserSendFields({ ...candidate, signature: '' });
+  if (fieldDigest !== checked.fieldDigest) fail();
+  const { intentDigest } = snapshotZenonUserSendPolicyBinding({
+    bindingVersion: 1, subject, paymentRequired: required, accepted: required.accepts[0],
+    payerAddress: read.payerAddress, compiledSporkIds: read.compiledSporkIds,
+  });
+  if (data(payload, 'intentDigest') !== intentDigest || wire.payload.intentDigest !== intentDigest) fail();
   return hash;
 }
 

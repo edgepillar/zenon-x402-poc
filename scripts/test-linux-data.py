@@ -53,7 +53,7 @@ RECOVERY = {
     "test/durable-integration-reporter.test.mjs": 7,
 }
 SUITES = {
-    "acceptance": (61, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
+    "acceptance": (65, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (57, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (109, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (87, "RECORDED_FUNDING_MEMORY"),
@@ -187,6 +187,10 @@ REQUIRED = {
         "purchased-prepare-checks-the-returned-headers-and-candidate-pins",
         "purchased-commit-still-requires-independent-pins-after-a-matching-prepare",
         "purchased-prepare-refuses-a-repinned-foreign-request-or-payment",
+        "purchased-prepare-refuses-a-rehashed-user-send-for-other-terms",
+        "purchased-prepare-checks-the-user-send-hash-before-returning-pins",
+        "purchased-prepare-refuses-a-divergent-or-unstable-packet-transaction",
+        "linux-buyer-withholds-candidate-pins-for-a-rehashed-wrong-amount",
         "purchased-prepare-refuses-unstable-pins-without-invoking-accessors",
         "linux-buyer-withholds-the-prepare-reply-for-another-original-context",
         "purchased-prepare-rejects-consistent-hash-fields-that-disagree-with-the-checkpoint",
