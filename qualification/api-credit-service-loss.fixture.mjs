@@ -1,9 +1,16 @@
 // One issued exchange, retained across the writer/reader boundary on memory
 // ports. Proof acceptance is declared. No socket, disk, key or real payment.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { consumeApiCreditFundingInspectionProfile as consume, decodeApiCreditFundingInspectionProfile as fundingOnly,
+  decodeApiCreditPayerInspectionProfile as decode } from '../src/api-credit-funding-inspection-profile.js';
+import { captureApiCreditFundingInspectionOutput as captureFunding, runApiCreditQuarantinedRequestInspection as inspectHeld }
+  from '../src/api-credit-funding-inspection-owner.js';
+import { runApiCreditFundingInspectionCoordinator as coordinate } from '../src/api-credit-recovery-inspection-coordinator.js';
 import { canonicalJson } from '../src/canonical.js';
 import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStoppedServiceRecoveryInputs as stopped,
-  prepareApiCreditInterruptedServiceRecoveryInputs as prepareInterrupted } from '../src/api-credit-prepare-service-recovery.js';
+  prepareApiCreditInterruptedServiceRecoveryInputs as prepareInterrupted,
+  prepareApiCreditQuarantinedRequestInspection as quarantine } from '../src/api-credit-prepare-service-recovery.js';
 import { decodeApiCreditRecordedHistoryProfile } from '../src/api-credit-recovery-inspection-profile.js';
 import { compareApiCreditServiceHistory, compareApiCreditIssuedHistory } from '../src/api-credit-compare-funding-history.js';
 import { createServiceCreditCustodiedBackendRecoveryCore } from '../src/service-credit-custodied-backend-recovery-core.js';
@@ -84,6 +91,107 @@ async function requireQuarantine(input, payer, originals, quarantined, original)
   // A separate memory fixture starts from the earlier, unedited cut.
   // Never clear a quarantine to obtain a successful inspection.
   assert.equal(cut.rows.original_custody_quarantines?.length ?? 0, 0);
+}
+
+// Reopen the later image, after the loss callback persisted the grant hold.
+// No provider, command, credential or receipt port is available here.
+export async function inspectQuarantinedOriginal(payer, firstProfile) {
+  const { payerOptions, selection: config, cut } = payer;
+  const image = files.get(config.databasePath), before = structuredClone(image);
+  const { readQuarantined, readFundingAndHistory, trace, controls } = await payerRecoveryFixture(config, { initialize: false });
+  files.set(config.databasePath, image);
+  const issued = payer.issued.trimEnd().split('\n').map(line => JSON.parse(line).input);
+  const { grantId, requestId, originalRequestJson } = issued[99];
+  const frame = { fundingInspectionVersion: 2, payerOptions, originalPayment: payer.data.envelope.originalPayment, originalRequestJson };
+  const question = quarantine(firstProfile, payer.issued, payer.delivered);
+  assert.equal(JSON.stringify(question), '{}');
+  const { fundingInspectionText: text } = question, key = { grantId, requestId };
+  assert.equal(text, canonicalJson(frame));
+  assert.throws(() => fundingOnly(text));
+  assert.throws(() => decode(canonicalJson({ ...frame, originalRequestJson: originalRequestJson + ' ' })));
+  assert.throws(() => decode(canonicalJson({ ...frame, authorizationHeader: issued[99].authorizationHeader })));
+  assert.equal(trace.length, 0);
+  const readSnapshot = F(p => {
+    const { grantId, requestId } = p.original;
+    return readQuarantined({ databasePath: p.databasePath, allowedRoot: p.allowedRoot,
+      resourceUrl: p.fundingResourceUrl, custodyPolicy: p.custodyPolicy }, { grantId, requestId });
+  });
+  const local = (selection, read = readSnapshot) => {
+    const token = decode(canonicalJson(selection));
+    try { return inspectHeld(F({ profile: consume(token), readSnapshot: read, requireOpening: F(() => {}) })); }
+    finally { token.release(); }
+  };
+  const observation = local(frame);
+  assert.deepEqual(trace.filter(Array.isArray), [['open', config.databasePath, true]]);
+  assert.deepEqual(trace.filter(e => ['BEGIN', 'COMMIT', 'close'].includes(e)), ['BEGIN', 'COMMIT', 'close']);
+  assert.equal(observation.selectionDigest, createHash('sha256').update(text).digest('hex'));
+  assert.equal(observation.custodyStatus, 'CUSTODY_OUTCOME_UNKNOWN');
+  assert.equal(observation.quarantineScope, 'GRANT');
+  assert.equal(observation.localStatus, 'BOUND');
+  const funding = image.rows.payer_recovery_state[0];
+  assert.equal(observation.revision, funding.revision);
+  assert.equal(observation.ambiguityLatched, funding.ambiguity_latched === 1);
+  assert.equal(observation.originalRequestMatched, true);
+  assert.equal(observation.dispatchIntentPresent, true);
+  assert.equal(observation.localResponsePresent, false);
+  assert.equal(observation.serviceDelivery, 'NOT_ESTABLISHED');
+  assert.equal(observation.providerServiceStatus, 'NOT_QUERIED');
+  assert.equal(observation.spendingReservation, 'UNCHANGED');
+  assert.equal(observation.authority, 'NONE');
+  for (const [name, value] of Object.entries(observation)) if (name.startsWith('may')) assert.equal(value, false);
+  for (const field of ['originalRequestJson', 'serializedCheckpoint', 'paymentHash', 'grantId', 'requestId', 'databasePath',
+    'authorizationHeader', 'serviceResourceUrl', 'fundingResourceUrl']) assert.equal(Object.hasOwn(observation, field), false);
+  assert.throws(() => captureFunding(observation));
+  assert.throws(() => readFundingAndHistory(config));
+  const request = JSON.parse(originalRequestJson);
+  assert.throws(() => local({ ...frame, originalRequestJson: issued[0].originalRequestJson }));
+  for (const change of [{ grantId: 'other' }, { requestId: 'other' }, { maxCostUnits: request.maxCostUnits + 1 }]) {
+    assert.throws(() => local({ ...frame, originalRequestJson: JSON.stringify({ ...request, ...change }) }));
+  }
+  for (const change of [{ serializedCheckpoint: 'different' }, { custodyChecksum: 'different' }, { dispatchIntentPresent: false },
+    { localResponsePresent: true }, { ambiguityLatched: null }, { status: 'OUTCOME_UNKNOWN' }]) {
+    assert.throws(() => local(frame, F(p => F({ ...readSnapshot(p), ...change }))));
+  }
+  assert.deepEqual(image, before);
+  files.set(config.databasePath, cut);
+  assert.throws(() => readQuarantined(config, key));
+  const noIntent = structuredClone(image);
+  noIntent.rows.original_dispatch_intents = noIntent.rows.original_dispatch_intents.filter(row => row.request_id !== requestId);
+  assert.equal(noIntent.rows.original_dispatch_intents.length, 99);
+  files.set(config.databasePath, noIntent);
+  assert.throws(() => readQuarantined(config, key), /INVALID_INPUT/);
+  const damaged = structuredClone(image);
+  damaged.rows.original_response_observations[0].envelope += ' ';
+  files.set(config.databasePath, damaged);
+  assert.throws(() => readQuarantined(config, key), /CORRUPT/);
+  files.set(config.databasePath, image);
+
+  for (const change of [null, { selectionDigest: '0'.repeat(64) }, { mayDispatchService: true }, { apiCreditFundingInspectionVersion: 1 }]) {
+    let closed = false;
+    const lines = [];
+    const ports = F({
+      readProfile: F(async () => text),
+      inspectOriginal: F(async (profile, requireOpening) => {
+        try {
+          const value = inspectHeld(F({ profile: consume(profile), readSnapshot, requireOpening }));
+          return change === null ? value : F({ ...value, ...change });
+        } finally { profile.release(); }
+      }),
+      writeResult: F(async line => { assert.equal(trace.at(-1), 'close'); lines.push(line); }),
+      close: F(async () => { closed = true; }),
+      inspect: F(() => F({ lifecycle: closed ? 'CLOSED' : 'OPEN', held: false, reading: false, writing: false })),
+      clock: F(() => 0n), armTimer: F(() => ({})), cancelTimer: F(() => {}),
+    });
+    const result = await coordinate({ arguments: { mode: 'FUNDING_INSPECT', fundingInspectionFd: 3, outputFd: 6, bootstrapMs: 1000 }, ports });
+    assert.equal(result.status, change === null ? 'CLOSED' : 'CLOSE_UNKNOWN');
+    assert.deepEqual(lines, change === null ? [canonicalJson(observation) + '\n'] : []);
+  }
+  controls.close = () => { throw Error('declared close failure'); };
+  assert.throws(() => local(frame), /API_CREDIT_OWNER_HELD/);
+  const attempts = trace.length;
+  assert.throws(() => local(frame), /OWNER_BUSY|API_CREDIT_OWNER_HELD/);
+  assert.equal(trace.length, attempts);
+  assert.deepEqual(image, before);
 }
 
 function interruptedSelection(profile, payer, loss) {

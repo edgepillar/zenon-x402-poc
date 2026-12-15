@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { decodeApiCreditPayerInspectionProfile } from './api-credit-funding-inspection-profile.js';
 import { canonicalJson } from './canonical.js';
 import { captureBuyerApiCreditCommandLimits, decodeBuyerApiCreditCommand } from './buyer-original-funding-command.js';
 import { matchesBuyerApiCreditInterruptedWrite } from './buyer-original-funding-command-session.js';
@@ -34,6 +35,13 @@ export function prepareApiCreditServiceRecoveryInputs(firstProfileText, commands
 export function prepareApiCreditStoppedServiceRecoveryInputs(firstProfileText, issuedText, completedText) {
   if (arguments.length !== 3 || new.target) refuse();
   return prepare(firstProfileText, issuedText, completedText, 'stopped');
+}
+
+/** Select only a final unanswered original. The profile is a question for
+ * the stopped payer, never evidence that the grant is actually held. */
+export function prepareApiCreditQuarantinedRequestInspection(firstProfileText, issuedText, completedText) {
+  if (arguments.length !== 3 || new.target) refuse();
+  return prepare(firstProfileText, issuedText, completedText, 'quarantine');
 }
 
 /** A failed local output write has a complete retained result, but no
@@ -109,6 +117,15 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
       if (final) lastCommand = { operation, position: requests.length, repeat: false, replayed: result?.replayed };
     }
 
+    if (mode === 'quarantine') {
+      if (replies.length !== commands.length - 1) refuse();
+      const { databasePath, allowedRoot, custodyPolicy } = payerOptions;
+      const { originalRequestJson } = originals.get(requests.at(-1).requestId).captured.command.input;
+      const text = canonicalJson({ fundingInspectionVersion: 2, originalPayment: selection.originalPayment,
+        payerOptions: { databasePath, allowedRoot, custodyPolicy }, originalRequestJson });
+      decodeApiCreditPayerInspectionProfile(text).release();
+      return Object.freeze(Object.defineProperty({}, 'fundingInspectionText', { value: text }));
+    }
     const recordedHistoryText = canonicalJson({ recordedHistoryVersion: 1, selection, payerOptions, backendOptions, requests });
     // Use the actual consumer's duplicate, per-item and aggregate bounds.
     decodeApiCreditRecordedHistoryProfile(recordedHistoryText).release();

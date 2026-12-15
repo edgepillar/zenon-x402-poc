@@ -41,7 +41,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Suite | Minimum passing cases |
 | --- | ---: |
 | Acceptance | 61 |
-| Ledger | 50 |
+| Ledger | 51 |
 | Recorded result inspection | 109 |
 | Paired payer and provider history | 87 |
 | [Expired funding history](EXPIRED_FUNDING_HISTORY.md) | 20 |
@@ -109,6 +109,12 @@ distinguishes two states of that same exchange.
   the buyer session remains held. The paired payer reader observes the
   quarantine and rejects close. The earlier image is independent. No
   quarantine is removed or rewritten to make the read succeed.
+  A [separate payer inspection](API_CREDIT_FUNDING_INSPECTION.md#version-2-unanswered-request-under-grant-quarantine)
+  selects the unanswered 100th original from the issued transcript and
+  reads the later held image. It rejects an answered request, a changed
+  cost ceiling, unrelated corruption, the earlier unquarantined image
+  and an uncertain close. The coordinator withholds mismatched output.
+  This check cannot determine which request caused the grant hold.
 
 The [selection helper](API_CREDIT_RECORDED_SERVICE_RESULTS.md#inspect-several-originals-for-one-grant)
 uses only the issued originals and complete replies. The fixture declares

@@ -375,6 +375,7 @@ export async function payerRecoveryFixture(selection, {
     create: store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,
     readOnly: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly,
     readFunding: store.readZenonFundingPayerFundingSnapshotV6,
+    readQuarantined: store.readZenonFundingPayerQuarantinedRequestV6,
     readHistory: store.readZenonFundingPayerOriginalServiceHistoryV6,
     readFundingAndHistory: store.readZenonFundingPayerFundingAndServiceHistoryV6,
     writer: store.openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6,

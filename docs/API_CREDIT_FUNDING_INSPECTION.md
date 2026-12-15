@@ -1,4 +1,4 @@
-# Funding history before a grant is known
+# Funding history and unresolved service requests
 
 The source candidate adds one mode to the existing operator CLI:
 
@@ -8,11 +8,12 @@ node src/api-credit-cli.js --funding-inspect-fd 3 --output-fd 6 --bootstrap-ms 1
 
 After a lost funding response the operator may have the original payment but
 no grant ID or service capability. Existing service/result inspection requires
-both. This new mode reads only the already-existing V6 payer funding record.
-It never asks for a grant, service proof, wallet, signer, backend, network
-transport or new payment. The runtime/plain-process admission is unchanged.
+both. Version 1 of the funding inspection works before the grant is known.
+Version 2 can inspect an unanswered original after a grant enters quarantine.
+Both use an existing V6 payer file without a service proof, wallet, signer,
+backend, network transport or new payment. Runtime admission is unchanged.
 
-## Independent input and bounded output
+## Version 1 funding input and output
 
 The two distinct exclusive FIFO ends use the same operator ownership contract
 as the other inspection modes. Supply one canonical JSON frame followed by EOF:
@@ -33,9 +34,50 @@ already-retained signed checkpoint, so protect it as private original-payment
 DATA. Input/output strings cannot be reliably erased. The source CLI prints
 only sanitized terminal status to stderr, not these private bytes.
 
+## Version 2 unanswered request under grant quarantine
+
+Use the same `--funding-inspect-fd` mode after stopping the writer. Retain
+the independent original payment and issued commands. Never remove a
+quarantine or reconstruct a missing response to enable a history read.
+
+The [selection helper](../src/api-credit-prepare-service-recovery.js)
+`prepareApiCreditQuarantinedRequestInspection(firstProfileText, issuedText, completedText)`
+takes the existing first-request recovery profile, one to 100 original
+`submitService` lines and their complete replies except for the last.
+Include LF after each command and each reply. Omit queued commands.
+A torn reply, missing earlier reply, repeated request or final replay
+cannot select a new unanswered original. The helper verifies the transcript
+structure without authenticating proofs or deciding whether a hold exists.
+
+Pass its private, non-enumerable `fundingInspectionText` followed by EOF.
+The 65536-byte canonical frame carries the same `originalPayment` and
+`payerOptions` as V1, `fundingInspectionVersion` set to 2 and the exact
+`originalRequestJson` string from the final command. No credential or
+provider configuration is included. The helper requires the existing
+profile with its original proof. Protect the profile and transcript.
+
+The reader validates the full payer snapshot in one transaction. It requires
+the original BOUND payment, a matching custody record and dispatch intent,
+a quarantine for that grant and no recorded local response for the pair.
+It checks the exact request bytes and the custody checksum bound to the
+payment, network and service URL. Even a changed cost ceiling under the
+same identifier fails. Invalid unrelated rows, missing evidence or an
+uncertain close withhold the observation. There is no fallback to V1.
+
+The V2 result retains the funding revision and ambiguity flag. Correlate
+`selectionDigest` with SHA-256 of the exact private input bytes without LF.
+The result excludes the checkpoint, paths, identifiers and request bytes.
+Keep this digest private. Do not feed the result to a V1 funding comparison.
+The hold applies to the grant. It does not identify which request caused
+it. An intent does not prove dispatch, execution or delivery. Provider
+history remains unqueried, the budget stays unchanged and reconciliation
+is still required. The observation cannot unlock the grant or authorize
+payment, signing or another submission.
+
 ## One read-only V6 snapshot
 
-The fixed native binding uses `readZenonFundingPayerFundingSnapshotV6`. It
+The fixed native binding selects `readZenonFundingPayerFundingSnapshotV6`
+for V1 and `readZenonFundingPayerQuarantinedRequestV6` for V2. It
 validates the selected V6 payer file and reads funding state, headers and the
 checkpoint in one transaction. Opening it does not acquire a writer epoch.
 The output owner matches both headers and the exact canonical checkpoint
@@ -54,7 +96,7 @@ guards enclose the synchronous snapshot and cannot cancel a native call.
 
 ## Historical facts grant no new authority
 
-The result reports `ABSENT` or the recorded local `PREPARED`, `ATTEMPT_FENCED`,
+The V1 result reports `ABSENT` or the recorded local `PREPARED`, `ATTEMPT_FENCED`,
 `OUTCOME_UNKNOWN`, `BOUND`, `PAYMENT_REJECTED` or `PAYMENT_CONFLICT` status.
 `ATTEMPT_FENCED` is not normalized into another persisted record. An absent
 record produces no manufactured stored checkpoint.
