@@ -61,7 +61,7 @@ SUITES = {
     "expired-funding-history": (28, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (132, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
-    "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
+    "signer": (39, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (51, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (65, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
@@ -322,6 +322,8 @@ REQUIRED = {
         "single-original-retains-the-final-compare-and-swap-after-child-entry",
     },
     "signer": {
+        "buyer-existing-budget-retains-the-selected-grant-query-across-unknown",
+        "buyer-existing-budget-requires-the-same-owner-revision-and-file-policy",
         "linux-signer-historical-observation-is-stable-across-different-current-days",
         "linux-signer-both-ledger-probes-read-spent-history-under-a-declared-writer-reservation",
         "linux-signer-stopped-history-refuses-changed-context-or-grant-at-the-same-budget-revision",

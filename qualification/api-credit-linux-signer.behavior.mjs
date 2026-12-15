@@ -5,6 +5,10 @@ import { createHash } from 'node:crypto';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
+import { decodeApiCreditSignerInspectionProfile } from '../src/api-credit-signer-inspection-profile.js';
+import { prepareApiCreditBuyerRecoveryInputs } from '../src/api-credit-prepare-buyer-recovery.js';
+import { decodeApiCreditOriginalGrantQueryProfile, consumeApiCreditOriginalGrantQueryProfile } from '../src/api-credit-original-grant-query-profile.js';
+import { resolveApiCreditStoredGrantQueryOwner } from '../src/api-credit-stored-grant-query-owner.js';
 import { createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
 import { createApiCreditFundingGrantRecoveryRecord } from '../src/api-credit-funding-grant-recovery-record.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
@@ -13,7 +17,7 @@ import { captureOriginalFundingSignerPreparation, captureOriginalFundingSignerPr
   createOriginalFundingSignerContextIntent, completeOriginalFundingSignerContextRecord } from '../src/original-funding-signer-context-custody.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxBudgetDataFixture } from './api-credit-linux-budget.behavior.mjs';
-import { apiCreditBudgetProbeOptions, verifyApiCreditAcceptanceSpending } from './api-credit-linux-budget-contract.mjs';
+import { apiCreditBudgetProbeOptions, captureApiCreditBudgetAcceptanceSelection, verifyApiCreditAcceptanceSpending } from './api-credit-linux-budget-contract.mjs';
 import { captureApiCreditSignerAcceptanceSelection as select, captureApiCreditSignerProbeEnvelope as envelope,
   readApiCreditAcceptanceSignerSpending as read, apiCreditSignerAcceptanceLedgerOptions as ledgerOptions } from './api-credit-linux-signer-contract.mjs';
 
@@ -480,6 +484,91 @@ check('linux-signer-both-ledger-probes-read-spent-history-under-a-declared-write
   } finally {
     files.delete(storageProfile.databasePath);
   }
+});
+
+function existingBudgetInputs(history, minimumRevision) {
+  const signer = copy(history.profile);
+  const file = signer.spendingFile;
+  Object.assign(file.storageProfile.ownerToken, { epoch: 2, minimumRevision });
+  const run = { ...history.b.profile, spendingFile: copy(file) };
+  const [prepare, commit] = history.input.commands.split('\n', 2);
+  const selectInputs = (reader = file) => prepareApiCreditBuyerRecoveryInputs(canonicalJson(run),
+    canonicalJson({ ...signer, spendingFile: reader }),
+    prepare, commit, history.packet.serializedCheckpoint);
+  return { run, file, selectInputs };
+}
+
+check('buyer-existing-budget-retains-the-selected-grant-query-across-unknown', async () => {
+  const history = await fixture();
+  const { spendingInspectionFixture, spendingFileOwner, files } = await import('./original-funding-spending-inspection.fixture.mjs');
+  const { run, file, selectInputs } = existingBudgetInputs(history, 0);
+  const { storageProfile, filePolicy } = file;
+  const { databasePath, policy } = storageProfile;
+  // Existing four-table store just after preparation, before query retention.
+  const rows = { ...spendingRows(history), raw: history.b.reserved, grantRecord: null };
+  const db = spendingInspectionFixture(true, rows);
+  db.advanceEpoch();
+  const writer = db.openWriter(db.database, run.spendingFile.storageProfile);
+  const journal = createOriginalFundingSpendingReservations(policy, writer);
+  let pair, before;
+  try {
+    pair = selectInputs();
+    assert.equal(JSON.stringify(pair), '{}');
+    assert.deepEqual(JSON.parse(pair.grantQueryText).spendingFile, file);
+    assert.deepEqual(JSON.parse(pair.fundingInspectionText).originalPayment, JSON.parse(pair.grantQueryText).originalPayment);
+    assert.equal(writer.retainGrantQuery(rows.paymentId, history.grantQueryProfile), history.grantRecord);
+    journal.observe(rows.paymentId, history.row.originalDigest, 'UNKNOWN', history.row.reservedDay);
+    before = writer.load(policy.accountId);
+  } finally { journal.close(); writer.close(); }
+
+  const next = db.openWriter(db.database, storageProfile);
+  const reopened = createOriginalFundingSpendingReservations(policy, next);
+  try {
+    const { network, asset, recipient, amount, reservedDay } = history.row;
+    const day = reservedDay + 1;
+    const view = reopened.inspect(day);
+    assert.deepEqual([view.dailyExposure, view.totalExposure, view.unresolved], [amount, amount, 1]);
+    assert.throws(() => reopened.reserveSingleOriginal({ network, asset, recipient, amount,
+      paymentId: 'another.original', originalDigest: 'sha256:' + 'e'.repeat(64) }, day), /UNRESOLVED_ORIGINAL/);
+    assert.equal(next.load(policy.accountId), before);
+  } finally { reopened.close(); next.close(); }
+
+  const opens = [];
+  assert.equal(files.has(databasePath), false);
+  const token = decodeApiCreditOriginalGrantQueryProfile(pair.grantQueryText);
+  files.set(databasePath, { opens, port: db.port, device: BigInt(filePolicy.expectedDevice) });
+  try {
+    db.port.writerReserved = true;
+    const recovered = resolveApiCreditStoredGrantQueryOwner(F({
+      profile: consumeApiCreditOriginalGrantQueryProfile(token), requireOpening: history.ports.requireOpening,
+      ports: F({ openFile: F(config => spendingFileOwner.openOriginalFundingSpendingInspectionFileOwner(config, 'GRANT_RECOVERY_V1')) }),
+    }));
+    assert.equal(recovered.profile.queryDigest, JSON.parse(history.grantQueryProfile).query.expectedQueryDigest);
+    assert.deepEqual([opens.length, opens[0].readOnly, db.port.closes], [1, true, 1]);
+    assert.equal(db.port.prepare('SELECT * FROM main.original_spending_state_v1').all()[0].state_json, before);
+    assert.equal(JSON.parse(before).reservations[0].status, 'UNKNOWN');
+  } finally { token.release(); files.delete(databasePath); }
+});
+
+check('buyer-existing-budget-requires-the-same-owner-revision-and-file-policy', async () => {
+  const history = await fixture();
+  const { run, file, selectInputs } = existingBudgetInputs(history, 2);
+  assert.deepEqual(JSON.parse(selectInputs().grantQueryText).spendingFile, run.spendingFile);
+  for (const change of [
+    s => { s.ownerToken.epoch--; }, s => { s.ownerToken.minimumRevision--; },
+    s => { s.ownerToken.minimumRevision++; }, s => { s.ownerToken.ownerId = 'other.owner'; },
+    s => { s.ownerToken.storeId = 'other.store'; }, s => { s.databasePath += '.other.sqlite'; },
+    s => { s.policy.policyId = 'other.policy'; },
+    (_, f) => { f.filePolicy.reservedBytes = String(BigInt(f.filePolicy.reservedBytes) + 1n); },
+  ]) {
+    const reader = copy(file);
+    change(reader.storageProfile, reader);
+    decodeApiCreditSignerInspectionProfile(canonicalJson({ ...history.profile, spendingFile: reader })).release();
+    assert.throws(() => selectInputs(reader), /API_CREDIT_BUYER_RECOVERY_INPUTS_UNAVAILABLE/);
+  }
+  // The clean Linux acceptance selection still requires a new budget.
+  assert.throws(() => captureApiCreditBudgetAcceptanceSelection({ ...history.b.input, runProfile: canonicalJson(run) }),
+    { message: 'API_CREDIT_LINUX_BUDGET_ACCEPTANCE', stage: 'SELECTION_SPENDING' });
 });
 
 export const apiCreditLinuxSignerDataCases = F(checks);

@@ -45,15 +45,14 @@ export function prepareApiCreditBuyerRecoveryInputs(runText, signerText, prepare
     const grantQueryText = prepareApiCreditGrantRecoveryProfile(signerText, fundingInspectionText,
       run.purchaseExpectationJson, originalGrantQueryProfile);
 
-    // Compare the reader's complete opening selection to the original writer.
-    // A different store under the same account policy is not interchangeable.
+    // The profile decoder supplies the initial token for a new store and
+    // preserves the exact owner, epoch and revision floor for an existing one.
+    // Only the reader's open mode is fixed here.
     const { expectedOriginal, spendingFile } = JSON.parse(grantQueryText);
     const writer = captureOriginalFundingSpendingSqliteProfile(run.spendingFile.storageProfile);
-    if (writer.mode !== 'CREATE_NEW' || expectedOriginal.paymentId !== run.spending.paymentId
-        || expectedOriginal.originalDigest !== originalDigest
-        || canonicalJson(spendingFile) !== canonicalJson({ ...run.spendingFile, storageProfile: {
-          version: 1, mode: 'OPEN_EXISTING', databasePath: writer.databasePath, policy: writer.policy,
-          ownerToken: writer.ownerToken } })) refuse();
+    const reader = { ...run.spendingFile, storageProfile: { ...writer, mode: 'OPEN_EXISTING' } };
+    if (expectedOriginal.paymentId !== run.spending.paymentId || expectedOriginal.originalDigest !== originalDigest
+        || canonicalJson(spendingFile) !== canonicalJson(reader)) refuse();
 
     // These contain original payment bytes. Keep them out of ordinary JSON
     // and object spreads. Only explicit property reads select a private frame.
