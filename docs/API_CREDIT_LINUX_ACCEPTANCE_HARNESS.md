@@ -351,7 +351,10 @@ The ledger DATA suite uses Node's async-hooks implementation of async local stor
 so the buyer session encounters runtime metadata on its promises during recovery.
 The close tests enable tracing after reserving the promises. They exercise the
 read and funding close coordinators with memory ports, including a refused
-read close that must leave the store open. No HTTPS or database is opened.
+read close that must leave the store open. A separate case loads the local
+pilot with two in-memory lanes before tracing starts. When only one lane can
+be observed, the pilot must stay pending after that lane settles and refuse
+a second invocation. No loopback demo, HTTPS or database is opened.
 
 The 29 suites run separately so their hooks cannot affect each
 other. Each process can read its test and reporter. The [demo source
@@ -366,7 +369,7 @@ needed for the offline checks.
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
 | [Shared module guard with local Node imports](API_CREDIT_MODULE_ADMISSION.md#evidence-boundary) | 1 | 4 |
-| Funding, read and application close with runtime tracing | 1 | 5 |
+| Funding, read and application close and local pilot quarantine with runtime tracing | 1 | 6 |
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 134 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |

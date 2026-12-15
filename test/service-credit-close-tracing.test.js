@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHook } from 'node:async_hooks';
+import { registerHooks } from 'node:module';
 import { createServiceCreditBoundedCloseCompletion } from '../src/service-credit-bounded-close-completion.js';
 import { selectBoundedJsonRpcReadAdmissionProfile } from '../src/zenon/bounded-json-rpc-read-admission.js';
 import { createDynamicPlasmaJsonRpcReadTransport } from '../src/zenon/dynamic-plasma-json-rpc-read-transport.js';
@@ -30,6 +31,57 @@ async function withTracing(run) {
     hook.disable();
   }
 }
+
+// Load before the first test. The runner itself can enable Promise tracking
+// and mask late attachment to the pilot's reserved wait. No loopback demo runs.
+async function memoryPilot() {
+  const pilot = new URL('../src/service-credit-durable-local-load-pilot.js?memory-lanes', import.meta.url);
+  const lanes = 'data:text/javascript,' + encodeURIComponent(`
+    export let calls = 0;
+    export const sibling = Promise.withResolvers();
+    export function runDurableServiceCreditLoopbackDemo() {
+      calls++;
+      // An existing own constructor prevents the pilot from admitting this lane.
+      if (calls === 1) return Object.defineProperty(Promise.resolve(), 'constructor', { value: Promise });
+      return sibling.promise;
+    }
+  `);
+  let substituted = false;
+  const hooks = registerHooks({
+    resolve(name, context, next) {
+      if (context.parentURL === pilot.href && name !== 'node:util') {
+        assert.equal(name, './service-credit-durable-loopback-demo.js');
+        substituted = true;
+        return { url: lanes, shortCircuit: true };
+      }
+      return next(name, context);
+    },
+  });
+  try {
+    const { runDurableServiceCreditLocalLoadPilot: run } = await import(pilot.href);
+    assert.equal(substituted, true);
+    return { run, lanes: await import(lanes) };
+  } finally {
+    hooks.deregister();
+  }
+}
+
+const pilot = await memoryPilot();
+await test('late tracing preserves pilot quarantine after the observable sibling settles', async () => {
+  const { run, lanes } = pilot;
+  let settled = false;
+  const finish = () => { settled = true; };
+  run().then(finish, finish);
+  assert.equal(lanes.calls, 2);
+  checkReserved(lanes.sibling.promise);
+  await withTracing(async () => {
+    lanes.sibling.reject(new Error('observable lane stopped'));
+    await new Promise(resolve => setImmediate(resolve));
+  });
+  assert.equal(settled, false);
+  await assert.rejects(run(), { code: 'SERVICE_CREDIT_DURABLE_LOCAL_LOAD_PILOT_FAILED' });
+  assert.equal(lanes.calls, 2);
+});
 
 await test('a close started under tracing joins the reserved completion', async () => {
   const close = createServiceCreditBoundedCloseCompletion(1000);

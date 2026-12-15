@@ -294,7 +294,8 @@ function nativePromiseCapability() {
     writable: false,
     value: NATIVE_PROMISE,
   }]);
-  OBJECT_FREEZE(promise);
+  // Tracing may start after the pending wait was reserved at module load.
+  // Node needs to attach its async ID when that promise is first awaited.
   return OBJECT_FREEZE({ promise, resolve, reject });
 }
 
