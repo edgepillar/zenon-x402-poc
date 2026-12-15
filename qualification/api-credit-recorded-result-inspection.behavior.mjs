@@ -7,7 +7,8 @@ import { recordedExecutionBindingDataCases } from './recorded-execution-binding.
 import { recordedResultCommitmentDataCases } from './recorded-result-commitment.behavior.mjs';
 import { resultInspectionFixture as fixture,deferred } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { captureApiCreditRecordedResultInspection as project,captureApiCreditRecordedResultInspectionOutput as output } from '../src/api-credit-recorded-result-inspection.js';
-import { captureServiceCreditRecoveryInspectionResult as redact,captureServiceCreditRecoveryInspectionOutput as redactedOutput } from '../src/service-credit-recovery-inspection-owner.js';
+import { runServiceCreditRecordedHistoryInspectionOwner as inspectHistory,
+ captureServiceCreditRecoveryInspectionResult as redact,captureServiceCreditRecoveryInspectionOutput as redactedOutput } from '../src/service-credit-recovery-inspection-owner.js';
 import { captureApiCreditCliArguments as args } from '../src/api-credit-cli-arguments.js';
 import { consumeApiCreditRecoveryInspectionProfile as consume,releaseApiCreditRecoveryInspectionProfile as release } from '../src/api-credit-recovery-inspection-profile.js';
 
@@ -71,10 +72,71 @@ check('recorded-inspection-unauthorized-backend-never-releases-even-an-existing-
  assert.equal(r.fundingReads,0);
  assert.equal(v.cachedResult,null);assert.equal(v.responseJson,null);assert.equal(v.source,'NONE');powerless(v);
 });
+function fundingBalances(consumedUnits, heldUnits) {
+ return ({ model }) => {
+  const { grants: [grant], offers: [offer] } = model.exportState();
+  const availableUnits = grant.totalUnits - consumedUnits - heldUnits;
+  return F({ revision: 7, offer, grant: F({ ...grant, consumedUnits, heldUnits, availableUnits }) });
+ };
+}
+check('recorded-inspection-withholds-an-unknown-charge-without-enough-held-units', async () => {
+ for (const held of [0, 1]) {
+  const r = await fixture({ backendStatus: 'OUTCOME_UNKNOWN', costUnits: 2, missingResponse: true,
+   readFunding: fundingBalances(2 - held, held) });
+  const before = JSON.stringify(r.model.exportState());
+  await assert.rejects(r.run(), { stage: 'RECORDED_FUNDING' });
+  assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls], [1, 1, 1, 1]);
+  unchanged(r, before);
+ }
+});
+check('recorded-inspection-checks-legacy-charges-even-without-an-execution-or-result', async () => {
+ for (const [state, consumed, held, valid] of [
+  ['SUCCEEDED', 2, 0, true], ['SUCCEEDED', 1, 1, false],
+  ['RESERVED', 0, 2, true], ['RESERVED', 1, 1, false],
+  ['UNRECOGNIZED', 2, 2, false],
+ ]) {
+  const r = await fixture({ backendStatus: 'RECONCILIATION_REQUIRED', costUnits: 2, missingResponse: true,
+   readFunding: fundingBalances(consumed, held),
+   outcome(value) {
+    if (state === 'SUCCEEDED') return value;
+    return F({ ...value, originalRequest: F({ ...value.originalRequest, state, cachedResult: null }) });
+   } });
+  if (valid) {
+   const result = await r.run();
+   assert.equal(result.source, 'NONE');
+   powerless(result);
+  } else await assert.rejects(r.run(), { stage: 'RECORDED_FUNDING' });
+ }
+});
+check('recorded-inspection-sums-selected-reservations-without-counting-omitted-rows', async () => {
+ for (const heldUnits of [2, 4, 6]) {
+  const r = await fixture({
+   requestCount: 3, costUnits: 2, backendStatus: 'RECONCILIATION_REQUIRED',
+   readLocal: (r, key) => r.history.find(row => row.original.requestId === key.requestId),
+   readFunding: fundingBalances(0, heldUnits),
+   outcome(value, r, expected) {
+    const request = r.model.getRequest({ grantId: expected.grantId, requestId: expected.requestId });
+    return F({ ...value, originalRequest: F({ ...request, state: 'RESERVED', cachedResult: null }) });
+   },
+  });
+  const before = JSON.stringify(r.model.exportState());
+  const history = inspectHistory({ profiles: r.profiles().slice(1), ports: r.recordedPorts, requireOpening: r.guard });
+  if (heldUnits < 4) await assert.rejects(history, { stage: 'RECORDED_FUNDING' });
+  else {
+   const results = await history;
+   assert.deepEqual(results.map(v => v.backendStatus), ['RECONCILIATION_REQUIRED', 'RECONCILIATION_REQUIRED']);
+   results.forEach(powerless);
+  }
+  assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls], [2, 2, 1, 1]);
+  unchanged(r, before);
+ }
+});
 const noCacheStatuses = ['OUTCOME_UNKNOWN', 'NOT_INVOKED', 'NOT_RECORDED', 'RECONCILIATION_REQUIRED'];
 check('recorded-inspection-unknown-and-unrecorded-backend-outcomes-return-no-cache-or-new-authority', async () => {
  for (const backendStatus of noCacheStatuses) {
-  const r = await fixture({ backendStatus }), v = await r.run();
+  const held = backendStatus === 'OUTCOME_UNKNOWN' ? 1 : 0;
+  const spent = backendStatus === 'RECONCILIATION_REQUIRED' ? 1 : 0;
+  const r = await fixture({ backendStatus, readFunding: fundingBalances(spent, held) }), v = await r.run();
   assert.equal(v.backendStatus, backendStatus);
   assert.equal(r.fundingReads, 1);
   assert.equal(v.resultAvailable, false);

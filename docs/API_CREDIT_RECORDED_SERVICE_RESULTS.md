@@ -144,13 +144,18 @@ a clean result. If the inspector detects a new inconsistency, it reports
 `PERSISTENCE_UNKNOWN` with `writeAttempted=false`. Opening the writable
 client with a pending dispatch continues to latch grant quarantine.
 
-Single-result and batch inspections check the charge before returning a
-cache hit. For example, a two-unit request can be one of several requests
-that consumed six units. A grant reporting only one consumed unit cannot
-cover it. Available, held and consumed units must also add up to the grant
-total. For `execution-receipt-unit-v1`, the owner checks the request shape,
-one-unit cost and receipt derived from the selected execution ID even
-when the local response is absent.
+Single-result and batch inspections check each request against the grant
+at the observed revision. Successful requests count against consumed units
+even when a legacy or unsupported response cannot be returned. Reserved,
+executing and uncertain requests count against held units. A released
+request or an absent row contributes to neither sum.
+
+For example, if two successful requests cost two units each and the third
+two-unit request has an unknown outcome, the grant must show at least four
+consumed and two held. One held unit is insufficient even if the balances
+add up to the grant total. For `execution-receipt-unit-v1`, the owner checks
+the request shape and one-unit cost, then verifies each returned receipt
+against its execution ID even when the local response is absent.
 
 An inconsistent record can fail inspection entirely. A failed query supplies
 no result. Inspection leaves the grant counters unchanged and grants no
@@ -284,11 +289,11 @@ All reported provider revisions must agree independently. A refusal
 without a provider snapshot does not establish a provider revision. A `CLOSED` or `UNAVAILABLE` reader
 invalidates the whole inspection, including on the last request.
 
-Each cache hit must identify a distinct execution. The grant's available,
+Each supplied execution must have a distinct ID. The grant's available,
 held and consumed units must add up to its total and stay consistent across
-all snapshots. Only cache hits contribute to the observed success charges.
-The sum of the selected charges may be lower than recorded consumption
-when other requests are omitted. It can never exceed that consumption.
+all snapshots. A partial selection can omit other requests. Its committed
+charges and outstanding reservations may each be smaller than the respective
+grant balance but cannot exceed it. The reader never reprices a request.
 For `execution-receipt-unit-v1` the owner also checks the request shape,
 one-unit charge and receipt derived from the execution ID. These checks
 use the private store records before close. The output omits execution

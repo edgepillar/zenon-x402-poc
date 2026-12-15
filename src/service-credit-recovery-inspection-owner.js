@@ -15,7 +15,7 @@ import { encodeOriginalPaymentCheckpoint, restoreOriginalPaymentCheckpoint } fro
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { decodeB64Json } from './x402-wire.js';
-import { assertServiceCreditGrantSnapshot, SERVICE_CREDIT_ACTIVATION_VERSION } from './service-credit-model.js';
+import { assertServiceCreditGrantSnapshot, REQUEST_STATE, SERVICE_CREDIT_ACTIVATION_VERSION } from './service-credit-model.js';
 import {
   ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode, matchesIssuedReceiptRequest,
 } from './service-credit-execution-receipt.js';
@@ -241,12 +241,11 @@ function requireRecordedFunding(snapshot, observed, manifest, payment, first) {
   return first ?? { grant, offer, resourceUrl, target };
 }
 
-// A single result and a history must agree on the charge for each hit,
-// including cache-only observations. A selection can omit other successes,
-// so its cost is a lower bound on consumption.
+// A partial selection can omit both successes and outstanding reservations.
+// Accumulate each lower bound independently, without repricing any request.
 function recordedChargeCheck() {
   const executions = new Set();
-  let balance = null, charged = 0;
+  let balance = null, charged = 0, reserved = 0;
   return (snapshot, observed, result) => {
     const grant = data(snapshot, 'grant'), policy = data(data(snapshot, 'offer'), 'costPolicyId');
     const total = data(grant, 'totalUnits'), consumed = data(grant, 'consumedUnits');
@@ -257,22 +256,34 @@ function recordedChargeCheck() {
     else if (policy !== balance.policy || total !== balance.total || consumed !== balance.consumed
         || held !== balance.held || available !== balance.available) fail('RECORDED_FUNDING');
 
-    // An unresolved request or a miss contributes no observed success.
-    if (!result.resultAvailable) return;
-    const execution = data(data(observed, 'backend'), 'execution'), id = data(execution, 'executionId');
-    const request = data(execution, 'request'), cost = data(request, 'costUnits');
-    if (typeof id !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(id) || executions.has(id)
-        || !Number.isSafeInteger(cost) || cost <= 0 || cost > consumed - charged) fail('RECORDED_FUNDING');
+    const backend = data(observed, 'backend'), request = data(backend, 'originalRequest');
+    if (request === null) return; // No ledger row for this original.
+    const cost = data(request, 'costUnits'), state = data(request, 'state');
+    if (!Number.isSafeInteger(cost) || cost <= 0 || cost > total) fail('RECORDED_FUNDING');
+    if (state === REQUEST_STATE.SUCCEEDED) {
+      // A legacy or unsupported response can still have a committed charge.
+      if (cost > consumed - charged) fail('RECORDED_FUNDING');
+      charged += cost;
+    } else if (state === REQUEST_STATE.RESERVED || state === REQUEST_STATE.EXECUTING
+        || state === REQUEST_STATE.OUTCOME_UNKNOWN) {
+      if (cost > held - reserved) fail('RECORDED_FUNDING');
+      reserved += cost;
+    } else if (state !== REQUEST_STATE.FAILED_RELEASED) fail('RECORDED_FUNDING');
+
+    const execution = data(backend, 'execution');
+    const id = execution === null ? null : data(execution, 'executionId');
+    if (execution !== null) {
+      if (typeof id !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(id) || executions.has(id)) fail('RECORDED_FUNDING');
+      executions.add(id);
+    }
     if (policy === ISSUED_RECEIPT_COST_POLICY) {
       const original = {};
       for (const key of ['modelVersion', 'method', 'routeId', 'canonicalBodyDigest', 'selectedContentType']) {
         original[key] = data(request, key);
       }
       if (cost !== 1 || !matchesIssuedReceiptRequest(original)
-          || result.cachedResult.resultCode !== issuedExecutionReceiptCode(id)) fail('RECORDED_FUNDING');
+          || (result.resultAvailable && result.cachedResult.resultCode !== issuedExecutionReceiptCode(id))) fail('RECORDED_FUNDING');
     }
-    executions.add(id);
-    charged += cost;
   };
 }
 

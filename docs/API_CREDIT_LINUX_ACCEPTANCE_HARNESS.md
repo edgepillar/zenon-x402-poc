@@ -1531,7 +1531,8 @@ The outer deadline still reserves the full delay as well as the funding
 allowance and buyer service pause. Historical reads need no live funding
 window. Handoff refusal does not launch this reader.
 
-For a cache hit, the owner checks the dispatch status against the presence
+For every completed provider lookup, including a request miss, the owner
+checks the dispatch status against the presence
 of a retained intent. When present, it rebuilds that intent from the original
 request, funding revision, selected custody policy and the two encoded headers
 from the independently pinned checkpoint. This check also applies after a
@@ -1646,6 +1647,21 @@ Four charge checks cover repeated execution IDs, a mismatched issued
 receipt, multi-unit costs and inconsistent balances. A partial selection
 can account for fewer units than the grant has consumed. The owner refuses
 the entire selection if a later charge exceeds the recorded consumption.
+
+The [interruption cases](../qualification/api-credit-recorded-funding.behavior.mjs)
+use memory ports for files and transactions. They seed a successful prefix
+and prepare the final request through the store. Reopening the writer and
+running recovery releases a prepared request. After the dispatch fence,
+recovery instead keeps the charge held. A second recovery and exact
+preparation replay leave the recovered envelope unchanged. The reader
+also checks pending requests before recovery and refuses a shortfall in
+held units even when the total balance is conserved.
+
+The issued case starts with 99 recorded successes. After a fenced
+interruption the reader must return all 99 original receipts in order,
+one uncertain outcome and no authority to dispatch. The grant retains
+one held unit and 99 consumed units. This is a same-process fixture.
+It supplies no evidence of process death, physical durability or delivery.
 
 Six additional checks cover selection before opening, order and absence,
 a provider revision change, a later funding mismatch, expiry and uncertain
