@@ -21,11 +21,12 @@ function fixture({ bounded = true, db = originalFundingSpendingDataFixtures.memo
   const counts = { prepares: 0, commits: 0, submits: 0, handoffs: 0, services: 0, childCloses: 0, walletCloses: 0 };
   let clientClosed = false, walletClosed = false, today = 10;
   const h = { original, packet, db, policy, counts, reply: F({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND', transactionHash: tx.hash }),
-    submitGate: null, onSubmit: null, day(value) { today = value; } };
+    readback: F({ phase: 'LOCAL_STORE_READBACK_MATCHED', transactionHash: tx.hash }),
+    commitGate: null, submitGate: null, onSubmit: null, day(value) { today = value; } };
   const client = F({
     prepareOriginalFunding: F(function prepare(input) { counts.prepares++; assert.deepEqual(input, original.input);
       return Promise.resolve(F({ phase: 'AWAITING_INDEPENDENT_PINS', packet })); }),
-    commitOriginalFunding: F(function commit() { counts.commits++; return Promise.resolve(F({ phase: 'LOCAL_STORE_READBACK_MATCHED', transactionHash: tx.hash })); }),
+    commitOriginalFunding: F(function commit() { counts.commits++; return h.commitGate?.promise ?? Promise.resolve(h.readback); }),
     submitOriginalFunding: F(function submit() { counts.submits++; if (h.onSubmit) h.onSubmit(); return h.submitGate?.promise ?? Promise.resolve(h.reply); }),
     handoffToService: F(function handoff() { counts.handoffs++; return Promise.resolve(F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' })); }),
     submitOriginal: F(function service() { counts.services++; return Promise.resolve(undefined); }),
@@ -58,6 +59,65 @@ async function refused(h) {
   assert.equal(h.counts.childCloses, 1); assert.equal(h.counts.walletCloses, 1);
 }
 
+async function heldBeforeSubmit(h, original, commits) {
+  assert.equal(h.root.inspect().held, true);
+  assert.equal(h.root.inspect().fundingBound, false);
+  assert.equal(h.row().status, 'UNKNOWN');
+  assert.equal(h.row().originalDigest, original.originalDigest);
+  assert.equal(h.row().amount, original.amount);
+  const before = h.db.read();
+  await assert.rejects(h.commit(), /UNAVAILABLE/);
+  await assert.rejects(h.submit(), /UNAVAILABLE/);
+  await assert.rejects(h.root.handoffToService(h.request()), /UNAVAILABLE/);
+  await assert.rejects(h.root.submitOriginal(F({ request: 'blocked.1' })), /UNAVAILABLE/);
+  await assert.rejects(h.root.close(), /CLOSE_UNKNOWN/);
+  assert.deepEqual(h.counts, { prepares: 1, commits, submits: 0, handoffs: 0, services: 0, childCloses: 1, walletCloses: 1 });
+  const reopened = journal(h.policy, h.db.backend);
+  assert.equal(reopened.inspect(11).unresolved, 1);
+  assert.equal(reopened.inspect(11).dailyExposure, original.amount);
+  reopened.close();
+  assert.equal(h.db.read(), before);
+}
+check('single-original-submit-requires-a-matched-local-readback', async () => {
+  const h = fixture(); await h.prepare(); const original = h.row();
+  await assert.rejects(h.submit(), /CHILD_UNKNOWN/);
+  await heldBeforeSubmit(h, original, 0);
+});
+check('single-original-readback-cannot-be-committed-twice', async () => {
+  const h = fixture(); await h.prepare(); const original = h.row();
+  assert.equal(await h.commit(), h.readback);
+  await assert.rejects(h.commit(), /CHILD_UNKNOWN/);
+  await heldBeforeSubmit(h, original, 1);
+});
+for (const [kind, change] of [
+  ['foreign-hash', r => F({ ...r, transactionHash: r.transactionHash === 'b'.repeat(64) ? 'c'.repeat(64) : 'b'.repeat(64) })],
+  ['missing-hash', r => F({ phase: r.phase })],
+  ['wrong-phase', r => F({ ...r, phase: 'COMMIT_OUTCOME_UNKNOWN' })],
+]) {
+  check('single-original-readback-refuses-' + kind, async () => {
+    const h = fixture(); await h.prepare(); const original = h.row(), correct = h.readback;
+    h.readback = change(correct);
+    await assert.rejects(h.commit(), /CHILD_UNKNOWN/);
+    h.readback = correct;
+    await heldBeforeSubmit(h, original, 1);
+  });
+}
+check('single-original-readback-never-invokes-the-hash-getter', async () => {
+  const h = fixture(); await h.prepare(); const original = h.row(); let getters = 0;
+  h.readback = F({ phase: h.readback.phase, get transactionHash() { getters++; return h.reply.transactionHash; } });
+  await assert.rejects(h.commit(), /CHILD_UNKNOWN/);
+  await heldBeforeSubmit(h, original, 1);
+  assert.equal(getters, 0);
+});
+check('late-local-readback-after-close-cannot-release-the-original', async () => {
+  const h = fixture(); await h.prepare(); const original = h.row(); h.commitGate = gate();
+  const rejected = assert.rejects(h.commit()), closed = assert.rejects(h.root.close(), /CLOSE_UNKNOWN/);
+  const before = h.db.read();
+  h.commitGate.resolve(h.readback);
+  await rejected; await closed;
+  assert.equal(h.db.read(), before);
+  await heldBeforeSubmit(h, original, 1);
+});
 check('exact-original-bound-keeps-normal-handoff-and-service-available', async () => {
   const h = fixture(); await h.ready(); const before = h.row(), receipt = await h.submit();
   assert.equal(receipt, h.reply); assert.equal(h.root.inspect().fundingBound, true);
