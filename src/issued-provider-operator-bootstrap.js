@@ -150,8 +150,8 @@ function freshHeaderMinimums(authority, funding, selection, limits, layout) {
 
 const ORIGINAL_COUNT = 100;
 
-function requireStateBytes(limit, bytes) {
-  if (bytes <= limit) return;
+function requireStateCapacity(limit, required) {
+  if (required <= limit) return;
   const error = new TypeError('ISSUED_PROVIDER_OPERATOR_BOOTSTRAP');
   Object.defineProperty(error, 'code', { value: 'ISSUED_PROVIDER_STATE_CAPACITY' });
   throw error;
@@ -159,8 +159,10 @@ function requireStateBytes(limit, bytes) {
 
 // Reject impossible limits before authority parsing. Retain the cost of
 // full-width execution clocks and revision for the subsequent funding check.
-function freshReceiptSpace(model, offer, setup, selectedDurationMs, maxStateBytes) {
-  const count = ORIGINAL_COUNT;
+function freshReceiptSpace(model, offer, setup, selectedDurationMs, maxStateBytes, count) {
+  // Each distinct success permanently occupies one request and execution.
+  // The setup already fits maxRequests, so this also bounds count at 10000.
+  requireStateCapacity(setup.capacity, count);
   const request = { ...ISSUED_RECEIPT_REQUEST, grantId: 'grant_' + '0'.repeat(64), requestId: 'a',
     requestDigest: 'sha256:' + '0'.repeat(64), maxCostUnits: 1, costUnits: 1 };
   const row = normalizeExportedRequest({ ...request, offerId: offer.offerId, offerVersion: offer.offerVersion,
@@ -169,10 +171,10 @@ function freshReceiptSpace(model, offer, setup, selectedDurationMs, maxStateByte
   const { execution } = prepareServiceCreditExecution({
     state: executionState, request, policy: setup.policy, selectedDurationMs, wallClockStartMs: 0,
   });
-  // Only 62 distinct request IDs fit in one ASCII byte. Both arrays store
-  // the ID, and both already include their brackets in the empty envelope.
+  // The first byte is alphanumeric. Each later byte can also be . _ : -
+  // All admitted counts fit in three bytes per ID. Both arrays store it.
   const bytes = value => Buffer.byteLength(canonicalJson(value));
-  const separatorsAndIds = count - 1 + (count - 62);
+  const separatorsAndIds = count - 1 + Math.max(0, count - 62) + Math.max(0, count - 62 - 62 * 66);
   const requestBytes = count * (bytes(row) + ISSUED_RECEIPT_GROWTH.request) + separatorsAndIds;
   const executionBytes = count * (bytes(execution) + ISSUED_RECEIPT_GROWTH.PREPARED) + separatorsAndIds;
   const ledgerState = model.exportState();
@@ -182,7 +184,7 @@ function freshReceiptSpace(model, offer, setup, selectedDurationMs, maxStateByte
   // the enclosing record, including all executions.
   const ledger = bytes(ledgerState) + requestBytes;
   const envelopeLimit = bytes(envelope) + requestBytes + executionBytes - 4096;
-  requireStateBytes(maxStateBytes, Math.max(ledger, envelopeLimit));
+  requireStateCapacity(maxStateBytes, Math.max(ledger, envelopeLimit));
   const width = bytes(Number.MAX_SAFE_INTEGER);
   const extraClockBytes = 2 * width - bytes(execution.wallClockStartMs) - bytes(execution.wallClockDeadlineMs);
   return Math.max(ledger, envelopeLimit + count * extraClockBytes + width - bytes(envelope.revision));
@@ -215,9 +217,9 @@ export function requireIssuedProviderOperatorFunding(prepared, authorityProfile,
     verifierVersion: authorityProfile.verifierVersion, authorityRecordDigest: authorityProfile.recordDigest,
     confirmationPolicy: authorityProfile.confirmationPolicy, chainProfile: authorityProfile.chainProfile,
     sourceSettlementId: 'settlement_' + hash, holderId: selection.holderId, evidenceState: 'MOMENTUM_INCLUDED',
-  }, ORIGINAL_COUNT);
+  }, funding.terms.totalUnits);
   // Both limits include the same single grant between existing array brackets.
-  requireStateBytes(serviceStore.maxStateBytes, state.receiptSpace + grantBytes);
+  requireStateCapacity(serviceStore.maxStateBytes, state.receiptSpace + grantBytes);
 }
 
 /** Canonical public configuration; no file, key, clock, native store or user
@@ -252,7 +254,8 @@ export function decodeIssuedProviderOperatorBootstrap(raw){
  if(limits.maxRequestStarts<106||limits.maxConnectionStarts<106)fail();
  const layout=c.applicationMode==='FRESH'?fundingLayout(f.terms.requirement,selection.holderId,f.resourceUrl):null;
  const headerMinimums=layout===null?null:freshHeaderMinimums(u.host,f,selection,limits,layout);
- const receiptSpace=layout!==null&&executionSetup!==null?freshReceiptSpace(model,offer,executionSetup,service.selectedDurationMs,s.maxStateBytes):null;
+ const receiptSpace=layout!==null&&executionSetup!==null
+   ?freshReceiptSpace(model,offer,executionSetup,service.selectedDurationMs,s.maxStateBytes,f.terms.totalUnits):null;
  const bind=fields(transport.bind,['host','port','exclusive']);text(bind.host,255);if(!/^[A-Za-z0-9.:[\]-]+$/.test(bind.host)||bind.exclusive!==true)fail();integer(bind.port,1,65535);if(bind.port!==Number(u.port||443))fail();
  const j=fields(c.journal,['directory','allowedRoot','maxRecords','maxFileBytes']);child(j.directory,j.allowedRoot);integer(j.maxRecords,1,10000);integer(j.maxFileBytes,1024,16777216);
  if(layout!==null&&executionSetup!==null)requireFreshJournalSpace(layout,f.terms.requirement.extra.zenonChain,j.maxFileBytes);

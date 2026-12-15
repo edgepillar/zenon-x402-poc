@@ -141,6 +141,12 @@ async function observerFundingFixture() {
   return { input, purchase, resourceUrl, commands, originalFunding, service, target, selected };
 }
 
+function shortestRequests(service, grantId) {
+  const ids = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  return service.map(({ request }, i) => ({ ...request, grantId, maxCostUnits: 1,
+    requestId: i < ids.length ? ids[i] : 'a' + ids[i - ids.length] }));
+}
+
 check('fixture-grant-prediction-requires-the-exact-original-query-and-space-for-the-workload', async () => {
   const { input, purchase, resourceUrl, originalFunding, service, selected } = await observerFundingFixture();
   const { terms } = purchase;
@@ -172,15 +178,63 @@ check('fixture-grant-prediction-requires-the-exact-original-query-and-space-for-
   // The operator has no request list yet. Only the planner knows these
   // longer IDs. With the shortest originals their limits must coincide.
   assert.equal(admit(), undefined);
-  const ids = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-  const shortest = workload.requests.map((request, i) => ({ ...request, maxCostUnits: 1,
-    requestId: i < ids.length ? ids[i] : 'a' + ids[i - ids.length] }));
   const planned = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, beforeExpiry, originalFunding,
-    { ...workload, requests: shortest });
+    { ...workload, requests: shortestRequests(service, grantId) });
   serviceStore.maxStateBytes = planned.minimumProviderStateBytes;
   assert.equal(admit(), undefined);
   serviceStore.maxStateBytes -= 1;
   assert.throws(admit, { code: 'ISSUED_PROVIDER_STATE_CAPACITY' });
+});
+
+check('fresh-provider-requires-an-execution-slot-for-each-offered-unit', async () => {
+  const input = await fixture();
+  const raw = JSON.parse(input.providerProfile);
+  const decode = () => decodeIssuedProviderOperatorBootstrap(canonicalJson(raw));
+  raw.serviceStore.maxRequests = 101;
+  raw.funding.terms.totalUnits = 101;
+  assert.throws(decode, { code: 'ISSUED_PROVIDER_STATE_CAPACITY' });
+  assert.throws(() => capture({ ...input, providerProfile: canonicalJson(raw) }), { stage: 'PROVIDER_STATE_CAPACITY' });
+  raw.executionSetup.capacity = 101;
+  assert.equal(decode().applicationMode, 'FRESH');
+  raw.serviceStore.maxRequests = raw.executionSetup.capacity = 10000;
+  raw.funding.terms.totalUnits = Number.MAX_SAFE_INTEGER;
+  assert.throws(decode, { code: 'ISSUED_PROVIDER_STATE_CAPACITY' });
+});
+
+check('fresh-provider-sizes-the-last-purchased-receipt-before-tls', async () => {
+  const { input, purchase, resourceUrl, originalFunding, service, selected } = await observerFundingFixture();
+  const raw = JSON.parse(input.providerProfile);
+  const { serviceStore, executionSetup } = raw;
+  serviceStore.maxRequests = executionSetup.capacity = 4155;
+  const now = () => purchase.terms.expiresAt - 2000;
+  const decode = () => decodeIssuedProviderOperatorBootstrap(canonicalJson(raw));
+  const admit = () => requireIssuedProviderOperatorFunding(decode(), selected.authorityProfile, now);
+  const { grantId } = await predictFixtureGrantIdentity(selected, purchase, resourceUrl, now(), originalFunding);
+  const requests = shortestRequests(service, grantId);
+  const measure = async count => (await predictFixtureGrantIdentity(selected, purchase, resourceUrl, now(),
+    originalFunding, { executionSetup, serviceStore, service: raw.service, requests: requests.slice(0, count) }
+  )).minimumProviderStateBytes;
+  // One extra digit in consumedUnits at 99 -> 100. All other counters and
+  // commitments have the same width for the 100th and 101st receipts.
+  const hundred = await measure(100);
+  const extraPair = hundred - await measure(99) - 1;
+  serviceStore.maxStateBytes = hundred;
+  assert.equal(admit(), undefined);
+  raw.funding.terms.totalUnits = 101;
+  assert.throws(admit, { code: 'ISSUED_PROVIDER_STATE_CAPACITY' });
+  function exactFit(units, bytes) {
+    raw.funding.terms.totalUnits = units;
+    serviceStore.maxStateBytes = bytes;
+    assert.equal(admit(), undefined);
+    serviceStore.maxStateBytes -= 1;
+    assert.throws(admit, { code: 'ISSUED_PROVIDER_STATE_CAPACITY' });
+  }
+  exactFit(101, hundred + extraPair);
+  // Four-digit totals widen the activation, grant and consumed balance.
+  // The 4155th ID needs another byte in each of the two arrays.
+  const lastTwoByteId = hundred + 4054 * extraPair + 3;
+  exactFit(4154, lastTwoByteId);
+  exactFit(4155, lastTwoByteId + extraPair + 2);
 });
 
 check('fresh-provider-refuses-impossible-receipt-storage-without-blocking-recovery', async () => {
@@ -190,6 +244,7 @@ check('fresh-provider-refuses-impossible-receipt-storage-without-blocking-recove
   raw.serviceStore.maxStateBytes = 65536;
   assert.throws(decode, { code: 'ISSUED_PROVIDER_STATE_CAPACITY' });
   assert.throws(() => capture({ ...input, providerProfile: canonicalJson(raw) }), { stage: 'PROVIDER_STATE_CAPACITY' });
+  raw.funding.terms.totalUnits = 101;
   raw.journal.maxFileBytes = 1024;
   raw.recovery = { boundRowDigest: 'sha256:' + 'b'.repeat(64), outcomeRecordDigest: 'sha256:' + 'c'.repeat(64) };
   for (const mode of ['RECORDED', 'JOURNAL', 'WITNESSED']) {
@@ -1139,7 +1194,10 @@ check('linux-provider-profile-is-explicit-v3-fresh-and-journal-only',async()=>{
 });
 check('linux-provider-offer-and-funding-terms-must-equal-the-independent-purchase',async()=>{
   await refused('providerProfile',v=>v.offer.providerId='foreign.provider');
-  await refused('providerProfile',v=>v.funding.terms.totalUnits=101);
+  await refused('providerProfile', v => {
+    v.funding.terms.totalUnits = 101;
+    v.serviceStore.maxRequests = v.executionSetup.capacity = 101;
+  });
   await refused('providerProfile',v=>v.funding.selection.capabilityCommitment='sha256:'+'f'.repeat(64));
 });
 check('linux-provider-rejects-a-different-product-or-cost-policy',async()=>{

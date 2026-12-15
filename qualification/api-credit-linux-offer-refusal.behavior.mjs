@@ -781,7 +781,11 @@ async function checkProviderAgreement(compact, provider) {
  assert.equal(captureApiCreditProviderAcceptanceSelection(full).summary.status, 'PREFLIGHT_PASS');
  for (const [stage, change] of [
   ['PROVIDER_PURCHASE', p => { p.offer.providerId = 'alternate.provider'; }],
-  ['PROVIDER_PURCHASE', p => { p.funding.terms.totalUnits++; }],
+  ['PROVIDER_STATE_CAPACITY', p => { p.funding.terms.totalUnits++; }],
+  ['PROVIDER_PURCHASE', p => {
+   p.funding.terms.totalUnits++;
+   p.serviceStore.maxRequests = p.executionSetup.capacity = p.funding.terms.totalUnits;
+  }],
   ['PROVIDER_PURCHASE', p => { p.funding.terms.expiresAt++; }],
   ['PROVIDER_PURCHASE', p => {
    p.transport.bind.port = 4445;
