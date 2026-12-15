@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 65 |
 | Ledger | 60 |
 | Recorded result inspection | 110 |
-| Paired payer and provider history | 98 |
+| Paired payer and provider history | 101 |
 | [Expired funding and buyer reconciliation](EXPIRED_FUNDING_HISTORY.md) | 28 |
 | Buyer response provenance | 108 |
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 139 |
@@ -54,6 +54,10 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal | 29 |
 | Simulated exchange | 109 |
+
+The ledger cases compare 100 distinct receipts and a replay with a stopped
+[provider grant read](API_CREDIT_FUNDING_INSPECTION.md#compare-stopped-receipts-using-a-local-provider-read).
+The lost final reply case preserves the buyer hold. Both use memory ports.
 
 The [buyer expiry checks](../qualification/api-credit-linux-purchase-window.behavior.mjs)
 use a synthetic clock in a separate process. They distinguish 1,000 ms

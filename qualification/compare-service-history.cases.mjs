@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
-import { compareApiCreditIssuedHistory as measured, compareApiCreditServiceHistory as compare, compareApiCreditFundingHistory } from '../src/api-credit-compare-funding-history.js';
+import { compareApiCreditIssuedHistory as measured, compareApiCreditServiceHistory as compare,
+  compareApiCreditFundingHistory, compareApiCreditProviderIssuedHistory as local,
+  compareApiCreditProviderQuarantinedIssuedHistory as held } from '../src/api-credit-compare-funding-history.js';
 import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { purchasedGrantRecoveryData } from './purchased-grant-recovery.fixture.mjs';
@@ -133,11 +135,65 @@ async function measuredCases(full, pass) {
   pass('measured comparison requires bound funding, complete consumption and a single stopped batch');
 }
 
+// Use the same declared history in two different wire formats. The ledger
+// suite separately runs the provider control reader on a stopped ledger.
+function localFrames(input) {
+  const [profile, payer, grant, ...tail] = measuredFrames(input);
+  const command = { version: 1, id: 'local.read', operation: 'READ_ORIGINAL_GRANT', argument: null };
+  const reply = { version: 1, id: command.id, operation: command.operation, outcome: 'RETURNED', result: grant.history };
+  return [profile, payer, command, reply, ...tail];
+}
+
+async function localCases(full, pass) {
+  const text = encode(localFrames(full));
+  const { providerRead, ...result } = local(text);
+  assert.deepEqual(result, measured(encode(measuredFrames(full))));
+  assert.deepEqual(providerRead, { operation: 'READ_ORIGINAL_GRANT', outcomeRecordDigest: 'NOT_REPORTED',
+    processExit: 'NOT_ESTABLISHED', physicalRelease: 'NOT_ESTABLISHED' });
+  assert.ok(Object.isFrozen(providerRead));
+  const one = localFrames(await serviceComparisonFrames(1, { lifecycle: 'REVOKED' }));
+  one[4].requests[0].resultCode = null;
+  const lost = local(encode(one));
+  assert.equal(lost.serviceHistory.observations[0].receiptMatch, 'NOT_SUPPLIED');
+  assert.equal(lost.recordedGrant.storedLifecycle, 'REVOKED');
+  assert.equal(lost.mayDispatchService, false);
+  pass('local provider read matches one or one hundred stopped receipts without granting authority');
+
+  const failure = { name: 'TypeError', message: 'FUNDING_HISTORY_COMPARISON_UNAVAILABLE' };
+  const reject = input => assert.throws(() => local(input), failure);
+  const mismatch = change => {
+    const frames = decode(text);
+    change(...frames.slice(2));
+    reject(encode(frames));
+  };
+  assert.throws(() => held(text), failure);
+  assert.throws(() => measured(text), failure);
+  reject(encode(measuredFrames(full)));
+  reject(text.slice(0, -1));
+  reject(text + '\n');
+  reject(text.replace('"operation":"READ_ORIGINAL_GRANT"', '"operation":"READ_ORIGINAL_GRANT","operation":"READ_ORIGINAL_GRANT"'));
+  mismatch(command => { command.id = 'other'; });
+  mismatch((command, reply) => { command.operation = reply.operation = 'STATUS'; });
+  mismatch((command, reply) => { reply.result = { grantHistory: reply.result, expiredFundingHistory: {} }; });
+  mismatch((command, reply) => { reply.result.originalFunding.offerVersion++; });
+  pass('local issued history requires its own control pair and exact original funding');
+
+  for (const options of [{ status: 'ABSENT' }, { status: 'OUTCOME_UNKNOWN' }, { absent: true },
+    { consumed: 0 }, { consumed: 1, held: 1 }]) {
+    reject(encode(localFrames(await serviceComparisonFrames(2, options))));
+  }
+  mismatch((command, reply, selection, batch) => { selection.requests.reverse(); batch.reverse(); });
+  mismatch((command, reply, selection, batch) => { batch.pop(); });
+  mismatch((command, reply, selection, batch, close, returned) => { returned.result.executionCalls++; });
+  pass('local issued history refuses a stale balance, partial inspection or changed callback order');
+}
+
 export async function compareServiceHistoryCases() {
   const cases = [];
   const pass = id => cases.push({ id, status: 'PASS' });
   const full = await serviceComparisonFrames();
   await measuredCases(full, pass);
+  await localCases(full, pass);
   const report = compare(full);
   const { serviceHistory: history, ...funding } = report;
   assert.deepEqual(funding, compareApiCreditFundingHistory(encode(decode(full).slice(0, 3))));
