@@ -15,6 +15,7 @@ import { encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '
 import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
 import { decodeApiCreditOriginalGrantQueryProfile } from '../src/api-credit-original-grant-query-profile.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
+import { captureOriginalPaymentCheckpoint, encodeOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { captureNonDpOriginalFundingSignerPreparation } from '../src/original-funding-signer-context-custody.js';
 import { apiCreditOperatorDataFixtures, closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { providerHistory, resultInspectionFixture } from './api-credit-recorded-result-inspection.fixture.mjs';
@@ -331,7 +332,158 @@ check('purchased-prepare-rejects-a-hash-that-disagrees-with-the-packet', async (
   }
 });
 
-check('purchased-commit-compares-the-prepared-hash-with-the-restored-original-before-retain', async () => {
+check('purchased-prepare-binds-the-initial-request-and-exact-challenge-before-reply', async () => {
+  for (const nonDp of [false, true]) for (const change of [
+    input => { input.originalRequest.requestId += '.other'; },
+    input => { input.originalRequest.contextId += '.other'; },
+    input => { input.originalRequest.contextBase64 = Buffer.from('other context').toString('base64'); },
+    input => {
+      const header = input.challenge.paymentRequiredHeader;
+      const reordered = Object.fromEntries(Object.entries(JSON.parse(Buffer.from(header, 'base64'))).reverse());
+      input.challenge.paymentRequiredHeader = Buffer.from(JSON.stringify(reordered)).toString('base64');
+      assert.notEqual(input.challenge.paymentRequiredHeader, header);
+    },
+  ]) {
+    let calls = 0;
+    const f = purchasedGrantHandoffFixture({ nonDp, wrapDeclaredApplication: (s, child) => F({ ...child,
+      // Return a valid packet for the fixture's request instead of the caller's.
+      prepareOriginalFunding: F(async () => { calls++; return child.prepareOriginalFunding(s.h.f.input); }),
+    }) });
+    try {
+      const input = copy(f.h.f.input);
+      change(input);
+      const pending = f.root.prepareOriginalFunding(input);
+      // The caller can no longer change which request the reply must match.
+      Object.assign(input, copy(f.h.f.input));
+      await assert.rejects(pending);
+      assert.equal(calls, 1);
+      assert.equal(f.root.inspect().grantQueryRecovery.phase, 'HELD');
+      await assert.rejects(f.commit());
+      await assert.rejects(f.prepare());
+      assert.equal(calls, 1);
+      assert.equal(f.retains + f.reads + f.h.counts.funding + f.queries, 0);
+    } finally { await f.cleanup(); }
+  }
+});
+
+check('purchased-prepare-refuses-another-payer-before-claiming-the-child', async () => {
+  for (const nonDp of [false, true]) {
+    let calls = 0;
+    const f = purchasedGrantHandoffFixture({ nonDp, wrapDeclaredApplication: (_, child) => F({ ...child,
+      prepareOriginalFunding: F(input => { calls++; return child.prepareOriginalFunding(input); }),
+    }) });
+    try {
+      const input = copy(f.h.f.input), read = input.plannerContext.readInput;
+      assert.notEqual(read.payerAddress, read.accepted.payTo);
+      read.payerAddress = read.accepted.payTo;
+      await assert.rejects(f.root.prepareOriginalFunding(input));
+      assert.equal(calls, 0);
+      assert.equal(f.root.inspect().grantQueryRecovery.prepareClaimed, false);
+      await f.prepare();
+      assert.equal(calls, 1);
+      assert.equal(f.retains + f.h.counts.funding, 0);
+    } finally { await f.cleanup(); }
+  }
+});
+
+check('purchased-prepare-checks-the-returned-headers-and-candidate-pins', async () => {
+  for (const change of [
+    p => { p.pair.challenge.paymentRequiredHeader = 'eA=='; },
+    p => { p.pair.paymentSignatureHeader = 'eA=='; },
+    p => { p.expectedPins.digests.context = differentHash(p.expectedPins.digests.context); },
+    p => { p.expectedPins.binding.requestId += '.other'; },
+  ]) {
+    const f = purchasedGrantHandoffFixture({ wrapDeclaredApplication: (_, child) => F({ ...child,
+      prepareOriginalFunding: F(async input => {
+        const result = await child.prepareOriginalFunding(input), packet = copy(result.packet);
+        change(packet);
+        return F({ ...result, packet: frozen(packet) });
+      }),
+    }) });
+    try {
+      await assert.rejects(f.prepare());
+      assert.equal(f.root.inspect().grantQueryRecovery.phase, 'HELD');
+      await assert.rejects(f.commit());
+      assert.equal(f.retains + f.reads + f.h.counts.funding + f.queries, 0);
+    } finally { await f.cleanup(); }
+  }
+});
+
+check('purchased-prepare-refuses-a-repinned-foreign-request-or-payment', async () => {
+  for (const change of [
+    c => { c.binding.origin = 'https://other.invalid'; },
+    c => { c.originalBytes.requestBody = 'eA=='; },
+    c => { c.payment.payload.transaction.hash = differentHash(c.binding.paymentHash); },
+    c => { c.payment.payload.transaction.address = c.payment.accepted.payTo; },
+    c => { c.payment.payload.intentDigest = differentHash(c.payment.payload.intentDigest); },
+    c => { c.payment.resource.url = 'https://other.invalid/funding'; },
+    c => { c.payment.accepted.amount += '0'; },
+  ]) {
+    let valid = false;
+    const f = purchasedGrantHandoffFixture({ wrapDeclaredApplication: (_, child) => F({ ...child,
+      prepareOriginalFunding: F(async input => {
+        const result = await child.prepareOriginalFunding(input);
+        const { binding, originalBytes } = JSON.parse(result.packet.serializedCheckpoint);
+        const payment = JSON.parse(Buffer.from(originalBytes.paymentPayload, 'base64'));
+        change({ binding, originalBytes, payment });
+        originalBytes.paymentPayload = Buffer.from(JSON.stringify(payment)).toString('base64');
+        const pair = F({ ...result.packet.pair, paymentSignatureHeader: originalBytes.paymentPayload });
+        const { checkpoint, pins } = captureOriginalPaymentCheckpoint({ binding, originalBytes });
+        const serializedCheckpoint = encodeOriginalPaymentCheckpoint(checkpoint);
+        valid = true;
+        return F({ ...result, packet: F({ ...result.packet, pair, serializedCheckpoint, expectedPins: pins }) });
+      }),
+    }) });
+    try {
+      await assert.rejects(f.prepare());
+      assert.equal(valid, true);
+      assert.equal(f.root.inspect().grantQueryRecovery.phase, 'HELD');
+      assert.equal(f.retains + f.reads + f.h.counts.funding + f.queries, 0);
+    } finally { await f.cleanup(); }
+  }
+});
+
+check('purchased-prepare-refuses-unstable-pins-without-invoking-accessors', async () => {
+  for (const accessor of [false, true]) {
+    let invoked = 0;
+    const f = purchasedGrantHandoffFixture({ wrapDeclaredApplication: (_, child) => F({ ...child,
+      prepareOriginalFunding: F(async input => {
+        const result = await child.prepareOriginalFunding(input), pins = result.packet.expectedPins;
+        const digests = { ...pins.digests };
+        if (accessor) {
+          Object.defineProperty(digests, 'context', { enumerable: true, get() { invoked++; return pins.digests.context; } });
+          F(digests);
+        }
+        return F({ ...result, packet: F({ ...result.packet, expectedPins: F({ ...pins, digests }) }) });
+      }),
+    }) });
+    try {
+      await assert.rejects(f.prepare());
+      assert.equal(invoked, 0);
+      assert.equal(f.root.inspect().grantQueryRecovery.phase, 'HELD');
+      assert.equal(f.retains + f.reads + f.h.counts.funding + f.queries, 0);
+    } finally { await f.cleanup(); }
+  }
+});
+
+check('purchased-commit-still-requires-independent-pins-after-a-matching-prepare', async () => {
+  const f = purchasedGrantHandoffFixture();
+  try {
+    const input = copy(f.h.f.input), pending = f.root.prepareOriginalFunding(input);
+    input.originalRequest.requestId += '.after';
+    const { packet } = await pending;
+    const expectedPins = copy(packet.expectedPins);
+    expectedPins.binding.paymentHash = differentHash(packet.transactionHash);
+    await assert.rejects(f.root.commitOriginalFunding({ expectedPins, originalGrantQueryProfile: f.d.text }));
+    assert.equal(f.root.inspect().grantQueryRecovery.commitClaimed, false);
+    assert.equal(f.retains + f.reads + f.h.counts.funding + f.queries, 0);
+    await f.commit();
+    assert.equal(f.retains, 1);
+    assert.equal(f.h.counts.funding, 0);
+  } finally { await f.cleanup(); }
+});
+
+check('purchased-prepare-rejects-consistent-hash-fields-that-disagree-with-the-checkpoint', async () => {
   const f = purchasedGrantHandoffFixture({ wrapDeclaredApplication: (_, child) => F({ ...child,
     prepareOriginalFunding: F(async input => {
       const result = await child.prepareOriginalFunding(input), packet = copy(result.packet);
@@ -342,7 +494,7 @@ check('purchased-commit-compares-the-prepared-hash-with-the-restored-original-be
     }),
   }) });
   try {
-    await f.prepare();
+    await assert.rejects(f.prepare());
     await assert.rejects(f.commit());
     const state = f.root.inspect().grantQueryRecovery;
     assert.equal(state.phase, 'HELD');
@@ -537,6 +689,48 @@ async function refusalSelection() {
   return { runProfile: canonicalJson(await loopbackBuyerProfile()), fundingCommands, fundingReplies };
 }
 
+function buyerExchange(f, transcript, limits) {
+  const client = bindSdk105ApiCreditProductLifecycle(f.root, f.r.profile);
+  const input = transcript.slice(0, -1).split('\n');
+  input.push(canonicalJson(command('close', 'close')));
+  const io = { reads: 0, writes: [], closed: false };
+  const channel = F({
+    readCommand: F(async () => input[io.reads++] ?? null),
+    writeResult: F(async line => { io.writes.push(line); }),
+    inspect: F(() => F({ buyerCommandLineChannelVersion: 1, lifecycle: io.closed ? 'CLOSED' : 'OPEN',
+      held: false, reading: false, writing: false })),
+    close: F(async () => { io.closed = true; }),
+  });
+  return { session: createBuyerApiCreditFundingCommandSession({ client, channel, limits }), io };
+}
+
+check('linux-buyer-withholds-the-prepare-reply-for-another-original-context', async () => {
+  const selected = await refusalSelection();
+  const commands = editRows(selected.fundingCommands, 0, c => { c.input.originalRequest.contextId += '.other'; });
+  let calls = 0;
+  const f = purchasedGrantHandoffFixture({ nonDp: true, providerHistory, wrapDeclaredApplication: (s, child) => F({ ...child,
+    prepareOriginalFunding: F(input => {
+      calls++;
+      assert.notEqual(input.originalRequest.contextId, s.h.f.input.originalRequest.contextId);
+      return child.prepareOriginalFunding(s.h.f.input);
+    }),
+  }) });
+  try {
+    const { session, io } = buyerExchange(f, commands, JSON.parse(selected.runProfile).limits);
+    await assert.rejects(session.run(), /command_session_run_unknown/);
+    assert.equal(calls, 1);
+    assert.deepEqual(io, { reads: 1, writes: [], closed: true });
+    const state = session.inspect();
+    assert.equal(state.lifecycle, 'HELD');
+    assert.equal(state.admittedOperations, 1);
+    assert.equal(state.retainedResult, false);
+    // The admitted operation failed. Keep the session's conservative output latch.
+    assert.equal(state.outputOutcomeUnknown, true);
+    assert.equal(state.fundingOutcomeUnknown, false);
+    assert.equal(f.retains + f.reads + f.h.counts.funding + f.queries + f.handoffs, 0);
+  } finally { await f.cleanup(); }
+});
+
 check('linux-handoff-refusal-matches-the-non-dp-buyer-session-and-stops-before-lookup', async () => {
   const selected = await refusalSelection(), original = { ...selected };
   const profile = JSON.parse(selected.runProfile);
@@ -566,20 +760,10 @@ check('linux-handoff-refusal-matches-the-non-dp-buyer-session-and-stops-before-l
   async function run(transcript, refused) {
     const f = purchasedGrantHandoffFixture({ nonDp: true, lookupPolicy, providerHistory });
     try {
-      const client = bindSdk105ApiCreditProductLifecycle(f.root, f.r.profile);
-      let reads = 0, closed = false;
-      const writes = [], input = transcript.slice(0, -1).split('\n');
-      input.push(canonicalJson(command('close', 'close')));
-      const channel = F({
-        readCommand: F(async () => input[reads++] ?? null),
-        writeResult: F(async line => { writes.push(line); }),
-        inspect: F(() => F({ buyerCommandLineChannelVersion: 1, lifecycle: closed ? 'CLOSED' : 'OPEN',
-          held: false, reading: false, writing: false })),
-        close: F(async () => { closed = true; }),
-      });
-      const session = createBuyerApiCreditFundingCommandSession({ client, channel, limits: profile.limits });
+      const { session, io } = buyerExchange(f, transcript, profile.limits);
       if (refused) await assert.rejects(session.run(), /command_session_run_unknown/);
       else await session.run();
+      const { reads, writes, closed } = io;
       const state = session.inspect();
       assert.equal(state.lifecycle, refused ? 'HELD' : 'CLOSED');
       assert.equal(state.outputOutcomeUnknown, false);

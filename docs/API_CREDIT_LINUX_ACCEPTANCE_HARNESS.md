@@ -40,7 +40,7 @@ the target flow. The summary reports the actual platform and runtimes.
 
 | Suite | Minimum passing cases |
 | --- | ---: |
-| Acceptance | 54 |
+| Acceptance | 61 |
 | Ledger | 42 |
 | Recorded result inspection | 102 |
 | Paired payer and provider history | 79 |
@@ -2125,6 +2125,17 @@ Both totals include LF. The longest line across both directions excludes
 LF. The planner checks the original funding identity, transaction hash
 and selected grant together. Funding command IDs must leave the generated
 service, replay and close IDs available.
+
+Before calling the preparer, the purchased-credit buyer compares the payer
+with the selected holder. Before returning candidate pins, it restores
+the proposed checkpoint and checks the funding origin, request and context
+IDs, original body and context bytes, and challenge and payment headers.
+It compares the encoded payment's payer, resource, terms, intent digest
+and transaction hash with the captured input and preparation result.
+These checks do not verify the signature. A mismatch after
+preparation holds the buyer before it can return a candidate, retain a
+grant query or submit funding. The candidate pins check consistency only.
+Commit still needs independently supplied pins.
 
 The prepare, commit and BOUND replies must carry the same
 `transactionHash` as the independently pinned checkpoint. A local
