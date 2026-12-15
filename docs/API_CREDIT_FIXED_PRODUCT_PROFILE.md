@@ -222,10 +222,24 @@ HELD. The service may already have run. This check cannot undo a debit,
 authenticate a provider or prove delivery. The stopped ledger must still
 link the receipt to the execution of that original.
 
-A new recorded-result owner on the same application checks the fixed
-purchase and successful handoff again. It relies on V6 for the first
-revision and response. These in-memory comparisons do not survive a
-process restart.
+### Multiple readers of a live purchase
+
+Binding the same live application again requires the original profile
+object and the same V6 read function. Each reader counts its own calls
+and results. All readers share the purchase limits, observed checksums,
+receipt fingerprints, funding revision, pending operation and close.
+An uncertain outcome holds every reader, including later bindings.
+
+For example, two readers can each return 50 distinct receipts against
+one 100-unit purchase. Even with room for 128 requests and 128 transport
+starts, a third reader cannot submit a new ID. Any of the three can read
+the first response while the owner is open. Every repeat checks the
+current V6 record. Losing a previously observed row stops the application.
+
+This state belongs to one application object in one process. Independent
+applications do not share it, even with identical purchase data. Reopening
+after restart still requires verification against durable records.
+
 The [memory controls](../qualification/recorded-response-provenance.behavior.mjs)
 exercise missing and changed records at the application boundary. They do
 not establish physical persistence or restart behavior.
