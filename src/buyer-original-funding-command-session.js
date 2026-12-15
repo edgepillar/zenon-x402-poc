@@ -1,5 +1,8 @@
 import { Buffer } from 'node:buffer';
+import { performance } from 'node:perf_hooks';
+import { clearTimeout, setTimeout } from 'node:timers';
 import { types as utilTypes } from 'node:util';
+import { MAX_REQUEST_STARTS_PER_WINDOW, REQUEST_START_WINDOW_MS } from './service-credit-http.js';
 import { canonicalJson, sha256Hex } from './canonical.js';
 import { createServiceCreditBoundedCloseCompletion } from './service-credit-bounded-close-completion.js';
 import { isApiCreditHandoffPaymentHashRefusal } from './api-credit-funding-grant-recovery-application.js';
@@ -15,6 +18,7 @@ import {
 const F = Object.freeze, APPLY = Reflect.apply, DESC = Object.getOwnPropertyDescriptor;
 const OWN = Object.hasOwn, PROTO = Object.getPrototypeOf, PROXY = utilTypes.isProxy;
 const NativeURL = URL;
+const now = performance.now.bind(performance);
 
 // A failed result write can leave the buyer with a validated receipt that
 // never reached the caller. Bind its existing private object to the exact
@@ -148,6 +152,8 @@ function createSession(configuration, recovery, apiCredit = false) {
   // request. Keep only digests for this run, bounded by maxCommands.
   const recorded = reserve ? new Map() : null;
   let serviceHistory = null;
+  const serviceCompletions = [];
+  let lastTime = 0, cancelWait = null;
   let inputBytes = 0, outputBytes = 0, checkpointBytes = null, shortIdsLeft = 62;
   let running = null, closing = null, executionDone = true, activeKind = null, held = false;
   let lifecycle = 'OPEN', clientLeg = 'NOT_REQUESTED', channelLeg = 'NOT_REQUESTED';
@@ -189,6 +195,34 @@ function createSession(configuration, recovery, apiCredit = false) {
     const base = replay ? reserve.replayReplyBaseBytes : reserve.submitReplyBaseBytes;
     const frame = base + command.id.length + Buffer.byteLength(grantId) + Buffer.byteLength(requestId);
     return frame - 1 <= limits.maxLineBytes && outputBytes + frame <= limits.maxOutputBytes;
+  }
+  // Each confirmed response follows its provider start. Spacing a new
+  // submission from the oldest of the last 64 completions also covers
+  // windows that straddle a caller's own pause or a slow response.
+  function serviceTime() {
+    // A clock failure must not discard a receipt already obtained.
+    let value;
+    try { value = now(); } catch { value = NaN; }
+    lastTime = Number.isFinite(value) && value >= lastTime ? value : NaN;
+    return lastTime;
+  }
+  async function waitForServiceWindow() {
+    const elapsed = serviceTime() - serviceCompletions[0];
+    if (!Number.isFinite(elapsed)) return false;
+    if (elapsed >= REQUEST_START_WINDOW_MS) return true;
+    const delay = REQUEST_START_WINDOW_MS + 1 - Math.floor(elapsed);
+    try {
+      const alarm = pending();
+      const timer = setTimeout(alarm.resolve, delay);
+      cancelWait = () => { clearTimeout(timer); alarm.resolve(); };
+      if (closing !== null || held) cancelWait();
+      await alarm.promise;
+      return closing === null && !held && serviceTime() - serviceCompletions[0] >= REQUEST_START_WINDOW_MS;
+    } catch {
+      return false;
+    } finally {
+      cancelWait = null;
+    }
   }
   function selectService(command) {
     if (!recorded || (command.operation !== 'submitService' && command.operation !== 'replayService')) return null;
@@ -293,6 +327,7 @@ function createSession(configuration, recovery, apiCredit = false) {
     if (closing !== null) return closing.promise;
     // Revoke admission before monitor, stream, wallet or store callbacks.
     closing = pending(); lifecycle = held ? 'HELD' : 'CLOSING';
+    if (cancelWait) cancelWait();
     if (activeKind === 'EXECUTE' || activeKind === 'WRITE') { outputUnknown = true; hold(); }
     try { observe(completion.start(), () => terminal(true), () => terminal(false)); }
     catch { hold(); terminal(false); }
@@ -360,6 +395,15 @@ function createSession(configuration, recovery, apiCredit = false) {
           // No service entry or history lookup. Preserve the previous reply.
           hold(); break;
         }
+        if (service && !historyOnly) {
+          if (!Number.isFinite(lastTime)) { hold(); break; }
+          if (serviceCompletions.length === MAX_REQUEST_STARTS_PER_WINDOW) {
+            // Still a read. No operation or output is pending during the wait.
+            const ready = await waitForServiceWindow();
+            if (closing !== null || held) break;
+            if (!ready) { hold(); break; }
+          }
+        }
         if (command.operation === 'submitFunding') fundingSubmitted = true;
         ids.add(command.id); commands++;
         if (command.operation === 'close') { activeKind = null; break; }
@@ -383,6 +427,10 @@ function createSession(configuration, recovery, apiCredit = false) {
           : ENCODE(command, result, limits.maxLineBytes);
         if (service) {
           confirmService(service, result);
+          if (data(result, 'newDispatchRequested')) {
+            if (serviceCompletions.length === MAX_REQUEST_STARTS_PER_WINDOW) serviceCompletions.shift();
+            serviceCompletions.push(serviceTime());
+          }
           if (serviceHistory !== null) serviceHistory = extendServiceHistory(serviceHistory, line, resultLine);
         } else if (reserve && command.operation === 'handoff' && !paymentHashRefused) {
           serviceHistory = sha256Hex(canonicalJson(command.input));

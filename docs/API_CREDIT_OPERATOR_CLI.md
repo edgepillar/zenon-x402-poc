@@ -435,6 +435,27 @@ or reading history. It retains the previous reply and its write status.
 Earlier debits stand. Capacity alone cannot guarantee a successful write
 or confirm delivery.
 
+### Sending 100 requests in one operator session
+
+The fixed buyer uses the [provider's limits](../src/service-credit-http.js)
+of 64 starts per 1,000 ms. It keeps the completion times of the last 64
+new dispatches. Before admitting another possible submission it waits
+until the oldest completion is at least one window old. A reply follows
+its provider start, so this also covers variable response times. A caller
+that pauses for 1,050 ms after reply 50 can finish the next 50 without
+another pause from the buyer.
+
+Repeated requests in the session and explicit history reads skip the
+wait. A first submission may still wait before discovering an existing
+record. Such a record consumes no new slot. Closing the session cancels
+a pending wait before command admission. An early alarm or unreliable
+clock stops new submissions and preserves the previous reply. No wait
+extends the grant lifetime or starts a retry.
+
+Pacing is local to one fixed operator. Other clients can still use the
+same provider window. The provider retains its own admission checks.
+Generic command sessions keep their existing timing.
+
 ### Repeating a service request in one operator session
 
 After a fixed operator observes a recorded result for a grant and request
