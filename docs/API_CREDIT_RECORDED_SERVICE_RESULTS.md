@@ -447,8 +447,9 @@ object with a copy to claim an in-process match.
 ### Recover the completed requests after a refusal
 
 An embedded fixed buyer can stop before starting a new submission when
-the purchase expires, all purchased units have receipts or all local
-custody slots are full. A capacity error alone does not prove that a
+the purchase expires, all purchased units have receipts, all local
+custody slots are full or a history miss requires a service start beyond
+the transport limit. A capacity error alone does not prove that a
 submission was skipped. The fixed buyer checks the active grant and
 identifies the specific refused submission before the session stops. After
 `session.run()` rejects, keep the last completed service reply and every

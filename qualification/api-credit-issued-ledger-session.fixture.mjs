@@ -437,7 +437,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
   const { paymentId } = run.spending;
   const { policy } = captureOriginalFundingSpendingSqliteProfile(captureOriginalFundingSpendingFileProfile(run.spendingFile).storageProfile);
   let raw = null, retained = null, historyReads = 0, submissions = 0, queries = 0;
-  let funding, store, owner, lastRead, cut, closed = false;
+  let funding, store, owner, lastRead, cut, closed = false, serviceStarts = 0;
   const backend = F({
     load(account) { assert.equal(account, policy.accountId); return raw; },
     compareAndSwap(account, prior, next) {
@@ -516,6 +516,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
     submitOriginal: F(async ({ grantId, requestId, originalRequestJson, originalBodyBase64, serviceResourceUrl }) => {
       const original = { grantId, requestId, originalRequestJson, originalBodyBase64, serviceResourceUrl };
       await owner.submitOriginal(original, async data => {
+        serviceStarts++;
         const resultCode = await dispatch(JSON.parse(data.originalRequestJson));
         if (loss === 'after-service-commit' && requestId === commands[103].input.requestId) {
           // Save an independent image after provider commit, before the
@@ -528,7 +529,9 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
         return JSON.stringify({ ok: true, resultCode });
       });
     }),
-    inspect: F(() => F({ held: false, lifecycle: closed ? 'CLOSED' : 'OPEN' })),
+    inspect: F(() => F({ held: false, lifecycle: closed ? 'CLOSED' : 'OPEN',
+      service: owner ? F({ lifecycle: closed ? 'CLOSED' : 'OPEN', operationActive: false,
+        native: F({ phase: closed ? 'CLOSED' : 'OPEN', unknown: false, requestStarts: serviceStarts }) }) : null })),
     close: F(async () => {
       if (closed) return;
       try { await owner?.close(); } finally { store?.close(); funding?.close(); }
@@ -625,6 +628,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
     }
     const firstCode = exchange;
     const recorded = product.inspect().recordedServiceResults;
+    assert.equal(serviceStarts, 100);
     assert.deepEqual([recorded.submissionCallbacksEntered, recorded.recordedResults, recorded.replaysReturned], [100, 101, 1]);
     assert.equal(owner.snapshot().counts.dispatchCalls, 100);
     assert.equal(owner.snapshot().counts.callbackCompletions, 100);

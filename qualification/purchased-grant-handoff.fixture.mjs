@@ -17,7 +17,7 @@ export function frozenData(value){if(value&&typeof value==='object'){for(const v
 export function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};}
 export async function flush(){for(let i=0;i<40;i++)await Promise.resolve();}
 export function purchasedGrantHandoffFixture(options={}){
- const r=recordedResultFixture({requestBudget:100,nonDp:options.nonDp,providerHistory:options.providerHistory,
+ const r=recordedResultFixture({requestBudget:options.requestBudget??100,startBudget:options.startBudget,nonDp:options.nonDp,providerHistory:options.providerHistory,
   purchase:options.purchase,executeRequest:options.executeRequest}),h=r.h;
  const lookupPolicy=options.lookupPolicy??F({caBase64:r.selection.configuration.serviceOptions.transportOptions.ca.toString('base64'),
   maxTotalMs:r.selection.configuration.serviceOptions.deadlineMs});
