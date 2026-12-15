@@ -166,6 +166,25 @@ export function captureApiCreditRecordedResultInspection(observed,manifest){
   originalCheckpointPinsMatched:true,localReconciliationRequired:inspectionStatus==='CLIENT_RECONCILIATION_REQUIRED',authority:'NONE',mayStartPayment:false,maySignPayment:false,mayDispatchService:false,
   deliveryConfirmed:false,serviceDelivery:'NOT_ESTABLISHED',currentAuthority:'NOT_ESTABLISHED',sameProcessObservationOnly:true,snapshotAtomicAcrossStores:false}));
 }
+// A committed provider receipt can coexist with grant-wide uncertainty.
+// A distinct version prevents a held observation from entering V1 histories.
+export function captureApiCreditQuarantinedResultOutput(value) {
+  if (arguments.length !== 1) fail();
+  const { selectionDigest, custodyStatus, quarantineScope, fundingRevision, ambiguityLatched, spendingReservation,
+    ...base } = exact(value, [...OUTPUT, 'selectionDigest', 'custodyStatus', 'quarantineScope',
+      'fundingRevision', 'ambiguityLatched', 'spendingReservation']);
+  if (base.recordedResultInspectionVersion !== 2 || typeof selectionDigest !== 'string'
+      || !/^[a-f0-9]{64}$/.test(selectionDigest) || custodyStatus !== 'CUSTODY_OUTCOME_UNKNOWN'
+      || quarantineScope !== 'GRANT' || spendingReservation !== 'UNCHANGED'
+      || !Number.isSafeInteger(fundingRevision) || fundingRevision < 1 || typeof ambiguityLatched !== 'boolean') fail();
+  const result = captureApiCreditRecordedResultInspectionOutput(F({ ...base, recordedResultInspectionVersion: 1 }));
+  if (result.source !== 'BACKEND_CACHE' || result.responseJson !== null || !result.localReconciliationRequired) fail();
+  const out = F({ ...result, recordedResultInspectionVersion: 2, selectionDigest, custodyStatus,
+    quarantineScope, fundingRevision, ambiguityLatched, spendingReservation });
+  if (Buffer.byteLength(JSON.stringify(out)) + 1 > 4096) fail();
+  return out;
+}
+
 /** Closed bounded product output. Legacy redacted inspection rejects this shape. */
 export function captureApiCreditRecordedResultInspectionOutput(value){
  if(arguments.length!==1)fail();const c=exact(value,OUTPUT),key=snapshotOriginalServiceRequestCustodyKey({grantId:c.grantId,requestId:c.requestId});

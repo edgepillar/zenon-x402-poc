@@ -2,14 +2,14 @@ import {
   hasServiceCreditExactOriginalBackendRecoveryReader,
   readServiceCreditExactOriginalBackendRecoveryState,
 } from './service-credit-custodied-backend-recovery-core.js';
-import { captureApiCreditRecordedResultInspection, recoveryInspectionStatusMatchesBackend } from './api-credit-recorded-result-inspection.js';
+import { captureApiCreditQuarantinedResultOutput, captureApiCreditRecordedResultInspection, recoveryInspectionStatusMatchesBackend } from './api-credit-recorded-result-inspection.js';
 import { types } from 'node:util';
 import { performance } from 'node:perf_hooks';
 import { setTimeout } from 'node:timers';
 import { MAX_REQUEST_STARTS_PER_WINDOW, REQUEST_START_WINDOW_MS } from './service-credit-http.js';
 import {
   decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
-  releaseApiCreditRecoveryInspectionProfile, consumeApiCreditRecordedHistoryProfile,
+  releaseApiCreditRecoveryInspectionProfile, consumeApiCreditRecordedHistoryProfile, consumeApiCreditQuarantinedResultProfile,
 } from './api-credit-recovery-inspection-profile.js';
 import { encodeOriginalPaymentCheckpoint, restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
 import { Buffer } from 'node:buffer';
@@ -22,7 +22,7 @@ import {
 import { deriveZenonFundingObserverTarget, deriveZenonFundingSourceSettlementId } from './service-credit-zenon-funding-evidence.js';
 import {
   captureOriginalServiceDispatchIntent,
-  serializeOriginalServiceDispatchIntent,
+  serializeOriginalServiceDispatchIntent, serializeOriginalServiceRequestCustody,
 } from './service-credit-original-request-custody-contract.js';
 
 const F = Object.freeze, DESC = Object.getOwnPropertyDescriptor, OWN = Object.hasOwn, NATIVE_PROMISE = Promise;
@@ -158,6 +158,30 @@ function requireRecordedDispatch(local, manifest, payment) {
   }
 }
 
+// A confirmed store read can report an uncertain grant. Do not turn that
+// record into a clean paired-client close, or use the client's earlier image.
+function heldOriginal(snapshot, item, payment) {
+  const { original, manifest } = item;
+  const funding = data(snapshot, 'funding'), quarantine = data(snapshot, 'quarantine');
+  const revision = data(funding, 'revision'), ambiguity = data(funding, 'ambiguityLatched');
+  if (data(snapshot, 'grantId') !== original.grantId || data(snapshot, 'requestId') !== original.requestId
+      || data(snapshot, 'responseObservation') !== null || data(snapshot, 'dispatchIntent') === null
+      || data(funding, 'status') !== 'BOUND' || !Number.isSafeInteger(revision) || revision < 1 || typeof ambiguity !== 'boolean'
+      || serializeOriginalServiceRequestCustody(data(snapshot, 'original')) !== serializeOriginalServiceRequestCustody(original)
+      || data(quarantine, 'scope') !== 'LOCAL_GRANT_CUSTODY_UNCERTAINTY'
+      || data(quarantine, 'status') !== 'CUSTODY_OUTCOME_UNKNOWN' || data(quarantine, 'grantId') !== original.grantId
+      || data(quarantine, 'challengeDigest') !== payment.challengeDigest || data(quarantine, 'paymentDigest') !== payment.paymentDigest
+      || data(quarantine, 'authority') !== 'NONE') fail('HELD_ORIGINAL');
+  for (const name of ['paymentHash', 'network', 'fundingResourceUrl']) {
+    if (data(funding, name) !== original[name] || data(quarantine, name) !== original[name]) fail('HELD_ORIGINAL');
+  }
+  requireSameFundingRecord(data(quarantine, 'custodyPolicy'), manifest.custodyPolicy);
+  const local = F({ funding, original, dispatchIntent: data(snapshot, 'dispatchIntent'), dispatchStatus: 'POSSIBLY_ATTEMPTED',
+    responseObservation: null, responseStatus: 'NOT_OBSERVED' });
+  requireRecordedDispatch(local, manifest, payment);
+  return local;
+}
+
 // The first provider snapshot establishes a frozen reference for this inspection only.
 // Grant -> activation -> chain profile or confirmation policy is the deepest
 // model record. Compare own data without invoking accessors or serialization.
@@ -285,6 +309,97 @@ function recordedChargeCheck() {
           || (result.resultAvailable && result.cachedResult.resultCode !== issuedExecutionReceiptCode(id))) fail('RECORDED_FUNDING');
     }
   };
+}
+
+/** Single synchronous historical query over stopped stores. The V6 handle
+ * checks its opening witness on every transaction. The backend reader checks
+ * the original proof before lookup. Neither handle owns the other one. */
+export function runServiceCreditQuarantinedResultInspection(profile, ports, requireOpening) {
+  if (arguments.length !== 3 || ACTIVE.size + HELD.size >= 16) fail('INPUT');
+  const p = fields(ports, ['openPayer', 'readCheckpoint', 'readCustody', 'closePayer',
+    'openBackend', 'readExactOriginal', 'readFunding', 'closeBackend']);
+  for (const fn of [...Object.values(p), requireOpening]) {
+    if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail('INPUT');
+  }
+  const item = consumeApiCreditQuarantinedResultProfile(profile);
+  const { manifest, original, authorizationHeader, selectionDigest } = item;
+  const payment = captureRecordedPayment(item);
+  const frame = { payer: null, backend: null, held: new Set(), receipts: [] };
+  function retain(owner, value) {
+    frame.held.add(owner);
+    frame.receipts.push(value);
+  }
+  function guard() {
+    requireServiceCreditRecoveryOpeningReceipt(requireOpening(), 'HELD_QUERY', value => retain('guard', value));
+  }
+  function read(owner, fn, ...args) {
+    guard();
+    const value = fn(...args);
+    if (value === null || value === undefined) fail('HELD_QUERY');
+    // The store can be a class instance. Reject even inherited thenables
+    // without reading a getter or walking an untrusted prototype chain.
+    const proto = typeof value === 'object' && !types.isProxy(value) ? Object.getPrototypeOf(value) : null;
+    if (typeof value !== 'object' || types.isProxy(value) || types.isPromise(value)
+        || DESC(value, 'then') || DESC(Object.prototype, 'then')
+        || (proto && proto !== Object.prototype && (types.isProxy(proto) || DESC(proto, 'then')
+          || Object.getPrototypeOf(proto) !== Object.prototype))) {
+      requireServiceCreditRecoveryOpeningReceipt(value, 'HELD_QUERY', receipt => retain(owner, receipt));
+    }
+    return value;
+  }
+  function localSnapshot() {
+    const checkpoint = read('payer', p.readCheckpoint, frame.payer, manifest.expectedCheckpointPins);
+    if (encodeOriginalPaymentCheckpoint(checkpoint) !== item.serializedCheckpoint) fail('CHECKPOINT');
+    return heldOriginal(read('payer', p.readCustody, frame.payer, manifest.requestKey), item, payment);
+  }
+  function acquire(name, open, seen) {
+    const store = read(name, open, manifest);
+    if (PAYERS.has(store) || BACKENDS.has(store)) fail('HELD_OPEN');
+    seen.add(store);
+    frame[name] = store;
+  }
+  // A pending read can still be borrowing its own handle. The other
+  // independent handle is safe to retire unless a guard itself is opaque.
+  function close(name, stop) {
+    if (frame[name] === null || frame.held.has(name) || frame.held.has('guard')) return;
+    try { requireServiceCreditRecoveryOpeningReceipt(stop(frame[name]), 'HELD_CLOSE', value => retain(name, value)); }
+    catch { frame.held.add(name); }
+  }
+  let result;
+  ACTIVE.add(frame);
+  try {
+    acquire('payer', p.openPayer, PAYERS);
+    const local = localSnapshot();
+    acquire('backend', p.openBackend, BACKENDS);
+    const envelope = F({ method: 'POST', url: '/service-credit/v1/execute', rawHeaders: F(['Authorization', authorizationHeader]) });
+    const backend = read('backend', p.readExactOriginal, frame.backend, envelope, F(JSON.parse(original.originalRequestJson)));
+    if (data(backend, 'status') !== 'CACHED_SUCCESS') fail('HELD_RESULT');
+    const observed = F({ status: 'CLIENT_RECONCILIATION_REQUIRED', local, backend, authority: 'NONE',
+      mayStartPayment: false, maySignPayment: false, mayDispatchService: false,
+      deliveryConfirmed: false, serviceDelivery: 'NOT_ESTABLISHED' });
+    const cached = captureApiCreditRecordedResultInspection(observed, manifest);
+    const snapshot = read('backend', p.readFunding, frame.backend, original.grantId, payment.paymentHash);
+    requireRecordedFunding(snapshot, observed, manifest, payment);
+    recordedChargeCheck()(snapshot, observed, cached);
+    const after = localSnapshot();
+    if (local.funding.revision !== after.funding.revision || local.funding.ambiguityLatched !== after.funding.ambiguityLatched) {
+      fail('HELD_ORIGINAL');
+    }
+    result = captureApiCreditQuarantinedResultOutput(F({ ...cached, recordedResultInspectionVersion: 2,
+      selectionDigest, custodyStatus: 'CUSTODY_OUTCOME_UNKNOWN', quarantineScope: 'GRANT',
+      fundingRevision: local.funding.revision, ambiguityLatched: local.funding.ambiguityLatched, spendingReservation: 'UNCHANGED' }));
+  } catch { fail('HELD_QUERY'); }
+  finally {
+    close('backend', p.closeBackend);
+    close('payer', p.closePayer);
+    try { if (result && !frame.held.size) guard(); }
+    finally {
+      ACTIVE.delete(frame);
+      if (frame.held.size) HELD.add(frame);
+    }
+  }
+  if (frame.held.size) fail('HELD_CLOSE');
+  return result;
 }
 
 /** Fixed native ports own the real existing stores. DATA controls declare

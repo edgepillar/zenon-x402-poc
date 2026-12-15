@@ -13,8 +13,9 @@ import {
   requireServiceCreditRecoveryOpeningReceipt,
   runServiceCreditRecoveryInspectionOwner,
   runServiceCreditRecordedResultInspectionOwner,
+  runServiceCreditQuarantinedResultInspection,
 } from './service-credit-recovery-inspection-owner.js';
-import { consumeApiCreditRecoveryInspectionProfile, releaseApiCreditRecoveryInspectionProfile } from './api-credit-recovery-inspection-profile.js';
+import { consumeApiCreditRecoveryInspectionProfile, isApiCreditQuarantinedResultProfile, releaseApiCreditRecoveryInspectionProfile } from './api-credit-recovery-inspection-profile.js';
 
 const FREEZE = Object.freeze, KEYS = Reflect.ownKeys, DESC = Object.getOwnPropertyDescriptor;
 const OWN = Object.hasOwn, PROTO = Object.getPrototypeOf, APPLY = Reflect.apply;
@@ -86,7 +87,13 @@ export async function inspectServiceCreditCapturedOriginal(profile, requireOpeni
 }
 /** Explicit product-only cache output; the legacy redacted mode is unchanged. */
 export async function inspectServiceCreditCapturedRecordedResult(profile, requireOpening) {
-  if (arguments.length !== 2) fail(); return inspectCapturedProfile(profile, requireOpening, true);
+  if (arguments.length !== 2) fail();
+  if (!isApiCreditQuarantinedResultProfile(profile)) return inspectCapturedProfile(profile, requireOpening, true);
+  try {
+    if (typeof requireOpening !== 'function' || IS_PROXY(requireOpening) || !Object.isFrozen(requireOpening)) fail();
+    const ports = await loadHeldResultPorts(requireOpening);
+    return runServiceCreditQuarantinedResultInspection(profile, ports, requireOpening);
+  } finally { profile.release(); }
 }
 async function inspectCapturedProfile(profile, requireOpening, recorded) {
   try {
@@ -109,6 +116,37 @@ export async function inspectServiceCreditRecordedHistory(profiles, requireOpeni
 async function inspectCaptured(manifest, proof, serializedCheckpoint, requireOpening, recorded = false) {
   const ports = await loadInspectionPorts(requireOpening, recorded);
   return (recorded ? runServiceCreditRecordedResultInspectionOwner : runServiceCreditRecoveryInspectionOwner)({ manifest, authorizationHeader: proof, serializedCheckpoint, ports, requireOpening });
+}
+
+// No writer, service submission or paired-client close on the held path.
+// Both readers own only stopped, existing databases. The proof reader borrows
+// the backend for one synchronous exact query and is retired before return.
+async function loadHeldResultPorts(requireOpening) {
+  const { openBackend, readFunding, closeBackend } = await loadInspectionPorts(requireOpening, true);
+  requireServiceCreditRecoveryOpeningReceipt(requireOpening(), 'MODULES');
+  const { openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly: open,
+    ZenonFundingPayerRecoverySqliteStore } = await import('./service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
+  requireServiceCreditRecoveryOpeningReceipt(requireOpening(), 'MODULES');
+  const { createServiceCreditRecordedHttpOutcomeReader } = await import('./service-credit-backend-original-outcome-reader.js');
+  const { getOriginalPaymentCheckpoint, loadWithOriginalRecoverySnapshotV6, close, inspectFundingOriginalLifecycle } =
+    ZenonFundingPayerRecoverySqliteStore.prototype;
+  return FREEZE({
+    openBackend, readFunding, closeBackend,
+    openPayer: FREEZE(c => open({ databasePath: c.payerDatabasePath, allowedRoot: c.allowedRoot,
+      resourceUrl: c.fundingResourceUrl, custodyPolicy: c.custodyPolicy })),
+    readCheckpoint: FREEZE((store, pins) => APPLY(getOriginalPaymentCheckpoint, store, [pins])),
+    readCustody: FREEZE((store, key) => APPLY(loadWithOriginalRecoverySnapshotV6, store, [key]).snapshot),
+    closePayer: FREEZE(store => {
+      if (APPLY(close, store, []) !== undefined) fail('PAYER_CLOSE');
+      const state = APPLY(inspectFundingOriginalLifecycle, store, []);
+      if (state.closed !== true || state.active !== false || state.databaseOpen !== false || state.quarantined !== false) fail('PAYER_CLOSE');
+    }),
+    readExactOriginal: FREEZE((store, envelope, request) => {
+      const reader = createServiceCreditRecordedHttpOutcomeReader({ store, admittedGrantId: request.grantId });
+      try { return reader.readExactOriginal(envelope, request); }
+      finally { if (reader.close().status !== 'CLOSED') fail('BACKEND_CLOSE'); }
+    }),
+  });
 }
 
 async function loadInspectionPorts(requireOpening, recorded) {

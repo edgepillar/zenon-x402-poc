@@ -593,6 +593,11 @@ check('a quarantined grant identifies only its exact unanswered original without
   const { inspectQuarantinedOriginal } = await import('./api-credit-service-loss.fixture.mjs');
   await inspectQuarantinedOriginal(payer, input.recoveryProfile);
 });
+check('a stopped buyer matches the held last original to its provider receipt with no new service call', async () => {
+  const result = await freshLedger('after-service-commit');
+  const { inspectHeldProviderReceipt } = await import('./api-credit-service-loss.fixture.mjs');
+  await inspectHeldProviderReceipt(result);
+});
 for (const loss of ['submit-write', 'replay-write', 'repeat-write']) {
   check('service recovery matches the retained result after ' + loss + ' interruption', async () => {
     const result = await freshLedger(loss);

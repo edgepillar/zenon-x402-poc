@@ -77,7 +77,7 @@ acceptance.
 
 ## Original-only recorded-result query candidate
 
-The explicit `--recorded-result-fd` operator mode connects an existing V6
+The version 1 `--recorded-result-fd` input connects an existing V6
 no-dispatch query to a separate bounded product output. It preserves the
 original checkpoint/proof, same-connection before/after checks and ordered
 payer/backend close. The legacy inspection grammar still rejects payloads.
@@ -166,6 +166,48 @@ Use the [offline service comparison](API_CREDIT_FUNDING_INSPECTION.md#compare-se
 to review up to 100 selected inspections with the original purchase and
 grant balances. Retain the request order separately. The summary omits
 identifiers, response bodies and result codes.
+
+### Recover a provider receipt under grant quarantine
+
+A buyer can persist a grant hold after the provider commits the last
+service request and the callback loses its reply. Keep both writers
+stopped. The ordinary paired reader still refuses a clean close in this
+state. The proof-free funding inspection can identify local custody but
+cannot establish a provider result.
+
+For one unresolved original, use the first private recovery profile, the
+complete issued command lines and the completed reply lines in order.
+The helper requires a missing last reply only. An earlier gap, a replay
+command or an incomplete line invalidates the selection.
+
+```js
+import { prepareApiCreditQuarantinedResultInspection } from './src/api-credit-prepare-service-recovery.js';
+
+const { recordedResultText } = prepareApiCreditQuarantinedResultInspection(
+  firstProfileText, issuedText, completedText
+);
+```
+
+Pass this private text as one LF-terminated line to `--recorded-result-fd`.
+Do not log it. It carries `recoveryInspectionVersion=2`, the exact
+`originalRequestJson` and the unanswered request's retained authorization
+header. The ordinary inspection and history modes reject this input.
+
+The V2 reader checks the original payment checkpoint, grant quarantine,
+request bytes, dispatch intent and missing response on the same payer
+handle before and after provider inspection. The provider reader verifies
+the original proof and request binding before lookup. Only a matching
+`CACHED_SUCCESS` with consistent funding, execution and charge records
+can produce a result. A mismatch or an uncertain close withholds output.
+The two stores do not form an atomic snapshot.
+
+The private output includes `recordedResultInspectionVersion=2` and
+`selectionDigest` (SHA-256 of the canonical input without the final LF).
+Read `cachedResult` as a provider receipt. The buyer still reports
+`CLIENT_RECONCILIATION_REQUIRED`, `responseJson=null` and
+`CUSTODY_OUTCOME_UNKNOWN`. No delivery is confirmed, no reservation is
+released and no retry is authorized. This selection does not identify
+the cause of the grant hold.
 
 ### Inspect several originals for one grant
 

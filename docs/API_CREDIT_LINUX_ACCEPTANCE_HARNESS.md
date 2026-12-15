@@ -41,7 +41,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Suite | Minimum passing cases |
 | --- | ---: |
 | Acceptance | 61 |
-| Ledger | 51 |
+| Ledger | 52 |
 | Recorded result inspection | 109 |
 | Paired payer and provider history | 87 |
 | [Expired funding history](EXPIRED_FUNDING_HISTORY.md) | 20 |
@@ -115,6 +115,11 @@ distinguishes two states of that same exchange.
   cost ceiling, unrelated corruption, the earlier unquarantined image
   and an uncertain close. The coordinator withholds mismatched output.
   This check cannot determine which request caused the grant hold.
+  A separate recorded-result V2 case reads the same held buyer image
+  after 99 replies and matches the unanswered original to the provider's
+  100th cached receipt. It uses memory stores and a declared proof check.
+  It exercises no native database, cryptographic verifier or transport and
+  leaves the buyer's hold and delivery uncertainty intact.
 
 The [selection helper](API_CREDIT_RECORDED_SERVICE_RESULTS.md#inspect-several-originals-for-one-grant)
 uses only the issued originals and complete replies. The fixture declares
