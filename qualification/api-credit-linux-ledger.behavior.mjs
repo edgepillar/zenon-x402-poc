@@ -180,54 +180,6 @@ async function checkStoppedLookups(r, provider, execution) {
   assert.equal(trace.includes('BEGIN IMMEDIATE'), false);
 }
 
-// Use the V6 creation, funding and service owners in sequence. All file
-// and database calls stay on the memory fixture. The checkpoint is DATA.
-async function runPayer(commands, selection, dispatch) {
-  const { payerRecoveryFixture } = await import('./payer-recovery.fixture.mjs');
-  const { createServiceCreditCustodiedRequestOwnerV6 } = await import('../src/service-credit-custodied-request-owner.js');
-  const { create, writer, readFundingAndHistory, trace } = await payerRecoveryFixture(selection, { initialize: false });
-  const empty = create(selection);
-  try { assert.equal(empty.load(), null); } finally { empty.close(); }
-
-  const { serializedCheckpoint, expectedPins } = commands[3].input.originalPayment;
-  const { paymentPayload: paymentSignatureHeader } = JSON.parse(serializedCheckpoint).originalBytes;
-  const funding = writer(selection);
-  try {
-    assert.equal(funding.load(), null);
-    const prepared = funding.prepareWithOriginalPaymentCheckpoint({
-      pair: { challenge: commands[0].input.challenge, paymentSignatureHeader }, serializedCheckpoint, expectedPins,
-    });
-    assert.equal(prepared.status, 'PREPARED');
-    assert.equal(funding.fenceAttempt('PREPARED').status, 'ATTEMPT_FENCED');
-    const bound = funding.finishAttempt('BOUND');
-    assert.equal(bound.revision, 3);
-    assert.equal(bound.ambiguityLatched, false);
-  } finally { funding.close(); }
-
-  const store = writer(selection);
-  try {
-    const owner = createServiceCreditCustodiedRequestOwnerV6({
-      store, fundingResourceUrl: selection.resourceUrl, custodyPolicy: selection.custodyPolicy,
-      selectedGrantId: commands[3].input.selectedGrantId,
-    });
-    try {
-      for (const { input } of commands.slice(4, 104)) {
-        const { grantId, requestId, originalRequestJson, originalBodyBase64, serviceResourceUrl } = input;
-        await owner.submitOriginal({ grantId, requestId, originalRequestJson, originalBodyBase64, serviceResourceUrl },
-          async original => JSON.stringify({ ok: true, resultCode: await dispatch(JSON.parse(original.originalRequestJson)) }));
-      }
-      const { grantId, requestId } = commands[104].input;
-      const original = owner.readOriginalRecoveryState({ grantId, requestId });
-      assert.equal(original.original.originalRequestJson, commands[4].input.originalRequestJson);
-      assert.equal(owner.snapshot().counts.dispatchCalls, 100);
-      assert.equal(owner.snapshot().counts.callbackCompletions, 100);
-      assert.equal(trace.filter(step => typeof step === 'string' && step.startsWith('insert ')).length, 300);
-      return { firstCode: original.responseObservation.resultCode, read: F(readFundingAndHistory), trace,
-        reopenWriter: () => writer(selection).close() };
-    } finally { await owner.close(); }
-  } finally { store.close(); }
-}
-
 // Drive the store's actual write path on declared memory ports. Start at
 // the empty row, before the offer or execution generation exists.
 async function freshLedger() {
@@ -235,7 +187,9 @@ async function freshLedger() {
     await import('./service-credit-ledger-memory.fixture.mjs');
   // Import the owner only after the store has been bound to memory ports.
   const { createDurableServiceCreditExecutionOwner } = await import('../src/service-credit-durable-execution-owner.js');
-  const { input: selection } = await createApiCreditLinuxProviderDataFixture();
+  const { runIssuedLedgerSession } = await import('./api-credit-issued-ledger-session.fixture.mjs');
+  const fixture = await createApiCreditLinuxProviderDataFixture();
+  const { input: selection } = fixture;
   const { runProfile, commands, runReplies, recoveryProfile, recoveryReply } = selection;
   const input = { runProfile, commands, runReplies, recoveryProfile, recoveryReply };
   const bootstrap = decodeIssuedProviderOperatorBootstrap(selection.providerProfile);
@@ -295,13 +249,30 @@ async function freshLedger() {
       const text = canonicalJson(initial[key]);
       assert.deepEqual(pins[key], { bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
     }
-    const bound = bindGrant(input, activation => store.activateGrantFromTrustedRecord(activation));
-    const payerOptions = JSON.parse(input.runProfile).configuration.storeOptions;
+    // Select the expected grant for the command stream independently. The
+    // actual ledger must remain at revision two until the funding attempt.
+    let trusted;
+    const bound = bindGrant(input, activation => {
+      trusted = activation;
+      const model = new InMemoryServiceCreditModel({ now: serviceStore.now, deriveCost: serviceStore.deriveCost });
+      model.registerOffer(offer);
+      return model.activateGrantFromTrustedRecord(activation);
+    });
+    function activate() {
+      assert.equal(writes.length, 2);
+      const grant = store.activateGrantFromTrustedRecord(trusted);
+      assert.equal(store.getDurableLedgerSnapshot().ledger.revision, 3);
+      assert.deepEqual(writes, ['registerOffer', 'initializeDurableExecution', 'activateGrantFromTrustedRecord']);
+      return grant;
+    }
+    function lookup(original) {
+      const result = store.readOriginalFundingGrant(original);
+      assert.equal(writes.length, 3);
+      sample(0);
+      return result;
+    }
     let payer;
     const { expectedExecution } = ledgerProbe({ version: 1, maximumOpenMs: 8000, selection: { ...selection, ...input } });
-    assert.equal(store.getDurableLedgerSnapshot().ledger.revision, 3);
-    assert.deepEqual(writes, ['registerOffer', 'initializeDurableExecution', 'activateGrantFromTrustedRecord']);
-    sample(0);
     const codes = new Map();
     let calls = 0;
     const runner = createDurableServiceCreditExecutionOwner({
@@ -309,7 +280,7 @@ async function freshLedger() {
       deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
     });
     try {
-      payer = await runPayer(bound.commands, payerOptions, async request => {
+      async function dispatch(request) {
         const start = writes.length;
         const result = await runner.run({ request, selectedDurationMs });
         assert.equal(result.status, 'SUCCEEDED');
@@ -317,7 +288,8 @@ async function freshLedger() {
         codes.set(request.requestId, result.cachedResult.resultCode);
         if ([1, 10, 25, 50, 75, 100].includes(codes.size)) sample(codes.size);
         return result.cachedResult.resultCode;
-      });
+      }
+      payer = await runIssuedLedgerSession({ fixture, input, ...bound, activate, lookup, dispatch, codes });
       const request = JSON.parse(bound.commands[104].input.originalRequestJson);
       const replay = await runner.run({ request, selectedDurationMs });
       assert.equal(replay.status, 'CACHED_SUCCESS');

@@ -116,5 +116,5 @@ export async function createApiCreditLinuxProviderDataFixture(){
     ['BUDGET_SELECTION',()=>captureApiCreditBudgetAcceptanceSelection({...base,ledgerProfile:input.ledgerProfile})],
     ['SIGNER_SELECTION',()=>captureApiCreditSignerAcceptanceSelection({...base,ledgerProfile:input.ledgerProfile,signerProfile:input.signerProfile})],
   ]){try{check();}catch(e){const error=new TypeError('LINUX_PROVIDER_DATA_FIXTURE');Object.defineProperty(error,'stage',{value:layer+(typeof e?.stage==='string'?':'+e.stage:'')});throw error;}}
-  return {input,provider,run,signer,ledger,journal,activation,packet:d.packet};
+  return {input,provider,run,signer,ledger,journal,activation,packet:d.packet,signerRecord:d.signer};
 }
