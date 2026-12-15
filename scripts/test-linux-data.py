@@ -66,7 +66,7 @@ SUITES = {
     "signer": (39, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (57, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
-    "operator-channel": (67, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
+    "operator-channel": (73, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (23, "G1_BUYER_PURCHASE_WINDOW_DATA"),
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
@@ -147,6 +147,12 @@ REQUIRED = {
         )),
     },
     "operator-channel": {
+        "operator-commit-room-exact-prefix-retains-once-and-submits",
+        "operator-commit-room-short-input-keeps-the-prepare-reply",
+        "operator-commit-room-short-output-keeps-the-prepare-reply",
+        "operator-commit-room-inspection-consumes-a-required-command",
+        "operator-commit-room-counts-inspection-replies-with-spare-commands",
+        "operator-commit-room-spare-capacity-admits-after-inspection",
         "operator-window-paces-100-submissions-without-delaying-history",
         "operator-window-counts-elapsed-time-from-each-recorded-result",
         "operator-window-does-not-double-wait-after-the-50th-reply",
