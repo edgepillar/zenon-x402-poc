@@ -32,6 +32,7 @@ import { captureLinuxFixtureProofInputs, predictFixtureGrantIdentity,
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { issuedProviderCliDataFixture } from './issued-provider-cli.behavior.mjs';
+import { issuedProviderDataFixture, issuedProviderFundingRequest, issuedProviderFlush } from './issued-grant-provider.behavior.mjs';
 import { createBuyerCommandLineChannel } from '../src/buyer-command-line-channel.js';
 import { captureIssuedExpiredFundingResult } from '../src/issued-expired-funding-receipt.js';
 import { createIssuedProviderOperatorControl, measureIssuedProviderControlReplies, decodeIssuedProviderControlCommand,
@@ -414,6 +415,7 @@ async function runActivation(id, limits, prefix = []) {
     observerFileName: 'funding-observer-' + hash + '.sqlite', recordKey: 'sha256:' + hash } };
   let calls = 0;
   const result = await runControlStream([...prefix, command], limits, {
+    resumeOriginalSettlement: F(async () => F({ phase: 'PENDING', authority: 'NONE' })),
     activateOriginalCommittedFunding: F(async () => { calls++; return late; }),
   });
   return { ...result, calls };
@@ -549,9 +551,76 @@ check('provider-control-declines-long-activation-before-entry-one-byte-short', a
   }
 });
 
+check('provider-resume-reserves-the-longest-reply-before-observing-the-original', async () => {
+  const statuses = Array.from({ length: 8 }, (_, i) => ({ version: 1, id: 's' + i, operation: 'STATUS', argument: null }));
+  const view = { phase: 'OPEN', held: false, released: false, activeOperations: 0 };
+  const before = startLine + statuses.map(c => reply(c.id, c.operation, view)).join('');
+  const resume = { version: 1, id: 'r'.repeat(128), operation: 'RESUME', argument: null };
+  const frame = phase => reply(resume.id, 'RESUME', { phase, authority: 'NONE' });
+  const maximum = Buffer.byteLength(before + frame('EXHAUSTED'));
+  for (const short of [false, true]) {
+    const { s, send } = await issuedProviderDataFixture({ pending: true });
+    try {
+      send(issuedProviderFundingRequest(true));
+      await issuedProviderFlush();
+      assert.equal(s.root.snapshot().binding.officialPhase, 'PENDING');
+      const limits = { ...minimumControl('a'), maxCommands: statuses.length + 1, maxOutputBytes: maximum - Number(short) };
+      const { outcome, wire } = await runControlStream([...statuses, resume], limits, {
+        resumeOriginalSettlement: s.root.resumeOriginalSettlement,
+      });
+      const state = s.root.snapshot();
+      assert.equal(state.pendingObservations, short ? 0 : 1);
+      assert.equal(state.binding.officialPhase, short ? 'PENDING' : 'SETTLED');
+      assert.deepEqual([s.paid, s.serviceCreates, s.model.exportState().grants.length], [1, 0, 0]);
+      assert.equal(outcome.status, short ? 'INPUT_REFUSED' : 'CLOSED');
+      assert.equal(outcome.commands, statuses.length + Number(!short));
+      assert.equal(wire, short ? before : before + frame('SETTLED'));
+    } finally { await s.root.close(); }
+  }
+});
+
+check('provider-resume-charges-actual-pending-bytes-and-fits-exhaustion-exactly', async () => {
+  const commands = Array.from({ length: 12 }, (_, i) => ({ version: 1, id: 'r' + i, operation: 'RESUME', argument: null }));
+  const results = commands.map((_, i) => F({ phase: i === commands.length - 1 ? 'EXHAUSTED' : 'PENDING', authority: 'NONE' }));
+  const frames = commands.map((c, i) => reply(c.id, c.operation, results[i]));
+  const maximum = Buffer.byteLength(startLine + frames.join(''));
+  for (const short of [false, true]) {
+    let observations = 0;
+    const limits = { ...minimumControl('a'), maxCommands: commands.length, maxOutputBytes: maximum - Number(short) };
+    const { outcome, wire } = await runControlStream(commands, limits, {
+      resumeOriginalSettlement: F(async () => results[observations++]),
+    });
+    assert.equal(observations, commands.length - Number(short));
+    assert.equal(outcome.commands, observations);
+    assert.equal(outcome.status, short ? 'INPUT_REFUSED' : 'CLOSED');
+    assert.equal(wire, startLine + frames.slice(0, observations).join(''));
+  }
+});
+
+check('provider-resume-preserves-unknown-close-and-write-outcomes', async () => {
+  const id = 'r'.repeat(128);
+  const input = [canonicalJson({ version: 1, id, operation: 'RESUME', argument: null })];
+  const bytes = Buffer.byteLength(startLine + reply(id, 'RESUME', { phase: 'EXHAUSTED', authority: 'NONE' }));
+  for (const short of [false, true]) {
+    const { s, ports } = issuedProviderCliDataFixture({
+      input,
+      operation: async () => F({ phase: 'PENDING', authority: 'NONE' }),
+      write: async state => { if (state.writes.length === 2) throw new Error('declared write loss'); },
+      closeChannel: async () => { if (short) throw new Error('declared close loss'); },
+    });
+    const limits = { maxCommands: 1, maxInputBytes: 512, maxLineBytes: 256,
+      maxOutputBytes: bytes - Number(short), closeWaitMs: 100 };
+    const owner = createIssuedProviderOperatorControl({ mode: 'FRESH', limits, operationBudgetMs: 1000, ports });
+    const outcome = await owner.run();
+    assert.deepEqual([outcome.status, outcome.exitCode, outcome.outputOutcomeUnknown], ['HELD', 4, !short]);
+    assert.deepEqual(s.operations, short ? [] : ['RESUME']);
+    assert.equal(s.writes.length, short ? 1 : 2);
+  }
+});
+
 check('provider-control-charges-the-prior-resume-reply-before-activation', async () => {
   const resume = { version: 1, id: 'r', operation: 'RESUME', argument: null };
-  const pending = reply('r', 'RESUME', { status: 'PENDING' });
+  const pending = reply('r', 'RESUME', { phase: 'PENDING', authority: 'NONE' });
   const limits = { ...minimumControl('a'), maxCommands: 2 };
   limits.maxOutputBytes += Buffer.byteLength(pending);
   const exact = await runActivation('a', limits, [resume]);

@@ -285,13 +285,16 @@ export function createIssuedProviderOperatorControl(options){
     while(!closed&&!refused){const raw=A(p.readCommand,undefined,[]);if(!safe(raw))fail();pending.add(raw);let line;
      try{line=await raw;}finally{pending.delete(raw);}if(closed)break;if(line===null)break;
      let command;try{if(commands>=limits.maxCommands)fail();command=decodeIssuedProviderControlCommand(line,c.mode,limits.maxLineBytes);if(ids.has(command.id))fail();}catch{refused=true;break;}
-     // A prior STATUS or RESUME may have used the remaining output budget.
-     // Refuse before opening an observer or entering the one-use activation.
-     if (command.operation === 'ACTIVATE') {
+     // RESUME consumes one of the original pending observations. Its phase
+     // can be PENDING, SETTLED or EXHAUSTED. Check the longest reply before
+     // entry and let write() account for the actual phase on success.
+     if (command.operation === 'RESUME') {
+      const longest = replyLine(command.id, 'RESUME', { phase: 'EXHAUSTED', authority: 'NONE' });
+      if (!fitsOutput(Buffer.byteLength(longest))) { refused = true; break; }
+     } else if (command.operation === 'ACTIVATE') {
+      // A prior STATUS or RESUME may have used the remaining output budget.
       const { activationBytes } = measureIssuedProviderControlReplies(command.id);
-      if (!fitsOutput(activationBytes)) {
-       refused = true; break;
-      }
+      if (!fitsOutput(activationBytes)) { refused = true; break; }
      }
      ids.add(command.id);commands++;let result;
      if(command.operation==='CLOSE'||command.operation==='CLOSE_RECEIPTS'){

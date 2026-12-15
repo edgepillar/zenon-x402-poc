@@ -389,10 +389,17 @@ store is acquired. The existing activation path still verifies original bound
 identity, committed observer evidence and authority; an ACK, BOUND, raw READY
 flag, journal history or a supplied grant ID does not mint authority.
 
-RESUME uses only the original pending continuation and the fixed journal-only
-observer. It does not run general settlement maintenance or start fresh chain
-observation. Recorded recovery does not regain a live continuation. HISTORY is
-a none-authority read. No control operation replaces/resigns/resubmits a payment,
+RESUME uses only the original pending continuation and the selected observer
+(`JOURNAL_ONLY` or the explicit FRESH `ORIGINAL_RPC` selection). It never
+starts general settlement maintenance.
+Before spending an observation, the controller checks that the longest
+possible reply (`EXHAUSTED`) fits with the actual command ID and all earlier
+output. If it falls short, the controller stops before calling the provider.
+Clean shutdown returns `INPUT_REFUSED`. No observation is spent on the
+refused command. A shorter `PENDING` or `SETTLED` reply uses only the bytes
+actually written. This check does not renew the observation budget or
+authorize a retry. Recorded recovery does not regain a live continuation.
+HISTORY only reads records. No control operation replaces/resigns/resubmits a payment,
 clears UNKNOWN, issues a second grant or resets spending/observation budgets.
 
 A FRESH operator may end the session with `CLOSE_RECEIPTS` and a null
