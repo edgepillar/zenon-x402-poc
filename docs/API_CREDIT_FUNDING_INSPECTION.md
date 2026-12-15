@@ -136,9 +136,19 @@ const { fundingInspectionText, grantQueryText } = prepareApiCreditBuyerRecoveryI
 
 Use the exact canonical command lines without LF. The helper checks the
 original request, payment ID, preparation digest, purchase, trust root
-and query deadline. It matches the OPEN_EXISTING spending reader to the
-CREATE_NEW writer, including its owner, policy and path. The payer options
-come from the selected run. No handoff or grant response is required.
+and query deadline. The payer options come from the selected run. No
+handoff or grant response is required.
+
+The spending reader always uses `OPEN_EXISTING`. For a `CREATE_NEW`
+writer it must match the initial owner at epoch one and minimum revision
+zero. For an `OPEN_EXISTING` writer it must match the independently selected
+owner token exactly, including the epoch and minimum revision. The store,
+account, budget policy, path, root and file policy must also match.
+An existing budget lets the operator retain recovery inputs for an admitted
+purchase. It gives no permission to repeat preparation, replace an unresolved
+payment or change owners. The helper cannot establish the current file
+revision. The reader checks that when opening the store. The clean Linux
+acceptance scenario continues to require a new budget.
 
 Retain **both strings** privately before sending that exact commit. The
 first selects the payer read above. The second selects the V3 stored
