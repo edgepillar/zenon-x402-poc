@@ -17,6 +17,18 @@ const F=Object.freeze,NOW=2_000_000_000_000;
 const EMPTY='sha256:'+createHash('sha256').update('').digest('hex');
 const responseDigest=(domain,text)=>'sha256:'+createHash('sha256').update(domain).update('\0').update(text,'utf8').digest('hex');
 export function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};}
+// Project an existing operator handoff into a first-request inspection.
+// These paths are private profile strings only. No store is opened.
+export function firstServiceRecoveryProfile(selection, input) {
+ const { grantId, requestId, authorizationHeader, serviceResourceUrl } = input;
+ const allowedRoot = '/synthetic/recovery';
+ return canonicalJson({ recoveryInspectionVersion: 1, selection, requestKey: { grantId, requestId }, authorizationHeader,
+  payerOptions: { allowedRoot, databasePath: allowedRoot + '/payer.sqlite', selectedGrantId: grantId, deadlineMs: 500,
+   fundingResourceUrl: selection.originalPayment.resourceUrl, custodyPolicy: { policyVersion: 1, maxRequests: 100, serviceResourceUrl } },
+  backendOptions: { databasePath: allowedRoot + '/backend.sqlite',
+   limits: { busyTimeoutMs: 20, maxStateBytes: 1048576, maxOffers: 8, maxGrants: 8, maxRequests: 100 } } });
+}
+
 export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=128,wrapDeclaredApplication=null,wrapDeclaredReadState=null,
  nonDp=false,providerHistory=null,purchase,executeRequest,costUnits}={}){
  let h,s;

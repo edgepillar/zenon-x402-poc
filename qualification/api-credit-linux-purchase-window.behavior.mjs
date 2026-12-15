@@ -18,6 +18,8 @@ const { isApiCreditPublicProfileRefusal } = await import('../src/api-credit-oper
 const { decodeNonDpApiCreditOperatorBootstrap } = await import('../src/api-credit-operator-bootstrap.js');
 const { canonicalJson } = await import('../src/canonical.js');
 const { encodeBuyerApiCreditCommand } = await import('../src/buyer-original-funding-command.js');
+const { firstServiceRecoveryProfile } = await import('./api-credit-recorded-result.fixture.mjs');
+const recovery = await import('../src/api-credit-prepare-service-recovery.js');
 const checks = [], owned = [];
 function check(id, run) { checks.push({ id, run }); }
 
@@ -212,7 +214,12 @@ async function runQueuedServices(afterEntry) {
   try {
     h.root = f.root;
     const session = await h.open(undefined, selection.limits);
-    const send = (id, operation, input = {}) => h.input.write(encodeBuyerApiCreditCommand({ version: 1, id, operation, input }));
+    const submitted = [];
+    const send = (id, operation, input = {}) => {
+      const line = encodeBuyerApiCreditCommand({ version: 1, id, operation, input });
+      if (operation === 'submitService') submitted.push(line);
+      h.input.write(line);
+    };
     h.onWrite = (reply, done) => {
       if (reply.operation === 'prepare') send('commit', 'commit', {
         expectedPins: h.packet.expectedPins, originalGrantQueryProfile: f.d.text,
@@ -243,6 +250,23 @@ async function runQueuedServices(afterEntry) {
     const grant = h.model.getGrant(h.grant.grantId);
     assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits],
       afterEntry ? [35, 1, 64] : [36, 0, 64]);
+    const profile = firstServiceRecoveryProfile(h.handoff(), JSON.parse(submitted[0]).input);
+    const issued = submitted.slice(0, state.commands - 4).join('');
+    const completed = h.replies.slice(4).map(row => canonicalJson(row) + '\n').join('');
+    const all = recovery.prepareApiCreditStoppedServiceRecoveryInputs(profile, issued, completed);
+    const rows = JSON.parse(all.serviceSelectionText).requests;
+    assert.equal(rows.length, 65);
+    assert.equal(rows.at(-1).resultCode, null);
+    const select = () => recovery.prepareApiCreditRefusedServiceRecoveryInputs(
+      profile, issued, completed, session.retainedResult());
+    if (afterEntry) {
+      assert.throws(select, { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' });
+    } else {
+      const pair = select();
+      assert.equal(pair.refusedCommand.serviceCommandNumber, 65);
+      assert.deepEqual(JSON.parse(pair.serviceSelectionText).requests, rows.slice(0, 64));
+      assert.equal(JSON.parse(pair.recordedHistoryText).requests.length, 64);
+    }
   } finally { selection.release(); }
 }
 check('the fixed buyer stops at the 65th service request without reporting an uncertain dispatch',

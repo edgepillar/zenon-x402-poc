@@ -189,6 +189,8 @@ the selected custody limit.
 
 The command session stops on this refusal and retains the preceding
 reply. It does not report an uncertain dispatch for the refused call.
+An embedded buyer can [select the completed requests](API_CREDIT_RECORDED_SERVICE_RESULTS.md#recover-the-completed-requests-after-a-refusal)
+using the original session and transcript, even at the custody limit.
 The count only covers receipts validated by this owner. It cannot tell
 how many units another client has used or how many are currently held.
 The provider still checks the actual balance for every new request.

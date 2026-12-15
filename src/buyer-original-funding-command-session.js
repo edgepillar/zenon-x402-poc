@@ -26,6 +26,11 @@ const now = performance.now.bind(performance);
 const INTERRUPTED_WRITES = new WeakMap();
 const interruptedDigest = INTERRUPTED_WRITES.get.bind(INTERRUPTED_WRITES);
 const retainInterruptedDigest = INTERRUPTED_WRITES.set.bind(INTERRUPTED_WRITES);
+// A refused submission has no result line. Its key is the preceding
+// completed reply, never the unanswered write of an interrupted session.
+const REFUSED_SUBMISSIONS = new WeakMap();
+const refusedDigest = REFUSED_SUBMISSIONS.get.bind(REFUSED_SUBMISSIONS);
+const retainRefusedDigest = REFUSED_SUBMISSIONS.set.bind(REFUSED_SUBMISSIONS);
 function extendServiceHistory(digest, command, reply) {
   return sha256Hex([digest, command, reply]);
 }
@@ -36,6 +41,16 @@ export function matchesBuyerApiCreditInterruptedWrite(retained, selectionText, i
   if (new.target) fail('input_rejected');
   if (arguments.length !== 4) return false;
   const digest = interruptedDigest(retained);
+  return !!digest && matchesServiceHistory(digest, selectionText, issuedText, completedText, retained.line);
+}
+
+export function matchesBuyerApiCreditServiceRefusal(retained, selectionText, issuedText, completedText) {
+  if (new.target) fail('input_rejected');
+  if (arguments.length !== 4) return false;
+  return matchesServiceHistory(refusedDigest(retained), selectionText, issuedText, completedText, null);
+}
+
+function matchesServiceHistory(digest, selectionText, issuedText, completedText, finalReply) {
   if (!digest || typeof selectionText !== 'string' || selectionText.length > 65536
       || typeof issuedText !== 'string' || issuedText.length > 2097152
       || typeof completedText !== 'string' || completedText.length > 2097152) return false;
@@ -45,7 +60,7 @@ export function matchesBuyerApiCreditInterruptedWrite(retained, selectionText, i
       || issued.length !== completed.length + 1) return false;
   let actual = sha256Hex(selectionText);
   for (let i = 0; i < issued.length; i++) {
-    const reply = i < completed.length ? completed[i] + '\n' : retained.line;
+    const reply = i < completed.length ? completed[i] + '\n' : finalReply;
     actual = extendServiceHistory(actual, issued[i], reply);
   }
   return actual === digest;
@@ -151,7 +166,7 @@ function createSession(configuration, recovery, apiCredit = false) {
   // A fixed operator may receive another command ID for the same service
   // request. Keep only digests for this run, bounded by maxCommands.
   const recorded = reserve ? new Map() : null;
-  let serviceHistory = null;
+  let serviceHistory = null, refusedHistory = null;
   const serviceCompletions = [];
   let lastTime = 0, cancelWait = null;
   let inputBytes = 0, outputBytes = 0, checkpointBytes = null, shortIdsLeft = 62;
@@ -285,13 +300,19 @@ function createSession(configuration, recovery, apiCredit = false) {
   function terminal(clean) {
     if (closeTerminal) return;
     closeTerminal = true;
-    if (clean && executionDone && clientLeg === 'CLOSED' && channelLeg === 'CLOSED' && currentClean() && !held) {
+    const ownersClosed = clean && executionDone && clientLeg === 'CLOSED' && channelLeg === 'CLOSED' && currentClean();
+    if (ownersClosed && !held) {
       lifecycle = 'CLOSED'; historicalClose = 'FULFILLED_UNDEFINED'; closing.resolve(undefined);
     } else {
       hold(); historicalClose = 'REJECTED';
       if (executionDone && serviceUncertainty === 'RESULT_WRITE' && serviceHistory !== null
           && retained?.writeCallbackCompleted === false) {
         retainInterruptedDigest(retained, serviceHistory);
+      }
+      if (ownersClosed && refusedHistory !== null && serviceUncertainty === null
+          && !outputUnknown && !fundingUnknown && retained?.writeCallbackCompleted === true
+          && (retained.operation === 'submitService' || retained.operation === 'replayService')) {
+        retainRefusedDigest(retained, refusedHistory);
       }
       closing.reject(error('close_unknown'));
       // A stuck private operation remains retained; the public run does not
@@ -426,6 +447,9 @@ function createSession(configuration, recovery, apiCredit = false) {
                 && isApiCreditServiceWindowRefusal(command.input, operation)) {
               // The purchase deadline or issued unit limit stopped dispatch.
               // Keep the previous reply and any earlier uncertainty intact.
+              if (serviceHistory !== null && closing === null && !held) {
+                refusedHistory = extendServiceHistory(serviceHistory, line, null);
+              }
               unresolvedOperation = null;
               hold(); break;
             }

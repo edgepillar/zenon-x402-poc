@@ -11,6 +11,7 @@ import { runApiCreditFundingInspectionCoordinator as coordinate,
 import { canonicalJson } from '../src/canonical.js';
 import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStoppedServiceRecoveryInputs as stopped,
   prepareApiCreditInterruptedServiceRecoveryInputs as prepareInterrupted,
+  prepareApiCreditRefusedServiceRecoveryInputs as prepareRefused,
   prepareApiCreditQuarantinedRequestInspection as quarantine,
   prepareApiCreditQuarantinedResultInspection as prepareHeldResult } from '../src/api-credit-prepare-service-recovery.js';
 import { decodeApiCreditRecordedHistoryProfile, decodeApiCreditRecordedResultProfile as resultProfile,
@@ -352,6 +353,8 @@ export async function inspectHeldProviderReceipt({ payer, input, row, backend, c
 
 function interruptedSelection(profile, payer, loss) {
   const { issued, delivered, retained } = payer;
+  assert.throws(() => prepareRefused(profile, issued, delivered, retained),
+    { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' });
   const pair = prepareInterrupted(profile, issued, delivered, retained);
   assert.equal(JSON.stringify(pair), '{}');
   assert.ok(Object.isFrozen(pair) && Object.isFrozen(pair.interruptedWrite));
