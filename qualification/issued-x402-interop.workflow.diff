@@ -1,7 +1,7 @@
 diff --git a/.github/workflows/integration.yml b/.github/workflows/integration.yml
 --- a/.github/workflows/integration.yml
 +++ b/.github/workflows/integration.yml
-@@ -145,3 +145,67 @@
+@@ -156,3 +156,67 @@
            tree=$(bash scripts/test-offline-integration.sh source-tree)
            test -n "$EXPECTED_TREE"
            test "$tree" = "$EXPECTED_TREE"
