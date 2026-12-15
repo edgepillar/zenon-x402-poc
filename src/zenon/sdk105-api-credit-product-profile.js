@@ -114,7 +114,7 @@ function captureProductOperatorData(configuration, nonDp) {
     recipient: requirement.payTo, amount: requirement.amount, providerAuthentication: 'NOT_ESTABLISHED', nativeAcceptance: 'NOT_ESTABLISHED',
     ...(local ? { readSessionProfile: 'LOOPBACK_QUALIFICATION_V1', productionRouteQualified: false } : {}) });
   PROFILES.set(profile, F({ header: c.paymentRequiredHeader, challengeText: fixed.challengeText, nonDp,
-    maxRequests: store.custodyPolicy.maxRequests, requireCurrent: fundingWindow(purchase.expiresAt) }));
+    maxRequests: store.custodyPolicy.maxRequests, requireCurrent: purchaseWindow(purchase.expiresAt) }));
   return F({ configuration: admitted, walletIdentity: F({ expectedAddress, expectedPublicKey: nonDp ? admitted.fundingOptions.expectedPublicKey : admitted.fundingOptions.materialOptions.publicKey }),
     spendingFile: file, spending: F(spending), purchaseExpectationJson: c.purchaseExpectationJson, profile, ...(local ? { localReadOptions } : {}) });
 }
@@ -175,14 +175,14 @@ function consumeProductSelection(selection, nonDp) {
   const state = SELECTED.get(selection); if (!state || state.nonDp !== nonDp || state.consumed || state.released) fail();
   state.consumed = true; return F({ selection: state.selected, profile: state.profile });
 }
-// Only fresh funding needs a current purchase. Keep metadata comparison and
-// access to existing checkpoints independent of the local wall clock.
-function fundingWindow(expiresAt) {
+// Fresh funding and fresh service share the purchase clock. Reading an
+// existing checkpoint or a recorded service result needs no new admission.
+function purchaseWindow(expiresAt) {
   let lastMs = 0;
   return F(function requireCurrent() {
     if (lastMs === null) fail();
     const previous = lastMs;
-    lastMs = null; // A failed clock read also retires this profile for funding.
+    lastMs = null; // A failed reading retires new work on this profile.
     const now = NOW();
     if (!Number.isSafeInteger(now) || Object.is(now, -0) || now < previous || now >= expiresAt) fail();
     lastMs = now;
@@ -241,5 +241,10 @@ export function bindSdk105ApiCreditProductLifecycleWithRecordedResults(applicati
     application: bindSdk105ApiCreditProductLifecycle(application, profile), readState,
     fundingResourceUrl: profile.fundingResourceUrl, serviceResourceUrl: profile.serviceResourceUrl, network: profile.network,
   }, F({ paymentRequiredHeader: fixed.header, maxRequests: fixed.maxRequests,
-    issuedReceipts: profile.purchase.costPolicyId === ISSUED_RECEIPT_COST_POLICY }));
+    issuedReceipts: profile.purchase.costPolicyId === ISSUED_RECEIPT_COST_POLICY,
+    // Only the result owner knows when a submit is actually a history hit.
+    serviceWindowOpen: F(() => {
+      try { fixed.requireCurrent(); return true; }
+      catch { return false; }
+    }) }));
 }

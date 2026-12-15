@@ -5,7 +5,7 @@ import { types as utilTypes } from 'node:util';
 import { MAX_REQUEST_STARTS_PER_WINDOW, REQUEST_START_WINDOW_MS } from './service-credit-http.js';
 import { canonicalJson, sha256Hex } from './canonical.js';
 import { createServiceCreditBoundedCloseCompletion } from './service-credit-bounded-close-completion.js';
-import { isApiCreditHandoffPaymentHashRefusal } from './api-credit-funding-grant-recovery-application.js';
+import { isApiCreditHandoffPaymentHashRefusal, isApiCreditServiceWindowRefusal } from './api-credit-funding-grant-recovery-application.js';
 import {
   buyerApiCreditOperatorReserve, encodeBuyerApiCreditCommand,
   captureBuyerOriginalFundingCommandLimits, captureBuyerApiCreditCommandLimits, decodeBuyerOriginalFundingCommand, decodeBuyerApiCreditCommand,
@@ -416,9 +416,18 @@ function createSession(configuration, recovery, apiCredit = false) {
           activeKind = 'EXECUTE'; admittedOperations++;
           // A repeated submit can enter the history reader under its original wire operation.
           unresolvedOperation = historyOnly ? 'replayService' : command.operation;
+          let operation;
           try {
-            result = await native(APPLY(historyOnly ? REPLAY : operations[command.operation], client, [command.input]));
+            operation = native(APPLY(historyOnly ? REPLAY : operations[command.operation], client, [command.input]));
+            result = await operation;
           } catch (reason) {
+            if (apiCredit && unresolvedOperation === 'submitService'
+                && isApiCreditServiceWindowRefusal(command.input, operation)) {
+              // History missed, but the purchase clock stopped dispatch.
+              // Keep the previous reply and any earlier uncertainty intact.
+              unresolvedOperation = null;
+              hold(); break;
+            }
             if (!apiCredit || command.operation !== 'handoff' || !isApiCreditHandoffPaymentHashRefusal(reason, command.input)) throw reason;
             paymentHashRefused = true;
           }

@@ -1,5 +1,5 @@
 import { captureApiCreditPurchasedGrantQuery, requireApiCreditPurchasedGrantHandoff } from './api-credit-purchased-grant-handoff.js';
-import { captureApiCreditRecordedServiceResult } from './api-credit-recorded-service-result.js';
+import { captureApiCreditRecordedServiceResult, isRecordedServiceWindowRefusal } from './api-credit-recorded-service-result.js';
 import { captureApiCreditOriginalGrantQueryOutput } from './api-credit-original-grant-query-owner.js';
 import { captureOriginalFundingServiceHandoffRequest } from './zenon/dynamic-plasma-original-funding-service-handoff-request.js';
 import { restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
@@ -14,6 +14,10 @@ import { captureApiCreditFundingGrantRecoveryProfile, projectApiCreditFundingGra
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,K=Reflect.ownKeys,O=Object.hasOwn,A=Reflect.apply;
 const NP=Promise,PP=NP.prototype,THEN=D(PP,'then'),CTOR=D(PP,'constructor'),SPECIES=D(NP,Symbol.species),HELD=new Set();
+const SERVICE_WINDOW_CLOSED = Symbol('service window closed');
+const serviceRefusals = new WeakMap();
+const rememberServiceRefusal = serviceRefusals.set.bind(serviceRefusals);
+const serviceRefusal = serviceRefusals.get.bind(serviceRefusals);
 const paymentHashRefusals = new WeakMap();
 const refusalInput = paymentHashRefusals.get.bind(paymentHashRefusals);
 const rememberPaymentHashRefusal = paymentHashRefusals.set.bind(paymentHashRefusals);
@@ -86,6 +90,11 @@ function checkPreparedPurchase(packet, serialized, input, route) {
   });
   if (data(payload, 'intentDigest') !== intentDigest || wire.payload.intentDigest !== intentDigest) fail();
   return hash;
+}
+
+/** Match the original operation without retaining the service command or proof. */
+export function isApiCreditServiceWindowRefusal(input, operation) {
+  return arguments.length === 2 && operation !== undefined && serviceRefusal(input) === operation;
 }
 
 /** Only the exact input refused at the funded public handoff boundary matches. */
@@ -195,7 +204,12 @@ function createApplication(configuration,purchased,nonDp=false){
         const view=childView();
         if(closed||held||closing!==null||!invariant()||data(view,'lifecycle')!=='OPEN'
             ||data(view,'publicOperationActive')!==false)fail();
-        active=false;out.resolve(value);
+        active=false;
+        if (value === SERVICE_WINDOW_CLOSED) {
+          // The same open owner remains available for recorded reads.
+          rememberServiceRefusal(input, out.promise);
+          out.reject(error());
+        } else out.resolve(value);
       }catch{bad();}
     },bad);}catch(reason){active=false;out.reject(isApiCreditHandoffPaymentHashRefusal(reason,input)?reason:error());}
     return out.promise;
@@ -207,7 +221,12 @@ function createApplication(configuration,purchased,nonDp=false){
         if(value!==undefined&&(value===null||typeof value!=='object'||types.isProxy(value)||!Object.isFrozen(value)
             ||![Object.prototype,null].includes(Object.getPrototypeOf(value))||D(value,'then')!==undefined))fail();
         out.resolve(after(value));}catch{hold();out.reject(error());}
-    },()=>{hold();out.reject(error());});}
+    },()=>{
+      if (purchased && name === 'submitOriginal' && isRecordedServiceWindowRefusal(input, pending)) {
+        // Private to start(), which still checks close and the child view.
+        out.resolve(SERVICE_WINDOW_CLOSED);
+      } else { hold(); out.reject(error()); }
+    });}
     catch{keep(pending);hold();out.reject(error());}return out.promise;
   }
   function prepare(input){

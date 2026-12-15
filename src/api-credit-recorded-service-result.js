@@ -13,6 +13,14 @@ const OPS=['prepareOriginalFunding','commitOriginalFunding','submitOriginalFundi
 const INPUT=['grantId','requestId','originalRequestJson','originalBodyBase64','serviceResourceUrl','authorizationHeader'];
 const RESULT=['apiCreditServiceResultVersion','grantId','requestId','responseJson','resultCode','replayed','source','newDispatchRequested','authority','serviceDelivery'];
 const ORIGINAL_CONFLICT = Symbol('original conflict');
+// The input is a weak key. Neither an error message nor a different
+// rejected promise establishes that the submission callback was skipped.
+const windowRefusals = new WeakMap();
+const rememberRefusal = windowRefusals.set.bind(windowRefusals);
+const refusedOperation = windowRefusals.get.bind(windowRefusals);
+export function isRecordedServiceWindowRefusal(input, operation) {
+ return arguments.length === 2 && operation !== undefined && refusedOperation(input) === operation;
+}
 function error(code){const e=new TypeError('API_CREDIT_SERVICE_RESULT_'+code);Object.defineProperty(e,'code',{value:code});Object.defineProperty(e,'stack',{value:e.message});return F(e);}
 function fail(code='UNKNOWN'){throw error(code);}
 function record(value){
@@ -119,12 +127,13 @@ export function createApiCreditIssuedServiceResultApplication(configuration) {
 export function createApiCreditFixedRecordedServiceResultApplication(configuration, selection) {
  if (arguments.length !== 2 || new.target !== undefined) fail('INPUT');
  const { paymentRequiredHeader, maxRequests, issuedReceipts } =
-  fields(selection, ['paymentRequiredHeader', 'maxRequests', 'issuedReceipts'], true);
+  fields(selection, ['paymentRequiredHeader', 'maxRequests', 'issuedReceipts', 'serviceWindowOpen'], true);
+ const serviceWindowOpen = method(selection, 'serviceWindowOpen');
  if (typeof paymentRequiredHeader !== 'string' || paymentRequiredHeader.length < 1
   || paymentRequiredHeader.length > 5464 || !Number.isSafeInteger(maxRequests)
   || maxRequests < 1 || maxRequests > 1024 || typeof issuedReceipts !== 'boolean') fail('INPUT');
  const challengeDigest = responseDigest('zenon-x402:payer-recovery-challenge-v1', paymentRequiredHeader);
- return recordedApplication(configuration, issuedReceipts ? new Set() : null, F({ challengeDigest, maxRequests }));
+ return recordedApplication(configuration, issuedReceipts ? new Set() : null, F({ challengeDigest, maxRequests, serviceWindowOpen }));
 }
 
 function recordedApplication(configuration, issuedReceipts, purchase = null) {
@@ -302,14 +311,26 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
    const prior=lookup(expected);if(closed||held)fail();
    // The borrowed read may have changed the service owner's availability.
    liveService();
-   // Only a validated pre-submission conflict with a still-current
-   // owner leaves the original available. A readback mismatch is unknown.
+   // A conflict before dispatch leaves the stored original readable.
+   // A mismatch after submission still has an unknown outcome.
    if (prior === ORIGINAL_CONFLICT) finishFailure(out, prior);
    else if(prior!==null){finishResult(out,result(expected,prior,true));}
    else{
     // Never convert an explicit replay into a new economic operation,
     // including the first lookup after binding to a different reader.
     if (replayOnly) fail('RECONCILIATION_REQUIRED');
+    // A lookup or a prior pacing wait may have crossed the deadline.
+    // Check only a genuine miss, before counting or entering a dispatch.
+    if (purchase !== null) {
+     const open = purchase.serviceWindowOpen();
+     if (typeof open !== 'boolean' || closed || held || !invariant()) fail();
+     if (!open) {
+      rememberRefusal(input, out.promise);
+      active = false;
+      out.reject(error('SERVICE_WINDOW_CLOSED'));
+      return out.promise;
+     }
+    }
     submissionCallbacksEntered++;const operation=APPLY(methods.submitOriginal,app,[selected]);
     observe(operation,value=>{
      try{

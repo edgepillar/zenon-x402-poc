@@ -88,7 +88,11 @@ check('wire-owner-clock-loss-after-the-current-receipt-retains-refusal',()=>{
  const r=fixture({clock:r=>{if(r.currentCalls)throw Error('declared clock loss');return r.now;}});assert.throws(()=>r.send());held(r);assert.equal(r.currentCalls,1);
 });
 check('wire-owner-outer-application-rechecks-after-await-before-declared-wire',async()=>{
- const r=composition(),run=r.run();await r.ready.promise;assert.equal(r.currentCalls,1);r.gate.resolve();await run;assert.equal(r.currentCalls,2);assert.equal(r.wireCalls,1);assert.deepEqual(r.wireBudgets,[250]);await r.close();
+ const atCheck=[],r=composition({onCurrent:s=>{atCheck.push(s.wireCalls);}}),run=r.run();
+ await r.ready.promise;assert.equal(r.currentCalls,1);r.gate.resolve();await run;
+ // Outer entry, wire admission, then the outer return check.
+ assert.deepEqual(atCheck,[0,0,1]);assert.equal(r.currentCalls,3);
+ assert.equal(r.wireCalls,1);assert.deepEqual(r.wireBudgets,[250]);await r.close();
 });
 check('wire-owner-stale-after-outer-admission-refuses-before-declared-wire',async()=>{
  const r=composition(),run=r.run();await r.ready.promise;const raw=r.raw();r.current=false;r.gate.resolve();await assert.rejects(run);assert.equal(r.wireCalls,0);assert.equal(r.currentCalls,2);assert.equal(r.raw(),raw);await r.close().catch(()=>{});

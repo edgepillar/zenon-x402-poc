@@ -51,14 +51,16 @@ the target flow. The summary reports the actual platform and runtimes.
 | Provider | 51 |
 | Service negatives | 36 |
 | Buyer command channel | 63 |
-| Buyer purchase expiry | 13 |
+| Buyer purchase expiry | 20 |
 | Public offer refusal | 29 |
 | Simulated exchange | 109 |
 
 The [buyer expiry checks](../qualification/api-credit-linux-purchase-window.behavior.mjs)
 use a synthetic clock in a separate process. They advance it during credential
 acquisition, checkpoint retention and custody readback. Both DP and non-DP
-cases check that expiry stops new funding and preserves recorded replay.
+cases check that expiry stops new funding and fresh service dispatches
+while preserving recorded replay. The non-DP command cases distinguish
+expiry before request 65 from an interruption after its execution starts.
 
 A zero exit and a matching receipt are required for every suite. Each
 JavaScript receipt must contain distinct passing cases, including named

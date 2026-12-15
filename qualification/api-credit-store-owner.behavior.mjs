@@ -88,7 +88,12 @@ check('store-owner-inspection-is-historical-and-completion-is-not-reusable-autho
  validate(r.admission);assert.throws(()=>stage(r.admission,'CLIENT_RETURN'));held(r);
 });
 check('store-owner-actual-application-clean-child-opens-and-returns-only-after-current-checks',async()=>{
- const r=app(),run=r.run();await r.ready.promise;r.gate.resolve();await run;assert.equal(r.storeOpens,1);assert.equal(r.commits,1);assert.equal(r.facadesPublished,1);assert.equal(r.currentCalls,6);assert.equal(inspect(r.admission).complete,true);await r.close();
+ const atCheck=[],r=app({onCurrent:s=>{atCheck.push(s.trace.length);}}),run=r.run();
+ await r.ready.promise;assert.equal(r.currentCalls,1);r.gate.resolve();await run;
+ // Outer entry, one check before each stage, and outer return after CLIENT_RETURN.
+ assert.deepEqual(r.trace,STAGES);assert.deepEqual(atCheck,[0,0,1,2,3,4,5]);
+ assert.equal(r.storeOpens,1);assert.equal(r.commits,1);assert.equal(r.facadesPublished,1);
+ assert.equal(r.currentCalls,7);assert.equal(inspect(r.admission).complete,true);await r.close();
 });
 check('store-owner-actual-application-stale-after-await-enters-no-declared-store',async()=>{
  const r=app(),run=r.run();await r.ready.promise;const original=r.raw();r.current=false;r.gate.resolve();await assert.rejects(run);assert.equal(r.storeOpens,0);assert.equal(r.facadesPublished,0);assert.equal(r.raw(),original);assert.equal(r.closeCalls,0);await r.close().catch(()=>{});
@@ -112,8 +117,15 @@ check('store-owner-actual-application-async-return-loss-retains-original-reserva
 check('store-owner-actual-application-slow-acquisition-cannot-reset-the-window-on-return',async()=>{
  const r=app({waitForReturn:true}),run=r.run();await r.ready.promise;r.gate.resolve();await r.storeReady.promise;r.now=1000000000n;r.returnGate.resolve();await assert.rejects(run);assert.equal(r.facadesPublished,0);assert.equal(r.storeOpens,1);assert.equal(r.commits,1);assert.equal(r.closeCalls,0);await r.close().catch(()=>{});
 });
-check('store-owner-baseline-brand-validation-alone-does-not-recheck-an-owner-after-await',async()=>{
- const r=app({guarded:false}),run=r.run();await r.ready.promise;r.current=false;r.gate.resolve();await run;assert.equal(r.currentCalls,1);assert.equal(r.storeOpens,1);assert.equal(r.commits,1);assert.equal(r.facadesPublished,1);await r.close().catch(()=>{});
+check('store-owner-unguarded-child-can-commit-but-the-application-withholds-a-stale-result',async()=>{
+ const r=app({guarded:false}),run=r.run();await r.ready.promise;const original=r.raw();
+ assert.equal(r.currentCalls,1);r.current=false;r.gate.resolve();
+ await assert.rejects(run,/SDK105_API_CREDIT_FILE_OWNER/);
+ // The brand check alone did not prevent the work. The outer return check caught the stale owner.
+ assert.equal(r.currentCalls,2);assert.equal(r.storeOpens,1);assert.equal(r.commits,1);assert.equal(r.facadesPublished,1);
+ assert.equal(JSON.parse(original).reservations[0].status,'RESERVED');assert.equal(r.h.root.inspect().held,true);
+ r.current=true;await assert.rejects(r.run(),/UNAVAILABLE/);await assert.rejects(r.close(),/CLOSE_UNKNOWN/);
+ assert.equal(r.raw(),original);assert.equal(r.storeOpens,1);assert.equal(r.commits,1);assert.equal(r.physicalCloseReturned,false);
 });
 check('store-owner-unguarded-child-can-commit-but-the-application-withholds-a-revoked-result',async()=>{
  const r=app({guarded:false}),run=r.run();await r.ready.promise;const original=r.raw();r.revoked=true;r.gate.resolve();

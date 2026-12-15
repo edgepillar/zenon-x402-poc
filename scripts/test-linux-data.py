@@ -65,7 +65,7 @@ SUITES = {
     "provider": (51, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (63, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
-    "purchase-window": (13, "G1_BUYER_PURCHASE_WINDOW_DATA"),
+    "purchase-window": (20, "G1_BUYER_PURCHASE_WINDOW_DATA"),
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
@@ -130,10 +130,15 @@ REQUIRED = {
         "expiry during custody readback stops at the inner binding and keeps the claimed operation held",
         "clock rollback before expiry cannot reopen the same purchase through a second binding",
         "invalid clock readings retire only the selected profile without coercion or an override",
+        "an unreliable service clock blocks new work across bindings without suppressing history",
+        "the fixed buyer stops at the 65th service request without reporting an uncertain dispatch",
+        "an interrupted 65th submission remains uncertain even if the purchase just expired",
         *(f"{mode} {case}" for mode in ("DP", "non-DP") for case in (
             "refuses at expiry before recovery claim or spending, including after clock rollback",
             "retains an existing checkpoint at expiry but withholds the first funding post",
             "admits the final millisecond and keeps exact recorded replay readable after expiry",
+            "rechecks the purchase after a service miss and keeps recorded results readable",
+            "retains an already admitted response when the purchase expires during execution",
         )),
     },
     "operator-channel": {
