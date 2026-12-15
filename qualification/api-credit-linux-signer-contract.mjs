@@ -3,8 +3,8 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { canonicalJson } from '../src/canonical.js';
-import { captureApiCreditFundingGrantRecoveryProfile,
-  captureApiCreditFundingGrantRecoveryReadyRecord } from '../src/api-credit-funding-grant-recovery-record.js';
+import { prepareApiCreditBuyerRecoveryInputs } from '../src/api-credit-prepare-buyer-recovery.js';
+import { captureApiCreditFundingGrantRecoveryReadyRecord } from '../src/api-credit-funding-grant-recovery-record.js';
 import { decodeApiCreditSignerInspectionProfile, consumeApiCreditSignerInspectionProfile,
   releaseApiCreditSignerInspectionProfile, createApiCreditSignerInspectionFilePorts } from '../src/api-credit-signer-inspection-profile.js';
 import { runApiCreditSignerInspectionWithUncertaintyAgeOwner,
@@ -46,16 +46,18 @@ export function captureApiCreditSignerAcceptanceSelection(input) {
     same(captured.expectedOriginal, { paymentId: original.paymentId, originalDigest: original.originalDigest,
       fundingResourceUrl: run.configuration.storeOptions.resourceUrl });
     stage = 'SELECTION_ORIGINAL';
-    const commands = c.commands.trimEnd().split('\n').map(JSON.parse), retained = commands[3].input.originalPayment;
-    const { expectedPins, originalGrantQueryProfile } = commands[1].input;
-    const selectedQuery = captureApiCreditFundingGrantRecoveryProfile(originalGrantQueryProfile, F({
-      resourceUrl: captured.expectedOriginal.fundingResourceUrl,
-      serializedCheckpoint: retained.serializedCheckpoint,
-      expectedPins,
-    }));
+    const [prepare, commit, , handoff] = c.commands.split('\n', 4);
+    const retained = JSON.parse(handoff).input.originalPayment;
+    const { expectedPins, originalGrantQueryProfile } = JSON.parse(commit).input;
+    // Both reader inputs must be constructible before opening the writer.
+    // Keep the private frames out of the acceptance summary and token.
+    const frames = prepareApiCreditBuyerRecoveryInputs(c.runProfile, c.signerProfile,
+      prepare, commit, retained.serializedCheckpoint);
+    same(JSON.parse(frames.fundingInspectionText).originalPayment, retained);
+    const { expectedOriginal: selectedQuery } = JSON.parse(frames.grantQueryText);
     const grantQueryPins = F({ paymentId: original.paymentId, originalDigest: original.originalDigest,
       checkpointDigest: selectedQuery.checkpointDigest, queryDigest: selectedQuery.queryDigest,
-      profileDigest: hash(originalGrantQueryProfile) });
+      profileDigest: selectedQuery.profileDigest });
     const expected = F({ transactionHash: expectedPins.binding.paymentHash, serializedCheckpoint: retained.serializedCheckpoint,
       expectedPins, expectedOriginal: captured.expectedOriginal, grantQueryPins,
       maximumUnresolvedAgeDays: captured.uncertaintyAgeLimits.maximumUnresolvedAgeDays,

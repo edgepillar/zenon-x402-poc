@@ -22,6 +22,8 @@ import { createBuyerApiCreditCommandLineChannel } from '../src/buyer-command-lin
 import { createServiceCreditCustodiedRequestOwnerV6 } from '../src/service-credit-custodied-request-owner.js';
 import { originalGrantQueryDataFixture } from './original-grant-query-cli.behavior.mjs';
 import { payerRecoveryFixture } from './payer-recovery.fixture.mjs';
+import { captureNonDpOriginalFundingSignerPreparation } from '../src/original-funding-signer-context-custody.js';
+import { prepareApiCreditBuyerRecoveryInputs } from '../src/api-credit-prepare-buyer-recovery.js';
 import { prepareApiCreditGrantRecoveryProfile } from '../src/api-credit-prepare-grant-recovery.js';
 import { compareApiCreditFundingHistory } from '../src/api-credit-compare-funding-history.js';
 import { createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
@@ -57,7 +59,7 @@ async function queryLedger(text, guard, lookup) {
 
 // Feed the next frame only after matching the previous complete reply.
 // Resolve deferred receipts by the planned request ID, never by output order.
-async function runExchange(client, limits, input, replies, codes) {
+async function runExchange(client, limits, input, replies, codes, selectRecovery) {
   const lines = input.commands.trimEnd().split('\n');
   assert.equal(lines.length, 106);
   assert.equal(replies.length, 105);
@@ -82,6 +84,7 @@ async function runExchange(client, limits, input, replies, codes) {
         expected = { ...reply, result: { ...reply.result, resultCode, responseJson } };
       }
       assert.ok(chunk.equals(Buffer.from(canonicalJson(expected) + '\n')), 'unexpected reply at frame ' + index);
+      if (index === 0) selectRecovery(lines, JSON.parse(chunk).result.serializedCheckpoint);
       if (index === 4) first = JSON.parse(chunk).result;
       source.write(lines[++index] + '\n');
     } catch (error) { mismatch = error; done(error); return; }
@@ -100,15 +103,28 @@ async function runExchange(client, limits, input, replies, codes) {
   return first.resultCode;
 }
 
-// Queue the handoff too. An uncertain funding result must stop the session
-// before that command, even if all four lines have reached the reader.
-async function interruptedExchange(client, limits, commands, replies) {
+// Select both readers from the actual prepare result before sending commit.
+// Queue handoff too. An uncertain funding result must stop the session first.
+async function interruptedExchange(client, limits, commands, replies, selectRecovery) {
   const source = new PassThrough(), writes = [];
-  const sink = new Writable({ write(chunk, encoding, done) { writes.push(chunk.toString()); done(); } });
+  const lines = commands.slice(0, 4).map(command => canonicalJson(command));
+  let mismatch;
+  const sink = new Writable({ write(chunk, encoding, done) {
+    try {
+      writes.push(chunk.toString());
+      if (writes.length === 1) {
+        assert.equal(writes[0], canonicalJson(replies[0]) + '\n');
+        selectRecovery(lines, JSON.parse(chunk).result.serializedCheckpoint);
+        source.end(lines.slice(1).join('\n') + '\n');
+      }
+    } catch (error) { mismatch = error; done(error); return; }
+    done();
+  } });
   const channel = createBuyerApiCreditCommandLineChannel({ input: source, output: sink, limits });
   const session = createBuyerApiCreditFundingCommandSession({ client, channel, limits });
-  source.end(commands.slice(0, 4).map(command => canonicalJson(command) + '\n').join(''));
+  source.write(lines[0] + '\n');
   await assert.rejects(session.run(), /run_unknown/);
+  if (mismatch) throw mismatch;
   const state = session.inspect();
   assert.equal(state.held, true);
   assert.equal(state.commands, 3);
@@ -118,21 +134,83 @@ async function interruptedExchange(client, limits, commands, replies) {
   assert.equal(session.retainedResult().writeCallbackCompleted, true);
 }
 
-function recoveryInputs(fixture, commands) {
-  const { databasePath, allowedRoot, custodyPolicy } = fixture.run.configuration.storeOptions;
-  const payerOptions = { databasePath, allowedRoot, custodyPolicy };
-  const fundingText = canonicalJson({ fundingInspectionVersion: 1, payerOptions,
-    originalPayment: commands[3].input.originalPayment });
-  const text = prepareApiCreditGrantRecoveryProfile(fixture.input.signerProfile, fundingText,
-    fixture.run.purchaseExpectationJson, commands[1].input.originalGrantQueryProfile);
-  return { payerOptions, envelope: JSON.parse(text) };
+function buyerCall(fixture) {
+  const { runProfile, signerProfile, commands, runReplies } = fixture.input;
+  const [prepare, commit] = commands.split('\n', 2);
+  const checkpoint = JSON.parse(runReplies.split('\n', 1)[0]).result.serializedCheckpoint;
+  return [runProfile, signerProfile, prepare, commit, checkpoint];
+}
+
+function rejectsBuyer(...args) {
+  assert.throws(() => prepareApiCreditBuyerRecoveryInputs(...args),
+    { name: 'TypeError', message: 'API_CREDIT_BUYER_RECOVERY_INPUTS_UNAVAILABLE' });
+}
+
+export function checkBuyerRecoveryCommands(fixture) {
+  const args = buyerCall(fixture);
+  const pair = prepareApiCreditBuyerRecoveryInputs(...args);
+  assert.ok(Object.isFrozen(pair));
+  assert.equal(JSON.stringify(pair), '{}');
+  assert.deepEqual({ ...pair }, {});
+  const { originalPayment } = JSON.parse(pair.fundingInspectionText);
+  const handoff = JSON.parse(fixture.input.commands.split('\n')[3]);
+  assert.deepEqual(originalPayment, handoff.input.originalPayment);
+  assert.deepEqual(JSON.parse(pair.grantQueryText).originalPayment, originalPayment);
+  rejectsBuyer(...args, null);
+  for (const [index, value] of args.entries()) rejectsBuyer(...args.with(index, value + '\n'));
+  rejectsBuyer(...args.with(2, args[3]).with(3, args[2]));
+  const commit = JSON.parse(args[3]);
+  rejectsBuyer(...args.with(3, canonicalJson({ ...commit, id: JSON.parse(args[2]).id })));
+  commit.input.expectedPins.digests.context = 'e'.repeat(64);
+  rejectsBuyer(...args.with(3, canonicalJson(commit)));
+
+  // A valid digest for a different preparation cannot select this checkpoint.
+  const other = JSON.parse(args[2]), signer = JSON.parse(args[1]);
+  other.input.originalRequest.requestId = 'other.request';
+  signer.expectedOriginal.originalDigest = captureNonDpOriginalFundingSignerPreparation(
+    other.input, originalPayment.resourceUrl).originalDigest;
+  rejectsBuyer(...args.with(1, canonicalJson(signer)).with(2, canonicalJson(other)));
+}
+
+export function checkBuyerRecoveryIdentity(fixture) {
+  const args = buyerCall(fixture);
+  const { fundingInspectionText } = prepareApiCreditBuyerRecoveryInputs(...args);
+  const purchase = fixture.run.purchaseExpectationJson;
+  // Each replacement is valid for the standalone reader. None belongs
+  // to this writer and the independently selected operator profile.
+  for (const change of [
+    s => { s.expectedOriginal.paymentId = 'other.payment'; },
+    s => { s.expectedOriginal.originalDigest = 'sha256:' + 'f'.repeat(64); },
+    s => { s.spendingFile.storageProfile.ownerToken.ownerId = 'other.owner'; },
+    s => { s.spendingFile.storageProfile.ownerToken.minimumRevision++; },
+    s => { s.spendingFile.filePolicy.expectedDevice = '9'; },
+  ]) {
+    const signer = JSON.parse(args[1]);
+    change(signer);
+    const text = canonicalJson(signer);
+    prepareApiCreditGrantRecoveryProfile(text, fundingInspectionText, purchase, JSON.parse(args[3]).input.originalGrantQueryProfile);
+    rejectsBuyer(...args.with(1, text));
+  }
+  for (const change of [
+    t => { t.requestDeadlineMs = fixture.run.configuration.serviceOptions.deadlineMs; },
+    t => { t.caBase64 = Buffer.from('another trust root').toString('base64'); },
+  ]) {
+    const commit = JSON.parse(args[3]);
+    const ready = JSON.parse(commit.input.originalGrantQueryProfile);
+    change(ready.transport);
+    commit.input.originalGrantQueryProfile = canonicalJson(ready);
+    prepareApiCreditGrantRecoveryProfile(args[1], fundingInspectionText, purchase, commit.input.originalGrantQueryProfile);
+    rejectsBuyer(...args.with(3, canonicalJson(commit)));
+  }
 }
 
 function digest(text) { return createHash('sha256').update(text).digest('hex'); }
 
 export function checkRecoverySelection(fixture) {
   const commands = fixture.input.commands.trimEnd().split('\n').map(JSON.parse);
-  const { payerOptions, envelope } = recoveryInputs(fixture, commands);
+  const pair = prepareApiCreditBuyerRecoveryInputs(...buyerCall(fixture));
+  const { payerOptions } = JSON.parse(pair.fundingInspectionText);
+  const envelope = JSON.parse(pair.grantQueryText);
   const originalPayment = commands[3].input.originalPayment;
   const signer = fixture.input.signerProfile;
   const funding = canonicalJson({ fundingInspectionVersion: 1, payerOptions, originalPayment });
@@ -243,7 +321,6 @@ async function recoverAfterLoss({ selection, readFunding, retained, reservation,
 }
 
 export async function runIssuedLedgerSession({ fixture, input, commands, replies, activate, lookup, dispatch, codes, loss }) {
-  const recovery = loss ? recoveryInputs(fixture, commands) : null;
   const { run, packet, signerRecord } = fixture;
   const selection = run.configuration.storeOptions;
   const { resourceUrl: fundingResourceUrl, custodyPolicy } = selection;
@@ -264,8 +341,21 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
       return raw;
     },
   });
+  let recovery;
+  function selectRecovery([prepare, commit], checkpoint) {
+    assert.equal(recovery, undefined);
+    assert.equal(retained, null);
+    assert.equal(submissions, 0);
+    const pair = prepareApiCreditBuyerRecoveryInputs(input.runProfile, fixture.input.signerProfile,
+      prepare, commit, checkpoint);
+    const { payerOptions, originalPayment } = JSON.parse(pair.fundingInspectionText);
+    const envelope = JSON.parse(pair.grantQueryText);
+    assert.deepEqual(envelope.originalPayment, originalPayment);
+    recovery = { payerOptions, envelope };
+  }
   const custody = F({
     retain: F((id, text) => {
+      assert.equal(recovery.envelope.expectedOriginal.profileDigest, digest(text));
       assert.equal(id, paymentId);
       assert.equal(retained, null);
       retained = createApiCreditFundingGrantRecoveryRecord(JSON.parse(raw).reservations[0], signerRecord, text);
@@ -352,7 +442,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
     }));
     const root = bindSdk105ApiCreditProductLifecycle(application, bootstrap.product);
     if (loss) {
-      await interruptedExchange(root, bootstrap.limits, commands, replies);
+      await interruptedExchange(root, bootstrap.limits, commands, replies, selectRecovery);
       assert.equal(closed, true);
       assert.equal(owner, undefined);
       assert.equal(store, undefined);
@@ -379,7 +469,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
       assert.equal(raw, before);
       return;
     }
-    const firstCode = await runExchange(root, bootstrap.limits, input, replies, codes);
+    const firstCode = await runExchange(root, bootstrap.limits, input, replies, codes, selectRecovery);
     // One absence check and one readback per original, then one replay read.
     assert.deepEqual([submissions, queries, historyReads], [1, 1, 201]);
     const budget = JSON.parse(raw);

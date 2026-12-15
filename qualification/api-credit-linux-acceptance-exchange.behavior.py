@@ -4144,7 +4144,10 @@ class ExchangeTests(unittest.TestCase):
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
             "OBSERVER_PREPARATION", "RPC_FIXTURE_CONTRACT", "RPC_FIXTURE_SERVER", "OBSERVATION_PRODUCER", "OBSERVATION_PRODUCER_CORE",
         )]
-        supplements = ["package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js"]
+        supplements = [
+            "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
+            "src/api-credit-prepare-buyer-recovery.js", "src/api-credit-prepare-grant-recovery.js",
+        ]
         names.extend(supplements)
         sources = {name: name.encode() for name in names}
         sources["package.json"] = b'{"type":"module"}'
