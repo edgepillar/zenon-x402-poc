@@ -1,3 +1,4 @@
+import { registerHooks } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { apiCreditOperatorDataFixtures as operators, closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
@@ -668,6 +669,148 @@ check('operator-withholds-unsupported-or-contradictory-service-failure-details',
   assert.equal(operator.calls.host, 1);
  }
  assert.equal(reads, 0);
+});
+
+// Only the session under test sees this clock. The ordinary 100-call
+// check above still uses the runtime clock and the real command host.
+const clockUrl = 'data:text/javascript,' + encodeURIComponent(`
+ export const clock = {};
+ export const performance = { now: () => clock.now };
+ export const setTimeout = (resume, ms) => clock.arm(resume, ms);
+ export const clearTimeout = token => clock.cancel(token);
+`);
+const sessionUrl = new URL('../src/buyer-original-funding-command-session.js?service-window', import.meta.url);
+const { clock } = await import(clockUrl);
+const hook = registerHooks({
+ resolve(name, context, next) {
+  if (context.parentURL === sessionUrl.href && (name === 'node:perf_hooks' || name === 'node:timers')) {
+   return { url: clockUrl, shortCircuit: true };
+  }
+  return next(name, context);
+ },
+});
+let pacedSession;
+try {
+ ({ createBuyerApiCreditFundingCommandSession: pacedSession } = await import(sessionUrl.href));
+} finally { hook.deregister(); }
+
+async function serviceWindow(mode) {
+ // The pre-existing row occupies one of the 100 distinct custody slots.
+ const distinct = mode === 'cached' ? 99 : 100;
+ const starts = [], alarms = [], cancelled = [];
+ const r = recordedResultFixture({ nonDp: true, requestBudget: 100, providerHistory,
+  onSubmit() {
+   starts.push(clock.now);
+   if (starts.length === 1) clock.now += 25;
+  } });
+ const h = r.h, selection = boundarySelection(operators.publicData(), true);
+ const limits = mode === 'generic' ? {} : selection.limits;
+ try {
+  const owner = h.owner = pacedSession({ client: r.root, limits,
+   channel: channel({ input: h.input, output: h.output, limits }) });
+  clock.now = 0;
+  let late;
+  clock.arm = (resume, ms) => {
+   alarms.push([starts.length, h.replies.length, ms]);
+   if (mode === 'stop') {
+    late = resume;
+    queueMicrotask(() => { owner.close().catch(() => {}); });
+   } else {
+    clock.now += mode === 'early' ? ms - 1.5 : ms;
+    queueMicrotask(resume);
+   }
+   return resume;
+  };
+  clock.cancel = token => cancelled.push(token);
+  const result = await h.startFunding(() => {
+   h.onWrite = (reply, done) => {
+    if (reply.id === 's.1' && mode === 'staggered') clock.now += 250.5;
+    if (reply.id === 's.50' && mode === 'spaced') clock.now += 1050;
+    if (reply.id === 's.64' && mode === 'backwards') clock.now -= 1;
+    if (reply.id === 's.64' && mode === 'boundary') clock.now += 1000;
+    if (reply.id === 's.63' && mode === 'invalid') clock.now = NaN;
+    done();
+   };
+   const lines = [];
+   const send = (id, i, operation = 'submitService') => lines.push(encode({ version: 1, id, operation,
+    input: r.request('item.' + i) }));
+   for (let i = 1; i <= distinct; i++) {
+    if (i === 64 && mode === 'cached') {
+     const prior = r.request('item.0');
+     r.records.set(prior.requestId, r.recordForPayment(prior, h.f.candidate.accountBlock.hash));
+     send('cached', 0);
+    }
+    send('s.' + i, i);
+    if (i === 64) {
+     send('repeat', 1);
+     send('history', 2, 'replayService');
+    }
+   }
+   send('replay', 1, 'replayService');
+   lines.push(encode({ version: 1, id: 'end', operation: 'close', input: {} }));
+   h.input.write(lines.join(''));
+  });
+  const stopped = ['stop', 'early', 'backwards', 'invalid'].includes(mode);
+  const spent = stopped ? 64 : distinct;
+  const view = owner.inspect();
+  if (mode === 'stop') {
+   assert.equal(typeof late, 'function');
+   assert.deepEqual(cancelled, [late]);
+   late();
+   await Promise.resolve();
+  }
+  assert.deepEqual([h.counts.funding, h.counts.grants, r.submissions, r.begins, r.completes,
+   h.model.getGrant(h.grant.grantId).consumedUnits], [1, 1, spent, spent, spent, spent]);
+  for (const id of mode === 'cached' ? ['cached', 'repeat', 'history'] : ['repeat', 'history']) {
+   assert.equal(h.replies.find(reply => reply.id === id).result.replayed, true);
+  }
+  assert.equal(view.outputOutcomeUnknown, false);
+  assert.equal(Object.hasOwn(view, 'serviceUncertainty'), false);
+  assert.equal(view.currentOwnersClosed, true);
+  if (stopped) {
+   assert.deepEqual([view.commands, view.admittedOperations, h.replies.length], [70, 70, 70]);
+   assert.equal(owner.retainedResult().id, 'history');
+   assert.equal(view.held, mode !== 'stop');
+  } else {
+   assert.equal(result.status, 'CLOSED');
+   assert.equal(h.replies.at(-1).result.replayed, true);
+   assert.equal(h.replies.at(-1).result.responseJson, h.replies[4].result.responseJson);
+   if (mode !== 'generic') {
+    for (let i = 64; i < starts.length; i++) assert.ok(starts[i] - starts[i - 64] >= 1000);
+   }
+  }
+  return alarms;
+ } finally { selection.release(); await r.cleanup(); }
+}
+check('operator-window-paces-100-submissions-without-delaying-history', async () => {
+ assert.deepEqual(await serviceWindow('burst'), [[64, 70, 1001]]);
+});
+check('operator-window-counts-elapsed-time-from-each-recorded-result', async () => {
+ assert.deepEqual(await serviceWindow('staggered'), [[64, 70, 751], [65, 71, 250]]);
+});
+check('operator-window-does-not-double-wait-after-the-50th-reply', async () => {
+ assert.deepEqual(await serviceWindow('spaced'), []);
+});
+check('operator-window-close-cancels-before-command-admission', async () => {
+ assert.deepEqual(await serviceWindow('stop'), [[64, 70, 1001]]);
+});
+check('operator-window-refuses-an-early-alarm-without-submission', async () => {
+ assert.deepEqual(await serviceWindow('early'), [[64, 70, 1001]]);
+});
+check('operator-window-refuses-a-clock-regression-before-submission', async () => {
+ assert.deepEqual(await serviceWindow('backwards'), []);
+});
+check('operator-window-preserves-the-last-record-on-an-invalid-clock', async () => {
+ assert.deepEqual(await serviceWindow('invalid'), []);
+});
+check('operator-window-does-not-charge-a-preexisting-record', async () => {
+ assert.deepEqual(await serviceWindow('cached'), [[64, 71, 1001]]);
+});
+check('operator-window-accepts-the-exact-window-boundary', async () => {
+ assert.deepEqual(await serviceWindow('boundary'), []);
+});
+check('operator-window-leaves-generic-sessions-unchanged', async () => {
+ assert.deepEqual(await serviceWindow('generic'), []);
 });
 
 export const operatorCommandByteBudgetDataCases=F(checks.map(c=>F(c)));
