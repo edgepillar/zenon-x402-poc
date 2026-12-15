@@ -179,6 +179,20 @@ fingerprint per observed pair within the same custody limit. A repeat of
 the same pair must still match its recorded checksum. Other cost policies
 may return the same result code for different requests.
 
+For this one-unit policy, the number of distinct validated pairs also
+has a purchase limit. A purchase of 100 units with 128 custody slots
+cannot support a 101st distinct success. Once this owner has seen all
+100, it refuses an unseen ID before reading or submitting it. An exact
+repeat still requires a fresh read. Neither a repeat nor a higher
+`maxCostUnits` consumes another slot. A larger purchase cannot increase
+the selected custody limit.
+
+The command session stops on this refusal and retains the preceding
+reply. It does not report an uncertain dispatch for the refused call.
+The count only covers receipts validated by this owner. It cannot tell
+how many units another client has used or how many are currently held.
+The provider still checks the actual balance for every new request.
+
 A malformed or reused receipt withholds the result and puts the owner in
 HELD. The service may already have run. This check cannot undo a debit,
 authenticate a provider or prove delivery. The stopped ledger must still

@@ -126,14 +126,16 @@ export function createApiCreditIssuedServiceResultApplication(configuration) {
 // Match the payer's digest of the encoded header, not the decoded checkpoint.
 export function createApiCreditFixedRecordedServiceResultApplication(configuration, selection) {
  if (arguments.length !== 2 || new.target !== undefined) fail('INPUT');
- const { paymentRequiredHeader, maxRequests, issuedReceipts } =
-  fields(selection, ['paymentRequiredHeader', 'maxRequests', 'issuedReceipts', 'serviceWindowOpen'], true);
+ const { paymentRequiredHeader, maxRequests, issuedUnits } =
+  fields(selection, ['paymentRequiredHeader', 'maxRequests', 'issuedUnits', 'serviceWindowOpen'], true);
  const serviceWindowOpen = method(selection, 'serviceWindowOpen');
  if (typeof paymentRequiredHeader !== 'string' || paymentRequiredHeader.length < 1
   || paymentRequiredHeader.length > 5464 || !Number.isSafeInteger(maxRequests)
-  || maxRequests < 1 || maxRequests > 1024 || typeof issuedReceipts !== 'boolean') fail('INPUT');
+  || maxRequests < 1 || maxRequests > 1024
+  || (issuedUnits !== null && (!Number.isSafeInteger(issuedUnits) || issuedUnits < 1))) fail('INPUT');
  const challengeDigest = responseDigest('zenon-x402:payer-recovery-challenge-v1', paymentRequiredHeader);
- return recordedApplication(configuration, issuedReceipts ? new Set() : null, F({ challengeDigest, maxRequests, serviceWindowOpen }));
+ return recordedApplication(configuration, issuedUnits === null ? null : new Set(),
+  F({ challengeDigest, maxRequests, issuedUnits, serviceWindowOpen }));
 }
 
 function recordedApplication(configuration, issuedReceipts, purchase = null) {
@@ -152,6 +154,9 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
  // Seeing a validated row rules out a later fresh submission for that
  // pair, even if the caller supplied different original bytes.
  const observedChecksums = new Map();
+ // Keep the original custody limit for validating V6 rows even when
+ // the number of purchased one-unit receipts is smaller.
+ const issuedUnits = purchase?.issuedUnits ?? null;
  let requestLimit = purchase?.maxRequests ?? null;
  let serviceHandoff = null, observedRevision = null;
  function historyKey({ grantId, requestId }) {
@@ -207,9 +212,6 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
   const captured=captureServiceCreditHttpExecuteOriginalInput({resourceUrl:selected.serviceResourceUrl,
    originalRequestJson:selected.originalRequestJson,authorizationHeader:selected.authorizationHeader});
   if(captured.grantId!==key.grantId||captured.requestId!==key.requestId)fail('INPUT');
-  if (requestLimit !== null && observedChecksums.size >= requestLimit && !observedChecksums.has(historyKey(key))) {
-   fail('UNAVAILABLE');
-  }
   return{selected:F(selected),expected:F({grantId:key.grantId,requestId:key.requestId,
    originalRequestJson:selected.originalRequestJson,originalBodyBase64:'',serviceResourceUrl:SERVICE})};
  }
@@ -296,11 +298,23 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
  function result(expected,text,replayed){return captureApiCreditRecordedServiceResult(F({apiCreditServiceResultVersion:1,
   grantId:expected.grantId,requestId:expected.requestId,responseJson:text,resultCode:responseCode(text),replayed,
   source:'LOCAL_RECORDED_RESPONSE',newDispatchRequested:!replayed,authority:'NONE',serviceDelivery:'NOT_ESTABLISHED'}));}
+ function refuseDispatch(input, out, code) {
+  rememberRefusal(input, out.promise);
+  active = false;
+  out.reject(error(code));
+  return out.promise;
+ }
  function service(input,replayOnly){
-  let selected,expected;
+  let selected,expected,exhausted;
   try {
    available();
    ({selected,expected}=candidate(input));
+   // Count validated pairs once, including first reads after rebinding
+   // and rows seen during a caller conflict. Never evict a known pair.
+   const spent = issuedUnits !== null && observedChecksums.size >= issuedUnits;
+   const full = requestLimit !== null && observedChecksums.size >= requestLimit;
+   exhausted = (spent || full) && !observedChecksums.has(historyKey(expected));
+   if (exhausted && (!spent || replayOnly)) fail('UNAVAILABLE');
    liveService();
    // A foreign caller input consumes no read, dispatch or original.
    if (purchase !== null && responseDigest('zenon-x402:buyer-service-grant-v1', expected.grantId)
@@ -308,6 +322,7 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
   } catch { return NP.reject(error('INPUT_OR_UNAVAILABLE')); }
   active=true;const out=capability();
   try{
+   if (exhausted) return refuseDispatch(input, out, 'SERVICE_UNITS_EXHAUSTED');
    const prior=lookup(expected);if(closed||held)fail();
    // The borrowed read may have changed the service owner's availability.
    liveService();
@@ -324,12 +339,7 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
     if (purchase !== null) {
      const open = purchase.serviceWindowOpen();
      if (typeof open !== 'boolean' || closed || held || !invariant()) fail();
-     if (!open) {
-      rememberRefusal(input, out.promise);
-      active = false;
-      out.reject(error('SERVICE_WINDOW_CLOSED'));
-      return out.promise;
-     }
+     if (!open) return refuseDispatch(input, out, 'SERVICE_WINDOW_CLOSED');
     }
     submissionCallbacksEntered++;const operation=APPLY(methods.submitOriginal,app,[selected]);
     observe(operation,value=>{
