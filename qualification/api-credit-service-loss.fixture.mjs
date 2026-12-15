@@ -18,6 +18,7 @@ import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStopp
 import { decodeApiCreditRecordedHistoryProfile, decodeApiCreditRecordedResultProfile as resultProfile,
   decodeApiCreditRecoveryInspectionProfile as ordinary, consumeApiCreditRecoveryInspectionProfile as consumeOrdinary } from '../src/api-credit-recovery-inspection-profile.js';
 import { compareApiCreditServiceHistory, compareApiCreditIssuedHistory,
+  compareApiCreditProviderIssuedHistory, compareApiCreditProviderQuarantinedIssuedHistory,
   compareApiCreditQuarantinedIssuedHistory as compareHeld } from '../src/api-credit-compare-funding-history.js';
 import { purchasedGrantRecoveryFixture } from './purchased-grant-recovery.fixture.mjs';
 import { createServiceCreditCustodiedBackendRecoveryCore } from '../src/service-credit-custodied-backend-recovery-core.js';
@@ -28,7 +29,8 @@ import { Store, useDatabase } from './service-credit-ledger-memory.fixture.mjs';
 import { files, payerRecoveryFixture } from './payer-recovery.fixture.mjs';
 import { captureApiCreditLedgerAcceptanceSelection, readApiCreditAcceptanceLedger } from './api-credit-linux-ledger-contract.mjs';
 import { providerLedgerPorts } from './api-credit-linux-ledger-probe.mjs';
-import { fundingComparisonFrames } from './compare-funding-history.cases.mjs';
+import { fundingComparisonFrames, payerReceipt } from './compare-funding-history.cases.mjs';
+import { readProviderGrant } from './api-credit-issued-ledger-session.fixture.mjs';
 
 const F = Object.freeze;
 function forbidden() { assert.fail('unexpected dispatch, execution, clock or pricing'); }
@@ -79,6 +81,46 @@ async function inspect(pair, payer, originals, backend) {
   const results = await runServiceCreditRecordedHistoryInspectionOwner({ profiles, ports, requireOpening: F(() => {}) });
   assert.deepEqual([reads, checks, closes, results.length], [100, 100, 1, 100]);
   return results;
+}
+
+// Use the buyer's saved wires, the stopped rows and two real provider
+// control replies on DATA ports. There is no second HTTP grant query.
+export async function inspectStoppedProviderReceipts({ input, payer, row, backend, closeFrames }) {
+  const { selection, recovery: { envelope, payerOptions } } = payer;
+  const image = files.get(selection.databasePath), before = structuredClone(image), initial = row.envelope;
+  const reopened = await payerRecoveryFixture(selection, { initialize: false, withClients: true });
+  files.set(selection.databasePath, image);
+  const pair = stopped(input.recoveryProfile, payer.issued, payer.delivered);
+  assert.equal(pair.stoppedCommand.position, 1);
+  assert.equal(pair.stoppedCommand.repeat, true);
+  assert.equal(pair.stoppedCommand.replyPresent, true);
+  const funding = payerReceipt(envelope.originalPayment, 'BOUND', {
+    options: payerOptions, readSnapshot: F(() => reopened.readFunding(selection)),
+  });
+  const { limits } = JSON.parse(input.recoveryProfile).backendOptions;
+  const trace = useDatabase({ row, reuse: true, busyTimeoutMs: limits.busyTimeoutMs });
+  const store = Store.openExistingReadOnly({ ...backend, ...limits, deriveCost: forbidden, now: forbidden });
+  let grant;
+  try {
+    grant = await readProviderGrant(payer.provider, identity => store.readOriginalFundingGrant(identity));
+  } finally { store.close(); }
+  const originals = payer.issued.trimEnd().split('\n').slice(0, 100).map(line => JSON.parse(line).input);
+  const results = await inspect(pair, reopened, originals, backend);
+  const text = [canonicalJson(envelope), canonicalJson(funding), ...grant, pair.serviceSelectionText,
+    canonicalJson(results)].join('\n') + '\n' + closeFrames;
+  const report = compareApiCreditProviderIssuedHistory(text);
+  const { serviceHistory: history, recordedGrant: balance } = report;
+  assert.deepEqual([balance.consumedUnits, balance.availableUnits, balance.heldUnits], [100, 0, 0]);
+  assert.deepEqual([history.selectedRequests, history.cachedSuccesses, history.localResponses], [100, 100, 100]);
+  assert.ok(history.observations.every(entry => entry.receiptMatch === 'MATCHED'));
+  assert.equal(history.providerClose.executionCalls, 100);
+  assert.equal(history.providerClose.orderedReceipts, 'MATCHED');
+  assert.equal(report.providerRead.operation, 'READ_ORIGINAL_GRANT');
+  assert.equal(report.serviceDelivery, 'NOT_ESTABLISHED');
+  assert.equal(report.authority, 'NONE');
+  assert.equal(trace.includes('update'), false);
+  assert.equal(row.envelope, initial);
+  assert.deepEqual(files.get(selection.databasePath), before);
 }
 
 async function requireQuarantine(input, payer, originals, quarantined, original) {
@@ -291,8 +333,9 @@ export async function inspectHeldProviderReceipt({ payer, input, row, backend, c
       readSnapshot: F(p => readQuarantined(config, { grantId: p.original.grantId, requestId: p.original.requestId })) }));
   } finally { token.release(); }
   const store = ports.openBackend({ backendDatabasePath: backend.databasePath });
-  let grant;
+  let grant, localRead;
   try {
+    localRead = await readProviderGrant(payer.provider, identity => store.readOriginalFundingGrant(identity));
     const fixture = purchasedGrantRecoveryFixture({ data: payer.data,
       queryRead: async s => store.readOriginalFundingGrant(s.ready.query.originalFunding) });
     grant = await fixture.run();
@@ -301,6 +344,16 @@ export async function inspectHeldProviderReceipt({ payer, input, row, backend, c
   const history = [canonicalJson(payer.data.envelope), canonicalJson(funding), canonicalJson(grant),
     prepared.quarantinedSelectionText, canonicalJson(result)].join('\n') + '\n' + closeFrames;
   verifyHeldHistory(history);
+  const local = [canonicalJson(payer.data.envelope), canonicalJson(funding), ...localRead,
+    prepared.quarantinedSelectionText, canonicalJson(result)].join('\n') + '\n' + closeFrames;
+  const { providerRead, ...held } = compareApiCreditProviderQuarantinedIssuedHistory(local);
+  assert.equal(providerRead.operation, 'READ_ORIGINAL_GRANT');
+  assert.deepEqual(held, compareHeld(history));
+  assert.throws(() => compareApiCreditProviderIssuedHistory(local));
+  assert.throws(() => compareApiCreditProviderQuarantinedIssuedHistory(history));
+  const changed = local.trimEnd().split('\n').map(JSON.parse);
+  changed[1].revision++;
+  assert.throws(() => compareApiCreditProviderQuarantinedIssuedHistory(changed.map(canonicalJson).join('\n') + '\n'));
   assert.throws(() => prepareHeldResult(input.recoveryProfile, issued, delivered.slice(0, -1)));
   assert.throws(() => prepareHeldResult(input.recoveryProfile, issued + issued.split('\n')[0] + '\n', delivered));
   assert.throws(() => run(canonicalJson({ ...frame, authorizationHeader: commands[0].authorizationHeader })));

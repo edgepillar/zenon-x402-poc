@@ -123,7 +123,7 @@ async function runExchange(client, limits, input, replies, codes, selectRecovery
         done(new Error('declared command output failure'));
         return;
       }
-      if (loss && index >= 4) delivered.push(chunk.toString());
+      if (index >= 4) delivered.push(chunk.toString());
       source.write(lines[++index] + '\n');
     } catch (error) { mismatch = error; done(error); return; }
     done();
@@ -166,7 +166,8 @@ async function runExchange(client, limits, input, replies, codes, selectRecovery
   assert.equal(index, 105);
   assert.equal(seen.size, 100);
   assert.equal(codes.size, 100);
-  return first.resultCode;
+  // Exclude the terminal close. Keep the exact final replay and its reply.
+  return { firstCode: first.resultCode, issued: lines.slice(4, index).join('\n') + '\n', delivered: delivered.join('') };
 }
 
 // Select both readers from the actual prepare result before sending commit.
@@ -341,7 +342,7 @@ export function checkRecoverySelection(fixture) {
 
 // Use the same stopped ledger lookup and a declared SETTLED provider record.
 // The buyer has no grant ID, HTTP result or query proof on this recovery path.
-async function readProviderGrant(purchaseData, lookup) {
+export async function readProviderGrant(purchaseData, lookup) {
   const { issuedOriginalGrantAdmissionDataFixture } = await import('./issued-original-grant-admission.behavior.mjs');
   const { issuedProviderCliDataFixture } = await import('./issued-provider-cli.behavior.mjs');
   const f = await issuedOriginalGrantAdmissionDataFixture({
@@ -599,10 +600,12 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
     assert.equal(budget.reservations.length, 1);
     assert.equal(budget.reservations[0].paymentId, paymentId);
     assert.equal(budget.reservations[0].status, 'SPENT');
+    const provider = { packet, row: budget.reservations[0], f: { resourceUrl: fundingResourceUrl },
+      profile: JSON.parse(commands[1].input.originalGrantQueryProfile) };
     if (serviceLoss) {
       const snapshot = owner.snapshot();
       const data = { envelope: recovery.envelope, row: budget.reservations[0], raw: retained };
-      const result = { ...exchange, clients, cut, data, payerOptions: recovery.payerOptions, selection };
+      const result = { ...exchange, clients, cut, data, payerOptions: recovery.payerOptions, selection, provider };
       if (writeLoss) {
         const { counts } = snapshot;
         assert.equal(closed, true);
@@ -626,7 +629,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
       assert.equal(trace.filter(e => typeof e === 'string' && e.startsWith('insert ')).length, 299);
       return result;
     }
-    const firstCode = exchange;
+    const { firstCode } = exchange;
     const recorded = product.inspect().recordedServiceResults;
     assert.equal(serviceStarts, 100);
     assert.deepEqual([recorded.submissionCallbacksEntered, recorded.recordedResults, recorded.replaysReturned], [100, 101, 1]);
@@ -635,6 +638,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
     assert.equal(trace.filter(step => typeof step === 'string' && step.startsWith('insert ')).length, 300);
     assert.equal(lastRead.original.originalRequestJson, commands[4].input.originalRequestJson);
     assert.equal(lastRead.responseObservation.resultCode, firstCode);
-    return { firstCode, read: F(readFundingAndHistory), trace, reopenWriter: () => writer(selection).close() };
+    return { ...exchange, recovery, selection, provider, read: F(readFundingAndHistory), trace,
+      reopenWriter: () => writer(selection).close() };
   } finally { bootstrap.release(); }
 }

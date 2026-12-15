@@ -471,6 +471,46 @@ was inspected through the held path. The comparison cannot authenticate
 the supplied streams, recheck the earlier 99 records or confirm delivery.
 It leaves the spending reservation unchanged and grants no retry authority.
 
+## Compare stopped receipts using a local provider read
+
+The grant observed at handoff predates service debits. If the HTTP endpoint
+is closed, use a post-run [local grant read](ISSUED_PROVIDER_OPERATOR_CLI.md)
+from RECORDED, JOURNAL or WITNESSED with the independent funding pins.
+Keep the original measured FRESH close separately. Select one of these
+commands explicitly. Neither retries a failed HTTP comparison.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src src/api-credit-compare-funding-history.js --provider-issued-history
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src src/api-credit-compare-funding-history.js --provider-quarantined-issued-history
+```
+
+The corresponding functions are `compareApiCreditProviderIssuedHistory(text)`
+and `compareApiCreditProviderQuarantinedIssuedHistory(text)`. Supply exactly
+eight private canonical JSON lines, each terminated by LF, in this order.
+
+| Line | Complete batch | Unanswered final request under quarantine |
+| --- | --- | --- |
+| 1 | Retained V3 grant query profile | Same |
+| 2 | V1 BOUND payer inspection output | V2 payer inspection for the unanswered request |
+| 3 | Original post-run `READ_ORIGINAL_GRANT` command | Same |
+| 4 | Its matching V1 grant-only RETURNED reply | Same |
+| 5 | Stopped buyer selection | Unchanged `quarantinedSelectionText` |
+| 6 | One recorded history array | V2 recorded result for the unanswered request |
+| 7 | Original FRESH `CLOSE_RECEIPTS` command | Same |
+| 8 | Its complete reply | Same |
+
+Allow at most 512 bytes for each control command and the close reply,
+and 8,192 bytes for the grant reply, including LF. A V2 expiry envelope
+requires the separate `--expiry-history` comparison. Never strip its wrapper.
+The local read must match the retained funding and account for all distinct
+requests. Replaying an original adds no debit or callback. The close count
+and digest must agree with the ordered receipts. A cached final result
+leaves the buyer hold in force and delivery unconfirmed.
+
+Verify stream provenance, successful exit, EOF and store release separately.
+These offline comparisons neither open a store nor establish an atomic
+snapshot. They authorize no service dispatch, payment or compensation.
+
 ## Qualification boundary
 
 DATA controls execute the actual argument/profile codecs, funding snapshot

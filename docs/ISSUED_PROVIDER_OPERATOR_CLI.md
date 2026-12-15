@@ -584,6 +584,8 @@ are UNCHANGED, reconciliation is required and every action flag is false.
 Keep the command and complete version-one reply for the buyer's
 [local comparison](API_CREDIT_FUNDING_INSPECTION.md#compare-a-local-provider-grant-after-a-lost-funding-reply)
 when the original funding response is missing.
+After service, retain the same pair from a post-run read and the original
+FRESH close pair for [stopped receipt comparison](API_CREDIT_FUNDING_INSPECTION.md#compare-stopped-receipts-using-a-local-provider-read).
 
 A version-two outcome wraps this history with its [stored expiry
 obligation](EXPIRED_FUNDING_HISTORY.md). Keep the independent outcome digest,

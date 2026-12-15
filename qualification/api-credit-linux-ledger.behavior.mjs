@@ -230,9 +230,7 @@ async function freshLedger(loss, { interleaved = false, providerRead = false } =
       physicalChecksumBytes: hashes.physicalChecksumBytes - byteStart,
       cumulativeBytes, recordEncodings, requestEncodings, resultHashes: hashes.resultHashes - initialResultHashes });
   }
-  const backend = serviceLoss
-    ? configuration('backend', 647n, JSON.parse(recoveryProfile).payerOptions.allowedRoot)
-    : configuration('linux-fresh', 646n);
+  const backend = configuration('backend', 647n, JSON.parse(recoveryProfile).payerOptions.allowedRoot);
   const store = Store.openExisting({ ...backend, now: serviceStore.now,
     deriveCost: serviceStore.deriveCost, maxRequests: serviceStore.maxRequests,
     testHooks: {
@@ -356,13 +354,12 @@ async function freshLedger(loss, { interleaved = false, providerRead = false } =
       assert.equal(point.physicalChecksumBytes,
         point.cumulativeBytes - samples[0].cumulativeBytes - removedBytes * point.physicalChecksums);
     }
-    if (serviceLoss) {
-      assert.equal(lookups, 1);
-      assert.equal(trace[0][1], JSON.parse(input.recoveryProfile).backendOptions.databasePath);
-      const closeFrames = closeCommand + '\n' + canonicalJson(control.at(-1)) + '\n';
-      return { input, payer, codes, row, backend, selectedDurationMs, expectedExecution, closed, closeFrames };
-    }
-    return { input, expectedExecution, codes, samples, payer, closed, before: canonicalJson(ledger), execution: canonicalJson(execution) };
+    assert.equal(lookups, 1);
+    assert.equal(trace[0][1], JSON.parse(input.recoveryProfile).backendOptions.databasePath);
+    const closeFrames = closeCommand + '\n' + canonicalJson(control.at(-1)) + '\n';
+    const result = { input, payer, codes, row, backend, selectedDurationMs, expectedExecution, closed, closeFrames };
+    if (serviceLoss) return result;
+    return { ...result, samples, before: canonicalJson(ledger), execution: canonicalJson(execution) };
   } finally { store.close(); }
 }
 
@@ -398,6 +395,9 @@ async function checkReceiptHistory() {
   assert.equal(observed.requests, 100);
   assert.deepEqual(r.payer.trace.filter(e => Array.isArray(e) || e === 'close').map(e => e === 'close' ? e : e[2]),
     [false, 'close', false, 'close', false, 'close', true, 'close']);
+
+  const { inspectStoppedProviderReceipts } = await import('./api-credit-service-loss.fixture.mjs');
+  await inspectStoppedProviderReceipts(r);
 
   // Another writable open changes only the epoch. A matching history
   // digest and all 100 correct receipts are insufficient for this run.

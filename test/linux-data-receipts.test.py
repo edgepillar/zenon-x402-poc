@@ -281,7 +281,7 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual(report.get("simulatedCases"), simulated)
                 if simulated is None:
                     self.assertEqual(report["suites"]["ledger"], 60)
-                    self.assertEqual(report["suites"]["recorded-funding"], 98)
+                    self.assertEqual(report["suites"]["recorded-funding"], 101)
                     self.assertEqual(report["suites"]["recorded-result"], 110)
                     self.assertEqual(report["suites"]["expired-funding-history"], 28)
                     self.assertEqual(report["suites"]["response-provenance"], 108)
