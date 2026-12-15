@@ -450,7 +450,9 @@ wait. A first submission may still wait before discovering an existing
 record. Such a record consumes no new slot. Closing the session cancels
 a pending wait before command admission. An early alarm or unreliable
 clock stops new submissions and preserves the previous reply. No wait
-extends the grant lifetime or starts a retry.
+extends the grant lifetime or starts a retry. After a history miss the
+[buyer checks the purchase deadline](API_CREDIT_FIXED_PRODUCT_PROFILE.md#service-deadline-and-recorded-results)
+before entering the submission callback.
 
 Pacing is local to one fixed operator. Other clients can still use the
 same provider window. The provider retains its own admission checks.

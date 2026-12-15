@@ -15,6 +15,9 @@ const { apiCreditOperatorDataFixtures: operators, closeApiCreditOperatorDataFixt
 const { purchasedGrantHandoffFixture } = await import('./purchased-grant-handoff.fixture.mjs');
 const { purchaseExpectationFixture } = await import('./api-credit-purchase-expectation.fixture.mjs');
 const { isApiCreditPublicProfileRefusal } = await import('../src/api-credit-operator-result.js');
+const { decodeNonDpApiCreditOperatorBootstrap } = await import('../src/api-credit-operator-bootstrap.js');
+const { canonicalJson } = await import('../src/canonical.js');
+const { encodeBuyerApiCreditCommand } = await import('../src/buyer-original-funding-command.js');
 const checks = [], owned = [];
 function check(id, run) { checks.push({ id, run }); }
 
@@ -122,7 +125,130 @@ for (const nonDp of [false, true]) {
     assert.equal(replay.responseJson, first.responseJson);
     assert.deepEqual([f.h.counts.prepares, f.h.counts.funding, f.queries, f.r.submissions], [1, 1, 1, 1]);
   });
+
+  check(mode + ' rechecks the purchase after a service miss and keeps recorded results readable', async () => {
+    const f = buyer({ nonDp });
+    await f.fund();
+    await f.handoff();
+    const first = f.r.request('first'), response = await f.root.submitOriginal(first);
+    const before = JSON.stringify(f.h.model.exportState()), spending = f.h.raw();
+    f.r.onRead = (row, key) => {
+      if (key.requestId === 'second') now = expiresAt;
+      return row;
+    };
+    await assert.rejects(f.root.submitOriginal(f.r.request('second')));
+    assert.equal(now, expiresAt);
+    f.r.onRead = null;
+    now--;
+    await assert.rejects(f.root.submitOriginal(f.r.request('third')));
+    assert.equal(f.root.inspect().held, false);
+    assert.equal(f.root.inspect().recordedServiceResults.submissionCallbacksEntered, 1);
+    for (const read of [f.root.submitOriginal, f.root.replayOriginal]) {
+      const replay = await read(first);
+      assert.equal(replay.replayed, true);
+      assert.equal(replay.newDispatchRequested, false);
+      assert.equal(replay.responseJson, response.responseJson);
+    }
+    assert.equal(JSON.stringify(f.h.model.exportState()), before);
+    assert.equal(f.h.raw(), spending);
+    assert.deepEqual([f.h.counts.funding, f.queries, f.r.submissions, f.r.reserves, f.r.begins, f.r.completes],
+      [1, 1, 1, 1, 1, 1]);
+    await f.root.close();
+  });
+
+  check(mode + ' retains an already admitted response when the purchase expires during execution', async () => {
+    const f = buyer({ nonDp });
+    await f.fund();
+    await f.handoff();
+    f.r.onSubmit = () => { now = expiresAt; };
+    const first = f.r.request('last'), result = await f.root.submitOriginal(first);
+    assert.equal(result.replayed, false);
+    assert.equal(now, expiresAt);
+    await assert.rejects(f.root.submitOriginal(f.r.request('late')));
+    const replay = await f.root.replayOriginal(first);
+    assert.equal(replay.responseJson, result.responseJson);
+    assert.deepEqual([f.r.submissions, f.r.reserves, f.r.begins, f.r.completes], [1, 1, 1, 1]);
+  });
 }
+
+check('an unreliable service clock blocks new work across bindings without suppressing history', async () => {
+  for (const invalid of [expiresAt - 2, NaN, new Error('declared clock failure')]) {
+    const f = buyer({ nonDp: true });
+    await f.fund();
+    await f.handoff();
+    const input = f.r.request(), first = await f.root.submitOriginal(input);
+    now = invalid;
+    await assert.rejects(f.root.submitOriginal(f.r.request('different')));
+    now = expiresAt - 1;
+    const rebound = f.r.bind();
+    try {
+      await assert.rejects(rebound.submitOriginal(f.r.request('late')));
+      const replay = await rebound.submitOriginal(input);
+      assert.equal(replay.replayed, true);
+      assert.equal(replay.responseJson, first.responseJson);
+      assert.equal(f.r.submissions, 1);
+    } finally { await rebound.close(); }
+  }
+});
+
+async function runQueuedServices(afterEntry) {
+  const f = buyer({ nonDp: true }), h = f.h;
+  if (afterEntry) {
+    f.r.onSubmit = input => {
+      if (input.requestId === 'item.65') {
+        now = expiresAt;
+        // A matching label from a started submission cannot prove a refusal.
+        throw Object.assign(new TypeError('API_CREDIT_SERVICE_RESULT_SERVICE_WINDOW_CLOSED'),
+          { code: 'SERVICE_WINDOW_CLOSED' });
+      }
+    };
+  }
+  const d = operators.publicData();
+  const funding = d.configuration.fundingOptions;
+  funding.expectedPublicKey = funding.materialOptions.publicKey;
+  delete funding.materialOptions;
+  delete funding.materialWaitMs;
+  const selection = decodeNonDpApiCreditOperatorBootstrap(canonicalJson(d));
+  try {
+    h.root = f.root;
+    const session = await h.open(undefined, selection.limits);
+    const send = (id, operation, input = {}) => h.input.write(encodeBuyerApiCreditCommand({ version: 1, id, operation, input }));
+    h.onWrite = (reply, done) => {
+      if (reply.operation === 'prepare') send('commit', 'commit', {
+        expectedPins: h.packet.expectedPins, originalGrantQueryProfile: f.d.text,
+      });
+      if (reply.operation === 'commit') send('fund', 'submitFunding', { expectedPins: h.packet.expectedPins });
+      if (reply.operation === 'submitFunding') send('handoff', 'handoff', h.handoff());
+      if (reply.operation === 'handoff') {
+        for (let i = 1; i <= 100; i++) send('s.' + i, 'submitService', f.r.request('item.' + i));
+        send('close', 'close');
+      }
+      if (!afterEntry && reply.id === 's.64') now = expiresAt;
+      done();
+    };
+    send('prepare', 'prepare', h.f.input);
+    await assert.rejects(session.run(), /run_unknown/);
+    const state = session.inspect();
+    assert.equal(state.held, true);
+    assert.equal(now, expiresAt);
+    assert.equal(state.outputOutcomeUnknown, afterEntry);
+    assert.equal(state.fundingOutcomeUnknown, false);
+    if (afterEntry) assert.equal(state.serviceUncertainty, 'SUBMISSION');
+    else assert.equal(Object.hasOwn(state, 'serviceUncertainty'), false);
+    assert.equal(state.currentOwnersClosed, !afterEntry);
+    assert.equal(session.retainedResult().id, 's.64');
+    assert.equal(session.retainedResult().writeCallbackCompleted, true);
+    assert.deepEqual([h.counts.funding, h.counts.grants, f.queries, f.r.submissions, f.r.completes, h.replies.length],
+      [1, 1, 1, afterEntry ? 65 : 64, 64, 68]);
+    const grant = h.model.getGrant(h.grant.grantId);
+    assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits],
+      afterEntry ? [35, 1, 64] : [36, 0, 64]);
+  } finally { selection.release(); }
+}
+check('the fixed buyer stops at the 65th service request without reporting an uncertain dispatch',
+  () => runQueuedServices(false));
+check('an interrupted 65th submission remains uncertain even if the purchase just expired',
+  () => runQueuedServices(true));
 
 check('expiry during custody readback stops at the inner binding and keeps the claimed operation held', async () => {
   const f = buyer({ read: s => {

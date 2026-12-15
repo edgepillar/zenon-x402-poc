@@ -77,7 +77,8 @@ for the changed-offer check. DP and non-DP products check again on entry to
 preparation and submission, including after the recovery owner reads custody.
 These checks use local UTC epoch milliseconds. A reading at or after
 `expiresAt`, an invalid clock reading or a backward step retires that profile
-for fresh funding. The inner and outer application bindings share this state.
+for fresh funding and new service dispatches. The inner and outer
+application bindings share this state.
 
 Expiry does not discard an already prepared checkpoint. Commit with the
 independent pins, inspection, recorded replay and close keep their existing
@@ -88,6 +89,24 @@ The clock check covers admission only. It cannot establish clock agreement
 with the provider, cancel an operation already in progress or guarantee that
 issuance or any of the 100 calls will finish in time. The provider still
 decides eligibility. Native and restart acceptance remain open.
+
+### Service deadline and recorded results
+
+For a fixed purchase the buyer first checks the existing service record.
+A valid match returns the same response without another debit. On a miss,
+the buyer checks the same absolute deadline immediately before entering
+the submission callback. Time spent [waiting for the service window](API_CREDIT_OPERATOR_CLI.md#sending-100-requests-in-one-operator-session)
+and reading history counts against the purchase lifetime.
+
+If the deadline has passed, the command session stops with its previous
+reply intact. It issues no new receipt and skips later queued commands.
+An open application can still read earlier records. A clock rollback cannot
+renew the purchase through a second binding of the same profile.
+
+Only a refusal tied to the same input and returned promise establishes
+that dispatch never started. Once the callback starts, expiry cannot
+discard a completed response or clear an uncertain submission. The
+provider independently enforces grant validity.
 
 ## Purchased grant handoff
 
