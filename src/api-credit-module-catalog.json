@@ -3477,8 +3477,8 @@
     },
     {
       "path": "src/zenon/sdk105-funding-service-lifecycle.js",
-      "bytes": 18690,
-      "sha256": "6b6755a9162aa312bb78882908fa8831f97f8fbb176a9619c5a21cb82b0bddb6",
+      "bytes": 19412,
+      "sha256": "f5f6451d00fca9e8bc276166beb16d4c457a2bebe674d0447386dab844168ee5",
       "format": "module"
     },
     {

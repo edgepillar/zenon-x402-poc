@@ -69,6 +69,7 @@ function fundingServiceLifecycle(configuration, bindResults) {
   const SERVICE=method(client,'submitOriginal'),VIEW=method(client,'inspect'),CLOSE=method(client,'close');
   const WALLET_CLOSE=method(wallet,'close'),WALLET_VIEW=method(wallet,'inspect');
   let retained=null,transaction=null,bound=false,phase='FUNDING',handoffAttempts=0;
+  let readbackMatched=false;
   let active=null,closing=null,held=false,lifecycle='OPEN',closeTerminal=false;
   let walletStop=null,walletLeg='NOT_REQUESTED',clientLeg='NOT_REQUESTED',historicalClose='NOT_REQUESTED';
   function hold(){held=true;lifecycle='HELD';}
@@ -152,9 +153,21 @@ function fundingServiceLifecycle(configuration, bindResults) {
   }
   function fundingWork(fn,kind,input){
     if(phase!=='FUNDING'||kind==='submit'&&transaction===null)fail('operation_unavailable');
+    // The single-original application must observe its own readback once
+    // before entering funding intake. The spending owner retains exposure
+    // on rejection, even if the store may already have committed.
+    if(bindResults){
+      if(kind==='commit'&&(transaction===null||readbackMatched))fail('operation_unavailable');
+      if(kind==='submit'&&!readbackMatched)fail('operation_unavailable');
+    }
     const out=capability();
     try{observe(APPLY(fn,client,[input]),value=>{
       try{plainResult(value);if(kind==='prepare')capturePacket(value);
+        if(bindResults&&kind==='commit'){
+          if(closing!==null||held||!invariant()||data(value,'phase')!=='LOCAL_STORE_READBACK_MATCHED'
+              ||data(value,'transactionHash')!==transaction.hash)fail('observation_rejected');
+          readbackMatched=true;
+        }
         if(kind==='submit'){
           // The same original must survive the funding receipt boundary. A
           // late or unrelated BOUND cannot promote this owner's observation.

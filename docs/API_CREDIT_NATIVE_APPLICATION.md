@@ -69,6 +69,13 @@ revision in its existing BEGIN IMMEDIATE transaction. This check must return
 undefined synchronously. Both surrounding file views must show OPEN, idle,
 unheld, an available backend, an open connection and no physical close.
 
+The single-original lifecycle requires one local commit receipt with phase
+`LOCAL_STORE_READBACK_MATCHED` and the exact transaction hash from the
+prepared packet before funding submission. A skipped or duplicate commit,
+an inconsistent receipt or a late readback after close stops the flow before
+funding intake. The spending owner retains the exposure and attempts to
+record `UNKNOWN`. A local readback alone never marks the reservation spent.
+
 After a child resolves, the application repeats the owner check in a fresh
 transaction before returning its result. This includes an UNKNOWN funding
 observation and a void service completion. A stale epoch, unavailable writer
