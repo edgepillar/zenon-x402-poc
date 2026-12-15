@@ -51,7 +51,7 @@ export function createSdk105ApiCreditApplicationLifecycle(configuration) {
   function checkLocalView() {
     if (!fileState(fileView(), 'OPEN') || closing !== null || held) fail('FILE_OWNER');
   }
-  function requireOpen(checkEpoch = false) {
+  function requireOpen(checkEpoch) {
     try {
       checkLocalView();
       if (checkEpoch) {
@@ -60,7 +60,7 @@ export function createSdk105ApiCreditApplicationLifecycle(configuration) {
       }
     } catch { held = true; fail('FILE_OWNER'); }
   }
-  requireOpen();
+  requireOpen(false);
   const client = createSingleOriginalSpendingBoundedSdk105FundingServiceLifecycle({ client: c.client, walletOwner: c.walletOwner,
     fundingResourceUrl: c.fundingResourceUrl, spending: selected });
   function clientStopped(v) { return data(v, 'lifecycle') === 'CLOSED' && data(v, 'held') === false && data(v, 'publicOperationActive') === false; }
@@ -68,13 +68,14 @@ export function createSdk105ApiCreditApplicationLifecycle(configuration) {
   for (const name of OPERATIONS) out[name] = F(async function (input) {
     if (arguments.length !== 1 || active || inspecting || closing !== null || held) fail('UNAVAILABLE');
     // The child does not own admission yet. Reserve this turn before any
-    // owner callback, and keep it until the final local view is checked.
+    // owner callback, and keep it through the completion check.
     active = true;
     try {
       requireOpen(true);
       const result = await Reflect.apply(client[name], client, [input]);
-      // No second transaction and no rollback of an already recorded result.
-      requireOpen();
+      // The local file can still look open after another owner took over.
+      // Recheck in a fresh transaction. Never roll back or repeat child work.
+      requireOpen(true);
       return result;
     } finally { active = false; }
   });

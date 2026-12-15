@@ -69,12 +69,18 @@ revision in its existing BEGIN IMMEDIATE transaction. This check must return
 undefined synchronously. Both surrounding file views must show OPEN, idle,
 unheld, an available backend, an open connection and no physical close.
 
-Before returning a successful result, the application checks the local file
-view again. An inconsistent view withholds the result and latches HELD.
-This leaves existing reservations and recorded spending intact. A child may
-already have committed. The final view cannot detect a remote epoch change
-on its own or undo a dispatch. No transaction spans external work. Atomic
-cross-process fencing and the complete concurrency matrix remain open.
+After a child resolves, the application repeats the owner check in a fresh
+transaction before returning its result. This includes an UNKNOWN funding
+observation and a void service completion. A stale epoch, unavailable writer
+reservation or inconsistent file view withholds the result and latches HELD.
+An earlier commit or service debit may already exist. The check never undoes
+a write, repeats a request or replaces the original payment.
+
+The application keeps exclusive local admission through the final file view.
+The two checks leave no transaction open across external work. A peer can
+still take over after the last transaction, including before the command
+reply is written. Atomic cross-process fencing and the complete concurrency
+matrix remain open.
 
 At close, the existing client first revokes admission and records any active
 UNKNOWN reservation. The spending backend is then logically revoked. Physical
@@ -109,6 +115,15 @@ new application owner, with a declared memory CAS/file capability. Native file,
 SQLite, SDK, TLS and signer modules are never imported by those DATA controls.
 Selected native sources receive parser checks only. No native execution,
 signature, key generation, nonce search, socket or payment is performed.
+
+The [offline budget suite](../qualification/api-credit-linux-budget.behavior.mjs)
+also exercises the spending file owner and four-table store with memory
+file and statement ports. It changes the epoch or simulates a competing
+writer after preparation, checks the retained reservation and refuses another
+attempt. Command controls separately check that a withheld funding or service
+result leaves the preceding reply intact and an exact repeat costs no second
+unit. The 100-request run expects 210 application owner checks for 105
+operations. This count excludes independent wire and signer checks.
 
 The existing 108-control hosted CI lane is unchanged and separate. Its success
 does not qualify this native graph. Completing the operator bootstrap/launch

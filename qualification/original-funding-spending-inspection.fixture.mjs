@@ -179,7 +179,8 @@ function spendingFixture(openWriter, history, limits = {}) {
   function setState(raw) {
     state = { singleton: 1, revision: JSON.parse(raw).revision, state_json: raw };
   }
-  if (history) setState(history.raw);
+  // A selected file profile can also start before the first reservation.
+  if (history && history.raw !== null) setState(history.raw);
   statements.length = 0;
   return { database, create, existing, openWriter, port, statements, setState, advanceEpoch() { meta.owner_epoch += 1; } };
 }

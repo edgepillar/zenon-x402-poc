@@ -59,7 +59,7 @@ SUITES = {
     "recorded-funding": (87, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (20, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
-    "budget": (68, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
+    "budget": (123, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (51, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
@@ -248,6 +248,18 @@ REQUIRED = {
         "handoff-refusal-withholds-observation-on-drift-unknown-close-or-pending-intake",
     },
     "budget": {
+        "one-grant-100-request-and-exact-replay-command-flow-joins-the-spending-file-close-owner",
+        "spending-owner-epoch-change-at-prepare-completion-preserves-the-original",
+        "spending-owner-writer-contention-at-prepare-completion-preserves-the-original",
+        "close-during-the-completion-epoch-check-cannot-publish-or-release",
+        "a-late-asynchronous-epoch-receipt-cannot-release-the-reservation",
+        "completion-check-retains-exclusive-admission-through-its-last-file-view",
+        "lost-application-epoch-after-funding-preserves-unknown-and-the-earlier-commit-reply",
+        "lost-application-epoch-after-funding-preserves-spent-and-the-earlier-commit-reply",
+        "post-service-epoch-refusal-stops-the-command-stream-after-one-debit",
+        "post-replay-epoch-refusal-stops-the-command-stream-after-one-debit",
+        *(f"owner-change-during-{stage}-withholds-completion-without-redispatch"
+          for stage in ("prepare", "commit", "funding", "handoff", "service", "replay")),
         "an-observation-after-midnight-cannot-move-the-recorded-day-of-a-sole-spend",
         "single-original-admits-one-bound-and-keeps-service-available",
         "single-original-refuses-submit-before-the-commit-day",
@@ -441,10 +453,12 @@ def validate_data(name, result):
     minimum, label = SUITES[name]
     require(result.get("qualification") == label, "wrong qualification")
     zero = ZERO + (("pythonHarnessExecutions", "installedSDKOrCoreEvaluation") if name == "provider" else ())
-    if name == "ledger":
-        require(result.get("fixtureProvenance") == "DECLARED_MEMORY_MODEL_AND_EXECUTION_CONTRACT"
+    if name in ("ledger", "budget"):
+        expected = ("DECLARED_MEMORY_MODEL_AND_EXECUTION_CONTRACT" if name == "ledger"
+                    else "DECLARED_MEMORY_SPENDING_JOURNAL_AND_LEDGER")
+        require(result.get("fixtureProvenance") == expected
                 and result.get("LinuxAcceptance") == "NOT_ESTABLISHED"
-                and result.get("G1") == result.get("G2") == "OPEN", "wrong ledger scope")
+                and result.get("G1") == result.get("G2") == "OPEN", f"wrong {name} scope")
     if name == "expired-funding-history":
         zero += ("payouts",)
         require(result.get("ports") == "DECLARED_MEMORY_ONLY" and result.get("G1G2") == "OPEN"
