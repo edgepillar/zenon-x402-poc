@@ -17,6 +17,9 @@ function record(v) {
 }
 function field(v, name) {
   if (!record(v)) bad();
+  return ownData(v, name);
+}
+function ownData(v, name) {
   const d = D(v, name); if (!d || !OWN(d, 'value')) bad(); return d.value;
 }
 function shape(v, names) {
@@ -38,6 +41,19 @@ function relative(v) {
 function resultRecord(v) {
   if (!record(v)) bad();
   for (const name of Reflect.ownKeys(v)) if (typeof name !== 'string' || !OWN(D(v, name), 'value')) bad();
+  return v;
+}
+// Node 24 supplies class instances to synchronous hooks. Check their own
+// data slots without invoking a constructor or copying the loader's context.
+// Catalogs, reader responses and delegated results remain plain records.
+function hookContext(v, key) {
+  if (record(v)) return resultRecord(v);
+  if (v === null || typeof v !== 'object' || types.isProxy(v)) bad();
+  const proto = Object.getPrototypeOf(v);
+  if (types.isProxy(proto) || Object.getPrototypeOf(proto) !== Object.prototype
+      || Reflect.ownKeys(proto).length !== 1 || typeof ownData(proto, 'constructor') !== 'function'
+      || Reflect.ownKeys(v).length !== 3) bad();
+  for (const name of [key, 'importAttributes', 'conditions']) ownData(v, name);
   return v;
 }
 // Copy only real byte storage. Never call a source object's conversion hooks.
@@ -128,13 +144,15 @@ export function createApiCreditModuleSourceGuard(rootUrl, catalog, readSource, i
       let result, ordinaryFailure = false;
       try {
         if (++resolves > LIMIT.resolves) refuse();
-        resultRecord(context); const parent = field(context, 'parentURL'); read(rowFor(parent));
+        hookContext(context, 'parentURL');
+        const parent = ownData(context, 'parentURL'); read(rowFor(parent));
         try { result = nextResolve(specifier, context); }
         catch (error) { ordinaryFailure = state === 'READY'; throw error; }
         if (state !== 'READY') refuse(true); resultRecord(result); const url = field(result, 'url');
         const requestedBuiltin = isBuiltin(specifier) === true;
         if (requestedBuiltin ? url !== (specifier.startsWith('node:') ? specifier : 'node:' + specifier) : builtin(url)) refuse();
-        const edge = edges.get(field(context, 'parentURL') + '\n' + specifier);
+        if (ownData(context, 'parentURL') !== parent) refuse();
+        const edge = edges.get(parent + '\n' + specifier);
         if (edge !== undefined && url !== edge) refuse();
         if (!builtin(url)) {
           const row = rowFor(url), hint = D(result, 'format');
@@ -149,7 +167,7 @@ export function createApiCreditModuleSourceGuard(rootUrl, catalog, readSource, i
       if (arguments.length !== 3 || typeof nextLoad !== 'function' || types.isProxy(nextLoad)) refuse();
       enter('READY');
       return guarded(() => {
-        resultRecord(context); if (++loads > LIMIT.loads) refuse(); const native = builtin(url), row = native ? null : rowFor(url);
+        hookContext(context, 'format'); if (++loads > LIMIT.loads) refuse(); const native = builtin(url), row = native ? null : rowFor(url);
         if (row !== null) read(row);
         let result; try { result = nextLoad(url, context); } catch { refuse(true); }
         if (state !== 'READY') refuse(true); resultRecord(result);

@@ -353,7 +353,7 @@ The close tests enable tracing after reserving the promises. They exercise the
 read and funding close coordinators with memory ports, including a refused
 read close that must leave the store open. No HTTPS or database is opened.
 
-The 28 suites run separately so their memory hooks cannot affect each
+The 29 suites run separately so their hooks cannot affect each
 other. Each process can read its test and reporter. The [demo source
 suite](../test/service-credit-demo-source.test.js) and the [issued POST
 project checks](../test/issued-x402-project.test.mjs) also read the import
@@ -365,6 +365,7 @@ needed for the offline checks.
 
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
+| [Shared module guard with local Node imports](API_CREDIT_MODULE_ADMISSION.md#evidence-boundary) | 1 | 4 |
 | Funding, read and application close with runtime tracing | 1 | 5 |
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 134 |

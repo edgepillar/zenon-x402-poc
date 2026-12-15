@@ -1,7 +1,7 @@
 # API credit RUN module admission source candidate
 
-This is a source and pure DATA result. The native reader, synchronous Node
-hooks, ordinary installed namespace, CLI and Linux entry remain unexecuted.
+The shared guard has a local Node loader test using repository files.
+The native reader, installed namespace, CLI and Linux entry remain unqualified.
 G0/G1/G2 acceptance stays OPEN. Existing native qualifications retain their
 original source and controlled-resolver scope.
 
@@ -15,9 +15,10 @@ environment, package lock, old cache or operator JSON. Missing ordinary
 `node_modules` is a refusal, never an instruction to install or use a cache.
 Keyless inspection keeps its separate SDK-free graph.
 
-The catalog contains 568 rows: 163 application files, root `package.json` and
-404 retained package-source files. The package rows span 69 package roots,
-including nested versions, and match the current lock's corresponding versions.
+The [buyer catalog](../src/api-credit-module-catalog.json) selects application
+files, root `package.json` and 404 retained package-source files. The
+[source observation](../qualification/acceptance/api-credit-current.source-observation.json)
+records the separate buyer and provider counts and the shared guard digest.
 This is a reviewed selection; the lock, version labels and an old reachable
 subset do not establish a complete ordinary installation. All resolved/loaded
 non-builtin targets must still be catalog members. Nine direct SDK/core/Noble
@@ -43,6 +44,12 @@ imports of the bootstrap have already run. The fixed binding uses
 `nextLoad`, and returns the identical admitted result objects. It supplies no
 bare-import overrides, source replacement, format transformation or builtin
 aliases. Synchronous hooks also expose CommonJS source through `nextLoad`.
+
+[Node 24.19.0](https://github.com/nodejs/node/blob/v24.19.0/lib/internal/modules/customization_hooks.js#L304-L330)
+passes class instances to both hooks. The guard checks their three own data
+properties and passes the original context through. Resolution binds the
+catalog edge to the original parent URL. The reader and loader results still
+require plain records.
 
 The pure guard rechecks selected source bytes around loading and compares the
 actual returned source bytes, final format and optional response URL with the
@@ -78,8 +85,14 @@ Future source/dependency changes require a new reviewed catalog and pin.
 The DATA entry exercises the actual pure guard with declared in-memory byte,
 resolver and loader ports. It never evaluates those source bytes, imports a
 package, touches an installed namespace, opens a file or registers a hook.
-Native files receive parser/source-contract checks only. The unchanged 108
-hosted controls are a separate profile and do not include these new controls.
+The separate [loader test](../test/api-credit-module-hooks.test.mjs) in the
+offline recovery selection registers both hooks in its own Node process.
+It reads the test sources into memory and uses the ordinary loader for a local
+ES module, a CommonJS fixture, both catalog JSON files and builtins. Its
+test catalog is derived from those files. The fixture compares the loaded
+module's row with both application catalogs. The test does not select either
+native package reader or establish installed-package provenance. The 108
+hosted controls remain a separate profile and exclude the loader test.
 
 A new source-bound ordinary-install/native/Linux qualification is still needed
 before claiming runtime acceptance. No SDK construction, signature, SQLite,
