@@ -12,14 +12,15 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_RECEIPT = 64 * 1024
 NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
         "--allow-fs-read=src", "--allow-fs-read=qualification")
-# Only the source suite parses modules. It reads the two manifests and
-# the existing demo references without linking application modules.
+# These two suites parse module requests without linking the selected modules.
 DEMO_SOURCE = "test/service-credit-demo-source.test.js"
+ISSUED_PROJECT = "test/issued-x402-project.test.mjs"
 SOURCE_OPTIONS = ("--experimental-vm-modules", "--allow-fs-read=test/helpers/service-credit-source-boundaries.js",
                   "--allow-fs-read=scripts/x402-runtime-dependency-contract.mjs",
-                  "--allow-fs-read=package.json", "--allow-fs-read=package-lock.json",
-                  "--allow-fs-read=PROJECT_REFERENCE.md", "--allow-fs-read=SECURITY_REFERENCE.md",
-                  "--allow-fs-read=docs/IMPLEMENTATION_PLAN.md")
+                  "--allow-fs-read=package.json", "--allow-fs-read=package-lock.json")
+DEMO_REFERENCES = ("--allow-fs-read=PROJECT_REFERENCE.md", "--allow-fs-read=SECURITY_REFERENCE.md",
+                   "--allow-fs-read=docs/IMPLEMENTATION_PLAN.md")
+READ_OPTIONS = {DEMO_SOURCE: SOURCE_OPTIONS + DEMO_REFERENCES, ISSUED_PROJECT: SOURCE_OPTIONS}
 # Separate processes keep the in-memory database and file hooks local to each suite.
 REPORTER = "scripts/recovery-data-reporter.mjs"
 RECOVERY = {
@@ -38,6 +39,8 @@ RECOVERY = {
     "test/service-credit-sqlite-read-only-ownership.test.mjs": 34,
     "test/service-credit-ledger-writes.test.mjs": 62,
     DEMO_SOURCE: 9,
+    ISSUED_PROJECT: 3,
+    "test/issued-x402-bridge.test.mjs": 4,
     "test/issued-provider-ledger-admission.test.mjs": 15,
     "qualification/service-credit-execution-contract.cases.mjs": 38,
     "test/service-credit-execution-recovery.test.mjs": 26,
@@ -505,7 +508,7 @@ def run_group(recovery, exchange):
     try:
         if recovery:
             for stage in RECOVERY:
-                options = SOURCE_OPTIONS if stage == DEMO_SOURCE else ()
+                options = READ_OPTIONS.get(stage, ())
                 command = (*NODE, *options, f"--allow-fs-read={stage}", f"--allow-fs-read={REPORTER}",
                            f"--test-reporter=./{REPORTER}", stage)
                 results[stage] = validate_recovery(stage, receipt(command))
