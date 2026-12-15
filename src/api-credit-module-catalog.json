@@ -2457,8 +2457,8 @@
     },
     {
       "path": "src/api-credit-funding-grant-recovery-application.js",
-      "bytes": 26623,
-      "sha256": "df0606e3c8cf61df98a61af628d86dddf48bb6d91294d0fe681d4b7154121673",
+      "bytes": 27155,
+      "sha256": "f7edb8eef90c08a9c28758d4c218af5a35fedac2794dd44e7dd231d788ef1421",
       "format": "module"
     },
     {
@@ -2553,8 +2553,8 @@
     },
     {
       "path": "src/api-credit-recorded-service-result.js",
-      "bytes": 27019,
-      "sha256": "b63ab8b71716520da601f55d5c5e09177fe163a923d50ba0041af8ada4976ed2",
+      "bytes": 28237,
+      "sha256": "0df908eca4b8ce44b2a6f548865def045e1aef1cccdc0bafe49e19ecd706532e",
       "format": "module"
     },
     {

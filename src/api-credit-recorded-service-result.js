@@ -21,6 +21,19 @@ const refusedOperation = windowRefusals.get.bind(windowRefusals);
 export function isRecordedServiceWindowRefusal(input, operation) {
  return arguments.length === 2 && operation !== undefined && refusedOperation(input) === operation;
 }
+
+// Each view has a different submit method but spends from the same live
+// purchase. A matched historical balance can only tighten this local limit.
+const issuedBudgets = new WeakMap();
+const registerBudget = issuedBudgets.set.bind(issuedBudgets);
+const budgetFor = issuedBudgets.get.bind(issuedBudgets);
+export function limitIssuedServiceDispatches(submitOriginal, availableUnits) {
+ const budget = budgetFor(submitOriginal);
+ if (arguments.length !== 2 || new.target || !budget || !Number.isSafeInteger(availableUnits)
+     || availableUnits < 0 || Object.is(availableUnits, -0)) fail('INPUT');
+ if (availableUnits < budget.remaining) budget.remaining = availableUnits;
+}
+
 function error(code){const e=new TypeError('API_CREDIT_SERVICE_RESULT_'+code);Object.defineProperty(e,'code',{value:code});Object.defineProperty(e,'stack',{value:e.message});return F(e);}
 function fail(code='UNKNOWN'){throw error(code);}
 function record(value){
@@ -164,6 +177,7 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
  // Keep the original custody limit for validating V6 rows even when
  // the number of purchased one-unit receipts is smaller.
  const issuedUnits = purchase?.issuedUnits ?? null;
+ const dispatchBudget = issuedUnits === null ? null : { remaining: issuedUnits };
  let requestLimit = purchase?.maxRequests ?? null;
  let serviceHandoff = null, observedRevision = null;
  // Accept an existing transport's first count once for the whole purchase.
@@ -379,6 +393,13 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
     // The fixed client is serial and each fresh V6 success requires exactly
     // one service start. A counter mismatch after entry remains uncertain.
     const expectedStarts = purchase === null ? null : serviceStarts + 1;
+    // An old local row may already count toward consumption at handoff.
+    // Reserve only on a miss, after the last borrowed check. An uncertain
+    // submission holds the owner and never restores this allowance.
+    if (dispatchBudget) {
+     if (dispatchBudget.remaining === 0) return refuseDispatch(input, out, 'SERVICE_UNITS_EXHAUSTED');
+     dispatchBudget.remaining--;
+    }
     counts.submissionCallbacksEntered++;const operation=APPLY(methods.submitOriginal,app,[selected]);
     observe(operation,value=>{
      try{
@@ -432,6 +453,7 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
     catch { return NP.reject(error('UNAVAILABLE')); }
    });
   }
+  if (dispatchBudget) registerBudget(out.submitOriginal, dispatchBudget);
   if (purchase !== null) out.replayOriginal = F(function replayOriginal(input) {
    if (arguments.length !== 1) return NP.reject(error('INPUT'));
    return service(input, true, counts);

@@ -1,5 +1,6 @@
 import { captureApiCreditPurchasedGrantQuery, requireApiCreditPurchasedGrantHandoff } from './api-credit-purchased-grant-handoff.js';
-import { captureApiCreditRecordedServiceResult, isRecordedServiceWindowRefusal } from './api-credit-recorded-service-result.js';
+import { captureApiCreditRecordedServiceResult, isRecordedServiceWindowRefusal, limitIssuedServiceDispatches } from './api-credit-recorded-service-result.js';
+import { ISSUED_RECEIPT_COST_POLICY } from './service-credit-execution-receipt.js';
 import { captureApiCreditOriginalGrantQueryOutput } from './api-credit-original-grant-query-owner.js';
 import { captureOriginalFundingServiceHandoffRequest } from './zenon/dynamic-plasma-original-funding-service-handoff-request.js';
 import { restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
@@ -309,6 +310,12 @@ function createApplication(configuration,purchased,nonDp=false){
           const observation=captureApiCreditOriginalGrantQueryOutput(value);queryClosed=true;
           requireApiCreditPurchasedGrantHandoff(querySelection,request.selectedGrantId,observation);purchaseMatched=true;
           if(closed||held||closing!==null||!invariant())fail();read();
+          // The closed lookup accounts for prior consumption and holds.
+          // Never treat the original purchase total as fresh credit again.
+          const record = observation.history.record;
+          if (c.purchase.costPolicyId === ISSUED_RECEIPT_COST_POLICY && record.availableUnits < record.totalUnits) {
+            limitIssuedServiceDispatches(child.submitOriginal, record.availableUnits);
+          }
           observe(delegate('handoffToService',request,value=>{
             if(data(value,'phase')!=='SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED'||data(value,'selectedGrantId')!==request.selectedGrantId)fail();
             serviceGrantId=request.selectedGrantId;return value;

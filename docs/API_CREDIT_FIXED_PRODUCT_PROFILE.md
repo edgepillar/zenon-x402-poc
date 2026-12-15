@@ -231,9 +231,24 @@ after 100 distinct receipts. The unused unit stays on the grant. The
 session does not report an uncertain dispatch for the refused call.
 An embedded buyer can [select the completed requests](API_CREDIT_RECORDED_SERVICE_RESULTS.md#recover-the-completed-requests-after-a-refusal)
 using the original session and transcript, even at the custody limit.
-The count only covers receipts validated by this owner. It cannot tell
-how many units another client has used or how many are currently held.
-The provider still checks the actual balance for every new request.
+
+### Available units at handoff
+
+For the one-unit receipt policy, the buyer also limits new submissions
+to the available units reported by the matched original grant query.
+The two limits count different things. The purchase total limits distinct
+receipts, including historical results. The available balance limits only
+new dispatches after handoff. Every reader on this application shares it.
+
+For example, if 99 of 100 units were already spent, reading a prior result
+leaves one new submission. If the remaining unit was held, the reader can
+still return an exact local match. A miss stops before the submission callback
+and leaves earlier results readable. If the buyer cannot apply a partial
+balance to the selected reader, it holds the application before handoff.
+
+This limit cannot increase during the session. A later release of held units
+does not replenish it. The observation can be stale and another client may
+spend credit after the query. The provider checks each request independently.
 
 A malformed or reused receipt withholds the result and puts the owner in
 HELD. The service may already have run. This check cannot undo a debit,
