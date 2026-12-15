@@ -158,7 +158,7 @@ function requireRecordedDispatch(local, manifest, payment) {
   }
 }
 
-// The first hit establishes a frozen reference for this inspection only.
+// The first provider snapshot establishes a frozen reference for this inspection only.
 // Grant -> activation -> chain profile or confirmation policy is the deepest
 // model record. Compare own data without invoking accessors or serialization.
 function requireSameFundingRecord(current, first = current, levels = 3) {
@@ -209,16 +209,19 @@ function requireRecordedFunding(snapshot, observed, manifest, payment, first) {
   const backend = data(observed, 'backend'), request = data(backend, 'originalRequest');
   const revision = data(snapshot, 'revision'), grant = data(snapshot, 'grant'), offer = data(snapshot, 'offer');
   if (!Number.isSafeInteger(revision) || revision < 0 || revision !== data(backend, 'revision')
-      || data(grant, 'grantId') !== data(request, 'grantId')
+      || data(grant, 'grantId') !== data(data(manifest, 'requestKey'), 'grantId')) fail('RECORDED_FUNDING');
+  // A completed NOT_RECORDED lookup has no request. The grant must still
+  // belong to the selected payment at the same provider revision.
+  if (request !== null && (data(grant, 'grantId') !== data(request, 'grantId')
       || data(grant, 'offerId') !== data(request, 'offerId')
-      || data(grant, 'offerVersion') !== data(request, 'offerVersion')) fail('RECORDED_FUNDING');
+      || data(grant, 'offerVersion') !== data(request, 'offerVersion'))) fail('RECORDED_FUNDING');
 
   const resourceUrl = data(manifest, 'fundingResourceUrl');
   if (first && first.resourceUrl !== resourceUrl) fail('RECORDED_FUNDING');
   requireSameFundingRecord(grant, first?.grant);
   requireSameFundingRecord(offer, first?.offer);
   // The payment target omits settlement and inclusion evidence. Rebuild
-  // both IDs on the first hit, then require that exact frozen record above.
+  // both IDs on the first snapshot, then require that exact frozen record above.
   if (!first) assertServiceCreditGrantSnapshot(grant);
   const a = data(grant, 'activation');
   const { payload, paymentHash } = payment, tx = payload.transaction;
@@ -254,6 +257,8 @@ function recordedChargeCheck() {
     else if (policy !== balance.policy || total !== balance.total || consumed !== balance.consumed
         || held !== balance.held || available !== balance.available) fail('RECORDED_FUNDING');
 
+    // An unresolved request or a miss contributes no observed success.
+    if (!result.resultAvailable) return;
     const execution = data(data(observed, 'backend'), 'execution'), id = data(execution, 'executionId');
     const request = data(execution, 'request'), cost = data(request, 'costUnits');
     if (typeof id !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(id) || executions.has(id)
@@ -357,8 +362,7 @@ async function runInspection(configuration, recorded, history = null) {
   }
   const checkCharge = recorded ? recordedChargeCheck() : null;
   let historyRevision = null, payment = null, funding = null;
-  function checkHistoryRevision(observed) {
-    const backend = data(observed, 'backend');
+  function checkHistoryRevision(backend) {
     if (backend === null) return; // No retained original, no provider read.
     // Both statuses retire the connection. The final item has no next
     // read on which the connection could otherwise report that failure.
@@ -389,11 +393,12 @@ async function runInspection(configuration, recorded, history = null) {
         [item.manifest.requestKey, item.authorizationHeader, item.manifest.expectedCheckpointPins]);
     requireOpening(); if (!useExactQuery) checkCheckpoint(); frame.stage = recorded ? 'RECORDED_RESULT' : 'REDACTED_RESULT';
     const result = recorded ? captureApiCreditRecordedResultInspection(observed, item.manifest) : captureServiceCreditRecoveryInspectionResult(observed);
-    if (history !== null) checkHistoryRevision(observed);
-    if (recorded && result.resultAvailable) {
+    const backend = recorded ? data(observed, 'backend') : null;
+    if (history !== null) checkHistoryRevision(backend);
+    // Projection has verified which statuses require a ledger revision.
+    // Only a missing local original or a pre-lookup refusal skips funding.
+    if (backend !== null && data(backend, 'revision') !== null) {
       frame.stage = 'RECORDED_FUNDING';
-      // Misses need no payment decoding. Recheck the individual dispatch
-      // and the current funding snapshot for every hit, including cache-only.
       payment ??= captureRecordedPayment(item);
       requireRecordedDispatch(data(observed, 'local'), item.manifest, payment);
       requireOpening();

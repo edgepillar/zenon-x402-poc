@@ -200,8 +200,12 @@ async function paired(scenario, requestCount, { otherIssuedExecution = false, pa
         assert.notEqual(r.key.requestId, expected.requestId);
         return r.outcome('OUTCOME_UNKNOWN');
       }
-      if (r.backendReads === 2 && scenario === 'snapshot miss') return r.outcome('NOT_RECORDED');
       const selected = r.backendHandle.getOriginalRequestExecutionSnapshot(expected);
+      if (scenario === 'snapshot miss' && r.backendReads === 2) {
+        assert.equal(selected.request, null);
+        assert.equal(selected.execution, null);
+        return Object.freeze({ ...r.outcome('NOT_RECORDED'), revision: selected.revision });
+      }
       if (r.backendReads === 2 && scenario === 'other unresolved execution') {
         const other = r.outcome('OUTCOME_UNKNOWN');
         assert.notEqual(other.execution.request.requestId, selected.request.requestId);
@@ -240,8 +244,20 @@ async function paired(scenario, requestCount, { otherIssuedExecution = false, pa
   fixture.text = canonicalJson(fixture.raw);
   payer = await retainHistory(fixture, missingResponse);
   const before = structuredClone({ meta: payer.file.meta, rows: payer.rows });
-  const state = fixture.model.exportState();
-  const trace = useDatabase({ state, executionState: fixture.executionState, row, revision: 7 });
+  let state = fixture.model.exportState(), { executionState } = fixture;
+  if (scenario === 'snapshot miss') {
+    state = structuredClone(state);
+    executionState = structuredClone(executionState);
+    // Only the payer retained the second original. Keep the provider's
+    // ledger and consumed units consistent with the other two executions.
+    const { requestId } = fixture.history[1].original;
+    const omitted = state.requests.find(request => request.requestId === requestId);
+    state.requests = state.requests.filter(request => request !== omitted);
+    state.grants[0].consumedUnits -= omitted.costUnits;
+    state.grants[0].availableUnits += omitted.costUnits;
+    executionState.executions = executionState.executions.filter(e => e.request.requestId !== requestId);
+  }
+  const trace = useDatabase({ state, executionState, row, revision: 7 });
   const initial = row.envelope;
   const declared = fixture.recordedPorts;
   fixture.recordedPorts = Object.freeze({
@@ -487,19 +503,23 @@ await historyCase('a same-revision miss preserves its position between two cache
   assert.deepEqual(rows.map(row => row.backendStatus), ['CACHED_SUCCESS', 'NOT_RECORDED', 'CACHED_SUCCESS']);
   assert.equal(rows[1].source, 'NONE');
   assert.equal(rows[1].responseJson, null);
-  assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [3, 2, 1]);
+  assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [3, 3, 1]);
 });
 
-await historyCase('history checks funding again and stops before the next original on mismatch', async () => {
-  const { fixture } = await paired('matched', 3);
-  const ports = fixture.recordedPorts;
-  fixture.recordedPorts = Object.freeze({ ...ports, readFunding: Object.freeze((...args) => {
-    const snapshot = ports.readFunding(...args);
-    return fixture.fundingReads === 2 ? null : snapshot;
-  }) });
-  await assert.rejects(inspectHistory(fixture), { stage: 'RECORDED_FUNDING' });
-  assert.deepEqual([fixture.backendReads, fixture.fundingReads, fixture.backendCloseCalls], [2, 2, 1]);
-});
+for (const [scenario, description] of [
+  ['matched', 'history checks funding again and stops before the next original on mismatch'],
+  ['snapshot miss', 'a missing funding snapshot on a request miss withholds earlier hits'],
+]) {
+  await historyCase(description, async () => {
+    const pair = await paired(scenario, 3);
+    const { fixture } = pair, ports = fixture.recordedPorts;
+    fixture.recordedPorts = Object.freeze({ ...ports, readFunding: Object.freeze((...args) => {
+      const snapshot = ports.readFunding(...args);
+      return fixture.backendReads === 2 ? null : snapshot;
+    }) });
+    await refusedCharge(pair, 2);
+  });
+}
 
 async function refusedCharge({ fixture, payer, trace, row, initial, before }, reads) {
   await assert.rejects(inspectHistory(fixture), { stage: 'RECORDED_FUNDING' });

@@ -71,9 +71,25 @@ check('recorded-inspection-unauthorized-backend-never-releases-even-an-existing-
  assert.equal(r.fundingReads,0);
  assert.equal(v.cachedResult,null);assert.equal(v.responseJson,null);assert.equal(v.source,'NONE');powerless(v);
 });
-check('recorded-inspection-unknown-and-unrecorded-backend-outcomes-return-no-cache-or-new-authority',async()=>{
- for(const backendStatus of ['OUTCOME_UNKNOWN','NOT_RECORDED','RECONCILIATION_REQUIRED']){const r=await fixture({backendStatus}),v=await r.run();
-  assert.equal(v.backendStatus,backendStatus);assert.equal(v.resultAvailable,false);assert.equal(v.responseJson,null);powerless(v);}
+const noCacheStatuses = ['OUTCOME_UNKNOWN', 'NOT_INVOKED', 'NOT_RECORDED', 'RECONCILIATION_REQUIRED'];
+check('recorded-inspection-unknown-and-unrecorded-backend-outcomes-return-no-cache-or-new-authority', async () => {
+ for (const backendStatus of noCacheStatuses) {
+  const r = await fixture({ backendStatus }), v = await r.run();
+  assert.equal(v.backendStatus, backendStatus);
+  assert.equal(r.fundingReads, 1);
+  assert.equal(v.resultAvailable, false);
+  assert.equal(v.responseJson, null);
+  powerless(v);
+ }
+});
+check('recorded-inspection-checks-dispatch-before-funding-without-a-cached-result', async () => {
+ for (const backendStatus of noCacheStatuses) {
+  const r = await fixture({ backendStatus, dispatch: { revision: 4 }, missingResponse: true });
+  const before = JSON.stringify(r.model.exportState());
+  await assert.rejects(r.run(), { stage: 'RECORDED_FUNDING' });
+  assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls], [1, 0, 1, 1]);
+  unchanged(r, before);
+ }
 });
 check('recorded-inspection-withholds-unknown-provider-status-before-writing', async () => {
  const r = await fixture({ backendStatus: 'UNRECOGNIZED' });
@@ -239,6 +255,20 @@ check('recorded-inspection-absent-client-original-does-not-query-the-backend-or-
  assert.equal(r.fundingReads,0);
  assert.equal(v.backendStatus,null);assert.equal(v.resultAvailable,false);assert.equal(r.backendReads,0);assert.equal(r.backendCloseCalls,1);unchanged(r,before);
 });
+check('recorded-inspection-withholds-a-request-miss-at-a-different-funding-revision', async () => {
+ const r = await fixture({
+  backendStatus: 'NOT_RECORDED',
+  readFunding({ model }) {
+   const { grants, offers } = model.exportState();
+   return F({ revision: 8, grant: grants[0], offer: offers[0] });
+  },
+ });
+ const before = JSON.stringify(r.model.exportState());
+ assert.equal((await r.coordinate()).status, 'CLOSE_UNKNOWN');
+ assert.deepEqual(r.writes, []);
+ assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls, r.channelCloses], [1, 1, 1, 1, 1]);
+ unchanged(r, before);
+});
 // Each changed record is admitted to, and rehydrated from, its own model.
 // Its request, receipt, execution and local selection all use the new grant ID.
 for (const [name, editProvider] of [
@@ -255,6 +285,17 @@ for (const [name, editProvider] of [
  ['holder', ({ activation }) => { activation.holderId = activation.payer = 'other.holder'; }],
  ['amount', ({ activation }) => { activation.amount = '6'; }],
 ]) {
+ if (name === 'payment' || name === 'offer-version') {
+  check('recorded-inspection-withholds-uncached-observations-for-different-' + name, async () => {
+   for (const backendStatus of noCacheStatuses) {
+    const r = await fixture({ backendStatus, editProvider, missingResponse: true });
+    const before = JSON.stringify(r.model.exportState());
+    await assert.rejects(r.run(), { stage: 'RECORDED_FUNDING' });
+    assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls], [1, 1, 1, 1]);
+    unchanged(r, before);
+   }
+  });
+ }
  check('recorded-inspection-refuses-a-consistent-receipt-for-different-' + name, async () => {
   for (const missingResponse of [false, true]) {
    const r = await fixture({ editProvider, missingResponse }), before = JSON.stringify(r.model.exportState());

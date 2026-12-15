@@ -107,6 +107,14 @@ refusal before lookup from a completed lookup. A refusal has no ledger
 revision, request or execution. A `NOT_RECORDED` lookup has a revision
 but no request or execution. It occupies its own position in a batch.
 
+Every completed lookup requires the selected grant and its offer at that
+same revision, including a request miss, a released request and an uncertain
+outcome. The owner checks the retained dispatch intent when present and
+binds the grant to the original payment even when there is no cached result.
+A different payment, changed offer or missing grant withholds the entire
+inspection. A missing local original or a refusal before lookup skips the
+funding read.
+
 For every recorded provider request, the inspector recomputes the digest
 from the retained original, recorded offer and cost. When an execution
 exists, its eight request fields, digest and charge must match. Even two
@@ -242,7 +250,7 @@ before another read. Budget for the full 1,001 ms plus scheduling time.
 The owner never repeats a query.
 
 Both input formats bind every request to one payment selection before
-opening either store. On the first available result the owner restores
+opening either store. On the first completed lookup the owner restores
 that independent checkpoint, hashes the encoded headers and decodes them.
 The owner derives the funding target from the checkpoint and the first
 matching provider snapshot. It recomputes the source settlement ID from the
@@ -257,7 +265,7 @@ each subsequent provider snapshot against the first grant and offer.
 
 For each entry it checks the checkpoint around the exact query. A missing
 local original skips that provider lookup and occupies its own position in
-the list. Each cache hit must pass the dispatch and funding checks again.
+the list. Each completed lookup repeats the dispatch and funding checks.
 The first local original fixes the payer funding revision, status,
 ambiguity flag, payment hash, network and funding URL for this inspection.
 Before the first provider query the reader also checks that the ambiguity
@@ -278,7 +286,8 @@ invalidates the whole inspection, including on the last request.
 
 Each cache hit must identify a distinct execution. The grant's available,
 held and consumed units must add up to its total and stay consistent across
-hits. The sum of the selected charges may be lower than recorded consumption
+all snapshots. Only cache hits contribute to the observed success charges.
+The sum of the selected charges may be lower than recorded consumption
 when other requests are omitted. It can never exceed that consumption.
 For `execution-receipt-unit-v1` the owner also checks the request shape,
 one-unit charge and receipt derived from the execution ID. These checks

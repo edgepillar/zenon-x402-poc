@@ -55,8 +55,8 @@ RECOVERY = {
 SUITES = {
     "acceptance": (54, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (42, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
-    "recorded-result": (102, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
-    "recorded-funding": (79, "RECORDED_FUNDING_MEMORY"),
+    "recorded-result": (106, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
+    "recorded-funding": (80, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (20, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (68, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
@@ -260,6 +260,7 @@ REQUIRED = {
         "linux-signer-a-later-budget-cannot-reopen-a-spent-original-or-move-its-spend-day",
     },
     "recorded-funding": {
+        "a missing funding snapshot on a request miss withholds earlier hits",
         "a miss or unresolved outcome without its own evidence withholds earlier results",
         "a same-revision miss preserves its position between two cache hits",
         "a purchased history comparison requires matching spending terms and payment limit",
@@ -336,6 +337,10 @@ REQUIRED = {
         "comparison requires the purchased profile and exactly three bounded canonical frames",
     },
     "recorded-result": {
+        "recorded-inspection-checks-dispatch-before-funding-without-a-cached-result",
+        "recorded-inspection-withholds-uncached-observations-for-different-payment",
+        "recorded-inspection-withholds-uncached-observations-for-different-offer-version",
+        "recorded-inspection-withholds-a-request-miss-at-a-different-funding-revision",
         "recorded-inspection-distinguishes-snapshot-misses-from-admission-refusals",
         "recorded-inspection-binds-unresolved-and-released-requests-to-the-original-charge",
         "recorded-inspection-withholds-a-different-execution-under-the-same-grant",
