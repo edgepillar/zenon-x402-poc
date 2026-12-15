@@ -17,7 +17,7 @@ import { createServiceCreditExecutionContract, hydrateServiceCreditExecutionCont
 import { bindIssuedProviderOperatorBootstrap, decodeIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
 import { observeIssuedProviderReceiptService } from '../src/issued-provider-operator-control.js';
 import { providerLedgerPorts } from './api-credit-linux-ledger-probe.mjs';
-import { createServiceCreditOriginalFundingGrantResult } from '../src/service-credit-original-funding-grant.js';
+import { createServiceCreditOriginalFundingGrantResult, captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { createIssuedProviderExecutionSetupOwner } from '../src/issued-provider-execution-setup.js';
 import { createApiCreditLinuxAcceptanceDataFixture } from './api-credit-linux-acceptance.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
@@ -187,7 +187,7 @@ async function checkStoppedLookups(r, provider, execution) {
 
 // Drive the store's actual write path on declared memory ports. Start at
 // the empty row, before the offer or execution generation exists.
-async function freshLedger(loss, interleaved = false) {
+async function freshLedger(loss, { interleaved = false, providerRead = false } = {}) {
   const serviceLoss = ['after-service-commit', 'submit-write', 'replay-write', 'repeat-write'].includes(loss);
   const { Store, configuration, useDatabase, storedEnvelope, encodings, hashes } =
     await import('./service-credit-ledger-memory.fixture.mjs');
@@ -302,7 +302,7 @@ async function freshLedger(loss, interleaved = false) {
         if ([1, 10, 25, 50, 75, 100].includes(codes.size)) sample(codes.size);
         return result.cachedResult.resultCode;
       }
-      payer = await runIssuedLedgerSession({ fixture, input, ...bound, activate, lookup, dispatch, codes, loss, interleaved });
+      payer = await runIssuedLedgerSession({ fixture, input, ...bound, activate, lookup, dispatch, codes, loss, interleaved, providerRead });
       if (loss && !serviceLoss) {
         assert.equal(lookups, 1);
         assert.equal(calls, 0);
@@ -312,7 +312,7 @@ async function freshLedger(loss, interleaved = false) {
         assert.equal(ledger.revision, writes.length);
         assert.equal(ledger.state.requests.length, 0);
         assert.equal(execution.executionState.executions.length, 0);
-        return;
+        return payer;
       }
       if (!serviceLoss) {
         const request = JSON.parse(bound.commands[104].input.originalRequestJson);
@@ -648,7 +648,7 @@ check('repeated service reads share the session command budget without consuming
   assert.throws(() => stopped(limited, frame([...issued.slice(0, 123), issued[1]]), prefix));
 });
 check('lost buyer output after interleaved reads matches exactly 100 provider executions', async () => {
-  const result = await freshLedger('submit-write', true);
+  const result = await freshLedger('submit-write', { interleaved: true });
   const { input, payer } = result;
   const { issued, delivered, retained } = payer;
   // Omitting an acknowledged read can leave identical recovery rows, but
@@ -664,7 +664,7 @@ check('lost buyer output after interleaved reads matches exactly 100 provider ex
   assert.equal(observed.receiptCodesDigest, result.closed.receiptCodesDigest);
 });
 check('quarantine after interleaved reads still selects the unanswered last original', async () => {
-  const result = await freshLedger('after-service-commit', true);
+  const result = await freshLedger('after-service-commit', { interleaved: true });
   const { input, payer } = result;
   const { issued, delivered } = payer;
   const { originalRequestJson } = JSON.parse(input.commands.split('\n')[103]).input;
@@ -702,6 +702,50 @@ for (const loss of ['submit-write', 'replay-write', 'repeat-write']) {
 }
 check('lost funding reply finds the original grant without releasing the budget', () => freshLedger('after-grant'));
 check('lost funding reply with no grant cannot start another payment', () => freshLedger('before-grant'));
+check('lost funding reply matches a recorded provider grant without an HTTP lookup', async () => {
+  const text = await freshLedger('after-grant', { providerRead: true });
+  const { compareApiCreditProviderGrantHistory: compare, compareApiCreditFundingHistory } =
+    await import('../src/api-credit-compare-funding-history.js');
+  const refused = { name: 'TypeError', message: 'FUNDING_HISTORY_COMPARISON_UNAVAILABLE' };
+  assert.throws(() => compareApiCreditFundingHistory(text), refused);
+  assert.throws(() => compare(text, {}), refused);
+  assert.throws(() => new compare(text), refused);
+  for (const input of [text.slice(0, -1), text + '\n', text.replace('\n', '\r\n'),
+    text.replace('"authority":"NONE"', '"authority":"NONE","authority":"NONE"'), 'a'.repeat(110000)]) {
+    assert.throws(() => compare(input), refused);
+  }
+  for (const change of [
+    ([profile]) => { profile.expectedOriginal.requestId += '.other'; },
+    ([,payer]) => { payer.serializedCheckpoint += ' '; },
+    ([,,command]) => { command.id = 'different'; },
+    ([,,command,reply]) => { command.operation = reply.operation = 'ADMIT_ORIGINAL'; },
+    ([,,command]) => { command.argument = {}; },
+    ([,,,reply]) => { reply.outcome = 'HELD'; },
+    ([,,,reply]) => { reply.result.mayStartPayment = true; },
+    ([,,,reply]) => { reply.result.record.grantId = 'grant_' + 'c'.repeat(64); },
+    ([,,,reply]) => { reply.result.record.availableUnits--; },
+  ]) {
+    const rows = text.trimEnd().split('\n').map(JSON.parse);
+    change(rows);
+    assert.throws(() => compare(frame(rows.map(canonicalJson))), refused);
+  }
+});
+check('lost funding reply with no local provider grant preserves the original reservation', async () => {
+  const text = await freshLedger('before-grant', { providerRead: true });
+  const { compareApiCreditProviderGrantHistory: compare } = await import('../src/api-credit-compare-funding-history.js');
+  // Even a NOT_RECORDED reply must identify this payment. Recomputing the
+  // query digest for a different transaction cannot change the checkpoint.
+  const rows = text.trimEnd().split('\n').map(JSON.parse);
+  const { originalFunding } = rows[3].result;
+  originalFunding.transactionId = 'zenontx:' + 'f'.repeat(64);
+  const expected = rows[0].expectedOriginal;
+  const { request } = captureServiceCreditOriginalFundingGrantQuery({
+    queryVersion: 1, requestId: expected.requestId, originalFunding,
+  });
+  assert.notEqual(expected.queryDigest, request.canonicalBodyDigest);
+  expected.queryDigest = request.canonicalBodyDigest;
+  assert.throws(() => compare(frame(rows.map(canonicalJson))), { message: 'FUNDING_HISTORY_COMPARISON_UNAVAILABLE' });
+});
 
 check('payer-history-matches-all-100-selected-originals-after-provider-close', async () => {
   const r = await fixture(), portsWithTrace = ports(r), expected = payerHistory(r);

@@ -24,6 +24,7 @@ const MAX_BYTES = 32768 + 1 + 65536 + GRANT_BYTES;
 const SERVICE_MAX_BYTES = MAX_BYTES + SELECTION_BYTES + MAX_REQUESTS * RESULT_BYTES;
 const CONTROL_BYTES = 512;
 const FUNDING = { bytes: MAX_BYTES, min: 3, max: 3 };
+const PROVIDER = { bytes: MAX_BYTES + CONTROL_BYTES, min: 4, max: 4 };
 const EXPIRY = { bytes: MAX_BYTES + OUTCOME_PIN_BYTES + CONTROL_BYTES, min: 5, max: 5 };
 const SERVICE = { bytes: SERVICE_MAX_BYTES, min: 5, max: 4 + MAX_REQUESTS };
 const ISSUED = { bytes: MAX_BYTES + SELECTION_BYTES + RECORDED_HISTORY_LINE_BYTES + 1 + 2 * CONTROL_BYTES,
@@ -131,25 +132,34 @@ function compareServices(lines, terms, record, close) {
 
 // A provider can retain a late-funding obligation without ever creating a
 // grant. Compare its local read directly. No HTTP grant reply is implied.
-function readExpiry([pin, command, reply], selected) {
+function readOutcomePin(pin) {
   const { outcomeRecordDigest } = receipt(pin, OUTCOME_PIN_BYTES, ({ outcomeRecordDigest }) => {
     if (typeof outcomeRecordDigest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(outcomeRecordDigest)) refuse();
     return { outcomeRecordDigest };
   });
+  return outcomeRecordDigest;
+}
+
+// The caller selects the outcome format before parsing the reply. An expiry
+// envelope must never be reduced to its grant or retried as a V1 observation.
+function readProviderGrant(command, reply, selected, outcomeRecordDigest) {
+  const grantOnly = outcomeRecordDigest === null;
   const { id, operation } = decodeIssuedProviderControlCommand(command, 'RECORDED', CONTROL_BYTES - 1);
   if (operation !== 'READ_ORIGINAL_GRANT') refuse();
   const { result } = receipt(reply, GRANT_BYTES, ({ result }) => {
-    const { grantHistory, expiredFundingHistory } = result;
+    const grantHistory = grantOnly ? result : result.grantHistory;
     // Bind all original identity fields to the buyer's independent V3 query.
     const { query, request } = captureServiceCreditOriginalFundingGrantQuery({
       queryVersion: 1, requestId: selected.requestId, originalFunding: grantHistory.originalFunding,
     });
     if (request.canonicalBodyDigest !== selected.queryDigest) refuse();
     const history = captureServiceCreditOriginalFundingGrantResult(grantHistory, query.originalFunding);
-    return { version: 1, id, operation, outcome: 'RETURNED', result: {
+    const envelope = { version: 1, id, operation, outcome: 'RETURNED' };
+    if (grantOnly) return { ...envelope, result: history };
+    return { ...envelope, result: {
       originalFundingHistoryVersion: 1, grantHistory: history,
       expiredFundingHistory: {
-        expiredFundingHistoryVersion: 1, recordDigest: outcomeRecordDigest, receipt: expiredFundingHistory.receipt,
+        expiredFundingHistoryVersion: 1, recordDigest: outcomeRecordDigest, receipt: result.expiredFundingHistory.receipt,
         verification: 'STORED_HISTORY_NOT_REVALIDATED', authority: 'NONE', mayEnterSdk: false,
         mayStartFunding: false, mayReverifyFunding: false, mayActivateGrant: false,
         mayDispatchService: false, mayStartCompensation: false, physicalRelease: 'NOT_ESTABLISHED',
@@ -159,7 +169,7 @@ function readExpiry([pin, command, reply], selected) {
       mayDispatchService: false, mayStartCompensation: false,
     } };
   });
-  return { history: result.grantHistory, expiry: result.expiredFundingHistory.receipt };
+  return grantOnly ? { history: result } : { history: result.grantHistory, expiry: result.expiredFundingHistory.receipt };
 }
 
 function expirySummary(value, payment, terms, purchaseExpectationJson) {
@@ -189,8 +199,10 @@ function compare(frames, format) {
     if (selected.originalGrantQueryVersion !== 3
         || payer.fundingResourceUrl !== selected.fundingResourceUrl || payer.paymentHash !== selected.paymentHash) refuse();
     let grant;
-    if (format === EXPIRY) {
-      grant = readExpiry(frames.slice(2), selected);
+    if (format === PROVIDER) {
+      grant = readProviderGrant(frames[2], frames[3], selected, null);
+    } else if (format === EXPIRY) {
+      grant = readProviderGrant(frames[3], frames[4], selected, readOutcomePin(frames[2]));
     } else {
       grant = receipt(frames[2], GRANT_BYTES, captureApiCreditOriginalGrantQueryOutput);
       if (grant.fundingResourceUrl !== selected.fundingResourceUrl || grant.paymentHash !== selected.paymentHash
@@ -203,7 +215,7 @@ function compare(frames, format) {
     const payment = captureApiCreditOriginalGrantPayment(freeze(originalPayment), grant.history.originalFunding);
     const terms = captureApiCreditPurchaseExpectation(purchaseExpectationJson, payment.paymentRequirements, payment.resourceUrl);
 
-    // Both paths bind the complete original funding identity to the query
+    // All paths bind the complete original funding identity to the query
     // digest. The purchase must separately bind grant terms and expiry.
     const { originalFunding, record, status } = grant.history;
     for (const field of ['offerId', 'offerVersion', 'holderId', 'capabilityCommitment']) {
@@ -221,6 +233,10 @@ function compare(frames, format) {
         storedLifecycle: record.storedLifecycle, expiresAt: record.expiresAt, totalUnits: record.totalUnits,
         availableUnits: record.availableUnits, heldUnits: record.heldUnits, consumedUnits: record.consumedUnits,
       }),
+      ...(format === PROVIDER && { providerRead: Object.freeze({
+        operation: 'READ_ORIGINAL_GRANT', outcomeRecordDigest: 'NOT_REPORTED',
+        processExit: 'NOT_ESTABLISHED', physicalRelease: 'NOT_ESTABLISHED',
+      }) }),
       ...(format === EXPIRY && { expiredFunding: expirySummary(grant.expiry, payment, terms, purchaseExpectationJson) }),
       deliveryLiability: format === EXPIRY ? 'RECONCILIATION_REQUIRED' : 'NOT_QUERIED',
       fundingAcknowledgement: 'NOT_ESTABLISHED',
@@ -252,6 +268,12 @@ export function compareApiCreditFundingHistory(text) {
   return compareFrames(text, FUNDING);
 }
 
+/** V1 grant-only provider command and reply, without an HTTP query result. */
+export function compareApiCreditProviderGrantHistory(text) {
+  if (arguments.length !== 1 || new.target) refuse();
+  return compareFrames(text, PROVIDER);
+}
+
 /** One buyer profile and payer observation, then a pinned provider read. */
 export function compareApiCreditExpiredFundingHistory(text) {
   if (arguments.length !== 1 || new.target) refuse();
@@ -276,7 +298,8 @@ if (import.meta.main) {
     if (![2, 3].includes(process.argv.length) || process.stdin.isTTY) refuse();
     let format = FUNDING;
     if (process.argv.length === 3) {
-      if (process.argv[2] === '--expiry-history') format = EXPIRY;
+      if (process.argv[2] === '--provider-grant-history') format = PROVIDER;
+      else if (process.argv[2] === '--expiry-history') format = EXPIRY;
       else if (process.argv[2] === '--issued-history') format = ISSUED;
       else if (process.argv[2] === '--service-history') format = SERVICE;
       else refuse();

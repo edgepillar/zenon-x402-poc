@@ -231,6 +231,39 @@ Use the separate expiry comparison below for a retained late payment.
 This tool preserves the spending reservation and cannot authorize a retry,
 release, service dispatch or compensation.
 
+## Compare a local provider grant after a lost funding reply
+
+When an HTTP lookup is unavailable, use a complete
+[provider control read](ISSUED_PROVIDER_OPERATOR_CLI.md#read-original-grant-without-service-admission)
+from a version-one outcome. The buyer does not need a grant ID. The
+comparison itself opens no store, sends no query and requests no proof.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src src/api-credit-compare-funding-history.js --provider-grant-history
+```
+
+Supply four private canonical JSON lines in order, then EOF. The limits
+include the LF after each line.
+
+1. The V3 buyer selection retained before commit (32769 bytes).
+2. The V1 payer inspection result (65536 bytes).
+3. The original `READ_ORIGINAL_GRANT` command with a null argument (512 bytes).
+4. The complete matching `RETURNED` reply with direct grant history (8192 bytes).
+
+The library entry is `compareApiCreditProviderGrantHistory(text)`. It
+matches the command ID and reconstructs the expected query digest from
+the retained request ID and the returned funding identity. It checks
+the original payment and purchase even when there is no grant. A grant
+can be recorded while the buyer still has `OUTCOME_UNKNOWN`. Neither
+result releases the reservation or authorizes a new payment.
+
+The V1 reply omits the provider's outcome digest. The summary reports
+`providerRead.outcomeRecordDigest` as `NOT_REPORTED` and delivery
+liability as `NOT_QUERIED`. This comparison cannot authenticate a
+transcript or detect a deliberately removed expiry wrapper. For a
+version-two outcome, keep the full reply and independent digest. Use
+`--expiry-history` below. Never extract its grant as a V1 reply.
+
 ## Compare a provider's stored expiry obligation
 
 A buyer can lose the funding response before it has a grant ID. A provider

@@ -7,7 +7,8 @@ import { canonicalJson } from '../src/canonical.js';
 import { purchaseExpectationFixture, settlementFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { purchasedGrantRecoveryData } from './purchased-grant-recovery.fixture.mjs';
 import { payerReceipt } from './compare-funding-history.cases.mjs';
-import { compareApiCreditExpiredFundingHistory as compareExpiry, compareApiCreditFundingHistory } from '../src/api-credit-compare-funding-history.js';
+import { compareApiCreditExpiredFundingHistory as compareExpiry, compareApiCreditFundingHistory,
+  compareApiCreditProviderGrantHistory } from '../src/api-credit-compare-funding-history.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { providerHistory } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
@@ -251,6 +252,9 @@ for (const [status, revoked] of [['OUTCOME_UNKNOWN', false], ['ATTEMPT_FENCED', 
 }
 check('buyer-expiry-history-refuses-swapped-command-outcome-or-authority', async () => {
   const frames = await expiryFrames();
+  // Dropping the outcome pin cannot turn a V2 envelope into a V1 grant.
+  assert.throws(() => compareApiCreditProviderGrantHistory(encode(frames.toSpliced(2, 1))),
+    { message: 'FUNDING_HISTORY_COMPARISON_UNAVAILABLE' });
   for (const change of [
     ([,,pin]) => { pin.outcomeRecordDigest = 'sha256:' + '1'.repeat(64); },
     ([,,,command]) => { command.id = 'unrelated'; },

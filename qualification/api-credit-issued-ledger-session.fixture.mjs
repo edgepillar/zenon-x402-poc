@@ -25,9 +25,9 @@ import { files, payerRecoveryFixture } from './payer-recovery.fixture.mjs';
 import { captureNonDpOriginalFundingSignerPreparation } from '../src/original-funding-signer-context-custody.js';
 import { prepareApiCreditBuyerRecoveryInputs } from '../src/api-credit-prepare-buyer-recovery.js';
 import { prepareApiCreditGrantRecoveryProfile } from '../src/api-credit-prepare-grant-recovery.js';
-import { compareApiCreditFundingHistory } from '../src/api-credit-compare-funding-history.js';
+import { compareApiCreditFundingHistory, compareApiCreditProviderGrantHistory } from '../src/api-credit-compare-funding-history.js';
 import { createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
-import { fundingComparisonFrames } from './compare-funding-history.cases.mjs';
+import { fundingComparisonFrames, payerReceipt } from './compare-funding-history.cases.mjs';
 import { purchasedGrantRecoveryFixture } from './purchased-grant-recovery.fixture.mjs';
 
 const F = Object.freeze;
@@ -339,29 +339,63 @@ export function checkRecoverySelection(fixture) {
   refuses(...args.with(3, alternate));
 }
 
-async function recoverAfterLoss({ selection, readFunding, retained, reservation, recovery, lookup, expectedGrantId }) {
+// Use the same stopped ledger lookup and a declared SETTLED provider record.
+// The buyer has no grant ID, HTTP result or query proof on this recovery path.
+async function readProviderGrant(purchaseData, lookup) {
+  const { issuedOriginalGrantAdmissionDataFixture } = await import('./issued-original-grant-admission.behavior.mjs');
+  const { issuedProviderCliDataFixture } = await import('./issued-provider-cli.behavior.mjs');
+  const f = await issuedOriginalGrantAdmissionDataFixture({
+    provider: { purchaseData }, lookup: (_base, _owner, _trace, identity) => lookup(identity),
+  });
+  try {
+    const line = operation => canonicalJson({ version: 1, operation, id: operation, argument: null });
+    const command = line('READ_ORIGINAL_GRANT');
+    const control = issuedProviderCliDataFixture({ mode: 'RECORDED', input: [command, line('CLOSE')],
+      inspectOriginal: () => f.owner.inspectOriginalCommittedServiceGrant() });
+    assert.equal((await control.owner.run()).exitCode, 0);
+    assert.deepEqual(control.s.operations, ['READ_ORIGINAL_GRANT']);
+    assert.deepEqual(f.t.trace, ['funding', 'grant', 'funding']);
+    assert.equal(f.s.queryReads + f.s.sessions + f.s.replaySessions + f.f.s.SDK + f.f.s.writes, 0);
+    return [command, canonicalJson(control.s.writes[1])];
+  } finally { await f.owner.close(); }
+}
+
+async function recoverAfterLoss({ selection, readFunding, retained, reservation, recovery, lookup, expectedGrantId, provider }) {
   const { envelope, payerOptions } = recovery;
   const data = { envelope, row: reservation, raw: retained };
   let reads = 0;
-  const frames = await fundingComparisonFrames('OUTCOME_UNKNOWN', {
-    data, payer: { options: payerOptions, readSnapshot: F(profile => {
-      reads++;
-      assert.equal(profile.fundingResourceUrl, selection.resourceUrl);
-      assert.equal(profile.databasePath, selection.databasePath);
-      const snapshot = readFunding(selection);
-      assert.equal(snapshot.serviceRecordsAbsent, true);
-      return snapshot;
-    }) },
-    queryRead: async s => lookup(s.ready.query.originalFunding),
-  });
+  const payer = { options: payerOptions, readSnapshot: F(profile => {
+    reads++;
+    assert.equal(profile.fundingResourceUrl, selection.resourceUrl);
+    assert.equal(profile.databasePath, selection.databasePath);
+    const snapshot = readFunding(selection);
+    assert.equal(snapshot.serviceRecordsAbsent, true);
+    return snapshot;
+  }) };
+  let frames, history, result;
+  if (provider) {
+    const observed = payerReceipt(envelope.originalPayment, 'OUTCOME_UNKNOWN', payer);
+    const [command, reply] = await readProviderGrant(provider, lookup);
+    frames = [canonicalJson(envelope), canonicalJson(observed), command, reply].join('\n') + '\n';
+    result = compareApiCreditProviderGrantHistory(frames);
+    history = JSON.parse(reply).result;
+    assert.deepEqual(result.providerRead, { operation: 'READ_ORIGINAL_GRANT', outcomeRecordDigest: 'NOT_REPORTED',
+      processExit: 'NOT_ESTABLISHED', physicalRelease: 'NOT_ESTABLISHED' });
+    assert.equal(result.deliveryLiability, 'NOT_QUERIED');
+    assert.doesNotMatch(canonicalJson(result), /[0-9a-f]{64}|https:|paymentHash|grantId|serializedCheckpoint/);
+  } else {
+    frames = await fundingComparisonFrames('OUTCOME_UNKNOWN', {
+      data, payer, queryRead: async s => lookup(s.ready.query.originalFunding),
+    });
+    result = compareApiCreditFundingHistory(frames);
+    history = JSON.parse(frames.split('\n')[2]).history;
+  }
   assert.equal(reads, 1);
-  const result = compareApiCreditFundingHistory(frames);
   assert.equal(result.localStatus, 'OUTCOME_UNKNOWN');
   assert.equal(result.revision, 3);
   assert.equal(result.ambiguityLatched, true);
   assert.equal(result.payerCheckpoint, 'MATCHED');
   assert.equal(result.grantHistory, expectedGrantId ? 'RECORDED' : 'NOT_RECORDED');
-  const { history } = JSON.parse(frames.split('\n')[2]);
   assert.equal(history.record?.grantId ?? null, expectedGrantId);
   if (expectedGrantId) {
     assert.equal(result.recordedGrant.availableUnits, 100);
@@ -371,7 +405,10 @@ async function recoverAfterLoss({ selection, readFunding, retained, reservation,
   assert.equal(result.spendingReservation, 'UNCHANGED');
   assert.equal(result.reconciliationRequired, true);
   assert.equal(result.authority, 'NONE');
-  assert.equal(result.mayStartPayment || result.maySubmitFunding || result.mayDispatchService, false);
+  for (const key of ['mayStartPayment', 'maySignPayment', 'maySubmitFunding', 'mayActivateGrant',
+    'mayDispatchService', 'mayStartCompensation']) assert.equal(result[key], false);
+
+  if (provider) return frames;
 
   // The same payment and query digest do not authorize a replacement
   // transport. Reject the altered row before any provider read.
@@ -386,7 +423,7 @@ async function recoverAfterLoss({ selection, readFunding, retained, reservation,
   }
 }
 
-export async function runIssuedLedgerSession({ fixture, input, commands, replies, activate, lookup, dispatch, codes, loss, interleaved }) {
+export async function runIssuedLedgerSession({ fixture, input, commands, replies, activate, lookup, dispatch, codes, loss, interleaved, providerRead }) {
   const { run, packet, signerRecord } = fixture;
   const selection = run.configuration.storeOptions;
   const { resourceUrl: fundingResourceUrl, custodyPolicy } = selection;
@@ -533,7 +570,9 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
       assert.equal(reservation.status, 'UNKNOWN');
       assert.equal(reservation.paymentId, paymentId);
       assert.equal(reservation.originalDigest, recovery.envelope.expectedOriginal.originalDigest);
-      await recoverAfterLoss({ selection, readFunding, retained, reservation, recovery, lookup,
+      const provider = providerRead && { packet, row: reservation, f: { resourceUrl: fundingResourceUrl },
+        profile: JSON.parse(commands[1].input.originalGrantQueryProfile) };
+      const frames = await recoverAfterLoss({ selection, readFunding, retained, reservation, recovery, lookup, provider,
         expectedGrantId: loss === 'after-grant' ? commands[3].input.selectedGrantId : null });
 
       const peer = createOriginalFundingSpendingReservations(policy, backend);
@@ -546,7 +585,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
           paymentId: 'other.payment', originalDigest: 'sha256:' + 'e'.repeat(64) }, 2), /UNRESOLVED_ORIGINAL/);
       } finally { peer.close(); }
       assert.equal(raw, before);
-      return;
+      return frames;
     }
     const exchange = await runExchange(root, bootstrap.limits, input, replies, codes, selectRecovery, loss, interleaved);
     // Callback loss precedes readback. Output loss follows the readback.

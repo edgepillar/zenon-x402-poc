@@ -543,6 +543,9 @@ current-chain payment evidence. Historical ACTIVE is not fresh service authority
 NOT_RECORDED does not prove no payment, no prior grant or no delivery liability.
 The grant history alone leaves delivery liability NOT_QUERIED. Reservations
 are UNCHANGED, reconciliation is required and every action flag is false.
+Keep the command and complete version-one reply for the buyer's
+[local comparison](API_CREDIT_FUNDING_INSPECTION.md#compare-a-local-provider-grant-after-a-lost-funding-reply)
+when the original funding response is missing.
 
 A version-two outcome wraps this history with its [stored expiry
 obligation](EXPIRED_FUNDING_HISTORY.md). Keep the independent outcome digest,
