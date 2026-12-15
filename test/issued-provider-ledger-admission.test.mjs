@@ -667,16 +667,22 @@ test('issued pricing charges 100 originals once and a new owner replays every re
   const { issued, admission: selection } = fixture;
   const { store, runInput, calls, trace, config, activation } = durableStore(t, 273n, fixture);
   const started = [];
-  function bindOwner(ledgerStore) {
+  function bindOwner(ledgerStore, invocations = started, gate) {
     return createOwner({
       store: ledgerStore, deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
-      execute(identity) { started.push(identity.executionId); return issued.service.execute(identity); },
+      execute(identity) {
+        invocations.push(identity.executionId);
+        const receipt = issued.service.execute(identity);
+        return gate ? gate.then(() => receipt) : receipt;
+      },
     });
   }
   const owner = bindOwner(store);
   t.after(() => owner.close());
   const results = new Map();
+  const checkpoints = new Map();
   for (let id = 1; id <= 100; id++) {
+    if (id >= 99) checkpoints.set(id, store.getDurableLedgerSnapshot());
     const original = runInput(id);
     const result = await owner.run(original);
     assert.equal(result.status, 'SUCCEEDED');
@@ -756,6 +762,15 @@ test('issued pricing charges 100 originals once and a new owner replays every re
   assert.equal(trace.at(-1), 'close');
   assert.deepEqual(trace.slice(offset).filter(sql => sql === 'BEGIN IMMEDIATE' || sql === 'update'), []);
 
+  // Repeat just the disputed suffixes of the serial run on independent
+  // memory rows. In the first case both originals fit the remaining budget.
+  await t.test('a distinct hundredth request waits for explicit resubmission',
+    t => overlap(t, 99, false));
+  await t.test('overlapping last-unit requests match the serial receipt',
+    t => overlap(t, 100, false));
+  await t.test('recovery keeps the last unit held despite a late receipt',
+    t => overlap(t, 100, true));
+
   // Both the stored response and the execution commitment refer to the
   // first receipt. The ordinary store verifies their agreement on open.
   const { ledger, execution } = structuredClone(before);
@@ -771,6 +786,97 @@ test('issued pricing charges 100 originals once and a new owner replays every re
     await checkReceiptRefusal(config, selection, read, reads, confirmedClose);
     assert.deepEqual(calls, effects);
     assert.equal(started.length, 100);
+  }
+
+  async function overlap(t, id, recover) {
+    const { config, calls } = issuedStoreInputs(273n, fixture);
+    const prior = checkpoints.get(id);
+    const events = useDatabase({ readOnly: false, compoundWrites: true,
+      state: prior.ledger.state, ...prior.execution });
+    const first = Store.openExisting(config);
+    const peer = Store.openExisting(config);
+    const gate = Promise.withResolvers();
+    const invocations = [];
+    const original = bindOwner(first, invocations, gate.promise);
+    const contender = bindOwner(peer, invocations);
+    const receipt = n => results.get(`request.${n}`);
+    const cached = n => ({ status: 'CACHED_SUCCESS', cachedResult: receipt(n) });
+    const balance = snapshot => {
+      const [g] = snapshot.ledger.state.grants;
+      return [g.availableUnits, g.heldUnits, g.consumedUnits];
+    };
+    function expectReadOnly() {
+      const offset = events.length, effects = { ...calls };
+      return () => {
+        assert.deepEqual(calls, effects);
+        assert.deepEqual(events.slice(offset).filter(e => e === 'BEGIN IMMEDIATE' || e === 'update'), []);
+      };
+    }
+    let settled;
+    const running = original.run(runInput(id));
+    try {
+      const held = peer.getDurableLedgerSnapshot();
+      assert.equal(held.ledger.revision, prior.ledger.revision + 2);
+      assert.deepEqual(balance(held), [100 - id, 1, id - 1]);
+      const active = held.execution.executionState.executions.find(e => e.request.requestId === `request.${id}`);
+      assert.equal(active.fencePhase, 'MAY_HAVE_STARTED');
+      assert.equal(active.terminalClassification, 'NONE');
+      assert.deepEqual(invocations, [active.executionId]);
+      const checkOverlap = expectReadOnly();
+      assert.equal(admitRecordedIssuedProviderStore(peer, selection, readCompound), peer);
+      await assert.rejects(original.run(runInput(id)), { code: 'SERVICE_CREDIT_DURABLE_OWNER_BUSY' });
+      for (const n of [id, id + 1]) {
+        assert.deepEqual(await contender.run(runInput(n)), { status: 'RECOVERY_REQUIRED', cachedResult: null });
+      }
+      const changed = runInput(id);
+      changed.request.maxCostUnits = 2;
+      await assert.rejects(contender.run(changed), { code: 'SERVICE_CREDIT_DURABLE_OWNER_CONFLICT' });
+      assert.deepEqual(await contender.run(runInput(1)), cached(1));
+      assert.deepEqual(peer.getDurableLedgerSnapshot(), held);
+      checkOverlap();
+
+      const closing = original.close();
+      if (recover) {
+        const recovery = peer.recoverDurableExecutionsAfterRestart({ expectedRevision: held.ledger.revision });
+        assert.equal(recovery.outcomeUnknownCount, 1);
+      }
+      gate.resolve();
+      if (recover) await assert.rejects(running, { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' });
+      else assert.deepEqual(await running, { status: 'SUCCEEDED', cachedResult: receipt(id) });
+      await closing;
+      assert.deepEqual(invocations, [active.executionId]);
+      if (id === 99) {
+        assert.deepEqual(peer.getDurableLedgerSnapshot(), checkpoints.get(100));
+        assert.deepEqual(await contender.run(runInput(100)), { status: 'SUCCEEDED', cachedResult: receipt(100) });
+      }
+      settled = peer.getDurableLedgerSnapshot();
+      assert.equal(settled.ledger.revision, 303);
+      if (recover) assert.deepEqual(balance(settled), [0, 1, 99]);
+      else assert.deepEqual(settled, before);
+    } finally {
+      gate.resolve();
+      await original.close();
+      await contender.close();
+      first.close();
+      peer.close();
+    }
+
+    const checkReplay = expectReadOnly();
+    const reader = Store.openExisting(config);
+    t.after(() => reader.close());
+    assert.equal(admitRecordedIssuedProviderStore(reader, selection, readCompound), reader);
+    const replay = bindOwner(reader, invocations);
+    try {
+      for (const n of [1, 99, 100]) {
+        assert.deepEqual(await replay.run(runInput(n)), recover && n === 100
+          ? { status: 'OUTCOME_UNKNOWN', cachedResult: null } : cached(n));
+      }
+      assert.deepEqual(reader.getDurableLedgerSnapshot(), settled);
+      checkReplay();
+      assert.equal(events.filter(e => e === 'update').length, 303 - prior.ledger.revision);
+      assert.deepEqual(invocations, started.slice(id - 1, 100));
+      assert.equal(calls.price, invocations.length);
+    } finally { await replay.close(); }
   }
 });
 

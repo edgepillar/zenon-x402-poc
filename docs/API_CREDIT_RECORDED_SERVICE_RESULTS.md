@@ -571,7 +571,19 @@ reverse order with no available units. Each returns its original receipt.
 The ledger stays at revision 303 with 100 units consumed and none held.
 The test checks for unchanged pricing, clock and execution counts and
 no write transactions. It also checks refusal of a mismatched receipt
-pair on reopen. The [inspection cases](../qualification/api-credit-recorded-result-inspection.behavior.mjs)
+pair on reopen.
+
+Three additional cases share a memory row between two execution owners.
+While request 99 is waiting for its receipt, a different request 100
+requires explicit resubmission even though one unit is still available.
+While request 100 is pending, an exact repeat cannot start it again.
+Both successful paths match the entire serial snapshot. If recovery
+records an unknown outcome first, the late receipt cannot settle the
+last unit. Reopening shows 99 consumed, one held and none available.
+Requests 1 and 99 return their recorded receipts and request 100 remains
+`OUTCOME_UNKNOWN`. These cases schedule callbacks in one process.
+
+The [inspection cases](../qualification/api-credit-recorded-result-inspection.behavior.mjs)
 cover the returned fields above. Run the [two offline selections](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#run-the-offline-checks)
 to exercise both with memory ports. Native restart, proof verification and
 G1/G2 acceptance remain open.

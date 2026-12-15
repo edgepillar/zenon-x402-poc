@@ -44,7 +44,7 @@ RECOVERY = {
     DEMO_SOURCE: 9,
     ISSUED_PROJECT: 3,
     "test/issued-x402-bridge.test.mjs": 4,
-    "test/issued-provider-ledger-admission.test.mjs": 18,
+    "test/issued-provider-ledger-admission.test.mjs": 21,
     "qualification/service-credit-execution-contract.cases.mjs": 38,
     "test/service-credit-execution-recovery.test.mjs": 26,
     "test/service-credit-execution-preparation-transaction.test.mjs": 9,
