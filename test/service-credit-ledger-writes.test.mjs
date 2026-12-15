@@ -6,6 +6,7 @@ import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/s
 import { captureOriginalServiceRequestCustody } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditRecordedResultInspection } from '../src/api-credit-recorded-result-inspection.js';
 import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
+import { exerciseHolderOverlap } from '../qualification/service-credit-holder-isolation.fixture.mjs';
 import { Store, hashes, encodings, durableStore, ledgerState, configuration, storedEnvelope, useDatabase }
   from '../qualification/service-credit-ledger-memory.fixture.mjs';
 
@@ -1137,6 +1138,35 @@ test('live reads keep every request range across middle inserts, completion and 
     results.set(input.request, code);
     if (i >= 24) verifyAll();
   }
+});
+
+test('overlapping holders with the same request ID retry independently and replay only their own result', async t => {
+  const { createDurableServiceCreditExecutionOwner } = await import('../src/service-credit-durable-execution-owner.js');
+  const { store, config, runInput, otherGrant, calls } = durableStore(t, 809n, {}, { twoHolders: true });
+  const { request, selectedDurationMs } = runInput('overlap');
+  const requests = [request, { ...request, grantId: otherGrant.grantId }];
+  await exerciseHolderOverlap({
+    store, open: () => Store.openExisting(config), requests, cost: 1,
+    connect(connection, index, execute) {
+      const owner = createDurableServiceCreditExecutionOwner({
+        store: connection, execute,
+        deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
+      });
+      return {
+        close: owner.close,
+        async send(status, resultCode) {
+          const result = await owner.run({ request: requests[index], selectedDurationMs });
+          assert.deepEqual(result, {
+            status,
+            cachedResult: resultCode === undefined ? null : {
+              statusCode: 200, contentType: 'application/json', resultCode,
+            },
+          });
+        },
+      };
+    },
+  });
+  assert.equal(calls.price, 2);
 });
 
 test('sorted inserts preserve the two results for the same request ID on different grants', t => {

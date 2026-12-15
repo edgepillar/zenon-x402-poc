@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { exerciseHolderOverlap } from '../qualification/service-credit-holder-isolation.fixture.mjs';
 import { canonicalJson } from '../src/canonical.js';
 import {
   MockExactZenonClient,
@@ -188,8 +189,6 @@ async function fundedLedger(t, options = {}) {
   });
 
   const registeredOffer = store.registerOffer(offer(options.label));
-  const capability = capabilityKey();
-  const client = new MockExactZenonClient();
   const facilitator = new MockExactZenonFacilitator();
   let settlementCalls = 0;
   let activationCalls = 0;
@@ -207,25 +206,32 @@ async function fundedLedger(t, options = {}) {
     },
     now: () => clock.value,
   });
-  const intent = fundingIntent(
-    registeredOffer,
-    client.address,
-    deriveServiceCreditCapabilityCommitment({ publicKey: capability.publicKey }),
-  );
-  const requirement = fundingRequirement();
-  const prepared = activation.createFundingResource({
-    intent,
-    requirement,
-    resourceUrl: RESOURCE_URL,
-  });
-  const paymentRequired = makePaymentRequired({
-    resourceUrl: prepared.resource.url,
-    tags: prepared.resource.tags,
-    requirement,
-  });
-  const paymentPayload = await client.createPaymentPayload(paymentRequired, requirement);
-  activationCalls += 1;
-  const activated = await activation.activate({ intent, paymentRequired, paymentPayload });
+  async function fundHolder() {
+    const capability = capabilityKey();
+    const client = new MockExactZenonClient();
+    const intent = fundingIntent(
+      registeredOffer,
+      client.address,
+      deriveServiceCreditCapabilityCommitment({ publicKey: capability.publicKey }),
+    );
+    const requirement = fundingRequirement();
+    const prepared = activation.createFundingResource({
+      intent,
+      requirement,
+      resourceUrl: RESOURCE_URL,
+    });
+    const paymentRequired = makePaymentRequired({
+      resourceUrl: prepared.resource.url,
+      tags: prepared.resource.tags,
+      requirement,
+    });
+    const paymentPayload = await client.createPaymentPayload(paymentRequired, requirement);
+    activationCalls += 1;
+    const activated = await activation.activate({ intent, paymentRequired, paymentPayload });
+    return { capability, activated };
+  }
+  const { capability, activated } = await fundHolder();
+  const other = options.twoHolders ? await fundHolder() : null;
   const initialized = store.initializeDurableExecution({
     expectedRevision: store.getMetadata().revision,
     ledgerId: `ledger.${options.label ?? 'integration'}`,
@@ -239,6 +245,7 @@ async function fundedLedger(t, options = {}) {
 
   return {
     activated,
+    other,
     activationCalls: () => activationCalls,
     capability,
     cleanConfiguration,
@@ -941,6 +948,56 @@ test('two durable HTTP sessions converge an overlapping identical request throug
   await firstSession.close();
   await secondSession.close();
   secondStore.close();
+});
+
+test('two holders sharing one request ID keep separate charges and private replay after reopen', async t => {
+  const ledger = await fundedLedger(t, { label: 'holder-overlap', twoHolders: true });
+  const requestId = 'request.integration.shared';
+  const holders = [ledger, ledger.other];
+  const originals = holders.map(({ capability, activated }) =>
+    signedRequest(capability, activated.grant.grantId, requestId));
+  const wrongKeys = holders.map(({ activated }, index) =>
+    signedRequest(holders[1 - index].capability, activated.grant.grantId, requestId));
+  const replies = [];
+  await exerciseHolderOverlap({
+    store: ledger.store, open: ledger.open, requests: originals.map(o => o.request), cost: COST_UNITS,
+    connect(store, index, execute, replayOnly) {
+      const session = createDurableServiceCreditHttpSession({
+        store, execute, admittedGrantId: originals[index].request.grantId,
+        selectedDurationMs: DURATION_MS, deadlineRuntime: passiveDeadlineRuntime(),
+        ...(replayOnly ? { replayOnly: true } : {}),
+      });
+      const send = signed => startDirectExchange(session.handle, signed.authorization).done;
+      return {
+        close: session.close,
+        async send(status, resultCode) {
+          // Neither a valid foreign proof nor a proof by the other holder
+          // over this grant may retrieve the identically named original.
+          for (const foreign of [originals[1 - index], wrongKeys[index]]) {
+            const refusal = await send(foreign);
+            assertPrivateJson(refusal);
+            assert.equal(refusal.statusCode, 401);
+            assert.equal(refusal.headers['www-authenticate'], 'ServiceCredit');
+            assert.deepEqual(parsed(refusal), { error: 'unauthorized' });
+          }
+          const response = await send(originals[index]);
+          assertPrivateJson(response);
+          if (status === 'RECOVERY_REQUIRED') {
+            assert.equal(response.statusCode, 503);
+            assert.deepEqual(parsed(response), { error: 'service_unavailable' });
+            return;
+          }
+          assert.equal(response.statusCode, 200);
+          assert.deepEqual(parsed(response), { ok: true, resultCode });
+          if (replayOnly) assert.deepEqual(response, replies[index]);
+          else replies[index] = response;
+        },
+      };
+    },
+  });
+  assert.equal(ledger.settlementCalls(), 2);
+  assert.equal(ledger.activationCalls(), 2);
+  assert.equal(ledger.facilitator.records.size, 2);
 });
 
 test('a fresh durable HTTP session replays the committed response during a peer writer reservation', async t => {
