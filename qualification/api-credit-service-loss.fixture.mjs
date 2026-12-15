@@ -12,11 +12,14 @@ import { canonicalJson } from '../src/canonical.js';
 import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStoppedServiceRecoveryInputs as stopped,
   prepareApiCreditInterruptedServiceRecoveryInputs as prepareInterrupted,
   prepareApiCreditRefusedServiceRecoveryInputs as prepareRefused,
+  prepareApiCreditQuarantinedIssuedHistory as prepareHeldHistory,
   prepareApiCreditQuarantinedRequestInspection as quarantine,
   prepareApiCreditQuarantinedResultInspection as prepareHeldResult } from '../src/api-credit-prepare-service-recovery.js';
 import { decodeApiCreditRecordedHistoryProfile, decodeApiCreditRecordedResultProfile as resultProfile,
   decodeApiCreditRecoveryInspectionProfile as ordinary, consumeApiCreditRecoveryInspectionProfile as consumeOrdinary } from '../src/api-credit-recovery-inspection-profile.js';
-import { compareApiCreditServiceHistory, compareApiCreditIssuedHistory } from '../src/api-credit-compare-funding-history.js';
+import { compareApiCreditServiceHistory, compareApiCreditIssuedHistory,
+  compareApiCreditQuarantinedIssuedHistory as compareHeld } from '../src/api-credit-compare-funding-history.js';
+import { purchasedGrantRecoveryFixture } from './purchased-grant-recovery.fixture.mjs';
 import { createServiceCreditCustodiedBackendRecoveryCore } from '../src/service-credit-custodied-backend-recovery-core.js';
 import { runServiceCreditRecordedHistoryInspectionOwner,
   runServiceCreditQuarantinedResultInspection as readHeldResult } from '../src/service-credit-recovery-inspection-owner.js';
@@ -201,10 +204,10 @@ export async function inspectQuarantinedOriginal(payer, firstProfile) {
 
 // The original proof is compared on a declared admission port. The payer and
 // provider use their real read-only store implementations over memory rows.
-export async function inspectHeldProviderReceipt({ payer, input, row, backend, codes }, { injectCoordinatorFaults = true } = {}) {
+export async function inspectHeldProviderReceipt({ payer, input, row, backend, codes, closeFrames }, { injectCoordinatorFaults = true } = {}) {
   const { selection: config, issued, delivered } = payer;
   const image = files.get(config.databasePath), before = structuredClone(image), initial = row.envelope;
-  const { readOnly, trace } = await payerRecoveryFixture(config, { initialize: false });
+  const { readOnly, readQuarantined, trace } = await payerRecoveryFixture(config, { initialize: false });
   files.set(config.databasePath, image);
   const question = prepareHeldResult(input.recoveryProfile, issued, delivered);
   assert.equal(JSON.stringify(question), '{}');
@@ -275,6 +278,29 @@ export async function inspectHeldProviderReceipt({ payer, input, row, backend, c
   assert.equal(result.mayStartPayment, false);
   assert.equal(result.maySignPayment, false);
   assert.equal(result.serviceDelivery, 'NOT_ESTABLISHED');
+  // Use only the post-callback image and the original FRESH close. The
+  // earlier pending cut and the session's retained objects are unnecessary.
+  const prepared = prepareHeldHistory(input.recoveryProfile, issued, delivered);
+  assert.equal(prepared.recordedResultText, text);
+  assert.equal(prepared.fundingInspectionText, quarantine(input.recoveryProfile, issued, delivered).fundingInspectionText);
+  assert.equal(JSON.stringify(prepared), '{}');
+  const token = decode(prepared.fundingInspectionText);
+  let funding;
+  try {
+    funding = inspectHeld(F({ profile: consume(token), requireOpening: F(() => {}),
+      readSnapshot: F(p => readQuarantined(config, { grantId: p.original.grantId, requestId: p.original.requestId })) }));
+  } finally { token.release(); }
+  const store = ports.openBackend({ backendDatabasePath: backend.databasePath });
+  let grant;
+  try {
+    const fixture = purchasedGrantRecoveryFixture({ data: payer.data,
+      queryRead: async s => store.readOriginalFundingGrant(s.ready.query.originalFunding) });
+    grant = await fixture.run();
+    assert.deepEqual([fixture.s.queries, fixture.s.writes], [1, 0]);
+  } finally { ports.closeBackend(store); }
+  const history = [canonicalJson(payer.data.envelope), canonicalJson(funding), canonicalJson(grant),
+    prepared.quarantinedSelectionText, canonicalJson(result)].join('\n') + '\n' + closeFrames;
+  verifyHeldHistory(history);
   assert.throws(() => prepareHeldResult(input.recoveryProfile, issued, delivered.slice(0, -1)));
   assert.throws(() => prepareHeldResult(input.recoveryProfile, issued + issued.split('\n')[0] + '\n', delivered));
   assert.throws(() => run(canonicalJson({ ...frame, authorizationHeader: commands[0].authorizationHeader })));
@@ -349,6 +375,56 @@ export async function inspectHeldProviderReceipt({ payer, input, row, backend, c
   assert.equal(service.includes('update'), false);
   assert.equal(row.envelope, initial);
   assert.deepEqual(image, before);
+}
+
+function verifyHeldHistory(text) {
+  const summary = compareHeld(text);
+  assert.deepEqual(summary.quarantinedServiceHistory, {
+    selectedRequests: 100, priorBuyerReplies: 99, finalReceiptSource: 'BACKEND_CACHE', finalResponseObserved: false,
+    custodyStatus: 'CUSTODY_OUTCOME_UNKNOWN', quarantineScope: 'GRANT', deliveryConfirmed: false,
+    snapshotAtomicAcrossStores: false,
+    providerClose: { executionCalls: 100, orderedReceipts: 'MATCHED', processExit: 'NOT_ESTABLISHED' },
+  });
+  assert.equal(summary.recordedGrant.consumedUnits, 100);
+  assert.equal(summary.payerCheckpoint, 'SELECTION_DIGEST_MATCHED');
+  assert.equal(summary.serviceHistory, undefined);
+  assert.equal(summary.spendingReservation, 'UNCHANGED');
+  assert.equal(summary.reconciliationRequired, true);
+  assert.equal(summary.serviceDelivery, 'NOT_ESTABLISHED');
+  assert.equal(summary.authority, 'NONE');
+  for (const [key, value] of Object.entries(summary)) if (key.startsWith('may')) assert.equal(value, false);
+  assert.doesNotMatch(canonicalJson(summary), /sha256:|[0-9a-f]{64}|requestId|grantId|ServiceCredit |\.sqlite/);
+  assert.throws(() => compareApiCreditIssuedHistory(text));
+  assert.throws(() => compareApiCreditServiceHistory(text));
+  const reject = input => assert.throws(() => compareHeld(input),
+    { name: 'TypeError', message: 'FUNDING_HISTORY_COMPARISON_UNAVAILABLE' });
+  reject(text.slice(0, -1));
+  reject(text + '\n');
+  reject(text.replace('"executionCalls":100', '"executionCalls":100,"executionCalls":100'));
+  for (const change of [
+    ({ payer }) => { payer.selectionDigest = '0'.repeat(64); },
+    ({ payer }) => { payer.revision++; },
+    ({ payer }) => { payer.ambiguityLatched = !payer.ambiguityLatched; },
+    ({ grant }) => { grant.history.record.consumedUnits--; grant.history.record.heldUnits++; },
+    ({ grant }) => { grant.history.record.consumedUnits--; grant.history.record.availableUnits++; },
+    ({ selection }) => { selection.requests[0].requestId = 'another'; },
+    ({ selection }) => { selection.requests[0].resultCode = null; },
+    ({ selection }) => { selection.requests.at(-1).resultCode = selection.requests[0].resultCode; },
+    ({ selection }) => { selection.requests.reverse(); },
+    ({ entry }) => { entry.selectionDigest = '0'.repeat(64); },
+    ({ entry }) => { entry.requestId = 'another'; },
+    ({ entry }) => { entry.cachedResult.resultCode = 'sha256:' + 'f'.repeat(64); },
+    ({ entry }) => { entry.responseJson = '{}'; },
+    ({ entry }) => { entry.mayDispatchService = true; },
+    ({ command }) => { command.id = 'different'; },
+    ({ reply }) => { reply.result.executionCalls++; },
+    ({ reply }) => { reply.result.receiptCodesDigest = '0'.repeat(64); },
+  ]) {
+    const frames = text.trimEnd().split('\n').map(JSON.parse);
+    const [, payer, grant, selection, entry, command, reply] = frames;
+    change({ payer, grant, selection, entry, command, reply });
+    reject(frames.map(canonicalJson).join('\n') + '\n');
+  }
 }
 
 function interruptedSelection(profile, payer, loss) {

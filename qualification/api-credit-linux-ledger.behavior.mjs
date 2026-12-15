@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
 import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStoppedServiceRecoveryInputs as stopped,
   prepareApiCreditInterruptedServiceRecoveryInputs as interrupted,
+  prepareApiCreditQuarantinedIssuedHistory as heldHistory,
   prepareApiCreditQuarantinedRequestInspection as quarantine,
   prepareApiCreditQuarantinedResultInspection as heldResult } from '../src/api-credit-prepare-service-recovery.js';
 import { settlementFixture } from './api-credit-purchase-expectation.fixture.mjs';
@@ -662,6 +663,27 @@ check('lost buyer output after interleaved reads matches exactly 100 provider ex
   const observed = await recoverIssuedServiceLoss(result, 'submit-write');
   assert.equal(observed.successfulExecutions, 100);
   assert.equal(observed.receiptCodesDigest, result.closed.receiptCodesDigest);
+});
+check('quarantined history selects the first loss and refuses a replay or a gap as a fresh execution', async () => {
+  const [profile, commands, replies] = serviceFrames((await createApiCreditLinuxProviderDataFixture()).input);
+  const [one, two, three] = commands, [answer, next] = replies;
+  const run = (issued, delivered) => heldHistory(profile, frame(issued), frame(delivered));
+  const single = run([one], []);
+  assert.equal(single.fundingInspectionText, quarantine(profile, frame([one]), '').fundingInspectionText);
+  assert.equal(single.recordedResultText, heldResult(profile, frame([one]), '').recordedResultText);
+  const selection = JSON.parse(single.quarantinedSelectionText);
+  assert.deepEqual(selection.requests, [{ requestId: JSON.parse(one).input.requestId, resultCode: null }]);
+  assert.doesNotMatch(single.quarantinedSelectionText, /ServiceCredit |\.sqlite|originalPayment|authorizationHeader/);
+  const historical = JSON.parse(answer);
+  historical.result.replayed = true;
+  historical.result.newDispatchRequested = false;
+  const cached = canonicalJson(historical);
+  assert.doesNotThrow(() => heldResult(profile, frame([one, two]), frame([cached])));
+  for (const [issued, delivered] of [
+    [[one], [answer]], [[one, two], [cached]], [[one, two, three], [answer]],
+    [[one, two, three], [next, answer]], [[one, commands[100]], [answer]],
+    [[one, canonicalJson({ ...JSON.parse(one), id: 'again' })], [answer]],
+  ]) assert.throws(() => run(issued, delivered), { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' });
 });
 check('quarantine after interleaved reads still selects the unanswered last original', async () => {
   const result = await freshLedger('after-service-commit', { interleaved: true });

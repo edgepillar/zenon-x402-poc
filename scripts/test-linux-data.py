@@ -57,7 +57,7 @@ RECOVERY = {
 }
 SUITES = {
     "acceptance": (65, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
-    "ledger": (59, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
+    "ledger": (60, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (110, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (98, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (28, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
@@ -93,6 +93,7 @@ REQUIRED = {
         "interleaved history refuses a changed repeat or a gap before the last original",
         "repeated service reads share the session command budget without consuming original slots",
         "lost buyer output after interleaved reads matches exactly 100 provider executions",
+        "quarantined history selects the first loss and refuses a replay or a gap as a fresh execution",
         "quarantine after interleaved reads still selects the unanswered last original",
         "a lost final service response distinguishes a pending cut from callback quarantine",
         "a quarantined grant identifies only its exact unanswered original without releasing custody",

@@ -236,6 +236,11 @@ Read `cachedResult` as a provider receipt. The buyer still reports
 released and no retry is authorized. This selection does not identify
 the cause of the grant hold.
 
+With the original provider close pair, use the
+[quarantined history comparison](API_CREDIT_FUNDING_INSPECTION.md#compare-a-lost-final-reply-under-grant-quarantine)
+to check the earlier buyer replies and this one cached receipt together.
+Prepare its private selection from the issued transcript before inspection.
+
 ### Inspect several originals for one grant
 
 For a private read-only inspection with both stores stopped, the candidate
