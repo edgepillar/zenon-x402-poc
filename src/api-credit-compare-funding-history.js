@@ -5,12 +5,13 @@ import { decodeIssuedProviderControlCommand } from './issued-provider-operator-c
 import { captureIssuedExpiredFundingResult } from './issued-expired-funding-receipt.js';
 import { deriveZenonFundingSourceSettlementId } from './service-credit-zenon-funding-evidence.js';
 import { captureServiceCreditOriginalFundingGrantQuery, captureServiceCreditOriginalFundingGrantResult } from './service-credit-original-funding-grant.js';
-import { captureApiCreditFundingInspectionOutput } from './api-credit-funding-inspection-owner.js';
+import { captureApiCreditFundingInspectionOutput, captureApiCreditQuarantinedRequestOutput } from './api-credit-funding-inspection-owner.js';
 import { captureApiCreditOriginalGrantQueryOutput } from './api-credit-original-grant-query-owner.js';
 import { decodeApiCreditStoredGrantQueryProfile, releaseApiCreditStoredGrantQueryProfile } from './api-credit-stored-grant-query-profile.js';
 import { captureApiCreditPurchaseExpectation } from './api-credit-purchase-expectation.js';
 import { captureApiCreditOriginalGrantPayment } from './api-credit-original-grant-query-profile.js';
-import { captureApiCreditRecordedResultInspectionOutput } from './api-credit-recorded-result-inspection.js';
+import { captureApiCreditRecordedResultInspectionOutput, captureApiCreditQuarantinedResultOutput } from './api-credit-recorded-result-inspection.js';
+import { quarantinedHistorySelection } from './api-credit-quarantined-history.js';
 import { RECORDED_HISTORY_LINE_BYTES } from './api-credit-recovery-inspection-profile.js';
 import { snapshotOriginalServiceRequestCustodyKey } from './service-credit-original-request-custody-contract.js';
 import { ISSUED_RECEIPT_COST_POLICY } from './service-credit-execution-receipt.js';
@@ -29,6 +30,7 @@ const EXPIRY = { bytes: MAX_BYTES + OUTCOME_PIN_BYTES + CONTROL_BYTES, min: 5, m
 const SERVICE = { bytes: SERVICE_MAX_BYTES, min: 5, max: 4 + MAX_REQUESTS };
 const ISSUED = { bytes: MAX_BYTES + SELECTION_BYTES + RECORDED_HISTORY_LINE_BYTES + 1 + 2 * CONTROL_BYTES,
   min: 7, max: 7 };
+const QUARANTINED = { bytes: MAX_BYTES + SELECTION_BYTES + RESULT_BYTES + 2 * CONTROL_BYTES, min: 7, max: 7 };
 const FAILURE = 'FUNDING_HISTORY_COMPARISON_UNAVAILABLE';
 function refuse() { throw new TypeError(FAILURE); }
 
@@ -66,14 +68,12 @@ function captureSelection(value) {
   }) };
 }
 
-// The measured FRESH provider hashes only actual callback results. Use
-// the independently captured close command for correlation and the stopped
-// inspection for every code, including a missing final buyer reply.
-function compareProviderClose([command, reply], batch) {
+// The measured FRESH provider hashes only actual callback results.
+function compareProviderClose([command, reply], codes) {
   const { id, operation } = decodeIssuedProviderControlCommand(command, 'FRESH', CONTROL_BYTES - 1);
   if (operation !== 'CLOSE_RECEIPTS' || Buffer.byteLength(reply) + 1 > CONTROL_BYTES) refuse();
-  const executionCalls = batch.length;
-  const receiptCodesDigest = sha256Hex(batch.map(row => row.cachedResult.resultCode));
+  const executionCalls = codes.length;
+  const receiptCodesDigest = sha256Hex(codes);
   const result = { status: 'CLOSED', executionCalls, receiptCodesDigest };
   if (reply !== canonicalJson({ version: 1, id, operation, outcome: 'RETURNED', result })) refuse();
   return Object.freeze({ executionCalls, orderedReceipts: 'MATCHED', processExit: 'NOT_ESTABLISHED' });
@@ -126,7 +126,32 @@ function compareServices(lines, terms, record, close) {
     serviceHistoryVersion: 1, selectedRequests: requests.length, cachedSuccesses,
     localResponses, cacheOnly, noResult: requests.length - cachedSuccesses, consumptionComparison,
     snapshotAtomicAcrossStores: false, observations: Object.freeze(observations),
-    ...(close && { providerClose: compareProviderClose(close, batch) }),
+    ...(close && { providerClose: compareProviderClose(close, batch.map(row => row.cachedResult.resultCode)) }),
+  });
+}
+
+// A held grant cannot supply a clean V1 batch. Match the earlier buyer
+// replies and only the last provider cache entry to the measured close.
+function compareQuarantined(frames, originalPayment, payer, terms, record) {
+  if (!record || record.heldUnits !== 0 || terms.costPolicyId !== ISSUED_RECEIPT_COST_POLICY
+      || Buffer.byteLength(frames[3]) + 1 > SELECTION_BYTES) refuse();
+  const last = receipt(frames[4], RESULT_BYTES, captureApiCreditQuarantinedResultOutput);
+  const { grantId, requests } = JSON.parse(frames[3]);
+  if (grantId !== record.grantId || last.grantId !== grantId
+      || last.fundingRevision !== payer.revision || last.ambiguityLatched !== payer.ambiguityLatched
+      || quarantinedHistorySelection(originalPayment, payer.selectionDigest, last.selectionDigest,
+        grantId, requests) !== frames[3]) refuse();
+  if (requests.length !== record.consumedUnits || requests.at(-1).requestId !== last.requestId) refuse();
+  const codes = requests.slice(0, -1).map(row => row.resultCode);
+  const finalCode = last.cachedResult.resultCode;
+  if (!/^sha256:[0-9a-f]{64}$/.test(finalCode) || codes.includes(finalCode)) refuse();
+  codes.push(finalCode);
+  return Object.freeze({
+    selectedRequests: requests.length, priorBuyerReplies: requests.length - 1,
+    finalReceiptSource: last.source, finalResponseObserved: false,
+    custodyStatus: last.custodyStatus, quarantineScope: last.quarantineScope,
+    snapshotAtomicAcrossStores: false, deliveryConfirmed: false,
+    providerClose: compareProviderClose(frames.slice(5), codes),
   });
 }
 
@@ -188,7 +213,8 @@ function expirySummary(value, payment, terms, purchaseExpectationJson) {
 function compare(frames, format) {
   const [profile, payerLine] = frames;
   if (Buffer.byteLength(profile) > 32768) refuse();
-  const payer = receipt(payerLine, 65536, captureApiCreditFundingInspectionOutput);
+  const held = format === QUARANTINED;
+  const payer = receipt(payerLine, 65536, held ? captureApiCreditQuarantinedRequestOutput : captureApiCreditFundingInspectionOutput);
   // The V3 decoder binds the retained checkpoint and purchase to the account
   // and independent pins. No file or proof is opened by this offline comparison.
   const selected = decodeApiCreditStoredGrantQueryProfile(profile);
@@ -196,8 +222,10 @@ function compare(frames, format) {
     const close = format === ISSUED ? frames.slice(5) : null;
     const services = close ? frames.slice(3, 5) : format === SERVICE ? frames.slice(3) : null;
     if (close && (!payer.recordPresent || payer.localStatus !== 'BOUND')) refuse();
-    if (selected.originalGrantQueryVersion !== 3
-        || payer.fundingResourceUrl !== selected.fundingResourceUrl || payer.paymentHash !== selected.paymentHash) refuse();
+    if (selected.originalGrantQueryVersion !== 3) refuse();
+    // V2 redacts payment fields. Its selection digest is checked against
+    // both the original payment and the unanswered request below.
+    if (!held && (payer.fundingResourceUrl !== selected.fundingResourceUrl || payer.paymentHash !== selected.paymentHash)) refuse();
     let grant;
     if (format === PROVIDER) {
       grant = readProviderGrant(frames[2], frames[3], selected, null);
@@ -226,9 +254,10 @@ function compare(frames, format) {
 
     return Object.freeze({
       ...(services && { serviceHistory: compareServices(services, terms, record, close) }),
+      ...(held && { quarantinedServiceHistory: compareQuarantined(frames, originalPayment, payer, terms, record) }),
       fundingHistoryComparisonVersion: 1, historicalObservation: true,
       localStatus: payer.localStatus, revision: payer.revision, ambiguityLatched: payer.ambiguityLatched,
-      payerCheckpoint: payer.recordPresent ? 'MATCHED' : 'ABSENT',
+      payerCheckpoint: held ? 'SELECTION_DIGEST_MATCHED' : payer.recordPresent ? 'MATCHED' : 'ABSENT',
       grantHistory: status, recordedGrant: record === null ? null : Object.freeze({
         storedLifecycle: record.storedLifecycle, expiresAt: record.expiresAt, totalUnits: record.totalUnits,
         availableUnits: record.availableUnits, heldUnits: record.heldUnits, consumedUnits: record.consumedUnits,
@@ -293,6 +322,12 @@ export function compareApiCreditIssuedHistory(text) {
   return compareFrames(text, ISSUED);
 }
 
+/** One final missing response under a persistent grant hold. */
+export function compareApiCreditQuarantinedIssuedHistory(text) {
+  if (arguments.length !== 1 || new.target) refuse();
+  return compareFrames(text, QUARANTINED);
+}
+
 if (import.meta.main) {
   try {
     if (![2, 3].includes(process.argv.length) || process.stdin.isTTY) refuse();
@@ -301,6 +336,7 @@ if (import.meta.main) {
       if (process.argv[2] === '--provider-grant-history') format = PROVIDER;
       else if (process.argv[2] === '--expiry-history') format = EXPIRY;
       else if (process.argv[2] === '--issued-history') format = ISSUED;
+      else if (process.argv[2] === '--quarantined-issued-history') format = QUARANTINED;
       else if (process.argv[2] === '--service-history') format = SERVICE;
       else refuse();
     }

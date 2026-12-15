@@ -417,6 +417,60 @@ delivery. Preserve the originals and keep reconciliation pending.
 For partial selections, concurrent runs or an uncertain provider close,
 use the ordinary service comparison without claiming a measured match.
 
+## Compare a lost final reply under grant quarantine
+
+Use this path when the buyer recorded a grant hold after losing the final
+service reply. It works from the held records. Keep the earlier pending
+image separate. The ordinary batch reader still requires a clean close.
+
+Start with the retained first V1 recovery profile and the private service
+transcript, including the unanswered final submission. Each earlier command
+requires its complete reply. The last command must be a distinct original.
+Exact reads of earlier results may be interleaved. A first sighting that
+already reports replay cannot count as a new execution in this FRESH run.
+
+```js
+import { prepareApiCreditQuarantinedIssuedHistory } from '../src/api-credit-prepare-service-recovery.js';
+
+const { fundingInspectionText, recordedResultText, quarantinedSelectionText } =
+  prepareApiCreditQuarantinedIssuedHistory(firstProfileText, issuedLines, replyLines);
+```
+
+Protect the three texts. Keep the selection independently of the inspection
+outputs. Use the first two with the stopped [payer inspection](#version-2-unanswered-request-under-grant-quarantine)
+and [provider receipt inspection](API_CREDIT_RECORDED_SERVICE_RESULTS.md#recover-a-provider-receipt-under-grant-quarantine)
+respectively. Only the result inspection needs the original service proof.
+Require complete output, EOF and successful exit for both.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src src/api-credit-compare-funding-history.js --quarantined-issued-history
+```
+
+The command and `compareApiCreditQuarantinedIssuedHistory(text)` take seven
+canonical lines, each terminated by LF, in this order.
+
+1. The retained V3 grant query profile.
+2. The V2 payer inspection output for the unanswered original.
+3. The matching original grant query output.
+4. The unchanged `quarantinedSelectionText` from the transcript.
+5. The V2 recorded result output for that same original.
+6. The original FRESH `CLOSE_RECEIPTS` command.
+7. Its complete reply.
+
+The selection binds the payment, ordered original IDs, earlier buyer codes
+and both inspection input digests. The last code stays null in this selection.
+The two inspections must agree on funding revision and ambiguity. For the
+one-unit policy, consumed units must equal the number of distinct originals,
+with zero held provider units. The payer's separate custody hold stays in
+force. The comparison checks the ordered codes, including the last cached
+receipt, against the provider's callback count and digest.
+
+For 100 distinct requests, `quarantinedServiceHistory` reports 99 prior
+buyer replies and one final `BACKEND_CACHE` receipt. Only that last result
+was inspected through the held path. The comparison cannot authenticate
+the supplied streams, recheck the earlier 99 records or confirm delivery.
+It leaves the spending reservation unchanged and grants no retry authority.
+
 ## Qualification boundary
 
 DATA controls execute the actual argument/profile codecs, funding snapshot

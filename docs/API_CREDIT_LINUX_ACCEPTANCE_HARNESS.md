@@ -41,7 +41,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Suite | Minimum passing cases |
 | --- | ---: |
 | Acceptance | 65 |
-| Ledger | 59 |
+| Ledger | 60 |
 | Recorded result inspection | 110 |
 | Paired payer and provider history | 98 |
 | [Expired funding and buyer reconciliation](EXPIRED_FUNDING_HISTORY.md) | 28 |
@@ -129,6 +129,11 @@ distinguishes two states of that same exchange.
   100th cached receipt. It uses memory stores and a declared proof check.
   It exercises no native database, cryptographic verifier or transport and
   leaves the buyer's hold and delivery uncertainty intact.
+  The [held comparison](API_CREDIT_FUNDING_INSPECTION.md#compare-a-lost-final-reply-under-grant-quarantine)
+  matches both V2 inspections to the same selection. With and without
+  interleaved repeats, the 99 earlier buyer receipts and one final cache
+  receipt match the count and ordered digest of 100 FRESH callbacks.
+  Neither comparison uses the earlier pending image.
 
 The [selection helper](API_CREDIT_RECORDED_SERVICE_RESULTS.md#inspect-several-originals-for-one-grant)
 uses only the issued originals and complete replies. The fixture declares

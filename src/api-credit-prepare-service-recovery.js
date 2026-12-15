@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { decodeApiCreditPayerInspectionProfile } from './api-credit-funding-inspection-profile.js';
 import { canonicalJson } from './canonical.js';
+import { quarantinedHistorySelection } from './api-credit-quarantined-history.js';
 import { captureBuyerApiCreditCommandLimits, decodeBuyerApiCreditCommand } from './buyer-original-funding-command.js';
 import { matchesBuyerApiCreditInterruptedWrite, matchesBuyerApiCreditServiceRefusal } from './buyer-original-funding-command-session.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand, decodeApiCreditServiceCommandResult } from './api-credit-service-command.js';
@@ -58,6 +59,13 @@ export function prepareApiCreditQuarantinedResultInspection(firstProfileText, is
   return prepare(firstProfileText, issuedText, completedText, 'held-result');
 }
 
+/** Bind the prefix and a single unanswered original before inspecting either
+ * store. Keep the proof and both paths out of the comparison frame. */
+export function prepareApiCreditQuarantinedIssuedHistory(firstProfileText, issuedText, completedText) {
+  if (arguments.length !== 3 || new.target) refuse();
+  return prepare(firstProfileText, issuedText, completedText, 'held-history');
+}
+
 /** A failed local output write has a complete retained result, but no
  * acknowledgement. Only the exact object from that session can supply it.
  * Replays verify the original receipt without adding a row.
@@ -77,7 +85,7 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
     const count = Math.min(100, payerOptions.custodyPolicy.maxRequests, backendOptions.limits.maxRequests);
     const interrupted = mode === 'interrupted', stopped = mode === 'stopped';
     const refused = mode === 'refused';
-    const quarantine = mode === 'quarantine' || mode === 'held-result';
+    const quarantine = mode === 'quarantine' || mode === 'held-result' || mode === 'held-history';
     // Prepare, commit, funding submission and handoff precede service.
     // Every read consumes a command, but only originals consume custody rows.
     const commands = lines(commandsText, maxInputBytes, mode === 'originals' ? count : maxCommands - 4);
@@ -136,6 +144,9 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
         continue;
       }
       if (requests.length >= count) refuse();
+      // A first sighting from an older session cannot count as a callback
+      // in the selected FRESH provider's measured close.
+      if (mode === 'held-history' && result?.replayed) refuse();
       requests.push({ requestId, authorizationHeader: input.authorizationHeader });
       receipts.push({ requestId, resultCode });
       originals.set(requestId, { captured: original, position: requests.length });
@@ -146,17 +157,31 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
       if (replies.length !== commands.length - 1) refuse();
       const { requestId, authorizationHeader: proof } = requests.at(-1);
       const { originalRequestJson } = originals.get(requestId).captured.command.input;
-      if (mode === 'held-result') {
+      const output = {};
+      let fundingDigest, resultDigest;
+      if (mode !== 'quarantine') {
         const text = canonicalJson({ recoveryInspectionVersion: 2, selection, payerOptions, backendOptions,
           requestKey: { grantId, requestId }, originalRequestJson, authorizationHeader: proof });
-        decodeApiCreditRecordedResultProfile(text).release();
-        return Object.freeze(Object.defineProperty({}, 'recordedResultText', { value: text }));
+        const token = decodeApiCreditRecordedResultProfile(text);
+        resultDigest = token.selectionDigest;
+        token.release();
+        Object.defineProperty(output, 'recordedResultText', { value: text });
       }
-      const { databasePath, allowedRoot, custodyPolicy } = payerOptions;
-      const text = canonicalJson({ fundingInspectionVersion: 2, originalPayment: selection.originalPayment,
-        payerOptions: { databasePath, allowedRoot, custodyPolicy }, originalRequestJson });
-      decodeApiCreditPayerInspectionProfile(text).release();
-      return Object.freeze(Object.defineProperty({}, 'fundingInspectionText', { value: text }));
+      if (mode !== 'held-result') {
+        const { databasePath, allowedRoot, custodyPolicy } = payerOptions;
+        const text = canonicalJson({ fundingInspectionVersion: 2, originalPayment: selection.originalPayment,
+          payerOptions: { databasePath, allowedRoot, custodyPolicy }, originalRequestJson });
+        const token = decodeApiCreditPayerInspectionProfile(text);
+        fundingDigest = token.selectionDigest;
+        token.release();
+        Object.defineProperty(output, 'fundingInspectionText', { value: text });
+      }
+      if (mode === 'held-history') {
+        const text = quarantinedHistorySelection(selection.originalPayment, fundingDigest, resultDigest, grantId, receipts);
+        if (Buffer.byteLength(text) + 1 > 32768) refuse();
+        Object.defineProperty(output, 'quarantinedSelectionText', { value: text });
+      }
+      return Object.freeze(output);
     }
     const recordedHistoryText = canonicalJson({ recordedHistoryVersion: 1, selection, payerOptions, backendOptions, requests });
     // Use the actual consumer's duplicate, per-item and aggregate bounds.

@@ -280,7 +280,7 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual(report["dataCases"], cases)
                 self.assertEqual(report.get("simulatedCases"), simulated)
                 if simulated is None:
-                    self.assertEqual(report["suites"]["ledger"], 59)
+                    self.assertEqual(report["suites"]["ledger"], 60)
                     self.assertEqual(report["suites"]["recorded-funding"], 98)
                     self.assertEqual(report["suites"]["recorded-result"], 110)
                     self.assertEqual(report["suites"]["expired-funding-history"], 28)
