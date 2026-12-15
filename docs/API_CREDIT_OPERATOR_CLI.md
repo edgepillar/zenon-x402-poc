@@ -407,8 +407,15 @@ field widths without generating a transaction or validating a proof.
 A shortfall stops the session before the preparation callback or a
 spending reservation. Credentials may already have been read.
 
-Before calling `submitOriginalFunding`, the session checks the remaining
-capacity again. It counts input through the current
+Before calling `commitOriginalFunding`, the buyer knows the full
+checkpoint size and has received the independent pins and grant query.
+It checks that the commit reply and the rest of the purchase can still
+fit, including a future funding command with the same pins. A shortfall
+here leaves the session HELD before query retention or local commit.
+The preceding reply and any existing spending reservation remain in place.
+
+Before calling `submitOriginalFunding`, the session checks again with
+the actual submission ID. Both checks count input through the current
 command, replies already written and any inspections. Bytes buffered
 for later commands are counted only when consumed. The buyer reserves
 room for the BOUND reply including its transaction hash, handoff with
@@ -416,8 +423,8 @@ the escaped checkpoint and independent pins, 100 requests, replay and
 close. Only numeric sizes pass from the operator to the session. The
 generic command and recovery modes keep their own limits.
 
-If the remaining capacity is insufficient, the session stops before
-submission and stays HELD. It keeps the last reply and does not undo the
+If capacity runs short after commit, the session stops before submission
+and stays HELD. It keeps the last reply and does not undo the
 local commit, free the spending reservation or retry. A successful check
 still gives only a lower bound. Longer IDs and higher cost ceilings can
 increase the totals. Check the [full channel plan](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#size-the-full-buyer-channel-before-collecting-service-proofs)
