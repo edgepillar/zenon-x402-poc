@@ -169,7 +169,8 @@ function pending() {
   const promise = new NativePromise((yes, no) => { resolve = yes; reject = no; });
   put(promise, 'constructor', NativePromise, false);
   APPLY(THEN, promise, [discard, discard]);
-  return record({ promise: FREEZE(promise), resolve, reject });
+  // Node may attach tracing symbols after reservation. Keep the controls frozen.
+  return record({ promise, resolve, reject });
 }
 function invariant() {
   return INITIAL_OBJECT_THEN === undefined && DESC(OBJECT, 'then') === undefined

@@ -18,7 +18,7 @@ function data(value, name) {
 }
 function method(value, name) { const fn = data(value, name); if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail('CHILD'); return fn; }
 function safe(value) {
-  if (!types.isPromise(value) || types.isProxy(value) || Object.getPrototypeOf(value) !== PP || Reflect.ownKeys(value).some(k => k !== 'constructor')) return false;
+  if (!types.isPromise(value) || types.isProxy(value) || Object.getPrototypeOf(value) !== PP || Object.getOwnPropertyNames(value).some(k => k !== 'constructor')) return false;
   const d = Object.getOwnPropertyDescriptor(value, 'constructor'); return d === undefined || Object.hasOwn(d, 'value') && d.value === NP;
 }
 function fileState(view, phase) {

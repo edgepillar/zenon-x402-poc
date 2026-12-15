@@ -24,7 +24,7 @@ READ_OPTIONS = {DEMO_SOURCE: SOURCE_OPTIONS + DEMO_REFERENCES, ISSUED_PROJECT: S
 # Separate processes keep the in-memory database and file hooks local to each suite.
 REPORTER = "scripts/recovery-data-reporter.mjs"
 RECOVERY = {
-    "test/service-credit-close-tracing.test.js": 1,
+    "test/service-credit-close-tracing.test.js": 5,
     "test/sqlite-database-open-state.test.mjs": 3,
     "test/payer-recovery-ownership.test.mjs": 37,
     "test/payer-transaction-reads.test.mjs": 32,

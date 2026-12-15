@@ -34,7 +34,12 @@ test('shared bounded HTTPS exchange owner is inert and exposes only exchange plu
   assert.equal(Object.isFrozen(owner), true);
   assert.equal(Object.isFrozen(owner.exchange), true);
   assert.equal(Object.isFrozen(owner.close), true);
-  await owner.close();
+  const result = owner.close();
+  assert.equal(owner.close(), result);
+  assert.equal(Object.isExtensible(result), true);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(result, 'constructor'),
+    { value: Promise, enumerable: false, writable: false, configurable: false });
+  await result;
 });
 
 test('shared core independently rejects invalid normalized route and timing snapshots', () => {

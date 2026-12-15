@@ -232,10 +232,13 @@ function pending() {
   // Attached before any native capability can run. No rejection value is read.
   const bridge = apply(promiseThen, promise, [discard, discard]);
   if (!isPromise(bridge) || isProxy(bridge) || prototype(bridge) !== promisePrototype || names(bridge).length !== 0) invalid();
-  return freeze(record({ promise: freeze(promise), resolve, reject }));
+  // The exchange consumer expects no own names. Node can add tracing symbols.
+  return freeze(record({ promise, resolve, reject }));
 }
 function rejected(selected, kind) {
   const result = pending();
+  define(result.promise, 'constructor', record({ value: NativePromise }));
+  define(result.promise, 'then', record({ value: promiseThen }));
   result.reject(fixedError(selected, kind));
   return result.promise;
 }
@@ -447,6 +450,7 @@ export function createBoundedJsonRpcHttpsExchangeOwner(
   // Reserve prehandled settlement while mechanics are trusted. This is not a
   // close operation until the first valid zero-argument close invocation.
   const reservedClose = pending();
+  define(reservedClose.promise, 'constructor', record({ value: NativePromise }));
   const socketsSeen = new NativeWeakSet();
   let closeOperation = null;
   let closing = false;

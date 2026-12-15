@@ -27,7 +27,7 @@ function sdkMethod(receiver, name) {
 }
 function observe(promise, yes, no) {
   if (!invariant() || !types.isPromise(promise) || types.isProxy(promise) || Object.getPrototypeOf(promise) !== PP
-      || Reflect.ownKeys(promise).some(k => k !== 'constructor')) fail();
+      || Object.getOwnPropertyNames(promise).some(k => k !== 'constructor')) fail();
   const d = DESC(promise, 'constructor'); if (d !== undefined && (!OWN(d, 'value') || d.value !== NP)) fail();
   const bridge = APPLY(THEN, promise, [yes, no]); APPLY(THEN, bridge, [discard, discard]);
 }
