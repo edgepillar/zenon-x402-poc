@@ -340,6 +340,49 @@ the admission limit with malformed inputs that stop before proof verification.
 Successful reads use declared proof decisions. These tests do not establish
 physical reopen or a fresh Linux process.
 
+### Recover an interrupted command write
+
+A buyer can record a service result and then fail while writing the reply
+to its local command channel. The session stays held. If an embedded
+`FUNDING_API_CREDIT` operator reports `RESULT_WRITE` after `session.run()`
+rejects, it can prepare a read-only comparison in the same process.
+
+```js
+import { prepareApiCreditInterruptedServiceRecoveryInputs }
+  from './src/api-credit-prepare-service-recovery.js';
+
+const { recordedHistoryText, serviceSelectionText, interruptedWrite } =
+  prepareApiCreditInterruptedServiceRecoveryInputs(
+    firstProfileText, issuedServiceLines, completedReplyLines, session.retainedResult(),
+  );
+```
+
+Keep the original inspection profile, including its store locations and
+policy. The session binds the handoff selection and ordered service
+transcript. The caller remains responsible for the store locations and
+policy. Pass the exact private object from that session after execution
+has stopped. A copy, a log entry or a result from a still-running write
+cannot supply the missing comparison.
+
+Include every issued service command through the failed write. Supply
+only the complete LF-terminated reply prefix captured before that write.
+The last reply may have reached the receiver in part or in full. Never
+infer acknowledgement from the retained bytes or repair a torn frame.
+Keep both returned texts private.
+
+The selection covers one to 100 distinct original submissions. One final
+`replayService` or identical repeat submission under a fresh command ID
+can refer back to an earlier original. Its result must agree with that
+original and occupies the same one-based `interruptedWrite.position`.
+The selection includes the retained result code for comparison.
+`deliveryConfirmed` remains false and `authority` remains `NONE`.
+
+This step opens no stores and sends no requests. Inspect the records
+only after independently establishing that the original owners have
+released them. A submission failure, a quarantined record or uncertain
+close still requires separate reconciliation. The memory-port checks
+do not establish recovery after a process restart.
+
 ### Which execution produced the receipt?
 
 For `execution-receipt-unit-v1`, the store selects the original offer ID and

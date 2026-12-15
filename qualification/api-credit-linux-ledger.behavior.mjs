@@ -185,7 +185,7 @@ async function checkStoppedLookups(r, provider, execution) {
 // Drive the store's actual write path on declared memory ports. Start at
 // the empty row, before the offer or execution generation exists.
 async function freshLedger(loss) {
-  const serviceLoss = loss === 'after-service-commit';
+  const serviceLoss = ['after-service-commit', 'submit-write', 'replay-write', 'repeat-write'].includes(loss);
   const { Store, configuration, useDatabase, storedEnvelope, encodings, hashes } =
     await import('./service-credit-ledger-memory.fixture.mjs');
   // Import the owner only after the store has been bound to memory ports.
@@ -544,6 +544,15 @@ check('a lost final service response distinguishes a pending cut from callback q
   assert.equal(observed.successfulExecutions, result.closed.executionCalls);
   assert.equal(observed.receiptCodesDigest, result.closed.receiptCodesDigest);
 });
+for (const loss of ['submit-write', 'replay-write', 'repeat-write']) {
+  check('service recovery matches the retained result after ' + loss + ' interruption', async () => {
+    const result = await freshLedger(loss);
+    const { recoverIssuedServiceLoss } = await import('./api-credit-service-loss.fixture.mjs');
+    const observed = await recoverIssuedServiceLoss(result, loss);
+    assert.equal(observed.successfulExecutions, result.closed.executionCalls);
+    assert.equal(observed.receiptCodesDigest, result.closed.receiptCodesDigest);
+  });
+}
 check('lost funding reply finds the original grant without releasing the budget', () => freshLedger('after-grant'));
 check('lost funding reply with no grant cannot start another payment', () => freshLedger('before-grant'));
 

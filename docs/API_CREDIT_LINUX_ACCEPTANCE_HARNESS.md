@@ -41,9 +41,9 @@ the target flow. The summary reports the actual platform and runtimes.
 | Suite | Minimum passing cases |
 | --- | ---: |
 | Acceptance | 61 |
-| Ledger | 46 |
-| Recorded result inspection | 102 |
-| Paired payer and provider history | 79 |
+| Ledger | 49 |
+| Recorded result inspection | 109 |
+| Paired payer and provider history | 83 |
 | [Expired funding history](EXPIRED_FUNDING_HISTORY.md) | 20 |
 | Buyer response provenance | 71 |
 | Budget | 68 |
@@ -114,6 +114,23 @@ The [selection helper](API_CREDIT_RECORDED_SERVICE_RESULTS.md#inspect-several-or
 uses only the issued originals and complete replies. The fixture declares
 proof acceptance, transport and storage in memory. Process loss, native
 reopen, delivery and live settlement remain untested by this case.
+
+### Interrupted buyer output on memory ports
+
+Three controls let the last service result reach buyer custody and then
+fail the command channel write. The first loses the reply to original
+100. The other two lose the reply for original 1 during an explicit
+`replayService` or a repeated `submitService` with a new command ID.
+The session remains held with `RESULT_WRITE`. In each case a separate
+reader checks 100 stored local responses and 100 provider receipts,
+including the exact result for the interrupted write. The reader finds
+100 consumed units, zero held units and zero available units. An independent
+provider replay leaves the ledger unchanged.
+
+The [same-process selector](API_CREDIT_RECORDED_SERVICE_RESULTS.md#recover-an-interrupted-command-write)
+rejects a still-active write, a copied result, an altered handoff and a
+different command or reply history. The controls use memory streams and
+stores. There is no process restart or observation of remote delivery.
 
 ### Measure the encoded ledger on memory ports
 

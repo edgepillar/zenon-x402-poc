@@ -15,6 +15,37 @@ import {
 const F = Object.freeze, APPLY = Reflect.apply, DESC = Object.getOwnPropertyDescriptor;
 const OWN = Object.hasOwn, PROTO = Object.getPrototypeOf, PROXY = utilTypes.isProxy;
 const NativeURL = URL;
+
+// A failed result write can leave the buyer with a validated receipt that
+// never reached the caller. Bind its existing private object to the exact
+// handoff and ordered service exchange. Never retain a second proof or body.
+const INTERRUPTED_WRITES = new WeakMap();
+const interruptedDigest = INTERRUPTED_WRITES.get.bind(INTERRUPTED_WRITES);
+const retainInterruptedDigest = INTERRUPTED_WRITES.set.bind(INTERRUPTED_WRITES);
+function extendServiceHistory(digest, command, reply) {
+  return sha256Hex([digest, command, reply]);
+}
+
+/** Same-process correlation only. A matching prefix cannot establish
+ * delivery, release a held owner or authorize a new operation. */
+export function matchesBuyerApiCreditInterruptedWrite(retained, selectionText, issuedText, completedText) {
+  if (new.target) fail('input_rejected');
+  if (arguments.length !== 4) return false;
+  const digest = interruptedDigest(retained);
+  if (!digest || typeof selectionText !== 'string' || selectionText.length > 65536
+      || typeof issuedText !== 'string' || issuedText.length > 2097152
+      || typeof completedText !== 'string' || completedText.length > 2097152) return false;
+  // The session admits at most 128 commands, including funding.
+  const issued = issuedText.split('\n', 130), completed = completedText.split('\n', 130);
+  if (issued.pop() !== '' || completed.pop() !== '' || issued.length > 128
+      || issued.length !== completed.length + 1) return false;
+  let actual = sha256Hex(selectionText);
+  for (let i = 0; i < issued.length; i++) {
+    const reply = i < completed.length ? completed[i] + '\n' : retained.line;
+    actual = extendServiceHistory(actual, issued[i], reply);
+  }
+  return actual === digest;
+}
 const NativePromise = Promise, PROMISE = NativePromise.prototype, THEN = PROMISE.then;
 const METHODS = F({ prepare: 'prepareOriginalFunding', commit: 'commitOriginalFunding',
   submitFunding: 'submitOriginalFunding', handoff: 'handoffToService', submitService: 'submitOriginal' });
@@ -116,6 +147,7 @@ function createSession(configuration, recovery, apiCredit = false) {
   // A fixed operator may receive another command ID for the same service
   // request. Keep only digests for this run, bounded by maxCommands.
   const recorded = reserve ? new Map() : null;
+  let serviceHistory = null;
   let inputBytes = 0, outputBytes = 0, checkpointBytes = null, shortIdsLeft = 62;
   let running = null, closing = null, executionDone = true, activeKind = null, held = false;
   let lifecycle = 'OPEN', clientLeg = 'NOT_REQUESTED', channelLeg = 'NOT_REQUESTED';
@@ -225,7 +257,12 @@ function createSession(configuration, recovery, apiCredit = false) {
     if (clean && executionDone && clientLeg === 'CLOSED' && channelLeg === 'CLOSED' && currentClean() && !held) {
       lifecycle = 'CLOSED'; historicalClose = 'FULFILLED_UNDEFINED'; closing.resolve(undefined);
     } else {
-      hold(); historicalClose = 'REJECTED'; closing.reject(error('close_unknown'));
+      hold(); historicalClose = 'REJECTED';
+      if (executionDone && serviceUncertainty === 'RESULT_WRITE' && serviceHistory !== null
+          && retained?.writeCallbackCompleted === false) {
+        retainInterruptedDigest(retained, serviceHistory);
+      }
+      closing.reject(error('close_unknown'));
       // A stuck private operation remains retained; the public run does not
       // wait forever or acquire a false stop/delivery receipt.
       if (running !== null) running.reject(error('run_unknown'));
@@ -344,7 +381,12 @@ function createSession(configuration, recovery, apiCredit = false) {
         }
         const resultLine = paymentHashRefused ? encodeBuyerApiCreditHandoffPaymentHashRefusal(command, limits.maxLineBytes)
           : ENCODE(command, result, limits.maxLineBytes);
-        if (service) confirmService(service, result);
+        if (service) {
+          confirmService(service, result);
+          if (serviceHistory !== null) serviceHistory = extendServiceHistory(serviceHistory, line, resultLine);
+        } else if (reserve && command.operation === 'handoff' && !paymentHashRefused) {
+          serviceHistory = sha256Hex(canonicalJson(command.input));
+        }
         if (reserve) {
           outputBytes += Buffer.byteLength(resultLine);
           if (command.operation === 'prepare') {
