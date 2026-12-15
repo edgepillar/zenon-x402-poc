@@ -41,7 +41,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Suite | Minimum passing cases |
 | --- | ---: |
 | Acceptance | 61 |
-| Ledger | 52 |
+| Ledger | 57 |
 | Recorded result inspection | 109 |
 | Paired payer and provider history | 87 |
 | [Expired funding and buyer reconciliation](EXPIRED_FUNDING_HISTORY.md) | 28 |
@@ -137,6 +137,14 @@ reader checks 100 stored local responses and 100 provider receipts,
 including the exact result for the interrupted write. The reader finds
 100 consumed units, zero held units and zero available units. An independent
 provider replay leaves the ledger unchanged.
+
+Two additional memory cases insert an explicit replay of request 1 after
+request 25 and an identical resubmission of request 26 after request 50.
+The buyer performs two extra history reads. Both runs retain one funding,
+100 provider callbacks and ledger revision 303. One interrupts the output
+write for request 100. The other loses the provider response for request
+100 and checks its quarantined original and receipt. Neither repeat adds
+a row to the recovery selection. The fixed Linux transcript is unchanged.
 
 The [same-process selector](API_CREDIT_RECORDED_SERVICE_RESULTS.md#recover-an-interrupted-command-write)
 rejects a still-active write, a copied result, an altered handoff and a

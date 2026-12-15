@@ -177,8 +177,9 @@ cannot establish a provider result.
 
 For one unresolved original, use the first private recovery profile, the
 complete issued command lines and the completed reply lines in order.
-The helper requires a missing last reply only. An earlier gap, a replay
-command or an incomplete line invalidates the selection.
+Only the final reply may be missing. Earlier exact repeats require complete
+matching replies. The unanswered command must be a new original. A final
+history read, an earlier gap or an incomplete line invalidates the selection.
 
 ```js
 import { prepareApiCreditQuarantinedResultInspection } from './src/api-credit-prepare-service-recovery.js';
@@ -399,18 +400,27 @@ const { recordedHistoryText, serviceSelectionText, stoppedCommand } =
 ```
 
 Keep the original grant, policy, store paths and proofs. Use only the
-issued commands, in order. The 1 to 100 distinct original submissions
-may end with one additional `replayService` or identical `submitService`
-under a fresh command ID. An earlier repeat or a change to the input
-fails selection. Include every complete reply through the final command,
-or omit only the absent final reply. A partial line fails selection.
+issued service commands, in order. The 1 to 100 distinct original submissions
+can include exact repeats between originals and at the end. Each repeat
+uses a fresh command ID and either `replayService` or `submitService` with
+the entire earlier input unchanged, including the authorization header.
+A completed repeat must report replay and reproduce the original result.
+Include every complete reply through the final command, or omit only the
+absent final reply. A partial line fails selection.
+
+The selector accepts at most 124 service commands. The other four slots in
+the 128-command ceiling cover prepare, commit, funding submission and handoff.
+Each repeat uses a command slot and its full byte allowance. It adds no
+custody row. Smaller operator budgets still apply to the actual session.
+For example, submitting A, replaying A, submitting B and repeating A
+selects rows A and B in that order. The last command refers to position 1.
+The originals-only helper above continues to reject repeats.
 
 `stoppedCommand.position` identifies the original row, starting at one.
 `repeat` describes the command, even if no reply was observed.
 `replyPresent` describes the supplied transcript. Neither proves delivery.
 An unanswered original keeps a null result code. An unanswered repeat
-keeps the original result code and adds no row. A supplied repeat reply
-must report replay and reproduce the original result.
+keeps the original result code and adds no row.
 
 Use the two private texts as above. With an independently recorded
 provider close, [compare the ordered receipts](API_CREDIT_FUNDING_INSPECTION.md#compare-a-stopped-batch-with-provider-close).
@@ -449,10 +459,11 @@ The last reply may have reached the receiver in part or in full. Never
 infer acknowledgement from the retained bytes or repair a torn frame.
 Keep both returned texts private.
 
-The selection covers one to 100 distinct original submissions. One final
-`replayService` or identical repeat submission under a fresh command ID
-can refer back to an earlier original. Its result must agree with that
-original and occupies the same one-based `interruptedWrite.position`.
+The same command and repeat limits apply as for a stopped buyer. Preserve
+all earlier reads, including their complete replies. Removing a pair can
+leave the same set of requests but breaks the session's transcript digest.
+An interrupted repeat must agree with the earlier original and occupies
+the same one-based `interruptedWrite.position`.
 The selection includes the retained result code for comparison.
 `deliveryConfirmed` remains false and `authority` remains `NONE`.
 

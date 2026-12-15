@@ -7,7 +7,9 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
 import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStoppedServiceRecoveryInputs as stopped,
-  prepareApiCreditQuarantinedRequestInspection as quarantine } from '../src/api-credit-prepare-service-recovery.js';
+  prepareApiCreditInterruptedServiceRecoveryInputs as interrupted,
+  prepareApiCreditQuarantinedRequestInspection as quarantine,
+  prepareApiCreditQuarantinedResultInspection as heldResult } from '../src/api-credit-prepare-service-recovery.js';
 import { settlementFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract, hydrateServiceCreditExecutionContract, prepareServiceCreditExecution,
@@ -185,7 +187,7 @@ async function checkStoppedLookups(r, provider, execution) {
 
 // Drive the store's actual write path on declared memory ports. Start at
 // the empty row, before the offer or execution generation exists.
-async function freshLedger(loss) {
+async function freshLedger(loss, interleaved = false) {
   const serviceLoss = ['after-service-commit', 'submit-write', 'replay-write', 'repeat-write'].includes(loss);
   const { Store, configuration, useDatabase, storedEnvelope, encodings, hashes } =
     await import('./service-credit-ledger-memory.fixture.mjs');
@@ -300,7 +302,7 @@ async function freshLedger(loss) {
         if ([1, 10, 25, 50, 75, 100].includes(codes.size)) sample(codes.size);
         return result.cachedResult.resultCode;
       }
-      payer = await runIssuedLedgerSession({ fixture, input, ...bound, activate, lookup, dispatch, codes, loss });
+      payer = await runIssuedLedgerSession({ fixture, input, ...bound, activate, lookup, dispatch, codes, loss, interleaved });
       if (loss && !serviceLoss) {
         assert.equal(lookups, 1);
         assert.equal(calls, 0);
@@ -570,7 +572,7 @@ check('stopped service recovery accepts one exact final repeat without inferring
       assert.equal(pair.recordedHistoryText, original.recordedHistoryText);
       assert.equal(pair.serviceSelectionText, original.serviceSelectionText);
     }
-    reject([one, last, two], [answer, reply]);
+    reject([one, last, two], [answer, second]);
     reject([one, canonicalJson({ ...replay, operation, id: JSON.parse(one).id })], [answer]);
     reject([one, canonicalJson({ ...replay, operation, input: { ...replay.input,
       authorizationHeader: JSON.parse(two).input.authorizationHeader } })], [answer]);
@@ -581,6 +583,97 @@ check('stopped service recovery accepts one exact final repeat without inferring
   reject([commands[100]], []);
   reject([one, commands[101]], [answer]);
 });
+check('stopped recovery keeps interleaved replies on their original rows', async () => {
+  const [profile, commands, replies] = serviceFrames((await createApiCreditLinuxProviderDataFixture()).input);
+  const [one, two, three] = commands, [first, second, third] = replies;
+  const repeat = { id: 'repeat-second', operation: 'submitService' };
+  const repeated = canonicalJson({ ...JSON.parse(two), ...repeat });
+  const answer = JSON.parse(second);
+  const replayed = canonicalJson({ ...answer, ...repeat, result: { ...answer.result, replayed: true, newDispatchRequested: false } });
+  const issued = [one, commands[100], two, repeated, three];
+  const complete = [first, replies[100], second, replayed, third];
+  for (const n of [2, 3]) {
+    const expected = prepare(profile, frame([one, two, three]), frame(replies.slice(0, n)));
+    const pair = stopped(profile, frame(issued), frame(complete.slice(0, n + 2)));
+    assert.equal(pair.recordedHistoryText, expected.recordedHistoryText);
+    assert.equal(pair.serviceSelectionText, expected.serviceSelectionText);
+    assert.deepEqual(pair.stoppedCommand, { operation: 'submitService', position: 3, repeat: false,
+      replyPresent: n === 3, deliveryConfirmed: false, authority: 'NONE' });
+  }
+  const last = stopped(profile, frame(issued.slice(0, 4)), frame(complete.slice(0, 3)));
+  assert.equal(last.stoppedCommand.position, 2);
+  assert.equal(last.stoppedCommand.repeat, true);
+  assert.equal(last.stoppedCommand.replyPresent, false);
+  assert.equal(JSON.parse(last.serviceSelectionText).requests[1].resultCode, answer.result.resultCode);
+  const unresolved = frame(complete.slice(0, -1));
+  const question = quarantine(profile, frame(issued), unresolved);
+  assert.equal(JSON.parse(question.fundingInspectionText).originalRequestJson, JSON.parse(three).input.originalRequestJson);
+  rejectsService(profile, issued, complete);
+});
+check('interleaved history refuses a changed repeat or a gap before the last original', async () => {
+  const [profile, commands, replies] = serviceFrames((await createApiCreditLinuxProviderDataFixture()).input);
+  const [one, two] = commands, [first] = replies;
+  const replay = JSON.parse(commands[100]), receipt = JSON.parse(replies[100]);
+  function reject(command, reply) {
+    const issued = frame([one, canonicalJson(command), two]);
+    const completed = frame(reply ? [first, canonicalJson(reply)] : [first]);
+    for (const select of [stopped, quarantine, heldResult]) {
+      assert.throws(() => select(profile, issued, completed), { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' });
+    }
+  }
+  for (const operation of ['replayService', 'submitService']) {
+    const command = { ...replay, operation }, reply = { ...receipt, operation };
+    const resultCode = 'another-code', responseJson = JSON.stringify({ ok: true, resultCode });
+    reject(command, { ...reply, result: { ...reply.result, resultCode, responseJson } });
+    reject(command, { ...reply, result: { ...reply.result, replayed: false, newDispatchRequested: true } });
+    reject(command, { ...reply, id: 'unrelated' });
+    reject(command, null);
+    reject({ ...command, input: { ...command.input, authorizationHeader: JSON.parse(two).input.authorizationHeader } }, reply);
+    assert.throws(() => heldResult(profile, frame([one, canonicalJson(command)]), frame([first])));
+  }
+});
+check('repeated service reads share the session command budget without consuming original slots', async () => {
+  const [profile, commands, replies] = serviceFrames((await createApiCreditLinuxProviderDataFixture()).input);
+  const selection = JSON.parse(profile);
+  selection.backendOptions.limits.maxRequests = 1;
+  const limited = canonicalJson(selection);
+  const repeats = line => Array.from({ length: 124 }, (_, i) => canonicalJson({ ...JSON.parse(line), id: 'again-' + i }));
+  const issued = [commands[0], ...repeats(commands[100])], completed = [replies[0], ...repeats(replies[100])];
+  const prefix = frame(completed.slice(0, 123));
+  const pair = stopped(limited, frame(issued.slice(0, 124)), prefix);
+  assert.equal(pair.stoppedCommand.position, 1);
+  assert.equal(JSON.parse(pair.recordedHistoryText).requests.length, 1);
+  assert.throws(() => stopped(limited, frame(issued), frame(completed.slice(0, 124))));
+  assert.throws(() => stopped(limited, frame([...issued.slice(0, 123), commands[1]]), prefix));
+  assert.throws(() => stopped(limited, frame([...issued.slice(0, 123), issued[1]]), prefix));
+});
+check('lost buyer output after interleaved reads matches exactly 100 provider executions', async () => {
+  const result = await freshLedger('submit-write', true);
+  const { input, payer } = result;
+  const { issued, delivered, retained } = payer;
+  // Omitting an acknowledged read can leave identical recovery rows, but
+  // the in-process write receipt must still bind the entire session.
+  const omit = text => text.split('\n').toSpliced(25, 1).join('\n');
+  const detached = lines => stopped(input.recoveryProfile, lines(issued), lines(delivered));
+  assert.equal(detached(omit).serviceSelectionText, detached(text => text).serviceSelectionText);
+  assert.throws(() => interrupted(input.recoveryProfile, omit(issued), omit(delivered), retained),
+    { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' });
+  const { recoverIssuedServiceLoss } = await import('./api-credit-service-loss.fixture.mjs');
+  const observed = await recoverIssuedServiceLoss(result, 'submit-write');
+  assert.equal(observed.successfulExecutions, 100);
+  assert.equal(observed.receiptCodesDigest, result.closed.receiptCodesDigest);
+});
+check('quarantine after interleaved reads still selects the unanswered last original', async () => {
+  const result = await freshLedger('after-service-commit', true);
+  const { input, payer } = result;
+  const { issued, delivered } = payer;
+  const { originalRequestJson } = JSON.parse(input.commands.split('\n')[103]).input;
+  const question = quarantine(input.recoveryProfile, issued, delivered);
+  assert.equal(JSON.parse(question.fundingInspectionText).originalRequestJson, originalRequestJson);
+  const { inspectHeldProviderReceipt } = await import('./api-credit-service-loss.fixture.mjs');
+  await inspectHeldProviderReceipt(result, { injectCoordinatorFaults: false });
+});
+
 check('a lost final service response distinguishes a pending cut from callback quarantine', async () => {
   const result = await freshLedger('after-service-commit');
   const { recoverIssuedServiceLoss } = await import('./api-credit-service-loss.fixture.mjs');
