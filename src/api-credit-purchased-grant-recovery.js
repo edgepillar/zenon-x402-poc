@@ -1,10 +1,9 @@
 import { matchesServiceCreditGrantDescription } from './service-credit-model.js';
 import { types } from 'node:util';
 import { createHash } from 'node:crypto';
-import { decodeB64Json } from './x402-wire.js';
 import { captureOriginalFundingSpendingPolicy } from './original-funding-spending-reservations.js';
 import { captureApiCreditPurchaseExpectation } from './api-credit-purchase-expectation.js';
-import { restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
+import { captureApiCreditFundingOriginal } from './api-credit-funding-inspection-profile.js';
 import { captureApiCreditFundingGrantRecoveryReadyProfile, captureApiCreditFundingGrantRecoveryReadyRecord } from './api-credit-funding-grant-recovery-record.js';
 import { captureApiCreditOriginalGrantQueryOutput } from './api-credit-original-grant-query-owner.js';
 import { captureServiceCreditOriginalFundingGrantResult } from './service-credit-original-funding-grant.js';
@@ -29,13 +28,10 @@ export function captureApiCreditPurchasedGrantRecoverySelection(purchaseJson,ori
   const binding=fields(pins.binding,['requestId','paymentHash','origin','contextId'],true);
   const digests=fields(pins.digests,['requestBody','paymentPayload','paymentRequirements','context'],true);
   const original=F({...c,expectedPins:F({binding,digests})});
-  const checkpoint=restoreOriginalPaymentCheckpoint(original.serializedCheckpoint,original.expectedPins);
+  const {checkpoint,accepted,holderId}=captureApiCreditFundingOriginal(original);
   const purchase=captureApiCreditPurchaseExpectation(purchaseJson,checkpoint.originalBytes.paymentRequirements,original.resourceUrl);
-  // The purchase validator compared this exact header to the fixed offer.
-  // Keep only its single funding requirement in the private selection.
-  const {accepts}=decodeB64Json(checkpoint.originalBytes.paymentRequirements,{maxEncodedBytes:5464,maxDecodedBytes:4096});
-  if(accepts.length!==1)fail();
-  const {network,asset,payTo,amount}=accepts[0];
+  if(holderId!==purchase.holderId)fail();
+  const {network,asset,payTo,amount}=accepted;
   const requirement=F({network,asset,payTo,amount});
   const selection=F({purchasedGrantRecoveryVersion:1,fundingResourceUrl:original.resourceUrl,
     paymentHash:checkpoint.binding.paymentHash,checkpointDigest:createHash('sha256').update(original.serializedCheckpoint).digest('hex'),

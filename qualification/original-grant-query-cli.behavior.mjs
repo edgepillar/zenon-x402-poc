@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { canonicalJson, paymentIntentDigest } from '../src/canonical.js';
 import { retainedOriginalInputFixture } from './dynamic-plasma-retained-input.fixture.mjs';
 import { encodeB64Json } from '../src/x402-wire.js';
+import { computeZenonUnsignedUserSendHash } from '../src/zenon/transaction-planner.js';
 import { captureOriginalPaymentCheckpoint, encodeOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { captureServiceCreditOriginalFundingGrantQuery as query, createServiceCreditOriginalFundingGrantResult as history } from '../src/service-credit-original-funding-grant.js';
 import { decodeApiCreditOriginalGrantQueryProfile as decode, consumeApiCreditOriginalGrantQueryProfile as consume,
@@ -25,7 +26,8 @@ function envelope() {
   const f = retainedOriginalInputFixture(), required = clone(f.input.plannerContext.readInput.paymentRequired);
   required.resource.tags = ['x402-service-credit-funding-v1', 'c'.repeat(32), 'c'.repeat(32)];
   const accepted = required.accepts[0], intent = paymentIntentDigest(required, accepted);
-  const tx = { ...f.candidate.accountBlock, data: Buffer.from(intent, 'hex').toString('base64') };
+  const unsigned = { ...f.candidate.originalUnsignedBlock, data: Buffer.from(intent, 'hex').toString('base64') };
+  const tx = { ...unsigned, hash: computeZenonUnsignedUserSendHash(unsigned), signature: f.candidate.accountBlock.signature };
   const payload = { x402Version: 2, resource: required.resource, accepted, payload: { transaction: tx, intentDigest: intent } };
   const original = captureOriginalPaymentCheckpoint({ binding: { requestId: 'funding-1', paymentHash: tx.hash,
     origin: new URL(f.resourceUrl).origin, contextId: 'funding-context-1' }, originalBytes: {

@@ -2,10 +2,8 @@ import { decodeApiCreditStoredGrantQueryProfile,consumeApiCreditStoredGrantQuery
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
-import { canonicalJson, paymentIntentDigest } from './canonical.js';
-import { restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
-import { createFundingPostOriginalPaymentCheckpointClient } from './x402-original-payment-checkpoint-client.js';
-import { decodeB64Json } from './x402-wire.js';
+import { canonicalJson } from './canonical.js';
+import { captureApiCreditFundingOriginal } from './api-credit-funding-inspection-profile.js';
 import { captureServiceCreditOriginalFundingIdentity, captureServiceCreditOriginalFundingGrantQuery } from './service-credit-original-funding-grant.js';
 import { captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest } from './service-credit-original-grant-http-binding.js';
 
@@ -29,29 +27,16 @@ function positive(n, high) { if (!Number.isSafeInteger(n) || Object.is(n, -0) ||
  * when comparing historical outputs without access to a ready query proof. */
 export function captureApiCreditOriginalGrantPayment(originalPayment, originalFunding) {
   if (arguments.length !== 2) fail();
-  const original = F(fields(originalPayment, ['resourceUrl', 'serializedCheckpoint', 'expectedPins']));
-  const checkpoint = restoreOriginalPaymentCheckpoint(original.serializedCheckpoint, original.expectedPins);
-  let probe;
-  try {
-    probe = createFundingPostOriginalPaymentCheckpointClient({ ...original, readOriginalPaymentCheckpoint: F(() => { fail(); }) });
-    probe.selection();
-  } finally { if (probe !== undefined) probe.close(); }
+  const { original, checkpoint, required, accepted, holderId, intentDigest } = captureApiCreditFundingOriginal(originalPayment);
   const identity = captureServiceCreditOriginalFundingIdentity(originalFunding);
-  const options = { maxEncodedBytes: 5464, maxDecodedBytes: 4096 };
-  const required = decodeB64Json(checkpoint.originalBytes.paymentRequirements, options);
-  const payload = decodeB64Json(checkpoint.originalBytes.paymentPayload, options), accepted = payload.accepted, tx = payload.payload.transaction;
-  const tags = required.resource.tags, chain = accepted.extra.zenonChain;
-  if (identity.transactionId !== 'zenontx:' + checkpoint.binding.paymentHash || tx.hash !== checkpoint.binding.paymentHash
-      || identity.network !== accepted.network || canonicalJson(identity.chainProfile) !== canonicalJson(chain)
-      || !Number.isSafeInteger(tx.chainIdentifier) || String(tx.chainIdentifier) !== identity.chainProfile.chainIdentifier
-      || identity.asset !== accepted.asset || identity.asset !== tx.tokenStandard
-      || identity.amount !== accepted.amount || identity.amount !== tx.amount
-      || identity.payee !== accepted.payTo || identity.payee !== tx.toAddress || identity.holderId !== tx.address
+  const tags = required.resource.tags;
+  if (identity.transactionId !== 'zenontx:' + checkpoint.binding.paymentHash
+      || identity.network !== accepted.network || canonicalJson(identity.chainProfile) !== canonicalJson(accepted.extra.zenonChain)
+      || identity.asset !== accepted.asset || identity.amount !== accepted.amount
+      || identity.payee !== accepted.payTo || identity.holderId !== holderId
       || identity.paymentResourceDigest !== digest('zenon-x402-service-credit-payment-resource-v1', required.resource)
       || identity.paymentRequirementDigest !== digest('zenon-x402-service-credit-payment-requirement-v1', accepted)
-      || identity.paymentIntentDigest !== 'sha256:' + paymentIntentDigest(required, accepted)
-      || payload.payload.intentDigest !== identity.paymentIntentDigest.slice(7)
-      || tx.data !== Buffer.from(identity.paymentIntentDigest.slice(7), 'hex').toString('base64')
+      || identity.paymentIntentDigest !== 'sha256:' + intentDigest
       || !Array.isArray(tags) || tags.length !== 3 || tags[0] !== 'x402-service-credit-funding-v1'
       || tags[1] !== identity.grantFundingCommitment.slice(7, 39) || tags[2] !== identity.grantFundingCommitment.slice(39)) fail();
   return F({ identity, resourceUrl: original.resourceUrl, paymentHash: checkpoint.binding.paymentHash,

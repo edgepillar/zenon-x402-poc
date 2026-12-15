@@ -26,6 +26,14 @@ as the other inspection modes. Supply one canonical JSON frame followed by EOF:
 
 The frame is at most 65536 bytes. The existing POST checkpoint codec admits
 the fixed original challenge/payload/resource before any native store import.
+Payer inspection, original grant queries and purchased grant recovery all
+recompute the UserSend hash from the retained fields. The amount, asset,
+recipient, chain and payment intent must match the selected requirement
+and the transaction data must encode that intent. Purchased recovery also
+compares the sender with the holder in the independent purchase expectation.
+These checks require the recorded key and signature formats. They do not
+verify the signature, proof of work or settlement, or grant spending authority.
+
 There is no default profile, pin learned from the database, callback/module
 selector, migration, file/directory creation or fallback to a different store.
 

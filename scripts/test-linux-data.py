@@ -57,7 +57,7 @@ SUITES = {
     "acceptance": (65, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (59, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (109, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
-    "recorded-funding": (87, "RECORDED_FUNDING_MEMORY"),
+    "recorded-funding": (90, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (28, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (123, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
@@ -307,6 +307,9 @@ REQUIRED = {
         "linux-signer-a-later-budget-cannot-reopen-a-spent-original-or-move-its-spend-day",
     },
     "recorded-funding": {
+        "payer and grant recovery both check the retained transaction hash before reading history",
+        "a matching block hash cannot substitute different funding terms or payment intent",
+        "recovery requires the recorded signed block shape and the purchased holder",
         "issued comparison matches serial callback order across a stopped batch without exposing receipts",
         "provider close requires the original command ID and one exact closed result",
         "counts alone cannot hide reordered callbacks or a changed final cache entry",

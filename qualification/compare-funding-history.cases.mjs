@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
+import { computeZenonUnsignedUserSendHash } from '../src/zenon/transaction-planner.js';
+import { captureOriginalPaymentCheckpoint, encodeOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
+import { captureApiCreditOriginalGrantPayment } from '../src/api-credit-original-grant-query-profile.js';
+import { captureApiCreditPurchasedGrantRecoverySelection } from '../src/api-credit-purchased-grant-recovery.js';
 import { compareApiCreditFundingHistory as compare } from '../src/api-credit-compare-funding-history.js';
 import { canonicalJson } from '../src/canonical.js';
 import { decodeApiCreditFundingInspectionProfile, consumeApiCreditFundingInspectionProfile,
@@ -55,9 +61,68 @@ function powerless(result) {
     'mayActivateGrant', 'mayStartCompensation']) assert.equal(result[flag], false);
 }
 
+// These are independent memory checkpoints. Recompute the outer byte pins
+// so a mismatched block cannot be refused just because its header changed.
+function editedPayment(source, edit, rehash = false) {
+  const { binding, originalBytes } = JSON.parse(source.serializedCheckpoint);
+  const payment = decodeB64Json(originalBytes.paymentPayload);
+  const block = payment.payload.transaction;
+  edit(block, payment.payload);
+  if (rehash) {
+    block.hash = computeZenonUnsignedUserSendHash({ ...block, signature: '' });
+    assert.notEqual(block.hash, binding.paymentHash);
+    binding.paymentHash = block.hash;
+  }
+  originalBytes.paymentPayload = encodeB64Json(payment);
+  const { checkpoint, pins } = captureOriginalPaymentCheckpoint({ binding, originalBytes });
+  return F({ resourceUrl: source.resourceUrl, serializedCheckpoint: encodeOriginalPaymentCheckpoint(checkpoint),
+    expectedPins: pins });
+}
+
+function originalPaymentCases(pass) {
+  const { envelope, profile } = purchasedGrantRecoveryData();
+  const original = freeze(envelope.originalPayment);
+  const purchase = input => captureApiCreditPurchasedGrantRecoverySelection(envelope.purchaseExpectationJson, input);
+  const ready = input => captureApiCreditOriginalGrantPayment(input, profile.originalFunding);
+  const { checkpointDigest } = ready(original);
+  assert.equal(purchase(original).checkpointDigest, checkpointDigest);
+  assert.equal(payerReceipt(original, 'OUTCOME_UNKNOWN').serializedCheckpoint, original.serializedCheckpoint);
+  let reads = 0;
+  function refuseBeforeRead(input) {
+    assert.throws(() => payerReceipt(input, 'OUTCOME_UNKNOWN', { readSnapshot: F(() => { reads++; }) }), TypeError);
+    assert.equal(reads, 0);
+    assert.throws(() => purchase(input), TypeError);
+    assert.throws(() => ready(input), TypeError);
+  }
+
+  const stale = editedPayment(original, tx => { tx.momentumAcknowledged.height++; });
+  assert.equal(stale.expectedPins.binding.paymentHash, original.expectedPins.binding.paymentHash);
+  assert.notEqual(stale.expectedPins.digests.paymentPayload, original.expectedPins.digests.paymentPayload);
+  refuseBeforeRead(stale);
+  pass('payer and grant recovery both check the retained transaction hash before reading history');
+
+  for (const edit of [
+    tx => { tx.amount += '0'; }, tx => { tx.toAddress = tx.address; }, tx => { tx.chainIdentifier++; },
+    tx => { tx.tokenStandard = 'zts1qsrxxxxxxxxxxxxxmrhjll'; },
+    tx => { tx.data = Buffer.alloc(32).toString('base64'); },
+  ]) refuseBeforeRead(editedPayment(original, edit, true));
+  refuseBeforeRead(editedPayment(original, (_, payload) => { payload.intentDigest = '0'.repeat(64); }));
+  pass('a matching block hash cannot substitute different funding terms or payment intent');
+
+  for (const edit of [
+    tx => { delete tx.signature; }, tx => { tx.signature = ''; },
+    tx => { tx.signature = 'A'.repeat(88); }, tx => { tx.publicKey = ''; },
+  ]) refuseBeforeRead(editedPayment(original, edit));
+  const other = editedPayment(original, tx => { tx.address = tx.toAddress; }, true);
+  assert.throws(() => purchase(other), TypeError);
+  assert.equal(purchase(original).checkpointDigest, checkpointDigest);
+  pass('recovery requires the recorded signed block shape and the purchased holder');
+}
+
 export async function compareFundingHistoryCases() {
   const cases = [];
   const pass = id => cases.push({ id, status: 'PASS' });
+  originalPaymentCases(pass);
   const frames = await fundingComparisonFrames();
   const result = compare(frames);
   powerless(result);

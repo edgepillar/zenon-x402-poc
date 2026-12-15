@@ -43,7 +43,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 65 |
 | Ledger | 59 |
 | Recorded result inspection | 109 |
-| Paired payer and provider history | 87 |
+| Paired payer and provider history | 90 |
 | [Expired funding and buyer reconciliation](EXPIRED_FUNDING_HISTORY.md) | 28 |
 | Buyer response provenance | 71 |
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 123 |
