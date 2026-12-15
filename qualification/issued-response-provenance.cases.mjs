@@ -521,7 +521,9 @@ export function checkIssuedResponses(check) {
   check('issued-response-command-stops-before-extra-dispatch-and-keeps-the-exact-replay', () => stopAfterReplay(100));
   check('issued-response-command-recovers-full-custody-with-one-unit-left', () => stopAfterReplay(101));
   check('issued-response-command-stops-at-transport-limit-with-spare-units-and-custody', () => stopAfterReplay(101, 128));
-  async function stopAfterReplay(units, requestBudget = 100) {
+  check('issued-response-recovers-100-originals-after-status-reads-and-a-refusal',
+    () => stopAfterReplay(100, 100, true));
+  async function stopAfterReplay(units, requestBudget = 100, inspect = false) {
     const purchase = purchaseExpectationFixture(p => {
       p.offer.costPolicyId = ISSUED_RECEIPT_COST_POLICY;
       p.terms.totalUnits = units;
@@ -545,14 +547,16 @@ export function checkIssuedResponses(check) {
       data.configuration.serviceOptions.transportOptions.maxRequestStarts = 100;
       data.purchaseExpectationJson = purchase.purchaseExpectationJson;
       data.paymentRequiredHeader = purchase.paymentRequiredHeader;
-      data.limits.maxCommands = 108;
+      const inspections = inspect ? 2 : 0;
+      data.limits.maxCommands = 108 + inspections;
       bootstrap = decodeNonDpApiCreditOperatorBootstrap(canonicalJson(data));
       h.root = bindSdk105ApiCreditProductLifecycle(f.root, r.profile);
       const session = await h.open(undefined, bootstrap.limits);
       const serviceLines = [];
       const reject = { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' };
       const firstProfile = () => firstServiceRecoveryProfile(h.handoff(), JSON.parse(serviceLines[0]).input, requestBudget);
-      const serviceReplies = () => h.replies.slice(4).map(row => canonicalJson(row) + '\n');
+      const serviceReplies = () => h.replies.slice(4).filter(row => row.operation !== 'inspect')
+        .map(row => canonicalJson(row) + '\n');
       checkClosing = () => {
         assert.throws(() => selectRefused(firstProfile(), serviceLines.slice(0, 102).join(''),
           serviceReplies().join(''), session.retainedResult()), reject);
@@ -571,7 +575,9 @@ export function checkIssuedResponses(check) {
         if (reply.operation === 'submitFunding') send('handoff', 'handoff', h.handoff());
         if (reply.operation === 'handoff') {
           for (let i = 1; i <= 100; i++) send('s.' + i, 'submitService', r.request('item.' + i));
+          if (inspect) send('balance', 'inspect');
           send('repeat', 'replayService', r.request('item.1'));
+          if (inspect) send('status', 'inspect');
           send('extra', 'submitService', r.request('extra'));
           send('queued', 'submitService', r.request('queued'));
           send('stop', 'close');
@@ -581,10 +587,12 @@ export function checkIssuedResponses(check) {
       send('prepare', 'prepare', h.f.input);
       await assert.rejects(session.run(), /run_unknown/);
       const view = session.inspect();
-      assert.deepEqual([view.commands, h.replies.length, session.retainedResult().id], [106, 105, 'repeat']);
+      assert.deepEqual([view.commands, h.replies.length, session.retainedResult().id],
+        [106 + inspections, 105 + inspections, inspect ? 'status' : 'repeat']);
       assert.equal(session.retainedResult().writeCallbackCompleted, true);
-      assert.equal(h.replies[104].result.responseJson, h.replies[4].result.responseJson);
-      assert.equal(h.replies[104].result.replayed, true);
+      const replay = h.replies.find(row => row.id === 'repeat');
+      assert.equal(replay.result.responseJson, h.replies[4].result.responseJson);
+      assert.equal(replay.result.replayed, true);
       assert.equal(view.held, true);
       assert.equal(view.currentOwnersClosed, true);
       assert.equal(view.outputOutcomeUnknown, false);
@@ -597,7 +605,7 @@ export function checkIssuedResponses(check) {
       assert.deepEqual([r.starts, r.reserves, r.begins, r.completes], [100, 100, 100, 100]);
       assert.equal(checkedClosing, true);
       const profile = firstProfile();
-      const issued = serviceLines.slice(0, view.commands - 4).join('');
+      const issued = serviceLines.slice(0, view.commands - 4 - inspections).join('');
       const replies = serviceReplies();
       const completed = replies.join(''), retained = session.retainedResult();
       // A transcript alone cannot distinguish an unstarted submission from a lost reply.
@@ -607,6 +615,12 @@ export function checkIssuedResponses(check) {
       const pair = selectRefused(profile, issued, completed, retained);
       assert.equal(pair.recordedHistoryText, prefix.recordedHistoryText);
       assert.equal(pair.serviceSelectionText, prefix.serviceSelectionText);
+      if (inspect) {
+        assert.equal(retained.operation, 'inspect');
+        assert.equal(retained.line, canonicalJson(h.replies.at(-1)) + '\n');
+        assert.throws(() => selectRefused(profile, issued, completed + retained.line, retained), reject);
+        assert.throws(() => selectRefused(profile, issued, completed.replace(replies.at(-1), retained.line), retained), reject);
+      }
       assert.deepEqual(pair.refusedCommand, { operation: 'submitService', serviceCommandNumber: 102,
         dispatchStarted: false, authority: 'NONE' });
       assert.equal(JSON.stringify(pair), '{}');

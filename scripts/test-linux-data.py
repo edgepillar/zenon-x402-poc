@@ -59,13 +59,13 @@ SUITES = {
     "recorded-result": (110, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (98, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (28, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
-    "response-provenance": (94, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
+    "response-provenance": (95, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (132, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (39, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (51, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (65, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
-    "purchase-window": (20, "G1_BUYER_PURCHASE_WINDOW_DATA"),
+    "purchase-window": (23, "G1_BUYER_PURCHASE_WINDOW_DATA"),
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
@@ -133,6 +133,9 @@ REQUIRED = {
         "an unreliable service clock blocks new work across bindings without suppressing history",
         "the fixed buyer stops at the 65th service request without reporting an uncertain dispatch",
         "an interrupted 65th submission remains uncertain even if the purchase just expired",
+        "an inspection before the deadline refusal preserves all 64 completed requests",
+        "an inspection cannot turn an interrupted submission into a deadline refusal",
+        "an inspection alone cannot stand in for a completed service reply",
         *(f"{mode} {case}" for mode in ("DP", "non-DP") for case in (
             "refuses at expiry before recovery claim or spending, including after clock rollback",
             "retains an existing checkpoint at expiry but withholds the first funding post",
@@ -259,6 +262,7 @@ REQUIRED = {
         "issued-response-spare-units-never-expand-custody",
         "issued-response-counts-rebound-history-and-a-conflicting-original-once",
         "issued-response-command-stops-before-extra-dispatch-and-keeps-the-exact-replay",
+        "issued-response-recovers-100-originals-after-status-reads-and-a-refusal",
         "issued-response-command-recovers-full-custody-with-one-unit-left",
         "issued-response-service-starts-survive-rebinding-and-preserve-replay",
         "issued-response-live-readers-enforce-one-purchase-across-100-calls",
