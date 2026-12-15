@@ -338,6 +338,19 @@ The provider never invokes the executor to validate history. Pending requests,
 requests that expired before invocation and unknown outcomes retain their
 original classifications.
 
+The provider also compares the grant's usage with all executions in the
+same snapshot. Each success accounts for one consumed unit. An unfinished
+execution or an unknown outcome accounts for one held unit. Work released
+before invocation counts toward neither balance. An empty execution history
+is valid before activation or when no units have been consumed or held.
+
+The generic store can initialize execution tracking after earlier requests
+settle. A previously charged request can therefore have a cached result
+without a corresponding execution. For this product, 99 valid receipts
+cannot explain 100 consumed units. The provider refuses that history before
+opening intake. It leaves the original rows available for reconciliation
+and never generates a replacement receipt.
+
 If the offer is missing, differs from the original, or the recorded receipts
 disagree with this product, the provider closes the service store before
 opening intake. Only a confirmed close and release allow `INPUT_REFUSED`
