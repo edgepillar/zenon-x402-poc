@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { captureServiceCreditHttpExecuteOriginalInput } from './service-credit-http-execute-dispatch.js';
 import { createHash } from 'node:crypto';
-import { canonicalJson } from './canonical.js';
+import { canonicalJson, sha256Hex } from './canonical.js';
 import { snapshotOriginalServiceRequestCustodyKey, validateOriginalServiceRequestCustody,
  serializeOriginalServiceRequestCustody, snapshotOriginalServiceRequestCustodyPolicy, captureOriginalServiceDispatchIntent,
  serializeOriginalServiceDispatchIntent } from './service-credit-original-request-custody-contract.js';
@@ -160,7 +160,7 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
  let servicePaymentHash=null;
  // Seeing a validated row rules out a later fresh submission for that
  // pair, even if the caller supplied different original bytes.
- const observedChecksums = new Map();
+ const observedRows = new Map();
  // Keep the original custody limit for validating V6 rows even when
  // the number of purchased one-unit receipts is smaller.
  const issuedUnits = purchase?.issuedUnits ?? null;
@@ -230,13 +230,16 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
   const captured=captureServiceCreditHttpExecuteOriginalInput({resourceUrl:selected.serviceResourceUrl,
    originalRequestJson:selected.originalRequestJson,authorizationHeader:selected.authorizationHeader});
   if(captured.grantId!==key.grantId||captured.requestId!==key.requestId)fail('INPUT');
+  // Match the fixed command session's complete input, including the header.
+  // Do not keep the header itself for the read after submission.
+  const inputDigest = purchase === null ? null : sha256Hex(selected);
   return{selected:F(selected),expected:F({grantId:key.grantId,requestId:key.requestId,
-   originalRequestJson:selected.originalRequestJson,originalBodyBase64:'',serviceResourceUrl:SERVICE})};
+   originalRequestJson:selected.originalRequestJson,originalBodyBase64:'',serviceResourceUrl:SERVICE,inputDigest})};
  }
  function lookup(expected){
   const view=borrow(READ,undefined,[F({grantId:expected.grantId,requestId:expected.requestId})],true);
   if(closed||held||!invariant())fail();
-  const key = historyKey(expected), prior = observedChecksums.get(key);
+  const key = historyKey(expected), prior = observedRows.get(key);
   if (view === null) {
    if (prior !== undefined) fail();
    return null;
@@ -265,7 +268,7 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
    if (own(response, 'paymentDigest') !== serviceHandoff.paymentDigest) fail();
    if (observedRevision !== null && own(response, 'fundingRevision') !== observedRevision) fail();
   }
-  if (prior !== undefined && prior !== checksum) fail();
+  if (prior !== undefined && prior.checksum !== checksum) fail();
   // Pin the observed row before comparing the caller's request. No
   // response or proof is retained, and both sets share the custody cap.
   if (issuedReceipts !== null && prior === undefined) {
@@ -277,8 +280,13 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
   }
   if (purchase !== null) observedRevision ??= own(response, 'fundingRevision');
   requestLimit ??= limit;
-  observedChecksums.set(key, checksum);
+  // V6 retains the request but no authorization header. A conflicting
+  // caller can reveal an existing row without selecting its live input.
+  const row = prior ?? { checksum, inputDigest: null };
+  if (prior === undefined) observedRows.set(key, row);
   if (own(original, 'originalRequestJson') !== expected.originalRequestJson) return ORIGINAL_CONFLICT;
+  if (row.inputDigest !== null && row.inputDigest !== expected.inputDigest) return ORIGINAL_CONFLICT;
+  row.inputDigest ??= expected.inputDigest;
   return own(response,'responseJson');
  }
  function finishClose(){
@@ -329,9 +337,9 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
    ({selected,expected}=candidate(input));
    // Count validated pairs once, including first reads after rebinding
    // and rows seen during a caller conflict. Never evict a known pair.
-   const spent = issuedUnits !== null && observedChecksums.size >= issuedUnits;
-   const full = requestLimit !== null && observedChecksums.size >= requestLimit;
-   if ((spent || full) && !observedChecksums.has(historyKey(expected))) {
+   const spent = issuedUnits !== null && observedRows.size >= issuedUnits;
+   const full = requestLimit !== null && observedRows.size >= requestLimit;
+   if ((spent || full) && !observedRows.has(historyKey(expected))) {
     if (replayOnly || purchase === null) fail('UNAVAILABLE');
     // Custody may fill with units remaining. Preserve the public error,
     // but confirm non-dispatch only after checking the live grant below.

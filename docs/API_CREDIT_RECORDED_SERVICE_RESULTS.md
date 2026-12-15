@@ -66,6 +66,26 @@ socket/TLS, key/signature, nonce search, native child, real PREPARE or payment i
 executed. G1 native 100-call acceptance, authenticated funding/grant, fresh-process
 recovery, Linux and G2 remain open.
 
+## Repeating a call through a live reader
+
+For the fixed product, keep all six input fields unchanged, including
+`authorizationHeader`. Both `submitOriginal` and `replayOriginal` check
+the current V6 row before returning a result. If the row is intact but
+the input differs, the call fails with `ORIGINAL_CONFLICT`. The original
+remains readable through any reader of the same application. A missing
+or inconsistent previously observed row still holds the application.
+
+The first input that matches a validated record sets one SHA-256 digest
+per grant and request ID. A conflicting first lookup counts the existing
+row against capacity but cannot select that digest. V6 does not store the
+header. When reading a pre-existing record, the application can compare
+subsequent inputs only with the first match in this live application.
+The digest neither verifies a proof nor survives a process restart.
+
+The [operator session](API_CREDIT_OPERATOR_CLI.md#repeating-a-service-request-in-one-operator-session)
+also checks its own command history and stops before calling the reader
+if a repeat changes the input.
+
 ## Exact 100-request budget
 
 The selected product admits 100 service custody records and 100 service wire

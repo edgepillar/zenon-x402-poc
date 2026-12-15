@@ -227,6 +227,7 @@ link the receipt to the execution of that original.
 Binding the same live application again requires the original profile
 object and the same V6 read function. Each reader counts its own calls
 and results. All readers share the purchase limits, observed checksums,
+[service input digests](API_CREDIT_RECORDED_SERVICE_RESULTS.md#repeating-a-call-through-a-live-reader),
 receipt fingerprints, funding revision, pending operation and close.
 An uncertain outcome holds every reader, including later bindings.
 
