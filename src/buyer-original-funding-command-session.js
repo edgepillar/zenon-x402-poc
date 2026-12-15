@@ -23,12 +23,12 @@ const NativeURL = URL;
 const INTERRUPTED_WRITES = new WeakMap();
 const interruptedDigest = INTERRUPTED_WRITES.get.bind(INTERRUPTED_WRITES);
 const retainInterruptedDigest = INTERRUPTED_WRITES.set.bind(INTERRUPTED_WRITES);
-// A refused submission has no result line. Its key is the last completed
+// An undispatched submission has no result line. Its key is the last completed
 // reply. An intervening inspect can replace that object without changing
 // the digest of completed service commands and replies.
-const REFUSED_SUBMISSIONS = new WeakMap();
-const refusedDigest = REFUSED_SUBMISSIONS.get.bind(REFUSED_SUBMISSIONS);
-const retainRefusedDigest = REFUSED_SUBMISSIONS.set.bind(REFUSED_SUBMISSIONS);
+const UNDISPATCHED = new WeakMap();
+const undispatched = UNDISPATCHED.get.bind(UNDISPATCHED);
+const retainUndispatched = UNDISPATCHED.set.bind(UNDISPATCHED);
 function extendServiceHistory(digest, command, reply) {
   return sha256Hex([digest, command, reply]);
 }
@@ -45,7 +45,15 @@ export function matchesBuyerApiCreditInterruptedWrite(retained, selectionText, i
 export function matchesBuyerApiCreditServiceRefusal(retained, selectionText, issuedText, completedText) {
   if (new.target) fail('input_rejected');
   if (arguments.length !== 4) return false;
-  return matchesServiceHistory(refusedDigest(retained), selectionText, issuedText, completedText, null);
+  const stop = undispatched(retained);
+  return stop?.reason === 'REFUSED' && matchesServiceHistory(stop.digest, selectionText, issuedText, completedText, null);
+}
+
+export function matchesBuyerApiCreditServiceCancellation(retained, selectionText, issuedText, completedText) {
+  if (new.target) fail('input_rejected');
+  if (arguments.length !== 4) return false;
+  const stop = undispatched(retained);
+  return stop?.reason === 'CANCELLED' && matchesServiceHistory(stop.digest, selectionText, issuedText, completedText, null);
 }
 
 function matchesServiceHistory(digest, selectionText, issuedText, completedText, finalReply) {
@@ -172,7 +180,7 @@ function createSession(configuration, recovery, apiCredit = false) {
   // A fixed operator may receive another command ID for the same service
   // request. Keep only digests for this run, bounded by maxCommands.
   const recorded = reserve ? new Map() : null;
-  let serviceHistory = null, serviceGrantDigest = null, refusedHistory = null;
+  let serviceHistory = null, serviceGrantDigest = null, undispatchedTail = null;
   const pacing = reserve ? createApiCreditServicePacing() : null;
   let inputBytes = 0, outputBytes = 0, checkpointBytes = null, shortIdsLeft = 62;
   let handoffOutputFloor = null;
@@ -253,12 +261,15 @@ function createSession(configuration, recovery, apiCredit = false) {
   // A decoded original can stop before command admission. Bind that
   // exact line to the completed prefix without entering the client.
   // Only terminal() can publish the association after both owners close.
-  function stopBeforeServiceDispatch(command, line) {
-    if (serviceHistory !== null && closing === null && !held
+  function rememberUndispatched(command, line, reason) {
+    if (serviceHistory !== null && !held
         && typeof command.input.grantId === 'string'
         && sha256Hex(command.input.grantId) === serviceGrantDigest) {
-      refusedHistory = extendServiceHistory(serviceHistory, line, null);
+      undispatchedTail = { reason, digest: extendServiceHistory(serviceHistory, line, null) };
     }
+  }
+  function stopBeforeServiceDispatch(command, line) {
+    if (closing === null) rememberUndispatched(command, line, 'REFUSED');
     hold();
   }
   function hold() {
@@ -305,6 +316,15 @@ function createSession(configuration, recovery, apiCredit = false) {
     if (closeTerminal) return;
     closeTerminal = true;
     const ownersClosed = clean && executionDone && clientLeg === 'CLOSED' && channelLeg === 'CLOSED' && currentClean();
+    // A cancelled wait must finish cleanly. A refusal keeps its original
+    // HELD verdict. Neither can be inferred from an absent output line.
+    if (ownersClosed && undispatchedTail !== null && serviceUncertainty === null
+        && (undispatchedTail.reason === 'REFUSED' || !held)
+        && !outputUnknown && !fundingUnknown && retained?.writeCallbackCompleted === true
+        && (retained.operation === 'submitService' || retained.operation === 'replayService'
+          || (retained.operation === 'inspect' && recorded?.size > 0))) {
+      retainUndispatched(retained, undispatchedTail);
+    }
     if (ownersClosed && !held) {
       lifecycle = 'CLOSED'; historicalClose = 'FULFILLED_UNDEFINED'; closing.resolve(undefined);
     } else {
@@ -312,12 +332,6 @@ function createSession(configuration, recovery, apiCredit = false) {
       if (executionDone && serviceUncertainty === 'RESULT_WRITE' && serviceHistory !== null
           && retained?.writeCallbackCompleted === false) {
         retainInterruptedDigest(retained, serviceHistory);
-      }
-      if (ownersClosed && refusedHistory !== null && serviceUncertainty === null
-          && !outputUnknown && !fundingUnknown && retained?.writeCallbackCompleted === true
-          && (retained.operation === 'submitService' || retained.operation === 'replayService'
-            || (retained.operation === 'inspect' && recorded?.size > 0))) {
-        retainRefusedDigest(retained, refusedHistory);
       }
       closing.reject(error('close_unknown'));
       // A stuck private operation remains retained; the public run does not
@@ -433,6 +447,12 @@ function createSession(configuration, recovery, apiCredit = false) {
           // Still a read. No operation or output is pending during the wait.
           const admission = pacing.beforeDispatch();
           const ready = typeof admission === 'boolean' ? admission : await admission;
+          // Close can wake the timer or arrive before its continuation.
+          // Only this decoded original was waiting. Never include the queue.
+          if (closing !== null && typeof admission !== 'boolean') {
+            rememberUndispatched(command, line, 'CANCELLED');
+            break;
+          }
           if (closing !== null || held) break;
           if (!ready) { stopBeforeServiceDispatch(command, line); break; }
         }

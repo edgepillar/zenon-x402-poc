@@ -476,7 +476,9 @@ another pause from the buyer.
 Repeated requests in the session and explicit history reads skip the
 wait. A first submission may still wait before discovering an existing
 record. Such a record consumes no new slot. Closing the session cancels
-a pending wait before command admission. An early alarm or unreliable
+a pending wait before command admission. An embedded caller can
+[identify the cancelled submission](API_CREDIT_RECORDED_SERVICE_RESULTS.md#recover-after-closing-during-a-service-wait)
+after the client and channel confirm closure. An early alarm or unreliable
 clock stops new submissions and preserves the previous reply. No wait
 extends the grant lifetime or starts a retry. After a history miss the
 [buyer checks the purchase deadline](API_CREDIT_FIXED_PRODUCT_PROFILE.md#service-deadline-and-recorded-results)
