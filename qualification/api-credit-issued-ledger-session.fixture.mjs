@@ -17,7 +17,7 @@ import { createApiCreditNonDpPurchasedGrantRecoveryApplication } from '../src/ap
 import { createApiCreditFundingGrantRecoveryRecord } from '../src/api-credit-funding-grant-recovery-record.js';
 import { decodeApiCreditOriginalGrantQueryProfile, consumeApiCreditOriginalGrantQueryProfile,
   releaseApiCreditOriginalGrantQueryProfile } from '../src/api-credit-original-grant-query-profile.js';
-import { createBuyerApiCreditFundingCommandSession } from '../src/buyer-original-funding-command-session.js';
+import { createBuyerApiCreditFundingCommandSession, matchesBuyerApiCreditInterruptedWrite } from '../src/buyer-original-funding-command-session.js';
 import { createBuyerApiCreditCommandLineChannel } from '../src/buyer-command-line-channel.js';
 import { createServiceCreditCustodiedRequestOwnerV6 } from '../src/service-credit-custodied-request-owner.js';
 import { originalGrantQueryDataFixture } from './original-grant-query-cli.behavior.mjs';
@@ -59,12 +59,21 @@ async function queryLedger(text, guard, lookup) {
 
 // Feed the next frame only after matching the previous complete reply.
 // Resolve deferred receipts by the planned request ID, never by output order.
-async function runExchange(client, limits, input, replies, codes, selectRecovery, serviceLoss) {
+async function runExchange(client, limits, input, replies, codes, selectRecovery, loss) {
+  const failedWrite = loss === 'submit-write' ? 103 : ['replay-write', 'repeat-write'].includes(loss) ? 104 : null;
   const lines = input.commands.trimEnd().split('\n');
   assert.equal(lines.length, 106);
   assert.equal(replies.length, 105);
+  if (loss === 'repeat-write') {
+    // Keep the positive provider reference intact. Change only the wire
+    // operation of the buyer's last request and its matching reply.
+    lines[104] = canonicalJson({ ...JSON.parse(lines[104]), operation: 'submitService' });
+    replies = replies.with(104, { ...replies[104], operation: 'submitService' });
+  }
   const source = new PassThrough(), seen = new Set();
   const delivered = [];
+  const handoff = canonicalJson(JSON.parse(input.recoveryProfile).selection);
+  const issued = () => lines.slice(4, index + 1).join('\n') + '\n';
   let index = 0, first, mismatch;
   const sink = new Writable({ write(chunk, encoding, done) {
     try {
@@ -87,7 +96,14 @@ async function runExchange(client, limits, input, replies, codes, selectRecovery
       assert.ok(chunk.equals(Buffer.from(canonicalJson(expected) + '\n')), 'unexpected reply at frame ' + index);
       if (index === 0) selectRecovery(lines, JSON.parse(chunk).result.serializedCheckpoint);
       if (index === 4) first = JSON.parse(chunk).result;
-      if (serviceLoss && index >= 4) delivered.push(chunk.toString());
+      if (index === failedWrite) {
+        // The session has populated retainedResult but the write is still
+        // active. Possession of that object alone cannot select recovery.
+        assert.equal(matchesBuyerApiCreditInterruptedWrite(session.retainedResult(), handoff, issued(), delivered.join('')), false);
+        done(new Error('declared command output failure'));
+        return;
+      }
+      if (loss && index >= 4) delivered.push(chunk.toString());
       source.write(lines[++index] + '\n');
     } catch (error) { mismatch = error; done(error); return; }
     done();
@@ -95,18 +111,29 @@ async function runExchange(client, limits, input, replies, codes, selectRecovery
   const channel = createBuyerApiCreditCommandLineChannel({ input: source, output: sink, limits });
   const session = createBuyerApiCreditFundingCommandSession({ client, channel, limits });
   source.write(lines[0] + '\n');
-  if (serviceLoss) {
+  if (loss) {
     await assert.rejects(session.run(), /run_unknown/);
     if (mismatch) throw mismatch;
     const state = session.inspect();
     assert.equal(state.lifecycle, 'HELD');
-    assert.equal(state.serviceUncertainty, 'SUBMISSION');
+    assert.equal(state.serviceUncertainty, failedWrite === null ? 'SUBMISSION' : 'RESULT_WRITE');
     assert.equal(state.fundingOutcomeUnknown, false);
-    assert.equal(state.commands, 104);
-    assert.equal(index, 103);
-    assert.equal(delivered.length, 99);
-    assert.equal(session.retainedResult().line, delivered.at(-1));
-    return { issued: lines.slice(4, index + 1).join('\n') + '\n', delivered: delivered.join('') };
+    assert.equal(state.outputOutcomeUnknown, true);
+    assert.equal(state.commands, index + 1);
+    assert.equal(index, failedWrite ?? 103);
+    assert.equal(delivered.length, index - 4);
+    const retained = session.retainedResult();
+    if (failedWrite === null) assert.equal(retained.line, delivered.at(-1));
+    else {
+      assert.equal(retained.id, replies[index].id);
+      assert.equal(retained.writeCallbackCompleted, false);
+      assert.equal(retained.remoteReceipt, 'NOT_ESTABLISHED');
+    }
+    const completed = delivered.join('');
+    assert.equal(matchesBuyerApiCreditInterruptedWrite(retained, handoff, issued(), completed), failedWrite !== null);
+    const changed = canonicalJson({ ...JSON.parse(handoff), selectedGrantId: 'another.grant' });
+    assert.equal(matchesBuyerApiCreditInterruptedWrite(retained, changed, issued(), completed), false);
+    return { issued: issued(), delivered: completed, retained };
   }
   try { await session.run(); } catch (error) { throw mismatch ?? error; }
   const state = session.inspect();
@@ -339,7 +366,8 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
   const { run, packet, signerRecord } = fixture;
   const selection = run.configuration.storeOptions;
   const { resourceUrl: fundingResourceUrl, custodyPolicy } = selection;
-  const serviceLoss = loss === 'after-service-commit';
+  const writeLoss = ['submit-write', 'replay-write', 'repeat-write'].includes(loss);
+  const serviceLoss = loss === 'after-service-commit' || writeLoss;
   const { create, writer, readFunding, readFundingAndHistory, trace, clients } =
     await payerRecoveryFixture(selection, { initialize: false, withClients: serviceLoss });
   const empty = create(selection);
@@ -428,7 +456,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
       const original = { grantId, requestId, originalRequestJson, originalBodyBase64, serviceResourceUrl };
       await owner.submitOriginal(original, async data => {
         const resultCode = await dispatch(JSON.parse(data.originalRequestJson));
-        if (serviceLoss && requestId === commands[103].input.requestId) {
+        if (loss === 'after-service-commit' && requestId === commands[103].input.requestId) {
           // Save an independent image after provider commit, before the
           // buyer callback can return a result or observe a failure.
           assert.equal(codes.size, 100);
@@ -496,9 +524,10 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
       assert.equal(raw, before);
       return;
     }
-    const exchange = await runExchange(root, bootstrap.limits, input, replies, codes, selectRecovery, serviceLoss);
-    // A lost response has neither a readback nor the queued replay.
-    assert.deepEqual([submissions, queries, historyReads], [1, 1, serviceLoss ? 199 : 201]);
+    const exchange = await runExchange(root, bootstrap.limits, input, replies, codes, selectRecovery, loss);
+    // Callback loss precedes readback. Output loss follows the readback.
+    const expectedReads = loss === 'after-service-commit' ? 199 : loss === 'submit-write' ? 200 : 201;
+    assert.deepEqual([submissions, queries, historyReads], [1, 1, expectedReads]);
     const budget = JSON.parse(raw);
     assert.equal(budget.revision, 2);
     assert.equal(budget.reservations.length, 1);
@@ -506,6 +535,18 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
     assert.equal(budget.reservations[0].status, 'SPENT');
     if (serviceLoss) {
       const snapshot = owner.snapshot();
+      const data = { envelope: recovery.envelope, row: budget.reservations[0], raw: retained };
+      const result = { ...exchange, clients, cut, data, payerOptions: recovery.payerOptions, selection };
+      if (writeLoss) {
+        const { counts } = snapshot;
+        assert.equal(closed, true);
+        assert.equal(trace.at(-1), 'close');
+        assert.equal(snapshot.closeOutcome, 'DRAINED');
+        assert.deepEqual([counts.dispatchCalls, counts.callbackCompletions, counts.responseWrites, counts.quarantineWrites],
+          [100, 100, 100, 0]);
+        assert.equal(trace.filter(e => typeof e === 'string' && e.startsWith('insert ')).length, 300);
+        return result;
+      }
       // The writer released the store but the submission remains unresolved.
       assert.equal(closed, false);
       assert.equal(trace.at(-1), 'close');
@@ -517,8 +558,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
       assert.deepEqual([counts.intentWrites, counts.quarantineWrites, counts.quarantineReadbackConfirmations], [100, 1, 1]);
       assert.deepEqual([counts.dispatchCalls, counts.callbackCompletions, counts.responseWrites], [100, 99, 99]);
       assert.equal(trace.filter(e => typeof e === 'string' && e.startsWith('insert ')).length, 299);
-      const data = { envelope: recovery.envelope, row: budget.reservations[0], raw: retained };
-      return { ...exchange, clients, cut, data, payerOptions: recovery.payerOptions, selection };
+      return result;
     }
     const firstCode = exchange;
     const recorded = product.inspect().recordedServiceResults;

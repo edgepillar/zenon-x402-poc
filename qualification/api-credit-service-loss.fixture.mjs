@@ -2,7 +2,8 @@
 // ports. Proof acceptance is declared. No socket, disk, key or real payment.
 import assert from 'node:assert/strict';
 import { canonicalJson } from '../src/canonical.js';
-import { prepareApiCreditServiceRecoveryInputs as prepare } from '../src/api-credit-prepare-service-recovery.js';
+import { prepareApiCreditServiceRecoveryInputs as prepare,
+  prepareApiCreditInterruptedServiceRecoveryInputs as prepareInterrupted } from '../src/api-credit-prepare-service-recovery.js';
 import { decodeApiCreditRecordedHistoryProfile } from '../src/api-credit-recovery-inspection-profile.js';
 import { compareApiCreditServiceHistory } from '../src/api-credit-compare-funding-history.js';
 import { createServiceCreditCustodiedBackendRecoveryCore } from '../src/service-credit-custodied-backend-recovery-core.js';
@@ -65,17 +66,8 @@ async function inspect(pair, payer, originals, backend) {
   return results;
 }
 
-export async function recoverIssuedServiceLoss({ input, payer, codes, row, backend, selectedDurationMs, expectedExecution }) {
-  const pair = prepare(input.recoveryProfile, payer.issued, payer.delivered);
-  const originals = payer.issued.trimEnd().split('\n').map(line => JSON.parse(line).input);
-  const selection = JSON.parse(pair.serviceSelectionText);
-  assert.equal(codes.size, 100);
-  assert.deepEqual(selection.requests, [...codes].map(([requestId, code], i) => ({
-    requestId, resultCode: i === 99 ? null : code,
-  })));
-  const { selection: config, cut } = payer;
-  const quarantined = files.get(config.databasePath);
-  const original = structuredClone(quarantined);
+async function requireQuarantine(input, payer, originals, quarantined, original) {
+  const { cut } = payer;
   assert.equal(original.rows.original_custody_quarantines.length, 1);
   const active = payer.clients.openServiceCreditCustodiedSqlitePairedHistoryV6({
     ...JSON.parse(input.recoveryProfile).payerOptions, requestImpl: forbidden,
@@ -92,9 +84,79 @@ export async function recoverIssuedServiceLoss({ input, payer, codes, row, backe
   // A separate memory fixture starts from the earlier, unedited cut.
   // Never clear a quarantine to obtain a successful inspection.
   assert.equal(cut.rows.original_custody_quarantines?.length ?? 0, 0);
-  const before = structuredClone(cut);
+}
+
+function interruptedSelection(profile, payer, loss) {
+  const { issued, delivered, retained } = payer;
+  const pair = prepareInterrupted(profile, issued, delivered, retained);
+  assert.equal(JSON.stringify(pair), '{}');
+  assert.ok(Object.isFrozen(pair) && Object.isFrozen(pair.interruptedWrite));
+  assert.deepEqual(pair.interruptedWrite, {
+    operation: loss === 'replay-write' ? 'replayService' : 'submitService',
+    position: loss === 'submit-write' ? 100 : 1, replayed: loss !== 'submit-write',
+    deliveryConfirmed: false, authority: 'NONE',
+  });
+  const refuse = (commands, replies, record) => assert.throws(
+    () => prepareInterrupted(profile, commands, replies, record),
+    { name: 'TypeError', message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' });
+  refuse(issued, delivered, Object.freeze({ ...retained }));
+  let reads = 0;
+  refuse(issued, delivered, new Proxy(retained, { get() { reads++; } }));
+  assert.equal(reads, 0);
+  refuse(issued, delivered + retained.line, retained);
+  refuse(issued, delivered.slice(0, -1), retained);
+  refuse(issued + issued.split('\n')[0] + '\n', delivered, retained);
+
+  // Swap two complete, correlated pairs. Ordinary offline selection accepts
+  // this valid alternative, but it is not the observed interrupted exchange.
+  const swap = text => {
+    const rows = text.split('\n');
+    [rows[1], rows[2]] = [rows[2], rows[1]];
+    return rows.join('\n');
+  };
+  const reordered = swap(issued), otherReplies = swap(delivered);
+  const submitted = lines => lines.split('\n').slice(0, 100).join('\n') + '\n';
+  prepare(profile, submitted(reordered), otherReplies);
+  refuse(reordered, otherReplies, retained);
+  // Replace a result with a different internally consistent response.
+  const rows = delivered.split('\n'), reply = JSON.parse(rows[1]);
+  const resultCode = 'sha256:' + 'c'.repeat(64);
+  assert.notEqual(reply.result.resultCode, resultCode);
+  reply.result.resultCode = resultCode;
+  reply.result.responseJson = JSON.stringify({ ok: true, resultCode });
+  rows[1] = canonicalJson(reply);
+  prepare(profile, submitted(issued), rows.join('\n'));
+  refuse(issued, rows.join('\n'), retained);
+  return pair;
+}
+
+export async function recoverIssuedServiceLoss({ input, payer, codes, row, backend, selectedDurationMs, expectedExecution }, loss) {
+  const writeLoss = ['submit-write', 'replay-write', 'repeat-write'].includes(loss);
+  const pair = writeLoss ? interruptedSelection(input.recoveryProfile, payer, loss)
+    : prepare(input.recoveryProfile, payer.issued, payer.delivered);
+  const originals = payer.issued.trimEnd().split('\n').map(JSON.parse)
+    .slice(0, 100).map(command => command.input);
+  const selection = JSON.parse(pair.serviceSelectionText);
+  assert.equal(originals.length, 100);
+  assert.equal(codes.size, 100);
+  assert.deepEqual(selection.requests, [...codes].map(([requestId, code], i) => ({
+    requestId, resultCode: !writeLoss && i === 99 ? null : code,
+  })));
+  const { selection: config } = payer;
+  const writerImage = files.get(config.databasePath);
+  const original = structuredClone(writerImage);
+  if (writeLoss) {
+    assert.equal(payer.cut, undefined);
+    assert.equal(original.rows.original_custody_quarantines?.length ?? 0, 0);
+  } else {
+    assert.throws(() => prepareInterrupted(input.recoveryProfile, payer.issued, payer.delivered, payer.retained),
+      /API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE/);
+    await requireQuarantine(input, payer, originals, writerImage, original);
+  }
+  const image = writeLoss ? writerImage : payer.cut;
+  const before = structuredClone(image);
   const reopenedPayer = await payerRecoveryFixture(config, { initialize: false, withClients: true });
-  files.set(config.databasePath, cut);
+  files.set(config.databasePath, image);
   const initial = row.envelope;
   const { limits } = JSON.parse(input.recoveryProfile).backendOptions;
   const trace = useDatabase({ row, reuse: true, busyTimeoutMs: limits.busyTimeoutMs });
@@ -103,7 +165,7 @@ export async function recoverIssuedServiceLoss({ input, payer, codes, row, backe
     ['open', backend.databasePath], ...Array(201).fill(['BEGIN', 'COMMIT']).flat(), 'close',
   ]);
   for (const [i, result] of results.entries()) {
-    const lost = i === 99;
+    const lost = !writeLoss && i === 99;
     assert.equal(result.requestId, originals[i].requestId);
     assert.equal(result.cachedResult.resultCode, codes.get(result.requestId));
     assert.equal(result.source, lost ? 'BACKEND_CACHE' : 'LOCAL_RESPONSE_AND_BACKEND_CACHE');
@@ -116,6 +178,12 @@ export async function recoverIssuedServiceLoss({ input, payer, codes, row, backe
     assert.deepEqual([result.mayDispatchService, result.mayStartPayment, result.maySignPayment], [false, false, false]);
   }
 
+  const position = writeLoss ? pair.interruptedWrite.position - 1 : 99;
+  if (writeLoss) {
+    const { result } = JSON.parse(payer.retained.line);
+    assert.equal(result.responseJson, results[position].responseJson);
+    assert.equal(result.resultCode, results[position].cachedResult.resultCode);
+  }
   const store = Store.openExistingReadOnly({ ...backend, ...limits, deriveCost: forbidden, now: forbidden });
   try {
     const funding = await fundingComparisonFrames('BOUND', {
@@ -129,14 +197,14 @@ export async function recoverIssuedServiceLoss({ input, payer, codes, row, backe
     const compare = text => compareApiCreditServiceHistory(funding + text + '\n' + canonicalJson(results) + '\n');
     const report = compare(pair.serviceSelectionText);
     const wrong = structuredClone(selection);
-    wrong.requests[0].resultCode = codes.get(requestId);
+    wrong.requests[0].resultCode = codes.get(originals.at(-1).requestId);
     assert.throws(() => compare(canonicalJson(wrong)), /FUNDING_HISTORY_COMPARISON_UNAVAILABLE/);
     assert.equal(report.localStatus, 'BOUND');
     const { serviceHistory: history, recordedGrant: grant } = report;
-    assert.deepEqual([history.cachedSuccesses, history.localResponses, history.cacheOnly], [100, 99, 1]);
+    assert.deepEqual([history.cachedSuccesses, history.localResponses, history.cacheOnly], writeLoss ? [100, 100, 0] : [100, 99, 1]);
     assert.equal(history.consumptionComparison, 'EQUAL_COUNTS');
     assert.ok(history.observations.slice(0, 99).every(entry => entry.receiptMatch === 'MATCHED'));
-    assert.equal(history.observations.at(-1).receiptMatch, 'NOT_SUPPLIED');
+    assert.equal(history.observations.at(-1).receiptMatch, writeLoss ? 'MATCHED' : 'NOT_SUPPLIED');
     assert.deepEqual([grant.consumedUnits, grant.heldUnits, grant.availableUnits], [100, 0, 0]);
     assert.equal(report.authority, 'NONE');
     assert.equal(report.serviceDelivery, 'NOT_ESTABLISHED');
@@ -150,10 +218,10 @@ export async function recoverIssuedServiceLoss({ input, payer, codes, row, backe
     const runner = createDurableServiceCreditExecutionOwner({ store: reopened, execute: forbidden,
       deadlineRuntime: { monotonicNowNs: () => 0n, schedule: forbidden, cancel: forbidden } });
     try {
-      const request = JSON.parse(originals.at(-1).originalRequestJson);
+      const request = JSON.parse(originals[position].originalRequestJson);
       const replay = await runner.run({ request, selectedDurationMs });
       assert.equal(replay.status, 'CACHED_SUCCESS');
-      assert.deepEqual(replay.cachedResult, results.at(-1).cachedResult);
+      assert.deepEqual(replay.cachedResult, results[position].cachedResult);
     } finally { await runner.close(); }
   } finally { reopened.close(); }
   assert.equal(replayTrace.includes('update'), false);
@@ -162,7 +230,7 @@ export async function recoverIssuedServiceLoss({ input, payer, codes, row, backe
   useDatabase({ row, reuse: true, busyTimeoutMs: limits.busyTimeoutMs });
   const reader = Store.openExistingReadOnly({ ...backend, ...limits, deriveCost: forbidden, now: forbidden });
   const observed = readApiCreditAcceptanceLedger(token, providerLedgerPorts(reader, expectedExecution, () => {}));
-  assert.deepEqual(quarantined, original);
+  assert.deepEqual(writerImage, original);
   assert.equal(row.envelope, initial);
   assert.deepEqual(files.get(config.databasePath), before);
   return observed;
