@@ -147,11 +147,19 @@ function pending() {
   const promise = new NativePromise((accept, refuse) => { resolve = accept; reject = refuse; });
   const bridge = apply(promiseThen, promise, [discard, discard]);
   if (!nativePromise(bridge)) invalid();
-  return record({ promise: freeze(promise), resolve, reject });
+  // Node may attach tracing symbols after the owner has been constructed.
+  return record({ promise, resolve, reject });
 }
 
-function rejectedError(error) {
+function publicCompletion() {
+  // Only public completions can have a named property. Read bridges must
+  // keep the collector's empty own-name contract.
   const result = pending();
+  put(result.promise, 'constructor', NativePromise, false);
+  return result;
+}
+
+function rejectedError(error, result = publicCompletion()) {
   result.reject(error);
   return result.promise;
 }
@@ -297,9 +305,9 @@ export function createDynamicPlasmaHttpsObservationOwner(options) {
   const busyObserve = rejectedError(errors.busy);
   const closedObserve = rejectedError(errors.closed);
   const invalidClose = rejectedError(errors.configurationRejected);
-  const terminalUnavailableRead = rejectedError(errors.unavailable);
-  const reservedObservation = pending();
-  const closeCapability = pending();
+  const terminalUnavailableRead = rejectedError(errors.unavailable, pending());
+  const reservedObservation = publicCompletion();
+  const closeCapability = publicCompletion();
   const firstReadCapability = pending();
   let state = NEW;
   let explicitClose = false;

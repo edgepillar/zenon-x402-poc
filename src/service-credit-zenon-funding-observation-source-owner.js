@@ -107,11 +107,20 @@ function pending() {
   const promise = new PROMISE((accept, refuse) => { resolve = accept; reject = refuse; });
   const drain = APPLY(PROMISE_THEN, promise, [discard, discard]);
   if (!nativePromise(promise) || !nativePromise(drain)) throw INVALID;
-  return record({ promise: FREEZE(promise), resolve, reject });
+  // Node may attach tracing symbols after the owner has been constructed.
+  return record({ promise, resolve, reject });
+}
+
+function publicCompletion() {
+  // Only public completions can have a named property. Read bridges must
+  // keep the collector's empty own-name contract.
+  const capability = pending();
+  put(capability.promise, 'constructor', PROMISE, false);
+  return capability;
 }
 
 function rejectedError(error) {
-  const capability = pending();
+  const capability = publicCompletion();
   capability.reject(error);
   return capability.promise;
 }
@@ -337,8 +346,8 @@ export function createZenonFundingObservationSourceOwner(options) {
   const busyObserve = rejectedError(errors.busy);
   const closedObserve = rejectedError(errors.closed);
   const invalidClose = rejectedError(errors.invalidClose);
-  const observationCapability = pending();
-  const closeCapability = pending();
+  const observationCapability = publicCompletion();
+  const closeCapability = publicCompletion();
   const store = configuration.fundingObserverStore;
   const sourceBinding = configuration.sourceBinding;
   const maximumReplyBytes = configuration.limits.maximumReplyBytes;
