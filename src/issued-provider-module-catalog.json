@@ -2577,8 +2577,8 @@
     },
     {
       "path": "src/issued-provider-native-operator.js",
-      "bytes": 15915,
-      "sha256": "4dc1f7e296d3ed068d3333dd87ed5e809d40736c87eb5f06a635935998ea3e59",
+      "bytes": 15935,
+      "sha256": "ac05b86aeaf2ca4373bd77103dc25591adf8e88ab19967c8df42199fedb8fe08",
       "format": "module"
     },
     {
@@ -2595,8 +2595,8 @@
     },
     {
       "path": "src/issued-provider-operator-control.js",
-      "bytes": 20372,
-      "sha256": "c7b2d10aa74cca69b25900f0826926db1b7d3400f804549497fd525b79147736",
+      "bytes": 21253,
+      "sha256": "89ca3704c14c80eee584710cfa94f9daa8e5d3d6f1a3d6c2774cf912fd280e30",
       "format": "module"
     },
     {
@@ -2625,8 +2625,8 @@
     },
     {
       "path": "src/issued-provider-store-owner.js",
-      "bytes": 16004,
-      "sha256": "88962be8886d8eeaad414801ebc0d69c8c79e12facfea4b3d8b9eef2031f5479",
+      "bytes": 16275,
+      "sha256": "bf9a8a97be4ce280a9450771e5e1e9d3c84579686bcc148b4d004c996d50c3c1",
       "format": "module"
     },
     {
@@ -2673,8 +2673,8 @@
     },
     {
       "path": "src/official-funding-post-original-journal-observation.js",
-      "bytes": 20227,
-      "sha256": "435c9b83af017069a7f7e3121a054202c15f5de4a07b7a4bb9e74876e82ab7f1",
+      "bytes": 22252,
+      "sha256": "9aab89d6dec3fcf575825ac3c1669e50e9c42315e99d72e6bcac0561745670c0",
       "format": "module"
     },
     {
@@ -2691,8 +2691,8 @@
     },
     {
       "path": "src/official-funding-post-transition-witness.js",
-      "bytes": 15064,
-      "sha256": "fc28583cb307ac5809a9a5f22bee8e730550e96ee800294a0d5a036df60079c4",
+      "bytes": 15102,
+      "sha256": "66b61c68b1de0509fe6bec243f96019aa6ee68ea3bda02c4964c5cae5344034c",
       "format": "module"
     },
     {

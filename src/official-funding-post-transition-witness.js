@@ -108,8 +108,8 @@ export function createWitnessedOriginalFundingJournalObservation(options){
  });
  const owner=createOriginalFundingJournalObservation(F({expectation:anchor,serviceSelection:selection,resourceUrl,maximumPendingReconciliations:c.maximumPendingReconciliations,
   port:F({...p,compareAndSwap})}));
- const observe=F(function observe(){if(arguments.length!==0||reading||closed||held||!invariant())return reject();return owner.observe();});
- const recoverFirstResult=F(function recoverFirstResult(){if(arguments.length!==0||reading||closed||held||!invariant())return reject();return owner.recoverFirstResult();});
+ const observe=F(function observe(){if(arguments.length>1||reading||closed||held||!invariant())return reject();return A(owner.observe,undefined,arguments);});
+ const recoverFirstResult=F(function recoverFirstResult(){if(arguments.length>1||reading||closed||held||!invariant())return reject();return A(owner.recoverFirstResult,undefined,arguments);});
  const inspectRecordedHistory=F(function inspectRecordedHistory(){
   if(arguments.length!==0||reading||closed)fail();const before=owner.snapshot();if(before.active||!before.providerClosed)fail();reading=true;
   const scoped=fn=>F(()=>{if(closed)hold();const value=A(fn,undefined,[]);if(closed)hold(value);return value;});

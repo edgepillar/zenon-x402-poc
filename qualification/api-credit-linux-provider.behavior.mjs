@@ -15,7 +15,9 @@ import { captureIssuedProviderChainSelection } from '../src/issued-provider-chai
 import { createIssuedProviderNativeFundingRoles } from '../src/issued-provider-native-funding-roles.js';
 import { SettlementJournal, createSettlementJournalInitialization,
   measureFirstIncludedSettlementJournalBytes } from '../src/settlement-journal.js';
-import { captureOriginalSelectedFundingJournalBinding } from '../src/official-funding-post-original-journal-observation.js';
+import { captureOriginalSelectedFundingJournalBinding, createOriginalJournalReplyBudget } from '../src/official-funding-post-original-journal-observation.js';
+import { createWitnessedOriginalFundingJournalObservation } from '../src/official-funding-post-transition-witness.js';
+import { originalJournalObservationDataFixture } from './original-journal-observation.behavior.mjs';
 import { ExactZenonFacilitator } from '../src/zenon-payment.js';
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
@@ -33,6 +35,7 @@ import { captureLinuxFixtureProofInputs, predictFixtureGrantIdentity,
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { issuedProviderCliDataFixture } from './issued-provider-cli.behavior.mjs';
+import { createIssuedProviderStoreOwnerDataFixture } from './issued-provider-store-owner.behavior.mjs';
 import { issuedProviderDataFixture, issuedProviderFundingRequest, issuedProviderFlush } from './issued-grant-provider.behavior.mjs';
 import { createBuyerCommandLineChannel } from '../src/buyer-command-line-channel.js';
 import { captureIssuedExpiredFundingResult } from '../src/issued-expired-funding-receipt.js';
@@ -830,6 +833,111 @@ check('provider-resume-preserves-unknown-close-and-write-outcomes', async () => 
     assert.deepEqual(s.operations, short ? [] : ['RESUME']);
     assert.equal(s.writes.length, short ? 1 : 2);
   }
+});
+
+async function journalCommand(operation, mode, pending, limits = {}, fault = null) {
+  const first = operation === 'RECOVER_FIRST';
+  const f = originalJournalObservationDataFixture({ phase: first ? 'FIRST_IN_FLIGHT' : 'PENDING', maximum: 1 });
+  const witnesses = [];
+  const witness = F({
+    retain: F(raw => { witnesses.push(raw); return raw; }),
+    read: F(raw => witnesses.find(value => value === raw)),
+    readAll: F(() => F([...witnesses])),
+  });
+  const owner = mode === 'WITNESSED'
+    ? createWitnessedOriginalFundingJournalObservation({ ...f.configuration, witness }) : f.owner;
+  const { owner: stores } = createIssuedProviderStoreOwnerDataFixture({
+    methods: F(['recoverOriginalFundingFirstResult', 'reconcileOriginalFunding']),
+    shape: root => {
+      root.recoverOriginalFundingFirstResult = owner.recoverFirstResult;
+      root.reconcileOriginalFunding = owner.observe;
+    },
+    close: async state => { await owner.close(); state.rootClosed = true; },
+  });
+  f.s.journal.revision = Number.MAX_SAFE_INTEGER;
+  if (pending) {
+    f.s.journal.entry.evidenceState = 'SUBMISSION_ACKNOWLEDGED';
+    f.s.journal.entry.momentumEvidence = null;
+  }
+  const input = [
+    canonicalJson({ version: 1, operation: 'STATUS', id: 'prior', argument: null }),
+    canonicalJson({ version: 1, operation, id: 'j'.repeat(128), argument: null }),
+  ];
+  const { s, ports } = issuedProviderCliDataFixture({
+    mode, input,
+    write: async state => { if (fault === 'write' && state.writes.length === 3) throw new Error('declared write loss'); },
+    closeChannel: async () => { if (fault === 'close') throw new Error('declared close loss'); },
+  });
+  const control = createIssuedProviderOperatorControl({
+    mode, operationBudgetMs: 1000,
+    limits: { maxCommands: 2, maxLineBytes: 16384, maxInputBytes: 32768, maxOutputBytes: 32768, closeWaitMs: 100, ...limits },
+    ports: F({ ...ports, startProvider: stores.start,
+      recoverOriginalFundingFirstResult: stores.recoverOriginalFundingFirstResult, reconcileOriginalFunding: stores.reconcileOriginalFunding,
+      closeProvider: F(async () => { await stores.close(); await ports.closeProvider(); }) }),
+  });
+  const outcome = await control.run();
+  assert.equal(stores.snapshot().released, true);
+  return { outcome, replies: s.writes, state: f.s, original: f.d.raw, witnesses, view: owner.snapshot() };
+}
+
+async function journalBounds(operation) {
+  const first = operation === 'RECOVER_FIRST';
+  for (const mode of ['JOURNAL', 'WITNESSED']) {
+    const lengths = [];
+    for (const pending of [true, false]) {
+      const { outcome, replies, state, witnesses } = await journalCommand(operation, mode, pending);
+      assert.equal(outcome.status, 'CLOSED');
+      assert.equal(replies.length, 3);
+      const { history, recoveryExpectation } = replies[2].result;
+      assert.equal(history.recordJson, state.raw);
+      assert.equal(history.recordDigest, recoveryExpectation.outcomeRecordDigest);
+      assert.equal(history.phase, pending ? (first ? 'PENDING' : 'EXHAUSTED') : 'SETTLED');
+      assert.equal(history.observations, first ? 0 : 1);
+      assert.equal(state.writes, first ? 1 : 2);
+      assert.equal(witnesses.length, mode === 'WITNESSED' ? state.writes : 0);
+      lengths.push(replies.map(value => Buffer.byteLength(canonicalJson(value))));
+    }
+    const longest = Number(lengths[1][2] > lengths[0][2]);
+    const [start, prior, line] = lengths[longest];
+    const total = start + prior + line + 3;
+    for (const max of [{ maxLineBytes: line }, { maxOutputBytes: total, maxLineBytes: line + 1 }]) {
+      const exact = await journalCommand(operation, mode, longest === 0, max);
+      assert.equal(exact.outcome.status, 'CLOSED');
+      assert.equal(Buffer.byteLength(canonicalJson(exact.replies[2])), line);
+      const key = max.maxOutputBytes ? 'maxOutputBytes' : 'maxLineBytes';
+      // Even the smaller eventual branch must wait for space for both.
+      const short = await journalCommand(operation, mode, longest !== 0, { ...max, [key]: max[key] - 1 });
+      assert.deepEqual([short.outcome.status, short.outcome.commands, short.outcome.outputOutcomeUnknown],
+        ['INPUT_REFUSED', 2, false]);
+      assert.deepEqual(short.replies, exact.replies.slice(0, 2));
+      assert.equal(short.state.raw, short.original);
+      assert.equal(short.state.writes + short.state.journalReads + short.witnesses.length + short.view.firstResultEntries, 0);
+      assert.equal(short.view.closed && short.view.providerClosed && !short.view.held, true);
+    }
+  }
+}
+check('provider-journal-reserves-first-recovery-before-recording-a-result', () => journalBounds('RECOVER_FIRST'));
+check('provider-journal-reserves-reconciliation-before-spending-an-observation', () => journalBounds('RECONCILE'));
+check('provider-journal-preserves-unknown-write-and-close-outcomes', async () => {
+  for (const fault of ['write', 'close']) {
+    const r = await journalCommand('RECONCILE', 'WITNESSED', false, { maxLineBytes: fault === 'write' ? 16384 : 256 }, fault);
+    assert.deepEqual([r.outcome.status, r.outcome.exitCode, r.outcome.outputOutcomeUnknown], ['HELD', 4, fault === 'write']);
+    assert.equal(r.state.writes, fault === 'write' ? 2 : 0);
+    assert.equal(r.witnesses.length, r.state.writes);
+  }
+});
+check('provider-journal-refuses-foreign-and-reused-reply-budgets', async () => {
+  const { owner, s } = originalJournalObservationDataFixture({ phase: 'FIRST_IN_FLIGHT' });
+  const budget = createOriginalJournalReplyBudget(1);
+  await assert.rejects(owner.recoverFirstResult(F({})));
+  await assert.rejects(owner.recoverFirstResult(budget, budget));
+  assert.equal(s.closeCalls, 0);
+  assert.equal((await owner.recoverFirstResult(budget)).status, 'OUTPUT_REFUSED');
+  await assert.rejects(owner.recoverFirstResult(budget));
+  assert.equal(owner.snapshot().operations, 1);
+  assert.equal(s.writes + s.journalReads, 0);
+  assert.equal((await owner.recoverFirstResult()).history.phase, 'SETTLED');
+  await owner.close();
 });
 
 check('provider-control-charges-the-prior-resume-reply-before-activation', async () => {

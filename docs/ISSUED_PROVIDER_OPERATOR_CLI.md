@@ -407,6 +407,20 @@ Clean shutdown returns `INPUT_REFUSED`. No observation is spent on the
 refused command. A shorter `PENDING` or `SETTLED` reply uses only the bytes
 actually written. This check does not renew the observation budget or
 authorize a retry. Recorded recovery does not regain a live continuation.
+
+For `RECOVER_FIRST` and `RECONCILE`, the journal owner first closes the
+provider and checks the original records and pins. It measures both possible
+replies using the original record, the longest applicable evidence label
+and the widest journal revision. The limit includes the actual command ID
+and earlier output. The stream budget counts the trailing LF and the line
+budget excludes it. The encoded result must also fit within 64 KiB.
+
+If either reply would exceed the limit, clean shutdown returns
+`INPUT_REFUSED` without reading the settlement journal, writing a witness
+or changing the record. A command that reached the owner counts toward
+the command limit but spends no original observation. A failed write or
+uncertain close still returns `HELD`. No reply space check guarantees delivery.
+
 HISTORY only reads records. No control operation replaces/resigns/resubmits a payment,
 clears UNKNOWN, issues a second grant or resets spending/observation budgets.
 

@@ -121,7 +121,7 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
   const startProvider = F(() => startIssuedProviderForControl(frame.app, guard));
   const ports=F({startProvider,inspectProvider:frame.app.snapshot,closeProvider:F(closeProvider),
    resumeOriginalSettlement:F(()=>invoke('resumeOriginalSettlement',[])),inspectOriginalCommittedServiceGrant:F(()=>invoke('inspectOriginalCommittedServiceGrant',[])),admitOriginalCommittedServiceGrant:F(()=>invoke('admitOriginalCommittedServiceGrant',[])),admitOriginalCommittedServiceGrantResults:F(()=>invoke('admitOriginalCommittedServiceGrantResults',[])),
-   reconcileOriginalFunding:F(()=>invoke('reconcileOriginalFunding',[])),recoverOriginalFundingFirstResult:F(()=>invoke('recoverOriginalFundingFirstResult',[])),inspectOriginalFundingHistory:F(()=>invoke('inspectOriginalFundingHistory',[])),
+   reconcileOriginalFunding:F(budget=>invoke('reconcileOriginalFunding',[budget])),recoverOriginalFundingFirstResult:F(budget=>invoke('recoverOriginalFundingFirstResult',[budget])),inspectOriginalFundingHistory:F(()=>invoke('inspectOriginalFundingHistory',[])),
    activateOriginalCommittedFunding:F(async argument=>{guard();
     // Resolve only the same retained original's observer tuple before any file
     // entry. ACK, a syntactically valid filename or an operator-supplied key

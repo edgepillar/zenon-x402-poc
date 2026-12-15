@@ -6,6 +6,7 @@ import { canonicalJson } from './canonical.js';
 import { captureBuyerOriginalFundingCommandLimits } from './buyer-original-funding-command.js';
 import { maximumIssuedExpiredFundingResultBytes } from './issued-expired-funding-receipt.js';
 import { maximumIssuedOriginalGrantControlResultBytes } from './issued-original-grant-admission-owner.js';
+import { createOriginalJournalReplyBudget, originalJournalReplyRefused } from './official-funding-post-original-journal-observation.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply,NP=Promise,PP=NP.prototype;
 const THEN=D(PP,'then'),CTOR=D(PP,'constructor'),SPECIES=D(NP,Symbol.species),HELD=new Set();
@@ -291,6 +292,15 @@ export function createIssuedProviderOperatorControl(options){
     while(!closed&&!refused){const raw=A(p.readCommand,undefined,[]);if(!safe(raw))fail();pending.add(raw);let line;
      try{line=await raw;}finally{pending.delete(raw);}if(closed)break;if(line===null)break;
      let command;try{if(commands>=limits.maxCommands)fail();command=decodeIssuedProviderControlCommand(line,c.mode,limits.maxLineBytes);if(ids.has(command.id))fail();}catch{refused=true;break;}
+     let journalBudget = null;
+     if (command.operation === 'RECONCILE' || command.operation === 'RECOVER_FIRST') {
+      // Only the journal owner has the validated original record. Give it
+      // the space left for the result after the envelope and trailing LF.
+      const envelope = Buffer.byteLength(replyLine(command.id, command.operation, null)) - 'null'.length;
+      const bytes = Math.min(limits.maxLineBytes + 1, limits.maxOutputBytes - writtenBytes) - envelope;
+      if (bytes <= 0) { refused = true; break; }
+      journalBudget = createOriginalJournalReplyBudget(bytes);
+     }
      // RESUME consumes one of the original pending observations. Its phase
      // can be PENDING, SETTLED or EXHAUSTED. Check the longest reply before
      // entry and let write() account for the actual phase on success.
@@ -318,8 +328,11 @@ export function createIssuedProviderOperatorControl(options){
      }
      if(command.operation==='STATUS')result=inspect(p.inspectProvider);
      else{const name={RESUME:'resumeOriginalSettlement',ACTIVATE:'activateOriginalCommittedFunding',READ_ORIGINAL_GRANT:'inspectOriginalCommittedServiceGrant',ADMIT_ORIGINAL_RESULTS:'admitOriginalCommittedServiceGrantResults',ADMIT_ORIGINAL:'admitOriginalCommittedServiceGrant',RECONCILE:'reconcileOriginalFunding',RECOVER_FIRST:'recoverOriginalFundingFirstResult',HISTORY:'inspectOriginalFundingHistory'}[command.operation];
-      result=await requireCall(p[name],command.operation==='ACTIVATE'?[command.argument]:[],c.operationBudgetMs,GRANT_OPERATIONS.includes(command.operation)||command.operation==='HISTORY');}
-     if(closed||held)fail();await write(command,result);
+      const args=journalBudget?[journalBudget]:command.operation==='ACTIVATE'?[command.argument]:[];
+      result=await requireCall(p[name],args,c.operationBudgetMs,GRANT_OPERATIONS.includes(command.operation)||command.operation==='HISTORY');}
+     if(closed||held)fail();
+     if(journalBudget&&originalJournalReplyRefused(journalBudget)){refused=true;break;}
+     await write(command,result);
     }
    }catch{hold();}finally{try{await close();}catch{hold();}}
    const status=held?'HELD':refused?'INPUT_REFUSED':'CLOSED';running.resolve(F({providerControlResultVersion:1,status,exitCode:held?4:refused?1:0,commands,providerClosedObserved:providerClosed,
