@@ -959,9 +959,11 @@ test('fixed-POST Zenon funding HTTPS intake remains unmounted and BOUND-only', (
   }
   assert.deepEqual(postImporters.sort(), [
     `src/${ownerName}`,
+    'test/service-credit-funding-close-tracing.test.js',
     'test/service-credit-zenon-funding-intake-http-post-v1.test.js',
   ].sort());
   assert.deepEqual(ownerImporters.sort(), [
+    'test/service-credit-funding-close-tracing.test.js',
     'test/service-credit-zenon-funding-intake-https-owner-v1.test.js',
     'test/service-credit-zenon-funding-post-v1-client.test.js',
     'test/service-credit-zenon-https-funding-to-service-offline.test.js',
@@ -1235,6 +1237,7 @@ test('bounded Node HTTPS factory is inert and used by explicit owners', () => {
   importers.sort();
   assert.deepEqual(importers, [
     focusedTestUrl.href,
+    new URL('./service-credit-funding-close-tracing.test.js', import.meta.url).href,
     fundingHttpsOwnerSourceUrl.href,
     pilotSourceUrl.href,
     new URL('../src/x402-issued-funding-grant-native-application.js', import.meta.url).href,

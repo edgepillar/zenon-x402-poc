@@ -354,9 +354,14 @@ read and funding close coordinators with memory ports, including a refused
 read close that must leave the store open. A separate case loads the local
 pilot with two in-memory lanes before tracing starts. When only one lane can
 be observed, the pilot must stay pending after that lane settles and refuse
-a second invocation. No loopback demo, HTTPS or database is opened.
+a second invocation. The separate [funding close tests](../test/service-credit-funding-close-tracing.test.js)
+reserve completions before tracing starts. They cover a settled POST close,
+a dormant intake closing its adapter, both observation endpoints closing
+once and a funding observation whose close remains uncertain. These four
+components are outside the current buyer and provider catalogs. The tests
+use memory ports and open no server, socket or database.
 
-The 29 suites run separately so their hooks cannot affect each
+The 30 suites run separately so their hooks cannot affect each
 other. Each process can read its test and reporter. The [demo source
 suite](../test/service-credit-demo-source.test.js) and the [issued POST
 project checks](../test/issued-x402-project.test.mjs) also read the import
@@ -369,7 +374,7 @@ needed for the offline checks.
 | Contract group | Files | Minimum passing cases |
 | --- | ---: | ---: |
 | [Shared module guard with local Node imports](API_CREDIT_MODULE_ADMISSION.md#evidence-boundary) | 1 | 4 |
-| Funding, read and application close and local pilot quarantine with runtime tracing | 1 | 6 |
+| Funding, observation, read and application close and local pilot quarantine with runtime tracing | 2 | 10 |
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 134 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |

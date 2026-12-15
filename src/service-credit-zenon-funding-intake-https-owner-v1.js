@@ -402,7 +402,8 @@ function pending() {
     dataDescriptor(undefined, false, false, false),
   );
   apply(promiseThen, promise, [() => {}, () => {}]);
-  return record({ promise: freeze(promise), resolve, reject });
+  // Keep the constructor fixed but leave space for late async_hooks metadata.
+  return record({ promise, resolve, reject });
 }
 
 function rejected(error) {

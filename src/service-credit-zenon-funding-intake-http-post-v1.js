@@ -260,7 +260,8 @@ function nativePromiseCapability() {
     dataDescriptor(undefined, false, false, false),
   );
   REFLECT_APPLY(PROMISE_THEN, promise, [() => {}, () => {}]);
-  return record({ promise: OBJECT_FREEZE(promise), resolve, reject });
+  // Keep the constructor fixed but leave space for late async_hooks metadata.
+  return record({ promise, resolve, reject });
 }
 
 function nativeRejected(error) {
