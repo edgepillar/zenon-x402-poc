@@ -378,14 +378,14 @@ needed for the offline checks.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 134 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
-| Service ledger, provider admission and execution recovery | 4 | 135 |
+| Service ledger, provider admission and execution recovery | 4 | 141 |
 | Demo, client and loopback source boundaries | 1 | 9 |
 | Issued funding POST bridge and isolated project inputs | 2 | 7 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 85 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
-| Durable test reporter with synthetic events | 1 | 7 |
+| Durable test reporter with synthetic events | 1 | 8 |
 
 The command checks each Node summary against its file name and minimum
 count. An extra pass in one file cannot offset a missing case in another.
@@ -569,10 +569,13 @@ missing case.
 | SQLite store | Process exit before and after commit under the same restart test |
 | Execution owner | Contention on the same original and on distinct originals, restart after preparation, fencing and callback entry, and exact replay after durable completion |
 | HTTP session | Byte-identical replay without another debit |
-| HTTP integration | Disconnect before and after persistence under the same parent, identical request overlap, two holders sharing a request ID, and replay with a competing writer |
+| HTTP integration | Disconnect before and after persistence, six commit boundaries, identical request overlap, two holders sharing a request ID, and replay with a competing writer |
 
-Each required top-level test must pass once. The contention, commit and
-disconnect tests must report their two children in the expected order.
+Each required top-level test must pass once. The contention, SQLite commit
+and disconnect tests must report their two children in the expected order.
+The HTTP commit ambiguity test must report both sides of the commit for
+preparation, fencing and completion, in that order. A second pass before
+completion cannot substitute for the lost acknowledgement after completion.
 The offline [reporter tests](../test/durable-integration-reporter.test.mjs)
 exercise this decision with in-memory events only.
 

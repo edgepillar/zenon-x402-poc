@@ -291,7 +291,9 @@ test('recorded HTTP refuses inconsistent completion and charge evidence before r
 });
 
 test('issued ledger reserves the hundredth receipt before dispatch and still replays at capacity', async t => {
-  const { provider, before, after, revoked, ledger, limit, reopen, ownerFor, started, runInput } = await receiptBoundary(t, 277n, 100);
+  const fixture = await issuedLedgerFixture(277n);
+  const boundary = await receiptBoundary(t, 277n, 100, fixture);
+  const { provider, before, after, revoked, ledger, limit, reopen, ownerFor, started, runInput } = boundary;
   assert.ok(limit > ledger);
   // Independently measure the bootstrap floor from actual completed rows,
   // removing the grant and shortening only the variable IDs and clocks.
@@ -361,7 +363,100 @@ test('issued ledger reserves the hundredth receipt before dispatch and still rep
     { code: 'SERVICE_CREDIT_STORE_CAPACITY_EXCEEDED' });
   assert.equal(claimed.trace.includes('update'), false);
   assert.equal(claimed.writer.revokeGrant({ grantId: runInput(100).request.grantId }).lifecycle, 'REVOKED');
+  claimed.writer.close();
+
+  // Reuse the 99-receipt prefix, but keep the actual committed bytes of
+  // each interrupted attempt across both subsequent opens.
+  const missing = { revision: 300, status: 'MISSING', balance: [1, 0, 99] };
+  const prepared = { revision: 301, status: 'NOT_INVOKED', balance: [1, 0, 99] };
+  const fenced = { revision: 302, status: 'OUTCOME_UNKNOWN', balance: [0, 1, 99] };
+  const completed = { revision: 303, status: 'CACHED_SUCCESS', balance: [0, 0, 100] };
+  for (const [operation, rolledBack, committed] of [
+    ['prepareDurableExecution', missing, prepared],
+    ['persistDurableExecutionFence', prepared, fenced],
+    ['completeDurableExecution', fenced, completed],
+  ]) {
+    await t.test(operation + '-beforeCommit', () => lastUnitLoss(fixture, boundary, operation, 'beforeCommit', rolledBack));
+    await t.test(operation + '-afterCommit', () => lastUnitLoss(fixture, boundary, operation, 'afterCommit', committed));
+  }
 });
+
+async function lastUnitLoss(fixture, boundary, operation, hook, expected) {
+  const { admitRecordedIssuedProviderStore } = await import('../src/issued-provider-store-owner.js');
+  const { before, after, limit, ownerFor, started, runInput } = boundary;
+  const { config, calls } = issuedStoreInputs(277n, fixture);
+  const options = { ...config, maxStateBytes: limit };
+  const events = useDatabase({ readOnly: false, compoundWrites: true, state: before.ledger.state, ...before.execution });
+  const original = runInput(100);
+  const invocationStart = started.length;
+  let losses = 0;
+  const store = Store.openExisting({ ...options, testHooks: {
+    [hook](event) {
+      if (event.operation === operation && event.changed) {
+        losses++;
+        throw new Error('interrupted final request');
+      }
+    },
+  } });
+  const owner = ownerFor(store);
+  const stopped = { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' };
+  try {
+    await assert.rejects(owner.run(original), stopped);
+    await assert.rejects(owner.run(original), stopped);
+    assert.equal(losses, 1);
+  } finally { await owner.close(); store.close(); }
+
+  const { status, revision, balance } = expected;
+  const missing = status === 'MISSING', success = status === 'CACHED_SUCCESS';
+  const execution = after.execution.executionState.executions.find(e => e.request.requestId === original.request.requestId);
+  assert.deepEqual(started.slice(invocationStart), operation === 'completeDurableExecution' ? [execution.executionId] : []);
+  const count = started.length;
+  const reopened = Store.openExisting(options);
+  let settled;
+  try {
+    assert.equal(admitRecordedIssuedProviderStore(reopened, fixture.admission, readCompound), reopened);
+    const cut = reopened.getOriginalRequestExecutionSnapshot(original.request);
+    assert.equal(cut.revision, revision);
+    if (missing) {
+      assert.equal(cut.request, null);
+      assert.equal(cut.execution, null);
+    } else {
+      assert.equal(cut.execution.executionId, execution.executionId);
+      assert.equal(cut.execution.fencePhase, status === 'NOT_INVOKED' ? 'PREPARED' : 'MAY_HAVE_STARTED');
+      assert.equal(cut.execution.terminalClassification, success ? 'SUCCEEDED' : 'NONE');
+    }
+    const recovery = reopened.recoverDurableExecutionsAfterRestart({ expectedRevision: cut.revision });
+    assert.equal(recovery.disposition, missing || success ? 'UNCHANGED' : 'APPLIED');
+    assert.equal(recovery.noInvocationCount, status === 'NOT_INVOKED' ? 1 : 0);
+    assert.equal(recovery.outcomeUnknownCount, status === 'OUTCOME_UNKNOWN' ? 1 : 0);
+    settled = reopened.getDurableLedgerSnapshot();
+    const [grant] = settled.ledger.state.grants;
+    assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], balance);
+    if (success) assert.deepEqual(settled, after);
+    if (missing) assert.deepEqual(settled, before);
+  } finally { reopened.close(); }
+
+  const effects = { ...calls }, offset = events.length;
+  const reader = Store.openExisting(options);
+  const replay = ownerFor(reader);
+  try {
+    assert.equal(admitRecordedIssuedProviderStore(reader, fixture.admission, readCompound), reader);
+    const receipt = request => after.ledger.state.requests.find(r => r.requestId === request.requestId).cachedResult;
+    // A missing original is an inspection only. Calling run on a miss
+    // would be a fresh submission, outside this recovery contract.
+    if (missing) assert.equal(reader.getOriginalRequestExecutionSnapshot(original.request).request, null);
+    else assert.deepEqual(await replay.run(original), {
+      status, cachedResult: success ? receipt(original.request) : null,
+    });
+    const first = runInput(1);
+    assert.deepEqual(await replay.run(first), { status: 'CACHED_SUCCESS', cachedResult: receipt(first.request) });
+    assert.deepEqual(reader.getDurableLedgerSnapshot(), settled);
+  } finally { await replay.close(); reader.close(); }
+  assert.deepEqual(calls, effects);
+  assert.equal(calls.price, 1);
+  assert.equal(started.length, count);
+  assert.deepEqual(events.slice(offset).filter(e => e === 'BEGIN IMMEDIATE' || e === 'update'), []);
+}
 
 test('an issued activation leaves room for expiry even before the first request', async t => {
   const { before, activation, reopen } = await receiptBoundary(t, 283n, 1);

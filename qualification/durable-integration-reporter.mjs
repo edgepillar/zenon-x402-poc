@@ -33,6 +33,11 @@ const REQUIRED = new Map([
   ['real socket disconnects around durable success never cause double execution or debit', { path: HTTP, children: [
     'disconnect before terminal persistence', 'disconnect after durable success',
   ] }],
+  ['durable commit ambiguity at the HTTP boundary never returns false success or retries', {
+    path: HTTP,
+    children: ['prepareDurableExecution', 'persistDurableExecutionFence', 'completeDurableExecution']
+      .flatMap(operation => [operation + '-beforeCommit', operation + '-afterCommit']),
+  }],
   ['two durable HTTP sessions converge an overlapping identical request through cached replay', { path: HTTP }],
   ['two holders sharing one request ID keep separate charges and private replay after reopen', { path: HTTP }],
   ['a fresh durable HTTP session replays the committed response during a peer writer reservation', { path: HTTP }],

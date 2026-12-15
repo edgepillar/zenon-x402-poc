@@ -32,6 +32,10 @@ const groups = new Map([
   ['durable-http-integration', [
     ['real socket disconnects around durable success never cause double execution or debit',
       'disconnect before terminal persistence', 'disconnect after durable success'],
+    ['durable commit ambiguity at the HTTP boundary never returns false success or retries',
+      'prepareDurableExecution-beforeCommit', 'prepareDurableExecution-afterCommit',
+      'persistDurableExecutionFence-beforeCommit', 'persistDurableExecutionFence-afterCommit',
+      'completeDurableExecution-beforeCommit', 'completeDurableExecution-afterCommit'],
     ['two durable HTTP sessions converge an overlapping identical request through cached replay'],
     ['two holders sharing one request ID keep separate charges and private replay after reopen'],
     ['a fresh durable HTTP session replays the committed response during a peer writer reservation'],
@@ -99,8 +103,8 @@ test('unrelated passes cannot replace a restart, replay or response loss result 
         for (const event of pair) event.data.name = 'unrelated';
         assert.deepEqual(await output(events), [], name);
       }
-      if (group.length === 3) {
-        const [, first, second] = group;
+      for (let i = 1; i + 1 < group.length; i++) {
+        const first = group[i], second = group[i + 1];
         const swapped = stream(suite, minimum);
         for (const { data } of swapped) {
           if (data.name === first) data.name = second;
@@ -109,6 +113,16 @@ test('unrelated passes cannot replace a restart, replay or response loss result 
         assert.deepEqual(await output(swapped), [], group[0]);
       }
     }
+  }
+});
+
+test('a matching HTTP count cannot cover a missing or duplicated commit boundary', async () => {
+  const suite = 'durable-http-integration';
+  const target = 'completeDurableExecution-afterCommit';
+  for (const replacement of ['completeDurableExecution-beforeCommit', 'other']) {
+    const events = stream(suite, 19);
+    for (const { data } of events) if (data.name === target) data.name = replacement;
+    assert.deepEqual(await output(events), []);
   }
 });
 

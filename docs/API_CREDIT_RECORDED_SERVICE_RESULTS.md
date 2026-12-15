@@ -591,6 +591,26 @@ last unit. Reopening shows 99 consumed, one held and none available.
 Requests 1 and 99 return their recorded receipts and request 100 remains
 `OUTCOME_UNKNOWN`. These cases schedule callbacks in one process.
 
+### Interruption on the last unit
+
+The provider admission test also starts from 99 receipts at the measured
+storage limit. It interrupts the original owner immediately before or after
+each of three commits. The owner refuses a second call. A new handle reads
+the same memory row, runs restart recovery and closes. A third handle checks
+the original and the first receipt without a write transaction or repricing.
+
+| Interrupted operation | Before commit | After commit |
+| --- | --- | --- |
+| Prepare | No record, one unit available | `NOT_INVOKED`, one unit released |
+| Persist execution fence | `NOT_INVOKED`, one unit released | `OUTCOME_UNKNOWN`, one unit held |
+| Complete execution | `OUTCOME_UNKNOWN`, one unit held | Exact cached receipt, 100 units consumed |
+
+Only the completion cases enter the service callback. The missing original
+is inspected without resubmission. Only the committed success reproduces
+the uninterrupted 100-request ledger and execution history. These are
+memory observations within one process. The separate proposed HTTP job
+checks the six boundaries with its own workload.
+
 The [inspection cases](../qualification/api-credit-recorded-result-inspection.behavior.mjs)
 cover the returned fields above. Run the [two offline selections](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#run-the-offline-checks)
 to exercise both with memory ports. Native restart, proof verification and
