@@ -28,6 +28,12 @@ separate `replayOriginal` method. A missing row there holds the owner and
 prevents a later queued submission. This also applies on the first lookup
 after rebinding. Clients without this method cannot handle explicit replay.
 
+The [fixed buyer's readers](API_CREDIT_FIXED_PRODUCT_PROFILE.md#multiple-readers-of-a-live-purchase)
+also share their knowledge of prior results. If one reader has already
+observed a request, a missing row on another reader's first `submitService`
+holds the application before dispatch. A new reader cannot clear a hold
+or reopen a closed application.
+
 The ordinary submission callback must return successfully before a fresh read can
 return the stored response. A rejected/lost callback is never upgraded using a
 later history read. The V3/V4/V5 owner's original no-resend/UNKNOWN policy is not

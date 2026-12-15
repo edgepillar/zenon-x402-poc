@@ -1,6 +1,6 @@
 import { captureApiCreditPurchaseExpectation } from '../api-credit-purchase-expectation.js';
 import { Buffer } from 'node:buffer';
-import { createApiCreditFixedRecordedServiceResultApplication } from '../api-credit-recorded-service-result.js';
+import { createApiCreditFixedRecordedServiceResultReaders } from '../api-credit-recorded-service-result.js';
 import { ISSUED_RECEIPT_COST_POLICY } from '../service-credit-execution-receipt.js';
 import { types } from 'node:util';
 import { canonicalJson } from '../canonical.js';
@@ -232,13 +232,24 @@ export function bindSdk105ApiCreditProductLifecycle(application, profile) {
   return F(out);
 }
 
+// Key by the live application before wrapping it. Equal payment data on
+// another lifecycle cannot inherit these receipts, a hold or a close.
+const recordedOwners = new WeakMap();
+const currentOwner = recordedOwners.get.bind(recordedOwners);
+const bindOwner = recordedOwners.set.bind(recordedOwners);
+
 /** The native product supplies only its same already-owned V6 history reader.
  * The legacy product binding remains a void callback component selection. */
 export function bindSdk105ApiCreditProductLifecycleWithRecordedResults(application, profile, readState) {
   if (arguments.length !== 3 || profile === null || typeof profile !== 'object' || types.isProxy(profile)
       || !PROFILES.has(profile)) fail();
+  const existing = currentOwner(application);
+  if (existing) {
+    if (existing.profile !== profile || existing.readState !== readState) fail();
+    return existing.openReader();
+  }
   const fixed = PROFILES.get(profile);
-  return createApiCreditFixedRecordedServiceResultApplication({
+  const openReader = createApiCreditFixedRecordedServiceResultReaders({
     application: bindSdk105ApiCreditProductLifecycle(application, profile), readState,
     fundingResourceUrl: profile.fundingResourceUrl, serviceResourceUrl: profile.serviceResourceUrl, network: profile.network,
   }, F({ paymentRequiredHeader: fixed.header, maxRequests: fixed.maxRequests, maxRequestStarts: fixed.maxRequestStarts,
@@ -248,4 +259,6 @@ export function bindSdk105ApiCreditProductLifecycleWithRecordedResults(applicati
       try { fixed.requireCurrent(); return true; }
       catch { return false; }
     }) }));
+  bindOwner(application, F({ profile, readState, openReader }));
+  return openReader();
 }

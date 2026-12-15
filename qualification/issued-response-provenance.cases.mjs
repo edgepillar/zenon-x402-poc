@@ -1,7 +1,7 @@
 // The buyer sees declared funding and memory records. A correctly bound
 // local observation alone cannot establish which execution produced it.
 import assert from 'node:assert/strict';
-import { firstServiceRecoveryProfile, recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
+import { deferred, firstServiceRecoveryProfile, recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
 import { prepareApiCreditStoppedServiceRecoveryInputs as stopped,
   prepareApiCreditInterruptedServiceRecoveryInputs as interrupted,
   prepareApiCreditRefusedServiceRecoveryInputs as selectRefused } from '../src/api-credit-prepare-service-recovery.js';
@@ -10,7 +10,7 @@ import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fi
 import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
 import { isRecordedServiceWindowRefusal, validateApiCreditRecordedResponseBinding } from '../src/api-credit-recorded-service-result.js';
 import { purchasedGrantHandoffFixture } from './purchased-grant-handoff.fixture.mjs';
-import { bindSdk105ApiCreditProductLifecycle } from '../src/zenon/sdk105-api-credit-product-profile.js';
+import { bindSdk105ApiCreditProductLifecycle, bindSdk105ApiCreditProductLifecycleWithRecordedResults } from '../src/zenon/sdk105-api-credit-product-profile.js';
 import { encodeBuyerApiCreditCommand } from '../src/buyer-original-funding-command.js';
 import { apiCreditOperatorDataFixtures as operators } from './api-credit-operator.behavior.mjs';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
@@ -202,6 +202,171 @@ export function checkIssuedResponses(check) {
       if (rebound) await rebound.close().catch(() => {});
       await r.cleanup();
     }
+  });
+
+  check('issued-response-live-readers-enforce-one-purchase-across-100-calls', async () => {
+    const r = fixture(row => code(Number(row.requestId)), { requestBudget: 128 });
+    try {
+      const second = r.bind();
+      await r.start();
+      const receipts = [];
+      for (let i = 1; i <= 100; i++) {
+        const buyer = i % 2 ? r.root : second;
+        receipts.push(await buyer.submitOriginal(r.request(String(i))));
+      }
+      const before = r.h.model.exportState(), spending = r.h.raw();
+      const readers = [r.root, second, r.bind()];
+      for (const buyer of readers) {
+        const input = r.request('101'), refused = buyer.submitOriginal(input);
+        await assert.rejects(refused, { code: 'SERVICE_UNITS_EXHAUSTED' });
+        assert.equal(isRecordedServiceWindowRefusal(input, refused), true);
+      }
+      assert.equal(r.reads, 200);
+      for (let i = 0; i < readers.length; i++) {
+        const buyer = readers[i], id = [2, 1, 100][i];
+        const response = await buyer.submitOriginal(r.request(String(id)));
+        assert.deepEqual(response, { ...receipts[id - 1], replayed: true, newDispatchRequested: false });
+        const view = buyer.inspect().recordedServiceResults;
+        assert.deepEqual([view.submissionCallbacksEntered, view.replaysReturned, view.held], [i === 2 ? 0 : 50, 1, false]);
+      }
+      assert.deepEqual([r.h.counts.funding, r.h.counts.grants, r.reads, r.starts, r.reserves, r.completes], [1, 1, 203, 100, 100, 100]);
+      assert.deepEqual(r.h.model.exportState(), before);
+      assert.equal(r.h.raw(), spending);
+      assert.equal(r.h.model.getGrant(r.h.grant.grantId).availableUnits, 0);
+      await second.close();
+    } finally { await r.cleanup(); }
+  });
+
+  check('issued-response-first-missing-row-after-rebind-cannot-start-again', async () => {
+    const r = fixture(() => code(1));
+    try {
+      await r.start();
+      const input = r.request();
+      await r.root.submitOriginal(input);
+      const state = r.h.model.exportState();
+      r.onRead = () => null;
+      const second = r.bind();
+      await assert.rejects(second.submitOriginal(input), { code: 'UNKNOWN' });
+      assert.deepEqual([r.reads, r.submissions, r.starts], [3, 1, 1]);
+      r.onRead = null;
+      for (const buyer of [r.root, second, r.bind()]) {
+        assert.equal(buyer.inspect().held, true);
+        await assert.rejects(buyer.submitOriginal(r.request('next')), { code: 'INPUT_OR_UNAVAILABLE' });
+      }
+      assert.equal(r.reads, 3);
+      assert.deepEqual(r.h.model.exportState(), state);
+    } finally { await r.cleanup(); }
+  });
+
+  check('issued-response-receipts-remain-distinct-between-live-readers', async () => {
+    const r = fixture(() => code(1), { nonDp: false });
+    try {
+      await r.start();
+      const second = r.bind();
+      await r.root.submitOriginal(r.request('one'));
+      await held(r, second, r.request('two'), 0);
+      assert.equal(r.root.inspect().held, true);
+      assert.deepEqual([r.submissions, r.starts, r.completes], [2, 2, 2]);
+    } finally { await r.cleanup(); }
+  });
+
+  check('issued-response-live-readers-share-one-inflight-call-and-close', async () => {
+    const r = fixture(() => code(1));
+    const entered = deferred(), finish = deferred();
+    try {
+      await r.start();
+      r.onSubmit = () => { entered.resolve(); return finish.promise; };
+      const first = r.root.submitOriginal(r.request('one'));
+      await Promise.race([entered.promise, first]);
+      const second = r.bind();
+      try {
+        assert.equal(second.inspect().recordedServiceResults.active, true);
+        await assert.rejects(second.submitOriginal(r.request('two')), { code: 'INPUT_OR_UNAVAILABLE' });
+        assert.deepEqual([r.reads, r.starts], [1, 1]);
+      } finally { finish.resolve(); await first; }
+      const replay = await second.replayOriginal(r.request('one'));
+      assert.equal(replay.replayed, true);
+      const close = second.close();
+      assert.equal(r.root.close(), close);
+      await close;
+      assert.equal(r.bind().inspect().recordedServiceResults.closed, true);
+      assert.deepEqual([r.starts, r.completes], [1, 1]);
+    } finally { finish.resolve(); await r.cleanup(); }
+  });
+
+  check('issued-response-first-conflict-on-stored-history-binds-all-readers', async () => {
+    const r = fixture(() => code(2));
+    try {
+      await r.start();
+      const first = r.request('one'), hash = r.h.packet.expectedPins.binding.paymentHash;
+      // Existing observations are declared before any reader sees either row.
+      r.records.set('one', r.recordForPayment(first, hash, {}, code(1)));
+      const second = r.request('two');
+      r.records.set('two', r.recordForPayment(second, hash, {}, code(1)));
+      const peer = r.bind();
+      await assert.rejects(r.root.replayOriginal(r.request('one', { maxCostUnits: 2 })), { code: 'ORIGINAL_CONFLICT' });
+      await assert.rejects(peer.replayOriginal(second), { code: 'UNKNOWN' });
+      assert.equal(r.root.inspect().held, true);
+      assert.deepEqual([r.reads, r.starts, r.submissions], [2, 0, 0]);
+    } finally { await r.cleanup(); }
+  });
+
+  check('issued-response-close-from-another-reader-cannot-publish-a-late-result', async () => {
+    const r = fixture(() => code(1));
+    const entered = deferred(), finish = deferred();
+    try {
+      await r.start();
+      r.onSubmit = () => { entered.resolve(); return finish.promise; };
+      const first = r.root.submitOriginal(r.request('one'));
+      await Promise.race([entered.promise, first]);
+      const second = r.bind();
+      const stop = second.close();
+      const pending = Promise.all([
+        assert.rejects(first, { code: 'UNKNOWN' }),
+        assert.rejects(stop, { code: 'CLOSE_UNKNOWN' }),
+      ]);
+      finish.resolve();
+      await pending;
+      for (const owner of [r.root, second, r.bind()]) {
+        assert.equal(owner.close(), stop);
+        const view = owner.inspect().recordedServiceResults;
+        assert.deepEqual([view.held, view.closed, view.active, view.recordedResults], [true, true, false, 0]);
+      }
+      assert.deepEqual([r.starts, r.h.counts.stops], [1, 1]);
+    } finally { finish.resolve(); await r.cleanup(); }
+  });
+
+  check('issued-response-binding-cannot-replace-profile-or-reader', async () => {
+    const r = fixture(() => code(1)), other = fixture(() => code(1));
+    try {
+      await r.start();
+      let reads = 0;
+      const replacement = Object.freeze(key => { reads++; return r.readState(key); });
+      for (const [profile, read] of [[r.profile, replacement], [other.profile, r.readState]]) {
+        assert.throws(() => bindSdk105ApiCreditProductLifecycleWithRecordedResults(r.base, profile, read),
+          /SDK105_API_CREDIT_PRODUCT_PROFILE/);
+      }
+      const input = r.request();
+      const result = await r.root.submitOriginal(input);
+      assert.equal((await r.bind().replayOriginal(input)).responseJson, result.responseJson);
+      assert.deepEqual([reads, r.reads, r.submissions], [0, 3, 1]);
+    } finally { await r.cleanup(); await other.cleanup(); }
+  });
+
+  check('issued-response-independent-buyers-isolate-identical-receipts', async () => {
+    const a = fixture(() => code(1)), b = fixture(() => code(1));
+    try {
+      await a.start();
+      await b.start();
+      for (const buyer of [a, b]) {
+        const result = await buyer.root.submitOriginal(buyer.request('same'));
+        assert.equal(result.replayed, false);
+        assert.equal(result.resultCode, code(1));
+      }
+      await a.bind().close();
+      assert.equal((await b.bind().replayOriginal(b.request('same'))).replayed, true);
+      assert.deepEqual([a.starts, b.starts], [1, 1]);
+    } finally { await a.cleanup(); await b.cleanup(); }
   });
 
   check('issued-response-service-starts-survive-rebinding-and-preserve-replay', async () => {

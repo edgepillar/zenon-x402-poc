@@ -112,19 +112,26 @@ function serviceFundingHash(view) {
  * declare that read/store boundary. No new store, proof, retry or journal. */
 export function createApiCreditRecordedServiceResultApplication(configuration){
  if(arguments.length!==1)fail('INPUT');
- return recordedApplication(configuration, null);
+ return recordedReaders(configuration, null)();
 }
 
 // Only the fixed execution-receipt purchase gives result codes a uniqueness
 // contract. Other services may legitimately return the same result code.
 export function createApiCreditIssuedServiceResultApplication(configuration) {
  if(arguments.length!==1)fail('INPUT');
- return recordedApplication(configuration, new Set());
+ return recordedReaders(configuration, new Set())();
 }
 
 // The product has already admitted one canonical offer and custody policy.
 // Match the payer's digest of the encoded header, not the decoded checkpoint.
 export function createApiCreditFixedRecordedServiceResultApplication(configuration, selection) {
+ if (arguments.length !== 2 || new.target !== undefined) fail('INPUT');
+ return createApiCreditFixedRecordedServiceResultReaders(configuration, selection)();
+}
+
+// One fixed lifecycle owns the remembered originals and the operation slot.
+// New views have their own activity totals but cannot reset the purchase.
+export function createApiCreditFixedRecordedServiceResultReaders(configuration, selection) {
  if (arguments.length !== 2 || new.target !== undefined) fail('INPUT');
  const { paymentRequiredHeader, maxRequests, maxRequestStarts, issuedUnits } =
   fields(selection, ['paymentRequiredHeader', 'maxRequests', 'maxRequestStarts', 'issuedUnits', 'serviceWindowOpen'], true);
@@ -135,11 +142,11 @@ export function createApiCreditFixedRecordedServiceResultApplication(configurati
   || !Number.isSafeInteger(maxRequestStarts) || maxRequestStarts < 1 || maxRequestStarts > Math.min(maxRequests, 256)
   || (issuedUnits !== null && (!Number.isSafeInteger(issuedUnits) || issuedUnits < 1))) fail('INPUT');
  const challengeDigest = responseDigest('zenon-x402:payer-recovery-challenge-v1', paymentRequiredHeader);
- return recordedApplication(configuration, issuedUnits === null ? null : new Set(),
+ return recordedReaders(configuration, issuedUnits === null ? null : new Set(),
   F({ challengeDigest, maxRequests, maxRequestStarts, issuedUnits, serviceWindowOpen }));
 }
 
-function recordedApplication(configuration, issuedReceipts, purchase = null) {
+function recordedReaders(configuration, issuedReceipts, purchase = null) {
  if(!invariant())fail('INPUT');
  const c=fields(configuration,['application','readState','fundingResourceUrl','serviceResourceUrl','network']);
  const app=c.application,methods=fields(app,[...OPS,'inspect','close'],true);
@@ -150,7 +157,6 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
  const READ=c.readState,FUNDING=c.fundingResourceUrl,SERVICE=c.serviceResourceUrl,NETWORK=c.network;
  let active=false,held=false,closed=false,closing=null,baseCloseRequested=false,baseCloseTerminal=false,baseCloseClean=false;
  let borrowers=0,borrowUnknown=false;const opaqueReceipts=[];
- let submissionCallbacksEntered=0,recordedResults=0,replaysReturned=0;
  let servicePaymentHash=null;
  // Seeing a validated row rules out a later fresh submission for that
  // pair, even if the caller supplied different original bytes.
@@ -296,14 +302,14 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
   out.reject(error(conflict ? 'ORIGINAL_CONFLICT' : 'UNKNOWN'));
   finishClose();
  }
- function finishResult(out, value) {
+ function finishResult(out, value, counts) {
   if (closed || held) {
    finishFailure(out);
    return;
   }
   active = false;
-  recordedResults++;
-  if (value.replayed) replaysReturned++;
+  counts.recordedResults++;
+  if (value.replayed) counts.replaysReturned++;
   out.resolve(value);
   finishClose();
  }
@@ -316,7 +322,7 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
   out.reject(error(code));
   return out.promise;
  }
- function service(input,replayOnly){
+ function service(input,replayOnly,counts){
   let selected,expected,refusal=null;
   try {
    available();
@@ -345,7 +351,7 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
    // A conflict before dispatch leaves the stored original readable.
    // A mismatch after submission still has an unknown outcome.
    if (prior === ORIGINAL_CONFLICT) finishFailure(out, prior);
-   else if(prior!==null){finishResult(out,result(expected,prior,true));}
+   else if(prior!==null){finishResult(out,result(expected,prior,true),counts);}
    else{
     // Never convert an explicit replay into a new economic operation,
     // including the first lookup after binding to a different reader.
@@ -363,34 +369,22 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
     // The fixed client is serial and each fresh V6 success requires exactly
     // one service start. A counter mismatch after entry remains uncertain.
     const expectedStarts = serviceStarts + 1;
-    submissionCallbacksEntered++;const operation=APPLY(methods.submitOriginal,app,[selected]);
+    counts.submissionCallbacksEntered++;const operation=APPLY(methods.submitOriginal,app,[selected]);
     observe(operation,value=>{
      try{
       if(value!==undefined||closed||held||!invariant())fail();
       liveService(expectedStarts);
       const observed=lookup(expected);if(typeof observed!=='string'||closed||held)fail();
       liveService(expectedStarts);
-      finishResult(out,result(expected,observed,false));
+      finishResult(out,result(expected,observed,false),counts);
      }catch{finishFailure(out);}
     },()=>finishFailure(out));
    }
   }catch{finishFailure(out);}finally{selected=null;}
   return out.promise;
  }
- const submitOriginal=F(function submitOriginal(input){
-  if(arguments.length!==1)return NP.reject(error('INPUT'));
-  return service(input,false);
- });
- const out={};for(const key of OPS)out[key]=key==='submitOriginal'?submitOriginal:F(function operation(input){
-  if(arguments.length!==1)return NP.reject(error('INPUT'));
-  try{available();return APPLY(methods[key],app,[input]);}catch{return NP.reject(error('UNAVAILABLE'));}
- });
- if (purchase !== null) out.replayOriginal=F(function replayOriginal(input){
-  if(arguments.length!==1)return NP.reject(error('INPUT'));
-  return service(input,true);
- });
- out.inspect=F(function inspect(){
-  if(arguments.length!==0||!invariant())fail('INPUT');const view=borrow(methods.inspect,app,[]),copy={};
+ function inspectResults(counts){
+  if(!invariant())fail('INPUT');const view=borrow(methods.inspect,app,[]),copy={};
   for (const key of Reflect.ownKeys(view)) {
    if (typeof key !== 'string' || key === 'recordedServiceResults') fail();
    if (key === 'serviceHandoff' && purchase !== null) continue;
@@ -406,12 +400,37 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
   )) {
    Object.defineProperty(copy, 'lifecycle', { value: 'CLOSING', enumerable: true });
   }
-  Object.defineProperty(copy,'recordedServiceResults',{value:F({version:1,active,held,closed,submissionCallbacksEntered,recordedResults,replaysReturned,
+  Object.defineProperty(copy,'recordedServiceResults',{value:F({version:1,active,held,closed,...counts,
    authority:'NONE',nativeAcceptance:'NOT_ESTABLISHED'}),enumerable:true});return F(copy);
- });
- out.close=F(function close(){
+ }
+ const close=F(function close(){
   if(arguments.length!==0)return NP.reject(error('INPUT'));if(closing!==null)return closing.promise;
   closing=capability();closed=true;
   requestBaseClose();finishClose();return closing.promise;
- });return F(out);
+ });
+ return F(function openReader() {
+  if (arguments.length !== 0 || new.target !== undefined || !invariant()) fail('INPUT');
+  const counts = { submissionCallbacksEntered: 0, recordedResults: 0, replaysReturned: 0 };
+  const out = {};
+  for (const key of OPS) {
+   out[key] = key === 'submitOriginal' ? F(function submitOriginal(input) {
+    if (arguments.length !== 1) return NP.reject(error('INPUT'));
+    return service(input, false, counts);
+   }) : F(function operation(input) {
+    if (arguments.length !== 1) return NP.reject(error('INPUT'));
+    try { available(); return APPLY(methods[key], app, [input]); }
+    catch { return NP.reject(error('UNAVAILABLE')); }
+   });
+  }
+  if (purchase !== null) out.replayOriginal = F(function replayOriginal(input) {
+   if (arguments.length !== 1) return NP.reject(error('INPUT'));
+   return service(input, true, counts);
+  });
+  out.inspect = F(function inspect() {
+   if (arguments.length !== 0) fail('INPUT');
+   return inspectResults(counts);
+  });
+  out.close = close;
+  return F(out);
+ });
 }
