@@ -182,7 +182,7 @@ async function checkStoppedLookups(r, provider, execution) {
 
 // Drive the store's actual write path on declared memory ports. Start at
 // the empty row, before the offer or execution generation exists.
-async function freshLedger() {
+async function freshLedger(loss) {
   const { Store, configuration, useDatabase, storedEnvelope, encodings, hashes } =
     await import('./service-credit-ledger-memory.fixture.mjs');
   // Import the owner only after the store has been bound to memory ports.
@@ -265,8 +265,11 @@ async function freshLedger() {
       assert.deepEqual(writes, ['registerOffer', 'initializeDurableExecution', 'activateGrantFromTrustedRecord']);
       return grant;
     }
+    let lookups = 0;
     function lookup(original) {
+      lookups++;
       const result = store.readOriginalFundingGrant(original);
+      if (loss) return result;
       assert.equal(writes.length, 3);
       sample(0);
       return result;
@@ -289,7 +292,18 @@ async function freshLedger() {
         if ([1, 10, 25, 50, 75, 100].includes(codes.size)) sample(codes.size);
         return result.cachedResult.resultCode;
       }
-      payer = await runIssuedLedgerSession({ fixture, input, ...bound, activate, lookup, dispatch, codes });
+      payer = await runIssuedLedgerSession({ fixture, input, ...bound, activate, lookup, dispatch, codes, loss });
+      if (loss) {
+        assert.equal(lookups, 1);
+        assert.equal(calls, 0);
+        assert.equal(codes.size, 0);
+        assert.equal(writes.length, loss === 'after-grant' ? 3 : 2);
+        const { ledger, execution } = store.getDurableLedgerSnapshot();
+        assert.equal(ledger.revision, writes.length);
+        assert.equal(ledger.state.requests.length, 0);
+        assert.equal(execution.executionState.executions.length, 0);
+        return;
+      }
       const request = JSON.parse(bound.commands[104].input.originalRequestJson);
       const replay = await runner.run({ request, selectedDurationMs });
       assert.equal(replay.status, 'CACHED_SUCCESS');
@@ -425,6 +439,12 @@ check('ledger refuses a substituted resource binding shared by the offer and act
   }, 'GRANT_PURCHASE');
 });
 check('deferred receipts must match the real product and both durable request histories', checkReceiptHistory);
+check('grant recovery selection binds the original query before funding', async () => {
+  const { checkRecoverySelection } = await import('./api-credit-issued-ledger-session.fixture.mjs');
+  checkRecoverySelection(await createApiCreditLinuxProviderDataFixture());
+});
+check('lost funding reply finds the original grant without releasing the budget', () => freshLedger('after-grant'));
+check('lost funding reply with no grant cannot start another payment', () => freshLedger('before-grant'));
 
 check('payer-history-matches-all-100-selected-originals-after-provider-close', async () => {
   const r = await fixture(), portsWithTrace = ports(r), expected = payerHistory(r);

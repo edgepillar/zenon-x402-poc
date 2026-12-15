@@ -54,7 +54,7 @@ RECOVERY = {
 }
 SUITES = {
     "acceptance": (54, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
-    "ledger": (37, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
+    "ledger": (40, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (102, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (79, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (20, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
@@ -79,6 +79,9 @@ ZERO = ("failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures",
 REQUIRED = {
     "ledger": {
         "deferred receipts must match the real product and both durable request histories",
+        "grant recovery selection binds the original query before funding",
+        "lost funding reply finds the original grant without releasing the budget",
+        "lost funding reply with no grant cannot start another payment",
         "ledger refuses a settlement for a different transaction after 100 successes",
         "ledger refuses another authority even with a matching settlement and grant",
         "ledger requires the selected verifier and confirmation policy for the same settlement",
