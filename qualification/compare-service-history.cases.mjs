@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { canonicalJson } from '../src/canonical.js';
-import { compareApiCreditServiceHistory as compare, compareApiCreditFundingHistory } from '../src/api-credit-compare-funding-history.js';
+import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { compareApiCreditIssuedHistory as measured, compareApiCreditServiceHistory as compare, compareApiCreditFundingHistory } from '../src/api-credit-compare-funding-history.js';
 import { ISSUED_RECEIPT_COST_POLICY, issuedExecutionReceiptCode } from '../src/service-credit-execution-receipt.js';
 import { purchaseExpectationFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { purchasedGrantRecoveryData } from './purchased-grant-recovery.fixture.mjs';
@@ -47,10 +47,97 @@ function refuse(input) {
   assert.throws(() => compare(input), { name: 'TypeError', message: 'FUNDING_HISTORY_COMPARISON_UNAVAILABLE' });
 }
 
+// Form the provider's close independently, before changing any buyer or
+// stopped-history observations. The ledger suite also uses the actual owner.
+export function measuredFrames(input) {
+  const [profile, payer, grant, selection, ...batch] = decode(input);
+  const codes = selection.requests.map(row => row.resultCode);
+  const command = { version: 1, id: 'operator.close', operation: 'CLOSE_RECEIPTS', argument: null };
+  const reply = { version: 1, id: command.id, operation: command.operation, outcome: 'RETURNED',
+    result: { status: 'CLOSED', executionCalls: codes.length, receiptCodesDigest: sha256Hex(codes) } };
+  return [profile, payer, grant, selection, batch, command, reply];
+}
+
+async function measuredCases(full, pass) {
+  const valid = encode(measuredFrames(full));
+  const result = measured(valid);
+  assert.deepEqual(result.serviceHistory.providerClose, {
+    executionCalls: 100, orderedReceipts: 'MATCHED', processExit: 'NOT_ESTABLISHED',
+  });
+  assert.ok(Object.isFrozen(result.serviceHistory.providerClose));
+  assert.equal(result.reconciliationRequired, true);
+  assert.equal(result.authority, 'NONE');
+  assert.equal(result.mayDispatchService, false);
+  assert.doesNotMatch(canonicalJson(result), /declared\.|operator\.close|requestId|grantId|resultCode|responseJson|[0-9a-f]{64}/);
+  const missing = decode(valid);
+  missing[3].requests.at(-1).resultCode = null;
+  const absent = measured(encode(missing));
+  assert.equal(absent.serviceHistory.observations.at(-1).receiptMatch, 'NOT_SUPPLIED');
+  assert.equal(absent.serviceHistory.localResponses, 100);
+  assert.equal(absent.serviceDelivery, 'NOT_ESTABLISHED');
+  pass('issued comparison matches serial callback order across a stopped batch without exposing receipts');
+
+  const failure = { name: 'TypeError', message: 'FUNDING_HISTORY_COMPARISON_UNAVAILABLE' };
+  const reject = input => assert.throws(() => measured(input), failure);
+  function mismatch(change) {
+    const frames = decode(valid);
+    change(...frames.slice(3));
+    reject(encode(frames));
+  }
+  for (const patch of [{ id: 'other' }, { operation: 'CLOSE' }, { argument: {} }, { version: 2 }]) {
+    mismatch((s, b, command) => Object.assign(command, patch));
+  }
+  for (const patch of [{ id: 'other' }, { outcome: 'FAILED' }, { extra: 1 }, { version: 2 }]) {
+    mismatch((s, b, command, reply) => Object.assign(reply, patch));
+  }
+  for (const patch of [{ status: 'HELD' }, { executionCalls: 99 }, { executionCalls: 101 },
+    { executionCalls: '100' }, { receiptCodesDigest: '0'.repeat(64) }, { extra: true }]) {
+    mismatch((s, b, command, reply) => Object.assign(reply.result, patch));
+  }
+  mismatch((s, b, command, reply) => { command.id = reply.id = 'shutdown'; });
+  mismatch((s, b, command, reply) => { command.operation = reply.operation = 'CLOSE'; });
+  reject(valid.replace('"executionCalls":100', '"executionCalls":0,"executionCalls":100'));
+  reject(valid.slice(0, -1));
+  reject(valid + '\n');
+  reject(valid + ' '.repeat(410000));
+  refuse(valid);
+  pass('provider close requires the original command ID and one exact closed result');
+
+  // The original service comparison accepts these consistent substitutions.
+  // Only the independent measured provider frame distinguishes the order.
+  const reordered = decode(valid);
+  reordered[3].requests.reverse();
+  reordered[4].reverse();
+  compare(encode(reordered.slice(0, 5)));
+  reject(encode(reordered));
+  const changed = structuredClone(missing);
+  const row = changed[4].at(-1);
+  row.cachedResult.resultCode = 'sha256:' + '0'.repeat(64);
+  row.responseJson = JSON.stringify({ ok: true, resultCode: row.cachedResult.resultCode });
+  compare(encode(changed.slice(0, 5)));
+  reject(encode(changed));
+  pass('counts alone cannot hide reordered callbacks or a changed final cache entry');
+
+  const one = measuredFrames(await serviceComparisonFrames(1));
+  assert.equal(measured(encode(one)).serviceHistory.providerClose.executionCalls, 1);
+  one[4] = one[4][0];
+  reject(encode(one));
+  reject(full);
+  mismatch(s => { s.requests[0].resultCode = null; });
+  mismatch((s, b) => { b[0] = inspection(s.grantId, s.requests[0], 'NOT_RECORDED'); });
+  for (const options of [{ status: 'ABSENT' }, { status: 'OUTCOME_UNKNOWN' }, { consumed: 1 }, { held: 1 }]) {
+    const frames = measuredFrames(await serviceComparisonFrames(2, options));
+    compare(encode(frames.slice(0, 5)));
+    reject(encode(frames));
+  }
+  pass('measured comparison requires bound funding, complete consumption and a single stopped batch');
+}
+
 export async function compareServiceHistoryCases() {
   const cases = [];
   const pass = id => cases.push({ id, status: 'PASS' });
   const full = await serviceComparisonFrames();
+  await measuredCases(full, pass);
   const report = compare(full);
   const { serviceHistory: history, ...funding } = report;
   assert.deepEqual(funding, compareApiCreditFundingHistory(encode(decode(full).slice(0, 3))));

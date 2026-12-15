@@ -240,6 +240,47 @@ The inputs can cover a subset or come from different points in time.
 Even equal counts cannot establish completeness, delivery or permission
 to retry. Keep all unresolved requests and held units for reconciliation.
 
+## Compare a stopped batch with provider close
+
+Use `--issued-history` for one serial run of the fixed
+`execution-receipt-unit-v1` service on one grant. The provider must
+have measured that run with [CLOSE_RECEIPTS](ISSUED_PROVIDER_OPERATOR_CLI.md).
+Keep the original command and response independently of the buyer.
+Verify the provider channel shutdown and process exit separately.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src src/api-credit-compare-funding-history.js --issued-history
+```
+
+Pass exactly seven canonical LF-terminated lines on private standard input,
+followed by EOF. The JavaScript entry `compareApiCreditIssuedHistory(text)`
+accepts the same bytes as UTF-8 text.
+
+1. The retained V3 grant query input used above.
+2. The matching payer funding inspection.
+3. The matching original grant query output.
+4. The [stopped buyer selection](API_CREDIT_RECORDED_SERVICE_RESULTS.md#prepare-recovery-after-the-buyer-stops).
+5. The complete ordered array from one recorded-history inspection.
+6. The issued FRESH `CLOSE_RECEIPTS` command, including its original ID.
+7. Its complete returned reply. Each close frame allows 512 bytes including LF.
+
+The payer must have recorded `BOUND`. A previously latched ambiguity
+remains visible. No units may be held, and consumed units must equal
+the number of selected originals. Every row needs a distinct cached
+success. Only the last original may lack a buyer result code. The
+comparison hashes the ordered array of cached codes with no trailing LF.
+It checks the exact close reply against the command ID, count and digest.
+Repeats must add no callbacks. A missing cache result, wrong order,
+count mismatch or different receipt withholds the report.
+
+On success, `serviceHistory.providerClose` reports the execution count
+and `orderedReceipts: "MATCHED"`. An absent buyer code still reads
+`NOT_SUPPLIED`. The comparison never fills a local record. It cannot
+authenticate the supplied streams, prove process exit or establish
+delivery. Preserve the originals and keep reconciliation pending.
+For partial selections, concurrent runs or an uncertain provider close,
+use the ordinary service comparison without claiming a measured match.
+
 ## Qualification boundary
 
 DATA controls execute the actual argument/profile codecs, funding snapshot
