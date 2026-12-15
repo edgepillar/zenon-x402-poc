@@ -41,7 +41,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Suite | Minimum passing cases |
 | --- | ---: |
 | Acceptance | 54 |
-| Ledger | 37 |
+| Ledger | 40 |
 | Recorded result inspection | 102 |
 | Paired payer and provider history | 79 |
 | [Expired funding history](EXPIRED_FUNDING_HISTORY.md) | 20 |
@@ -663,6 +663,16 @@ the buyer's V6 history with no new dispatch. A separate provider retry
 must return the same cached receipt. The check retains the original
 303-revision digest and compares the closed histories independently.
 
+Two additional memory runs model a missing funding reply. Each uses a
+[recovery profile prepared before commit](API_CREDIT_FUNDING_INSPECTION.md#prepare-the-grant-query-before-commit).
+The payer records OUTCOME_UNKNOWN after the fence. A queued handoff
+cannot run. A separate reader finds either the original 100-unit grant
+or no grant, using the retained query and the same V6 checkpoint. In
+both cases the next day's spending journal refuses a different payment.
+A changed transport deadline in custody prevents even the provider read.
+
+These cases inject the uncertain outcome at the funding client. They
+do not interrupt a connection, establish provider intake or test restart.
 The prepared packet, wallet observation, activation evidence, clock and
 transport are declared data. This check does not authenticate a payment
 or capability, run the Linux process harness or measure physical I/O.

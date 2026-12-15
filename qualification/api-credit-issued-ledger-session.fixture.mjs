@@ -3,6 +3,8 @@
 // No credential, signature verification, network, SDK or database is used.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { PassThrough, Writable } from 'node:stream';
 import { canonicalJson } from '../src/canonical.js';
 import { decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
@@ -20,6 +22,11 @@ import { createBuyerApiCreditCommandLineChannel } from '../src/buyer-command-lin
 import { createServiceCreditCustodiedRequestOwnerV6 } from '../src/service-credit-custodied-request-owner.js';
 import { originalGrantQueryDataFixture } from './original-grant-query-cli.behavior.mjs';
 import { payerRecoveryFixture } from './payer-recovery.fixture.mjs';
+import { prepareApiCreditGrantRecoveryProfile } from '../src/api-credit-prepare-grant-recovery.js';
+import { compareApiCreditFundingHistory } from '../src/api-credit-compare-funding-history.js';
+import { createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
+import { fundingComparisonFrames } from './compare-funding-history.cases.mjs';
+import { purchasedGrantRecoveryFixture } from './purchased-grant-recovery.fixture.mjs';
 
 const F = Object.freeze;
 
@@ -93,11 +100,154 @@ async function runExchange(client, limits, input, replies, codes) {
   return first.resultCode;
 }
 
-export async function runIssuedLedgerSession({ fixture, input, commands, replies, activate, lookup, dispatch, codes }) {
+// Queue the handoff too. An uncertain funding result must stop the session
+// before that command, even if all four lines have reached the reader.
+async function interruptedExchange(client, limits, commands, replies) {
+  const source = new PassThrough(), writes = [];
+  const sink = new Writable({ write(chunk, encoding, done) { writes.push(chunk.toString()); done(); } });
+  const channel = createBuyerApiCreditCommandLineChannel({ input: source, output: sink, limits });
+  const session = createBuyerApiCreditFundingCommandSession({ client, channel, limits });
+  source.end(commands.slice(0, 4).map(command => canonicalJson(command) + '\n').join(''));
+  await assert.rejects(session.run(), /run_unknown/);
+  const state = session.inspect();
+  assert.equal(state.held, true);
+  assert.equal(state.commands, 3);
+  assert.equal(state.fundingOutcomeUnknown, true);
+  assert.deepEqual(writes, replies.slice(0, 2).map(reply => canonicalJson(reply) + '\n'));
+  assert.equal(session.retainedResult().line, writes[1]);
+  assert.equal(session.retainedResult().writeCallbackCompleted, true);
+}
+
+function recoveryInputs(fixture, commands) {
+  const { databasePath, allowedRoot, custodyPolicy } = fixture.run.configuration.storeOptions;
+  const payerOptions = { databasePath, allowedRoot, custodyPolicy };
+  const fundingText = canonicalJson({ fundingInspectionVersion: 1, payerOptions,
+    originalPayment: commands[3].input.originalPayment });
+  const text = prepareApiCreditGrantRecoveryProfile(fixture.input.signerProfile, fundingText,
+    fixture.run.purchaseExpectationJson, commands[1].input.originalGrantQueryProfile);
+  return { payerOptions, envelope: JSON.parse(text) };
+}
+
+function digest(text) { return createHash('sha256').update(text).digest('hex'); }
+
+export function checkRecoverySelection(fixture) {
+  const commands = fixture.input.commands.trimEnd().split('\n').map(JSON.parse);
+  const { payerOptions, envelope } = recoveryInputs(fixture, commands);
+  const originalPayment = commands[3].input.originalPayment;
+  const signer = fixture.input.signerProfile;
+  const funding = canonicalJson({ fundingInspectionVersion: 1, payerOptions, originalPayment });
+  const purchase = fixture.run.purchaseExpectationJson;
+  const ready = commands[1].input.originalGrantQueryProfile;
+  const args = [signer, funding, purchase, ready];
+  const selected = canonicalJson(envelope);
+  assert.equal(prepareApiCreditGrantRecoveryProfile(...args), selected);
+  assert.equal(envelope.originalGrantQueryVersion, 3);
+  assert.deepEqual(envelope.originalPayment, originalPayment);
+  assert.deepEqual(envelope.spendingFile, fixture.signer.spendingFile);
+  assert.equal(envelope.purchaseExpectationJson, purchase);
+  const query = JSON.parse(ready).query;
+  assert.deepEqual(envelope.expectedOriginal, {
+    ...fixture.signer.expectedOriginal, requestId: query.requestId,
+    paymentHash: fixture.packet.transactionHash, queryDigest: query.expectedQueryDigest,
+    checkpointDigest: digest(originalPayment.serializedCheckpoint), profileDigest: digest(ready),
+  });
+  for (const change of [v => { v.transport.closeGraceMs++; }, v => { v.query.proof.signature = 'other-proof'; }]) {
+    const other = JSON.parse(ready);
+    change(other);
+    const text = canonicalJson(other);
+    assert.notEqual(digest(text), envelope.expectedOriginal.profileDigest);
+    assert.equal(prepareApiCreditGrantRecoveryProfile(signer, funding, purchase, text),
+      selected.replace(envelope.expectedOriginal.profileDigest, digest(text)));
+  }
+
+  function refuses(...inputs) {
+    assert.throws(() => prepareApiCreditGrantRecoveryProfile(...inputs),
+      { name: 'TypeError', message: 'API_CREDIT_GRANT_RECOVERY_SELECTION_UNAVAILABLE' });
+  }
+  for (const [index, input] of args.entries()) refuses(...args.with(index, input + '\n'));
+  refuses(...args, null);
+  refuses(...args.with(3, selected));
+  refuses(...args.with(2, ' '.repeat(32769)));
+  const previous = JSON.parse(signer);
+  previous.signerInspectionVersion = 2;
+  delete previous.spendingStoreProfile;
+  refuses(...args.with(0, canonicalJson(previous)));
+  const foreign = JSON.parse(signer);
+  foreign.spendingFile.storageProfile.policy.recipients = ['other.payee'];
+  refuses(...args.with(0, canonicalJson(foreign)));
+  const changed = JSON.parse(funding);
+  changed.originalPayment.expectedPins.binding.paymentHash = 'f'.repeat(64);
+  refuses(...args.with(1, canonicalJson(changed)));
+  const other = JSON.parse(purchase);
+  other.terms.totalUnits++;
+  refuses(...args.with(2, canonicalJson(other)));
+
+  // A valid ready query for a different offer can retain the same payment
+  // bytes. It cannot replace the independently selected purchase.
+  const another = JSON.parse(ready);
+  another.originalFunding.offerVersion++;
+  const request = captureServiceCreditOriginalFundingGrantQuery({ queryVersion: 1,
+    requestId: query.requestId, originalFunding: another.originalFunding }).request;
+  another.query.expectedQueryDigest = request.canonicalBodyDigest;
+  another.query.proof.grantId = request.grantId;
+  const alternate = canonicalJson(another);
+  decodeApiCreditOriginalGrantQueryProfile(alternate).release();
+  refuses(...args.with(3, alternate));
+}
+
+async function recoverAfterLoss({ selection, readFunding, retained, reservation, recovery, lookup, expectedGrantId }) {
+  const { envelope, payerOptions } = recovery;
+  const data = { envelope, row: reservation, raw: retained };
+  let reads = 0;
+  const frames = await fundingComparisonFrames('OUTCOME_UNKNOWN', {
+    data, payer: { options: payerOptions, readSnapshot: F(profile => {
+      reads++;
+      assert.equal(profile.fundingResourceUrl, selection.resourceUrl);
+      assert.equal(profile.databasePath, selection.databasePath);
+      const snapshot = readFunding(selection);
+      assert.equal(snapshot.serviceRecordsAbsent, true);
+      return snapshot;
+    }) },
+    queryRead: async s => lookup(s.ready.query.originalFunding),
+  });
+  assert.equal(reads, 1);
+  const result = compareApiCreditFundingHistory(frames);
+  assert.equal(result.localStatus, 'OUTCOME_UNKNOWN');
+  assert.equal(result.revision, 3);
+  assert.equal(result.ambiguityLatched, true);
+  assert.equal(result.payerCheckpoint, 'MATCHED');
+  assert.equal(result.grantHistory, expectedGrantId ? 'RECORDED' : 'NOT_RECORDED');
+  const { history } = JSON.parse(frames.split('\n')[2]);
+  assert.equal(history.record?.grantId ?? null, expectedGrantId);
+  if (expectedGrantId) {
+    assert.equal(result.recordedGrant.availableUnits, 100);
+    assert.equal(result.recordedGrant.consumedUnits, 0);
+  } else assert.equal(result.recordedGrant, null);
+  assert.equal(result.fundingAcknowledgement, 'NOT_ESTABLISHED');
+  assert.equal(result.spendingReservation, 'UNCHANGED');
+  assert.equal(result.reconciliationRequired, true);
+  assert.equal(result.authority, 'NONE');
+  assert.equal(result.mayStartPayment || result.maySubmitFunding || result.mayDispatchService, false);
+
+  // The same payment and query digest do not authorize a replacement
+  // transport. Reject the altered row before any provider read.
+  const row = JSON.parse(retained), changed = JSON.parse(row.profileJson);
+  changed.transport.closeGraceMs++;
+  const profileJson = canonicalJson(changed);
+  decodeApiCreditOriginalGrantQueryProfile(profileJson).release();
+  for (const replacement of [{ ...row, profileJson }, { ...row, originalDigest: 'sha256:' + 'f'.repeat(64) }]) {
+    const foreign = purchasedGrantRecoveryFixture({ data: { ...data, raw: canonicalJson(replacement) } });
+    await assert.rejects(foreign.run());
+    assert.deepEqual([foreign.s.reads, foreign.s.closes, foreign.s.queryOpens, foreign.s.writes], [1, 1, 0, 0]);
+  }
+}
+
+export async function runIssuedLedgerSession({ fixture, input, commands, replies, activate, lookup, dispatch, codes, loss }) {
+  const recovery = loss ? recoveryInputs(fixture, commands) : null;
   const { run, packet, signerRecord } = fixture;
   const selection = run.configuration.storeOptions;
   const { resourceUrl: fundingResourceUrl, custodyPolicy } = selection;
-  const { create, writer, readFundingAndHistory, trace } = await payerRecoveryFixture(selection, { initialize: false });
+  const { create, writer, readFunding, readFundingAndHistory, trace } = await payerRecoveryFixture(selection, { initialize: false });
   const empty = create(selection);
   try { assert.equal(empty.load(), null); } finally { empty.close(); }
 
@@ -144,7 +294,15 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
       submissions++;
       assert.deepEqual(expectedPins, packet.expectedPins);
       assert.equal(funding.fenceAttempt('PREPARED').status, 'ATTEMPT_FENCED');
-      assert.equal(activate().grantId, commands[3].input.selectedGrantId);
+      if (loss !== 'before-grant') assert.equal(activate().grantId, commands[3].input.selectedGrantId);
+      if (loss) {
+        const unknown = funding.finishAttempt('OUTCOME_UNKNOWN');
+        assert.equal(unknown.ambiguityLatched, true);
+        funding.close();
+        funding = null;
+        return F({ phase: 'SUBMISSION_OUTCOME_UNKNOWN', fundingIntakeStatus: 'OUTCOME_UNKNOWN',
+          transactionHash: packet.transactionHash });
+      }
       const bound = funding.finishAttempt('BOUND');
       assert.equal(bound.revision, 3);
       assert.equal(bound.ambiguityLatched, false);
@@ -193,6 +351,34 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
         maxTotalMs: run.configuration.serviceOptions.deadlineMs }),
     }));
     const root = bindSdk105ApiCreditProductLifecycle(application, bootstrap.product);
+    if (loss) {
+      await interruptedExchange(root, bootstrap.limits, commands, replies);
+      assert.equal(closed, true);
+      assert.equal(owner, undefined);
+      assert.equal(store, undefined);
+      assert.deepEqual([submissions, queries, historyReads], [1, 0, 0]);
+      const before = raw, budget = JSON.parse(before);
+      assert.equal(budget.revision, 2);
+      assert.equal(budget.reservations.length, 1);
+      const [reservation] = budget.reservations;
+      assert.equal(reservation.status, 'UNKNOWN');
+      assert.equal(reservation.paymentId, paymentId);
+      assert.equal(reservation.originalDigest, recovery.envelope.expectedOriginal.originalDigest);
+      await recoverAfterLoss({ selection, readFunding, retained, reservation, recovery, lookup,
+        expectedGrantId: loss === 'after-grant' ? commands[3].input.selectedGrantId : null });
+
+      const peer = createOriginalFundingSpendingReservations(policy, backend);
+      try {
+        const exposure = peer.inspect(2);
+        assert.equal(exposure.unresolved, 1);
+        assert.equal(exposure.dailyExposure, reservation.amount);
+        const { network, asset, recipient, amount } = reservation;
+        assert.throws(() => peer.reserveSingleOriginal({ network, asset, recipient, amount,
+          paymentId: 'other.payment', originalDigest: 'sha256:' + 'e'.repeat(64) }, 2), /UNRESOLVED_ORIGINAL/);
+      } finally { peer.close(); }
+      assert.equal(raw, before);
+      return;
+    }
     const firstCode = await runExchange(root, bootstrap.limits, input, replies, codes);
     // One absence check and one readback per original, then one replay read.
     assert.deepEqual([submissions, queries, historyReads], [1, 1, 201]);

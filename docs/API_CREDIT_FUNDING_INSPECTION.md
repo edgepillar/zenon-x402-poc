@@ -66,6 +66,40 @@ finality, grant validity, delivered service, permission to resend or a release
 of UNKNOWN exposure. This mode does not recover a lost provider grant or its
 delivery-liability record. Those parts of RL-FUNDING-ACK remain separate.
 
+## Prepare the grant query before commit
+
+An operator can prepare the private V3 grant-query input as soon as
+independent checkpoint pins are available. Use the
+[offline library](../src/api-credit-prepare-grant-recovery.js) before
+committing the payment. Pass four exact canonical JSON strings without
+line terminators.
+
+```js
+const recoveryText = prepareApiCreditGrantRecoveryProfile(
+  signerInspectionText, fundingInspectionText, purchaseExpectationJson, originalGrantQueryProfile,
+);
+```
+
+- The V3 signer inspection **input** selects the existing four-table spending
+  file, payment ID, original input digest and funding URL.
+- The funding inspection **input** above supplies the original payment and
+  independent pins. Retain that input separately for the payer read.
+- Use the operator's original purchase terms and the exact V1 query text
+  selected for the buyer's commit command.
+
+Keep the returned text private and independent of the stored row. The
+helper checks the purchase and spending policy and binds the payment,
+request, checkpoint and full query text. Changing the proof, CA or deadlines
+changes the profile digest even when the request digest is unchanged.
+The helper trusts the caller's original selections. It cannot authenticate
+their origin or verify that a store has persisted them. It performs no
+file access, signing or submission.
+
+After an uncertain outcome, use the retained text unchanged as the
+[stored grant query input](ORIGINAL_FUNDING_GRANT_QUERY_CLI.md#independently-purchased-original-recovery-version-three)
+and as the first line below. Never reconstruct it from a custody row or
+a recovery reply. A missing or conflicting input requires reconciliation.
+
 ## Compare a retained purchase with both histories
 
 After a lost funding response, use the [offline comparison](../src/api-credit-compare-funding-history.js)
