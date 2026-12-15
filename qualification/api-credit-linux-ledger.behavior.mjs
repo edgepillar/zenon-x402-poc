@@ -439,6 +439,14 @@ check('ledger refuses a substituted resource binding shared by the offer and act
   }, 'GRANT_PURCHASE');
 });
 check('deferred receipts must match the real product and both durable request histories', checkReceiptHistory);
+check('buyer recovery binds both private frames to the prepare reply and independent commit', async () => {
+  const { checkBuyerRecoveryCommands } = await import('./api-credit-issued-ledger-session.fixture.mjs');
+  checkBuyerRecoveryCommands(await createApiCreditLinuxProviderDataFixture());
+});
+check('buyer recovery rejects a different original, writer, trust root or query deadline', async () => {
+  const { checkBuyerRecoveryIdentity } = await import('./api-credit-issued-ledger-session.fixture.mjs');
+  checkBuyerRecoveryIdentity(await createApiCreditLinuxProviderDataFixture());
+});
 check('grant recovery selection binds the original query before funding', async () => {
   const { checkRecoverySelection } = await import('./api-credit-issued-ledger-session.fixture.mjs');
   checkRecoverySelection(await createApiCreditLinuxProviderDataFixture());

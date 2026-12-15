@@ -66,6 +66,37 @@ finality, grant validity, delivered service, permission to resend or a release
 of UNKNOWN exposure. This mode does not recover a lost provider grant or its
 delivery-liability record. Those parts of RL-FUNDING-ACK remain separate.
 
+## Prepare both recovery inputs before commit
+
+For a new non-DP buyer session, keep the reviewed operator profile and
+V3 signer inspection input separate from the writer. After the prepare
+response, obtain the checkpoint pins independently. Do not accept candidate
+pins from the response as that independent check. Select the V1 query and
+form the commit command, but do not send it yet.
+
+```js
+import { prepareApiCreditBuyerRecoveryInputs } from './src/api-credit-prepare-buyer-recovery.js';
+
+const { fundingInspectionText, grantQueryText } = prepareApiCreditBuyerRecoveryInputs(
+  runProfile, signerInspectionText, prepareLine, commitLine, prepareResult.serializedCheckpoint,
+);
+```
+
+Use the exact canonical command lines without LF. The helper checks the
+original request, payment ID, preparation digest, purchase, trust root
+and query deadline. It matches the OPEN_EXISTING spending reader to the
+CREATE_NEW writer, including its owner, policy and path. The payer options
+come from the selected run. No handoff or grant response is required.
+
+Retain **both strings** privately before sending that exact commit. The
+first selects the payer read above. The second selects the V3 stored
+grant query below. The properties are non-enumerable, so serializing the
+wrapper gives `{}` and loses both inputs. This avoids accidental inclusion
+in JSON summaries. It does not protect explicit reads or erase strings.
+The helper has no storage access. If selection or independent retention
+fails, stop before commit and funding. Preserve the original and its
+reservation for reconciliation. Do not prepare a replacement.
+
 ## Prepare the grant query before commit
 
 An operator can prepare the private V3 grant-query input as soon as

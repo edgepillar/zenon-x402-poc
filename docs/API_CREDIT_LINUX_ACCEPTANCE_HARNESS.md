@@ -41,7 +41,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Suite | Minimum passing cases |
 | --- | ---: |
 | Acceptance | 54 |
-| Ledger | 40 |
+| Ledger | 42 |
 | Recorded result inspection | 102 |
 | Paired payer and provider history | 79 |
 | [Expired funding history](EXPIRED_FUNDING_HISTORY.md) | 20 |
@@ -1437,7 +1437,17 @@ Its transaction hash, complete serialized checkpoint and all independent pins
 must equal the independently selected handoff checkpoint and commit pins. No byte or expectation is learned from actual child output or the database. An intent-only, missing,
 foreign or different signed original cannot qualify the clean scenario.
 
-Before opening a store, preflight derives the expected grant query record
+Before opening a store, preflight must build the [two private recovery
+inputs](API_CREDIT_FUNDING_INSPECTION.md#prepare-both-recovery-inputs-before-commit)
+from the selected operator and signer profiles, prepare and commit commands,
+and independent checkpoint. The payer selection must equal the planned
+handoff original. Neither frame is included in the public summary.
+The ledger DATA sessions also do this after the prepare response and
+before sending commit. They compare the resulting profile digest with
+the query passed into custody in the clean and both funding-loss cases.
+These checks do not establish that an operator retained either frame.
+
+Preflight derives the expected grant query record
 and signer history digests from the original payment, checkpoint and full
 query profile in the buyer commit. Both ledger observations must match these
 expectations. Agreement between the two observations alone is insufficient.

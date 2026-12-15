@@ -74,6 +74,7 @@ REQUIRED_SOURCES = {
     LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
     OBSERVER_PREPARATION, RPC_FIXTURE_CONTRACT, RPC_FIXTURE_SERVER, OBSERVATION_PRODUCER, OBSERVATION_PRODUCER_CORE,
     "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
+    "src/api-credit-prepare-buyer-recovery.js", "src/api-credit-prepare-grant-recovery.js",
     *CATALOG_PROFILES, *ADMISSION_PATHS,
 }
 MANIFEST_VERSION = 11
