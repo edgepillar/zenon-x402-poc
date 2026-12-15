@@ -10,6 +10,7 @@ import { purchasedGrantHandoffFixture } from './purchased-grant-handoff.fixture.
 import { createBuyerApiCreditFundingCommandSession } from '../src/buyer-original-funding-command-session.js';
 import { bindSdk105ApiCreditProductLifecycle } from '../src/zenon/sdk105-api-credit-product-profile.js';
 import { canonicalJson } from '../src/canonical.js';
+import { computeZenonUnsignedUserSendHash } from '../src/zenon/transaction-planner.js';
 import { matchesServiceCreditGrantDescription } from '../src/service-credit-model.js';
 import { encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from '../src/buyer-original-funding-command.js';
 import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
@@ -443,6 +444,88 @@ check('purchased-prepare-refuses-a-repinned-foreign-request-or-payment', async (
   }
 });
 
+// Rebuild every candidate field from the changed DATA. The synthetic signature
+// is opaque. The block hash and candidate pins can agree on the wrong transfer.
+function changedPurchase(result, change, rehash = true) {
+  const packet = copy(result.packet);
+  const { binding, originalBytes } = JSON.parse(packet.serializedCheckpoint);
+  const payment = JSON.parse(Buffer.from(originalBytes.paymentPayload, 'base64'));
+  const tx = payment.payload.transaction;
+  change(tx);
+  if (rehash) {
+    tx.hash = computeZenonUnsignedUserSendHash({ ...tx, signature: '' });
+    assert.notEqual(tx.hash, packet.transactionHash);
+  }
+  packet.transactionHash = binding.paymentHash = tx.hash;
+  packet.paymentPayload = payment;
+  originalBytes.paymentPayload = Buffer.from(JSON.stringify(payment)).toString('base64');
+  packet.pair.paymentSignatureHeader = originalBytes.paymentPayload;
+  const { checkpoint, pins } = captureOriginalPaymentCheckpoint({ binding, originalBytes });
+  packet.serializedCheckpoint = encodeOriginalPaymentCheckpoint(checkpoint);
+  packet.expectedPins = pins;
+  return F({ ...result, packet: frozen(packet) });
+}
+
+async function expectPurchaseHold(prepare) {
+  for (const nonDp of [false, true]) {
+    let returned = false;
+    const f = purchasedGrantHandoffFixture({ nonDp, wrapDeclaredApplication: (_, child) => F({ ...child,
+      prepareOriginalFunding: F(async input => {
+        const candidate = prepare(await child.prepareOriginalFunding(input));
+        returned = true;
+        return candidate;
+      }),
+    }) });
+    try {
+      await assert.rejects(f.prepare());
+      assert.equal(returned, true);
+      const state = f.root.inspect().grantQueryRecovery;
+      assert.equal(state.phase, 'HELD');
+      assert.equal(state.commitClaimed, false);
+      await assert.rejects(f.commit());
+      await assert.rejects(f.submit());
+      assert.equal(f.retains + f.reads + f.h.counts.funding + f.queries + f.handoffs, 0);
+    } finally { await f.cleanup(); }
+  }
+}
+
+check('purchased-prepare-refuses-a-rehashed-user-send-for-other-terms', async () => {
+  for (const change of [
+    tx => { tx.amount += '0'; },
+    tx => { tx.toAddress = tx.address; },
+    tx => { tx.chainIdentifier++; },
+    tx => { tx.tokenStandard = 'zts1qsrxxxxxxxxxxxxxmrhjll'; },
+    tx => { tx.data = Buffer.alloc(32).toString('base64'); },
+  ]) {
+    await expectPurchaseHold(result => changedPurchase(result, change));
+  }
+});
+
+check('purchased-prepare-checks-the-user-send-hash-before-returning-pins', async () => {
+  // Same economic fields and matching copies, stale block hash.
+  await expectPurchaseHold(result => changedPurchase(result, tx => { tx.momentumAcknowledged.height++; }, false));
+});
+
+check('purchased-prepare-refuses-a-divergent-or-unstable-packet-transaction', async () => {
+  let calls = 0;
+  for (const change of [
+    tx => { tx.amount += '0'; },
+    tx => { tx.momentumAcknowledged = F({ ...tx.momentumAcknowledged, height: tx.momentumAcknowledged.height + 1 }); },
+    tx => { tx.signature = ''; },
+    tx => { tx.momentumAcknowledged = { ...tx.momentumAcknowledged }; },
+    tx => { Object.defineProperty(tx, 'toAddress', { get() { calls++; return tx.address; } }); },
+  ]) {
+    await expectPurchaseHold(result => {
+      const packet = result.packet, payment = packet.paymentPayload;
+      const transaction = { ...payment.payload.transaction };
+      change(transaction);
+      const payload = F({ ...payment.payload, transaction: F(transaction) });
+      return F({ ...result, packet: F({ ...packet, paymentPayload: F({ ...payment, payload }) }) });
+    });
+  }
+  assert.equal(calls, 0);
+});
+
 check('purchased-prepare-refuses-unstable-pins-without-invoking-accessors', async () => {
   for (const accessor of [false, true]) {
     let invoked = 0;
@@ -704,21 +787,19 @@ function buyerExchange(f, transcript, limits) {
   return { session: createBuyerApiCreditFundingCommandSession({ client, channel, limits }), io };
 }
 
-check('linux-buyer-withholds-the-prepare-reply-for-another-original-context', async () => {
-  const selected = await refusalSelection();
-  const commands = editRows(selected.fundingCommands, 0, c => { c.input.originalRequest.contextId += '.other'; });
-  let calls = 0;
+async function expectWithheldPrepare(selected, commands, prepare) {
+  let returned = 0;
   const f = purchasedGrantHandoffFixture({ nonDp: true, providerHistory, wrapDeclaredApplication: (s, child) => F({ ...child,
-    prepareOriginalFunding: F(input => {
-      calls++;
-      assert.notEqual(input.originalRequest.contextId, s.h.f.input.originalRequest.contextId);
-      return child.prepareOriginalFunding(s.h.f.input);
+    prepareOriginalFunding: F(async input => {
+      const result = await prepare(s, child, input);
+      returned++;
+      return result;
     }),
   }) });
   try {
     const { session, io } = buyerExchange(f, commands, JSON.parse(selected.runProfile).limits);
     await assert.rejects(session.run(), /command_session_run_unknown/);
-    assert.equal(calls, 1);
+    assert.equal(returned, 1);
     assert.deepEqual(io, { reads: 1, writes: [], closed: true });
     const state = session.inspect();
     assert.equal(state.lifecycle, 'HELD');
@@ -729,6 +810,21 @@ check('linux-buyer-withholds-the-prepare-reply-for-another-original-context', as
     assert.equal(state.fundingOutcomeUnknown, false);
     assert.equal(f.retains + f.reads + f.h.counts.funding + f.queries + f.handoffs, 0);
   } finally { await f.cleanup(); }
+}
+
+check('linux-buyer-withholds-the-prepare-reply-for-another-original-context', async () => {
+  const selected = await refusalSelection();
+  const commands = editRows(selected.fundingCommands, 0, c => { c.input.originalRequest.contextId += '.other'; });
+  await expectWithheldPrepare(selected, commands, (s, child, input) => {
+    assert.notEqual(input.originalRequest.contextId, s.h.f.input.originalRequest.contextId);
+    return child.prepareOriginalFunding(s.h.f.input);
+  });
+});
+
+check('linux-buyer-withholds-candidate-pins-for-a-rehashed-wrong-amount', async () => {
+  const selected = await refusalSelection();
+  await expectWithheldPrepare(selected, selected.fundingCommands, async (_, child, input) =>
+    changedPurchase(await child.prepareOriginalFunding(input), tx => { tx.amount += '0'; }));
 });
 
 check('linux-handoff-refusal-matches-the-non-dp-buyer-session-and-stops-before-lookup', async () => {

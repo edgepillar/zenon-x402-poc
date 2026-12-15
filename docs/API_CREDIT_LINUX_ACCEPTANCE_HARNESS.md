@@ -40,7 +40,7 @@ the target flow. The summary reports the actual platform and runtimes.
 
 | Suite | Minimum passing cases |
 | --- | ---: |
-| Acceptance | 61 |
+| Acceptance | 65 |
 | Ledger | 57 |
 | Recorded result inspection | 109 |
 | Paired payer and provider history | 87 |
@@ -2239,12 +2239,17 @@ Before calling the preparer, the purchased-credit buyer compares the payer
 with the selected holder. Before returning candidate pins, it restores
 the proposed checkpoint and checks the funding origin, request and context
 IDs, original body and context bytes, and challenge and payment headers.
-It compares the encoded payment's payer, resource, terms, intent digest
-and transaction hash with the captured input and preparation result.
-These checks do not verify the signature. A mismatch after
-preparation holds the buyer before it can return a candidate, retain a
-grant query or submit funding. The candidate pins check consistency only.
-Commit still needs independently supplied pins.
+It recomputes the UserSend hash from the encoded transaction and compares
+the full block fields with the packet. It checks the payer, recipient,
+asset, amount, chain and intent bytes against the original selection.
+A matching block hash alone cannot establish that the transfer matches
+the offer. The signature must agree across both copies and remains
+unauthenticated. These checks do not establish valid work or chain state.
+
+A mismatch after preparation holds the buyer before it can return
+candidate pins, retain a grant query or submit funding. The command
+session reads only the prepare command and writes no reply. Commit
+still needs independently supplied pins for a matching candidate.
 
 The prepare, commit and BOUND replies must carry the same
 `transactionHash` as the independently pinned checkpoint. A local
