@@ -56,8 +56,8 @@ RECOVERY = {
 SUITES = {
     "acceptance": (65, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (59, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
-    "recorded-result": (109, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
-    "recorded-funding": (94, "RECORDED_FUNDING_MEMORY"),
+    "recorded-result": (110, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
+    "recorded-funding": (98, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (28, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (123, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
@@ -324,6 +324,10 @@ REQUIRED = {
         "linux-signer-a-later-budget-cannot-reopen-a-spent-original-or-move-its-spend-day",
     },
     "recorded-funding": {
+        "complete grant history rejects unexplained consumption or reservations",
+        "a provider miss cannot hide a surplus on the two recorded requests",
+        "a released final request cannot leave an extra unit held after 99 receipts",
+        "grant coverage requires one stable count within the selected provider limit",
         "funding preflight preserves exact private headers without a reader or enumerable fields",
         "a single recorded request checks the retained funding block before opening either store",
         "a missing service history cannot skip the retained funding check",
@@ -415,6 +419,7 @@ REQUIRED = {
         "comparison requires the purchased profile and exactly three bounded canonical frames",
     },
     "recorded-result": {
+        "recorded-inspection-refuses-charges-on-an-empty-grant-history",
         "recorded-inspection-withholds-an-unknown-charge-without-enough-held-units",
         "recorded-inspection-checks-legacy-charges-even-without-an-execution-or-result",
         "recorded-inspection-sums-selected-reservations-without-counting-omitted-rows",

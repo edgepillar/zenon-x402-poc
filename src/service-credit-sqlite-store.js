@@ -1175,7 +1175,7 @@ function originalReceipt(ledgerState, value) {
 
 // Hydration already established unique transactions, activations and
 // capabilities. Index references to those frozen records only once per open.
-function indexStoppedGrants(grants) {
+function indexStoppedGrants({ grants, requests }) {
   const byTransaction = OBJECT_CREATE(null);
   const activations = OBJECT_CREATE(null);
   for (let i = 0; i < grants.length; i++) {
@@ -1183,7 +1183,15 @@ function indexStoppedGrants(grants) {
     byTransaction[grant.transactionId] = grant;
     activations[grant.activationId] = grant.activation;
   }
-  return OBJECT_FREEZE({ byTransaction: OBJECT_FREEZE(byTransaction), activations: OBJECT_FREEZE(activations) });
+  // Released requests and legacy rows without executions also occupy a
+  // position in the history. Count the validated ledger once per open.
+  const requestCounts = OBJECT_CREATE(null);
+  for (let i = 0; i < requests.length; i++) {
+    const id = requests[i].grantId;
+    requestCounts[id] = (requestCounts[id] ?? 0) + 1;
+  }
+  return OBJECT_FREEZE({ byTransaction: OBJECT_FREEZE(byTransaction), activations: OBJECT_FREEZE(activations),
+    requestCounts: OBJECT_FREEZE(requestCounts) });
 }
 
 function readProjectedHistory(view, operation, input) {
@@ -1678,7 +1686,18 @@ export class ServiceCreditSqliteStore {
    * stopped index without running a clock or exporting unrelated requests.
    * The caller must still match the original challenge and receipt revision. */
   getStoppedFundingSnapshot(grantId, paymentHash) {
-    if (arguments.length !== 2 || typeof grantId !== 'string' || grantId.length !== 70
+    if (arguments.length !== 2) failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+    return this.#readStoppedFunding(grantId, paymentHash, false);
+  }
+
+  /** Reconcile the selected grant's counters without disclosing other rows. */
+  getStoppedGrantAccountingSnapshot(grantId, paymentHash) {
+    if (arguments.length !== 2) failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+    return this.#readStoppedFunding(grantId, paymentHash, true);
+  }
+
+  #readStoppedFunding(grantId, paymentHash, includeCount) {
+    if (typeof grantId !== 'string' || grantId.length !== 70
         || !REFLECT_APPLY(REGEXP_TEST, RECORDED_GRANT_ID, [grantId])
         || typeof paymentHash !== 'string' || paymentHash.length !== 64
         || !REFLECT_APPLY(REGEXP_TEST, RECORDED_PAYMENT_HASH, [paymentHash])) {
@@ -1692,7 +1711,9 @@ export class ServiceCreditSqliteStore {
         const grant = grantIndex.byTransaction['zenontx:' + paymentHash];
         if (!grant || grant.grantId !== grantId) return null;
         const offer = findLedgerOffer(physicalEnvelope.ledgerState, grant);
-        return receipt({ revision: physicalEnvelope.revision, grant, offer });
+        const snapshot = { revision: physicalEnvelope.revision, grant, offer };
+        if (includeCount) snapshot.grantRequestCount = grantIndex.requestCounts[grantId] ?? 0;
+        return receipt(snapshot);
       }, 'BEGIN');
     });
   }
@@ -2719,7 +2740,7 @@ export class ServiceCreditSqliteStore {
         // hydrate it afresh. Writers never use this view.
         this.#stoppedView = OBJECT_FREEZE({
           fingerprint,
-          grantIndex: indexStoppedGrants(normalizedState.grants),
+          grantIndex: indexStoppedGrants(normalizedState),
           physicalEnvelope: normalizedEnvelope,
           executionState: normalizedExecutionState,
           // The public checksum can be rebuilt from the frozen state.

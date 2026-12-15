@@ -184,7 +184,7 @@ export async function resultInspectionFixture(options={}){
   const state=model.exportState(),grant=state.grants.find(g=>g.grantId===grantId&&g.transactionId==='zenontx:'+paymentHash);
   if(!grant)return null;
   const offer=state.offers.find(o=>o.offerId===grant.offerId&&o.offerVersion===grant.offerVersion);
-  return F({revision:7,grant,offer});
+  return F({revision:7,grant,offer,grantRequestCount:state.requests.filter(row=>row.grantId===grantId).length});
  })});
  r.guard=F(()=>{if(r.expired)throw Error('declared expired read');});
  r.run=async()=>{

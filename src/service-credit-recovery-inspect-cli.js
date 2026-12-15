@@ -153,7 +153,7 @@ async function loadInspectionPorts(requireOpening, recorded) {
   requireServiceCreditRecoveryOpeningReceipt(requireOpening(), 'MODULES');
   const { ServiceCreditSqliteStore } = await import('./service-credit-sqlite-store.js');
   const OPEN_RECORDED_BACKEND = ServiceCreditSqliteStore.openExistingReadOnly;
-  const READ_FUNDING = ServiceCreditSqliteStore.prototype.getStoppedFundingSnapshot;
+  const READ_FUNDING = ServiceCreditSqliteStore.prototype.getStoppedGrantAccountingSnapshot;
   requireServiceCreditRecoveryOpeningReceipt(requireOpening(), 'MODULES');
   const { openServiceCreditCustodiedSqliteBackendRecoveryClientV6,
     openServiceCreditCustodiedSqliteBackendRecordedResultClientV6 } = await import('./service-credit-custodied-backend-recovery-client.js');

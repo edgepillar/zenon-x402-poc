@@ -72,11 +72,11 @@ check('recorded-inspection-unauthorized-backend-never-releases-even-an-existing-
  assert.equal(r.fundingReads,0);
  assert.equal(v.cachedResult,null);assert.equal(v.responseJson,null);assert.equal(v.source,'NONE');powerless(v);
 });
-function fundingBalances(consumedUnits, heldUnits) {
+function fundingBalances(consumedUnits, heldUnits, count) {
  return ({ model }) => {
-  const { grants: [grant], offers: [offer] } = model.exportState();
+  const { grants: [grant], offers: [offer], requests } = model.exportState();
   const availableUnits = grant.totalUnits - consumedUnits - heldUnits;
-  return F({ revision: 7, offer, grant: F({ ...grant, consumedUnits, heldUnits, availableUnits }) });
+  return F({ revision: 7, offer, grantRequestCount: count ?? requests.length, grant: F({ ...grant, consumedUnits, heldUnits, availableUnits }) });
  };
 }
 check('recorded-inspection-withholds-an-unknown-charge-without-enough-held-units', async () => {
@@ -136,12 +136,20 @@ check('recorded-inspection-unknown-and-unrecorded-backend-outcomes-return-no-cac
  for (const backendStatus of noCacheStatuses) {
   const held = backendStatus === 'OUTCOME_UNKNOWN' ? 1 : 0;
   const spent = backendStatus === 'RECONCILIATION_REQUIRED' ? 1 : 0;
-  const r = await fixture({ backendStatus, readFunding: fundingBalances(spent, held) }), v = await r.run();
+  const r = await fixture({ backendStatus, readFunding: fundingBalances(spent, held, backendStatus === 'NOT_RECORDED' ? 0 : 1) }), v = await r.run();
   assert.equal(v.backendStatus, backendStatus);
   assert.equal(r.fundingReads, 1);
   assert.equal(v.resultAvailable, false);
   assert.equal(v.responseJson, null);
   powerless(v);
+ }
+});
+check('recorded-inspection-refuses-charges-on-an-empty-grant-history', async () => {
+ for (const [spent, held] of [[1, 0], [0, 1]]) {
+  const r = await fixture({ backendStatus: 'NOT_RECORDED', readFunding: fundingBalances(spent, held, 0) });
+  await assert.rejects(r.run(), { stage: 'RECORDED_FUNDING' });
+  assert.deepEqual([r.backendReads, r.fundingReads, r.payerCloseCalls, r.backendCloseCalls], [1, 1, 1, 1]);
+  assert.deepEqual(r.writes, []);
  }
 });
 check('recorded-inspection-checks-dispatch-before-funding-without-a-cached-result', async () => {
@@ -322,7 +330,7 @@ check('recorded-inspection-withholds-a-request-miss-at-a-different-funding-revis
   backendStatus: 'NOT_RECORDED',
   readFunding({ model }) {
    const { grants, offers } = model.exportState();
-   return F({ revision: 8, grant: grants[0], offer: offers[0] });
+   return F({ revision: 8, grant: grants[0], offer: offers[0], grantRequestCount: 1 });
   },
  });
  const before = JSON.stringify(r.model.exportState());
