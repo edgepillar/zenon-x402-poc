@@ -961,10 +961,14 @@ const clockUrl = 'data:text/javascript,' + encodeURIComponent(`
  export const clearTimeout = token => clock.cancel(token);
 `);
 const sessionUrl = new URL('../src/buyer-original-funding-command-session.js?service-window', import.meta.url);
+const pacingUrl = new URL('../src/api-credit-service-pacing.js?service-window', import.meta.url);
 const { clock } = await import(clockUrl);
 const hook = registerHooks({
  resolve(name, context, next) {
-  if (context.parentURL === sessionUrl.href && (name === 'node:perf_hooks' || name === 'node:timers')) {
+  if (context.parentURL === sessionUrl.href && name === './api-credit-service-pacing.js') {
+   return { url: pacingUrl.href, shortCircuit: true };
+  }
+  if (context.parentURL === pacingUrl.href && (name === 'node:perf_hooks' || name === 'node:timers')) {
    return { url: clockUrl, shortCircuit: true };
   }
   return next(name, context);

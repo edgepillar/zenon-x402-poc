@@ -482,8 +482,12 @@ extends the grant lifetime or starts a retry. After a history miss the
 [buyer checks the purchase deadline](API_CREDIT_FIXED_PRODUCT_PROFILE.md#service-deadline-and-recorded-results)
 before entering the submission callback.
 
-Pacing is local to one fixed operator. Other clients can still use the
-same provider window. The provider retains its own admission checks.
+The [live purchase readers](API_CREDIT_FIXED_PRODUCT_PROFILE.md#multiple-readers-of-a-live-purchase)
+also track completions across direct calls, including calls through
+another view of the same buyer. The session checks its own window
+before admitting the command. Elapsed time counts for both checks.
+Other applications can still use the same provider window. The provider
+retains its own admission checks.
 Generic command sessions keep their existing timing.
 
 ### Repeating a service request in one operator session

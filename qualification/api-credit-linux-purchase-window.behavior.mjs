@@ -1,6 +1,27 @@
 // Standalone DATA process. Capture a controlled clock in the fixed product
 // before loading the operator and in-memory application fixtures.
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+
+// Keep the provider and the close owners on their original clocks.
+const clockUrl = 'data:text/javascript,' + encodeURIComponent(`
+  import { performance as real } from 'node:perf_hooks';
+  import * as timers from 'node:timers';
+  export const clock = {};
+  export const performance = { now: () => clock.active ? clock.ms : real.now() };
+  export const setTimeout = (wake, ms) => clock.active ? clock.arm(wake, ms) : timers.setTimeout(wake, ms);
+  export const clearTimeout = timer => clock.active ? clock.cancel(timer) : timers.clearTimeout(timer);
+`);
+const { clock } = await import(clockUrl);
+const pacingUrl = new URL('../src/api-credit-service-pacing.js', import.meta.url);
+const hooks = registerHooks({
+  resolve(name, context, next) {
+    if (context.parentURL === pacingUrl.href && (name === 'node:perf_hooks' || name === 'node:timers')) {
+      return { url: clockUrl, shortCircuit: true };
+    }
+    return next(name, context);
+  },
+});
 
 let now;
 const original = Date.now;
@@ -9,7 +30,7 @@ Date.now = () => {
   return now;
 };
 const product = await import('../src/zenon/sdk105-api-credit-product-profile.js')
-  .finally(() => { Date.now = original; });
+  .finally(() => { Date.now = original; hooks.deregister(); });
 const { apiCreditOperatorDataFixtures: operators, closeApiCreditOperatorDataFixtures } =
   await import('./api-credit-operator.behavior.mjs');
 const { purchasedGrantHandoffFixture } = await import('./purchased-grant-handoff.fixture.mjs');
@@ -223,6 +244,100 @@ check('an unreliable service clock blocks new work across bindings without suppr
   }
 });
 
+async function fullReaderWindow(nonDp) {
+  const f = buyer({ nonDp });
+  await f.fund();
+  await f.handoff();
+  const { r } = f, second = r.bind();
+  const alarms = [], starts = [];
+  clock.active = true;
+  clock.ms = 0;
+  clock.arm = (wake, ms) => {
+    const timer = { wake, ms, cancelled: false };
+    alarms.push(timer);
+    return timer;
+  };
+  clock.cancel = timer => { timer.cancelled = true; };
+  r.onSubmit = () => {
+    starts.push(clock.ms);
+    if (starts.length === 1) clock.ms += 25;
+  };
+  const first = r.request('item.1');
+  for (let i = 1; i <= 64; i++) {
+    const reader = i % 2 ? r.root : second;
+    await reader.submitOriginal(r.request('item.' + i));
+  }
+  const next = r.bind();
+  for (const read of [second.replayOriginal, next.submitOriginal]) {
+    assert.equal((await read(first)).replayed, true);
+  }
+  assert.deepEqual([r.starts, r.reads, alarms.length], [64, 130, 0]);
+  return { f, r, first, next, alarms, starts };
+}
+
+for (const [mode, nonDp] of [['DP', false], ['non-DP', true]]) {
+  check(mode + ' shares the service window across 100 direct calls and a new reader', async () => {
+    const { f, r, next, first, alarms, starts } = await fullReaderWindow(nonDp);
+    clock.ms += 250.5;
+    const input = r.request('item.65'), call = next.submitOriginal(input);
+    input.requestId = 'changed.after.admission';
+    assert.equal(alarms.length, 1);
+    assert.equal(alarms[0].ms, 751);
+    assert.deepEqual([r.starts, r.reads], [64, 130]);
+    await assert.rejects(r.root.submitOriginal(r.request('overlap')), { code: 'INPUT_OR_UNAVAILABLE' });
+    clock.ms += alarms[0].ms;
+    alarms[0].wake();
+    const result = await call;
+    assert.equal(result.requestId, 'item.65');
+    assert.equal(result.replayed, false);
+    for (let i = 66; i <= 100; i++) await r.root.submitOriginal(r.request('item.' + i));
+    assert.equal((await next.replayOriginal(first)).replayed, true);
+    assert.deepEqual([f.h.counts.funding, f.queries, r.starts, r.completes, alarms.length], [1, 1, 100, 100, 1]);
+    assert.equal(starts[64], 1026.5);
+    assert.equal(f.h.model.getGrant(f.h.grant.grantId).consumedUnits, 100);
+  });
+}
+
+check('a full window already elapsed before reader entry needs no second wait', async () => {
+  const { r, next, alarms } = await fullReaderWindow(false);
+  clock.ms += 1000;
+  const call = next.submitOriginal(r.request('item.65'));
+  assert.equal(alarms.length, 0);
+  assert.equal((await call).replayed, false);
+  assert.equal(r.starts, 65);
+});
+
+for (const mode of ['expiry', 'early wake', 'close', 'changed transport', 'new record']) {
+  check('reader wait rechecks ' + mode + ' before service entry', async () => {
+    const { f, r, next, first, alarms } = await fullReaderWindow(true);
+    const input = r.request('item.65'), pending = next.submitOriginal(input);
+    assert.equal(alarms.length, 1);
+    const alarm = alarms[0];
+    assert.equal(alarm.ms, 1001);
+    if (mode === 'close') {
+      const closing = r.root.close();
+      await assert.rejects(pending);
+      await closing;
+      assert.equal(alarm.cancelled, true);
+      assert.equal(r.reads, 130);
+    } else {
+      if (mode === 'expiry') now = expiresAt;
+      if (mode === 'changed transport') r.starts++;
+      if (mode === 'new record') r.records.set(input.requestId,
+        r.recordForPayment(input, f.h.packet.expectedPins.binding.paymentHash));
+      clock.ms += mode === 'early wake' ? 999.5 : alarm.ms;
+      alarm.wake();
+      if (mode === 'new record') assert.equal((await pending).replayed, true);
+      else await assert.rejects(pending, { code: mode === 'changed transport' ? 'UNKNOWN' : 'SERVICE_WINDOW_CLOSED' });
+      if (mode === 'changed transport') {
+        assert.equal(next.inspect().recordedServiceResults.held, true);
+        assert.equal(r.reads, 130);
+      } else assert.equal((await next.replayOriginal(first)).replayed, true);
+    }
+    assert.deepEqual([r.submissions, r.reserves, r.completes, alarms.length], [64, 64, 64, 1]);
+  });
+}
+
 async function runQueuedServices({ afterEntry = false, inspect = false, prior = 64 } = {}) {
   const f = buyer({ nonDp: true }), h = f.h;
   if (afterEntry) {
@@ -352,6 +467,7 @@ for (const { id, run } of checks) {
     cases.push({ id, status: 'FAIL' });
   } finally {
     while (owned.length) await owned.pop().cleanup();
+    clock.active = false;
   }
 }
 await closeApiCreditOperatorDataFixtures();

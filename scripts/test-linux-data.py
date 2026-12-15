@@ -67,7 +67,7 @@ SUITES = {
     "provider": (58, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (83, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
-    "purchase-window": (30, "G1_BUYER_PURCHASE_WINDOW_DATA"),
+    "purchase-window": (38, "G1_BUYER_PURCHASE_WINDOW_DATA"),
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
@@ -136,12 +136,16 @@ REQUIRED = {
         "clock rollback before expiry cannot reopen the same purchase through a second binding",
         "invalid clock readings retire only the selected profile without coercion or an override",
         "an unreliable service clock blocks new work across bindings without suppressing history",
+        "a full window already elapsed before reader entry needs no second wait",
+        *(f"reader wait rechecks {change} before service entry"
+          for change in ("expiry", "early wake", "close", "changed transport", "new record")),
         "the fixed buyer stops at the 65th service request without reporting an uncertain dispatch",
         "an interrupted 65th submission remains uncertain even if the purchase just expired",
         "an inspection before the deadline refusal preserves all 64 completed requests",
         "an inspection cannot turn an interrupted submission into a deadline refusal",
         "an inspection alone cannot stand in for a completed service reply",
         *(f"{mode} {case}" for mode in ("DP", "non-DP") for case in (
+            "shares the service window across 100 direct calls and a new reader",
             "refuses at expiry before recovery claim or spending, including after clock rollback",
             "retains an existing checkpoint at expiry but withholds the first funding post",
             "refuses at loss of the service window before recovery claim or spending, including after clock rollback",

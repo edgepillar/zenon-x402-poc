@@ -270,6 +270,19 @@ starts, a third reader cannot submit a new ID. Any of the three can read
 the first response while the owner is open. Every repeat checks the
 current V6 record. Losing a previously observed row stops the application.
 
+Direct submissions through these readers share the provider's pacing
+limit of 64 starts per 1,000 ms. After 32 new calls on each of two
+readers, a third reader waits until one second has passed since the
+first completion. Time already spent waiting in the command session
+counts. Known repeats and explicit history reads skip this wait.
+
+While waiting, the reader keeps the operation slot and the captured
+input. It has no borrowed store record or reserved dispatch. After
+waking it checks the same live transport and reads history before
+considering new work. A record that appeared meanwhile can satisfy the
+request. A short wait or expired purchase blocks a fresh dispatch.
+Closing any reader cancels the wait for all of them.
+
 This state belongs to one application object in one process. Independent
 applications do not share it, even with identical purchase data. Reopening
 after restart still requires verification against durable records.
