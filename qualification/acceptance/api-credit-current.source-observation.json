@@ -39,7 +39,7 @@
     "sdkVersion": "1.0.5",
     "x402CoreVersion": "2.23.0"
   },
-  "sourceBaseline": "85abbdfd9886b7a08385ca27b51b696cc6fc358d",
+  "sourceBaseline": "9cd501a67fd3f0e0267a581c5b05428b97b5838a",
   "supplementalSources": [
     {
       "bytes": 6414,
@@ -54,10 +54,10 @@
       "sha256": "33f30dda6f94b7b003ea10490bc14b01fb4a2b11a784713ff375296e862bd272"
     },
     {
-      "bytes": 9649,
+      "bytes": 10513,
       "format": "module",
       "path": "src/api-credit-module-source-guard.js",
-      "sha256": "158bbc788502bf35394ce6972c619308ade70fc1584d52e1cd907f25acd2364a"
+      "sha256": "e6eaf0070b5e38527cd9e8d99d3e1b019a6f673cbaa984ea3994d186a85227c5"
     }
   ]
 }
