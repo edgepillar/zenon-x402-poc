@@ -9,11 +9,12 @@ import {
 const cases = [];
 function check(id, run) { cases.push(Object.freeze({ id, run })); }
 
-function fixture(bind = bindSdk105SingleOriginalFundingSpending) {
+function fixture({ bind = bindSdk105SingleOriginalFundingSpending, onePerDay = false } = {}) {
   const { input, resourceUrl } = fundingPostPreparationInputFixture();
   const { payerAddress, accepted } = input.plannerContext.readInput;
   const policy = { version: 1, policyId: 'budget.single', accountId: payerAddress, network: accepted.network,
-    asset: accepted.asset, recipients: [accepted.payTo], maxPayment: '10', maxDaily: '30', maxTotal: '100', maxRecords: 10 };
+    asset: accepted.asset, recipients: [accepted.payTo], maxPayment: onePerDay ? accepted.amount : '10',
+    maxDaily: onePerDay ? accepted.amount : '30', maxTotal: '100', maxRecords: 10 };
   const state = { calls: [], raw: null, reads: 0, writes: 0, day: 10, onLoad: null, onSubmit: null };
   const backend = Object.freeze({
     load() { state.reads++; state.onLoad?.(); return state.raw; },
@@ -66,7 +67,7 @@ check('single-original-admits-one-bound-and-keeps-service-available', async () =
 });
 
 check('general-spending-keeps-its-original-read-schedule', async () => {
-  const { owner, input, state } = fixture(bindSdk105OriginalFundingSpending);
+  const { owner, input, state } = fixture({ bind: bindSdk105OriginalFundingSpending });
   await owner.prepareOriginalFunding(input);
   await owner.commitOriginalFunding({});
   await owner.submitOriginalFunding({});
@@ -98,14 +99,106 @@ for (const step of ['commit', 'submit']) {
   }
 }
 
+function anotherRequest(input) {
+  const second = structuredClone(input);
+  second.originalRequest.requestId = 'different.original';
+  return second;
+}
+
+check('single-original-refuses-submit-before-the-commit-day', async () => {
+  const { owner, input, state } = fixture();
+  await owner.prepareOriginalFunding(input);
+  const reserved = state.raw;
+  state.day = 11;
+  await owner.commitOriginalFunding({});
+  state.day = 10;
+  await assert.rejects(owner.submitOriginalFunding({}), /JOURNAL_UNKNOWN/);
+  assert.equal(state.raw, reserved);
+  assert.equal(owner.inspect().held, true);
+  assert.deepEqual(state.calls, ['prepare', 'commit']);
+  await assert.rejects(owner.close(), /CLOSE_UNKNOWN/);
+});
+
+check('single-original-rollback-after-submit-cannot-reuse-the-daily-limit', async () => {
+  const { owner, open, input, state } = fixture({ onePerDay: true });
+  await owner.prepareOriginalFunding(input);
+  const reserved = state.raw;
+  await owner.commitOriginalFunding({});
+  state.day = 11;
+  state.onSubmit = () => { state.day = 10; };
+  await assert.rejects(owner.submitOriginalFunding({}), /JOURNAL_UNKNOWN/);
+  assert.equal(owner.inspect().held, true);
+  state.day = 11;
+  await assert.rejects(owner.submitOriginalFunding({}), /UNAVAILABLE/);
+  await assert.rejects(owner.close(), /CLOSE_UNKNOWN/);
+  const next = open('another');
+  await assert.rejects(next.prepareOriginalFunding(anotherRequest(input)), /RESERVATION_REFUSED/);
+  await assert.rejects(next.close(), /CLOSE_UNKNOWN/);
+  assert.equal(state.raw, reserved);
+  assert.equal(state.writes, 1);
+  assert.deepEqual(state.calls, ['prepare', 'commit', 'submit']);
+});
+
+check('single-original-close-during-rollback-keeps-the-reservation', async () => {
+  const { owner, input, state } = fixture();
+  await owner.prepareOriginalFunding(input);
+  const reserved = state.raw;
+  await owner.commitOriginalFunding({});
+  state.day = 11;
+  let stopped;
+  state.onSubmit = () => {
+    state.day = 10;
+    stopped = assert.rejects(owner.close(), /CLOSE_UNKNOWN/);
+  };
+  await assert.rejects(owner.submitOriginalFunding({}), /UNAVAILABLE/);
+  await stopped;
+  assert.equal(state.raw, reserved);
+  assert.equal(state.writes, 1);
+});
+
+check('single-original-bound-across-midnight-charges-the-observation-day', async () => {
+  const { owner, open, input, state } = fixture({ onePerDay: true });
+  await owner.prepareOriginalFunding(input);
+  state.day = 11;
+  await owner.commitOriginalFunding({});
+  state.day = 12;
+  state.onSubmit = () => { state.day = 13; };
+  await owner.submitOriginalFunding({});
+  await owner.close();
+  const spent = JSON.parse(state.raw);
+  assert.equal(spent.reservations[0].spentDay, 13);
+  assert.equal(spent.lastDay, 13);
+  assert.equal(state.writes, 2);
+  const next = open('another'), second = anotherRequest(input);
+  await assert.rejects(next.prepareOriginalFunding(second), /RESERVATION_REFUSED/);
+  assert.equal(state.writes, 2);
+  state.day = 14;
+  await next.prepareOriginalFunding(second);
+  assert.equal(state.writes, 3);
+  assert.deepEqual(state.calls, ['prepare', 'commit', 'submit', 'prepare']);
+  await next.close();
+});
+
+check('single-original-two-owners-sharing-an-empty-budget-prepare-only-once', async () => {
+  const { owner, open, input, state } = fixture();
+  const peer = open('another');
+  const pending = owner.prepareOriginalFunding(input);
+  await assert.rejects(peer.prepareOriginalFunding(anotherRequest(input)), /RESERVATION_REFUSED/);
+  await pending;
+  assert.deepEqual(state.calls, ['prepare']);
+  assert.equal(state.writes, 1);
+  assert.equal(JSON.parse(state.raw).reservations[0].paymentId, 'original');
+  await assert.rejects(peer.close(), /CLOSE_UNKNOWN/);
+  await owner.close();
+});
+
 check('single-original-refuses-submit-after-peer-replaces-the-unresolved-original', async () => {
   const { owner, open, input, observe, state } = fixture();
   await owner.prepareOriginalFunding(input);
   await owner.commitOriginalFunding({});
   observe('SPENT');
   const next = open('another');
-  const second = structuredClone(input);
-  second.originalRequest.requestId = 'different.original';
+  const second = anotherRequest(input);
   await next.prepareOriginalFunding(second);
   const before = state.raw;
   assert.deepEqual(JSON.parse(before).reservations.map(r => r.status), ['SPENT', 'RESERVED']);
@@ -122,8 +215,7 @@ check('single-original-unknown-blocks-another-payment-and-request', async () => 
   observe('UNKNOWN');
   state.day++;
   const next = open('another');
-  const second = structuredClone(input);
-  second.originalRequest.requestId = 'different.original';
+  const second = anotherRequest(input);
   await assert.rejects(next.prepareOriginalFunding(second), /RESERVATION_REFUSED/);
   await assert.rejects(owner.commitOriginalFunding({}), /JOURNAL_UNKNOWN/);
   assert.deepEqual(state.calls, ['prepare']);
