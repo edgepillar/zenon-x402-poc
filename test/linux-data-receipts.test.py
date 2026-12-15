@@ -281,8 +281,8 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual(report.get("simulatedCases"), simulated)
                 if simulated is None:
                     self.assertEqual(report["suites"]["ledger"], 59)
-                    self.assertEqual(report["suites"]["recorded-funding"], 94)
-                    self.assertEqual(report["suites"]["recorded-result"], 109)
+                    self.assertEqual(report["suites"]["recorded-funding"], 98)
+                    self.assertEqual(report["suites"]["recorded-result"], 110)
                     self.assertEqual(report["suites"]["expired-funding-history"], 28)
                     self.assertEqual(report["suites"]["response-provenance"], 71)
                     paths = [call.args[0][-1] for call in run.call_args_list]
