@@ -102,7 +102,11 @@ function captureProductOperatorData(configuration, nonDp) {
   // service replay reads the same V6 history and allocates no new wire request.
   // The minimum service wire/custody budget therefore covers 100 distinct calls.
   const purchase = captureApiCreditPurchaseExpectation(c.purchaseExpectationJson, c.paymentRequiredHeader, store.resourceUrl);
-  if (purchase.holderId !== expectedAddress || admitted.serviceOptions.transportOptions.ca.toString('base64').length > 8192) fail();
+  // The purchased lookup shares the service deadline. Its request (including
+  // handshake) and close grace each need at least one millisecond. Commit
+  // checks their actual sum once the independent query is available.
+  if (purchase.holderId !== expectedAddress || admitted.serviceOptions.deadlineMs < 2
+      || admitted.serviceOptions.transportOptions.ca.toString('base64').length > 8192) fail();
   let localReadOptions = null;
   if (local) {
     const selected = captureNativeFundingServiceLoopbackReadSelection(c.localReadOptions, admitted.fundingOptions.fundingTransportOptions.ca);

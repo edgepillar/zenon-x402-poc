@@ -51,17 +51,19 @@ export function captureOriginalFundingGrantSelectedRoute(value) {
   const r = captureOriginalFundingGrantRoute(c.fundingResourceUrl, c.expectedPaymentResourceDigest);
   if (Object.keys(r).some(k => c[k] !== r[k])) fail(); return r;
 }
-// Unpadded base64url widths for the public key, signature and then the
-// entire proof. Use only the admitted identifiers and cost ceiling.
+const unpaddedWidth = size => Math.ceil(4 * size / 3);
+// The lookup inside a buyer commit contains these two base64url values.
+// Only the HTTP authorization header encodes the whole proof a second time.
+export const SERVICE_CREDIT_PROOF_VALUE_BYTES = unpaddedWidth(32) + unpaddedWidth(64);
+
 export function projectServiceCreditAuthorizationBytes(grantId, requestId, maxCostUnits) {
   if (arguments.length !== 3 || typeof grantId !== 'string' || typeof requestId !== 'string'
       || !Number.isSafeInteger(maxCostUnits) || maxCostUnits < 1) fail();
   const identifier = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
   if (!identifier.test(grantId) || !identifier.test(requestId)) fail();
-  const width = size => Math.ceil(4 * size / 3);
   const proofBytes = Buffer.byteLength(canonicalJson({ grantId, maxCostUnits, proofVersion: 1,
-    publicKey: '', requestId, signature: '' })) + width(32) + width(64);
-  return 'ServiceCredit '.length + width(proofBytes);
+    publicKey: '', requestId, signature: '' })) + SERVICE_CREDIT_PROOF_VALUE_BYTES;
+  return 'ServiceCredit '.length + unpaddedWidth(proofBytes);
 }
 
 function selected(query, proof, route) {

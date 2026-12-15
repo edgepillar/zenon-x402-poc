@@ -30,7 +30,7 @@ function selectedBudget(d) {
 function padCa(d, count) {
  d.publicCaPem = d.publicCaPem.replace('-----END', 'a'.repeat(count) + '-----END');
 }
-check('operator-byte-budget-selected-query-matches-the-nested-commit-encoder', async () => {
+async function minimumLookupFrames() {
  const f = purchasedGrantHandoffFixture(), d = operators.publicData();
  try {
   const profile = structuredClone(f.d.profile);
@@ -40,7 +40,9 @@ check('operator-byte-budget-selected-query-matches-the-nested-commit-encoder', a
   profile.originalPayment = originalPayment;
   profile.originalFunding.chainProfile.chainIdentifier = '1';
   profile.query.requestId = 'a';
-  Object.assign(profile.query.proof, { requestId: 'a', publicKey: '.', signature: '.' });
+  // Invalid text with the wire widths required by the provider. Only the
+  // two values appear in this frame, without an outer authorization header.
+  Object.assign(profile.query.proof, { requestId: 'a', publicKey: '.'.repeat(43), signature: '.'.repeat(86) });
   profile.transport = { caBase64: Buffer.from(d.publicCaPem).toString('base64'),
    requestDeadlineMs: 1, handshakeDeadlineMs: 1, closeGraceMs: 1 };
   const size = (operation, input) => Buffer.byteLength(encode({ version: 1, id: 'a', operation, input }));
@@ -50,10 +52,69 @@ check('operator-byte-budget-selected-query-matches-the-nested-commit-encoder', a
    size('submitFunding', { expectedPins: {} }),
    size('handoff', { originalPayment, selectedGrantId: 'grant_' + 'b'.repeat(64), ...challenge }),
   ];
-  const { funding } = selectedBudget(d);
-  assert.equal(funding.minimumLineBytes, frames[1] - 1);
-  assert.equal(funding.minimumInputBytes, frames.reduce((a, b) => a + b, 0));
+  // For the second check start from the actual fixture checkpoint. At
+  // prepare, only the public envelope and the widths of four hashes and
+  // the transaction signature are counted inside the payment payload.
+  const { serializedCheckpoint, expectedPins, paymentPayload } = f.h.packet;
+  const checkpoint = JSON.parse(serializedCheckpoint);
+  const envelope = canonicalJson({ ...paymentPayload, payload: {} });
+  checkpoint.originalBytes.paymentPayload = Buffer.from(envelope + '.'.repeat(4 * 64 + 88)).toString('base64');
+  profile.originalPayment = { ...originalPayment, expectedPins, serializedCheckpoint: canonicalJson(checkpoint) };
+  const commit = size('commit', { expectedPins, originalGrantQueryProfile: canonicalJson(profile) });
+  return { line: frames[1] - 1, input: frames.reduce((a, b) => a + b, 0), prepareLine: commit - 1 };
  } finally { await f.cleanup(); }
+}
+check('operator-byte-budget-selected-query-matches-the-nested-commit-encoder', async () => {
+ const expected = await minimumLookupFrames(), { funding } = selectedBudget(operators.publicData());
+ assert.equal(funding.minimumLineBytes, expected.line);
+ assert.equal(funding.minimumInputBytes, expected.input);
+});
+check('lookup-proof-line-and-total-are-required-before-credentials', async () => {
+ const expected = await minimumLookupFrames();
+ const d = operators.publicData();
+ const input = selectedFloor(d).minimumInputBytes
+  - captureApiCreditFundingFrameByteFloor(d.paymentRequiredHeader).minimumInputBytes + expected.input;
+ const limits = { maxLineBytes: expected.line, maxInputBytes: input };
+ for (const name of Object.keys(limits)) {
+  const op = operators.declaredOperator({ edit: profile => {
+   profile.limits = { ...limits, [name]: limits[name] - 1 };
+  } });
+  assert.equal((await op.start()).status, 'BOOTSTRAP_REFUSED');
+  assert.deepEqual(op.trace, ['profile', 'inputs-close']);
+  assert.equal(op.calls.key + op.calls.session + op.calls.host, 0);
+ }
+ for (const nonDp of [false, true]) {
+  const profile = operators.publicData();
+  profile.limits = limits;
+  const selected = boundarySelection(profile, nonDp);
+  try {
+   const { command } = readApiCreditOperatorByteFloors(selected);
+   assert.equal(command.minimumLineBytes, expected.line);
+   assert.equal(command.minimumInputBytes, input);
+  } finally { selected.release(); }
+ }
+});
+function setLookupWindow(d, deadlineMs) {
+ const service = d.configuration.serviceOptions;
+ service.deadlineMs = deadlineMs;
+ Object.assign(service.transportOptions, { requestDeadlineMs: 1, handshakeDeadlineMs: 1, closeGraceMs: 1 });
+}
+check('impossible-lookup-window-stops-before-credentials', async () => {
+ const op = operators.declaredOperator({ edit: d => setLookupWindow(d, 1) });
+ assert.equal((await op.start()).status, 'BOOTSTRAP_REFUSED');
+ assert.deepEqual(op.trace, ['profile', 'inputs-close']);
+ assert.equal(op.calls.key + op.calls.session + op.calls.host, 0);
+ assert.ok(op.profile.every(byte => byte === 0));
+});
+check('lookup-window-includes-close-but-keeps-the-handshake-inside-the-request', () => {
+ for (const nonDp of [false, true]) {
+  const short = operators.publicData();
+  setLookupWindow(short, 1);
+  assert.throws(() => boundarySelection(short, nonDp), /API_CREDIT_OPERATOR_BOOTSTRAP/);
+  const exact = operators.publicData();
+  setLookupWindow(exact, 2);
+  boundarySelection(exact, nonDp).release();
+ }
 });
 check('operator-byte-budget-counts-padded-ca-once-and-keeps-only-sizes', () => {
  const d = operators.publicData(), p = decode(canonicalJson(d));
@@ -541,6 +602,13 @@ check('operator-byte-budget-lookup-ca-and-checkpoint-combine-before-prepare', as
  for (const nonDp of [false, true]) {
   await prepareBoundary({ nonDp, admitted: true });
   await prepareBoundary({ nonDp, caPadding: 2048 });
+ }
+});
+check('lookup-proof-and-checkpoint-fit-before-reserving-the-original', async () => {
+ const { prepareLine } = await minimumLookupFrames();
+ for (const nonDp of [false, true]) {
+  await prepareBoundary({ nonDp, limits: () => ({ maxLineBytes: prepareLine - 1 }) });
+  await prepareBoundary({ nonDp, limits: () => ({ maxLineBytes: prepareLine }), admitted: true });
  }
 });
 check('operator-byte-budget-short-prepare-reply-stops-before-reservation', async () => {

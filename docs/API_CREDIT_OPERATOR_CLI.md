@@ -369,11 +369,20 @@ four funding exchanges before returning its service plan.
 The selected budget counts the funding URL in commit and handoff.
 Commit also carries the original funding identity, lookup query and
 transport inside an escaped JSON string. The calculation includes the
-padded base64 length of the selected CA once. It uses one-byte minima
-for unknown lookup identifiers and proof strings. Only numeric sizes
-pass to the command session, which adds the query overhead once to
-the checkpoint estimate before preparation. Longer proofs, actual
+padded base64 length of the selected CA once. It uses a one-byte lookup
+request ID and counts 43 characters for the public key and 86 for the
+signature. These unpadded base64url values add 129 bytes to the JSON.
+Only the HTTP header needs the extra encoding of the entire proof.
+The command session receives numeric sizes and adds the query overhead
+once to the checkpoint estimate before preparation. Longer IDs, actual
 transaction bytes and pins can still require more space.
+
+The fixed product requires at least 2 ms in the service deadline before
+credential acquisition. The lookup needs at least 1 ms for its request
+(including the handshake) and 1 ms for close. At commit, the buyer
+checks the actual request and close budgets against the same deadline.
+This minimum establishes that a configuration can fit. It gives no
+assurance that a request can finish in that time.
 
 The fixed buyer compares the prepared hash with the transaction and
 candidate pins. It still requires independent pins at commit. The

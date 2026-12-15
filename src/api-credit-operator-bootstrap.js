@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { ISSUED_RECEIPT_COST_POLICY } from './service-credit-execution-receipt.js';
 import { canonicalJson } from './canonical.js';
-import { projectServiceCreditAuthorizationBytes } from './service-credit-original-grant-http-binding.js';
+import { projectServiceCreditAuthorizationBytes, SERVICE_CREDIT_PROOF_VALUE_BYTES } from './service-credit-original-grant-http-binding.js';
 import { captureBuyerApiCreditOperatorCommandLimits, encodeBuyerApiCreditCommand, encodeBuyerApiCreditCommandResult } from './buyer-original-funding-command.js';
 import { captureSdk105ApiCreditProductOperatorData, captureSdk105ApiCreditProductSelection, captureSdk105NonDpApiCreditProductOperatorData, captureSdk105NonDpApiCreditProductSelection } from './zenon/sdk105-api-credit-product-profile.js';
 
@@ -47,7 +47,7 @@ export function captureApiCreditFundingFrameByteFloor(paymentRequiredHeader) {
 
 // A ready V1 query is a JSON string inside commit. Measure its additional
 // escaped fields independently of the checkpoint, which grows at prepare.
-// One-byte placeholders are lower bounds, not usable proof material.
+// Use the minimum request ID and the provider's required proof widths.
 function readyQueryExtraBytes(profile, caBytes) {
   const { purchase, network, asset, amount, recipient } = profile;
   const hash = '0'.repeat(64), digest = 'sha256:' + hash;
@@ -58,13 +58,13 @@ function readyQueryExtraBytes(profile, caBytes) {
     paymentResourceDigest: digest, paymentRequirementDigest: digest, paymentIntentDigest: digest,
     grantFundingCommitment: purchase.fundingCommitment };
   const query = { requestId: 'a', expectedQueryDigest: digest, proof: { proofVersion: 1,
-    grantId: 'funding_lookup_' + hash, requestId: 'a', maxCostUnits: 1, publicKey: '.', signature: '.' } };
+    grantId: 'funding_lookup_' + hash, requestId: 'a', maxCostUnits: 1, publicKey: '', signature: '' } };
   const transport = { caBase64: '', requestDeadlineMs: 1, handshakeDeadlineMs: 1, closeGraceMs: 1 };
   const nested = value => bytes(canonicalJson(canonicalJson(value)));
   const base = { originalPayment: {} };
-  // Standard padded base64 does not expand under JSON escaping.
+  // Neither the CA nor the two proof values expand under JSON escaping.
   return nested({ ...base, originalGrantQueryVersion: 1, originalFunding, query, transport })
-    - nested(base) + 4 * Math.ceil(caBytes / 3);
+    - nested(base) + 4 * Math.ceil(caBytes / 3) + SERVICE_CREDIT_PROOF_VALUE_BYTES;
 }
 
 function fundingFrameByteFloor(paymentRequiredHeader, readyQueryBytes = 0, resourceUrl = undefined) {
