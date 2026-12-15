@@ -7,6 +7,7 @@ import { purchasedGrantHandoffFixture } from './purchased-grant-handoff.fixture.
 import { providerHistory } from './api-credit-recorded-result-inspection.fixture.mjs';
 import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
 import { canonicalJson } from '../src/canonical.js';
+import { prepareApiCreditStoppedServiceRecoveryInputs as stoppedHistory } from '../src/api-credit-prepare-service-recovery.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand } from '../src/api-credit-service-command.js';
 import { readApiCreditOperatorByteFloors, decodeNonDpApiCreditOperatorBootstrap, captureApiCreditFundingFrameByteFloor, captureApiCreditOperatorCommandByteFloor as floor, decodeApiCreditOperatorBootstrap as decode } from '../src/api-credit-operator-bootstrap.js';
 import { captureBuyerOriginalFundingCommandLimits as legacyLimits, encodeBuyerApiCreditCommand as encode,
@@ -428,7 +429,7 @@ check('operator-byte-budget-spare-command-and-generic-session-both-preserve-prep
 // Measure the actual LF-terminated replies in a separate, roomy session.
 // Long IDs and an inspection use the headroom left by the bootstrap floor.
 async function serviceBoundary({ issued = true, nonDp = false, maxOutputBytes = 1048576,
- repeatOperation = 'replayService' } = {}) {
+ repeatOperation = 'replayService', checkRepeat = null } = {}) {
  const purchase = purchaseExpectationFixture(issued ? p => { p.offer.costPolicyId = 'execution-receipt-unit-v1'; } : null);
  let executions = 0;
  const r = recordedResultFixture({ purchase, providerHistory, nonDp, requestBudget: 100,
@@ -440,7 +441,7 @@ async function serviceBoundary({ issued = true, nonDp = false, maxOutputBytes = 
   d.purchaseExpectationJson = purchase.purchaseExpectationJson;
   d.limits = { maxCommands: 107, maxLineBytes: 16384, maxInputBytes: 1048576, maxOutputBytes };
   selection = boundarySelection(d, nonDp);
-  let submissions = 0, lookups = 0;
+  let submissions = 0, lookups = 0, serviceCommands;
   h.root = F({ ...r.root,
    submitOriginal(input) { submissions++; return r.root.submitOriginal(input); },
    replayOriginal(input) { lookups++; return r.root.replayOriginal(input); },
@@ -450,8 +451,20 @@ async function serviceBoundary({ issued = true, nonDp = false, maxOutputBytes = 
    const request = i => r.request('r'.repeat(110) + i);
    const commands = [{ version: 1, id: 'view', operation: 'inspect', input: {} }];
    for (let i = 0; i < 100; i++) commands.push({ version: 1, id: 'service.' + i, operation: 'submitService', input: request(i) });
-   commands.push({ version: 1, id: 'replay', operation: repeatOperation, input: request(0) },
+   const repeated = request(0);
+   if (checkRepeat === 'changed') {
+    // Same grant, request, charge and URL. Only the synthetic placeholder differs.
+    const { grantId, requestId } = repeated;
+    const metadata = { grantId, maxCostUnits: 1, proofVersion: 1, publicKey: 'DECLARED_PUBLIC_BYTES',
+     requestId, signature: 'OTHER_INVALID_SIGNATURE_BYTES' };
+    repeated.authorizationHeader = 'ServiceCredit ' + Buffer.from(JSON.stringify(metadata)).toString('base64url');
+    captureApiCreditServiceCommand({ id: 'replay', serviceResourceUrl: repeated.serviceResourceUrl,
+     originalRequestJson: repeated.originalRequestJson, authorizationHeader: repeated.authorizationHeader,
+     maxLineBytes: selection.limits.maxLineBytes });
+   }
+   commands.push({ version: 1, id: 'replay', operation: repeatOperation, input: repeated },
     { version: 1, id: 'end', operation: 'close', input: {} });
+   if (checkRepeat) serviceCommands = commands.slice(1, -1);
    h.input.write(commands.map(c => encode(c, selection.limits.maxLineBytes)).join(''));
   });
   const view = owner.inspect(), last = owner.retainedResult();
@@ -461,10 +474,43 @@ async function serviceBoundary({ issued = true, nonDp = false, maxOutputBytes = 
   const sizes = h.replies.map(v => Buffer.byteLength(canonicalJson(v)) + 1);
   assert.equal(Object.hasOwn(outcome, 'serviceUncertainty'), false);
   assert.equal(submissions, spent);
+  if (checkRepeat) {
+   checkStoppedHistory(h, serviceCommands, view.admittedOperations - 4, checkRepeat === 'changed');
+   assert.equal(lookups, checkRepeat === 'changed' ? 0 : 1);
+  }
   assert.equal(lookups, outcome.status === 'CLOSED' ? 1 : 0);
   return { status: outcome.status, view, last, spent, reads: r.reads, replies: sizes.length,
    bytes: sizes.reduce((sum, n) => sum + n, 0), replayBytes: sizes.at(-1) };
  } finally { selection?.release(); await r.cleanup(); }
+}
+// Project the exact service prefix from the same run into the stopped reader.
+// The paths below are profile strings only. No store is opened.
+function checkStoppedHistory(h, commands, count, changed) {
+ const { grantId, requestId, authorizationHeader, serviceResourceUrl } = commands[0].input;
+ const selection = h.handoff(), allowedRoot = '/synthetic/recovery';
+ const profile = canonicalJson({ recoveryInspectionVersion: 1, selection, requestKey: { grantId, requestId }, authorizationHeader,
+  payerOptions: { allowedRoot, databasePath: allowedRoot + '/payer.sqlite', selectedGrantId: grantId, deadlineMs: 500,
+   fundingResourceUrl: selection.originalPayment.resourceUrl, custodyPolicy: { policyVersion: 1, maxRequests: 100, serviceResourceUrl } },
+  backendOptions: { databasePath: allowedRoot + '/backend.sqlite',
+   limits: { busyTimeoutMs: 20, maxStateBytes: 1048576, maxOffers: 8, maxGrants: 8, maxRequests: 100 } } });
+ const selected = lines => lines.map(row => canonicalJson(row) + '\n').join('');
+ const replies = selected(h.replies.slice(5)); // Four funding replies and an inspection.
+ if (changed) assert.throws(() => stoppedHistory(profile, selected(commands), replies),
+  { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' });
+ assert.equal(count, changed ? 100 : 101, changed ? 'changed repeat entered' : 'exact repeat refused');
+ const admitted = commands.slice(0, count);
+ const result = stoppedHistory(profile, selected(admitted), replies);
+ assert.equal(result.stoppedCommand.position, changed ? 100 : 1);
+ assert.equal(result.stoppedCommand.repeat, !changed);
+ assert.equal(result.stoppedCommand.replyPresent, true);
+ const rows = JSON.parse(result.recordedHistoryText).requests;
+ assert.equal(rows.length, 100);
+ for (const [i, row] of rows.entries()) {
+  assert.equal(row.requestId, commands[i].input.requestId);
+  assert.ok(row.authorizationHeader === commands[i].input.authorizationHeader);
+ }
+ assert.deepEqual(JSON.parse(result.serviceSelectionText).requests, h.replies.slice(5, 105)
+  .map(({ result }) => ({ requestId: result.requestId, resultCode: result.resultCode })));
 }
 function stoppedBefore(next, spent, lastId) {
  assert.equal(next.spent, spent);
@@ -517,6 +563,18 @@ check('operator-repeat-after-100-debits-checks-the-reply-budget-before-history',
  assert.equal(short.reads + 1, exact.reads);
 });
 
+for (const repeatOperation of ['submitService', 'replayService']) {
+ check('operator-repeat-' + repeatOperation + '-matches-stopped-history-after-100-requests', async () => {
+  const options = { nonDp: true, repeatOperation };
+  const exact = await serviceBoundary({ ...options, checkRepeat: 'exact' });
+  assert.equal(exact.status, 'CLOSED');
+  assert.equal(exact.spent, 100);
+  const changed = await serviceBoundary({ ...options, checkRepeat: 'changed' });
+  stoppedBefore(changed, 100, 'service.99');
+  assert.equal(changed.reads + 1, exact.reads);
+ });
+}
+
 // Use the operator's actual session and recorded application. Count calls
 // above the application cache as well as reservations in the reference model.
 async function repeatService(mode) {
@@ -555,9 +613,14 @@ async function repeatService(mode) {
   assert.deepEqual([h.counts.funding, h.counts.grants, r.submissions, r.reserves, r.begins, r.completes],
    [1, 1, 1, 1, 1, 1]);
   assert.equal(h.model.getGrant(h.grant.grantId).consumedUnits, 1);
-  const lookup = ['repeat', 'fresh', 'changed-receipt', 'gap', 'wrong-header'].includes(mode);
+  const lookup = ['repeat', 'fresh', 'changed-receipt', 'gap'].includes(mode);
   assert.deepEqual(calls, lookup ? ['submit', 'history'] : ['submit']);
-  assert.equal(r.reads, lookup && mode !== 'wrong-header' ? 3 : 2);
+  assert.equal(r.reads, lookup ? 3 : 2);
+  if (mode === 'wrong-header' || mode === 'changed-input') {
+   assert.equal(owner.inspect().admittedOperations, 5);
+   assert.equal(outcome.outputOutcomeUnknown, false);
+   assert.equal(owner.retainedResult().writeCallbackCompleted, true);
+  }
   const expected = mode === 'void' ? 'SUBMISSION' : lookup && mode !== 'repeat' ? 'HISTORY_READ' : undefined;
   assert.equal(outcome.serviceUncertainty, expected);
   assert.equal(owner.inspect().serviceUncertainty, expected);
