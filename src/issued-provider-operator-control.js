@@ -189,11 +189,23 @@ export function createIssuedProviderOperatorControl(options){
   if (!result.ok) fail();
   return result.value;
  }
- let writtenBytes = 0;
+ let writtenBytes = 0, refused = false;
+ function fitsOutput(size) {
+  return size - 1 <= limits.maxLineBytes && writtenBytes + size <= limits.maxOutputBytes;
+ }
  async function write(command, result, budget = c.operationBudgetMs, ceiling = null) {
   const line = replyLine(command.id, command.operation, result);
   const size = Buffer.byteLength(line);
-  if (size - 1 > limits.maxLineBytes) fail();
+  if (!fitsOutput(size)) {
+   // STATUS only observes. Close replies follow owner shutdown and still
+   // require the final channel and owner checks. No write has started.
+   if (command.operation === 'STATUS' || command.operation === 'CLOSE' || command.operation === 'CLOSE_RECEIPTS') {
+    refused = true;
+    return;
+   }
+   // An operation that already ran may have committed a result.
+   fail();
+  }
   try {
    if (await requireCall(p.writeResult, [line], budget, false, ceiling) !== undefined) fail();
    writtenBytes += size;
@@ -256,7 +268,7 @@ export function createIssuedProviderOperatorControl(options){
   }A(THEN.value,stop(),[()=>{},()=>{hold();stopping.reject(new TypeError('ISSUED_PROVIDER_CONTROL_CLOSE_HELD'));}]);return stopping.promise;
  });
  const run=F(function run(){if(arguments.length!==0||running!==null||closed||held)fail();running=cap();phase='STARTING';
-  async function work(){let refused=false;
+  async function work(){
    try{const started=await requireCall(p.startProvider,[],c.operationBudgetMs),view=inspect(p.inspectProvider);
     if (closed) fail();
     if (started?.status === 'OFFER_MISMATCH') {
@@ -277,7 +289,7 @@ export function createIssuedProviderOperatorControl(options){
      // Refuse before opening an observer or entering the one-use activation.
      if (command.operation === 'ACTIVATE') {
       const { activationBytes } = measureIssuedProviderControlReplies(command.id);
-      if (activationBytes - 1 > limits.maxLineBytes || writtenBytes + activationBytes > limits.maxOutputBytes) {
+      if (!fitsOutput(activationBytes)) {
        refused = true; break;
       }
      }

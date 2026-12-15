@@ -389,27 +389,110 @@ check('provider-close-rechecks-late-execution-across-reply-and-channel-close', a
   }
 });
 
+async function runControlStream(commands, limits, overrides, observation) {
+  const input = new Readable({ read() {} });
+  let wire = '';
+  const output = new Writable({ write(bytes, encoding, done) { wire += bytes.toString('utf8'); done(); } });
+  const channel = createBuyerCommandLineChannel({ input, output, limits });
+  const { ports, s } = issuedProviderCliDataFixture();
+  const owner = createIssuedProviderOperatorControl({ mode: 'FRESH', limits, operationBudgetMs: 1000,
+    ...(observation ? { receiptObservation: observation } : {}),
+    ports: F({ ...ports, ...overrides, readCommand: channel.readCommand, writeResult: channel.writeResult,
+      inspectChannel: channel.inspect, closeChannel: channel.close }) });
+  const pending = owner.run();
+  input.push(commands.map(value => canonicalJson(value) + '\n').join(''));
+  input.push(null);
+  const outcome = await pending;
+  assert.deepEqual(s.trace.filter(step => step.endsWith('-close')), ['provider-close', 'aux-close']);
+  assert.deepEqual([outcome.channelClosedObserved, outcome.outputOutcomeUnknown], [true, false], JSON.stringify(outcome));
+  assert.equal(channel.inspect().outputBytes, Buffer.byteLength(wire));
+  return { wire, outcome };
+}
+
 async function runActivation(id, limits, prefix = []) {
   const command = { version: 1, id, operation: 'ACTIVATE', argument: {
     observerFileName: 'funding-observer-' + hash + '.sqlite', recordKey: 'sha256:' + hash } };
-  const input = new Readable({ read() {} });
-  let wire = '', calls = 0;
-  const output = new Writable({ write(bytes, encoding, done) { wire += bytes.toString('utf8'); done(); } });
-  const channel = createBuyerCommandLineChannel({ input, output, limits });
-  const { ports } = issuedProviderCliDataFixture();
-  const owner = createIssuedProviderOperatorControl({ mode: 'FRESH', limits, operationBudgetMs: 1000,
-    ports: F({ ...ports, readCommand: channel.readCommand, writeResult: channel.writeResult,
-      inspectChannel: channel.inspect, closeChannel: channel.close,
-      activateOriginalCommittedFunding: F(async () => { calls++; return late; }) }) });
-  const pending = owner.run();
-  input.push([...prefix, command].map(value => canonicalJson(value) + '\n').join(''));
-  input.push(null);
-  const outcome = await pending;
-  assert.equal(outcome.channelClosedObserved, true);
-  assert.equal(outcome.outputOutcomeUnknown, false);
-  assert.equal(channel.inspect().outputBytes, Buffer.byteLength(wire));
-  return { calls, wire, outcome };
+  let calls = 0;
+  const result = await runControlStream([...prefix, command], limits, {
+    activateOriginalCommittedFunding: F(async () => { calls++; return late; }),
+  });
+  return { ...result, calls };
 }
+
+check('provider-close-fits-the-actual-hundred-receipt-digest-after-status-replies', async () => {
+  const planned = plan(capture(await fixture()));
+  const activate = JSON.parse(planned.activationCommand), admitted = JSON.parse(planned.activationReply).result;
+  const statuses = Array.from({ length: 5 }, (_, i) => ({ version: 1, id: 's' + i, operation: 'STATUS', argument: null }));
+  const view = { phase: 'OPEN', held: false, released: false, activeOperations: 0 };
+  const before = startLine + planned.activationReply + statuses.map(c => reply(c.id, c.operation, view)).join('');
+  const codes = Array.from({ length: 100 }, (_, i) => 'sha256:' + sha256Hex({ index: i }));
+  for (const operation of ['CLOSE_RECEIPTS', 'CLOSE']) {
+    const end = { ...JSON.parse(planned.closeCommand), operation };
+    const final = reply(end.id, operation, operation === 'CLOSE' ? { status: 'CLOSED' }
+      : { status: 'CLOSED', executionCalls: 100, receiptCodesDigest: sha256Hex(codes) });
+    for (const short of [0, 1]) {
+      const measured = counter(resultCode => F({ resultCode }));
+      const limits = { maxCommands: 7, maxInputBytes: 4096, maxLineBytes: 1024,
+        maxOutputBytes: Buffer.byteLength(before + final) - short, closeWaitMs: 100 };
+      const { outcome, wire } = await runControlStream([activate, ...statuses, end], limits, {
+        activateOriginalCommittedFunding: F(async () => {
+          for (const code of codes) measured.service.execute(code);
+          return admitted;
+        }),
+      }, measured.observation);
+      assert.deepEqual([outcome.status, outcome.exitCode], short ? ['INPUT_REFUSED', 1] : ['CLOSED', 0]);
+      assert.equal(outcome.providerClosedObserved && outcome.auxiliaryClosedObserved, true);
+      assert.equal(wire, short ? before : before + final);
+      if (operation === 'CLOSE_RECEIPTS') assert.throws(() => measured.service.execute('late'));
+    }
+  }
+});
+
+check('provider-status-output-refusal-stops-before-the-next-operation', async () => {
+  const status = { version: 1, id: 's'.repeat(128), operation: 'STATUS', argument: null };
+  const next = { ...status, id: 'resume', operation: 'RESUME' };
+  const limits = { maxCommands: 2, maxInputBytes: 1024, maxLineBytes: 256, maxOutputBytes: 4096, closeWaitMs: 100 };
+  let resumed = 0;
+  const { outcome, wire } = await runControlStream([status, next], limits, {
+    resumeOriginalSettlement: F(async () => { resumed++; }),
+  });
+  assert.equal(outcome.status, 'INPUT_REFUSED');
+  assert.equal(wire, startLine);
+  assert.equal(resumed, 0);
+});
+
+check('provider-reply-budget-does-not-clear-uncertain-close-or-write-results', async () => {
+  const lost = await observeReceiptClose(counter(() => {}).observation, {
+    write: async s => { if (s.writes.length === 2) throw new Error('declared close reply loss'); },
+  });
+  assert.equal(lost.outcome.status, 'HELD');
+  assert.equal(lost.outcome.outputOutcomeUnknown, true);
+  assert.equal(lost.writes.length, 2);
+  const limits = { maxCommands: 1, maxInputBytes: 512, maxLineBytes: 256, maxOutputBytes: 256, closeWaitMs: 100 };
+  // RESUME has already entered the provider, even if its result cannot fit.
+  let resumed = 0;
+  const continued = await runControlStream([{ version: 1, id: 'resume', operation: 'RESUME', argument: null }], limits, {
+    resumeOriginalSettlement: F(async () => { resumed++; return F({ detail: 'x'.repeat(100) }); }),
+  });
+  assert.equal(continued.outcome.status, 'HELD');
+  assert.equal(continued.wire, startLine);
+  assert.equal(resumed, 1);
+  for (const stage of ['observation', 'channel', 'late']) {
+    const measured = counter(() => F({ resultCode: 'invalid' }));
+    if (stage === 'observation') measured.service.execute('invalid');
+    const { s, ports } = issuedProviderCliDataFixture({ input: [closeReceipts], closeChannel: async () => {
+      if (stage === 'channel') throw new Error('declared channel close loss');
+      if (stage === 'late') assert.throws(() => measured.service.execute('late'));
+    } });
+    const owner = createIssuedProviderOperatorControl({ mode: 'FRESH', limits, operationBudgetMs: 1000,
+      ports, receiptObservation: measured.observation });
+    const result = await owner.run();
+    assert.equal(result.status, 'HELD');
+    assert.equal(result.outputOutcomeUnknown, false);
+    assert.deepEqual(s.writes.map(frame => frame.operation), ['START']);
+    assert.equal(s.trace.filter(step => step === 'channel-close').length, 1);
+  }
+});
 
 check('provider-control-sizing-keeps-the-expired-receipt-contract-closed', () => {
   assert.deepEqual(captureIssuedExpiredFundingResult(late, lateIdentity), late);
