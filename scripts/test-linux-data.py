@@ -67,7 +67,7 @@ SUITES = {
     "provider": (58, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (83, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
-    "purchase-window": (23, "G1_BUYER_PURCHASE_WINDOW_DATA"),
+    "purchase-window": (30, "G1_BUYER_PURCHASE_WINDOW_DATA"),
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
@@ -127,9 +127,11 @@ REQUIRED = {
     "purchase-window": {
         "a coherent expired offer stops before credentials without proving a changed public offer",
         "the buyer uses each matched absolute expiry without renewing the original offer",
-        "expiry while reading the credential clears it before the key lease",
-        "expiry during key acquisition closes the known key and withholds the session",
-        "expiry during custody readback stops at the inner binding and keeps the claimed operation held",
+        *(f"{reason} {case}" for reason in ("expiry", "loss of the service window") for case in (
+            "while reading the credential clears it before the key lease",
+            "during key acquisition closes the known key and withholds the session",
+            "during custody readback stops at the inner binding and keeps the claimed operation held",
+        )),
         "clock rollback before expiry cannot reopen the same purchase through a second binding",
         "invalid clock readings retire only the selected profile without coercion or an override",
         "an unreliable service clock blocks new work across bindings without suppressing history",
@@ -141,6 +143,8 @@ REQUIRED = {
         *(f"{mode} {case}" for mode in ("DP", "non-DP") for case in (
             "refuses at expiry before recovery claim or spending, including after clock rollback",
             "retains an existing checkpoint at expiry but withholds the first funding post",
+            "refuses at loss of the service window before recovery claim or spending, including after clock rollback",
+            "retains an existing checkpoint at loss of the service window but withholds the first funding post",
             "admits the final millisecond and keeps exact recorded replay readable after expiry",
             "rechecks the purchase after a service miss and keeps recorded results readable",
             "retains an already admitted response when the purchase expires during execution",

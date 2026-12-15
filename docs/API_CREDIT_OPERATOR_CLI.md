@@ -460,6 +460,11 @@ or confirm delivery.
 
 ### Sending 100 requests in one operator session
 
+Allow more than 1,000 ms before the offer expires, plus time for funding,
+grant lookup, service calls and scheduling. The [fixed buyer](API_CREDIT_FIXED_PRODUCT_PROFILE.md#buyer-funding-deadline)
+refuses new funding with 1,000 ms or less remaining. Passing this check
+does not guarantee completion.
+
 The fixed buyer uses the [provider's limits](../src/service-credit-http.js)
 of 64 starts per 1,000 ms. It keeps the completion times of the last 64
 new dispatches. Before admitting another possible submission it waits

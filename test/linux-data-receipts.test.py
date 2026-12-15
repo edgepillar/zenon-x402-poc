@@ -285,12 +285,13 @@ class ReceiptTests(unittest.TestCase):
                     self.assertEqual(report["suites"]["recorded-result"], 110)
                     self.assertEqual(report["suites"]["expired-funding-history"], 28)
                     self.assertEqual(report["suites"]["response-provenance"], 100)
-                    self.assertEqual(report["suites"]["purchase-window"], 23)
+                    self.assertEqual(report["suites"]["purchase-window"], 30)
                     paths = [call.args[0][-1] for call in run.call_args_list]
                     self.assertEqual(paths.count("qualification/recorded-response-provenance.behavior.mjs"), 1)
                     self.assertEqual(paths.count("qualification/api-credit-recorded-result-inspection.behavior.mjs"), 1)
                     self.assertEqual(paths.count("qualification/api-credit-recorded-funding.behavior.mjs"), 1)
                     self.assertEqual(paths.count("qualification/expired-funding-history.behavior.mjs"), 1)
+                    self.assertEqual(paths.count("qualification/api-credit-linux-purchase-window.behavior.mjs"), 1)
                 self.assertEqual(run.call_count, len(results) + 1)
                 self.assertEqual(report["nativeExecutions"], 0)
 

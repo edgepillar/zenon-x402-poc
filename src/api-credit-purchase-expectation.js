@@ -4,6 +4,8 @@ import { decodeB64Json, encodeB64Json, validatePaymentRequiredForOfferSelection 
 import { createFixedZenonFundingPolicy } from './service-credit-zenon-fixed-funding-policy.js';
 import { captureZenonFundingResourceConfiguration } from './service-credit-zenon-funding-evidence.js';
 
+export const FIXED_API_CREDIT_REQUESTS = 100;
+
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,O=Object.hasOwn;
 function fail(){const e=new TypeError('API_CREDIT_PURCHASE_EXPECTATION');Object.defineProperty(e,'stack',{value:e.message});throw F(e);}
 function fields(value,names){
@@ -35,7 +37,7 @@ export function captureApiCreditPurchaseExpectation(json,paymentRequiredHeader,r
   const intent=expected.challenge.activationIntent;
   // A necessary bound for the fixed 100-call correctness scenario. This does
   // not authenticate a cost policy, ensure delivery or promise availability.
-  if(intent.totalUnits<100)fail();
+  if(intent.totalUnits<FIXED_API_CREDIT_REQUESTS)fail();
   return F({purchaseExpectationVersion:1,providerId:intent.providerId,serviceId:intent.serviceId,
    resourceId:intent.resourceId,offerId:intent.offerId,offerVersion:intent.offerVersion,
    costPolicyId:expected.offer.costPolicyId,fundingPolicyId:expected.offer.fundingPolicyId,
