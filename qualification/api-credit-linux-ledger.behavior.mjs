@@ -6,6 +6,7 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
+import { prepareApiCreditServiceRecoveryInputs as prepare } from '../src/api-credit-prepare-service-recovery.js';
 import { settlementFixture } from './api-credit-purchase-expectation.fixture.mjs';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract, hydrateServiceCreditExecutionContract, prepareServiceCreditExecution,
@@ -184,6 +185,7 @@ async function checkStoppedLookups(r, provider, execution) {
 // Drive the store's actual write path on declared memory ports. Start at
 // the empty row, before the offer or execution generation exists.
 async function freshLedger(loss) {
+  const serviceLoss = loss === 'after-service-commit';
   const { Store, configuration, useDatabase, storedEnvelope, encodings, hashes } =
     await import('./service-credit-ledger-memory.fixture.mjs');
   // Import the owner only after the store has been bound to memory ports.
@@ -224,7 +226,10 @@ async function freshLedger(loss) {
       physicalChecksumBytes: hashes.physicalChecksumBytes - byteStart,
       cumulativeBytes, recordEncodings, requestEncodings, resultHashes: hashes.resultHashes - initialResultHashes });
   }
-  const store = Store.openExisting({ ...configuration('linux-fresh', 646n), now: serviceStore.now,
+  const backend = serviceLoss
+    ? configuration('backend', 647n, JSON.parse(recoveryProfile).payerOptions.allowedRoot)
+    : configuration('linux-fresh', 646n);
+  const store = Store.openExisting({ ...backend, now: serviceStore.now,
     deriveCost: serviceStore.deriveCost, maxRequests: serviceStore.maxRequests,
     testHooks: {
       afterCommit({ operation, changed }) {
@@ -271,7 +276,7 @@ async function freshLedger(loss) {
     function lookup(original) {
       lookups++;
       const result = store.readOriginalFundingGrant(original);
-      if (loss) return result;
+      if (loss && !serviceLoss) return result;
       assert.equal(writes.length, 3);
       sample(0);
       return result;
@@ -295,7 +300,7 @@ async function freshLedger(loss) {
         return result.cachedResult.resultCode;
       }
       payer = await runIssuedLedgerSession({ fixture, input, ...bound, activate, lookup, dispatch, codes, loss });
-      if (loss) {
+      if (loss && !serviceLoss) {
         assert.equal(lookups, 1);
         assert.equal(calls, 0);
         assert.equal(codes.size, 0);
@@ -306,11 +311,13 @@ async function freshLedger(loss) {
         assert.equal(execution.executionState.executions.length, 0);
         return;
       }
-      const request = JSON.parse(bound.commands[104].input.originalRequestJson);
-      const replay = await runner.run({ request, selectedDurationMs });
-      assert.equal(replay.status, 'CACHED_SUCCESS');
-      assert.equal(replay.cachedResult.resultCode, codes.get(request.requestId));
-      assert.equal(replay.cachedResult.resultCode, payer.firstCode);
+      if (!serviceLoss) {
+        const request = JSON.parse(bound.commands[104].input.originalRequestJson);
+        const replay = await runner.run({ request, selectedDurationMs });
+        assert.equal(replay.status, 'CACHED_SUCCESS');
+        assert.equal(replay.cachedResult.resultCode, codes.get(request.requestId));
+        assert.equal(replay.cachedResult.resultCode, payer.firstCode);
+      }
       assert.equal(hashes.resultHashes - initialResultHashes, samples.at(-1).resultHashes);
       assert.equal(calls, 100);
     } finally { await runner.close(); }
@@ -343,6 +350,11 @@ async function freshLedger(loss) {
         - Buffer.byteLength('zenon-x402:service-credit-sqlite-physical-v2\0');
       assert.equal(point.physicalChecksumBytes,
         point.cumulativeBytes - samples[0].cumulativeBytes - removedBytes * point.physicalChecksums);
+    }
+    if (serviceLoss) {
+      assert.equal(lookups, 1);
+      assert.equal(trace[0][1], JSON.parse(input.recoveryProfile).backendOptions.databasePath);
+      return { input, payer, codes, row, backend, selectedDurationMs, expectedExecution, closed };
     }
     return { input, expectedExecution, codes, samples, payer, closed, before: canonicalJson(ledger), execution: canonicalJson(execution) };
   } finally { store.close(); }
@@ -460,6 +472,77 @@ check('buyer recovery rejects a different original, writer, trust root or query 
 check('grant recovery selection binds the original query before funding', async () => {
   const { checkRecoverySelection } = await import('./api-credit-issued-ledger-session.fixture.mjs');
   checkRecoverySelection(await createApiCreditLinuxProviderDataFixture());
+});
+function serviceFrames(input) {
+  const lines = text => text.trimEnd().split('\n').slice(4);
+  return [input.recoveryProfile, lines(input.commands), lines(input.runReplies)];
+}
+const frame = lines => lines.map(line => line + '\n').join('');
+function rejectsService(profile, commands, replies) {
+  assert.throws(() => prepare(profile, frame(commands), frame(replies)),
+    { name: 'TypeError', message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' });
+}
+
+check('service recovery binds the original profile to one or one hundred private requests', async () => {
+  const [profile, commands, replies] = serviceFrames((await createApiCreditLinuxProviderDataFixture()).input);
+  for (const n of [1, 100]) {
+    for (const m of [n - 1, n]) {
+      const pair = prepare(profile, frame(commands.slice(0, n)), frame(replies.slice(0, m)));
+      assert.ok(Object.isFrozen(pair));
+      assert.equal(JSON.stringify(pair), '{}');
+      assert.deepEqual({ ...pair }, {});
+      const history = JSON.parse(pair.recordedHistoryText);
+      const selected = JSON.parse(pair.serviceSelectionText);
+      assert.equal(selected.grantId, JSON.parse(profile).selection.selectedGrantId);
+      assert.equal(selected.requests.length, n);
+      assert.equal(history.requests.length, n);
+      for (let i = 0; i < n; i++) {
+        const { requestId, authorizationHeader } = JSON.parse(commands[i]).input;
+        assert.deepEqual(history.requests[i], { requestId, authorizationHeader });
+        assert.deepEqual(selected.requests[i], { requestId, resultCode: i < m ? JSON.parse(replies[i]).result.resultCode : null });
+      }
+    }
+  }
+});
+check('service recovery refuses foreign selectors and repeated originals even with fresh command IDs', async () => {
+  const [profile, commands, replies] = serviceFrames((await createApiCreditLinuxProviderDataFixture()).input);
+  const [one, two] = commands.map(JSON.parse);
+  const reject = item => rejectsService(profile, [commands[0], canonicalJson(item)], [replies[0]]);
+  reject({ ...one, id: two.id });
+  reject({ ...two, id: one.id });
+  for (const patch of [
+    { requestId: one.input.requestId }, { authorizationHeader: one.input.authorizationHeader },
+    { grantId: 'another.grant' }, { serviceResourceUrl: 'https://example.invalid/service-credit/v1/execute' },
+    { originalBodyBase64: 'eA==' },
+  ]) reject({ ...two, input: { ...two.input, ...patch } });
+  const other = JSON.parse(profile);
+  other.authorizationHeader = two.input.authorizationHeader;
+  rejectsService(canonicalJson(other), [commands[0]], []);
+  rejectsService(profile, [commands[1]], []);
+  const limited = JSON.parse(profile);
+  limited.backendOptions.limits.maxRequests = 1;
+  rejectsService(canonicalJson(limited), commands.slice(0, 2), [replies[0]]);
+});
+check('service recovery refuses torn frames, reply gaps, queued replays and extra output', async () => {
+  const [profile, commands, replies] = serviceFrames((await createApiCreditLinuxProviderDataFixture()).input);
+  const [one, two] = commands, [first, second] = replies;
+  for (const [issued, delivered] of [
+    [[], []], [[one, two], []], [[one, two], [second]], [[one, two], [second, first]],
+    [[one], [first, second]], [[one, two], [first, first]], [[one, two], [first, '']],
+    [[one, commands[100]], [first]], [[one, commands[101]], [first]],
+    [commands.slice(0, 101), replies.slice(0, 100)], [[one + ' '], []], [[one], [first + ' ']],
+  ]) rejectsService(profile, issued, delivered);
+  for (const args of [
+    [profile, one, ''], [profile, one + '\n', first], [profile + '\n', one + '\n', ''],
+    [profile, one + '\n', first + '\n', null],
+  ]) assert.throws(() => prepare(...args), /API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE/);
+});
+check('a lost final service response distinguishes a pending cut from callback quarantine', async () => {
+  const result = await freshLedger('after-service-commit');
+  const { recoverIssuedServiceLoss } = await import('./api-credit-service-loss.fixture.mjs');
+  const observed = await recoverIssuedServiceLoss(result);
+  assert.equal(observed.successfulExecutions, result.closed.executionCalls);
+  assert.equal(observed.receiptCodesDigest, result.closed.receiptCodesDigest);
 });
 check('lost funding reply finds the original grant without releasing the budget', () => freshLedger('after-grant'));
 check('lost funding reply with no grant cannot start another payment', () => freshLedger('before-grant'));

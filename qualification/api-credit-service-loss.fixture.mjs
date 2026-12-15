@@ -1,0 +1,169 @@
+// One issued exchange, retained across the writer/reader boundary on memory
+// ports. Proof acceptance is declared. No socket, disk, key or real payment.
+import assert from 'node:assert/strict';
+import { canonicalJson } from '../src/canonical.js';
+import { prepareApiCreditServiceRecoveryInputs as prepare } from '../src/api-credit-prepare-service-recovery.js';
+import { decodeApiCreditRecordedHistoryProfile } from '../src/api-credit-recovery-inspection-profile.js';
+import { compareApiCreditServiceHistory } from '../src/api-credit-compare-funding-history.js';
+import { createServiceCreditCustodiedBackendRecoveryCore } from '../src/service-credit-custodied-backend-recovery-core.js';
+import { runServiceCreditRecordedHistoryInspectionOwner } from '../src/service-credit-recovery-inspection-owner.js';
+import { createDurableServiceCreditExecutionOwner } from '../src/service-credit-durable-execution-owner.js';
+import { Store, useDatabase } from './service-credit-ledger-memory.fixture.mjs';
+import { files, payerRecoveryFixture } from './payer-recovery.fixture.mjs';
+import { captureApiCreditLedgerAcceptanceSelection, readApiCreditAcceptanceLedger } from './api-credit-linux-ledger-contract.mjs';
+import { providerLedgerPorts } from './api-credit-linux-ledger-probe.mjs';
+import { fundingComparisonFrames } from './compare-funding-history.cases.mjs';
+
+const F = Object.freeze;
+function forbidden() { assert.fail('unexpected dispatch, execution, clock or pricing'); }
+
+async function inspect(pair, payer, originals, backend) {
+  let reads = 0, checks = 0, closes = 0;
+  const ports = F({
+    openBackend: F(manifest => {
+      assert.equal(manifest.backendDatabasePath, backend.databasePath);
+      return Store.openExistingReadOnly({ databasePath: manifest.backendDatabasePath,
+        allowedRoot: manifest.allowedRoot, ...manifest.backendLimits, deriveCost: forbidden, now: forbidden });
+    }),
+    openPayer: F(async (manifest, store) => {
+      const local = payer.clients.openServiceCreditCustodiedSqlitePairedHistoryV6({
+        databasePath: manifest.payerDatabasePath, allowedRoot: manifest.allowedRoot,
+        fundingResourceUrl: manifest.fundingResourceUrl, custodyPolicy: manifest.custodyPolicy,
+        selectedGrantId: manifest.selectedGrantId, deadlineMs: manifest.deadlineMs, requestImpl: forbidden,
+      });
+      const reader = F({
+        readExactOriginal: F((envelope, expected) => {
+          const original = originals[reads++];
+          assert.equal(envelope.rawHeaders[1], original.authorizationHeader);
+          assert.deepEqual(expected, JSON.parse(original.originalRequestJson));
+          const { revision, request, execution } = store.getOriginalRequestExecutionSnapshot(expected);
+          assert.equal(revision, 303);
+          assert.equal(request.state, 'SUCCEEDED');
+          assert.equal(execution.terminalClassification, 'SUCCEEDED');
+          return F({ status: 'CACHED_SUCCESS', revision, originalRequest: request, execution,
+            cachedResult: request.cachedResult, executionAuthorized: false, paymentAuthorized: false,
+            signingAuthorized: false, deliveryStatus: 'NOT_ESTABLISHED' });
+        }),
+        close: F(() => {}),
+      });
+      return createServiceCreditCustodiedBackendRecoveryCore(local, reader, manifest.selectedGrantId,
+        'PAYER_OWNED_BACKEND_BORROWED', false, true, true, true);
+    }),
+    readFunding: F((store, grantId, paymentHash) => {
+      checks++;
+      return store.getStoppedFundingSnapshot(grantId, paymentHash);
+    }),
+    closeBackend: F(store => {
+      assert.equal(payer.trace.at(-1), 'close');
+      store.close();
+      closes++;
+    }),
+  });
+  const profiles = decodeApiCreditRecordedHistoryProfile(pair.recordedHistoryText);
+  const results = await runServiceCreditRecordedHistoryInspectionOwner({ profiles, ports, requireOpening: F(() => {}) });
+  assert.deepEqual([reads, checks, closes, results.length], [100, 100, 1, 100]);
+  return results;
+}
+
+export async function recoverIssuedServiceLoss({ input, payer, codes, row, backend, selectedDurationMs, expectedExecution }) {
+  const pair = prepare(input.recoveryProfile, payer.issued, payer.delivered);
+  const originals = payer.issued.trimEnd().split('\n').map(line => JSON.parse(line).input);
+  const selection = JSON.parse(pair.serviceSelectionText);
+  assert.equal(codes.size, 100);
+  assert.deepEqual(selection.requests, [...codes].map(([requestId, code], i) => ({
+    requestId, resultCode: i === 99 ? null : code,
+  })));
+  const { selection: config, cut } = payer;
+  const quarantined = files.get(config.databasePath);
+  const original = structuredClone(quarantined);
+  assert.equal(original.rows.original_custody_quarantines.length, 1);
+  const active = payer.clients.openServiceCreditCustodiedSqlitePairedHistoryV6({
+    ...JSON.parse(input.recoveryProfile).payerOptions, requestImpl: forbidden,
+  });
+  const { grantId, requestId } = originals.at(-1);
+  const held = active.readOriginalRecoveryState({ grantId, requestId });
+  assert.equal(held.uncertainty.custody, true);
+  assert.equal(held.responseObservation, null);
+  await assert.rejects(active.close(), /CHILD_OUTCOME_UNKNOWN/);
+  assert.equal(active.snapshot().close.outcome, 'CHILD_UNKNOWN');
+  assert.equal(active.snapshot().resource.phase, 'RELEASED');
+  assert.deepEqual(quarantined, original);
+
+  // A separate memory fixture starts from the earlier, unedited cut.
+  // Never clear a quarantine to obtain a successful inspection.
+  assert.equal(cut.rows.original_custody_quarantines?.length ?? 0, 0);
+  const before = structuredClone(cut);
+  const reopenedPayer = await payerRecoveryFixture(config, { initialize: false, withClients: true });
+  files.set(config.databasePath, cut);
+  const initial = row.envelope;
+  const { limits } = JSON.parse(input.recoveryProfile).backendOptions;
+  const trace = useDatabase({ row, reuse: true, busyTimeoutMs: limits.busyTimeoutMs });
+  const results = await inspect(pair, reopenedPayer, originals, backend);
+  assert.deepEqual(trace.filter(sql => !String(sql).startsWith('PRAGMA ')), [
+    ['open', backend.databasePath], ...Array(201).fill(['BEGIN', 'COMMIT']).flat(), 'close',
+  ]);
+  for (const [i, result] of results.entries()) {
+    const lost = i === 99;
+    assert.equal(result.requestId, originals[i].requestId);
+    assert.equal(result.cachedResult.resultCode, codes.get(result.requestId));
+    assert.equal(result.source, lost ? 'BACKEND_CACHE' : 'LOCAL_RESPONSE_AND_BACKEND_CACHE');
+    assert.equal(result.responseJson === null, lost);
+    assert.equal(result.status, 'CLIENT_RECONCILIATION_REQUIRED');
+    assert.equal(result.backendStatus, 'CACHED_SUCCESS');
+    assert.equal(result.localReconciliationRequired, true);
+    assert.equal(result.deliveryConfirmed, false);
+    assert.equal(result.authority, 'NONE');
+    assert.deepEqual([result.mayDispatchService, result.mayStartPayment, result.maySignPayment], [false, false, false]);
+  }
+
+  const store = Store.openExistingReadOnly({ ...backend, ...limits, deriveCost: forbidden, now: forbidden });
+  try {
+    const funding = await fundingComparisonFrames('BOUND', {
+      data: payer.data, payer: { options: payer.payerOptions, readSnapshot: F(profile => {
+        assert.equal(profile.databasePath, config.databasePath);
+        assert.equal(profile.fundingResourceUrl, config.resourceUrl);
+        return reopenedPayer.readFunding(config);
+      }) },
+      queryRead: async s => store.readOriginalFundingGrant(s.ready.query.originalFunding),
+    });
+    const compare = text => compareApiCreditServiceHistory(funding + text + '\n' + canonicalJson(results) + '\n');
+    const report = compare(pair.serviceSelectionText);
+    const wrong = structuredClone(selection);
+    wrong.requests[0].resultCode = codes.get(requestId);
+    assert.throws(() => compare(canonicalJson(wrong)), /FUNDING_HISTORY_COMPARISON_UNAVAILABLE/);
+    assert.equal(report.localStatus, 'BOUND');
+    const { serviceHistory: history, recordedGrant: grant } = report;
+    assert.deepEqual([history.cachedSuccesses, history.localResponses, history.cacheOnly], [100, 99, 1]);
+    assert.equal(history.consumptionComparison, 'EQUAL_COUNTS');
+    assert.ok(history.observations.slice(0, 99).every(entry => entry.receiptMatch === 'MATCHED'));
+    assert.equal(history.observations.at(-1).receiptMatch, 'NOT_SUPPLIED');
+    assert.deepEqual([grant.consumedUnits, grant.heldUnits, grant.availableUnits], [100, 0, 0]);
+    assert.equal(report.authority, 'NONE');
+    assert.equal(report.serviceDelivery, 'NOT_ESTABLISHED');
+  } finally { store.close(); }
+
+  // Exercise the provider's duplicate path independently. Inspection never
+  // authorizes a buyer retry and cannot write a local response.
+  const replayTrace = useDatabase({ row, reuse: true, readOnly: false, compoundWrites: true });
+  const reopened = Store.openExisting({ ...backend, deriveCost: forbidden, now: forbidden });
+  try {
+    const runner = createDurableServiceCreditExecutionOwner({ store: reopened, execute: forbidden,
+      deadlineRuntime: { monotonicNowNs: () => 0n, schedule: forbidden, cancel: forbidden } });
+    try {
+      const request = JSON.parse(originals.at(-1).originalRequestJson);
+      const replay = await runner.run({ request, selectedDurationMs });
+      assert.equal(replay.status, 'CACHED_SUCCESS');
+      assert.deepEqual(replay.cachedResult, results.at(-1).cachedResult);
+    } finally { await runner.close(); }
+  } finally { reopened.close(); }
+  assert.equal(replayTrace.includes('update'), false);
+  assert.equal(replayTrace.at(-1), 'close');
+  const token = captureApiCreditLedgerAcceptanceSelection(input);
+  useDatabase({ row, reuse: true, busyTimeoutMs: limits.busyTimeoutMs });
+  const reader = Store.openExistingReadOnly({ ...backend, ...limits, deriveCost: forbidden, now: forbidden });
+  const observed = readApiCreditAcceptanceLedger(token, providerLedgerPorts(reader, expectedExecution, () => {}));
+  assert.deepEqual(quarantined, original);
+  assert.equal(row.envelope, initial);
+  assert.deepEqual(files.get(config.databasePath), before);
+  return observed;
+}

@@ -41,7 +41,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Suite | Minimum passing cases |
 | --- | ---: |
 | Acceptance | 61 |
-| Ledger | 42 |
+| Ledger | 46 |
 | Recorded result inspection | 102 |
 | Paired payer and provider history | 79 |
 | [Expired funding history](EXPIRED_FUNDING_HISTORY.md) | 20 |
@@ -88,6 +88,32 @@ The command reads at most 64 KiB plus one overflow byte per receipt.
 A failure identifies the stage on standard error and withholds the final
 summary. Inspect the individual suite for details. A passing summary
 keeps native execution, authentication and product acceptance open.
+
+### Lost service response on memory ports
+
+The [issued session](../qualification/api-credit-issued-ledger-session.fixture.mjs)
+uses one funding submission and one grant. It feeds each next command
+only after matching the previous reply. After the provider commits the
+100th execution at revision 303, the buyer has received 99 replies.
+The [recovery check](../qualification/api-credit-service-loss.fixture.mjs)
+distinguishes two states of that same exchange.
+
+- Before callback settlement, the payer image contains the last intent
+  without a response. A fresh read-only pair over this image and the
+  provider's retained envelope finds 99 matched local results and one
+  cache-only receipt. It reports 100 consumed units, zero held and zero
+  available. All originals still require reconciliation. A separate exact
+  provider replay returns the same last receipt without an update or a
+  second execution.
+- When the callback rejects, the writer persists a grant quarantine and
+  the buyer session remains held. The paired payer reader observes the
+  quarantine and rejects close. The earlier image is independent. No
+  quarantine is removed or rewritten to make the read succeed.
+
+The [selection helper](API_CREDIT_RECORDED_SERVICE_RESULTS.md#inspect-several-originals-for-one-grant)
+uses only the issued originals and complete replies. The fixture declares
+proof acceptance, transport and storage in memory. Process loss, native
+reopen, delivery and live settlement remain untested by this case.
 
 ### Measure the encoded ledger on memory ports
 

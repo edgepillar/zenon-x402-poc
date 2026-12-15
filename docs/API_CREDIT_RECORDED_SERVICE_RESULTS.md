@@ -184,6 +184,34 @@ and the original `authorizationHeader`. The grant ID comes from the shared
 selection. Keep the existing proofs and checkpoint private. Supply no key,
 new proof, callback or payment command.
 
+When the first V1 profile and the buyer's private command stream are
+available, use [the offline helper](../src/api-credit-prepare-service-recovery.js)
+to select the original requests and independent receipt expectations.
+
+```js
+import { prepareApiCreditServiceRecoveryInputs } from './src/api-credit-prepare-service-recovery.js';
+
+const { recordedHistoryText, serviceSelectionText } =
+  prepareApiCreditServiceRecoveryInputs(firstProfileText, issuedLines, replyLines);
+```
+
+Pass the canonical first profile without LF. Supply 1 to 100 complete,
+LF-terminated `submitService` lines from one grant in their issued order.
+Supply the corresponding reply lines in the same order. The last reply
+may be absent. For one original without a reply, use an empty reply
+string. A torn line, gap, duplicate original, replay command or close
+command fails selection. Keep unissued commands out of this input.
+A planned command alone cannot establish that the buyer sent it.
+
+The private fields are non-enumerable. Append LF to `recordedHistoryText`
+for the inspection input above. Append LF to `serviceSelectionText` for
+the comparison frame immediately before the inspected results. A missing
+reply selects `resultCode: null` even if the provider later reports success.
+Preparation validates framing, identifiers and proof metadata. It does
+not authenticate proofs, open stores, recover missing bytes or authorize
+retries. Keep both outputs private. A quarantined reader can still refuse
+to return any results.
+
 The following shows the conversion from already retained V1 profiles.
 Check the shared fields before dropping them from later entries.
 

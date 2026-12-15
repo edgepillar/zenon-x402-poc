@@ -54,7 +54,7 @@ RECOVERY = {
 }
 SUITES = {
     "acceptance": (61, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
-    "ledger": (42, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
+    "ledger": (46, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (109, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (83, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (20, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
@@ -82,6 +82,10 @@ REQUIRED = {
         "buyer recovery binds both private frames to the prepare reply and independent commit",
         "buyer recovery rejects a different original, writer, trust root or query deadline",
         "grant recovery selection binds the original query before funding",
+        "service recovery binds the original profile to one or one hundred private requests",
+        "service recovery refuses foreign selectors and repeated originals even with fresh command IDs",
+        "service recovery refuses torn frames, reply gaps, queued replays and extra output",
+        "a lost final service response distinguishes a pending cut from callback quarantine",
         "lost funding reply finds the original grant without releasing the budget",
         "lost funding reply with no grant cannot start another payment",
         "ledger refuses a settlement for a different transaction after 100 successes",

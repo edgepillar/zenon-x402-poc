@@ -21,7 +21,7 @@ import { createBuyerApiCreditFundingCommandSession } from '../src/buyer-original
 import { createBuyerApiCreditCommandLineChannel } from '../src/buyer-command-line-channel.js';
 import { createServiceCreditCustodiedRequestOwnerV6 } from '../src/service-credit-custodied-request-owner.js';
 import { originalGrantQueryDataFixture } from './original-grant-query-cli.behavior.mjs';
-import { payerRecoveryFixture } from './payer-recovery.fixture.mjs';
+import { files, payerRecoveryFixture } from './payer-recovery.fixture.mjs';
 import { captureNonDpOriginalFundingSignerPreparation } from '../src/original-funding-signer-context-custody.js';
 import { prepareApiCreditBuyerRecoveryInputs } from '../src/api-credit-prepare-buyer-recovery.js';
 import { prepareApiCreditGrantRecoveryProfile } from '../src/api-credit-prepare-grant-recovery.js';
@@ -59,11 +59,12 @@ async function queryLedger(text, guard, lookup) {
 
 // Feed the next frame only after matching the previous complete reply.
 // Resolve deferred receipts by the planned request ID, never by output order.
-async function runExchange(client, limits, input, replies, codes, selectRecovery) {
+async function runExchange(client, limits, input, replies, codes, selectRecovery, serviceLoss) {
   const lines = input.commands.trimEnd().split('\n');
   assert.equal(lines.length, 106);
   assert.equal(replies.length, 105);
   const source = new PassThrough(), seen = new Set();
+  const delivered = [];
   let index = 0, first, mismatch;
   const sink = new Writable({ write(chunk, encoding, done) {
     try {
@@ -86,6 +87,7 @@ async function runExchange(client, limits, input, replies, codes, selectRecovery
       assert.ok(chunk.equals(Buffer.from(canonicalJson(expected) + '\n')), 'unexpected reply at frame ' + index);
       if (index === 0) selectRecovery(lines, JSON.parse(chunk).result.serializedCheckpoint);
       if (index === 4) first = JSON.parse(chunk).result;
+      if (serviceLoss && index >= 4) delivered.push(chunk.toString());
       source.write(lines[++index] + '\n');
     } catch (error) { mismatch = error; done(error); return; }
     done();
@@ -93,6 +95,19 @@ async function runExchange(client, limits, input, replies, codes, selectRecovery
   const channel = createBuyerApiCreditCommandLineChannel({ input: source, output: sink, limits });
   const session = createBuyerApiCreditFundingCommandSession({ client, channel, limits });
   source.write(lines[0] + '\n');
+  if (serviceLoss) {
+    await assert.rejects(session.run(), /run_unknown/);
+    if (mismatch) throw mismatch;
+    const state = session.inspect();
+    assert.equal(state.lifecycle, 'HELD');
+    assert.equal(state.serviceUncertainty, 'SUBMISSION');
+    assert.equal(state.fundingOutcomeUnknown, false);
+    assert.equal(state.commands, 104);
+    assert.equal(index, 103);
+    assert.equal(delivered.length, 99);
+    assert.equal(session.retainedResult().line, delivered.at(-1));
+    return { issued: lines.slice(4, index + 1).join('\n') + '\n', delivered: delivered.join('') };
+  }
   try { await session.run(); } catch (error) { throw mismatch ?? error; }
   const state = session.inspect();
   assert.equal(state.commands, 106);
@@ -324,14 +339,16 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
   const { run, packet, signerRecord } = fixture;
   const selection = run.configuration.storeOptions;
   const { resourceUrl: fundingResourceUrl, custodyPolicy } = selection;
-  const { create, writer, readFunding, readFundingAndHistory, trace } = await payerRecoveryFixture(selection, { initialize: false });
+  const serviceLoss = loss === 'after-service-commit';
+  const { create, writer, readFunding, readFundingAndHistory, trace, clients } =
+    await payerRecoveryFixture(selection, { initialize: false, withClients: serviceLoss });
   const empty = create(selection);
   try { assert.equal(empty.load(), null); } finally { empty.close(); }
 
   const { paymentId } = run.spending;
   const { policy } = captureOriginalFundingSpendingSqliteProfile(captureOriginalFundingSpendingFileProfile(run.spendingFile).storageProfile);
   let raw = null, retained = null, historyReads = 0, submissions = 0, queries = 0;
-  let funding, store, owner, lastRead, closed = false;
+  let funding, store, owner, lastRead, cut, closed = false;
   const backend = F({
     load(account) { assert.equal(account, policy.accountId); return raw; },
     compareAndSwap(account, prior, next) {
@@ -385,7 +402,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
       assert.deepEqual(expectedPins, packet.expectedPins);
       assert.equal(funding.fenceAttempt('PREPARED').status, 'ATTEMPT_FENCED');
       if (loss !== 'before-grant') assert.equal(activate().grantId, commands[3].input.selectedGrantId);
-      if (loss) {
+      if (loss && !serviceLoss) {
         const unknown = funding.finishAttempt('OUTCOME_UNKNOWN');
         assert.equal(unknown.ambiguityLatched, true);
         funding.close();
@@ -409,8 +426,18 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
     }),
     submitOriginal: F(async ({ grantId, requestId, originalRequestJson, originalBodyBase64, serviceResourceUrl }) => {
       const original = { grantId, requestId, originalRequestJson, originalBodyBase64, serviceResourceUrl };
-      await owner.submitOriginal(original, async data =>
-        JSON.stringify({ ok: true, resultCode: await dispatch(JSON.parse(data.originalRequestJson)) }));
+      await owner.submitOriginal(original, async data => {
+        const resultCode = await dispatch(JSON.parse(data.originalRequestJson));
+        if (serviceLoss && requestId === commands[103].input.requestId) {
+          // Save an independent image after provider commit, before the
+          // buyer callback can return a result or observe a failure.
+          assert.equal(codes.size, 100);
+          assert.equal(cut, undefined);
+          cut = structuredClone(files.get(selection.databasePath));
+          throw new Error('declared response loss after commit');
+        }
+        return JSON.stringify({ ok: true, resultCode });
+      });
     }),
     inspect: F(() => F({ held: false, lifecycle: closed ? 'CLOSED' : 'OPEN' })),
     close: F(async () => {
@@ -441,7 +468,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
         maxTotalMs: run.configuration.serviceOptions.deadlineMs }),
     }));
     const root = bindSdk105ApiCreditProductLifecycle(application, bootstrap.product);
-    if (loss) {
+    if (loss && !serviceLoss) {
       await interruptedExchange(root, bootstrap.limits, commands, replies, selectRecovery);
       assert.equal(closed, true);
       assert.equal(owner, undefined);
@@ -469,14 +496,31 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
       assert.equal(raw, before);
       return;
     }
-    const firstCode = await runExchange(root, bootstrap.limits, input, replies, codes, selectRecovery);
-    // One absence check and one readback per original, then one replay read.
-    assert.deepEqual([submissions, queries, historyReads], [1, 1, 201]);
+    const exchange = await runExchange(root, bootstrap.limits, input, replies, codes, selectRecovery, serviceLoss);
+    // A lost response has neither a readback nor the queued replay.
+    assert.deepEqual([submissions, queries, historyReads], [1, 1, serviceLoss ? 199 : 201]);
     const budget = JSON.parse(raw);
     assert.equal(budget.revision, 2);
     assert.equal(budget.reservations.length, 1);
     assert.equal(budget.reservations[0].paymentId, paymentId);
     assert.equal(budget.reservations[0].status, 'SPENT');
+    if (serviceLoss) {
+      const snapshot = owner.snapshot();
+      // The writer released the store but the submission remains unresolved.
+      assert.equal(closed, false);
+      assert.equal(trace.at(-1), 'close');
+      assert.equal(root.inspect().lifecycle, 'HELD');
+      assert.equal(snapshot.phase, 'SUBMISSION_OUTCOME_UNKNOWN');
+      assert.equal(snapshot.uncertainty.submission, true);
+      assert.equal(snapshot.uncertainty.undrained, false);
+      const { counts } = snapshot;
+      assert.deepEqual([counts.intentWrites, counts.quarantineWrites, counts.quarantineReadbackConfirmations], [100, 1, 1]);
+      assert.deepEqual([counts.dispatchCalls, counts.callbackCompletions, counts.responseWrites], [100, 99, 99]);
+      assert.equal(trace.filter(e => typeof e === 'string' && e.startsWith('insert ')).length, 299);
+      const data = { envelope: recovery.envelope, row: budget.reservations[0], raw: retained };
+      return { ...exchange, clients, cut, data, payerOptions: recovery.payerOptions, selection };
+    }
+    const firstCode = exchange;
     const recorded = product.inspect().recordedServiceResults;
     assert.deepEqual([recorded.submissionCallbacksEntered, recorded.recordedResults, recorded.replaysReturned], [100, 101, 1]);
     assert.equal(owner.snapshot().counts.dispatchCalls, 100);

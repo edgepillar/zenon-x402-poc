@@ -8,11 +8,11 @@ import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src
 
 const storeUrl = new URL('../src/service-credit-sqlite-store.js', import.meta.url).href;
 const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
-  export const files = new Map();
+  export const files = new Map(), roots = new Set(['/declared']);
   export const constants = {};
   export const realpathSync = path => path;
   export function lstatSync(path) {
-    const directory = path === '/declared';
+    const directory = roots.has(path);
     const inode = directory ? 1n : files.get(path);
     if (inode === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
     return {
@@ -107,17 +107,18 @@ try {
   hooks.deregister();
 }
 assert.equal(intercepted.size, 4, 'store must use the memory ports and counters');
-const { files } = await import(filePortUrl);
+const { files, roots } = await import(filePortUrl);
 const { databasePort } = await import(databasePortUrl);
 const deriveCost = () => 1;
 const ledgerState = new InMemoryServiceCreditModel({ deriveCost }).exportState();
 const table = 'service_credit_ledger';
 const schema = `CREATE TABLE ${table}(singleton INTEGER PRIMARY KEY CHECK(singleton = 1), envelope TEXT NOT NULL) STRICT`;
 
-function configuration(name, inode) {
-  const databasePath = `/declared/${name}.sqlite`;
+function configuration(name, inode, allowedRoot = '/declared') {
+  roots.add(allowedRoot);
+  const databasePath = `${allowedRoot}/${name}.sqlite`;
   files.set(databasePath, inode);
-  return { allowedRoot: '/declared', databasePath, deriveCost };
+  return { allowedRoot, databasePath, deriveCost };
 }
 
 function storedEnvelope(state, executionState, revision) {
@@ -131,14 +132,15 @@ function storedEnvelope(state, executionState, revision) {
 
 function useDatabase({
   failAt = [], onClose, readOnly = true, state = ledgerState, compoundWrites = false, executionState = null, revision = 0,
-  observe, onRead, missUpdate = false, row = {}, boundary = null,
+  observe, onRead, missUpdate = false, row = {}, boundary = null, busyTimeoutMs = 5000, reuse = false,
 } = {}) {
-  row.envelope = storedEnvelope(state, executionState, revision);
+  if (reuse) assert.equal(typeof row.envelope, 'string');
+  else row.envelope = storedEnvelope(state, executionState, revision);
   const selected = () => observe ? observe(row.envelope) : row.envelope;
   const trace = [];
   const rows = new Map([
     ['PRAGMA journal_mode', { journal_mode: 'delete' }],
-    ['PRAGMA busy_timeout', { timeout: 5000 }],
+    ['PRAGMA busy_timeout', { timeout: busyTimeoutMs }],
     ['PRAGMA synchronous', { synchronous: 2 }],
     ['PRAGMA foreign_keys', { foreign_keys: 1 }],
     ['PRAGMA trusted_schema', { trusted_schema: 0 }],
