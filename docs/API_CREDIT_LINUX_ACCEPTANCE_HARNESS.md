@@ -41,7 +41,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Suite | Minimum passing cases |
 | --- | ---: |
 | Acceptance | 65 |
-| Ledger | 57 |
+| Ledger | 59 |
 | Recorded result inspection | 109 |
 | Paired payer and provider history | 87 |
 | [Expired funding and buyer reconciliation](EXPIRED_FUNDING_HISTORY.md) | 28 |
@@ -794,6 +794,12 @@ cannot run. A separate reader finds either the original 100-unit grant
 or no grant, using the retained query and the same V6 checkpoint. In
 both cases the next day's spending journal refuses a different payment.
 A changed transport deadline in custody prevents even the provider read.
+
+Two further runs use the same stops with a declared SETTLED record
+and the [provider's local grant read](API_CREDIT_FUNDING_INSPECTION.md#compare-a-local-provider-grant-after-a-lost-funding-reply).
+Each brackets the single ledger lookup with two provider funding reads.
+There is no HTTP grant query or service admission. The buyer retains
+its unresolved reservation with or without a recorded grant.
 
 These cases inject the uncertain outcome at the funding client. They
 do not interrupt a connection, establish provider intake or test restart.

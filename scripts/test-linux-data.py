@@ -54,7 +54,7 @@ RECOVERY = {
 }
 SUITES = {
     "acceptance": (65, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
-    "ledger": (57, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
+    "ledger": (59, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (109, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (87, "RECORDED_FUNDING_MEMORY"),
     "expired-funding-history": (28, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
@@ -99,6 +99,8 @@ REQUIRED = {
         "service recovery matches the retained result after repeat-write interruption",
         "lost funding reply finds the original grant without releasing the budget",
         "lost funding reply with no grant cannot start another payment",
+        "lost funding reply matches a recorded provider grant without an HTTP lookup",
+        "lost funding reply with no local provider grant preserves the original reservation",
         "ledger refuses a settlement for a different transaction after 100 successes",
         "ledger refuses another authority even with a matching settlement and grant",
         "ledger requires the selected verifier and confirmation policy for the same settlement",
