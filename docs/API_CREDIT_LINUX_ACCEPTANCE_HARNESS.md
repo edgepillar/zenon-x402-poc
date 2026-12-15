@@ -378,7 +378,7 @@ needed for the offline checks.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 134 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
-| Service ledger, provider admission and execution recovery | 4 | 132 |
+| Service ledger, provider admission and execution recovery | 4 | 135 |
 | Demo, client and loopback source boundaries | 1 | 9 |
 | Issued funding POST bridge and isolated project inputs | 2 | 7 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
