@@ -3,6 +3,7 @@ import { types } from 'node:util';
 import { captureServiceCreditHttpExecuteOriginalInput } from './service-credit-http-execute-dispatch.js';
 import { createHash } from 'node:crypto';
 import { canonicalJson, sha256Hex } from './canonical.js';
+import { createApiCreditServicePacing } from './api-credit-service-pacing.js';
 import { snapshotOriginalServiceRequestCustodyKey, validateOriginalServiceRequestCustody,
  serializeOriginalServiceRequestCustody, snapshotOriginalServiceRequestCustodyPolicy, captureOriginalServiceDispatchIntent,
  serializeOriginalServiceDispatchIntent } from './service-credit-original-request-custody-contract.js';
@@ -183,6 +184,9 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
  // Accept an existing transport's first count once for the whole purchase.
  // Only a submission by this reader family can advance it after that.
  let serviceStarts = null;
+ // A second view can start where the first one stopped, even if neither
+ // has a command session. Share the window with the transport count.
+ const pacing = purchase === null ? null : createApiCreditServicePacing();
  function historyKey({ grantId, requestId }) {
   // Neither identifier can contain NUL.
   return grantId + '\0' + requestId;
@@ -344,6 +348,7 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
   rememberRefusal(input, out.promise);
   active = false;
   out.reject(error(code));
+  finishClose();
   return out.promise;
  }
  function service(input,replayOnly,counts){
@@ -369,6 +374,26 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
   active=true;const out=capability();
   try{
    if (refusal !== null) return refuseDispatch(input, out, refusal);
+   // Wait before borrowing history. A record may appear during the wait.
+   // Known records, explicit reads and exhausted budgets need no timer.
+   const mayStart = pacing && !replayOnly && !observedRows.has(historyKey(expected))
+       && serviceStarts < purchase.maxRequestStarts && dispatchBudget?.remaining !== 0;
+   const ready = mayStart ? pacing.beforeDispatch() : true;
+   if (typeof ready === 'boolean') {
+    readOrSubmit(input, selected, expected, replayOnly, counts, out, ready);
+   } else {
+    observe(ready, admitted => {
+     try {
+      if (closed) { refuseDispatch(input, out, 'SERVICE_WINDOW_CLOSED'); return; }
+      liveService();
+      readOrSubmit(input, selected, expected, replayOnly, counts, out, admitted);
+     } catch { finishFailure(out); }
+    }, () => finishFailure(out));
+   }
+  }catch{finishFailure(out);}
+  return out.promise;
+ }
+ function readOrSubmit(input, selected, expected, replayOnly, counts, out, admitted) {
    const prior=lookup(expected);if(closed||held)fail();
    // A history lookup cannot start a service request, even on a miss.
    liveService();
@@ -386,6 +411,7 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
      // A hit needs no transport. On a miss, stop before V6 can retain
      // a new original or write an intent that cannot reach the wire.
      if (serviceStarts === purchase.maxRequestStarts) return refuseDispatch(input, out, 'SERVICE_STARTS_EXHAUSTED');
+     if (admitted !== true) return refuseDispatch(input, out, 'SERVICE_WINDOW_CLOSED');
      const open = purchase.serviceWindowOpen();
      if (typeof open !== 'boolean' || closed || held || !invariant()) fail();
      if (!open) return refuseDispatch(input, out, 'SERVICE_WINDOW_CLOSED');
@@ -407,12 +433,12 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
       liveService(expectedStarts);
       const observed=lookup(expected);if(typeof observed!=='string'||closed||held)fail();
       liveService(expectedStarts);
-      finishResult(out,result(expected,observed,false),counts);
+      const confirmed = result(expected,observed,false);
+      pacing?.completed();
+      finishResult(out,confirmed,counts);
      }catch{finishFailure(out);}
     },()=>finishFailure(out));
    }
-  }catch{finishFailure(out);}finally{selected=null;}
-  return out.promise;
  }
  function inspectResults(counts){
   if(!invariant())fail('INPUT');const view=borrow(methods.inspect,app,[]),copy={};
@@ -437,6 +463,7 @@ function recordedReaders(configuration, issuedReceipts, purchase = null) {
  const close=F(function close(){
   if(arguments.length!==0)return NP.reject(error('INPUT'));if(closing!==null)return closing.promise;
   closing=capability();closed=true;
+  pacing?.stop();
   requestBaseClose();finishClose();return closing.promise;
  });
  return F(function openReader() {

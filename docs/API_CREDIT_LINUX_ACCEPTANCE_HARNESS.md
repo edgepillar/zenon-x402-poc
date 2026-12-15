@@ -51,7 +51,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Provider | 58 |
 | Service negatives | 36 |
 | Buyer command channel | 83 |
-| Buyer purchase expiry | 30 |
+| Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal | 29 |
 | Simulated exchange | 109 |
 
@@ -62,6 +62,9 @@ credential acquisition, checkpoint retention and custody readback. Both DP and n
 cases check that expiry stops new funding and fresh service dispatches
 while preserving recorded replay. The non-DP command cases distinguish
 expiry before request 65 from an interruption after its execution starts.
+Direct calls alternate between two readers and open a third for request
+65. The controls check that waiting preserves the selected input and
+that a newly visible result is read without another dispatch.
 
 A zero exit and a matching receipt are required for every suite. Each
 JavaScript receipt must contain distinct passing cases, including named
