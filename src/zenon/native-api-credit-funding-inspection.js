@@ -10,12 +10,14 @@ export async function inspectNativeApiCreditFundingOriginal(profile, requireOpen
     requireOpening(); const captured = consumeApiCreditFundingInspectionProfile(profile);
     requireOpening();
     const store = await import('../service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
-    const held = profile.fundingInspectionVersion === 2;
+    const batch = profile.fundingInspectionVersion === 3;
+    const held = batch || profile.fundingInspectionVersion === 2;
     const inspect = held ? runApiCreditQuarantinedRequestInspection : runApiCreditFundingSnapshotInspection;
     const readSnapshot = F(c => {
       const options = { databasePath: c.databasePath, allowedRoot: c.allowedRoot, resourceUrl: c.fundingResourceUrl, custodyPolicy: c.custodyPolicy };
       if (!held) return store.readZenonFundingPayerFundingSnapshotV6(options);
       const { grantId, requestId } = c.original;
+      if (batch) return store.readZenonFundingPayerQuarantinedHistoryV6(options, { grantId, requestId });
       return store.readZenonFundingPayerQuarantinedRequestV6(options, { grantId, requestId });
     });
     return inspect(F({ profile: captured, readSnapshot, requireOpening }));

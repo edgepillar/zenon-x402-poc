@@ -3,7 +3,8 @@ import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
 import { createHash } from 'node:crypto';
 import { decodeApiCreditPayerInspectionProfile } from './api-credit-funding-inspection-profile.js';
-import { captureApiCreditFundingInspectionOutput, captureApiCreditQuarantinedRequestOutput } from './api-credit-funding-inspection-owner.js';
+import { captureApiCreditFundingInspectionOutput, captureApiCreditQuarantinedRequestOutput,
+  captureApiCreditQuarantinedHistoryOutput } from './api-credit-funding-inspection-owner.js';
 import { decodeApiCreditOriginalGrantQueryProfile } from './api-credit-original-grant-query-profile.js';
 import { captureApiCreditOriginalGrantQueryOutput } from './api-credit-original-grant-query-owner.js';
 import { canonicalJson } from './canonical.js';
@@ -240,14 +241,18 @@ function createCoordinator(configuration, mode) {
     await stage(g => p.readProfile(g)); const text = frame.value; frame.value = null;
     frame.prepared = decodeProfile(text); guard(); frame.stage = 'INSPECTION';
     await stage(g => { frame.inspectionEntered = true; return p.inspectOriginal(frame.prepared, g); });
-    const held = funding && frame.prepared.fundingInspectionVersion === 2;
+    const batch = funding && frame.prepared.fundingInspectionVersion === 3;
+    const held = batch || (funding && frame.prepared.fundingInspectionVersion === 2);
     const heldResult = recorded && frame.prepared.recoveryInspectionVersion === 2;
     let result;
-    if (held) result = captureApiCreditQuarantinedRequestOutput(frame.value);
+    if (batch) result = captureApiCreditQuarantinedHistoryOutput(frame.value);
+    else if (held) result = captureApiCreditQuarantinedRequestOutput(frame.value);
     else if (heldResult) result = captureApiCreditQuarantinedResultOutput(frame.value);
     else result = history ? captureOutput(frame.value, frame.prepared.requestKeys) : captureOutput(frame.value);
     frame.value = null;
     if ((held || heldResult) && result.selectionDigest !== frame.prepared.selectionDigest) fail();
+    if (batch && (result.heldRequestCount !== frame.prepared.heldRequestCount
+        || result.heldHistoryDigest !== frame.prepared.heldHistoryDigest)) fail();
     if (grantQuery && ['fundingResourceUrl', 'paymentHash', 'requestId', 'checkpointDigest', 'queryDigest'].some(k => result[k] !== frame.prepared[k])) fail();
     if (funding && !held && (result.fundingResourceUrl !== frame.prepared.fundingResourceUrl || result.paymentHash !== frame.prepared.paymentHash
       || result.recordPresent && createHash('sha256').update(result.serializedCheckpoint).digest('hex') !== frame.prepared.checkpointDigest)) fail();

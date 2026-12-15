@@ -69,16 +69,24 @@ function decode(text, allowQuarantine) {
   if (typeof text !== 'string' || Buffer.byteLength(text) > 65536 || Buffer.from(text).toString('utf8') !== text) fail();
   let raw; try { raw = JSON.parse(text); freezeJson(raw); } catch { fail(); }
   if (canonicalJson(raw) !== text) fail();
-  const held = allowQuarantine && raw?.fundingInspectionVersion === 2;
+  const batch = allowQuarantine && raw?.fundingInspectionVersion === 3;
+  const held = batch || (allowQuarantine && raw?.fundingInspectionVersion === 2);
   const names = ['fundingInspectionVersion', 'originalPayment', 'payerOptions'];
-  const c = fields(raw, held ? [...names, 'originalRequestJson'] : names);
-  if (c.fundingInspectionVersion !== (held ? 2 : 1)) fail();
+  if (held) names.push('originalRequestJson');
+  if (batch) names.push('heldRequestCount', 'heldHistoryDigest');
+  const c = fields(raw, names);
+  if (!held && c.fundingInspectionVersion !== 1) fail();
   const { original, checkpoint, accepted: { network } } = captureApiCreditFundingOriginal(c.originalPayment);
   const p = fields(c.payerOptions, ['databasePath', 'allowedRoot', 'custodyPolicy']);
   const root = path(p.allowedRoot), databasePath = path(p.databasePath), inside = relative(root, databasePath);
   if (dirname(databasePath) !== root || inside === '' || inside === '..' || inside.startsWith('../') || isAbsolute(inside)) fail();
   const custodyPolicy = snapshotOriginalServiceRequestCustodyPolicy(p.custodyPolicy, original.resourceUrl);
+  if (batch && (!Number.isSafeInteger(c.heldRequestCount) || c.heldRequestCount < 1
+      || c.heldRequestCount > Math.min(100, custodyPolicy.maxRequests)
+      || typeof c.heldHistoryDigest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(c.heldHistoryDigest))) fail();
+  const history = batch ? { heldRequestCount: c.heldRequestCount, heldHistoryDigest: c.heldHistoryDigest } : {};
   const selection = held ? {
+    ...history,
     selectionDigest: createHash('sha256').update(text).digest('hex'),
     original: captureOriginalServiceRequestCustody({
       originalRequestJson: c.originalRequestJson, originalBodyBase64: '', serviceResourceUrl: custodyPolicy.serviceResourceUrl,
@@ -90,7 +98,7 @@ function decode(text, allowQuarantine) {
   const state = { captured, used: false, released: false };
   const release = F(function release() { if (arguments.length !== 0) fail(); state.released = true; state.captured = null; });
   const checkpointDigest = createHash('sha256').update(captured.serializedCheckpoint).digest('hex');
-  const out = held ? F({ fundingInspectionVersion: 2, selectionDigest: selection.selectionDigest, release })
+  const out = held ? F({ fundingInspectionVersion: c.fundingInspectionVersion, ...history, selectionDigest: selection.selectionDigest, release })
     : F({ fundingInspectionVersion: 1, fundingResourceUrl: captured.fundingResourceUrl, paymentHash: captured.paymentHash, checkpointDigest, release });
   PROFILES.set(out, state); return out;
 }

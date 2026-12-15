@@ -471,6 +471,41 @@ was inspected through the held path. The comparison cannot authenticate
 the supplied streams, recheck the earlier 99 records or confirm delivery.
 It leaves the spending reservation unchanged and grants no retry authority.
 
+## Version 3. Match all payer originals under quarantine
+
+When the stopped payer holds the complete grant history, select the batch
+before either inspection. This requires one to 100 distinct originals, a
+reply for every earlier command and a single unanswered final submission.
+
+```js
+import { prepareApiCreditQuarantinedBatchHistory } from '../src/api-credit-prepare-service-recovery.js';
+
+const { fundingInspectionText, recordedResultText, quarantinedSelectionText } =
+  prepareApiCreditQuarantinedBatchHistory(firstProfileText, issuedLines, replyLines);
+```
+
+Use the same seven lines above or the local provider comparison below.
+Keep the V3 payer output and V2 private selection together. The provider
+result stays at V2. A mixed pair fails. Keep all three inputs private.
+
+The payer reader validates the complete store in one read transaction.
+For the selected grant it binds each original request's exact JSON bytes
+by SHA-256 to the request ID and observed result code. Only the selected
+final intent can have a null code. A second missing response, an extra
+original in the grant or a changed earlier response prevents a match.
+The payer output carries a count and digest. It omits individual records.
+
+The digest sorts by request ID because the rows do not establish issue
+order. The private selection retains the buyer order for the independent
+FRESH close comparison. Exact replays consume no additional row.
+For 100 originals, a matching summary adds `payerHistory: "MATCHED"`
+and `payerResponsesMatched: 99` under `quarantinedServiceHistory`.
+The last receipt still comes from the provider cache. Separate observations
+cannot establish an atomic snapshot across stores or confirm delivery.
+The grant remains quarantined with no new payment or dispatch authority.
+The reader and comparisons have memory-port coverage. Native reopening
+and physical close remain unverified.
+
 ## Compare stopped receipts using a local provider read
 
 The grant observed at handoff predates service debits. If the HTTP endpoint
@@ -491,7 +526,7 @@ eight private canonical JSON lines, each terminated by LF, in this order.
 | Line | Complete batch | Unanswered final request under quarantine |
 | --- | --- | --- |
 | 1 | Retained V3 grant query profile | Same |
-| 2 | V1 BOUND payer inspection output | V2 payer inspection for the unanswered request |
+| 2 | V1 BOUND payer inspection output | V2 for the unanswered request or V3 for all originals |
 | 3 | Original post-run `READ_ORIGINAL_GRANT` command | Same |
 | 4 | Its matching V1 grant-only RETURNED reply | Same |
 | 5 | Stopped buyer selection | Unchanged `quarantinedSelectionText` |

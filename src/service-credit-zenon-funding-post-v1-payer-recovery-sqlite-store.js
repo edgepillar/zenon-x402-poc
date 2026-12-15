@@ -506,6 +506,14 @@ function validateCustodyRows(database, config, current, {
   for (const row of rows) {
     if (!include('O', row)) continue;
     const original = custodyRecordFromRow(row, current, config, parse);
+    if (selection?.history && original.grantId === selection.key.grantId) {
+      if (selection.history.size >= 100) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT');
+      selection.history.set(original.requestId, {
+        requestId: original.requestId,
+        requestDigest: createHash('sha256').update(original.originalRequestJson).digest('hex'),
+        resultCode: null,
+      });
+    }
     validated('O', original);
     visitRequest(original);
     if (links !== null) {
@@ -640,6 +648,11 @@ function validateResponseObservations(database, config, current, policy, {
     if (!include('R', row)) continue;
     const observed = responseObservationForRow(row, database, config, current, captureServiceHistory, links);
     validated('R', observed);
+    if (selection?.history && observed.grantId === selection.key.grantId) {
+      // responseObservationForRow has checked the original and its dispatch
+      // intent and consumed the unique link for this pair.
+      selection.history.get(observed.requestId).resultCode = observed.resultCode;
+    }
     if (captureServiceHistory) history.push(observed);
     else if (selection !== null && selection.key.grantId === observed.grantId
         && selection.key.requestId === observed.requestId) selection.response = observed;
@@ -2662,9 +2675,10 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
       });
       requireV6ReadIdentity(config, identity, journal);
       database.exec('PRAGMA trusted_schema = OFF');
-      // Retain one link during the full scan, including all other grants.
+      // Retain the selected link and optionally its grant's receipt digests.
       // Never use the selected-only fast path for an initial observation.
       const selection = heldKey === null ? null : custodySelection(heldKey);
+      if (inspection === 'QUARANTINED_HISTORY') selection.history = new Map();
       const observation = runV6ReadTransaction(database, () => validateDatabase(database, config, {
         selection,
         captureServiceHistory: inspection === 'SERVICE_HISTORY',
@@ -2675,10 +2689,20 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
         closeReadOnlyV6Database(config, database);
         database = null;
         requireV6ReadIdentity(config, identity, journal);
-        if (inspection === 'QUARANTINED_REQUEST' && (observation.current?.status !== 'BOUND'
+        if (selection !== null && (observation.current?.status !== 'BOUND'
             || observation.serializedCheckpoint === null || selection?.original == null
             || selection.intent === null || selection.quarantine === null || selection.response !== null)) {
           fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT');
+        }
+        let history;
+        if (selection?.history) {
+          const requests = [...selection.history.values()].sort((a, b) =>
+            a.requestId < b.requestId ? -1 : a.requestId > b.requestId ? 1 : 0);
+          if (requests.some(row => (row.resultCode === null) !== (row.requestId === selection.key.requestId))) {
+            fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_INPUT');
+          }
+          history = { heldRequestCount: requests.length,
+            heldHistoryDigest: digest('zenon-x402:v6-quarantined-history-v1', { grantId: selection.key.grantId, requests }) };
         }
         releaseStorePath(config.databasePath, identity);
         if (inspection === 'SERVICE_HISTORY') return observation;
@@ -2692,6 +2716,7 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
             originalRequestJson: selection.original.originalRequestJson,
             custodyChecksum: selection.original.checksum, custodyStatus: selection.quarantine.status,
             dispatchIntentPresent: true, localResponsePresent: false,
+            ...history,
           }),
         });
       }
@@ -2825,6 +2850,13 @@ export function readZenonFundingPayerFundingSnapshotV6(options) {
 export function readZenonFundingPayerQuarantinedRequestV6(options, key) {
   if (arguments.length !== 2) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_CONFIGURATION');
   return openStore(options, false, true, true, true, true, true, null, 'QUARANTINED_REQUEST', CUSTODY_KEY(key));
+}
+
+/** Also bind every original and completed response in the selected grant.
+ * Only the selected intent may be missing a response. Never return the prefix. */
+export function readZenonFundingPayerQuarantinedHistoryV6(options, key) {
+  if (arguments.length !== 2) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_CONFIGURATION');
+  return openStore(options, false, true, true, true, true, true, null, 'QUARANTINED_HISTORY', CUSTODY_KEY(key));
 }
 
 /** Observe the original checkpoint and all completed service records together. */

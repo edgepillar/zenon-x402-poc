@@ -1,6 +1,7 @@
 // One issued exchange, retained across the writer/reader boundary on memory
 // ports. Proof acceptance is declared. No socket, disk, key or real payment.
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { consumeApiCreditFundingInspectionProfile as consume, decodeApiCreditFundingInspectionProfile as fundingOnly,
   decodeApiCreditPayerInspectionProfile as decode } from '../src/api-credit-funding-inspection-profile.js';
@@ -13,6 +14,7 @@ import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStopp
   prepareApiCreditInterruptedServiceRecoveryInputs as prepareInterrupted,
   prepareApiCreditRefusedServiceRecoveryInputs as prepareRefused,
   prepareApiCreditQuarantinedIssuedHistory as prepareHeldHistory,
+  prepareApiCreditQuarantinedBatchHistory as prepareBatch,
   prepareApiCreditQuarantinedRequestInspection as quarantine,
   prepareApiCreditQuarantinedResultInspection as prepareHeldResult } from '../src/api-credit-prepare-service-recovery.js';
 import { decodeApiCreditRecordedHistoryProfile, decodeApiCreditRecordedResultProfile as resultProfile,
@@ -143,6 +145,29 @@ async function requireQuarantine(input, payer, originals, quarantined, original)
   assert.equal(cut.rows.original_custody_quarantines?.length ?? 0, 0);
 }
 
+async function verifyPayerOutput(text, readSnapshot, trace, observation, changes) {
+  for (const change of [null, ...changes]) {
+    let closed = false;
+    const lines = [];
+    const ports = F({
+      readProfile: F(async () => text),
+      inspectOriginal: F(async (profile, requireOpening) => {
+        try {
+          const value = inspectHeld(F({ profile: consume(profile), readSnapshot, requireOpening }));
+          return change === null ? value : F({ ...value, ...change });
+        } finally { profile.release(); }
+      }),
+      writeResult: F(async line => { assert.equal(trace.at(-1), 'close'); lines.push(line); }),
+      close: F(async () => { closed = true; }),
+      inspect: F(() => F({ lifecycle: closed ? 'CLOSED' : 'OPEN', held: false, reading: false, writing: false })),
+      clock: F(() => 0n), armTimer: F(() => ({})), cancelTimer: F(() => {}),
+    });
+    const result = await coordinate({ arguments: { mode: 'FUNDING_INSPECT', fundingInspectionFd: 3, outputFd: 6, bootstrapMs: 1000 }, ports });
+    assert.equal(result.status, change === null ? 'CLOSED' : 'CLOSE_UNKNOWN');
+    assert.deepEqual(lines, change === null ? [canonicalJson(observation) + '\n'] : []);
+  }
+}
+
 // Reopen the later image, after the loss callback persisted the grant hold.
 // No provider, command, credential or receipt port is available here.
 export async function inspectQuarantinedOriginal(payer, firstProfile) {
@@ -216,26 +241,8 @@ export async function inspectQuarantinedOriginal(payer, firstProfile) {
   assert.throws(() => readQuarantined(config, key), /CORRUPT/);
   files.set(config.databasePath, image);
 
-  for (const change of [null, { selectionDigest: '0'.repeat(64) }, { mayDispatchService: true }, { apiCreditFundingInspectionVersion: 1 }]) {
-    let closed = false;
-    const lines = [];
-    const ports = F({
-      readProfile: F(async () => text),
-      inspectOriginal: F(async (profile, requireOpening) => {
-        try {
-          const value = inspectHeld(F({ profile: consume(profile), readSnapshot, requireOpening }));
-          return change === null ? value : F({ ...value, ...change });
-        } finally { profile.release(); }
-      }),
-      writeResult: F(async line => { assert.equal(trace.at(-1), 'close'); lines.push(line); }),
-      close: F(async () => { closed = true; }),
-      inspect: F(() => F({ lifecycle: closed ? 'CLOSED' : 'OPEN', held: false, reading: false, writing: false })),
-      clock: F(() => 0n), armTimer: F(() => ({})), cancelTimer: F(() => {}),
-    });
-    const result = await coordinate({ arguments: { mode: 'FUNDING_INSPECT', fundingInspectionFd: 3, outputFd: 6, bootstrapMs: 1000 }, ports });
-    assert.equal(result.status, change === null ? 'CLOSED' : 'CLOSE_UNKNOWN');
-    assert.deepEqual(lines, change === null ? [canonicalJson(observation) + '\n'] : []);
-  }
+  await verifyPayerOutput(text, readSnapshot, trace, observation,
+    [{ selectionDigest: '0'.repeat(64) }, { mayDispatchService: true }, { apiCreditFundingInspectionVersion: 1 }]);
   controls.close = () => { throw Error('declared close failure'); };
   assert.throws(() => local(frame), /API_CREDIT_OWNER_HELD/);
   const attempts = trace.length;
@@ -249,7 +256,7 @@ export async function inspectQuarantinedOriginal(payer, firstProfile) {
 export async function inspectHeldProviderReceipt({ payer, input, row, backend, codes, closeFrames }, { injectCoordinatorFaults = true } = {}) {
   const { selection: config, issued, delivered } = payer;
   const image = files.get(config.databasePath), before = structuredClone(image), initial = row.envelope;
-  const { readOnly, readQuarantined, trace } = await payerRecoveryFixture(config, { initialize: false });
+  const { readOnly, readQuarantined, store: payerStore, trace } = await payerRecoveryFixture(config, { initialize: false });
   files.set(config.databasePath, image);
   const question = prepareHeldResult(input.recoveryProfile, issued, delivered);
   assert.equal(JSON.stringify(question), '{}');
@@ -349,6 +356,8 @@ export async function inspectHeldProviderReceipt({ payer, input, row, backend, c
   const { providerRead, ...held } = compareApiCreditProviderQuarantinedIssuedHistory(local);
   assert.equal(providerRead.operation, 'READ_ORIGINAL_GRANT');
   assert.deepEqual(held, compareHeld(history));
+  await verifyHeldBatch({ payer, profile: input.recoveryProfile, text, history, local, held, trace, payerStore, image,
+    injectCoordinatorFaults });
   assert.throws(() => compareApiCreditProviderIssuedHistory(local));
   assert.throws(() => compareApiCreditProviderQuarantinedIssuedHistory(history));
   const changed = local.trimEnd().split('\n').map(JSON.parse);
@@ -428,6 +437,74 @@ export async function inspectHeldProviderReceipt({ payer, input, row, backend, c
   assert.equal(service.includes('update'), false);
   assert.equal(row.envelope, initial);
   assert.deepEqual(image, before);
+}
+
+async function verifyHeldBatch({ payer, profile, text, history, local, held, trace, payerStore, image, injectCoordinatorFaults }) {
+  const { selection: config, issued, delivered } = payer;
+  const batch = prepareBatch(profile, issued, delivered);
+  assert.equal(JSON.stringify(batch), '{}');
+  assert.equal(batch.recordedResultText, text);
+  assert.throws(() => fundingOnly(batch.fundingInspectionText));
+  const readSnapshot = F(p => payerStore.readZenonFundingPayerQuarantinedHistoryV6(config,
+    { grantId: p.original.grantId, requestId: p.original.requestId }));
+  const inspect = (token, requireOpening = F(() => {})) => {
+    try { return inspectHeld(F({ profile: consume(token), readSnapshot, requireOpening })); }
+    finally { token.release(); }
+  };
+  const start = trace.length;
+  const output = inspect(decode(batch.fundingInspectionText));
+  assert.deepEqual(trace.slice(start).filter(Array.isArray), [['open', config.databasePath, true]]);
+  assert.deepEqual(trace.slice(start).filter(e => ['BEGIN', 'COMMIT', 'close'].includes(e)), ['BEGIN', 'COMMIT', 'close']);
+  assert.equal(output.apiCreditFundingInspectionVersion, 3);
+  assert.equal(output.heldRequestCount, 100);
+  assert.equal(output.heldHistoryDigest, JSON.parse(batch.fundingInspectionText).heldHistoryDigest);
+  assert.doesNotMatch(canonicalJson(output), /requestId|grantId|originalRequestJson|authorizationHeader|\.sqlite/);
+  const replace = (lines, i, line) => lines.split('\n').with(i, line).join('\n');
+  const pair = (lines, i) => replace(replace(lines, 1, canonicalJson(output)), i, batch.quarantinedSelectionText);
+  const combined = pair(history, 3);
+  const expected = { ...held, quarantinedServiceHistory: { ...held.quarantinedServiceHistory,
+    payerHistory: 'MATCHED', payerResponsesMatched: 99 } };
+  assert.deepEqual(compareHeld(combined), expected);
+  const { providerRead, ...matched } = compareApiCreditProviderQuarantinedIssuedHistory(pair(local, 4));
+  assert.equal(providerRead.operation, 'READ_ORIGINAL_GRANT');
+  assert.deepEqual(matched, expected);
+  assert.throws(() => compareHeld(replace(history, 1, canonicalJson(output))));
+  assert.throws(() => compareHeld(replace(history, 3, batch.quarantinedSelectionText)));
+  for (const change of [{ heldRequestCount: 99 }, { heldHistoryDigest: 'sha256:' + '0'.repeat(64) }]) {
+    assert.throws(() => compareHeld(replace(combined, 1, canonicalJson({ ...output, ...change }))));
+  }
+  if (!injectCoordinatorFaults) return;
+  // Different, internally consistent transcript pairs must still fail
+  // against the unchanged payer, even with all digests prepared anew.
+  const command = JSON.parse(issued.split('\n')[40]);
+  const request = JSON.parse(command.input.originalRequestJson);
+  command.input.originalRequestJson = JSON.stringify({ ...request, maxCostUnits: request.maxCostUnits + 1 });
+  // Keep the declared proof's cost field consistent for the wire parser.
+  const proof = JSON.parse(Buffer.from(command.input.authorizationHeader.slice('ServiceCredit '.length), 'base64url'));
+  proof.maxCostUnits = request.maxCostUnits + 1;
+  command.input.authorizationHeader = 'ServiceCredit ' + Buffer.from(canonicalJson(proof)).toString('base64url');
+  const answer = JSON.parse(delivered.split('\n')[40]);
+  const resultCode = 'sha256:' + 'a'.repeat(64);
+  Object.assign(answer.result, { resultCode, responseJson: JSON.stringify({ ok: true, resultCode }) });
+  const omit = lines => lines.split('\n').filter((_, i) => i !== 40).join('\n');
+  for (const alternative of [
+    prepareBatch(profile, replace(issued, 40, canonicalJson(command)), delivered),
+    prepareBatch(profile, issued, replace(delivered, 40, canonicalJson(answer))),
+    prepareBatch(profile, omit(issued), omit(delivered)),
+  ]) {
+    assert.equal(alternative.recordedResultText, text);
+    assert.throws(() => inspect(decode(alternative.fundingInspectionText)), /FUNDING_INSPECTION_UNKNOWN/);
+  }
+  const missing = structuredClone(image);
+  missing.rows.original_response_observations.splice(40, 1);
+  files.set(config.databasePath, missing);
+  try {
+    const { requestKey } = JSON.parse(text);
+    assert.equal(payerStore.readZenonFundingPayerQuarantinedRequestV6(config, requestKey).localResponsePresent, false);
+    assert.throws(() => inspect(decode(batch.fundingInspectionText)), /INVALID_INPUT/);
+  } finally { files.set(config.databasePath, image); }
+  await verifyPayerOutput(batch.fundingInspectionText, readSnapshot, trace, output,
+    [{ heldRequestCount: 99 }, { heldHistoryDigest: 'sha256:' + 'a'.repeat(64) }]);
 }
 
 function verifyHeldHistory(text) {

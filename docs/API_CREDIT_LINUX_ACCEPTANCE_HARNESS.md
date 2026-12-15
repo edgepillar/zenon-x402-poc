@@ -41,7 +41,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Suite | Minimum passing cases |
 | --- | ---: |
 | Acceptance | 65 |
-| Ledger | 60 |
+| Ledger | 62 |
 | Recorded result inspection | 110 |
 | Paired payer and provider history | 101 |
 | [Expired funding and buyer reconciliation](EXPIRED_FUNDING_HISTORY.md) | 28 |
@@ -57,7 +57,9 @@ the target flow. The summary reports the actual platform and runtimes.
 
 The ledger cases compare 100 distinct receipts and a replay with a stopped
 [provider grant read](API_CREDIT_FUNDING_INSPECTION.md#compare-stopped-receipts-using-a-local-provider-read).
-The lost final reply case preserves the buyer hold. Both use memory ports.
+The lost final reply case matches 99 prior buyer responses and one
+unanswered original to the [stopped payer history](API_CREDIT_FUNDING_INSPECTION.md#version-3-match-all-payer-originals-under-quarantine).
+It preserves the buyer hold. Both cases use memory ports.
 
 The [buyer expiry checks](../qualification/api-credit-linux-purchase-window.behavior.mjs)
 use a synthetic clock in a separate process. They distinguish 1,000 ms

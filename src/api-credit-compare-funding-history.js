@@ -5,7 +5,8 @@ import { decodeIssuedProviderControlCommand } from './issued-provider-operator-c
 import { captureIssuedExpiredFundingResult } from './issued-expired-funding-receipt.js';
 import { deriveZenonFundingSourceSettlementId } from './service-credit-zenon-funding-evidence.js';
 import { captureServiceCreditOriginalFundingGrantQuery, captureServiceCreditOriginalFundingGrantResult } from './service-credit-original-funding-grant.js';
-import { captureApiCreditFundingInspectionOutput, captureApiCreditQuarantinedRequestOutput } from './api-credit-funding-inspection-owner.js';
+import { captureApiCreditFundingInspectionOutput, captureApiCreditQuarantinedRequestOutput,
+  captureApiCreditQuarantinedHistoryOutput } from './api-credit-funding-inspection-owner.js';
 import { captureApiCreditOriginalGrantQueryOutput } from './api-credit-original-grant-query-owner.js';
 import { decodeApiCreditStoredGrantQueryProfile, releaseApiCreditStoredGrantQueryProfile } from './api-credit-stored-grant-query-profile.js';
 import { captureApiCreditPurchaseExpectation } from './api-credit-purchase-expectation.js';
@@ -141,10 +142,12 @@ function compareQuarantined([selection, result, ...close], originalPayment, paye
       || Buffer.byteLength(selection) + 1 > SELECTION_BYTES) refuse();
   const last = receipt(result, RESULT_BYTES, captureApiCreditQuarantinedResultOutput);
   const { grantId, requests } = JSON.parse(selection);
+  const batch = payer.apiCreditFundingInspectionVersion === 3;
+  if (batch && requests.length !== payer.heldRequestCount) refuse();
   if (grantId !== record.grantId || last.grantId !== grantId
       || last.fundingRevision !== payer.revision || last.ambiguityLatched !== payer.ambiguityLatched
       || quarantinedHistorySelection(originalPayment, payer.selectionDigest, last.selectionDigest,
-        grantId, requests) !== selection) refuse();
+        grantId, requests, batch ? payer.heldHistoryDigest : null) !== selection) refuse();
   if (requests.length !== record.consumedUnits || requests.at(-1).requestId !== last.requestId) refuse();
   const codes = requests.slice(0, -1).map(row => row.resultCode);
   const finalCode = last.cachedResult.resultCode;
@@ -152,6 +155,7 @@ function compareQuarantined([selection, result, ...close], originalPayment, paye
   codes.push(finalCode);
   return Object.freeze({
     selectedRequests: requests.length, priorBuyerReplies: requests.length - 1,
+    ...(batch && { payerHistory: 'MATCHED', payerResponsesMatched: requests.length - 1 }),
     finalReceiptSource: last.source, finalResponseObserved: false,
     custodyStatus: last.custodyStatus, quarantineScope: last.quarantineScope,
     snapshotAtomicAcrossStores: false, deliveryConfirmed: false,
@@ -214,13 +218,18 @@ function expirySummary(value, payment, terms, purchaseExpectationJson) {
   });
 }
 
+function captureHeldPayer(value) {
+  return value?.apiCreditFundingInspectionVersion === 3
+    ? captureApiCreditQuarantinedHistoryOutput(value) : captureApiCreditQuarantinedRequestOutput(value);
+}
+
 function compare(frames, format) {
   const [profile, payerLine] = frames;
   if (Buffer.byteLength(profile) > 32768) refuse();
   const held = format === QUARANTINED || format === PROVIDER_QUARANTINED;
   const issued = format === ISSUED || format === PROVIDER_ISSUED;
   const providerRead = format === PROVIDER || format === PROVIDER_ISSUED || format === PROVIDER_QUARANTINED;
-  const payer = receipt(payerLine, 65536, held ? captureApiCreditQuarantinedRequestOutput : captureApiCreditFundingInspectionOutput);
+  const payer = receipt(payerLine, 65536, held ? captureHeldPayer : captureApiCreditFundingInspectionOutput);
   // The V3 decoder binds the retained checkpoint and purchase to the account
   // and independent pins. No file or proof is opened by this offline comparison.
   const selected = decodeApiCreditStoredGrantQueryProfile(profile);

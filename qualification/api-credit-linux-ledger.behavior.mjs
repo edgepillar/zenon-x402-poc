@@ -9,6 +9,7 @@ import { canonicalJson } from '../src/canonical.js';
 import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStoppedServiceRecoveryInputs as stopped,
   prepareApiCreditInterruptedServiceRecoveryInputs as interrupted,
   prepareApiCreditQuarantinedIssuedHistory as heldHistory,
+  prepareApiCreditQuarantinedBatchHistory as heldBatch,
   prepareApiCreditQuarantinedRequestInspection as quarantine,
   prepareApiCreditQuarantinedResultInspection as heldResult } from '../src/api-credit-prepare-service-recovery.js';
 import { settlementFixture } from './api-credit-purchase-expectation.fixture.mjs';
@@ -684,6 +685,45 @@ check('quarantined history selects the first loss and refuses a replay or a gap 
     [[one, two, three], [next, answer]], [[one, commands[100]], [answer]],
     [[one, canonicalJson({ ...JSON.parse(one), id: 'again' })], [answer]],
   ]) assert.throws(() => run(issued, delivered), { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' });
+});
+check('held payer history binds an unanswered first request without counting a reply', async () => {
+  const [profile, [one]] = serviceFrames((await createApiCreditLinuxProviderDataFixture()).input);
+  const { fundingInspectionText, quarantinedSelectionText } = heldBatch(profile, frame([one]), '');
+  const { decodeApiCreditPayerInspectionProfile: decode, decodeApiCreditFundingInspectionProfile: fundingOnly } =
+    await import('../src/api-credit-funding-inspection-profile.js');
+  const payer = JSON.parse(fundingInspectionText);
+  const selection = JSON.parse(quarantinedSelectionText);
+  const { requestId, originalRequestJson } = JSON.parse(one).input;
+  assert.equal(payer.fundingInspectionVersion, 3);
+  assert.equal(payer.heldRequestCount, 1);
+  assert.equal(selection.quarantinedHistoryVersion, 2);
+  assert.deepEqual(selection.requests, [{ requestId, requestDigest: createHash('sha256').update(originalRequestJson).digest('hex'),
+    resultCode: null }]);
+  assert.throws(() => fundingOnly(fundingInspectionText));
+  for (const change of [{ heldRequestCount: 0 }, { heldRequestCount: 101 }, { heldRequestCount: 1.5 },
+    { heldHistoryDigest: null }, { heldHistoryDigest: '0'.repeat(64) }, { fundingInspectionVersion: 2 },
+    { payerOptions: { ...payer.payerOptions, custodyPolicy: { ...payer.payerOptions.custodyPolicy, maxRequests: 1 } },
+      heldRequestCount: 2 }]) assert.throws(() => decode(canonicalJson({ ...payer, ...change })));
+});
+check('held payer history keeps issue order while matching one hundred originals by ID', async () => {
+  const [profile, commands, replies] = serviceFrames((await createApiCreditLinuxProviderDataFixture()).input);
+  const order = [0, ...Array.from({ length: 98 }, (_, i) => 98 - i), 99];
+  const prefix = order.slice(0, -1).map(i => {
+    const reply = JSON.parse(replies[i]);
+    const resultCode = 'sha256:' + createHash('sha256').update('receipt-' + i).digest('hex');
+    Object.assign(reply.result, { resultCode, responseJson: JSON.stringify({ ok: true, resultCode }) });
+    return canonicalJson(reply);
+  });
+  const pair = heldBatch(profile, frame(order.map(i => commands[i])), frame(prefix));
+  const { grantId, requests } = JSON.parse(pair.quarantinedSelectionText);
+  assert.equal(JSON.parse(pair.fundingInspectionText).heldRequestCount, 100);
+  assert.deepEqual(requests.map(row => row.requestId), order.map(i => JSON.parse(commands[i]).input.requestId));
+  const sorted = [...requests].sort((a, b) => a.requestId < b.requestId ? -1 : 1);
+  const digest = createHash('sha256').update('zenon-x402:v6-quarantined-history-v1\0')
+    .update(canonicalJson({ grantId, requests: sorted })).digest('hex');
+  assert.equal(JSON.parse(pair.fundingInspectionText).heldHistoryDigest, 'sha256:' + digest);
+  assert.ok(Buffer.byteLength(pair.quarantinedSelectionText) + 1 <= 32768);
+  assert.doesNotMatch(pair.quarantinedSelectionText, /ServiceCredit |\.sqlite|originalPayment|authorizationHeader/);
 });
 check('quarantine after interleaved reads still selects the unanswered last original', async () => {
   const result = await freshLedger('after-service-commit', { interleaved: true });
