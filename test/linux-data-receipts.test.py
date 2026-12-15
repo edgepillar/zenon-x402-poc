@@ -189,6 +189,7 @@ class ReceiptTests(unittest.TestCase):
 
     def test_recovery_selection_keeps_both_existing_and_model_coverage(self):
         suites = CHECKS["RECOVERY"]
+        self.assertGreaterEqual(suites["test/service-credit-demo-source.test.js"], 9)
         models = {path for path in suites if path.startswith("test/service-credit-model")}
         for group, files, cases in ((models, 6, 161), (suites.keys() - models, 16, 342)):
             self.assertGreaterEqual(len(group), files)
@@ -242,6 +243,11 @@ class ReceiptTests(unittest.TestCase):
                 self.assertIn("--permission", cmd)
                 self.assertIn("--no-addons", cmd)
                 self.assertIn("--allow-fs-read=" + cmd[-1], cmd)
+                source = cmd[-1] == "test/service-credit-demo-source.test.js"
+                for flag in CHECKS["SOURCE_OPTIONS"]:
+                    self.assertEqual(flag in cmd, source)
+                self.assertFalse(any(flag.startswith(("--allow-child-process", "--allow-fs-write"))
+                                     for flag in cmd))
                 self.assertIn("--test-reporter=./" + CHECKS["REPORTER"], cmd)
             report = json.loads(out.getvalue())
             self.assertEqual(report["scope"], "RECOVERY_CONTRACTS_DATA")

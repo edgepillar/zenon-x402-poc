@@ -660,6 +660,34 @@ for (const fenced of [false, true]) {
   });
 }
 
+test('restoring a populated ledger and reading a confirmed execution ignore replaced String and Set', t => {
+  const { store, prepare } = durableStore(t, 979n);
+  const prepared = prepare(1, 'intrinsics');
+  const string = Object.getOwnPropertyDescriptor(globalThis, 'String');
+  const set = Object.getOwnPropertyDescriptor(globalThis, 'Set');
+  let strings = 0;
+  let sets = 0;
+  let metadata;
+  let execution;
+  try {
+    Object.defineProperty(globalThis, 'String', {
+      ...string, value(input) { strings++; return string.value(input); },
+    });
+    Object.defineProperty(globalThis, 'Set', {
+      ...set, value: function (entries) { sets++; return new set.value(entries); },
+    });
+    metadata = store.getMetadata();
+    execution = store.getDurableExecutionSnapshot();
+  } finally {
+    Object.defineProperty(globalThis, 'String', string);
+    Object.defineProperty(globalThis, 'Set', set);
+  }
+  assert.deepEqual({ strings, sets }, { strings: 0, sets: 0 });
+  assert.equal(metadata.revision, prepared.revision);
+  assert.equal(execution.revision, metadata.revision);
+  assert.deepEqual(execution.executionState.executions, [prepared.execution]);
+});
+
 test('a confirmed fence changes only execution state and revision, including replay after reopen', t => {
   const row = {};
   const { store, config, prepare, runInput, calls, trace } = durableStore(t, 851n, {}, { row, legacyRelease: true });

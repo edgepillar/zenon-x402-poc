@@ -12,6 +12,8 @@ const HAS_OWN = Object.hasOwn;
 const IS_PROXY = utilTypes.isProxy;
 const IS_PROMISE = utilTypes.isPromise;
 const NativePromise = Promise;
+const NativeSet = Set;
+const STRING_FROM = String;
 const PROMISE_PROTOTYPE = NativePromise.prototype;
 const THEN = PROMISE_PROTOTYPE.then;
 const SPECIES = Symbol.species;
@@ -118,7 +120,7 @@ function captureObjectShape(value, requiredKeys, optionalKeys = []) {
       fail('INVALID_INPUT');
     }
     // Validate the whole shape before reading any field descriptors.
-    const remaining = new Set(keys);
+    const remaining = new NativeSet(keys);
     for (const key of requiredKeys) {
       if (!remaining.delete(key)) fail('INVALID_INPUT');
     }
@@ -160,8 +162,9 @@ function captureStateArray(value, maximumLength) {
     if (keys.length !== length + 1 || keys[length] !== 'length') failState();
     const captured = [];
     for (let index = 0; index < length; index += 1) {
-      if (keys[index] !== String(index)) failState();
-      const descriptor = Reflect.getOwnPropertyDescriptor(value, String(index));
+      const key = STRING_FROM(index);
+      if (keys[index] !== key) failState();
+      const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
       if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')) failState();
       captured.push(descriptor.value);
     }
