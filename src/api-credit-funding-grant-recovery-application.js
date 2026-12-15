@@ -4,6 +4,8 @@ import { captureApiCreditOriginalGrantQueryOutput } from './api-credit-original-
 import { captureOriginalFundingServiceHandoffRequest } from './zenon/dynamic-plasma-original-funding-service-handoff-request.js';
 import { restoreOriginalPaymentCheckpoint } from './service-credit-pilot-original-payment-checkpoint.js';
 import { types } from 'node:util';
+import { paymentIntentDigest } from './canonical.js';
+import { decodeB64Json, encodeB64Json, sameRequirements, sameResource, validatePaymentPayloadEnvelope } from './x402-wire.js';
 import { captureFundingPostCheckpointRoute } from './x402-funding-post-checkpoint-route.js';
 import { captureOriginalFundingSignerPreparation, captureNonDpOriginalFundingSignerPreparation } from './original-funding-signer-context-custody.js';
 import { captureApiCreditFundingGrantRecoveryProfile, projectApiCreditFundingGrantRecoveryRecord } from './api-credit-funding-grant-recovery-record.js';
@@ -27,6 +29,50 @@ function safe(p){if(!invariant()||!types.isPromise(p)||types.isProxy(p)||Object.
 function observe(p,yes,no){if(!safe(p))fail();const branch=A(THEN.value,p,[yes,no]);if(!safe(branch))fail();A(THEN.value,branch,[()=>{},()=>{}]);}
 function capability(){let resolve,reject;const promise=new NP((a,b)=>{resolve=a;reject=b;});Object.defineProperty(promise,'constructor',{value:NP});A(THEN.value,promise,[()=>{},()=>{}]);return {promise,resolve,reject};}
 function rejected(){const c=capability();c.reject(error());return c.promise;}
+
+// These DATA records remain visible to the command encoder after the child
+// promise settles. Inspect only stable own values, including the pin leaves.
+function frozenRecord(parent, key) {
+  const value = data(parent, key);
+  if (value === null || typeof value !== 'object' || types.isProxy(value) || !Object.isFrozen(value)) fail();
+  return value;
+}
+
+function checkPreparedPurchase(packet, serialized, input, route) {
+  const pins = fields(data(packet, 'expectedPins'), ['binding', 'digests'], true);
+  const binding = fields(pins.binding, ['requestId', 'paymentHash', 'origin', 'contextId'], true);
+  const digests = fields(pins.digests, ['requestBody', 'paymentPayload', 'paymentRequirements', 'context'], true);
+  // Candidate pins only check internal consistency. Commit must still restore
+  // this exact checkpoint with the independently supplied pins before custody.
+  const { originalBytes } = restoreOriginalPaymentCheckpoint(serialized, { binding, digests });
+  const request = input.originalRequest;
+  const pair = frozenRecord(packet, 'pair');
+  const challenge = frozenRecord(pair, 'challenge');
+  const payload = frozenRecord(frozenRecord(packet, 'paymentPayload'), 'payload');
+  const transaction = frozenRecord(payload, 'transaction');
+  const hash = data(packet, 'transactionHash');
+  if (hash !== binding.paymentHash || !/^[0-9a-f]{64}$/.test(hash)
+      || data(transaction, 'hash') !== hash
+      || binding.origin !== 'https://' + route.authority
+      || binding.requestId !== request.requestId || binding.contextId !== request.contextId
+      || originalBytes.requestBody !== request.requestBodyBase64 || originalBytes.context !== request.contextBase64
+      || originalBytes.paymentRequirements !== input.challenge.paymentRequiredHeader
+      || data(challenge, 'paymentRequiredHeader') !== originalBytes.paymentRequirements
+      || data(pair, 'paymentSignatureHeader') !== originalBytes.paymentPayload) fail();
+
+  // A different payment can carry its own internally consistent pins. Check
+  // the actual wire fields without treating signature bytes as authenticated.
+  const wire = decodeB64Json(originalBytes.paymentPayload, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
+  validatePaymentPayloadEnvelope(wire);
+  const required = input.challenge.paymentRequired;
+  const payer = input.plannerContext.readInput.payerAddress;
+  if (encodeB64Json(wire) !== originalBytes.paymentPayload
+      || !sameResource(wire.resource, required.resource) || !sameRequirements(wire.accepted, required.accepts[0])
+      || data(wire.payload.transaction, 'hash') !== hash || data(wire.payload.transaction, 'address') !== payer
+      || data(transaction, 'address') !== payer || data(payload, 'intentDigest') !== wire.payload.intentDigest
+      || wire.payload.intentDigest !== paymentIntentDigest(required, required.accepts[0])) fail();
+  return hash;
+}
 
 /** Only the exact input refused at the funded public handoff boundary matches. */
 export function isApiCreditHandoffPaymentHashRefusal(reason, input) {
@@ -75,7 +121,7 @@ function createApplication(configuration,purchased,nonDp=false){
   for(const value of [...Object.values(child),...Object.values(ports)])fn(value);
   if (canReplay && child.replayOriginal === child.submitOriginal) fail();
   if(typeof c.paymentId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/.test(c.paymentId))fail();
-  captureFundingPostCheckpointRoute(c.fundingResourceUrl);
+  const route=captureFundingPostCheckpointRoute(c.fundingResourceUrl);
   let held=false,closed=false,active=false,closing=null,childClose=null,prepared=null,originalDigest=null,retained=null,selected=null;
   let preparedHash=null;
   let prepareClaimed=false,commitClaimed=false,commitReturned=false,submissionClaimed=false,retains=0,reads=0,currentChecks=0;
@@ -152,17 +198,16 @@ function createApplication(configuration,purchased,nonDp=false){
   }
   function prepare(input){
     if(prepareClaimed)fail();const original=(nonDp?captureNonDpOriginalFundingSignerPreparation:captureOriginalFundingSignerPreparation)(input,c.fundingResourceUrl);
+    // Compare against the same detached snapshot that defines the signer digest.
+    const captured = purchased ? JSON.parse(original.preparationInputJson) : null;
+    if (purchased && captured.plannerContext.readInput.payerAddress !== data(c.purchase, 'holderId')) fail();
     prepareClaimed=true;originalDigest=original.originalDigest;
     return delegate('prepareOriginalFunding',input,value=>{
-      if(data(value,'phase')!=='AWAITING_INDEPENDENT_PINS')fail();const packet=data(value,'packet'),serialized=data(packet,'serializedCheckpoint');
+      if(data(value,'phase')!=='AWAITING_INDEPENDENT_PINS')fail();
+      const packet = purchased ? frozenRecord(value, 'packet') : data(value, 'packet');
+      const serialized = data(packet, 'serializedCheckpoint');
       if(typeof serialized!=='string'||serialized.length>32768)fail();
-      if(purchased){
-        const hash=data(packet,'transactionHash');
-        const transaction=data(data(data(packet,'paymentPayload'),'payload'),'transaction');
-        if(typeof hash!=='string'||!/^[0-9a-f]{64}$/.test(hash)||data(transaction,'hash')!==hash
-            ||data(data(data(packet,'expectedPins'),'binding'),'paymentHash')!==hash)fail();
-        preparedHash=hash;
-      }
+      if (purchased) preparedHash = checkPreparedPurchase(packet, serialized, captured, route);
       prepared=serialized;return value;
     });
   }
