@@ -535,14 +535,20 @@ It does not open another database or authenticate the funding again.
 
 The original fourteen identity fields come from the pinned retained payment
 and issued frame. Exact original BOUND/outcome rows and the same settled, idle
-provider are checked before and after the synchronous history read. The existing
-closed result schema is returned unchanged: RECORDED includes original grant ID,
+provider are checked before and after the synchronous history read. Version-one
+outcomes return grant history directly. RECORDED includes original grant ID,
 stored lifecycle, expiry and available/held/consumed units; NOT_RECORDED has no
 grant record. Neither result revalidates current grant authority or authenticates
 current-chain payment evidence. Historical ACTIVE is not fresh service authority.
 NOT_RECORDED does not prove no payment, no prior grant or no delivery liability.
-Delivery liability is NOT_QUERIED, reservations are UNCHANGED, reconciliation is
-required and every existing action flag is false. No compensation is authorized.
+The grant history alone leaves delivery liability NOT_QUERIED. Reservations
+are UNCHANGED, reconciliation is required and every action flag is false.
+
+A version-two outcome wraps this history with its [stored expiry
+obligation](EXPIRED_FUNDING_HISTORY.md). Keep the independent outcome digest,
+command and full reply for the [buyer comparison](API_CREDIT_FUNDING_INSPECTION.md#compare-a-providers-stored-expiry-obligation).
+The obligation survives both NOT_RECORDED and a revoked grant. No compensation
+is authorized.
 
 READ_ORIGINAL_GRANT never calls service admission, activation, execution, signing
 or submission. ADMIT_ORIGINAL remains a separate explicit decision. Reads and

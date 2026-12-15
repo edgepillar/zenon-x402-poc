@@ -283,7 +283,7 @@ class ReceiptTests(unittest.TestCase):
                     self.assertEqual(report["suites"]["ledger"], 52)
                     self.assertEqual(report["suites"]["recorded-funding"], 87)
                     self.assertEqual(report["suites"]["recorded-result"], 109)
-                    self.assertEqual(report["suites"]["expired-funding-history"], 20)
+                    self.assertEqual(report["suites"]["expired-funding-history"], 28)
                     self.assertEqual(report["suites"]["response-provenance"], 71)
                     paths = [call.args[0][-1] for call in run.call_args_list]
                     self.assertEqual(paths.count("qualification/recorded-response-provenance.behavior.mjs"), 1)

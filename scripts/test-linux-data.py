@@ -57,7 +57,7 @@ SUITES = {
     "ledger": (52, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (109, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (87, "RECORDED_FUNDING_MEMORY"),
-    "expired-funding-history": (20, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
+    "expired-funding-history": (28, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
     "response-provenance": (71, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (123, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (37, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
@@ -101,6 +101,12 @@ REQUIRED = {
         "one-owned-read-brackets-original-and-two-distinct-funding-lookups-before-close",
     },
     "expired-funding-history": {
+        *(f"buyer-expiry-history-preserves-obligation-with-{status}"
+          for status in ("outcome_unknown", "attempt_fenced", "absent", "bound")),
+        "buyer-expiry-history-refuses-swapped-command-outcome-or-authority",
+        "buyer-expiry-history-checks-the-settlement-commitment-and-purchased-expiry-without-a-grant",
+        "buyer-expiry-history-rechecks-checkpoint-query-and-recorded-grant-independently",
+        "buyer-expiry-history-rejects-incomplete-unbounded-or-noncanonical-streams",
         "expired-funding-history-preserves-obligation-when-no-grant-was-recorded",
         "expired-funding-history-v1-original-keeps-the-existing-closed-grant-history-bytes",
         "expired-funding-history-refuses-a-repinned-receipt-for-another-transaction",

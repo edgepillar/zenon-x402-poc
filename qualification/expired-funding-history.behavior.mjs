@@ -4,7 +4,13 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../src/canonical.js';
-import { settlementFixture } from './api-credit-purchase-expectation.fixture.mjs';
+import { purchaseExpectationFixture, settlementFixture } from './api-credit-purchase-expectation.fixture.mjs';
+import { purchasedGrantRecoveryData } from './purchased-grant-recovery.fixture.mjs';
+import { payerReceipt } from './compare-funding-history.cases.mjs';
+import { compareApiCreditExpiredFundingHistory as compareExpiry, compareApiCreditFundingHistory } from '../src/api-credit-compare-funding-history.js';
+import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
+import { providerHistory } from './api-credit-recorded-result-inspection.fixture.mjs';
+import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createIssuedFundingPostSdkResourceBinding } from '../src/x402-issued-funding-post-sdk-resource.js';
 import { createOfficialFundingPostExpiredRecord, officialFundingPostCustodyRecordDigest } from '../src/official-funding-post-custody-record.js';
 import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
@@ -41,7 +47,7 @@ async function fixture(options={}){
  let value=null,oldRecord=null;
  const configure=(config,s,x)=>{
   const selected=createIssuedFundingPostSdkResourceBinding(x.d.config.issuedFrame,x.d.config.resourceUrl).selection();
-  const pins=F({transactionHash:x.d.bound.transactionHash,fundingCommitment:'sha256:'+selected.resource.tags[1]+selected.resource.tags[2],expiresAt:20000});
+  const pins=F({transactionHash:x.d.bound.transactionHash,fundingCommitment:'sha256:'+selected.resource.tags[1]+selected.resource.tags[2],expiresAt:options.provider?.purchaseData?.purchase.expiresAt ?? 20000});
   const accepted = x.row.binding.publication.paymentPayload.accepted;
   const authority = authorityData(accepted);
   const profile = { profileId: 'declared.authority', profileVersion: 1, recordDigest: authority.authorityRecordDigest };
@@ -175,6 +181,133 @@ check('expired-funding-history-memory-reconstruction-retains-identical-obligatio
  const first=await fixture();first.ledger.activate();const state=clone(first.ledger.m.exportState()),r=first.owner.inspectOriginalCommittedServiceGrant();await first.owner.close();
  const next=await fixture({provider:{state}}),before=canonicalJson(next.ledger.m.exportState()),again=next.owner.inspectOriginalCommittedServiceGrant();
  assert.equal(canonicalJson(again),canonicalJson(r));noEffects(next,before);await next.owner.close();
+});
+
+function retainedGrant(d) {
+  const { offer, activation } = providerHistory(d.p, d.packet);
+  const model = new InMemoryServiceCreditModel({ now: () => 100, deriveCost: () => 1 });
+  model.registerOffer(offer);
+  const { grantId } = model.activateGrantFromTrustedRecord(activation);
+  model.revokeGrant({ grantId });
+  return model.exportState();
+}
+
+// The provider reads its own pinned outcome. The buyer keeps an independent
+// V3 profile and a local snapshot, even when no grant query can be sent.
+async function expiryFrames(status = 'OUTCOME_UNKNOWN', revoked = false) {
+  const purchase = purchaseExpectationFixture(p => {
+    p.authorityProfile.profileId = 'declared.authority';
+    p.authorityProfile.recordDigest = authorityData(p.terms.requirement).authorityRecordDigest;
+  });
+  const d = purchasedGrantRecoveryData(purchase);
+  const payer = payerReceipt(d.envelope.originalPayment, status);
+  const f = await fixture({ provider: { purchaseData: d, state: revoked ? retainedGrant(d) : null } });
+  const before = canonicalJson(f.ledger.m.exportState());
+  const pin = { outcomeRecordDigest: f.configuration.expectation.outcomeRecordDigest };
+  const command = line('READ_ORIGINAL_GRANT', 'recovery.read');
+  const c = control({ mode: 'RECORDED', input: [command, line('CLOSE')],
+    inspectOriginal: () => f.owner.inspectOriginalCommittedServiceGrant() });
+  const report = await c.owner.run();
+  assert.equal(report.exitCode, 0);
+  assert.deepEqual(c.s.operations, ['READ_ORIGINAL_GRANT']);
+  assert.equal(f.t.lookups, 1);
+  noEffects(f, before);
+  await f.owner.close();
+  return [d.envelope, payer, pin, JSON.parse(command), c.s.writes[1]];
+}
+const encode = frames => frames.map(canonicalJson).join('\n') + '\n';
+function rejects(text) {
+  assert.throws(() => compareExpiry(text), { name: 'TypeError', message: 'FUNDING_HISTORY_COMPARISON_UNAVAILABLE' });
+}
+
+for (const [status, revoked] of [['OUTCOME_UNKNOWN', false], ['ATTEMPT_FENCED', true], ['ABSENT', false], ['BOUND', true]]) {
+  check('buyer-expiry-history-preserves-obligation-with-' + status.toLowerCase(), async () => {
+    const text = encode(await expiryFrames(status, revoked));
+    const summary = compareExpiry(text);
+    assert.equal(summary.localStatus, status);
+    assert.equal(summary.ambiguityLatched, status === 'OUTCOME_UNKNOWN');
+    assert.equal(summary.payerCheckpoint, status === 'ABSENT' ? 'ABSENT' : 'MATCHED');
+    assert.equal(summary.grantHistory, revoked ? 'RECORDED' : 'NOT_RECORDED');
+    if (revoked) {
+      assert.equal(summary.recordedGrant.storedLifecycle, 'REVOKED');
+      assert.equal(summary.recordedGrant.availableUnits, 100);
+    } else assert.equal(summary.recordedGrant, null);
+    assert.equal(summary.deliveryLiability, 'RECONCILIATION_REQUIRED');
+    assert.equal(summary.expiredFunding.status, 'FUNDED_NO_NEW_GRANT');
+    assert.equal(summary.expiredFunding.eligibilityObservedAt, summary.expiredFunding.expiresAt + 1);
+    assert.equal(summary.expiredFunding.verification, 'STORED_HISTORY_NOT_REVALIDATED');
+    for (const key of ['processExit', 'physicalRelease', 'compensation']) assert.equal(summary.expiredFunding[key], 'NOT_ESTABLISHED');
+    assert.equal(summary.fundingAcknowledgement, 'NOT_ESTABLISHED');
+    assert.equal(summary.serviceDelivery, 'NOT_ESTABLISHED');
+    assert.equal(summary.spendingReservation, 'UNCHANGED');
+    assert.equal(summary.reconciliationRequired, true);
+    assert.equal(summary.authority, 'NONE');
+    for (const key of ['mayStartPayment', 'maySubmitFunding', 'maySignPayment', 'mayActivateGrant',
+      'mayDispatchService', 'mayStartCompensation']) assert.equal(summary[key], false);
+    assert.ok(Object.isFrozen(summary) && Object.isFrozen(summary.expiredFunding));
+    assert.doesNotMatch(canonicalJson(summary), /[0-9a-f]{64}|https:|paymentHash|grantId|serializedCheckpoint|synthetic/);
+    assert.throws(() => compareApiCreditFundingHistory(text));
+  });
+}
+check('buyer-expiry-history-refuses-swapped-command-outcome-or-authority', async () => {
+  const frames = await expiryFrames();
+  for (const change of [
+    ([,,pin]) => { pin.outcomeRecordDigest = 'sha256:' + '1'.repeat(64); },
+    ([,,,command]) => { command.id = 'unrelated'; },
+    ([,,,command,reply]) => { command.operation = reply.operation = 'ADMIT_ORIGINAL'; },
+    ([,,,,reply]) => { reply.outcome = 'HELD'; },
+    ([,,,,reply]) => { reply.result = reply.result.grantHistory; },
+    ([,,,,reply]) => { reply.result.mayStartPayment = true; },
+    ([,,,,reply]) => { reply.result.expiredFundingHistory.mayReverifyFunding = true; },
+    ([,,,,reply]) => { reply.result.expiredFundingHistory.physicalRelease = 'CLOSED'; },
+  ]) {
+    const selected = clone(frames);
+    change(selected);
+    rejects(encode(selected));
+  }
+});
+check('buyer-expiry-history-checks-the-settlement-commitment-and-purchased-expiry-without-a-grant', async () => {
+  const frames = await expiryFrames();
+  const authority = JSON.parse(frames[0].purchaseExpectationJson).authorityProfile;
+  const tx = frames[4].result.grantHistory.originalFunding.transactionId;
+  for (const change of [
+    { transactionHash: 'e'.repeat(64) },
+    { sourceSettlementId: settlementFixture({ ...authority, profileVersion: authority.profileVersion + 1 }, tx) },
+    { fundingCommitment: 'sha256:' + 'b'.repeat(64) },
+    { expiresAt: 1 }, { eligibilityObservedAt: 1 }, { deliveryLiability: 'NOT_QUERIED' },
+    { verification: 'VERIFIED' }, { mayStartCompensation: true }, { extra: true },
+  ]) {
+    const selected = clone(frames);
+    Object.assign(selected[4].result.expiredFundingHistory.receipt, change);
+    rejects(encode(selected));
+  }
+});
+check('buyer-expiry-history-rechecks-checkpoint-query-and-recorded-grant-independently', async () => {
+  const frames = await expiryFrames('BOUND', true);
+  for (const change of [
+    ([profile]) => { profile.expectedOriginal.requestId = 'changed'; },
+    ([,payer]) => { payer.serializedCheckpoint += ' '; },
+    ([,,,,reply]) => { reply.result.grantHistory.record.grantId = 'grant_' + 'c'.repeat(64); },
+    ([profile,,,,reply]) => {
+      const originalFunding = reply.result.grantHistory.originalFunding;
+      originalFunding.amount = '6';
+      const { requestId } = profile.expectedOriginal;
+      const { request } = captureServiceCreditOriginalFundingGrantQuery({ queryVersion: 1, requestId, originalFunding });
+      profile.expectedOriginal.queryDigest = request.canonicalBodyDigest;
+    },
+  ]) {
+    const selected = clone(frames);
+    change(selected);
+    rejects(encode(selected));
+  }
+});
+check('buyer-expiry-history-rejects-incomplete-unbounded-or-noncanonical-streams', async () => {
+  const frames = await expiryFrames(), text = encode(frames);
+  for (const input of [text.slice(0, -1), text + '\n', text.replace('\n', '\r\n'),
+    encode(frames.slice(0, 4)), text.replace('"authority":"NONE"', '"authority":"NONE","authority":"NONE"'),
+    text.replace('"recovery.read"', '"' + 'a'.repeat(512) + '"'), 'a'.repeat(110000)]) rejects(input);
+  assert.throws(() => compareExpiry(text, {}));
+  assert.throws(() => new compareExpiry(text));
 });
 
 export { fixture as expiredFundingHistoryFixture };

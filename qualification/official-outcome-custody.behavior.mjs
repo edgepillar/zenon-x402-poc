@@ -17,8 +17,8 @@ const F=Object.freeze,checks=[],clone=v=>JSON.parse(JSON.stringify(v));
 function check(id,run){checks.push({id,run});}
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
 async function flush(){for(let i=0;i<16;i++)await Promise.resolve();}
-export function officialOutcomeCustodyDataFixture(maximum=2){
- const d=fundingGrantCustodyDataFixture(),checkpoint=restoreOriginalPaymentCheckpoint(d.packet.serializedCheckpoint,d.packet.expectedPins);
+export function officialOutcomeCustodyDataFixture(maximum=2, d=fundingGrantCustodyDataFixture()){
+ const checkpoint=restoreOriginalPaymentCheckpoint(d.packet.serializedCheckpoint,d.packet.expectedPins);
  const selection={offerId:d.profile.originalFunding.offerId,offerVersion:d.profile.originalFunding.offerVersion,holderId:d.profile.originalFunding.holderId,capabilityCommitment:d.profile.originalFunding.capabilityCommitment};
  // The retained-input fixture uses ordinary JSON insertion order. Actual
  // issued frames require canonical challenge bytes; signed payload bytes are
