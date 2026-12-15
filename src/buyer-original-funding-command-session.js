@@ -26,8 +26,9 @@ const now = performance.now.bind(performance);
 const INTERRUPTED_WRITES = new WeakMap();
 const interruptedDigest = INTERRUPTED_WRITES.get.bind(INTERRUPTED_WRITES);
 const retainInterruptedDigest = INTERRUPTED_WRITES.set.bind(INTERRUPTED_WRITES);
-// A refused submission has no result line. Its key is the preceding
-// completed reply, never the unanswered write of an interrupted session.
+// A refused submission has no result line. Its key is the last completed
+// reply. An intervening inspect can replace that object without changing
+// the digest of completed service commands and replies.
 const REFUSED_SUBMISSIONS = new WeakMap();
 const refusedDigest = REFUSED_SUBMISSIONS.get.bind(REFUSED_SUBMISSIONS);
 const retainRefusedDigest = REFUSED_SUBMISSIONS.set.bind(REFUSED_SUBMISSIONS);
@@ -311,7 +312,8 @@ function createSession(configuration, recovery, apiCredit = false) {
       }
       if (ownersClosed && refusedHistory !== null && serviceUncertainty === null
           && !outputUnknown && !fundingUnknown && retained?.writeCallbackCompleted === true
-          && (retained.operation === 'submitService' || retained.operation === 'replayService')) {
+          && (retained.operation === 'submitService' || retained.operation === 'replayService'
+            || (retained.operation === 'inspect' && recorded?.size > 0))) {
         retainRefusedDigest(retained, refusedHistory);
       }
       closing.reject(error('close_unknown'));

@@ -18,6 +18,7 @@ const { isApiCreditPublicProfileRefusal } = await import('../src/api-credit-oper
 const { decodeNonDpApiCreditOperatorBootstrap } = await import('../src/api-credit-operator-bootstrap.js');
 const { canonicalJson } = await import('../src/canonical.js');
 const { encodeBuyerApiCreditCommand } = await import('../src/buyer-original-funding-command.js');
+const { matchesBuyerApiCreditServiceRefusal } = await import('../src/buyer-original-funding-command-session.js');
 const { firstServiceRecoveryProfile } = await import('./api-credit-recorded-result.fixture.mjs');
 const recovery = await import('../src/api-credit-prepare-service-recovery.js');
 const checks = [], owned = [];
@@ -193,11 +194,11 @@ check('an unreliable service clock blocks new work across bindings without suppr
   }
 });
 
-async function runQueuedServices(afterEntry) {
+async function runQueuedServices({ afterEntry = false, inspect = false, prior = 64 } = {}) {
   const f = buyer({ nonDp: true }), h = f.h;
   if (afterEntry) {
     f.r.onSubmit = input => {
-      if (input.requestId === 'item.65') {
+      if (input.requestId === 'item.' + (prior + 1)) {
         now = expiresAt;
         // A matching label from a started submission cannot prove a refusal.
         throw Object.assign(new TypeError('API_CREDIT_SERVICE_RESULT_SERVICE_WINDOW_CLOSED'),
@@ -227,10 +228,13 @@ async function runQueuedServices(afterEntry) {
       if (reply.operation === 'commit') send('fund', 'submitFunding', { expectedPins: h.packet.expectedPins });
       if (reply.operation === 'submitFunding') send('handoff', 'handoff', h.handoff());
       if (reply.operation === 'handoff') {
-        for (let i = 1; i <= 100; i++) send('s.' + i, 'submitService', f.r.request('item.' + i));
+        for (let i = 1; i <= 100; i++) {
+          if (inspect && i === prior + 1) send('status', 'inspect');
+          send('s.' + i, 'submitService', f.r.request('item.' + i));
+        }
         send('close', 'close');
       }
-      if (!afterEntry && reply.id === 's.64') now = expiresAt;
+      if (!afterEntry && reply.id === (prior ? 's.' + prior : 'handoff')) now = expiresAt;
       done();
     };
     send('prepare', 'prepare', h.f.input);
@@ -243,36 +247,44 @@ async function runQueuedServices(afterEntry) {
     if (afterEntry) assert.equal(state.serviceUncertainty, 'SUBMISSION');
     else assert.equal(Object.hasOwn(state, 'serviceUncertainty'), false);
     assert.equal(state.currentOwnersClosed, !afterEntry);
-    assert.equal(session.retainedResult().id, 's.64');
+    assert.equal(session.retainedResult().id, inspect ? 'status' : 's.' + prior);
     assert.equal(session.retainedResult().writeCallbackCompleted, true);
     assert.deepEqual([h.counts.funding, h.counts.grants, f.queries, f.r.submissions, f.r.completes, h.replies.length],
-      [1, 1, 1, afterEntry ? 65 : 64, 64, 68]);
+      [1, 1, 1, prior + Number(afterEntry), prior, 4 + prior + Number(inspect)]);
     const grant = h.model.getGrant(h.grant.grantId);
     assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits],
-      afterEntry ? [35, 1, 64] : [36, 0, 64]);
+      [100 - prior - Number(afterEntry), Number(afterEntry), prior]);
     const profile = firstServiceRecoveryProfile(h.handoff(), JSON.parse(submitted[0]).input);
-    const issued = submitted.slice(0, state.commands - 4).join('');
-    const completed = h.replies.slice(4).map(row => canonicalJson(row) + '\n').join('');
+    const issued = submitted.slice(0, state.commands - 4 - Number(inspect)).join('');
+    const completed = h.replies.filter(row => row.operation === 'submitService').map(row => canonicalJson(row) + '\n').join('');
     const all = recovery.prepareApiCreditStoppedServiceRecoveryInputs(profile, issued, completed);
     const rows = JSON.parse(all.serviceSelectionText).requests;
-    assert.equal(rows.length, 65);
+    assert.equal(rows.length, prior + 1);
     assert.equal(rows.at(-1).resultCode, null);
+    assert.equal(matchesBuyerApiCreditServiceRefusal(session.retainedResult(), canonicalJson(h.handoff()), issued, completed),
+      !afterEntry && prior > 0);
     const select = () => recovery.prepareApiCreditRefusedServiceRecoveryInputs(
       profile, issued, completed, session.retainedResult());
-    if (afterEntry) {
+    if (afterEntry || !prior) {
       assert.throws(select, { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' });
     } else {
       const pair = select();
-      assert.equal(pair.refusedCommand.serviceCommandNumber, 65);
-      assert.deepEqual(JSON.parse(pair.serviceSelectionText).requests, rows.slice(0, 64));
-      assert.equal(JSON.parse(pair.recordedHistoryText).requests.length, 64);
+      assert.equal(pair.refusedCommand.serviceCommandNumber, prior + 1);
+      assert.deepEqual(JSON.parse(pair.serviceSelectionText).requests, rows.slice(0, prior));
+      assert.equal(JSON.parse(pair.recordedHistoryText).requests.length, prior);
     }
   } finally { selection.release(); }
 }
 check('the fixed buyer stops at the 65th service request without reporting an uncertain dispatch',
-  () => runQueuedServices(false));
+  () => runQueuedServices());
 check('an interrupted 65th submission remains uncertain even if the purchase just expired',
-  () => runQueuedServices(true));
+  () => runQueuedServices({ afterEntry: true }));
+check('an inspection before the deadline refusal preserves all 64 completed requests',
+  () => runQueuedServices({ inspect: true }));
+check('an inspection cannot turn an interrupted submission into a deadline refusal',
+  () => runQueuedServices({ afterEntry: true, inspect: true }));
+check('an inspection alone cannot stand in for a completed service reply',
+  () => runQueuedServices({ prior: 0, inspect: true }));
 
 check('expiry during custody readback stops at the inner binding and keeps the claimed operation held', async () => {
   const f = buyer({ read: s => {

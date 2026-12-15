@@ -478,9 +478,10 @@ custody slots are full or a history miss requires a service start beyond
 the transport limit. A capacity error alone does not prove that a
 submission was skipped. The fixed buyer checks the active grant and
 identifies the specific refused submission before the session stops. After
-`session.run()` rejects, keep the last completed service reply and every
-service command through the refusal. Exclude commands still in the queue.
-Supply the exact completed reply lines. Keep the private inputs local.
+`session.run()` rejects, keep the exact object from `session.retainedResult()`.
+Supply every issued service command through the refusal and the complete
+service replies in order. Exclude commands still in the queue. Keep the
+private inputs local.
 
 ```js
 import { prepareApiCreditRefusedServiceRecoveryInputs }
@@ -492,12 +493,17 @@ const { recordedHistoryText, serviceSelectionText, refusedCommand } =
   );
 ```
 
-The session must have observed both owners close and retained a completed
-service reply immediately before the refusal. The helper checks the original
-handoff, ordered commands and replies against that session. It counts the
-refused command against the input and command limits and excludes it from
-both history queries. After 100 originals and an exact repeat, a refused
-submission has `serviceCommandNumber` 102. The selection keeps all 100 rows.
+The session must have observed both owners close and at least one completed
+service reply. The last completed reply can be an `inspect` after that
+service. Pass the retained object unchanged, but omit all `inspect` commands
+and replies from the two service transcripts. The helper checks the original
+handoff and the ordered service exchange against the same session.
+
+For example, 100 originals, an inspection, an exact repeat and another
+inspection leave 100 rows to read. A refused submission next has
+`serviceCommandNumber` 102. Both inspections consume session slots and
+bytes. The refused submission counts against the input and command limits
+and stays out of both history queries.
 
 A missing reply alone cannot establish a refusal. Without the original
 in-process object, preserve the full transcript and use the ordinary stopped
