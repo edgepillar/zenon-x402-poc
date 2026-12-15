@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { decodeApiCreditPayerInspectionProfile } from './api-credit-funding-inspection-profile.js';
-import { canonicalJson } from './canonical.js';
-import { quarantinedHistorySelection } from './api-credit-quarantined-history.js';
+import { canonicalJson, sha256Hex } from './canonical.js';
+import { heldHistoryDigest, quarantinedHistorySelection } from './api-credit-quarantined-history.js';
 import { captureBuyerApiCreditCommandLimits, decodeBuyerApiCreditCommand } from './buyer-original-funding-command.js';
 import { matchesBuyerApiCreditInterruptedWrite, matchesBuyerApiCreditServiceCancellation,
   matchesBuyerApiCreditServiceRefusal } from './buyer-original-funding-command-session.js';
@@ -74,6 +74,13 @@ export function prepareApiCreditQuarantinedIssuedHistory(firstProfileText, issue
   return prepare(firstProfileText, issuedText, completedText, 'held-history');
 }
 
+/** Require a match against all original requests and local responses for
+ * this grant in the stopped payer's single read transaction. */
+export function prepareApiCreditQuarantinedBatchHistory(firstProfileText, issuedText, completedText) {
+  if (arguments.length !== 3 || new.target) refuse();
+  return prepare(firstProfileText, issuedText, completedText, 'held-batch');
+}
+
 /** A failed local output write has a complete retained result, but no
  * acknowledgement. Only the exact object from that session can supply it.
  * Replays verify the original receipt without adding a row.
@@ -93,7 +100,8 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
     const count = Math.min(100, payerOptions.custodyPolicy.maxRequests, backendOptions.limits.maxRequests);
     const interrupted = mode === 'interrupted', stopped = mode === 'stopped';
     const cancelled = mode === 'cancelled', undispatched = mode === 'refused' || cancelled;
-    const quarantine = mode === 'quarantine' || mode === 'held-result' || mode === 'held-history';
+    const batch = mode === 'held-batch', heldHistory = batch || mode === 'held-history';
+    const quarantine = mode === 'quarantine' || mode === 'held-result' || heldHistory;
     // Prepare, commit, funding submission and handoff precede service.
     // Every read consumes a command, but only originals consume custody rows.
     const commands = lines(commandsText, maxInputBytes, mode === 'originals' ? count : maxCommands - 4);
@@ -157,9 +165,9 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
       if (requests.length >= count) refuse();
       // A first sighting from an older session cannot count as a callback
       // in the selected FRESH provider's measured close.
-      if (mode === 'held-history' && result?.replayed) refuse();
+      if (heldHistory && result?.replayed) refuse();
       requests.push({ requestId, authorizationHeader: input.authorizationHeader });
-      receipts.push({ requestId, resultCode });
+      receipts.push({ requestId, resultCode, ...(batch && { requestDigest: sha256Hex(originalRequestJson) }) });
       originals.set(requestId, { captured: original, position: requests.length });
       if (final) lastCommand = { operation, position: requests.length, repeat: false, replayed: result?.replayed };
     }
@@ -168,6 +176,7 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
       if (replies.length !== commands.length - 1) refuse();
       const { requestId, authorizationHeader: proof } = requests.at(-1);
       const { originalRequestJson } = originals.get(requestId).captured.command.input;
+      const batchDigest = batch ? heldHistoryDigest(grantId, receipts) : null;
       const output = {};
       let fundingDigest, resultDigest;
       if (mode !== 'quarantine') {
@@ -180,15 +189,16 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
       }
       if (mode !== 'held-result') {
         const { databasePath, allowedRoot, custodyPolicy } = payerOptions;
-        const text = canonicalJson({ fundingInspectionVersion: 2, originalPayment: selection.originalPayment,
+        const text = canonicalJson({ fundingInspectionVersion: batch ? 3 : 2, originalPayment: selection.originalPayment,
+          ...(batch && { heldRequestCount: receipts.length, heldHistoryDigest: batchDigest }),
           payerOptions: { databasePath, allowedRoot, custodyPolicy }, originalRequestJson });
         const token = decodeApiCreditPayerInspectionProfile(text);
         fundingDigest = token.selectionDigest;
         token.release();
         Object.defineProperty(output, 'fundingInspectionText', { value: text });
       }
-      if (mode === 'held-history') {
-        const text = quarantinedHistorySelection(selection.originalPayment, fundingDigest, resultDigest, grantId, receipts);
+      if (heldHistory) {
+        const text = quarantinedHistorySelection(selection.originalPayment, fundingDigest, resultDigest, grantId, receipts, batchDigest);
         if (Buffer.byteLength(text) + 1 > 32768) refuse();
         Object.defineProperty(output, 'quarantinedSelectionText', { value: text });
       }

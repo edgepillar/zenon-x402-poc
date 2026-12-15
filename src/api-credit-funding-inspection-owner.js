@@ -105,8 +105,24 @@ const QUARANTINE = F({
 
 export function captureApiCreditQuarantinedRequestOutput(input) {
   if (arguments.length !== 1) fail();
-  const c = fields(input, [...Object.keys(QUARANTINE), 'selectionDigest', 'revision', 'ambiguityLatched']);
-  for (const [key, value] of Object.entries(QUARANTINE)) if (c[key] !== value) fail();
+  return captureQuarantine(input, false);
+}
+
+const HISTORY_FIELDS = F(['heldRequestCount', 'heldHistoryDigest']);
+const BATCH_QUARANTINE = F({ ...QUARANTINE, apiCreditFundingInspectionVersion: 3 });
+
+export function captureApiCreditQuarantinedHistoryOutput(input) {
+  if (arguments.length !== 1) fail();
+  return captureQuarantine(input, true);
+}
+
+function captureQuarantine(input, batch) {
+  const fixed = batch ? BATCH_QUARANTINE : QUARANTINE;
+  const c = fields(input, [...Object.keys(fixed), 'selectionDigest', 'revision', 'ambiguityLatched',
+    ...(batch ? HISTORY_FIELDS : [])]);
+  for (const [key, value] of Object.entries(fixed)) if (c[key] !== value) fail();
+  if (batch && (!Number.isSafeInteger(c.heldRequestCount) || c.heldRequestCount < 1 || c.heldRequestCount > 100
+      || typeof c.heldHistoryDigest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(c.heldHistoryDigest))) fail();
   if (typeof c.selectionDigest !== 'string' || !/^[0-9a-f]{64}$/.test(c.selectionDigest)
       || !Number.isSafeInteger(c.revision) || c.revision < 1 || typeof c.ambiguityLatched !== 'boolean') fail();
   return F(c);
@@ -127,7 +143,9 @@ export function runApiCreditFundingSnapshotInspection(configuration) {
 function inspectSnapshot(configuration, held) {
   if (HELD_SNAPSHOT_RECEIPTS.size >= 16) fail();
   const c = fields(configuration, ['profile', 'readSnapshot', 'requireOpening']);
-  const profile = fields(c.profile, held ? [...PROFILE, 'original', 'selectionDigest'] : PROFILE);
+  const batch = held && c.profile != null && !IS_PROXY(c.profile) && OWN(c.profile, 'heldHistoryDigest');
+  const extra = batch ? HISTORY_FIELDS : [];
+  const profile = fields(c.profile, held ? [...PROFILE, 'original', 'selectionDigest', ...extra] : PROFILE);
   for (const fn of [c.readSnapshot, c.requireOpening]) {
     if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail();
   }
@@ -146,7 +164,7 @@ function inspectSnapshot(configuration, held) {
   const raw = c.readSnapshot(c.profile);
   if (IS_PROXY(raw) || IS_PROMISE(raw)) retain(raw);
   const observed = fields(raw, held ? [...SNAPSHOT, 'originalRequestJson', 'custodyChecksum', 'custodyStatus',
-    'dispatchIntentPresent', 'localResponsePresent'] : SNAPSHOT);
+    'dispatchIntentPresent', 'localResponsePresent', ...extra] : SNAPSHOT);
   guard();
   if (held) {
     const { status, revision, ambiguityLatched } = fundingState(observed, profile);
@@ -154,6 +172,11 @@ function inspectSnapshot(configuration, held) {
         || observed.custodyStatus !== QUARANTINE.custodyStatus || observed.dispatchIntentPresent !== true
         || observed.localResponsePresent !== false || observed.originalRequestJson !== data(profile.original, 'originalRequestJson')
         || observed.custodyChecksum !== data(profile.original, 'checksum')) fail();
+    if (batch) {
+      if (observed.heldRequestCount !== profile.heldRequestCount || observed.heldHistoryDigest !== profile.heldHistoryDigest) fail();
+      return captureApiCreditQuarantinedHistoryOutput(F({ ...BATCH_QUARANTINE, selectionDigest: profile.selectionDigest,
+        revision, ambiguityLatched, heldRequestCount: observed.heldRequestCount, heldHistoryDigest: observed.heldHistoryDigest }));
+    }
     return captureApiCreditQuarantinedRequestOutput(F({ ...QUARANTINE, selectionDigest: profile.selectionDigest, revision, ambiguityLatched }));
   }
   if (typeof observed.serviceRecordsAbsent !== 'boolean') fail();
