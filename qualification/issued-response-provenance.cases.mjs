@@ -464,6 +464,57 @@ export function checkIssuedResponses(check) {
     }
   });
 
+  async function unaccountedStart(completed, startBudget, operation, nonDp) {
+    const r = fixture(row => code(Number(row.requestId)), { units: 128, requestBudget: 128, startBudget, nonDp });
+    try {
+      await r.start();
+      for (let i = 1; i <= completed; i++) await r.root.submitOriginal(r.request(String(i)));
+      const before = r.h.model.exportState(), spending = r.h.raw(), reads = r.reads;
+      assert.equal(r.starts, completed);
+      // The transport reports a start outside any call by this reader family.
+      r.starts++;
+      const next = operation === 'replayOriginal' ? r.bind() : r.root;
+      const input = r.request(operation === 'replayOriginal' ? '1' : String(completed + 1));
+      const pending = next[operation](input);
+      await assert.rejects(pending, { code: 'INPUT_OR_UNAVAILABLE' });
+      assert.equal(isRecordedServiceWindowRefusal(input, pending), false);
+      assert.equal(next.inspect().recordedServiceResults.held, true);
+      assert.equal(r.root.inspect().held, true);
+      // A later matching sample cannot clear a gap or start new work.
+      r.starts = completed;
+      await assert.rejects(r.bind().submitOriginal(r.request('1')), { code: 'INPUT_OR_UNAVAILABLE' });
+      assert.equal(r.reads, reads);
+      assert.deepEqual([r.submissions, r.reserves, r.begins, r.completes, r.records.size],
+        [completed, completed, completed, completed, completed]);
+      assert.deepEqual(r.h.model.exportState(), before);
+      assert.equal(r.h.raw(), spending);
+    } finally { await r.cleanup(); }
+  }
+  check('issued-response-unaccounted-start-cannot-certify-transport-exhaustion',
+    () => unaccountedStart(99, 100, 'submitOriginal', true));
+  check('issued-response-unaccounted-start-stops-before-spending-spare-capacity',
+    () => unaccountedStart(1, 100, 'submitOriginal', false));
+  check('issued-response-unaccounted-start-blocks-replay-after-100-originals',
+    () => unaccountedStart(100, 128, 'replayOriginal', true));
+
+  check('issued-response-first-observed-starts-survive-rebinding-without-reset', async () => {
+    const r = fixture(() => code(1));
+    try {
+      await r.start();
+      r.starts = 99;
+      const original = r.request('first');
+      const result = await r.root.submitOriginal(original);
+      const other = r.bind();
+      assert.deepEqual(await other.replayOriginal(original), { ...result, replayed: true, newDispatchRequested: false });
+      const extra = r.request('extra'), refused = other.submitOriginal(extra);
+      await assert.rejects(refused, { code: 'SERVICE_STARTS_EXHAUSTED' });
+      assert.equal(isRecordedServiceWindowRefusal(extra, refused), true);
+      assert.equal(r.root.inspect().held, false);
+      assert.deepEqual([r.starts, r.submissions, r.reserves, r.completes], [100, 1, 1, 1]);
+      await other.close();
+    } finally { await r.cleanup(); }
+  });
+
   check('issued-response-transport-activity-during-a-miss-stops-admission', async () => {
     const r = fixture(() => code(1));
     try {
@@ -518,12 +569,15 @@ export function checkIssuedResponses(check) {
     }
   });
 
-  check('issued-response-command-stops-before-extra-dispatch-and-keeps-the-exact-replay', () => stopAfterReplay(100));
-  check('issued-response-command-recovers-full-custody-with-one-unit-left', () => stopAfterReplay(101));
-  check('issued-response-command-stops-at-transport-limit-with-spare-units-and-custody', () => stopAfterReplay(101, 128));
+  check('issued-response-command-stops-before-extra-dispatch-and-keeps-the-exact-replay', () => runCommandBoundary(100));
+  check('issued-response-command-recovers-full-custody-with-one-unit-left', () => runCommandBoundary(101));
+  check('issued-response-command-stops-at-transport-limit-with-spare-units-and-custody',
+    () => runCommandBoundary(101, { requestBudget: 128 }));
   check('issued-response-recovers-100-originals-after-status-reads-and-a-refusal',
-    () => stopAfterReplay(100, 100, true));
-  async function stopAfterReplay(units, requestBudget = 100, inspect = false) {
+    () => runCommandBoundary(100, { inspect: true }));
+  check('issued-response-command-holds-after-start-gap-before-hundredth-request',
+    () => runCommandBoundary(100, { startGap: true }));
+  async function runCommandBoundary(units, { requestBudget = 100, inspect = false, startGap = false } = {}) {
     const purchase = purchaseExpectationFixture(p => {
       p.offer.costPolicyId = ISSUED_RECEIPT_COST_POLICY;
       p.terms.totalUnits = units;
@@ -568,6 +622,7 @@ export function checkIssuedResponses(check) {
         h.input.write(line);
       };
       h.onWrite = (reply, done) => {
+        if (startGap && reply.id === 's.99') r.starts++;
         if (reply.operation === 'prepare') send('commit', 'commit', {
           expectedPins: h.packet.expectedPins, originalGrantQueryProfile: f.d.text,
         });
@@ -587,6 +642,23 @@ export function checkIssuedResponses(check) {
       send('prepare', 'prepare', h.f.input);
       await assert.rejects(session.run(), /run_unknown/);
       const view = session.inspect();
+      if (startGap) {
+        const retained = session.retainedResult();
+        assert.deepEqual([view.commands, h.replies.length, retained.id], [104, 103, 's.99']);
+        assert.equal(retained.writeCallbackCompleted, true);
+        assert.equal(view.held, true);
+        assert.equal(view.serviceUncertainty, 'SUBMISSION');
+        assert.equal(view.fundingOutcomeUnknown, false);
+        assert.deepEqual([h.counts.funding, h.counts.grants, f.queries], [1, 1, 1]);
+        assert.deepEqual([r.reads, r.submissions, executions, r.completes], [198, 99, 99, 99]);
+        const grant = h.model.getGrant(h.grant.grantId);
+        assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [1, 0, 99]);
+        // The gap gives no evidence of what started. Do not turn it into
+        // a confirmed pre-dispatch refusal for the stopped buyer.
+        assert.throws(() => selectRefused(firstProfile(), serviceLines.slice(0, 100).join(''),
+          serviceReplies().join(''), retained), reject);
+        return;
+      }
       assert.deepEqual([view.commands, h.replies.length, session.retainedResult().id],
         [106 + inspections, 105 + inspections, inspect ? 'status' : 'repeat']);
       assert.equal(session.retainedResult().writeCallbackCompleted, true);
