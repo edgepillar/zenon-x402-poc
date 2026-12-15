@@ -19,12 +19,12 @@ import { canonicalJson } from '../src/canonical.js';
 function code(i) {
   return issuedExecutionReceiptCode('sha256:' + i.toString(16).padStart(64, '0'));
 }
-function fixture(executeRequest, { nonDp = true, issued = true, units = 100, requestBudget = 100 } = {}) {
+function fixture(executeRequest, { nonDp = true, issued = true, units = 100, requestBudget = 100, startBudget } = {}) {
   const purchase = purchaseExpectationFixture(p => {
     if (issued) p.offer.costPolicyId = ISSUED_RECEIPT_COST_POLICY;
     p.terms.totalUnits = units;
   });
-  return recordedResultFixture({ purchase, providerHistory, nonDp, executeRequest, requestBudget });
+  return recordedResultFixture({ purchase, providerHistory, nonDp, executeRequest, requestBudget, startBudget });
 }
 async function held(r, owner, request, completed) {
   await assert.rejects(owner.submitOriginal(request), { code: 'UNKNOWN' });
@@ -204,16 +204,101 @@ export function checkIssuedResponses(check) {
     }
   });
 
+  check('issued-response-service-starts-survive-rebinding-and-preserve-replay', async () => {
+    const r = fixture(row => code(Number(row.requestId)), { units: 102, requestBudget: 128, startBudget: 100 });
+    let rebound;
+    try {
+      await r.start();
+      const first = r.request('1');
+      const initial = await r.root.submitOriginal(first);
+      for (let i = 2; i <= 100; i++) await r.root.submitOriginal(r.request(String(i)));
+      const before = r.h.model.exportState(), spending = r.h.raw();
+      rebound = r.bind();
+      const extra = r.request('101');
+      const refused = rebound.submitOriginal(extra);
+      await assert.rejects(refused, { code: 'SERVICE_STARTS_EXHAUSTED' });
+      assert.equal(isRecordedServiceWindowRefusal(extra, refused), true);
+      assert.equal(rebound.inspect().recordedServiceResults.submissionCallbacksEntered, 0);
+      for (const read of [rebound.submitOriginal, rebound.replayOriginal]) {
+        const replay = await read(first);
+        assert.equal(replay.responseJson, initial.responseJson);
+        assert.equal(replay.newDispatchRequested, false);
+      }
+      assert.deepEqual([r.reads, r.submissions, r.starts, r.records.size], [203, 100, 100, 100]);
+      assert.deepEqual(r.h.model.exportState(), before);
+      assert.equal(r.h.raw(), spending);
+      await rebound.close();
+      rebound = null;
+    } finally {
+      if (rebound) await rebound.close().catch(() => {});
+      await r.cleanup();
+    }
+  });
+
+  check('issued-response-transport-activity-during-a-miss-stops-admission', async () => {
+    const r = fixture(() => code(1));
+    try {
+      await r.start();
+      r.starts = 99;
+      r.onRead = value => { r.starts = 100; return value; };
+      const extra = r.request('extra');
+      const pending = r.root.submitOriginal(extra);
+      await assert.rejects(pending, { code: 'UNKNOWN' });
+      assert.equal(isRecordedServiceWindowRefusal(extra, pending), false);
+      assert.equal(r.root.inspect().held, true);
+      assert.deepEqual([r.reads, r.submissions, r.reserves, r.records.size], [1, 0, 0, 0]);
+    } finally { await r.cleanup(); }
+  });
+
+  check('issued-response-invalid-start-count-cannot-confirm-a-refusal', async () => {
+    for (const next of [undefined, -0, 1.5, 101, 98]) {
+      const r = fixture(() => code(1));
+      try {
+        await r.start();
+        r.starts = 99;
+        r.onRead = value => { r.starts = next; return value; };
+        const input = r.request(), operation = r.root.submitOriginal(input);
+        await assert.rejects(operation, { code: 'UNKNOWN' });
+        assert.equal(isRecordedServiceWindowRefusal(input, operation), false);
+        assert.equal(r.root.inspect().held, true);
+        assert.deepEqual([r.reads, r.submissions, r.reserves], [1, 0, 0]);
+      } finally { await r.cleanup(); }
+    }
+  });
+
+  check('issued-response-fresh-result-needs-one-start-and-replay-needs-none', async () => {
+    for (const delta of [0, 2, 'readback', 'replay']) {
+      const r = fixture(() => code(1));
+      try {
+        await r.start();
+        const input = r.request();
+        if (delta === 'replay') {
+          await r.root.submitOriginal(input);
+          r.onRead = value => { r.starts++; return value; };
+        } else if (delta === 'readback') {
+          r.onRead = value => { if (value !== null) r.starts++; return value; };
+        } else r.onSubmit = () => { r.starts = delta; };
+        const operation = delta === 'replay' ? r.root.replayOriginal(input) : r.root.submitOriginal(input);
+        await assert.rejects(operation, { code: 'UNKNOWN' });
+        assert.equal(isRecordedServiceWindowRefusal(input, operation), false);
+        assert.equal(r.root.inspect().held, true);
+        assert.deepEqual([r.submissions, r.reserves, r.completes, r.records.size], [1, 1, 1, 1]);
+        await assert.rejects(r.root.submitOriginal(r.request('other')), { code: 'INPUT_OR_UNAVAILABLE' });
+        assert.equal(r.submissions, 1);
+      } finally { await r.cleanup(); }
+    }
+  });
+
   check('issued-response-command-stops-before-extra-dispatch-and-keeps-the-exact-replay', () => stopAfterReplay(100));
   check('issued-response-command-recovers-full-custody-with-one-unit-left', () => stopAfterReplay(101));
-  async function stopAfterReplay(units) {
+  check('issued-response-command-stops-at-transport-limit-with-spare-units-and-custody', () => stopAfterReplay(101, 128));
+  async function stopAfterReplay(units, requestBudget = 100) {
     const purchase = purchaseExpectationFixture(p => {
       p.offer.costPolicyId = ISSUED_RECEIPT_COST_POLICY;
       p.terms.totalUnits = units;
     });
     let executions = 0, checkClosing, checkedClosing = false;
-    // The custody limit can be reached before the grant is exhausted.
-    const f = purchasedGrantHandoffFixture({ nonDp: true, purchase, providerHistory,
+    const f = purchasedGrantHandoffFixture({ nonDp: true, purchase, providerHistory, requestBudget, startBudget: 100,
       wrapDeclaredApplication: (_, client) => Object.freeze({ ...client, close: Object.freeze(() => {
         checkClosing?.();
         return client.close();
@@ -227,7 +312,7 @@ export function checkIssuedResponses(check) {
       funding.expectedPublicKey = funding.materialOptions.publicKey;
       delete funding.materialOptions;
       delete funding.materialWaitMs;
-      data.configuration.storeOptions.custodyPolicy.maxRequests = 100;
+      data.configuration.storeOptions.custodyPolicy.maxRequests = requestBudget;
       data.configuration.serviceOptions.transportOptions.maxRequestStarts = 100;
       data.purchaseExpectationJson = purchase.purchaseExpectationJson;
       data.paymentRequiredHeader = purchase.paymentRequiredHeader;
@@ -237,7 +322,7 @@ export function checkIssuedResponses(check) {
       const session = await h.open(undefined, bootstrap.limits);
       const serviceLines = [];
       const reject = { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' };
-      const firstProfile = () => firstServiceRecoveryProfile(h.handoff(), JSON.parse(serviceLines[0]).input);
+      const firstProfile = () => firstServiceRecoveryProfile(h.handoff(), JSON.parse(serviceLines[0]).input, requestBudget);
       const serviceReplies = () => h.replies.slice(4).map(row => canonicalJson(row) + '\n');
       checkClosing = () => {
         assert.throws(() => selectRefused(firstProfile(), serviceLines.slice(0, 102).join(''),
@@ -278,7 +363,9 @@ export function checkIssuedResponses(check) {
       assert.deepEqual([h.counts.funding, h.counts.grants, f.queries, r.submissions, executions], [1, 1, 1, 100, 100]);
       const grant = h.model.getGrant(h.grant.grantId);
       assert.deepEqual([grant.availableUnits, grant.heldUnits, grant.consumedUnits], [units - 100, 0, 100]);
-      assert.deepEqual([r.reads, r.reserves, r.begins, r.completes], [201, 100, 100, 100]);
+      // A full transport still permits a local hit, so check history first.
+      assert.equal(r.reads, requestBudget > 100 ? 202 : 201);
+      assert.deepEqual([r.starts, r.reserves, r.begins, r.completes], [100, 100, 100, 100]);
       assert.equal(checkedClosing, true);
       const profile = firstProfile();
       const issued = serviceLines.slice(0, view.commands - 4).join('');

@@ -19,17 +19,17 @@ const responseDigest=(domain,text)=>'sha256:'+createHash('sha256').update(domain
 export function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};}
 // Project an existing operator handoff into a first-request inspection.
 // These paths are private profile strings only. No store is opened.
-export function firstServiceRecoveryProfile(selection, input) {
+export function firstServiceRecoveryProfile(selection, input, maxRequests = 100) {
  const { grantId, requestId, authorizationHeader, serviceResourceUrl } = input;
  const allowedRoot = '/synthetic/recovery';
  return canonicalJson({ recoveryInspectionVersion: 1, selection, requestKey: { grantId, requestId }, authorizationHeader,
   payerOptions: { allowedRoot, databasePath: allowedRoot + '/payer.sqlite', selectedGrantId: grantId, deadlineMs: 500,
-   fundingResourceUrl: selection.originalPayment.resourceUrl, custodyPolicy: { policyVersion: 1, maxRequests: 100, serviceResourceUrl } },
+   fundingResourceUrl: selection.originalPayment.resourceUrl, custodyPolicy: { policyVersion: 1, maxRequests, serviceResourceUrl } },
   backendOptions: { databasePath: allowedRoot + '/backend.sqlite',
    limits: { busyTimeoutMs: 20, maxStateBytes: 1048576, maxOffers: 8, maxGrants: 8, maxRequests: 100 } } });
 }
 
-export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=128,wrapDeclaredApplication=null,wrapDeclaredReadState=null,
+export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=128,startBudget=requestBudget,wrapDeclaredApplication=null,wrapDeclaredReadState=null,
  nonDp=false,providerHistory=null,purchase,executeRequest,costUnits}={}){
  let h,s;
  h=commands.fixture({nonDp,providerHistory,purchase,costUnits,createLifecycle(c){
@@ -39,8 +39,16 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
     backendClosed:s.revoked,databaseOpen:!s.closed,physicalCloseEntered:s.closed,physicalCloseReturned:s.closed})),
    revoke:F(()=>{s.revoked=true;}),close:F(()=>{assert.equal(s.revoked,true);s.closed=true;})});
   s.owner=owner;
-  const client=F({...c.client,submitOriginal:F(async function submitOriginal(input){
+  // The transport belongs to the client and survives a result-reader rebind.
+  s.starts = 0;
+  const client=F({...c.client,inspect:F(() => {
+   const view = c.client.inspect();
+   return F({ ...view, service: F({ lifecycle: view.lifecycle, operationActive: false,
+    native: F({ phase: view.lifecycle, unknown: false, requestStarts: s.starts }) }) });
+  }),submitOriginal:F(async function submitOriginal(input){
    s.submissions++;const request=JSON.parse(input.originalRequestJson),key={grantId:input.grantId,requestId:input.requestId};
+   if (s.starts >= startBudget) throw Error('declared transport exhausted');
+   s.starts++;
    assert.equal(input.serviceResourceUrl,new URL(c.fundingResourceUrl).origin+'/service-credit/v1/execute');
    s.reserves++;const reserved=h.model.reserveRequest(request);assert.equal(reserved.replayed,false);
    s.begins++;assert.equal(h.model.beginExecution(key).executionAuthorized,true);h.counts.executions++;
@@ -83,7 +91,7 @@ export function recordedResultFixture({onRead=null,onSubmit=null,requestBudget=1
  profileFixture.input.productProfileVersion=2;profileFixture.input.paymentRequiredHeader=h.f.input.challenge.paymentRequiredHeader;
  profileFixture.input.purchaseExpectationJson=h.f.purchaseExpectationJson;
  profileFixture.input.configuration.storeOptions.custodyPolicy.maxRequests=requestBudget;
- profileFixture.input.configuration.serviceOptions.transportOptions.maxRequestStarts=requestBudget;
+ profileFixture.input.configuration.serviceOptions.transportOptions.maxRequestStarts=startBudget;
  if(nonDp){
   const input=profileFixture.input,funding=input.configuration.fundingOptions;
   const endpoint=path=>F({route:F({hostname:'localhost',ipv4Address:'127.0.0.1',path}),timeoutMs:200,closeGraceMs:100});

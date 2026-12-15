@@ -445,7 +445,7 @@ function createSession(configuration, recovery, apiCredit = false) {
           } catch (reason) {
             if (apiCredit && unresolvedOperation === 'submitService'
                 && isApiCreditServiceWindowRefusal(command.input, operation)) {
-              // The deadline, custody limit or issued unit limit stopped dispatch.
+              // The buyer confirmed that a local limit stopped dispatch.
               // Keep the previous reply and any earlier uncertainty intact.
               if (serviceHistory !== null && closing === null && !held) {
                 refusedHistory = extendServiceHistory(serviceHistory, line, null);

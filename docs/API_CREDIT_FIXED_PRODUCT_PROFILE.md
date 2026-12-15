@@ -90,6 +90,26 @@ with the provider, cancel an operation already in progress or guarantee that
 issuance or any of the 100 calls will finish in time. The provider still
 decides eligibility. Native and restart acceptance remain open.
 
+### Service request starts and recorded results
+
+The fixed buyer checks the current service transport's lifetime
+`requestStarts` count against the selected `maxRequestStarts`. Funding and
+the grant query use separate transports. A new result reader on the same
+client sees the same remaining budget.
+
+For example, a purchase of 101 units can have 128 custody slots and only
+100 service starts. After 100 successful calls the buyer can still read
+the first response. A new ID first gets a history lookup. On a miss, the
+buyer refuses the call before submitting a new original to V6, so that
+call cannot leave a dispatch intent. The remaining unit stays on the grant.
+
+The service client handles one request at a time. A history lookup must
+leave the counter unchanged. A fresh response requires one additional
+start, with the same count after readback. A missing, decreasing or
+inconsistent count holds the owner. The counter measures transport
+starts. The provider ledger separately establishes debit and execution
+counts.
+
 ### Service deadline and recorded results
 
 For a fixed purchase the buyer first checks the existing service record.

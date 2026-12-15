@@ -126,16 +126,17 @@ export function createApiCreditIssuedServiceResultApplication(configuration) {
 // Match the payer's digest of the encoded header, not the decoded checkpoint.
 export function createApiCreditFixedRecordedServiceResultApplication(configuration, selection) {
  if (arguments.length !== 2 || new.target !== undefined) fail('INPUT');
- const { paymentRequiredHeader, maxRequests, issuedUnits } =
-  fields(selection, ['paymentRequiredHeader', 'maxRequests', 'issuedUnits', 'serviceWindowOpen'], true);
+ const { paymentRequiredHeader, maxRequests, maxRequestStarts, issuedUnits } =
+  fields(selection, ['paymentRequiredHeader', 'maxRequests', 'maxRequestStarts', 'issuedUnits', 'serviceWindowOpen'], true);
  const serviceWindowOpen = method(selection, 'serviceWindowOpen');
  if (typeof paymentRequiredHeader !== 'string' || paymentRequiredHeader.length < 1
   || paymentRequiredHeader.length > 5464 || !Number.isSafeInteger(maxRequests)
   || maxRequests < 1 || maxRequests > 1024
+  || !Number.isSafeInteger(maxRequestStarts) || maxRequestStarts < 1 || maxRequestStarts > Math.min(maxRequests, 256)
   || (issuedUnits !== null && (!Number.isSafeInteger(issuedUnits) || issuedUnits < 1))) fail('INPUT');
  const challengeDigest = responseDigest('zenon-x402:payer-recovery-challenge-v1', paymentRequiredHeader);
  return recordedApplication(configuration, issuedUnits === null ? null : new Set(),
-  F({ challengeDigest, maxRequests, issuedUnits, serviceWindowOpen }));
+  F({ challengeDigest, maxRequests, maxRequestStarts, issuedUnits, serviceWindowOpen }));
 }
 
 function recordedApplication(configuration, issuedReceipts, purchase = null) {
@@ -159,6 +160,7 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
  const issuedUnits = purchase?.issuedUnits ?? null;
  let requestLimit = purchase?.maxRequests ?? null;
  let serviceHandoff = null, observedRevision = null;
+ let serviceStarts = 0;
  function historyKey({ grantId, requestId }) {
   // Neither identifier can contain NUL.
   return grantId + '\0' + requestId;
@@ -179,7 +181,7 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
    if(!known){held=true;borrowUnknown=true;if(receipt!==undefined)opaqueReceipts.push(receipt);discard(receipt);}throw caught;
   }finally{borrowers--;requestBaseClose();finishClose();}
  }
- function liveService(){
+ function liveService(expectedStarts = null){
   const view=borrow(methods.inspect,app,[]);
   if(closed||held||!invariant()||own(view,'lifecycle')!=='OPEN'||own(view,'held')!==false||own(view,'publicOperationActive')!==false
    ||own(view,'closeRequested')!==false||own(view,'phase')!=='SERVICE')fail('UNAVAILABLE');
@@ -201,6 +203,16 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
      }
      serviceHandoff = binding;
     } else if (serviceHandoff !== binding) fail();
+    // The transport outlives this reader. Its lifetime count is independent
+    // of both the number of retained rows and the provider's remaining units.
+    const service = own(own(view, 'client'), 'service'), transport = own(service, 'native');
+    const starts = own(transport, 'requestStarts');
+    if (own(service, 'lifecycle') !== 'OPEN' || own(service, 'operationActive') !== false
+        || own(transport, 'phase') !== 'OPEN' || own(transport, 'unknown') !== false
+        || !Number.isSafeInteger(starts) || Object.is(starts, -0)
+        || starts < serviceStarts || starts > purchase.maxRequestStarts
+        || (expectedStarts !== null && starts !== expectedStarts)) fail();
+    serviceStarts = starts;
    }
   }catch{
    held=true;fail('UNAVAILABLE');
@@ -328,8 +340,8 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
   try{
    if (refusal !== null) return refuseDispatch(input, out, refusal);
    const prior=lookup(expected);if(closed||held)fail();
-   // The borrowed read may have changed the service owner's availability.
-   liveService();
+   // A history lookup cannot start a service request, even on a miss.
+   liveService(serviceStarts);
    // A conflict before dispatch leaves the stored original readable.
    // A mismatch after submission still has an unknown outcome.
    if (prior === ORIGINAL_CONFLICT) finishFailure(out, prior);
@@ -341,15 +353,23 @@ function recordedApplication(configuration, issuedReceipts, purchase = null) {
     // A lookup or a prior pacing wait may have crossed the deadline.
     // Check only a genuine miss, before counting or entering a dispatch.
     if (purchase !== null) {
+     // A hit needs no transport. On a miss, stop before V6 can retain
+     // a new original or write an intent that cannot reach the wire.
+     if (serviceStarts === purchase.maxRequestStarts) return refuseDispatch(input, out, 'SERVICE_STARTS_EXHAUSTED');
      const open = purchase.serviceWindowOpen();
      if (typeof open !== 'boolean' || closed || held || !invariant()) fail();
      if (!open) return refuseDispatch(input, out, 'SERVICE_WINDOW_CLOSED');
     }
+    // The fixed client is serial and each fresh V6 success requires exactly
+    // one service start. A counter mismatch after entry remains uncertain.
+    const expectedStarts = serviceStarts + 1;
     submissionCallbacksEntered++;const operation=APPLY(methods.submitOriginal,app,[selected]);
     observe(operation,value=>{
      try{
-      if(value!==undefined||closed||held||!invariant())fail();liveService();
-      const observed=lookup(expected);if(typeof observed!=='string'||closed||held)fail();liveService();
+      if(value!==undefined||closed||held||!invariant())fail();
+      liveService(expectedStarts);
+      const observed=lookup(expected);if(typeof observed!=='string'||closed||held)fail();
+      liveService(expectedStarts);
       finishResult(out,result(expected,observed,false));
      }catch{finishFailure(out);}
     },()=>finishFailure(out));

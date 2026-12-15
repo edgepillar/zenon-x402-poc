@@ -114,7 +114,8 @@ function captureProductOperatorData(configuration, nonDp) {
     recipient: requirement.payTo, amount: requirement.amount, providerAuthentication: 'NOT_ESTABLISHED', nativeAcceptance: 'NOT_ESTABLISHED',
     ...(local ? { readSessionProfile: 'LOOPBACK_QUALIFICATION_V1', productionRouteQualified: false } : {}) });
   PROFILES.set(profile, F({ header: c.paymentRequiredHeader, challengeText: fixed.challengeText, nonDp,
-    maxRequests: store.custodyPolicy.maxRequests, requireCurrent: purchaseWindow(purchase.expiresAt) }));
+    maxRequests: store.custodyPolicy.maxRequests, maxRequestStarts: admitted.serviceOptions.transportOptions.maxRequestStarts,
+    requireCurrent: purchaseWindow(purchase.expiresAt) }));
   return F({ configuration: admitted, walletIdentity: F({ expectedAddress, expectedPublicKey: nonDp ? admitted.fundingOptions.expectedPublicKey : admitted.fundingOptions.materialOptions.publicKey }),
     spendingFile: file, spending: F(spending), purchaseExpectationJson: c.purchaseExpectationJson, profile, ...(local ? { localReadOptions } : {}) });
 }
@@ -240,7 +241,7 @@ export function bindSdk105ApiCreditProductLifecycleWithRecordedResults(applicati
   return createApiCreditFixedRecordedServiceResultApplication({
     application: bindSdk105ApiCreditProductLifecycle(application, profile), readState,
     fundingResourceUrl: profile.fundingResourceUrl, serviceResourceUrl: profile.serviceResourceUrl, network: profile.network,
-  }, F({ paymentRequiredHeader: fixed.header, maxRequests: fixed.maxRequests,
+  }, F({ paymentRequiredHeader: fixed.header, maxRequests: fixed.maxRequests, maxRequestStarts: fixed.maxRequestStarts,
     issuedUnits: profile.purchase.costPolicyId === ISSUED_RECEIPT_COST_POLICY ? profile.purchase.totalUnits : null,
     // Only the result owner knows when a submit is actually a history hit.
     serviceWindowOpen: F(() => {
