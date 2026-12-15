@@ -475,9 +475,10 @@ object with a copy to claim an in-process match.
 An embedded fixed buyer can stop before starting a new submission when
 the purchase expires, all purchased units have receipts, all local
 custody slots are full or a history miss requires a service start beyond
-the transport limit. A capacity error alone does not prove that a
-submission was skipped. The fixed buyer checks the active grant and
-identifies the specific refused submission before the session stops. After
+the transport limit. The command session can also stop a new submission
+before it enters the client if the reply cannot fit or the pacing clock
+cannot confirm an open window. A capacity error alone cannot establish
+which submission was skipped. After
 `session.run()` rejects, keep the exact object from `session.retainedResult()`.
 Supply every issued service command through the refusal and the complete
 service replies in order. Exclude commands still in the queue. Keep the
@@ -502,8 +503,15 @@ handoff and the ordered service exchange against the same session.
 For example, 100 originals, an inspection, an exact repeat and another
 inspection leave 100 rows to read. A refused submission next has
 `serviceCommandNumber` 102. Both inspections consume session slots and
-bytes. The refused submission counts against the input and command limits
-and stays out of both history queries.
+bytes. The refused submission stays out of both history queries.
+
+If the hundredth reply would exceed the output budget by one byte,
+include command 100 and the first 99 replies. The session has read
+command 100 but stopped before counting it as admitted. The helper
+confirms its position in the supplied transcript and selects only the
+99 completed originals. This requires the same handoff grant and a
+confirmed close of both owners. A cancelled wait, an unanswered repeat
+or an uncertain close cannot supply this evidence.
 
 A missing reply alone cannot establish a refusal. Without the original
 in-process object, preserve the full transcript and use the ordinary stopped

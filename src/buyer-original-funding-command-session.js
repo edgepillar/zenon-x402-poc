@@ -167,7 +167,7 @@ function createSession(configuration, recovery, apiCredit = false) {
   // A fixed operator may receive another command ID for the same service
   // request. Keep only digests for this run, bounded by maxCommands.
   const recorded = reserve ? new Map() : null;
-  let serviceHistory = null, refusedHistory = null;
+  let serviceHistory = null, serviceGrantDigest = null, refusedHistory = null;
   const serviceCompletions = [];
   let lastTime = 0, cancelWait = null;
   let inputBytes = 0, outputBytes = 0, checkpointBytes = null, shortIdsLeft = 62;
@@ -257,6 +257,17 @@ function createSession(configuration, recovery, apiCredit = false) {
     } else {
       recorded.set(key, { original, response });
     }
+  }
+  // A decoded original can stop before command admission. Bind that
+  // exact line to the completed prefix without entering the client.
+  // Only terminal() can publish the association after both owners close.
+  function stopBeforeServiceDispatch(command, line) {
+    if (serviceHistory !== null && closing === null && !held
+        && typeof command.input.grantId === 'string'
+        && sha256Hex(command.input.grantId) === serviceGrantDigest) {
+      refusedHistory = extendServiceHistory(serviceHistory, line, null);
+    }
+    hold();
   }
   function hold() {
     held = true; lifecycle = 'HELD';
@@ -417,15 +428,17 @@ function createSession(configuration, recovery, apiCredit = false) {
         // Keep the submitted operation on the wire even for a history read.
         if (service && !hasServiceReplyCapacity(command, replay)) {
           // No service entry or history lookup. Preserve the previous reply.
-          hold(); break;
+          if (historyOnly) hold();
+          else stopBeforeServiceDispatch(command, line);
+          break;
         }
         if (service && !historyOnly) {
-          if (!Number.isFinite(lastTime)) { hold(); break; }
+          if (!Number.isFinite(lastTime)) { stopBeforeServiceDispatch(command, line); break; }
           if (serviceCompletions.length === MAX_REQUEST_STARTS_PER_WINDOW) {
             // Still a read. No operation or output is pending during the wait.
             const ready = await waitForServiceWindow();
             if (closing !== null || held) break;
-            if (!ready) { hold(); break; }
+            if (!ready) { stopBeforeServiceDispatch(command, line); break; }
           }
         }
         if (command.operation === 'submitFunding') fundingSubmitted = true;
@@ -449,11 +462,8 @@ function createSession(configuration, recovery, apiCredit = false) {
                 && isApiCreditServiceWindowRefusal(command.input, operation)) {
               // The buyer confirmed that a local limit stopped dispatch.
               // Keep the previous reply and any earlier uncertainty intact.
-              if (serviceHistory !== null && closing === null && !held) {
-                refusedHistory = extendServiceHistory(serviceHistory, line, null);
-              }
               unresolvedOperation = null;
-              hold(); break;
+              stopBeforeServiceDispatch(command, line); break;
             }
             if (!apiCredit || command.operation !== 'handoff' || !isApiCreditHandoffPaymentHashRefusal(reason, command.input)) throw reason;
             paymentHashRefused = true;
@@ -470,6 +480,7 @@ function createSession(configuration, recovery, apiCredit = false) {
           if (serviceHistory !== null) serviceHistory = extendServiceHistory(serviceHistory, line, resultLine);
         } else if (reserve && command.operation === 'handoff' && !paymentHashRefused) {
           serviceHistory = sha256Hex(canonicalJson(command.input));
+          serviceGrantDigest = sha256Hex(command.input.selectedGrantId);
         }
         if (reserve) {
           outputBytes += Buffer.byteLength(resultLine);

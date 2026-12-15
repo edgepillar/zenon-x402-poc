@@ -66,7 +66,7 @@ SUITES = {
     "signer": (39, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (54, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
-    "operator-channel": (65, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
+    "operator-channel": (67, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (23, "G1_BUYER_PURCHASE_WINDOW_DATA"),
     "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
@@ -152,6 +152,8 @@ REQUIRED = {
         "operator-window-does-not-double-wait-after-the-50th-reply",
         "operator-window-close-cancels-before-command-admission",
         "operator-window-refuses-an-early-alarm-without-submission",
+        "operator-window-does-not-attach-a-foreign-grant-to-the-prefix",
+        "operator-window-requires-confirmed-close-for-the-refused-prefix",
         "operator-window-refuses-a-clock-regression-before-submission",
         "operator-window-preserves-the-last-record-on-an-invalid-clock",
         "operator-window-does-not-charge-a-preexisting-record",
