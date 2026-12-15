@@ -245,6 +245,8 @@ class ReceiptTests(unittest.TestCase):
                 self.assertIn("--allow-fs-read=" + cmd[-1], cmd)
                 source = cmd[-1] == "test/service-credit-demo-source.test.js"
                 for flag in CHECKS["SOURCE_OPTIONS"]:
+                    self.assertEqual(flag in cmd, source or cmd[-1] == "test/issued-x402-project.test.mjs")
+                for flag in CHECKS["DEMO_REFERENCES"]:
                     self.assertEqual(flag in cmd, source)
                 self.assertFalse(any(flag.startswith(("--allow-child-process", "--allow-fs-write"))
                                      for flag in cmd))

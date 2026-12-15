@@ -271,11 +271,13 @@ alone would still pass the same JSON values to the store.
 python3 -I -S -B scripts/test-linux-data.py --recovery-contracts
 ```
 
-The 25 suites run separately so their memory hooks cannot affect each
-other. Each process can read its test and reporter. Only the [demo source
-suite](../test/service-credit-demo-source.test.js) also reads the import
-helper, dependency contract, manifests and three demo references. It uses
-VM modules to parse imports without linking or running the application.
+The 27 suites run separately so their memory hooks cannot affect each
+other. Each process can read its test and reporter. The [demo source
+suite](../test/service-credit-demo-source.test.js) and the [issued POST
+project checks](../test/issued-x402-project.test.mjs) also read the import
+helper, dependency contract and manifests. Only the demo suite reads the
+three demo references. Both use VM modules to parse imports without
+linking the selected application modules.
 The native suites reuse the same import rules. No child permission is
 needed for the offline checks.
 
@@ -286,6 +288,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 132 |
 | Demo, client and loopback source boundaries | 1 | 9 |
+| Issued funding POST bridge and isolated project inputs | 2 | 7 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 78 |
@@ -451,6 +454,43 @@ Only the reopen adapter receives that directory as `SPV_TASK_SCRATCH`.
 This is a hosted fixture path with no local task-storage lease. Some suites
 create link fixtures. Keep them out of local managed scratch.
 No hosted execution of this proposal or Linux G1 result is established.
+
+### Issued funding POST and installed x402 core
+
+The [offline tests](../test/issued-x402-bridge.test.mjs) exercise the client
+and settlement bridges, the issued resource binding and the funding POST
+route. They supply declared SDK callback arguments. They check route refusal,
+one pending observation ending in success or budget exhaustion, and a
+changed header before resuming with the original context. No installed
+package, funding intake, signature, network or database is used.
+
+The [third workflow patch](../qualification/issued-x402-interop.workflow.diff)
+adds a separate job after the offline checks. All three patches are inactive.
+Check the combined proposal without installing dependencies or running jobs.
+
+```sh
+cat qualification/offline-integration.workflow.diff \
+    qualification/durable-integration.workflow.diff \
+    qualification/issued-x402-interop.workflow.diff |
+  git apply --check --whitespace=error -
+```
+
+The proposed job needs separate authorization for hosted staging, registry
+access and installed-package execution. The [project builder](../qualification/issued-x402-project.mjs)
+selects the application imports from the same checked tree and derives an
+isolated npm project from the locked core 2.23.0 and Zod 3.25.76 rows.
+Installation would run outside the checkout with lifecycle scripts disabled.
+The verifier checks the staged sources and 22 cataloged package files before
+and after the run. The Node read list is limited to these selected inputs.
+
+The [installed entry](../qualification/issued-x402-installed.mjs) would
+process a synthetic issued challenge with the official client and server.
+It supplies the issued frame directly because an extra unpaid request
+would consume the one server context. A changed tag must be refused before
+the original paid request. A pending response permits one observation and
+no second first settlement. This uses declared HTTP fields and a local
+facilitator. No TLS, real transaction, grant, service delivery, ordinary
+installed namespace or G1 acceptance is established.
 
 ## Exact scenario
 
