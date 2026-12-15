@@ -62,13 +62,59 @@ function captureJournal(value,binding){
       ||!Number.isSafeInteger(d.momentumTimestamp)||d.momentumTimestamp<0)fail();
   success=d.numConfirmations>=effectiveMinimumMomentumConfirmations(binding.requirement);
  }else if(e.evidenceState!=='SUBMISSION_ACKNOWLEDGED'||e.momentumEvidence!==null)fail();
+ return observedSettlement(binding,success,e.evidenceState,packet.revision,'sha256:'+sha256Hex(packet.entry));
+}
+function observedSettlement(binding,success,evidenceState,revision,recordDigest){
  const response=success?{success:true,payer:binding.original.payer,transaction:binding.original.transactionHash,network:binding.requirement.network,
    disposition:'SUCCEEDED',publicationStatus:'ACKNOWLEDGED'}:{success:false,transaction:binding.original.transactionHash,network:binding.requirement.network,
    errorReason:'settlement_pending',disposition:'PENDING',publicationStatus:'ACKNOWLEDGED'};
  const normalized=normalizeSelectedSettlementCallbackResult(response,binding.normalizer);
  return F({response:snapshot(JSON.parse(normalized.responseJson)),wireHeader:Buffer.from(normalized.responseJson).toString('base64'),success,
-   source:F({kind:'EXISTING_FACILITATOR_JOURNAL',revision:packet.revision,recordDigest:'sha256:'+sha256Hex(packet.entry),evidenceState:e.evidenceState,
+   source:F({kind:'EXISTING_FACILITATOR_JOURNAL',revision,recordDigest,evidenceState,
      publicationStatus:normalized.publicationStatus,SDKReentered:false,currentCanonicality:'NOT_ESTABLISHED',serviceDelivery:'NOT_ESTABLISHED'})});
+}
+
+// The optional operator budget is a one-use local object. It cannot be supplied
+// as command data and never receives custody bytes or a callable port.
+const replyBudgets=new WeakMap();
+export function createOriginalJournalReplyBudget(bytes){
+ if(!Number.isSafeInteger(bytes)||bytes<1||bytes>262144)fail();
+ const token=F({});
+ replyBudgets.set(token,{bytes,used:false,refused:false});
+ return token;
+}
+export function isOriginalJournalReplyBudget(token){
+ return replyBudgets.get(token)?.used===false;
+}
+export function originalJournalReplyRefused(token){
+ return replyBudgets.get(token)?.refused===true;
+}
+function outcomeFor(record,observed,firstResult){
+ const phase=observed.success?'SETTLED':firstResult||record.observations<record.maximumPendingReconciliations?'PENDING':'EXHAUSTED';
+ const bound=Object.create(null);for(const [k,v]of Object.entries(JSON.parse(record.boundJson)))Object.defineProperty(bound,k,{value:v,enumerable:true});
+ return F({phase:'INTAKE_BOUND_OFFICIAL_'+phase,intake:F(bound),official:F({type:'observed-settlement',settlement:observed.response,
+    headers:F({'PAYMENT-RESPONSE':observed.wireHeader}),observationSource:observed.source}),transactionHash:record.transactionHash,
+    acknowledgementDomainsIndependent:true,authority:'NONE',grantActivation:'NOT_ESTABLISHED',serviceDelivery:'NOT_ESTABLISHED'});
+}
+function journalReply(raw,boundRowDigest){
+ const digest=officialFundingPostCustodyRecordDigest(raw);
+ return F({history:projectOfficialFundingPostCustodyRecord(raw,digest),
+    recoveryExpectation:F({boundRowDigest,outcomeRecordDigest:digest}),independentPinRetentionRequired:true,providerReopened:false,authority:'NONE'});
+}
+function fitsJournalReply(bytes,inflight,binding,firstResult,boundRowDigest){
+ // Model only the two possible replies for this exact record. An acknowledged
+ // submission has the longest pending evidence label, even if inclusion has
+ // too few confirmations. The digest is fixed width and revision is bounded.
+ const record=JSON.parse(inflight);
+ for(const success of [true,false]){
+  const observed=observedSettlement(binding,success,success?'MOMENTUM_INCLUDED':'SUBMISSION_ACKNOWLEDGED',
+    Number.MAX_SAFE_INTEGER,'sha256:'+'0'.repeat(64));
+  const encoded=createOfficialFundingPostOutcomeRecord(inflight,outcomeFor(record,observed,firstResult));
+  const reply=journalReply(encoded,boundRowDigest);
+  // Canonical size also bounds the control decoder's aggregate string bytes.
+  if(Buffer.byteLength(canonicalJson(reply))>Math.min(bytes,65536))return false;
+ }
+ return true;
 }
 
 /** Bind the original selected SDK tuple before a journal read. This DATA
@@ -154,45 +200,41 @@ export function createOriginalFundingJournalObservation(options){
   raw=next;record=requireOfficialFundingPostCustodyContext(raw,captureOfficialFundingPostCustodyContext({issuedFrame:row.issue.frame,resourceUrl,serviceSelection:selection,maximumPendingReconciliations:c.maximumPendingReconciliations}));
   proposed=null;current();return undefined;
  }
- async function run(closeReceipt,ticket,firstResult){
+ async function run(closeReceipt,ticket,firstResult,budget){
   let benign=false;try{
    await closeReceipt;check();inspectClosed();const binding=current();
    if(firstResult){
     if(record.phase!=='FIRST_IN_FLIGHT'){benign=true;fail();}
     // FIRST_IN_FLIGHT already records the original SDK attempt. Do not reserve
     // another observation, enter SDK or turn this read into a fresh attempt.
-    if(firstResultEntries!==0)fail();firstResultEntries++;
-   }else{
-    if(record.phase!=='PENDING'||record.observations>=record.maximumPendingReconciliations){benign=true;fail();}
-    persist(createOfficialFundingPostObservationRecord(raw));
+    if(firstResultEntries!==0)fail();
+   }else if(record.phase!=='PENDING'||record.observations>=record.maximumPendingReconciliations){benign=true;fail();}
+   const inflight=firstResult?raw:createOfficialFundingPostObservationRecord(raw);
+   if(budget&&!fitsJournalReply(budget.bytes,inflight,binding,firstResult,expected.boundRowDigest)){
+    check();inspectClosed();budget.refused=true;ticket.resolve(F({status:'OUTPUT_REFUSED'}));return;
    }
+   if(firstResult)firstResultEntries++;
+   else persist(inflight);
    check();inspectClosed();journalReads++;
    let value;try{value=A(p.readJournal,undefined,[binding.original]);}catch{hold();}
    const observed=(await observePromise(value,v=>{check();return captureJournal(v,binding);})).value;
    check();inspectClosed();current();
-   const phase=observed.success?'SETTLED':firstResult||record.observations<record.maximumPendingReconciliations?'PENDING':'EXHAUSTED';
-   const bound=Object.create(null);for(const [k,v]of Object.entries(JSON.parse(record.boundJson)))Object.defineProperty(bound,k,{value:v,enumerable:true});
-   const outcome=F({phase:'INTAKE_BOUND_OFFICIAL_'+phase,intake:F(bound),official:F({type:'observed-settlement',settlement:observed.response,
-      headers:F({'PAYMENT-RESPONSE':observed.wireHeader}),observationSource:observed.source}),transactionHash:record.transactionHash,
-      acknowledgementDomainsIndependent:true,authority:'NONE',grantActivation:'NOT_ESTABLISHED',serviceDelivery:'NOT_ESTABLISHED'});
-   persist(createOfficialFundingPostOutcomeRecord(raw,outcome));check();inspectClosed();
-   const digest=officialFundingPostCustodyRecordDigest(raw);ticket.resolve(F({history:projectOfficialFundingPostCustodyRecord(raw,digest),
-      recoveryExpectation:F({boundRowDigest:expected.boundRowDigest,outcomeRecordDigest:digest}),independentPinRetentionRequired:true,providerReopened:false,authority:'NONE'}));
+   persist(createOfficialFundingPostOutcomeRecord(raw,outcomeFor(record,observed,firstResult)));check();inspectClosed();
+   ticket.resolve(journalReply(raw,expected.boundRowDigest));
   }catch{if(!benign){held=true;HELD.add(retained);}ticket.reject(new TypeError('ORIGINAL_FUNDING_OBSERVATION_UNAVAILABLE'));}
   finally{active=false;}
  }
- const observe=F(function observe(){
-  if(arguments.length!==0||closed||held||active||operations>=32||!invariant())return rejected();
+ function enter(firstResult,args){
+  if((args.length!==0&&(args.length!==1||!isOriginalJournalReplyBudget(args[0])))||
+     closed||held||active||(firstResult&&firstResultEntries!==0)||operations>=32||!invariant())return rejected();
+  const budget=args.length===1?replyBudgets.get(args[0]):null;if(budget)budget.used=true;
   const ticket=capability();work=ticket;active=true;operations++;
-  const receipt=requestProviderClose();A(THEN.value,run(receipt,ticket,false),[()=>{},()=>{}]);return ticket.promise;
- });
+  const receipt=requestProviderClose();A(THEN.value,run(receipt,ticket,firstResult,budget),[()=>{},()=>{}]);return ticket.promise;
+ }
+ const observe=F(function observe(){return enter(false,arguments);});
  // Separate explicit operator entry. observe() retains its PENDING-only
  // contract; paid replay and ordinary startup never call this method.
- const recoverFirstResult=F(function recoverFirstResult(){
-  if(arguments.length!==0||closed||held||active||firstResultEntries!==0||operations>=32||!invariant())return rejected();
-  const ticket=capability();work=ticket;active=true;operations++;
-  const receipt=requestProviderClose();A(THEN.value,run(receipt,ticket,true),[()=>{},()=>{}]);return ticket.promise;
- });
+ const recoverFirstResult=F(function recoverFirstResult(){return enter(true,arguments);});
  const close=F(function close(){
   if(arguments.length!==0)return rejected();if(closing!==null)return closing.promise;
   closing=capability();closed=true;if(active){held=true;HELD.add(retained);}

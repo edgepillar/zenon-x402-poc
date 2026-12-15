@@ -1,4 +1,5 @@
 import { types } from 'node:util';
+import { isOriginalJournalReplyBudget } from './official-funding-post-original-journal-observation.js';
 import { createIssuedProviderExecutionSetupOwner, ISSUED_RECEIPT_COST_POLICY } from './issued-provider-execution-setup.js';
 
 const OFFER_MISMATCH = 'ISSUED_PROVIDER_SERVICE_OFFER_MISMATCH';
@@ -202,7 +203,8 @@ export function createIssuedProviderStoreOwner(options){
  });
  const out={start,close};
  for(const name of names)out[name]=F(function(...args){
-  if(args.length!==ARITY[name]||closed||held||!started||opening||active>=64||operationCalls>=128||!invariant()){if(ASYNC.has(name))return rejected();fail();}active++;operationCalls++;
+  const budgeted=(name==='reconcileOriginalFunding'||name==='recoverOriginalFundingFirstResult')&&args.length===1&&isOriginalJournalReplyBudget(args[0]);
+  if((args.length!==ARITY[name]&&!budgeted)||closed||held||!started||opening||active>=64||operationCalls>=128||!invariant()){if(ASYNC.has(name))return rejected();fail();}active++;operationCalls++;
   if(ASYNC.has(name)){const ticket=capability();let running=true;const settle=()=>{if(running){running=false;active--;}};
    try{const returned=A(root[name],undefined,args);observe(returned,result,value=>{settle();live();ticket.resolve(value);},()=>{settle();hold();ticket.reject(new TypeError('ISSUED_PROVIDER_OPERATION_HELD'));requestRootClose();});}
    catch{settle();hold();ticket.reject(new TypeError('ISSUED_PROVIDER_OPERATION_HELD'));requestRootClose();}return ticket.promise;}
