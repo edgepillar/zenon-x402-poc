@@ -230,7 +230,7 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
   };
 }
 
-function initialObserver(offer, funding, authority, transactionHash, request) {
+function observerContext(offer, funding, authority, transactionHash) {
   // Recreate the initial observer that funding intake will provision.
   const { selection: fundingSelection, terms, resourceUrl, observerCatchUp } = funding;
   const { authorityProfile, observerPolicy, authorityGeneration, chainProfile, confirmationPolicy, bootstrapCheckpoint } = authority;
@@ -245,15 +245,20 @@ function initialObserver(offer, funding, authority, transactionHash, request) {
     observerPolicy, authorityGeneration, chainProfile, confirmationPolicy, target,
     checkpoint: bootstrapCheckpoint, catchUp: observerCatchUp,
   });
-  const { observerRecordId, targetBindingDigest } = initialState;
-  if (request.observerRecordId !== observerRecordId || request.targetBindingDigest !== targetBindingDigest
-      || request.recordKey !== deriveZenonFundingObserverStoreRecordKey(observerRecordId, targetBindingDigest, authority.authorityRecordDigest)) {
-    throw new TypeError('FIXTURE_OBSERVER_IDENTITY_MISMATCH');
-  }
   return { initialState, authorityProfile,
     sourceBinding: Object.freeze({ sourcePolicyCommitment: authority.sourcePolicyCommitment,
       authorityGeneration: initialState.authorityGeneration, chainProfile: initialState.chainProfile,
       bootstrapCheckpoint: initialState.checkpoint }) };
+}
+
+function initialObserver(offer, funding, authority, transactionHash, request) {
+  const context = observerContext(offer, funding, authority, transactionHash);
+  const { observerRecordId, targetBindingDigest } = context.initialState;
+  if (request.observerRecordId !== observerRecordId || request.targetBindingDigest !== targetBindingDigest
+      || request.recordKey !== deriveZenonFundingObserverStoreRecordKey(observerRecordId, targetBindingDigest, authority.authorityRecordDigest)) {
+    throw new TypeError('FIXTURE_OBSERVER_IDENTITY_MISMATCH');
+  }
+  return context;
 }
 
 function checkEnvelope(envelope, request, authority) {
@@ -273,13 +278,11 @@ export function replaySelectedObserver(selection) {
   requireThat(trace.observerRevision === selection.attestation.observerRevision);
 }
 
-function traceObserver(selection, replies) {
+function applyObservations(selection, authorityRecord, recordKey, replies) {
   let state = selection.initialState;
-  const { request, outboxRevision } = selection.attestation;
   const store = Object.freeze({
     load() {
-      return { state, recordKey: selection.database.expectedRecordKey,
-        authorityRecordDigest: request.authorityRecordDigest, outbox: { status: 'NONE' } };
+      return { state, recordKey, authorityRecordDigest: authorityRecord.authorityRecordDigest, outbox: { status: 'NONE' } };
     },
     admitMomentumVersionLineage(input) {
       return advance(applyZenonFundingMomentumVersionLineage({ state, ...input }));
@@ -312,7 +315,7 @@ function traceObserver(selection, replies) {
   // Only the native selector imports the authority key. Neither DATA port
   // can write the store, issue an attestation or authenticate a payment.
   const producer = createZenonFundingObservationProducerCore(Object.freeze({
-    fundingObserverStore: store, authorityRecord: selection.attestation.authorityRecord,
+    fundingObserverStore: store, authorityRecord,
     sourceBinding: selection.sourceBinding,
     limits: Object.freeze({ maximumReplyBytes: MAX_FIXTURE_BYTES, maximumContentHeaders: 1024 }),
   }), (selected, authority) => ({ store: selected, authority }));
@@ -325,16 +328,24 @@ function traceObserver(selection, replies) {
     observations.push(observation);
   }
   const candidate = projectZenonFundingObservationCandidate(state);
+  requireThat(candidate !== null);
+  return { observations, observerRevision: state.revision, candidate };
+}
+
+function traceObserver(selection, replies) {
+  const { request, outboxRevision, authorityRecord } = selection.attestation;
+  requireThat(outboxRevision === 1 && request.authorityRecordDigest === authorityRecord.authorityRecordDigest);
+  const { observations, observerRevision, candidate } =
+    applyObservations(selection, authorityRecord, selection.database.expectedRecordKey, replies);
   const inclusion = request.unsignedFundingEvidence.inclusionEvidence;
-  requireThat(candidate !== null && outboxRevision === 1);
-  const { audienceDigest, candidateDigest } = deriveZenonFundingObserverCandidateDigests(state.target, candidate);
+  const { audienceDigest, candidateDigest } = deriveZenonFundingObserverCandidateDigests(selection.initialState.target, candidate);
   if (request.audienceDigest !== audienceDigest || request.candidateDigest !== candidateDigest
       || request.inclusionAuthorizationId !== candidate.inclusionAuthorizationId
       || inclusion.momentumHeight !== candidate.inclusion.momentumHeight || inclusion.momentumHash !== candidate.inclusion.momentumHash
       || inclusion.observedConfirmations !== candidate.firstThreshold.confirmations) {
     throw new TypeError('FIXTURE_OBSERVER_CANDIDATE_MISMATCH');
   }
-  return { observations, observerRevision: state.revision };
+  return { observations, observerRevision };
 }
 
 function commitment(kind, value) {
@@ -343,20 +354,49 @@ function commitment(kind, value) {
 
 // Compare the public DATA to the recorded generation without importing a
 // key. This projection stays private and is never a native authority.
-function declaredAuthority(text, request) {
-  const authorityProfile = projectStoredZenonFundingAuthorityProfile(text, request.authorityRecordDigest);
+function declaredAuthority(text, expectedDigest) {
+  const authorityProfile = projectStoredZenonFundingAuthorityProfile(text, expectedDigest);
   const fields = JSON.parse(text);
   const { providerAuthorityId, generationId, generationVersion, keyId, algorithm, publicKey, network,
     chainProfile, observerPolicy, confirmationPolicy, bootstrapCheckpoint, sourcePolicyCommitment } = fields;
   const generationCommitment = commitment('generation', { providerAuthorityId, generationId, generationVersion,
     keyId, algorithm, publicKey, network, chainProfile, observerPolicy, confirmationPolicy,
     bootstrapCheckpoint, sourcePolicyCommitment });
-  requireThat(request.generationCommitment === generationCommitment && request.keyId === keyId
-    && request.sourcePolicyCommitment === sourcePolicyCommitment
-    && canonicalJson(request.bootstrapCheckpoint) === canonicalJson(bootstrapCheckpoint));
   return Object.freeze({ ...fields, authorityProfile, authorityRecordDigest: authorityProfile.recordDigest,
     chainProfile: authorityProfile.chainProfile, bootstrapCheckpoint: Object.freeze(bootstrapCheckpoint),
     authorityGeneration: Object.freeze({ generationId, generationVersion, generationCommitment }) });
+}
+
+function requireReplies(replies) {
+  requireThat(Array.isArray(replies) && replies.length >= 1 && replies.length <= 4
+    && replies.every(reply => typeof reply === 'string' && reply.length > 0 && Buffer.from(reply).toString('utf8') === reply));
+}
+
+// Predict the first outbox request from the actual page boundaries. The
+// independent inclusion and buyer's authority profile must already agree.
+export function projectObserverRequest(provider, profile, inclusion, replies) {
+  requireReplies(replies);
+  const authority = declaredAuthority(provider.funding.authorityRecord, profile.recordDigest);
+  requireThat(canonicalJson(profile) === canonicalJson(authority.authorityProfile));
+  const initial = observerContext(provider.offer, provider.funding, authority, inclusion.transactionHash);
+  const { observerRecordId, targetBindingDigest, target } = initial.initialState;
+  const { authorityRecordDigest, keyId, bootstrapCheckpoint, sourcePolicyCommitment } = authority;
+  const recordKey = deriveZenonFundingObserverStoreRecordKey(observerRecordId, targetBindingDigest, authorityRecordDigest);
+  const { candidate, observerRevision } = applyObservations(initial, authority, recordKey, replies);
+  requireThat(candidate.transactionId === 'zenontx:' + inclusion.transactionHash
+    && candidate.inclusion.momentumHeight === inclusion.momentumHeight
+    && candidate.inclusion.momentumHash === inclusion.momentumHash);
+  const { audienceDigest, candidateDigest } = deriveZenonFundingObserverCandidateDigests(target, candidate);
+  const unsignedFundingEvidence = declaredEvidence(target, profile, inclusion, candidate.firstThreshold.confirmations);
+  const identity = {
+    requestVersion: 1, requestType: 'zenon-funding-provider-attestation-request', recordKey, authorityRecordDigest,
+    generationCommitment: authority.authorityGeneration.generationCommitment, keyId, audienceDigest,
+    observerRecordId, targetBindingDigest, candidateDigest, inclusionAuthorizationId: candidate.inclusionAuthorizationId,
+    bootstrapCheckpoint, sourcePolicyCommitment, unsignedFundingEvidenceDigest: commitment('evidence', unsignedFundingEvidence),
+  };
+  const observerRequest = canonicalJson({ ...identity, attestationId: commitment('id', identity), unsignedFundingEvidence });
+  requireThat(Buffer.byteLength(observerRequest) <= authority.maximumCanonicalBytes);
+  return { observerRequest, observerRevision, attestationVerification: 'NOT_ESTABLISHED' };
 }
 
 // Raw reply text is retained byte for byte. Only observer bookkeeping is
@@ -367,13 +407,15 @@ export function prepareLinuxObserverFixture(input) {
   const { providerBootstrapVersion, applicationMode, offer, funding } =
     readIssuedProviderOperatorBootstrap(decodeIssuedProviderOperatorBootstrap(providerProfile));
   requireThat(providerBootstrapVersion === 3 && applicationMode === 'FRESH' && funding.pendingObservationMode === 'JOURNAL_ONLY');
-  requireThat(Array.isArray(replies) && replies.length >= 1 && replies.length <= 4
-    && replies.every(reply => typeof reply === 'string' && reply.length > 0 && Buffer.from(reply).toString('utf8') === reply));
+  requireReplies(replies);
   exact(request, ['requestVersion', 'requestType', 'attestationId', 'recordKey', 'authorityRecordDigest',
     'generationCommitment', 'keyId', 'audienceDigest', 'observerRecordId', 'targetBindingDigest', 'candidateDigest',
     'inclusionAuthorizationId', 'bootstrapCheckpoint', 'sourcePolicyCommitment', 'unsignedFundingEvidenceDigest',
     'unsignedFundingEvidence']);
-  const authority = declaredAuthority(funding.authorityRecord, request);
+  const authority = declaredAuthority(funding.authorityRecord, request.authorityRecordDigest);
+  requireThat(request.generationCommitment === authority.authorityGeneration.generationCommitment
+    && request.keyId === authority.keyId && request.sourcePolicyCommitment === authority.sourcePolicyCommitment
+    && canonicalJson(request.bootstrapCheckpoint) === canonicalJson(authority.bootstrapCheckpoint));
   const { attestationId, unsignedFundingEvidence, ...identity } = request;
   requireThat(request.requestVersion === 1 && request.requestType === 'zenon-funding-provider-attestation-request'
     && Buffer.byteLength(canonicalJson(request)) <= authority.maximumCanonicalBytes

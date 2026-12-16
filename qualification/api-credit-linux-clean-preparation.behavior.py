@@ -508,6 +508,82 @@ class CleanPreparation(unittest.TestCase):
                               "--plan-service-requests", failure="GRANT_PROJECTION")
         self.task.write.assert_not_called()
 
+    def observer_channel(self):
+        channel = dict(self.channel_input["channelInput"], observerReplies=self.template["observerInput"]["replies"])
+        return dict(self.channel_input, channelInput=channel, bundleInput=self.scenario_input)
+
+    def test_unsigned_observer_request_matches_independent_data_for_both_page_shapes(self):
+        example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+        source = """
+import { observerPreparationExample } from './qualification/api-credit-linux-provider.behavior.mjs';
+import { closeApiCreditOperatorDataFixtures } from './qualification/api-credit-operator.behavior.mjs';
+try {
+  process.stdout.write(JSON.stringify(await observerPreparationExample(false)) + '\\n');
+} finally {
+  await closeApiCreditOperatorDataFixtures();
+}
+"""
+        node, limit = example["node_line"], RUNNER["PREFLIGHT_INPUT_CAP"]
+        single = json.loads(node(("--input-type=module", "--eval", source), b"", limit))
+        _, grant, _ = CANDIDATE["bind_host"](self.request_input, planning_requests=True)
+        split = self.recorded["observerInput"]
+        self.assertNotEqual(single["request"], split["request"])
+        for observed, revision in ((single, 3), (split, 5)):
+            raw = encode(dict(grant, replies=observed["replies"]))
+            plan = json.loads(node((RUNNER["PREFLIGHT"], "--plan-observer-request"), raw, limit))
+            self.assertEqual(plan["status"], "OBSERVER_REQUEST_PLANNED")
+            self.assertEqual(plan["observerRequest"], observed["request"])
+            self.assertEqual(plan["observerRevision"], revision)
+            self.assertEqual(plan["predictedGrantId"], self.channel["predictedGrantId"])
+            self.assertEqual((plan["authority"], plan["nativeExecutions"], plan["attestationVerification"]),
+                             ("NONE", 0, "NOT_ESTABLISHED"))
+            self.assertTrue(set(plan).isdisjoint(("envelope", "replies", "signature")))
+
+    def test_observer_request_rejects_incomplete_reordered_or_oversized_replies(self):
+        request = self.observer_channel()
+        channel = request["channelInput"]
+        replies = json.loads(channel["observerReplies"])
+        for invalid in ([], replies[:1], replies[::-1], replies * 3, [None], [" " * 262144]):
+            changed = dict(channel, observerReplies=encode(invalid)[:-1].decode())
+            self.plan_cli(encode(dict(request, channelInput=changed)), "--plan-task-channel", failure="OBSERVER_REQUEST")
+        for name in ("request", "envelope"):
+            changed = dict(channel, **{name: self.template["observerInput"][name]})
+            self.plan_cli(encode(dict(request, channelInput=changed)), "--plan-task-channel", failure="SELECTION")
+        self.task.write.assert_not_called()
+
+    def test_observer_request_requires_the_independent_inclusion_and_authority(self):
+        request = self.observer_channel()
+        for key, value in (("momentumHeight", 105), ("momentumHash", "42" * 32), ("transactionHash", "65" * 32)):
+            position = dict(json.loads(self.scenario_input["inclusion"]), **{key: value})
+            fields = dict(self.scenario_input, inclusion=encode(position)[:-1].decode())
+            self.plan_cli(encode(dict(request, bundleInput=fields)), "--plan-task-channel", failure="OBSERVER_REQUEST")
+        fields = json.loads(encode(self.scenario_input))
+        provider = fields["scenario"]["provider"]
+        authority = json.loads(provider["authorityRecord"])
+        authority["maximumInitialAgeSeconds"] += 1
+        provider["authorityRecord"] = encode(authority)[:-1].decode()
+        self.plan_cli(encode(dict(request, bundleInput=fields)), "--plan-task-channel", failure="OBSERVER_REQUEST")
+        self.task.write.assert_not_called()
+
+    def test_planned_observer_binds_the_exact_retained_pages_and_request_before_assembly(self):
+        raw = encode(self.observer_channel())
+        plan = self.plan_cli(raw, "--plan-task-channel")
+        selected = dict(self.channel_candidate, requestInput=raw.decode(), servicePlanSha256=pin(encode(plan))["sha256"])
+        retained = selected["observerInput"]
+        self.assertEqual(plan["observerRequest"], retained["request"])
+        self.assertEqual(plan["observerRevision"], 5)
+        replies = json.loads(retained["replies"])
+        replies[0] += " "
+        for change in (dict(request="{}"), dict(replies=encode(replies)[:-1].decode())):
+            drift = dict(selected, observerInput=dict(retained, **change))
+            self.plan_cli(encode(drift), "--staging-plan", failure="PLANNED_OBSERVER")
+        wrong = dict(selected, servicePlanSha256=pin(encode(self.channel))["sha256"])
+        self.plan_cli(encode(wrong), "--staging-plan", failure="SERVICE_PLAN")
+        envelope = dict(json.loads(retained["envelope"]), attestationId="sha256:" + "9" * 64)
+        changed = dict(selected, observerInput=dict(retained, envelope=encode(envelope)[:-1].decode()))
+        self.plan_cli(encode(changed), "--staging-plan", failure="OBSERVER_REPLIES")
+        self.task.write.assert_not_called()
+
     def test_task_channel_rejects_ambiguous_and_duplicated_sources(self):
         request = self.channel_input
         fields = request["channelInput"]
@@ -924,8 +1000,10 @@ class CleanPreparation(unittest.TestCase):
         expected = self.plan_cli(encode(original), "--synthetic-staging-plan")
         with self.installed_task() as obs:
             self.channel_args["bundle_input"] = self.scenario_input
+            self.channel_args["channel_input"] = self.observer_channel()["channelInput"]
             request, line = CANDIDATE["plan_installed_channel"](self.task, **self.channel_args)
             self.assertEqual(json.loads(request)["bundleInput"], self.scenario_input)
+            self.assertEqual(json.loads(line)["observerRequest"], original["observerInput"]["request"])
             raw, plan = CANDIDATE["plan_installed_candidate"](
                 self.task, request, service_plan_sha256=pin(line)["sha256"],
                 service_headers_by_id=original["serviceHeadersById"], profile_plan=original["bundleInput"]["profilePlan"],

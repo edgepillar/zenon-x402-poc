@@ -2811,6 +2811,38 @@ The synthetic proofs are invalid by design. The example opens no database
 or listener and supplies no observer, credential or TLS files. Keep it
 separate from the private inputs for a real acceptance run.
 
+## Plan the unsigned observer request
+
+The [task channel](#plan-the-task-channel-before-collecting-headers) can
+project the provider's first observer request before an attestation
+envelope or service headers exist. Use this standalone form when both
+version-3 profiles already include the task paths and spending policy.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src --allow-fs-read=qualification \
+  qualification/api-credit-linux-acceptance-preflight.mjs --plan-observer-request \
+  < "$SPV_TASK_SCRATCH/observer-plan.private.json"
+```
+
+Supply the four canonical strings from [grant planning](#plan-the-clean-grant-before-preparing-service-requests)
+and one more string, `replies`. Encode one to four original reply strings
+as a canonical JSON array within 262,144 UTF-8 bytes. Preserve the page
+boundaries, order and exact text of each reply. Leave out the request,
+envelope and all private key material.
+
+Require exit zero and one `OBSERVER_REQUEST_PLANNED` line. Compare
+`predictedGrantId` with the grant plan. Review the canonical
+`observerRequest` string and the final `observerRevision` against the
+independent purchase, authority and transaction position. In the
+worked example, one page reaches revision 3 and two pages reach revision
+5. Both lead to the same grant but different request bytes. An incomplete
+observation or conflicting position produces no request.
+
+Keep the entire result private. It has no signature and grants no
+authority. The later fixture still requires the independently retained
+request and envelope. Application acceptance must compare the actual
+provider outbox with the retained request and verify the attestation.
+
 ## Prepare the observer from retained replies
 
 Use this DATA command when the original synthetic observation replies,
@@ -3142,12 +3174,19 @@ bytes. A 65,536-byte output limit passes the service-only projection
 and falls 91 bytes short here.
 
 Keep the six request input fields above. Add one top-level `channelInput`
-object with exactly four canonical JSON strings. Use `prepareInput`,
+object with four required canonical JSON strings. Use `prepareInput`,
 `commitInput` and `originalPayment` from the
 [funding selection](#generate-the-four-funding-exchanges-from-the-request-plan)
 and the single `rpcCycle` from the bundle selection. Keep the independent
 `inclusion` in `bundleInput`. Pin the entire private input within 16 MiB.
-Leave out headers, binary pins, observer replies and expanded transcripts.
+Leave out service headers, binary pins and expanded transcripts.
+
+To [plan the unsigned observer request](#plan-the-unsigned-observer-request)
+in the same call, add only `observerReplies` to `channelInput`. Use the
+exact `replies` string described above. The result then includes
+`observerRequest`, `observerRevision` and `attestationVerification` set to
+`NOT_ESTABLISHED`. A failed projection stops at `OBSERVER_REQUEST`.
+Omitting this input preserves the original channel format.
 
 ```sh
 python3 -I -S -B qualification/prepare-clean-candidate.py \
@@ -3197,11 +3236,18 @@ and matches the entire reviewed line. It joins headers by ID in planned
 order, regardless of JSON member order. Version 3 remains available for
 callers that supply their own `requestPlan` and ordered `serviceAuthorizations`.
 
-If the request includes `channelInput`, all four fields come from those
+If the request includes `channelInput`, all four required fields come from those
 reviewed bytes. Even identical copies in the outer selection are refused.
 The final funding pins, RPC pin, route counts, journal requirement and
 output length must match the projection. The input and longest line must
 fit the projected budgets. Inert example headers can be shorter.
+
+If the plan includes `observerReplies`, supply the complete
+`observerInput` as usual. The retained `request` must match
+`observerRequest` byte for byte. The exact `replies` string must match
+`observerReplies`, even if a change would leave the same grant ID.
+The preparer also compares the replayed observer revision with the plan.
+Any mismatch stops at `PLANNED_OBSERVER`. The envelope remains independent.
 
 The observer independently supplies the transaction hash, Momentum
 height and Momentum hash. All three must match the planned position.

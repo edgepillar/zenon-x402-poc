@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { apiCreditBudgetExpectedOriginal, apiCreditBudgetProbeOptions,
   captureApiCreditBudgetAcceptanceSelection } from './api-credit-linux-budget-contract.mjs';
-import { buildApiCreditLinuxBuyerTranscript, buildLinuxFundingFrameSelection, captureLinuxBundleInputs,
+import { buildApiCreditLinuxBuyerTranscript, buildLinuxFundingFrameSelection, captureLinuxBundleInputs, captureLinuxObserverPlan,
   EXECUTION_RECEIPT_TEMPLATE, planLinuxHandoffRefusal } from './api-credit-linux-acceptance-contract.mjs';
 import { apiCreditNegativeAcceptanceProviderSelection } from './api-credit-linux-negative-contract.mjs';
 import { apiCreditProviderStartupPins, captureLinuxChannelSelection, captureLinuxGrantSelection, captureLinuxRequestSelection,
@@ -17,7 +17,7 @@ import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-cr
 import { apiCreditOfferRefusalNegativeSelection, captureApiCreditOfferRefusalAcceptanceSelection,
   captureCleanFixtureInputs } from './api-credit-linux-offer-refusal-contract.mjs';
 import { captureLinuxFixtureProofInputs, predictFixtureGrantIdentity, prepareLinuxObserverFixture, projectCleanGrant,
-  replaySelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
+  projectObserverRequest, replaySelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
 
 function grantWorkload({ serviceStore, executionSetup, service }, requests) {
   return { serviceStore, executionSetup, service, requests };
@@ -137,7 +137,19 @@ async function projectReadyGrant(buyer, purchase, originalFunding, inclusion, wo
 
 export async function planLinuxCleanGrant(input) {
   if (arguments.length !== 1) throw new TypeError('SELECTION');
-  const { buyer, originalFunding, inclusion, providerHeaderBytes } = captureLinuxGrantSelection(input);
+  return planGrant(captureLinuxGrantSelection(input));
+}
+
+export async function planLinuxObserverRequest(input) {
+  if (arguments.length !== 1) throw new TypeError('SELECTION');
+  const { selection, replies } = captureLinuxObserverPlan(input);
+  const grant = captureLinuxGrantSelection(selection);
+  const { authorityProfile } = JSON.parse(grant.buyer.purchaseExpectationJson);
+  const projected = projectObserverRequest(grant.provider, authorityProfile, grant.inclusion, replies);
+  return { ...await planGrant(grant), ...projected };
+}
+
+async function planGrant({ buyer, originalFunding, inclusion, providerHeaderBytes }) {
   const purchase = JSON.parse(buyer.purchaseExpectationJson);
   const { grantId } = await projectReadyGrant(buyer, purchase, originalFunding, inclusion);
   return { predictedGrantId: grantId, providerHeaderBytes, authority: 'NONE', grantActivation: 'NOT_ESTABLISHED' };
@@ -293,6 +305,7 @@ function preparationLine(status, version, result) {
 }
 
 const preparations = new Map([
+  ['--plan-observer-request', ['OBSERVER_REQUEST_PLANNED', planLinuxObserverRequest]],
   ['--prepare-observer-fixture', ['OBSERVER_FIXTURE_PREPARED', prepareLinuxObserverFixture]],
   ['--prepare-funding-frames', ['FUNDING_FRAMES_PREPARED', prepareLinuxFundingFrames]],
   ['--prepare-clean-bundle', ['CLEAN_BUNDLE_PREPARED', prepareLinuxCleanBundle]],

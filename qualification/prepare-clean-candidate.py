@@ -343,7 +343,8 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
     if channel:
         names.add("channelInput")
         extra = selected["channelInput"]
-        require(type(extra) is dict and set(extra) == CHANNEL_FIELDS and all(type(v) is str for v in extra.values()))
+        require(type(extra) is dict and set(extra) in (CHANNEL_FIELDS, CHANNEL_FIELDS | {"observerReplies"})
+                and all(type(v) is str for v in extra.values()))
     require(selected["version"] == 3 and set(selected) == names)
     originals = service_workload(selected["workload"])
     templates = request_templates(selected["bundleInput"], mark_stage)
@@ -351,8 +352,8 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
     _, inputs, _ = bind_host(dict(selected, bundleInput=templates), task_scratch, planning_requests=True)
     check_source(selected, mark_stage)
 
-    def project(flag, status):
-        payload = encode(inputs)
+    def project(flag, status, **additional):
+        payload = encode(dict(inputs, **additional))
         require(len(payload) <= LIMIT)
         result = decode(node_line((RUNNER["PREFLIGHT"], flag), payload, LIMIT))
         require(type(result) is dict and result["status"] == status and type(result["version"]) is int
@@ -361,8 +362,26 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
                 and result["grantActivation"] == "NOT_ESTABLISHED")
         return result
 
-    mark_stage("GRANT_PROJECTION")
-    grant = project("--plan-clean-grant", "CLEAN_GRANT_PROJECTED")["predictedGrantId"]
+    observer_plan = {}
+    if channel and "observerReplies" in extra:
+        mark_stage("OBSERVER_REQUEST")
+        projected = project("--plan-observer-request", "OBSERVER_REQUEST_PLANNED", replies=extra["observerReplies"])
+        request = projected["observerRequest"]
+        text_bytes(request, OBSERVER_LIMIT)
+        record = decode(request)
+        evidence = record["unsignedFundingEvidence"]
+        position = evidence["inclusionEvidence"]
+        revision = projected["observerRevision"]
+        require(encode(record)[:-1].decode() == request and projected["attestationVerification"] == "NOT_ESTABLISHED"
+                and type(revision) is int and 0 < revision <= 2**53 - 1
+                and evidence["transactionId"] == decode(inputs["originalFunding"])["transactionId"]
+                and encode({k: position[k] for k in ("transactionHash", "momentumHeight", "momentumHash")})[:-1].decode()
+                == inputs["inclusion"])
+        observer_plan = dict(observerRequest=request, observerRevision=revision, attestationVerification="NOT_ESTABLISHED")
+    else:
+        mark_stage("GRANT_PROJECTION")
+        projected = project("--plan-clean-grant", "CLEAN_GRANT_PROJECTED")
+    grant = projected["predictedGrantId"]
     require(type(grant) is str and re.fullmatch(r"grant_[0-9a-f]{64}", grant))
     plan = encode(dict(selectedGrantId=grant, originals=originals))[:-1].decode()
     inputs["requestPlan"] = plan
@@ -393,7 +412,7 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
     if "scenario" in selected["bundleInput"]:
         report["taskProfilePins"] = task_profile_pins(inputs)
     if channel:
-        report.update(status="TASK_CHANNEL_PLANNED", expectationsOnly=True,
+        report.update(status="TASK_CHANNEL_PLANNED", expectationsOnly=True, **observer_plan,
                       **project_channel(inputs, projection, extra["rpcCycle"], mark_stage))
     check_source(selected, mark_stage)
     return report
@@ -425,7 +444,12 @@ def bind_service_plan(selected, task_scratch, mark_stage):
     ordered = [headers[key] for key in ids]
     base = dict(request_templates(request["bundleInput"], mark_stage))
     if channel:
-        base.update(request["channelInput"])
+        fields = request["channelInput"]
+        if "observerReplies" in fields:
+            mark_stage("PLANNED_OBSERVER")
+            retained = selected["observerInput"]
+            require(retained["request"] == report["observerRequest"] and retained["replies"] == fields["observerReplies"])
+        base.update({key: fields[key] for key in CHANNEL_FIELDS})
     inclusion = base.pop("inclusion")
     inputs = dict(base, **extra, requestPlan=plan, serviceAuthorizations=encode(ordered)[:-1].decode())
     common = {key: request[key] for key in ("version", "hostSelection", "hostReceipt", "sourcePinsSha256")}
@@ -492,6 +516,9 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
         mark_stage("OBSERVER_REPLIES")
         observer, inputs = prepare_observer(inputs, selected["observerInput"])
         if planned:
+            if "observerRevision" in report:
+                mark_stage("PLANNED_OBSERVER")
+                require(RUNNER["read_fixture_attestation"](observer)["observerRevision"] == report["observerRevision"])
             mark_stage("PLANNED_INCLUSION")
             require(inputs["inclusion"] == planned_inclusion)
     mark_stage("BUNDLE")

@@ -193,6 +193,7 @@ def check_candidate():
     task_host = partial(candidate["task_host_selection"], Path("/simulated/new-task"))
     selection = example_selection(runner, task_host=task_host)
     request = example_request_selection(selection, encode, channel=True)
+    request["channelInput"]["observerReplies"] = selection["observerInput"]["replies"]
     templates = request["bundleInput"]
     request["bundleInput"] = example_scenario_input(templates)
     pair = candidate["task_profile_templates"](request["bundleInput"]["scenario"])
@@ -201,6 +202,7 @@ def check_candidate():
     projected = candidate["plan_service_requests"](io.BytesIO(request_input), pin(request_input)["sha256"], channel=True)
     require(projected["status"] == "TASK_CHANNEL_PLANNED" and projected["expectationsOnly"] is True)
     require(projected["requestPlan"] == selection["bundleInput"]["requestPlan"])
+    require(projected["observerRequest"] == selection["observerInput"]["request"])
     planned = example_planned_candidate(selection, request_input, projected, candidate)
     raw = encode(planned)
     manifest, frames = candidate["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"])
@@ -226,6 +228,7 @@ def check_candidate():
     observer = json.loads(data["observerPreparation"])
     revisions = [item["expectedRevision"] for item in observer["observations"]]
     revisions.append(observer["attestation"]["observerRevision"])
+    require(projected["observerRevision"] == revisions[-1])
     require(revisions == [0, 3, 5] and (len(data), len(commands), len(replies), len(history)) == (14, 106, 105, 100))
     return dict(status="CLEAN_CANDIDATE_DATA_MATCHED", manifestVersion=plan["version"], textFiles=len(data),
                 placeholderPrivatePins=len(selection["privatePins"]), host="SIMULATED", commands=len(commands),
