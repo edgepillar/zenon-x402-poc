@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 HERE = Path(__file__).resolve().parent
 RUNNER = runpy.run_path(str(HERE / "api-credit-linux-acceptance.py"))
 BUILDER = runpy.run_path(str(HERE / "prepare-clean-manifest.py"))
+CANDIDATE = runpy.run_path(str(HERE / "prepare-clean-candidate.py"))
 encode, pin = RUNNER["canonical_line"], RUNNER["pin"]
 
 
@@ -156,6 +157,126 @@ class CleanPreparation(unittest.TestCase):
         selection = dict(self.selection, version=2, bundlePin=pin(self.bundle))
         del selection["profiles"], selection["preparedPin"]
         return selection
+
+    def candidate_selection(self):
+        buyer = json.loads(self.compact["runProfile"])
+        spending = buyer["spendingFile"]
+        policy = spending.pop("filePolicy")
+        journal = json.loads(self.compact["providerProfile"])["journal"]
+        host = encode(dict(version=1, nodePath=self.selection["node"]["path"], spendingRoot=spending["allowedRoot"],
+                           journalRoot=journal["allowedRoot"], reservedBytes=policy["reservedBytes"],
+                           maxDatabaseBytes=policy["maxDatabaseBytes"]))
+        required = RUNNER["spending_required_bytes"](policy)
+        text_bytes = sum(row["bytes"] for k, row in json.loads(self.manifest)["fixturePins"].items()
+                         if k in RUNNER["CAPS"])
+        receipt = dict(version=1, status="HOST_INPUTS_PREPARED", selectionSha256=pin(host)["sha256"],
+                       runtimeBinaryPin=pin(bytes(120)), filePolicy=policy, requiredFreeBytes=str(required),
+                       availableBytes=str(required + text_bytes), applicationProgramsExecuted=0,
+                       nativeAcceptance="NOT_ESTABLISHED")
+        fields = {key: self.selection[key] for key in ("bootstrapMs", "totalMs", "privatePins", "sourcePinsSha256")}
+        inputs = dict(self.compact, runProfile=encode(buyer)[:-1].decode())
+        return dict(version=1, hostSelection=host.decode(), hostReceipt=encode(receipt).decode(),
+                    bundleInput=inputs, observerPreparation=self.observer.decode(), **fields)
+
+    def test_single_selection_matches_independent_manifest_and_all_staged_texts(self):
+        data = encode(self.candidate_selection())
+        manifest, frames = CANDIDATE["prepare_candidate"](io.BytesIO(data), pin(data)["sha256"])
+        # The old example pins a four-byte placeholder. Use a runtime-sized pin here.
+        expected = json.loads(self.manifest)
+        expected["node"].update(pin(bytes(120)))
+        self.assertEqual(manifest, encode(expected))
+        self.assertEqual(frames, encode(dict(self.bundle_selection(), node=expected["node"])) + self.bundle + self.observer)
+        self.line, self.frames = frames.splitlines(keepends=True)[0], frames
+        self.manifest, self.digest = manifest, pin(manifest)["sha256"]
+        self.assertEqual(self.stage()["files"], 14)
+
+    def candidate_cli(self, raw, digest=None, *, stage="SELECTION", bundle=None):
+        output, errors = io.BytesIO(), io.StringIO()
+        args = ["prepare-clean-candidate.py", "--selection-sha256", digest or pin(raw)["sha256"]]
+        system = SimpleNamespace(argv=args, stdin=SimpleNamespace(buffer=io.BytesIO(raw)),
+                                 stdout=SimpleNamespace(buffer=output), stderr=errors)
+        producer = Mock(return_value=bundle)
+        main = CANDIDATE["main"]
+        with patch.dict(main.__globals__, sys=system, node_line=producer):
+            self.assertEqual(main(), 0 if stage is None else 1)
+        if stage is None:
+            self.assertEqual(json.loads(output.getvalue())["fixturePins"], json.loads(self.manifest)["fixturePins"])
+            self.assertEqual(errors.getvalue(), "")
+        else:
+            self.assertEqual(output.getvalue(), b"")
+            self.assertEqual(errors.getvalue(), f"CLEAN_CANDIDATE_PREPARATION_UNKNOWN\nstage={stage}\n")
+        if bundle is None:
+            producer.assert_not_called()
+        else:
+            producer.assert_called_once_with((RUNNER["PREFLIGHT"], "--prepare-clean-bundle"), encode(self.compact),
+                                             RUNNER["PREFLIGHT_INPUT_CAP"])
+        self.task.write.assert_not_called()
+
+    def test_compact_input_digest_size_and_field_boundaries_before_node(self):
+        candidate = self.candidate_selection()
+        raw = encode(candidate)
+        self.candidate_cli(raw, "0" * 64)
+        self.candidate_cli(raw + b"{}")
+        self.candidate_cli(b'{"version":1,' + raw[1:])
+        self.candidate_cli(raw + b" " * (CANDIDATE["LIMIT"] + 1 - len(raw)))
+        replaced = dict(candidate["bundleInput"])
+        replaced["credential"] = replaced.pop("profilePlan")
+        self.candidate_cli(encode(dict(candidate, version=True)))
+        self.candidate_cli(encode(dict(candidate, credential="extra")))
+        self.candidate_cli(encode(dict(candidate, observerPreparation="{}")), stage="OBSERVER")
+        self.candidate_cli(encode(dict(candidate, privatePins={})), stage="PRIVATE_PINS")
+        self.candidate_cli(encode(dict(candidate, sourcePinsSha256="0" * 64)), stage="SOURCE_PLAN")
+        for inputs in (replaced, self.compact, dict(candidate["bundleInput"], providerTls="extra")):
+            self.candidate_cli(encode(dict(candidate, bundleInput=inputs)), stage="HOST_INPUTS")
+
+    def test_compact_input_requires_exact_host_receipt_and_original_limits(self):
+        candidate = self.candidate_selection()
+        original = json.loads(candidate["hostReceipt"])
+        for name in ("hostSelection", "hostReceipt"):
+            self.candidate_cli(encode({**candidate, name: candidate[name].rstrip()}), stage="HOST_INPUTS")
+        for change in (dict(status="UNKNOWN"), dict(applicationProgramsExecuted=False),
+                       dict(nativeAcceptance="PASS"), dict(runtimeBinaryPin=pin(b"short")),
+                       dict(requiredFreeBytes="0"), dict(availableBytes="0"), dict(extra=1),
+                       dict(filePolicy=dict(original["filePolicy"], reservedBytes="87654")),
+                       dict(filePolicy=dict(original["filePolicy"], expectedDevice="01"))):
+            receipt = encode({**original, **change}).decode()
+            self.candidate_cli(encode(dict(candidate, hostReceipt=receipt)), stage="HOST_INPUTS")
+
+    def test_compact_input_checks_both_profile_roots_even_with_a_new_host_digest(self):
+        candidate = self.candidate_selection()
+        for key in ("spendingRoot", "journalRoot"):
+            host = encode({**json.loads(candidate["hostSelection"]), key: "/other/store"})
+            receipt = encode(dict(json.loads(candidate["hostReceipt"]), selectionSha256=pin(host)["sha256"]))
+            raw = encode(dict(candidate, hostSelection=host.decode(), hostReceipt=receipt.decode()))
+            self.candidate_cli(raw, stage="HOST_INPUTS")
+
+    def test_compact_input_checks_room_for_all_texts_and_observer_before_output(self):
+        candidate = self.candidate_selection()
+        self.candidate_cli(encode(candidate), bundle=self.bundle, stage=None)
+        receipt = json.loads(candidate["hostReceipt"])
+        receipt["availableBytes"] = str(int(receipt["availableBytes"]) - 1)
+        raw = encode(dict(candidate, hostReceipt=encode(receipt).decode()))
+        self.candidate_cli(raw, bundle=self.bundle, stage="STAGING_CAPACITY")
+        observer = json.loads(self.observer)
+        observer["attestation"]["request"]["recordKey"] = "sha256:" + "0" * 64
+        raw = encode(dict(candidate, observerPreparation=encode(observer).decode()))
+        self.candidate_cli(raw, bundle=self.bundle, stage="MANIFEST")
+        self.candidate_cli(encode(candidate), bundle=self.bundle[:-1], stage="MANIFEST")
+
+    def test_compact_input_rejects_an_unrelated_bundle_even_with_its_own_valid_receipt(self):
+        candidate = self.candidate_selection()
+        host = json.loads(candidate["hostReceipt"])
+        host["filePolicy"]["expectedDevice"] = "9876"
+        raw = encode(dict(candidate, hostReceipt=encode(host).decode()))
+        operation = CANDIDATE["prepare_candidate"]
+        producer = Mock(return_value=self.bundle)
+        with patch.dict(operation.__globals__, node_line=producer):
+            with self.assertRaises(ValueError):
+                operation(io.BytesIO(raw), pin(raw)["sha256"])
+        producer.assert_called_once()
+        sent = json.loads(producer.call_args.args[1])
+        self.assertEqual(json.loads(sent["runProfile"])["spendingFile"]["filePolicy"], host["filePolicy"])
+        self.task.write.assert_not_called()
 
     def test_bundle_input_has_one_format_and_no_fallback(self):
         selected = self.bundle_selection()
