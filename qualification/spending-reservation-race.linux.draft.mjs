@@ -1,15 +1,17 @@
 // Inactive Linux qualification entry. No live wallet, signer or SDK.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, realpathSync, statfsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { spendingOptions } from './sqlite-reopen.fixture.mjs';
+import { captureOriginalFundingSpendingFileProfile } from '../src/original-funding-spending-file-profile.js';
+import { checkSpendingStorage, spendingOptions } from './sqlite-reopen.fixture.mjs';
 import { exerciseSpendingOwner, readSpendingBarrier, runSpendingRace, spendingCases } from './spending-reservation-race.fixture.mjs';
 
 const scratch = process.env.SPV_TASK_SCRATCH;
 const roles = ['stale', 'winner', 'restart'];
+let stage = 'PREFLIGHT';
 
 function privateDirectory(path) {
   assert.ok(isAbsolute(path) && realpathSync(path) === path);
@@ -25,25 +27,45 @@ function selection(status) {
 }
 
 function identity(status, empty = false) {
+  const previous = stage;
+  stage = 'SPENDING_DIRECTORY';
   const { allowedRoot, databasePath } = selection(status);
   const root = privateDirectory(allowedRoot);
+  stage = 'SPENDING_DEVICE';
   assert.equal(root.dev, privateDirectory(scratch).dev);
+  stage = 'SPENDING_CONTENTS';
   assert.deepEqual(readdirSync(allowedRoot), empty ? [] : ['state.sqlite']);
   const directory = [root.dev, root.ino].join(':');
-  if (empty) return directory;
+  if (empty) {
+    stage = previous;
+    return directory;
+  }
   const file = lstatSync(databasePath, { bigint: true });
-  assert.ok(file.isFile() && file.dev === root.dev && file.uid === root.uid && file.nlink === 1n
+  stage = 'SPENDING_FILE_DEVICE';
+  assert.equal(file.dev, root.dev);
+  stage = 'SPENDING_FILE';
+  assert.ok(file.isFile() && file.uid === root.uid && file.nlink === 1n
     && (file.mode & 0o7777n) === 0o600n && file.size > 0n && file.size <= 65536n);
+  stage = previous;
   return directory + ':' + file.ino;
 }
 
 async function worker(role, status, selected) {
   assert.ok(roles.includes(role));
   const creating = role === 'stale';
+  stage = 'SPENDING_IMPORT';
   const { openOriginalFundingSpendingGrantRecoveryFileOwner } = await import('../src/original-funding-spending-file-owner.js');
+  stage = 'SPENDING_PROFILE';
   const { createOptions, existing } = spendingOptions(selection(status), privateDirectory(scratch).dev);
   assert.equal(identity(status, creating), selected);
-  const owner = openOriginalFundingSpendingGrantRecoveryFileOwner(creating ? createOptions : existing);
+  const options = creating ? createOptions : existing;
+  checkSpendingStorage(captureOriginalFundingSpendingFileProfile(options), {
+    device: path => privateDirectory(path).dev, statfs: statfsSync,
+    mark: name => { stage = name; }, warn: line => process.stderr.write(line),
+  });
+  stage = creating ? 'SPENDING_CREATE' : 'SPENDING_REOPEN';
+  const owner = openOriginalFundingSpendingGrantRecoveryFileOwner(options);
+  stage = 'SPENDING_EXERCISE';
   let id = selected;
   await exerciseSpendingOwner(role, status, owner, existing.storageProfile.policy, async () => {
     id = identity(status);
@@ -59,9 +81,11 @@ async function worker(role, status, selected) {
 // The stale process waits without an open transaction. Only after a
 // confirmed winner exit may it try its original revision-zero reservation.
 async function scenario(status) {
+  stage = 'SPENDING_MKDIR';
   mkdirSync(selection(status).allowedRoot, { mode: 0o700 });
   let selected = identity(status, true);
   await runSpendingRace(status, async (role, state, commitPeer) => {
+    stage = 'SPENDING_COORDINATION';
     assert.equal(identity(state, role === 'stale'), selected);
     const args = ['--no-addons', fileURLToPath(import.meta.url), role, state, selected];
     const child = spawn(process.execPath, args, { stdio: [commitPeer ? 'pipe' : 'ignore', 'pipe', 'inherit'],
@@ -105,6 +129,6 @@ try {
     await worker(...args);
   }
 } catch {
-  process.stderr.write('SPENDING_RESERVATION_RESTART_UNKNOWN\n');
+  process.stderr.write(`SPENDING_RESERVATION_RESTART_UNKNOWN stage=${stage}\n`);
   process.exitCode = 1;
 }
