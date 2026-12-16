@@ -144,6 +144,33 @@ def example_request_selection(selection, encode, *, channel=False):
     return request
 
 
+def example_scenario_input(templates):
+    """Keep the independently authored DATA profiles as the reference for this example."""
+    buyer = json.loads(templates["runProfile"])
+    provider = json.loads(templates["providerProfile"])
+    config = buyer["configuration"]
+    payer = config["fundingOptions"]
+    storage = buyer["spendingFile"]["storageProfile"]
+    funding = provider["funding"]
+    scenario = dict(
+        version=1, ports=dict(https=4443, buyerRpc=4444, providerRpc=35997),
+        buyer=dict(paymentRequiredHeader=buyer["paymentRequiredHeader"],
+                   purchaseExpectationJson=buyer["purchaseExpectationJson"], publicCaPem=buyer["publicCaPem"],
+                   expectedAddress=payer["expectedAddress"], expectedPublicKey=payer["expectedPublicKey"],
+                   assetInfo=config["serviceOptions"]["assetInfo"], paymentId=buyer["spending"]["paymentId"],
+                   storeId=storage["storeId"], ownerId=storage["ownerId"], policy=storage["policy"]),
+        provider=dict(offer=provider["offer"], selection=funding["selection"], terms=funding["terms"],
+                      authorityRecord=funding["authorityRecord"], observerCatchUp=funding["observerCatchUp"],
+                      chainSelection=provider["chain"]["selection"], generation=provider["transport"]["generation"],
+                      ledgerDomain=provider["intakeStore"]["ledgerDomain"], executionSetup=provider["executionSetup"]),
+        timing=dict(fundingDeadlineMs=500, serviceDeadlineMs=500, readTimeoutMs=200, rpcTimeoutMs=1000,
+                    busyTimeoutMs=20, selectedDurationMs=100, operationBudgetMs=1000, closeWaitMs=100,
+                    client=dict(handshakeDeadlineMs=100, requestDeadlineMs=250, closeGraceMs=100),
+                    ingress=dict(tlsHandshakeDeadlineMs=50, headerDeadlineMs=50, requestResponseDeadlineMs=100,
+                                 idleSocketDeadlineMs=100, startDeadlineMs=100, closeGraceMs=200)))
+    return dict(scenario=scenario, originalFunding=templates["originalFunding"], inclusion=templates["inclusion"])
+
+
 def example_planned_candidate(selection, request_input, projected, candidate):
     """Pair the example's inert headers by ID. JSON key order carries no request order."""
     inputs = selection["bundleInput"]
@@ -165,7 +192,12 @@ def check_candidate():
     encode, pin, require = runner["canonical_line"], runner["pin"], runner["require"]
     task_host = partial(candidate["task_host_selection"], Path("/simulated/new-task"))
     selection = example_selection(runner, task_host=task_host)
-    request_input = encode(example_request_selection(selection, encode, channel=True))
+    request = example_request_selection(selection, encode, channel=True)
+    templates = request["bundleInput"]
+    request["bundleInput"] = example_scenario_input(templates)
+    pair = candidate["task_profile_templates"](request["bundleInput"]["scenario"])
+    require(all(pair[name] == templates[name] for name in ("runProfile", "providerProfile")))
+    request_input = encode(request)
     projected = candidate["plan_service_requests"](io.BytesIO(request_input), pin(request_input)["sha256"], channel=True)
     require(projected["status"] == "TASK_CHANNEL_PLANNED" and projected["expectationsOnly"] is True)
     require(projected["requestPlan"] == selection["bundleInput"]["requestPlan"])
@@ -179,6 +211,7 @@ def check_candidate():
     plan = json.loads(manifest)
     pins = plan["fixturePins"]
     require(plan["version"] == 11 and len(pins) == 17 and plan["sourcePins"] == runner["source_pin_plan"](ROOT))
+    require(projected["taskProfilePins"] == {name: pins[name] for name in ("runProfile", "providerProfile")})
     require(all(pins[k] == value for k, value in selection["privatePins"].items()))
     receipt = runner["read_clean_receipt"](inputs["prepared"])
     data, buyer = runner["prepared_fixture_bytes"](inputs["profiles"], receipt, pins, plan["totalMs"],

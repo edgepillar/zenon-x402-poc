@@ -66,6 +66,79 @@ def task_host_selection(scratch, *, node_path, reserved_bytes, max_database_byte
     return raw
 
 
+def task_profile_templates(scenario):
+    """Build the two path-free profiles for one fresh, synthetic 100-request purchase."""
+    def fields(value, names):
+        require(type(value) is dict and set(value) == set(names.split()))
+        return value
+
+    fields(scenario, "version ports buyer provider timing")
+    require(type(scenario["version"]) is int and scenario["version"] == 1)
+    ports = fields(scenario["ports"], "https buyerRpc providerRpc")
+    require(all(type(p) is int and 1024 <= p <= 65535 for p in ports.values())
+            and len(set(ports.values())) == 3)
+    origin = f"https://127.0.0.1:{ports['https']}"
+    funding = origin + "/funding"
+    buyer = fields(scenario["buyer"], "paymentRequiredHeader purchaseExpectationJson publicCaPem "
+                   "expectedPublicKey expectedAddress assetInfo paymentId storeId ownerId policy")
+    provider = fields(scenario["provider"], "offer selection terms authorityRecord observerCatchUp "
+                      "chainSelection generation ledgerDomain executionSetup")
+    # Do not infer the provider's offer or the spending policy from the buyer's challenge.
+    # The ordinary grant projection checks both sides with the application decoders.
+    timing = fields(scenario["timing"], "client ingress fundingDeadlineMs serviceDeadlineMs readTimeoutMs "
+                    "rpcTimeoutMs busyTimeoutMs selectedDurationMs operationBudgetMs closeWaitMs")
+    client = fields(timing["client"], "handshakeDeadlineMs requestDeadlineMs closeGraceMs")
+    ingress = fields(timing["ingress"], "tlsHandshakeDeadlineMs headerDeadlineMs requestResponseDeadlineMs "
+                     "idleSocketDeadlineMs startDeadlineMs closeGraceMs")
+    durations = [v for k, v in timing.items() if k not in ("client", "ingress")]
+    require(all(type(v) is int and v > 0 for v in [*durations, *client.values(), *ingress.values()]))
+
+    def endpoint(name):
+        route = dict(hostname="localhost", ipv4Address="127.0.0.1", path="/rpc/" + name)
+        return dict(route=route, timeoutMs=timing["readTimeoutMs"], closeGraceMs=client["closeGraceMs"])
+
+    reads = dict(endpoints=[endpoint("first"), endpoint("second")], accountEndpoint=endpoint("account"))
+    custody = dict(policyVersion=1, maxRequests=128, serviceResourceUrl=origin + "/service-credit/v1/execute")
+    configuration = dict(
+        storeOptions=dict(resourceUrl=funding, custodyPolicy=custody),
+        fundingOptions=dict(
+            expectedPublicKey=buyer["expectedPublicKey"], expectedAddress=buyer["expectedAddress"],
+            deadlineMs=timing["fundingDeadlineMs"], readSessionOptions=reads,
+            fundingTransportOptions=dict(resourceUrl=funding, maxRequestStarts=1, **client)),
+        serviceOptions=dict(
+            assetInfo=buyer["assetInfo"], contextLimit=16, deadlineMs=timing["serviceDeadlineMs"],
+            transportOptions=dict(origin=origin, maxRequestStarts=128, maxConcurrentRequests=1, **client)))
+    storage = dict(version=1, mode="CREATE_NEW", storeId=buyer["storeId"],
+                   ownerId=buyer["ownerId"], policy=buyer["policy"])
+    run = dict(operatorBootstrapVersion=3, productProfileVersion=3, configuration=configuration, limits={},
+               loopbackRead=dict(profile="LOOPBACK_QUALIFICATION_V1", port=ports["buyerRpc"]),
+               spendingFile=dict(storageProfile=storage), spending=dict(paymentId=buyer["paymentId"]),
+               publicCaPem=buyer["publicCaPem"], paymentRequiredHeader=buyer["paymentRequiredHeader"],
+               purchaseExpectationJson=buyer["purchaseExpectationJson"])
+
+    limits = dict(maxHeaderBytes=16384, maxHeaderCount=64, maxConcurrentSockets=8, maxConcurrentRequests=8,
+                  maxConnectionStarts=128, maxRequestStarts=128, metricsCounterLimit=1000, **ingress)
+    server = dict(
+        providerBootstrapVersion=3, applicationMode="FRESH", recovery=None, witness=None,
+        offer=provider["offer"], executionSetup=provider["executionSetup"],
+        service=dict(productId="execution-receipt-v1", selectedDurationMs=timing["selectedDurationMs"]),
+        funding=dict(resourceUrl=funding, selection=provider["selection"], terms=provider["terms"],
+                     authorityRecord=provider["authorityRecord"], observerCatchUp=provider["observerCatchUp"],
+                     pendingObservationMode="JOURNAL_ONLY", maxIntakeAttempts=1,
+                     maxPendingReconciliations=2, closeBudgetMs=1000),
+        chain=dict(selection=provider["chainSelection"], rpcUrl=f"ws://127.0.0.1:{ports['providerRpc']}/",
+                   rpcTimeoutMs=timing["rpcTimeoutMs"]),
+        transport=dict(origin=origin, bind=dict(host="127.0.0.1", port=ports["https"], exclusive=True),
+                       limits=limits, generation=provider["generation"]),
+        serviceStore=dict(busyTimeoutMs=timing["busyTimeoutMs"], maxStateBytes=1048576,
+                          maxGrants=1, maxOffers=1, maxRequests=100),
+        intakeStore=dict(ledgerDomain=provider["ledgerDomain"], maxChallenges=1),
+        journal=dict(maxFileBytes=4194304, maxRecords=1),
+        control=dict(maxCommands=2, maxInputBytes=1048576, maxOutputBytes=1048576, maxLineBytes=16384,
+                     closeWaitMs=timing["closeWaitMs"], operationBudgetMs=timing["operationBudgetMs"]))
+    return dict(runProfile=encode(run)[:-1].decode(), providerProfile=encode(server)[:-1].decode())
+
+
 def bind_task_paths(buyer, provider, host, task_scratch):
     """Fill only absent fields on the two decoded version-3 templates."""
     root = Path(host["spendingRoot"]).parent
@@ -252,6 +325,19 @@ def project_channel(inputs, projection, cycle, mark_stage):
     return summary
 
 
+def request_templates(bundle, mark_stage):
+    if type(bundle) is not dict or "scenario" not in bundle:
+        return bundle
+    mark_stage("TASK_PROFILES")
+    require(set(bundle) == {"scenario", "originalFunding", "inclusion"})
+    return dict(task_profile_templates(bundle["scenario"]),
+                originalFunding=bundle["originalFunding"], inclusion=bundle["inclusion"])
+
+
+def task_profile_pins(inputs):
+    return {name: pin(inputs[name].encode()) for name in ("runProfile", "providerProfile")}
+
+
 def project_service_requests(selected, selection_sha256, mark_stage, task_scratch=None, *, channel=False):
     names = {"version", "hostSelection", "hostReceipt", "sourcePinsSha256", "bundleInput", "workload"}
     if channel:
@@ -260,8 +346,9 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
         require(type(extra) is dict and set(extra) == CHANNEL_FIELDS and all(type(v) is str for v in extra.values()))
     require(selected["version"] == 3 and set(selected) == names)
     originals = service_workload(selected["workload"])
+    templates = request_templates(selected["bundleInput"], mark_stage)
     mark_stage("HOST_INPUTS")
-    _, inputs, _ = bind_host(selected, task_scratch, planning_requests=True)
+    _, inputs, _ = bind_host(dict(selected, bundleInput=templates), task_scratch, planning_requests=True)
     check_source(selected, mark_stage)
 
     def project(flag, status):
@@ -303,6 +390,8 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
                   minimumProviderStateBytes=minimum, buyerServiceBytes=projection["buyerServiceBytes"],
                   providerHeaderBytes=projection["providerHeaderBytes"],
                   authority="NONE", grantActivation="NOT_ESTABLISHED", nativeExecutions=0)
+    if "scenario" in selected["bundleInput"]:
+        report["taskProfilePins"] = task_profile_pins(inputs)
     if channel:
         report.update(status="TASK_CHANNEL_PLANNED", expectationsOnly=True,
                       **project_channel(inputs, projection, extra["rpcCycle"], mark_stage))
@@ -334,7 +423,7 @@ def bind_service_plan(selected, task_scratch, mark_stage):
     ids = [item["requestId"] for item in decode(plan)["originals"]]
     require(set(ids) == set(headers))
     ordered = [headers[key] for key in ids]
-    base = dict(request["bundleInput"])
+    base = dict(request_templates(request["bundleInput"], mark_stage))
     if channel:
         base.update(request["channelInput"])
     inclusion = base.pop("inclusion")
@@ -342,7 +431,7 @@ def bind_service_plan(selected, task_scratch, mark_stage):
     common = {key: request[key] for key in ("version", "hostSelection", "hostReceipt", "sourcePinsSha256")}
     remaining = {key: selected[key] for key in ("privatePins", "bootstrapMs", "totalMs", "observerInput")}
     calls = list(zip(report["originalRequests"], ordered, strict=True))
-    return dict(common, **remaining, bundleInput=inputs), inclusion, calls, report if channel else None
+    return dict(common, **remaining, bundleInput=inputs), inclusion, calls, report
 
 
 def check_planned_calls(bundle, expected, channel_plan=None):
@@ -390,9 +479,12 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
     for name, (low, high) in RUNNER["PRIVATE_FIXTURE_SIZES"].items():
         RUNNER["require_pin"](private[name], low, high)
     if planned:
-        selected, planned_inclusion, planned_calls, channel_plan = bind_service_plan(selected, task_scratch, mark_stage)
+        selected, planned_inclusion, planned_calls, report = bind_service_plan(selected, task_scratch, mark_stage)
     mark_stage("HOST_INPUTS")
     runtime, inputs, room = bind_host(selected, task_scratch)
+    if planned and "taskProfilePins" in report:
+        mark_stage("PLANNED_PROFILES")
+        require(task_profile_pins(inputs) == report["taskProfilePins"])
     # Check this checkout before invoking Node. The manifest builder repeats
     # the comparison after the projection, before exposing any output.
     check_source(selected, mark_stage)
@@ -416,7 +508,7 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
         require(pins[name] == pin(inputs[name].encode("utf-8")))
     if planned:
         mark_stage("PLANNED_REQUESTS")
-        check_planned_calls(bundle, planned_calls, channel_plan)
+        check_planned_calls(bundle, planned_calls, report if report["status"] == "TASK_CHANNEL_PLANNED" else None)
     mark_stage("STAGING_CAPACITY")
     require(not include_private or include_manifest)
     names = RUNNER["FILES"] if include_private else RUNNER["CAPS"]
