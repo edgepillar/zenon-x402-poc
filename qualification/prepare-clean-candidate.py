@@ -613,19 +613,54 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
     return manifest, frames
 
 
+def start_window(buyer, provider, observer):
+    terms = RUNNER["read_fixture_purchase_terms"](buyer)
+    window = RUNNER["read_fixture_funding_window"](terms, provider, observer)
+    budget = buyer["configuration"]["fundingOptions"]["deadlineMs"]
+    return RUNNER["funding_start_window"](window, budget, RUNNER["BUYER_SERVICE_PAUSE_MS"])
+
+
+def staging_report(manifest, frames, selection_sha256, *, complete):
+    """Project a private, clock-independent review from the assembled v11 candidate."""
+    selected = decode(manifest)
+    pins = selected["fixturePins"]
+    stream = io.BytesIO(frames)
+    header = stream.readline()
+    staged = RUNNER["FILES"] if complete else RUNNER["CAPS"]
+    separate = set(pins) - set(staged)
+    status = "SYNTHETIC_STAGING_PLANNED" if complete else "CLEAN_STAGING_PLANNED"
+    plan = dict(version=1, status=status, selectionSha256=selection_sha256,
+                headerPin=pin(header), manifestPin=pin(manifest),
+                stagingFiles=1 + len(staged), stagingBytes=len(manifest) + sum(pins[k]["bytes"] for k in staged),
+                separateFiles=len(separate), separateBytes=sum(pins[k]["bytes"] for k in separate),
+                applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
+    if not complete:
+        return plan
+
+    profiles, _ = BUILDER["read_bundle"](stream.read(decode(header)["bundlePin"]["bytes"]), RUNNER)
+    buyer, provider = (decode(profiles[k]) for k in ("runProfile", "providerProfile"))
+    opens, closes = start_window(buyer, provider, stream.read())
+    policy = buyer["spendingFile"]["filePolicy"]
+    required = RUNNER["spending_required_bytes"](policy)
+    # Match the managed writer's order, including the manifest first and credential last.
+    roles = (*RUNNER["PREPARED_PROFILES"], *RUNNER["PREPARED_OUTPUTS"], "observerPreparation",
+             "providerTls", "rpcTls", "credential")
+    require(len(roles) == len(pins) and set(roles) == set(pins))
+    writes = [dict(name="manifest.private.json", role="manifest", **plan["manifestPin"])]
+    writes.extend(dict(name=staged[k], role=k, **pins[k]) for k in roles)
+    return dict(plan, version=2, writes=writes, manifestVersion=selected["version"],
+                runtimeBinaryPin={k: selected["node"][k] for k in ("bytes", "sha256")},
+                sourcePinsSha256=pin(encode(selected["sourcePins"]))["sha256"],
+                expectedDevice=policy["expectedDevice"], requiredBeforeStagingBytes=str(required + plan["stagingBytes"]),
+                requiredAfterStagingBytes=str(required), bootstrapMs=selected["bootstrapMs"], totalMs=selected["totalMs"],
+                fundingStartWindowMs=dict(opensAt=str(opens), closesBefore=str(closes)))
+
+
 def staging_plan(stream, selection_sha256, mark_stage=lambda _stage: None, *, complete=False, task_scratch=None):
     """Report logical input sizes and review pins without emitting the private frames."""
     manifest, frames = prepare_candidate(stream, selection_sha256, mark_stage,
                                          include_manifest=True, include_private=complete, task_scratch=task_scratch)
-    pins = decode(manifest)["fixturePins"]
-    staged = RUNNER["FILES"] if complete else RUNNER["CAPS"]
-    separate = set(pins) - set(staged)
-    status = "SYNTHETIC_STAGING_PLANNED" if complete else "CLEAN_STAGING_PLANNED"
-    return dict(version=1, status=status, selectionSha256=selection_sha256,
-                headerPin=pin(io.BytesIO(frames).readline()), manifestPin=pin(manifest),
-                stagingFiles=1 + len(staged), stagingBytes=len(manifest) + sum(pins[k]["bytes"] for k in staged),
-                separateFiles=len(separate), separateBytes=sum(pins[k]["bytes"] for k in separate),
-                applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
+    return staging_report(manifest, frames, selection_sha256, complete=complete)
 
 
 def reviewed_candidate_inputs(stream, *, selection_sha256, header_sha256, manifest_sha256, complete=False,
@@ -708,12 +743,52 @@ def stage_installed_candidate(task, stream, *, selection_sha256, header_sha256, 
     inputs = reviewed_candidate_inputs(stream, selection_sha256=selection_sha256, header_sha256=header_sha256,
                                        manifest_sha256=manifest_sha256, complete=True, task_scratch=scratch,
                                        mark_stage=mark_stage, require_channel=True)
+    return _stage_installed(task, scratch, inputs, parts, mark_stage)
+
+
+def stage_reviewed_installation(task, selection_bytes, staging_line, *, staging_sha256, parts,
+                                mark_stage=lambda _stage: None):
+    """Stage the full channel only when the rebuilt private v2 plan matches one independent review."""
+    mark_stage("STAGING_REVIEW")
+    require(type(staging_sha256) is str and re.fullmatch(r"[0-9a-f]{64}", staging_sha256))
+    require(type(staging_line) is bytes and 0 < len(staging_line) <= RUNNER["MANIFEST_CAP"])
+    require(pin(staging_line)["sha256"] == staging_sha256)
+    reviewed = decode(staging_line.decode("utf-8"))
+    require(type(reviewed) is dict and reviewed.get("version") == 2
+            and reviewed.get("status") == "SYNTHETIC_STAGING_PLANNED" and encode(reviewed) == staging_line)
+    require(type(selection_bytes) is bytes and 0 < len(selection_bytes) <= LIMIT and type(parts) is dict)
+    digest = pin(selection_bytes)["sha256"]
+    require(digest == reviewed["selectionSha256"])
+    mark_stage("FUNDING_WINDOW")
+    require(time.time_ns() // 1000000 < decimal(reviewed["fundingStartWindowMs"]["closesBefore"]))
+    scratch = task.scratch
+    manifest, frames = prepare_candidate(io.BytesIO(selection_bytes), digest, mark_stage, include_manifest=True,
+                                         include_private=True, task_scratch=scratch, require_channel=True)
+    mark_stage("STAGING_REVIEW")
+    plan = staging_report(manifest, frames, digest, complete=True)
+    require(encode(plan) == staging_line)
+    inputs = BUILDER["reviewed_staging_inputs"](
+        io.BytesIO(frames), selection_sha256=plan["headerPin"]["sha256"],
+        manifest_sha256=plan["manifestPin"]["sha256"], runner=RUNNER)
+    result = _stage_installed(task, scratch, dict(new_manifest=manifest, **inputs), parts, mark_stage)
+    mark_stage("STAGING_RECEIPT")
+    expected = dict(version=1, status="SYNTHETIC_CANDIDATE_STAGED", manifestPin=plan["manifestPin"],
+                    files=plan["stagingFiles"], bytes=plan["stagingBytes"],
+                    applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
+    require(encode(result) == encode(expected))
+    return result
+
+
+def _stage_installed(task, scratch, inputs, parts, mark_stage):
     manifest = decode(inputs["new_manifest"])
     mark_stage("PRIVATE_PINS")
     require(all(manifest["fixturePins"][key] == value
                 for key, value in RUNNER["synthetic_fixture_pins"](parts).items()))
     buyer = decode(inputs["profiles"]["runProfile"])
     provider = decode(inputs["profiles"]["providerProfile"])
+    mark_stage("FUNDING_WINDOW")
+    _, closes = start_window(buyer, provider, inputs["observer_preparation"])
+    require(time.time_ns() // 1000000 < closes)
     policy = buyer["spendingFile"]["filePolicy"]
     runtime = manifest["node"]
     host = task_host_selection(scratch, node_path=runtime["path"], reserved_bytes=policy["reservedBytes"],
@@ -730,10 +805,6 @@ def stage_installed_candidate(task, stream, *, selection_sha256, header_sha256, 
     # A future start is still useful. Once the last permitted start has
     # passed, preserve the empty task instead of staging expired material.
     mark_stage("FUNDING_WINDOW")
-    terms = RUNNER["read_fixture_purchase_terms"](buyer)
-    window = RUNNER["read_fixture_funding_window"](terms, provider, inputs["observer_preparation"])
-    budget = buyer["configuration"]["fundingOptions"]["deadlineMs"]
-    _, closes = RUNNER["funding_start_window"](window, budget, RUNNER["BUYER_SERVICE_PAUSE_MS"])
     require(time.time_ns() // 1000000 < closes)
     mark_stage("STAGING")
     return RUNNER["stage_clean_fixtures"](task, synthetic_parts=parts, **inputs)

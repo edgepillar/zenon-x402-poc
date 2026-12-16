@@ -568,8 +568,8 @@ above keep their original grouping.
 The [proposed workflow](../qualification/offline-integration.workflow.diff)
 selects the combined command for both PR merges and main pushes. Its
 15-minute offline job follows a successful combined run with the receipt
-tests, the 100-request preparation example and the in-memory staging
-tests. These checks have separate exit results and do not add to the
+tests, the 100-request preparation example, the complete candidate example
+and the in-memory staging tests. These checks have separate exit results and do not add to the
 combined command's counts.
 The proposed jobs require a successful Node version probe with the exact
 selected version line. The checkout helper only prints the tree ID after
@@ -3027,7 +3027,9 @@ It compares every planned request string with the
 corresponding buyer command and checks the first request's exact replay.
 The Python reader checks the fourteen texts, exact replay and recovery
 history against the manifest and reports `CLEAN_CANDIDATE_DATA_MATCHED`
-with counts and observer revisions. It emits no staging bytes or paths.
+with counts and observer revisions. It checks all 18 planned entries and
+the difference between the two free-space thresholds. Expect
+`plannedWrites: 18` and `stagedFiles: 0`. It emits no staging bytes or paths.
 The example uses a version-4 selection, a version-3 request input,
 a simulated host and a new task path.
 The three binary pins are placeholders and the
@@ -3413,7 +3415,6 @@ on the preparation process's `PATH`. No target path from the selection
 is used as a command.
 
 ```python
-import io
 import runpy
 
 candidate = runpy.run_path(str(repo / "qualification/prepare-clean-candidate.py"))
@@ -3442,29 +3443,47 @@ selection_bytes, staging_line = candidate["plan_installed_candidate"](
 
 Use the [version-4 fields](#assemble-a-candidate-from-a-reviewed-service-plan)
 and the [synthetic parts](#assemble-all-seventeen-synthetic-inputs-and-the-manifest)
-below. The owner derives the three binary pins in memory. Review the
-selection and `SYNTHETIC_STAGING_PLANNED` line independently, including
-`selectionSha256`, `headerPin`, `manifestPin`, all 18 writes and their total
-size. The task quota must cover the planned files and other allocations.
+below. The owner derives the three binary pins in memory. Review the selection
+and the private version-2 `SYNTHETIC_STAGING_PLANNED` line independently.
+
+- Compare `selectionSha256`, `headerPin`, `manifestPin`, `sourcePinsSha256`
+  and `runtimeBinaryPin` with the chosen inputs. The runtime path stays private.
+- Check the ordered `writes` entries by role, fixed filename, size and SHA-256.
+  The v11 manifest comes first, followed by fourteen texts, two TLS frames
+  and the credential. Keep the entire plan private, including binary pins.
+- Check `expectedDevice` and the decimal byte thresholds.
+  `requiredBeforeStagingBytes` includes the full logical size of the 18 writes.
+  `requiredAfterStagingBytes` retains the floor, reservations and database
+  allowance. Account for filesystem overhead and task quotas separately.
+- Compare `bootstrapMs` and `totalMs` with the selected budgets.
+  `fundingStartWindowMs` gives absolute Unix milliseconds as decimal strings.
+  A start must satisfy `opensAt <= now < closesBefore` after integer conversion.
+  These bounds already account for the funding deadline and service pause.
+  Planning does not sample the clock or reserve any time.
+
+Retain the independent SHA-256 of the entire reviewed line including LF.
+Supply that digest to the owner. Computing it from a replacement plan at
+write time would discard the independent review.
 
 ```python
-receipt = candidate["stage_installed_candidate"](
-    task, io.BytesIO(selection_bytes), parts=parts,
-    selection_sha256=reviewed_selection_sha256, header_sha256=reviewed_header_sha256,
-    manifest_sha256=reviewed_manifest_sha256,
+receipt = candidate["stage_reviewed_installation"](
+    task, selection_bytes, staging_line, parts=parts, staging_sha256=reviewed_staging_sha256,
 )
 ```
 
-This path requires a full channel plan. After rebuilding it and matching
-the reviewed pins, the owner rechecks the installation, runtime, device
-and spending policy. Available space can change but must still cover
-the floor, reservations, database allowance and entire staged set.
-The owner refuses a closed funding start window before staging. A future
-window is allowed. Always recheck timing and files with `--check-candidate`
-before any separately authorized execution.
+This path requires a full channel plan. The owner checks the reviewed line,
+selection digest and expiry before starting the DATA producers. The rebuilt
+inventory must match the entire line before a new installation check. The
+runtime, device, spending policy and available space must still match the
+requirements. The owner checks expiry before and after the installation
+checks. Staging for a future window is allowed. Always recheck timing and
+files with `--check-candidate` before any separately authorized execution.
 
-Require `SYNTHETIC_CANDIDATE_STAGED` and compare the manifest pin and
-byte count with the plan. These calls neither install packages nor
+The owner checks the `SYNTHETIC_CANDIDATE_STAGED` receipt against the plan,
+including the manifest pin and both counts. A `STAGING_RECEIPT` failure
+can occur after all writes. Preserve the task and do not retry in place.
+The earlier `stage_installed_candidate` entry point still accepts the three
+individual digests. These calls neither install packages nor
 create keys. File matches do not establish package loading, proof
 validity, module admission or G1 acceptance.
 
@@ -3506,11 +3525,13 @@ python3 -I -S -B qualification/prepare-clean-candidate.py \
   < "$SPV_TASK_SCRATCH/candidate-selection.private.json"
 ```
 
-Require exit zero, `SYNTHETIC_STAGING_PLANNED`, the three reviewed digests,
+Require exit zero, version 2, `SYNTHETIC_STAGING_PLANNED`, the three reviewed digests,
 `stagingFiles` equal to 18 and `separateFiles` equal to zero. The plan
 includes all three binary sizes in `stagingBytes`. It accepts no binary
 contents and writes no task files. Keep the spending floor and other
-reservations in addition to this logical size.
+reservations in addition to this logical size. The plan uses the same
+[private inventory and start window](#prepare-a-candidate-on-the-selected-installation)
+as the installed owner. The text-only `--staging-plan` still emits version 1.
 
 For a separately authorized task the owner can then supply the same
 synthetic parts and a fresh stream of the reviewed compact selection.

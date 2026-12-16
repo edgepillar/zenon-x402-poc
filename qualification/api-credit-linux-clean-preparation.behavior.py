@@ -1024,6 +1024,11 @@ try {
             nativeAcceptance="NOT_ESTABLISHED"))
         self.assertEqual(set(self.files), {"manifest.private.json", *RUNNER["FILES"].values()})
         self.assertEqual(list(self.files)[-3:], ["provider-tls.bin", "rpc-tls.bin", "credential.bin"])
+        self.assertEqual(plan["version"], 2)
+        self.assertEqual(plan["writes"], [
+            dict(name=name, role=role, **pin(self.files[name]))
+            for name, role in self.expected_writes()
+        ])
         self.assertEqual(sum(map(len, self.files.values())), summary["bytes"])
         manifest = self.files["manifest.private.json"]
         self.assertEqual(pin(manifest), plan["manifestPin"])
@@ -1141,6 +1146,11 @@ try {
                 patch.dict(CANDIDATE["stage_installed_candidate"].__globals__, time=clock):
             yield obs
 
+    def expected_writes(self):
+        roles = {name: role for role, name in RUNNER["FILES"].items()}
+        roles["manifest.private.json"] = "manifest"
+        return [(name, roles[name]) for name in self.files]
+
     def installed_plan(self):
         request, line = CANDIDATE["plan_installed_channel"](self.task, **self.channel_args)
         self.assertEqual((request, line), (encode(self.channel_input), encode(self.channel)))
@@ -1175,6 +1185,85 @@ try {
                          (18, 0, "NOT_ESTABLISHED"))
         self.assertEqual(len(self.files), 18)
         self.assertEqual(pin(self.files["manifest.private.json"]), plan["manifestPin"])
+
+    def test_one_review_stages_the_exact_ordered_inventory_at_the_last_permitted_millisecond(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            self.assertEqual(self.plan_cli(raw, "--synthetic-staging-plan"), plan)
+            self.assertEqual(plan["manifestVersion"], 11)
+            self.assertEqual(plan["sourcePinsSha256"], self.channel_args["source_pins_sha256"])
+            self.assertEqual(plan["runtimeBinaryPin"], obs.runtime)
+            self.assertEqual(plan["expectedDevice"], str(obs.device))
+            floor = int(json.loads(self.template["hostReceipt"])["requiredFreeBytes"])
+            self.assertEqual(plan["requiredAfterStagingBytes"], str(floor))
+            obs.available = floor + plan["stagingBytes"]
+            self.assertEqual(plan["requiredBeforeStagingBytes"], str(obs.available))
+            obs.now = int(plan["fundingStartWindowMs"]["closesBefore"]) - 1
+            result = CANDIDATE["stage_reviewed_installation"](
+                self.task, raw, encode(plan), staging_sha256=pin(encode(plan))["sha256"], parts=self.parts,
+                mark_stage=obs.stages.append)
+        self.assertEqual((result["files"], result["bytes"]), (18, plan["stagingBytes"]))
+        self.assertEqual(plan["writes"], [dict(name=k, role=v, **pin(self.files[k])) for k, v in self.expected_writes()])
+        self.assertEqual((len(obs.packages), obs.stages[-1]), (808, "STAGING_RECEIPT"))
+        self.assertNotIn(b"/synthetic", encode(plan))
+        self.assertNotIn(b"provider placeholder", encode(plan))
+        buyer = json.loads(self.files["run-profile.json"])
+        provider = json.loads(self.files["provider-profile.json"])
+        terms = RUNNER["read_fixture_purchase_terms"](buyer)
+        window = RUNNER["read_fixture_funding_window"](terms, provider, self.files["observer-preparation.json"])
+        opens, closes = RUNNER["funding_start_window"](
+            window, buyer["configuration"]["fundingOptions"]["deadlineMs"], RUNNER["BUYER_SERVICE_PAUSE_MS"])
+        self.assertEqual(plan["fundingStartWindowMs"], dict(opensAt=str(opens), closesBefore=str(closes)))
+
+    def test_one_review_rejects_changed_bytes_or_inventory_before_host_access(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            review = encode(plan)
+            stage = CANDIDATE["stage_reviewed_installation"]
+            with patch.dict(stage.__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+                for selection, line in ((raw, review[:-1]), (raw + b" ", review)):
+                    with self.assertRaises(ValueError):
+                        stage(self.task, selection, line, staging_sha256=pin(review)["sha256"],
+                              parts=self.parts, mark_stage=obs.stages.append)
+                    self.assertEqual(obs.stages[-1], "STAGING_REVIEW")
+                ports["node_line"].assert_not_called()
+            # A separately pinned but inconsistent inventory must also fail on reconstruction.
+            wrong = encode(dict(plan, writes=plan["writes"][::-1]))
+            with self.assertRaises(ValueError):
+                stage(self.task, raw, wrong, staging_sha256=pin(wrong)["sha256"],
+                      parts=self.parts, mark_stage=obs.stages.append)
+            self.assertEqual(obs.stages[-1], "STAGING_REVIEW")
+            self.assertEqual(len(obs.packages), 404)
+        self.task.write.assert_not_called()
+
+    def test_one_review_detects_expiry_on_both_sides_of_the_installation_check(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            closes = int(plan["fundingStartWindowMs"]["closesBefore"])
+            for now, count in ((closes, 404), (closes - 1, 808)):
+                obs.now = now
+
+                def mark(stage):
+                    obs.stages.append(stage)
+                    if stage == "RUNTIME_MATCH":
+                        obs.now = closes
+
+                with self.assertRaises(ValueError):
+                    CANDIDATE["stage_reviewed_installation"](self.task, raw, encode(plan),
+                        staging_sha256=pin(encode(plan))["sha256"], parts=self.parts, mark_stage=mark)
+                self.assertEqual((len(obs.packages), obs.stages[-1]), (count, "FUNDING_WINDOW"))
+        self.task.write.assert_not_called()
+
+    def test_one_review_preserves_writes_and_never_retries_a_mismatched_receipt(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            stage = CANDIDATE["RUNNER"]["stage_clean_fixtures"]
+            once = Mock(side_effect=lambda *a, **kw: dict(stage(*a, **kw), bytes=plan["stagingBytes"] - 1))
+            with patch.dict(CANDIDATE["RUNNER"], stage_clean_fixtures=once), self.assertRaises(ValueError):
+                CANDIDATE["stage_reviewed_installation"](self.task, raw, encode(plan),
+                    staging_sha256=pin(encode(plan))["sha256"], parts=self.parts, mark_stage=obs.stages.append)
+            once.assert_called_once()
+            self.assertEqual((len(self.files), obs.stages[-1]), (18, "STAGING_RECEIPT"))
 
     def test_installed_scenario_reproduces_the_complete_reviewed_manifest(self):
         original = self.channel_candidate

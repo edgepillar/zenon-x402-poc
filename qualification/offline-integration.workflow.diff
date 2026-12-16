@@ -2,7 +2,7 @@ diff --git a/.github/workflows/integration.yml b/.github/workflows/integration.y
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/integration.yml
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,81 @@
 +name: Offline integration
 +
 +on:
@@ -72,6 +72,7 @@ new file mode 100644
 +          set -euo pipefail
 +          python3 -I -S -B test/linux-data-receipts.test.py
 +          python3 -I -S -B qualification/check-clean-preparation.py
++          python3 -I -S -B qualification/check-clean-preparation.py --candidate
 +          python3 -I -S -B qualification/api-credit-linux-clean-preparation.behavior.py
 +
 +      - name: Verify the same clean checkout
