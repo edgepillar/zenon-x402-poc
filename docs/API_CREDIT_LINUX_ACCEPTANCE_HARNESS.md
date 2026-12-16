@@ -2695,7 +2695,7 @@ Supply a canonical JSON object with exactly five string fields.
 | `providerProfile` | The V3 FRESH provider bootstrap with JOURNAL_ONLY for the same run |
 | `fundingCommands` | The same four LF-terminated funding frames, in order |
 | `inclusion` | Canonical JSON containing only `transactionHash`, `momentumHeight` and `momentumHash` from the independent observer selection |
-| `rpcCycle` | Canonical version 1 RPC fixture text with one cycle each on `/rpc/first`, `/rpc/second` and `/rpc/account`, plus every provider row on `/`, or [version 2 observations](#prepare-a-stable-rpc-cycle-from-observations) |
+| `rpcCycle` | Canonical version 1 RPC fixture text with one cycle each on `/rpc/first`, `/rpc/second` and `/rpc/account`, plus every provider row on `/`, [version 2 observations](#prepare-a-stable-rpc-cycle-from-observations) or [version 3 planned lookups](#generate-provider-lookups-from-the-retained-transaction) |
 
 The buyer and RPC preparations check the same original request, context,
 funding URL, checkpoint and grant query. The query deadline includes
@@ -2749,12 +2749,45 @@ The synthetic provider sequence includes two lookup misses, one unavailable
 subscription and one expected publication. No request is sent. The provider
 route allows at most 128 rows including the polls. The server still requires
 the expanded version 1 fixture. Its 4 MiB limit and independent checks apply
-to both input formats.
+to all three input formats.
 
 For a worked DATA example, see `rpcObservationsExample` in the
 [fixture preparation tests](../qualification/api-credit-linux-offer-refusal.behavior.mjs).
 The [clean preparation test](../qualification/api-credit-linux-clean-preparation.behavior.py)
 compares the resulting manifest and staging inputs with the full example.
+
+### Generate provider lookups from the retained transaction
+
+For synthetic polls that use the same original block, set the cycle
+version to 3. Keep the version 2 observations except for `provider.polls`.
+In its place supply exactly one `provider.pollPlan` object. For example,
+the following selection models a missing lookup, a pending lookup and
+one final confirmation.
+
+```python
+provider["pollPlan"] = dict(
+    beforeConfirmation=["MISSING", "PENDING"],
+    basePlasma=selected_base_plasma,
+    confirmationDetail=dict(
+        momentumHeight=selected_height, momentumHash=selected_hash,
+        momentumTimestamp=selected_timestamp, numConfirmations=selected_depth,
+    ),
+)
+```
+
+Use a nonnegative safe integer for `basePlasma`. Select the four
+confirmation fields independently. Keep the transaction hash in the cycle
+and the inclusion position in the funding selection. Supplying both
+`polls` and `pollPlan` fails. For other lookup result shapes use version 2.
+
+The producer restores the original transaction from the retained checkpoint
+and checks its hash against both selections. Each `MISSING` yields null.
+Each `PENDING` yields that transaction with the selected base plasma, an
+empty descendant list and a null confirmation. The producer appends exactly
+one confirmed result, including when `beforeConfirmation` is empty. The
+128-row provider limit includes readiness, publication and the final lookup.
+The compact input is limited to 1 MiB and the expanded transcript to 4 MiB.
+Only the expanded version 1 transcript reaches the fixture reader.
 
 ## Prepare buyer and RPC files together
 
@@ -3015,7 +3048,8 @@ python3 -I -S -B qualification/check-clean-preparation.py --candidate
 
 The example takes a checkpoint and two lists from an independent DATA
 fixture. It [builds the two observer replies](#build-synthetic-observer-pages)
-using the final provider poll, compares the unsigned request with the
+using the version 3 lookup plan, checks the expanded final provider poll
+against the independent version 2 example, compares the unsigned request with the
 independent example and checks the reply pin after assembly. It also
 [builds both funding inputs](#derive-the-prepare-and-commit-inputs) and
 compares them with the original example commands. It generates both task
@@ -3261,7 +3295,7 @@ buyer commands. Keep the planning output private.
 
 ### Build synthetic observer pages
 
-For a clean synthetic version-2 RPC cycle, supply the complete bootstrap
+For a clean synthetic version-2 or version-3 RPC cycle, supply the complete bootstrap
 Momentum and one to four nonempty lists of subsequent Momentums. Keep
 the inclusion position in `bundleInput` independent. Here is the channel
 input for two consecutive pages ending at heights 104 and 105.
@@ -3278,8 +3312,13 @@ use `pages=[[momentum_104, momentum_105]]`. Changing the boundary changes
 the revision and unsigned request. Review the new plan before collecting
 an envelope.
 
-The generator uses the complete last confirmed account block from
-`rpcCycle.provider.polls`. Before inclusion both the account block and
+With version 2 the generator uses the final confirmed account block from
+`rpcCycle.provider.polls`. With version 3 the channel first projects the
+grant and funding commands, expands the RPC transcript, then uses its last
+lookup result for the observer. The observer must project the same grant.
+The planner retains only the reply pin in the plan. A change to earlier
+lookup states requires a new review even if the observer request stays
+the same. Before inclusion both the account block and
 inclusion Momentum are null. Starting at inclusion, each page reports
 the depth at its own frontier. The last depth must equal the poll's
 confirmation count. The generator rejects inconsistent inputs and caps

@@ -598,6 +598,79 @@ class CleanPreparation(unittest.TestCase):
         channel = dict(self.channel_input["channelInput"], observerPages=pages)
         return dict(self.channel_input, channelInput=channel, bundleInput=self.scenario_input)
 
+    def planned_poll_channel(self):
+        request = self.page_channel()
+        channel = self.with_funding_plan(request["channelInput"])
+        example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+        channel["rpcCycle"] = example["example_poll_cycle"](channel["rpcCycle"], encode)
+        return dict(request, channelInput=channel)
+
+    def test_planned_poll_reproduces_all_fixtures_and_observer_pages_from_the_retained_transaction(self):
+        request = self.planned_poll_channel()
+        raw = encode(request)
+        plan = self.plan_cli(raw, "--plan-task-channel")
+        reference = self.page_channel()
+        baseline = self.plan_cli(encode(reference), "--plan-task-channel")
+        self.assertEqual(plan, dict(baseline, selectionSha256=pin(raw)["sha256"]))
+        self.assertNotIn("polls", json.loads(request["channelInput"]["rpcCycle"])["provider"])
+        self.assertLess(len(request["channelInput"]["rpcCycle"]), len(reference["channelInput"]["rpcCycle"]))
+        observer = {k: self.template["observerInput"][k] for k in ("request", "envelope")}
+
+        def candidate(source, report):
+            return dict(self.channel_candidate, requestInput=source.decode(), observerInput=observer,
+                        servicePlanSha256=pin(encode(report))["sha256"])
+
+        expected = self.plan_cli(encode(candidate(encode(reference), baseline)), "--synthetic-staging-plan")
+        texts, _ = self.stage_and_read_candidate(candidate(raw, plan))
+        self.assertEqual(pin(self.files["manifest.private.json"]), expected["manifestPin"])
+        self.assertEqual([pin(value) for value in self.files.values()],
+                         [{k: row[k] for k in ("bytes", "sha256")} for row in expected["writes"]])
+        poll = json.loads(texts["rpcFixture"])["transcript"]["/"][-1]["result"]
+        last = json.loads(texts["observerPreparation"])["observations"][-1]["reply"]
+        self.assertEqual(encode(json.loads(last)["accountBlock"]), encode(poll))
+
+    def test_planned_poll_preserves_the_observer_across_earlier_misses_and_pending_lookups(self):
+        request = self.planned_poll_channel()
+        channel = request["channelInput"]
+        first = self.plan_cli(encode(request), "--plan-task-channel")
+        cycle = json.loads(channel["rpcCycle"])
+        cycle["provider"]["pollPlan"]["beforeConfirmation"] = ["MISSING", "PENDING"]
+        channel["rpcCycle"] = encode(cycle)[:-1].decode()
+        changed = self.plan_cli(encode(request), "--plan-task-channel")
+        self.assertEqual(changed["expectedRpcCalls"]["/"], first["expectedRpcCalls"]["/"] + 2)
+        self.assertNotEqual(changed["rpcFixturePin"], first["rpcFixturePin"])
+        for key in ("observerRequest", "observerRepliesPin", "observerRevision", "predictedGrantId", "originalRequests"):
+            self.assertEqual(changed[key], first[key])
+        self.task.write.assert_not_called()
+
+    def test_planned_poll_requires_matching_independent_inclusion_and_page_history(self):
+        request = self.planned_poll_channel()
+        channel = request["channelInput"]
+        for change, stage in ((dict(momentumHash="ab" * 32), "RPC_CYCLE"),
+                              (dict(momentumTimestamp=1), "OBSERVER_PAGES"),
+                              (dict(numConfirmations=3), "OBSERVER_PAGES")):
+            cycle = json.loads(channel["rpcCycle"])
+            cycle["provider"]["pollPlan"]["confirmationDetail"].update(change)
+            selected = dict(request, channelInput=dict(channel, rpcCycle=encode(cycle)[:-1].decode()))
+            self.plan_cli(encode(selected), "--plan-task-channel", failure=stage)
+        self.task.write.assert_not_called()
+
+    def test_planned_poll_requires_the_same_grant_after_observer_projection(self):
+        request = encode(self.planned_poll_channel())
+        producer = CANDIDATE["node_line"]
+
+        def disagree(args, payload, limit):
+            line = producer(args, payload, limit)
+            if args[-1] == "--plan-observer-request":
+                record = json.loads(line)
+                record["predictedGrantId"] = "grant_" + "0" * 64
+                return encode(record)
+            return line
+
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=disagree):
+            self.plan_cli(request, "--plan-task-channel", failure="OBSERVER_REQUEST")
+        self.task.write.assert_not_called()
+
     def test_observer_pages_rebuild_and_stage_the_selected_poll_without_copying_replies(self):
         request = self.page_channel()
         raw = encode(request)
