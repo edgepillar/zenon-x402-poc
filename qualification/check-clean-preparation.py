@@ -232,7 +232,8 @@ def check_candidate():
     require(projected["observerRequest"] == selection["observerInput"]["request"])
     planned = example_planned_candidate(selection, request_input, projected, candidate)
     raw = encode(planned)
-    manifest, frames = candidate["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"])
+    manifest, frames = candidate["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"],
+                                                       include_manifest=True, include_private=True)
     first = io.BytesIO(frames).readline()
     inputs = candidate["BUILDER"]["reviewed_staging_inputs"](
         io.BytesIO(frames), selection_sha256=pin(first)["sha256"], manifest_sha256=pin(manifest)["sha256"],
@@ -240,6 +241,16 @@ def check_candidate():
     plan = json.loads(manifest)
     pins = plan["fixturePins"]
     require(plan["version"] == 11 and len(pins) == 17 and plan["sourcePins"] == runner["source_pin_plan"](ROOT))
+    review = candidate["staging_report"](manifest, frames, pin(raw)["sha256"], complete=True)
+    writes = review["writes"]
+    require(review["version"] == 2 and len(writes) == review["stagingFiles"] == 18)
+    require(writes[0] == dict(name="manifest.private.json", role="manifest", **pin(manifest)))
+    require(writes[-1]["role"] == "credential" and {row["role"] for row in writes[1:]} == set(pins))
+    for row in writes[1:]:
+        role = row["role"]
+        require(row == dict(role=role, name=runner["FILES"][role], **pins[role]))
+    require(sum(row["bytes"] for row in writes) == review["stagingBytes"] ==
+            int(review["requiredBeforeStagingBytes"]) - int(review["requiredAfterStagingBytes"]))
     require(projected["taskProfilePins"] == {name: pins[name] for name in ("runProfile", "providerProfile")})
     require(all(pins[k] == value for k, value in selection["privatePins"].items()))
     receipt = runner["read_clean_receipt"](inputs["prepared"])
@@ -262,7 +273,8 @@ def check_candidate():
     require(projected["observerRevision"] == revisions[-1])
     require(revisions == [0, 3, 5] and (len(data), len(commands), len(replies), len(history)) == (14, 106, 105, 100))
     return dict(status="CLEAN_CANDIDATE_DATA_MATCHED", manifestVersion=plan["version"], textFiles=len(data),
-                placeholderPrivatePins=len(selection["privatePins"]), host="SIMULATED", commands=len(commands),
+                placeholderPrivatePins=len(selection["privatePins"]), plannedWrites=len(writes),
+                stagedFiles=0, host="SIMULATED", commands=len(commands),
                 replies=len(replies), originals=len(history), exactReplays=len(replays), observerRevisions=revisions,
                 sourcePins=len(plan["sourcePins"]), installedPackagesChecked=0,
                 attestationVerification="NOT_ESTABLISHED", nativeExecutions=0, G1="OPEN")
