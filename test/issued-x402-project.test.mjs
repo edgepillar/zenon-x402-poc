@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { checkInteropReceipt, fullPackagePlan, requireReady } from '../qualification/full-package-smoke.mjs';
 import { applicationSources, checkBytes, packageRows, projectFiles, projectInputs }
   from '../qualification/issued-x402-project.mjs';
 
@@ -8,6 +9,64 @@ const PACKAGE = readFileSync(new URL('../package.json', import.meta.url), 'utf8'
 const LOCK = readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8');
 const text = value => JSON.stringify(value) + '\n';
 const fixture = () => ({ pkg: JSON.parse(PACKAGE), lock: JSON.parse(LOCK) });
+
+test('the full install plan checks both catalogs without touching installed packages', () => {
+  const reads = new Set();
+  const plan = fullPackagePlan(path => {
+    assert.ok(!path.startsWith('node_modules/'));
+    reads.add(path);
+    return readFileSync(new URL('../' + path, import.meta.url));
+  });
+  for (const path of ['package-lock.json', 'package.json', 'src/api-credit-cli.js', 'src/issued-provider-cli.js']) {
+    assert.ok(reads.has(path));
+  }
+  assert.deepEqual([plan.status, plan.installedFilesChecked, plan.applicationsExecuted], ['SOURCE_PLAN_ONLY', 0, 0]);
+  assert.deepEqual([plan.sdkVersion, plan.coreVersion, plan.packageRows, plan.manifests], ['1.0.5', '2.23.0', 404, 77]);
+  assert.deepEqual([plan.buyerSources, plan.providerSources], [182, 108]);
+});
+
+test('a changed lock, admission, catalog or selected source stops the full install plan', () => {
+  for (const file of ['package-lock.json', 'src/api-credit-module-catalog.json', 'src/issued-provider-module-catalog.json',
+    'src/issued-provider-native-package-admission.js', 'src/api-credit-cli.js', 'src/issued-provider-cli.js']) {
+    const source = path => {
+      const raw = readFileSync(new URL('../' + path, import.meta.url));
+      if (path !== file) return raw;
+      if (file.endsWith('admission.js')) return Buffer.from(raw.toString().replace('CATALOG_BYTES', 'CATALOG_OTHER'));
+      return Buffer.concat([raw, Buffer.from(' ')]);
+    };
+    assert.throws(() => fullPackagePlan(source));
+  }
+});
+
+test('each admission needs one opening and a separate ready observation', () => {
+  for (const [opening, current] of [['READY', 'READY'], ['READY', 'UNKNOWN'], ['READY', 'REFUSED'],
+    ['REFUSED', 'READY'], ['UNKNOWN', 'READY'], [true, 'READY']]) {
+    const calls = [];
+    const run = () => requireReady(() => { calls.push('admit'); return opening; }, () => {
+      calls.push('state');
+      return current;
+    });
+    if (opening === 'READY' && current === 'READY') run();
+    else assert.throws(run, { message: opening === 'REFUSED' ? 'ADMISSION_REFUSED' : 'ADMISSION_UNKNOWN' });
+    assert.deepEqual(calls, opening === 'READY' ? ['admit', 'state'] : ['admit']);
+  }
+});
+
+test('one exact complete summary per official suite is required', () => {
+  for (const [name, tests] of [['client', 4], ['client-resource-server', 3], ['http', 6], ['resource-server', 4]]) {
+    const file = 'test/official-x402-' + name + '-interop.test.js';
+    const counts = { tests, topLevel: tests, passed: tests, suites: 0, failed: 0, cancelled: 0, skipped: 0, todo: 0 };
+    const summary = { file, success: true, counts };
+    const line = text(summary);
+    checkInteropReceipt(file, line);
+    for (const invalid of [line + line, line.trim(), text({ ...summary, success: false }),
+      text({ ...summary, file: 'other' }), text({ ...summary, counts: { ...counts, tests: tests - 1 } }),
+      ...['skipped', 'failed', 'todo', 'cancelled'].map(key => text({ ...summary, counts: { ...counts, [key]: 1 } }))]) {
+      assert.throws(() => checkInteropReceipt(file, invalid));
+    }
+    assert.throws(() => checkInteropReceipt('other', line));
+  }
+});
 
 test('installed POST selects only locked core and Zod without project scripts or SDK', () => {
   const { pkg, lock } = fixture();
