@@ -225,6 +225,27 @@ function originalFundingPayload(commands) {
   return { checkpoint, payload };
 }
 
+// Synthetic lookup history only. Retain the exact checkpoint transaction
+// and select the confirmation independently of the publication response.
+function plannedPolls(input, block, capacity) {
+  const { beforeConfirmation, basePlasma, confirmationDetail } = fields(input,
+    ['beforeConfirmation', 'basePlasma', 'confirmationDetail']);
+  if (!Array.isArray(beforeConfirmation) || beforeConfirmation.length + 1 > capacity
+      || !Number.isSafeInteger(basePlasma) || basePlasma < 0) refuse();
+  fields(confirmationDetail, ['numConfirmations', 'momentumHeight', 'momentumHash', 'momentumTimestamp']);
+  if (typeof confirmationDetail.momentumHash !== 'string') refuse();
+  const detail = normalizeConfirmationDetail(confirmationDetail);
+  validateAccountBlockJson(block);
+  const pending = { ...block, basePlasma, descendantBlocks: [], confirmationDetail: null };
+  const polls = beforeConfirmation.map(state => {
+    if (state === 'MISSING') return null;
+    if (state === 'PENDING') return pending;
+    refuse();
+  });
+  polls.push({ ...pending, confirmationDetail: detail });
+  return polls;
+}
+
 // Preparation only. A stable cycle shares two frontiers, but the two
 // height-2 observations and the account replies remain independent.
 function cycleFromObservations(input, buyer, provider, commands, inclusion) {
@@ -239,10 +260,12 @@ function cycleFromObservations(input, buyer, provider, commands, inclusion) {
   });
   const observed = fields(input.buyer, ['heightTwo', 'sporks', 'plasma', 'accountInfo']);
   const native = [SDK_READINESS_VALUES.ZNN_ZTS, SDK_READINESS_VALUES.QSR_ZTS].includes(block.tokenStandard);
-  const host = fields(input.provider, ['networkInfo', 'syncInfo', 'heightTwo', 'accountInfo', 'unconfirmed', 'polls',
+  const planned = input.version === 3;
+  const host = fields(input.provider, ['networkInfo', 'syncInfo', 'heightTwo', 'accountInfo', 'unconfirmed',
+    planned ? 'pollPlan' : 'polls',
     ...(native ? [] : ['token'])]);
   if (host.unconfirmed?.count !== 0 || !Array.isArray(host.unconfirmed.list) || host.unconfirmed.list.length !== 0
-      || host.unconfirmed.more !== false || !Array.isArray(host.polls) || !host.polls.length) refuse();
+      || host.unconfirmed.more !== false) refuse();
 
   const row = (method, params, result) => ({ method, params, result });
   const momentum = row('ledger.getFrontierMomentum', [], frontierMomentum);
@@ -264,24 +287,26 @@ function cycleFromObservations(input, buyer, provider, commands, inclusion) {
     lookup(null), account(host.accountInfo), lookup(null), ...checkFrontier,
     { method: 'ledger.subscribe', params: ['accountBlocksByAddress', payerAddress], error: 'METHOD_UNAVAILABLE' },
     row('ledger.publishRawTransaction', [block], null)];
-  if (host.polls.length > ROUTES['/'].maximum - beforePolls.length) refuse();
+  const capacity = ROUTES['/'].maximum - beforePolls.length;
+  const polls = planned ? plannedPolls(host.pollPlan, block, capacity) : host.polls;
+  if (!Array.isArray(polls) || !polls.length || polls.length > capacity) refuse();
   return {
     version: 1, buyerPort: buyer.loopbackRead.port, providerPort: Number(new URL(provider.chain.rpcUrl).port),
     originalTransactionHash,
     transcript: {
       '/rpc/first': buyerCycle, '/rpc/second': buyerCycle,
       '/rpc/account': [frontier, account(observed.accountInfo), frontier],
-      '/': [...beforePolls, ...host.polls.map(lookup)],
+      '/': [...beforePolls, ...polls.map(lookup)],
     },
   };
 }
 
-// Only the preparation input has a second format. The loopback server
+// Only the preparation input has compact formats. The loopback server
 // and the final preflight continue to receive a complete v1 transcript.
 export function captureLinuxRpcCycle({ rpcCycle, buyer, provider, commands, inclusion }) {
   let cycle = parse(rpcCycle, RPC_FIXTURE_MAX_BYTES);
   let text = rpcCycle;
-  if (cycle?.version === 2) {
+  if (cycle?.version === 2 || cycle?.version === 3) {
     if (Buffer.byteLength(text) > 1024 * 1024 || canonicalJson(cycle) !== text) refuse();
     cycle = cycleFromObservations(cycle, buyer, provider, commands, inclusion);
     text = canonicalJson(cycle);

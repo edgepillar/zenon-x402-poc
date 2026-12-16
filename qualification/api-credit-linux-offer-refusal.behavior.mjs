@@ -331,6 +331,62 @@ check('linux-rpc-observations-reproduce-all-four-routes-and-their-pins', async (
  assert.notDeepEqual(revised.fixturePins, prepared.fixturePins);
 });
 
+function plannedRpcExample(compact, beforeConfirmation = []) {
+ const cycle = JSON.parse(rpcObservationsExample(compact.rpcCycle));
+ const { basePlasma, confirmationDetail } = cycle.provider.polls.at(-1);
+ delete cycle.provider.polls;
+ cycle.version = 3;
+ cycle.provider.pollPlan = { beforeConfirmation, basePlasma, confirmationDetail };
+ return { ...compact, rpcCycle: canonicalJson(cycle) };
+}
+
+check('linux-rpc-planned-polls-reproduce-the-original-lookup-without-copying-the-block', async () => {
+ const { compact, selected } = await rpcPreparationFixture();
+ const input = plannedRpcExample(compact);
+ const result = await prepareLinuxRpcFixture(input);
+ assert.deepEqual(result, await prepareLinuxRpcFixture(compact));
+ assert.equal(result.rpcFixture, canonicalJson(selected));
+ assert.ok(Buffer.byteLength(input.rpcCycle) < Buffer.byteLength(rpcObservationsExample(compact.rpcCycle)));
+ const hash = createHash('sha256').update(input.rpcCycle).digest('hex');
+ assert.throws(() => createApiCreditLinuxRpcFixture(input.rpcCycle, hash), /API_CREDIT_LINUX_RPC_FIXTURE_REFUSED/u);
+});
+
+check('linux-rpc-planned-polls-preserve-order-and-count-the-last-confirmation-in-the-route-limit', async () => {
+ const { compact, selected } = await rpcPreparationFixture();
+ const rows = selected.transcript['/'];
+ const last = rows.pop();
+ const before = ['MISSING', 'PENDING', 'MISSING', ...Array(124 - rows.length).fill('PENDING')];
+ const pending = { ...last.result, confirmationDetail: null };
+ for (const state of before) rows.push({ ...last, result: state === 'MISSING' ? null : pending });
+ rows.push(last);
+ const result = await prepareLinuxRpcFixture(plannedRpcExample(compact, before));
+ assert.equal(result.rpcFixture, canonicalJson(selected));
+ assert.equal(result.expectedRpcCalls['/'], 128);
+ await assert.rejects(prepareLinuxRpcFixture(plannedRpcExample(compact, [...before, 'MISSING'])));
+});
+
+check('linux-rpc-planned-polls-refuse-mixed-results-and-inconsistent-confirmation', async () => {
+ const { compact } = await rpcPreparationFixture();
+ for (const change of [
+  cycle => { cycle.version = 2; },
+  cycle => { cycle.originalTransactionHash = 'ab'.repeat(32); },
+  cycle => { cycle.provider.polls = []; },
+  cycle => { cycle.provider.pollPlan.transaction = {}; },
+  cycle => { cycle.provider.pollPlan.basePlasma = -1; },
+  cycle => { cycle.provider.pollPlan.beforeConfirmation = 'PENDING'; },
+  cycle => { cycle.provider.pollPlan.beforeConfirmation = ['CONFIRMED']; },
+  cycle => { cycle.provider.pollPlan.beforeConfirmation = [null]; },
+  cycle => { cycle.provider.pollPlan.confirmationDetail.momentumHeight++; },
+  cycle => { cycle.provider.pollPlan.confirmationDetail.momentumHash = 'ab'.repeat(32); },
+  cycle => { cycle.provider.pollPlan.confirmationDetail.numConfirmations = 0; },
+  cycle => { cycle.provider.pollPlan.confirmationDetail.extra = true; },
+ ]) {
+  const input = plannedRpcExample(compact);
+  edit(input, 'rpcCycle', change);
+  await assert.rejects(prepareLinuxRpcFixture(input));
+ }
+});
+
 check('linux-rpc-observations-preserve-pending-polls-up-to-the-route-limit', async () => {
  const { compact, selected } = await rpcPreparationFixture();
  const input = { ...compact, rpcCycle: rpcObservationsExample(compact.rpcCycle) };

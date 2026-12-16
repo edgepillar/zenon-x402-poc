@@ -68,7 +68,7 @@ SUITES = {
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (87, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (38, "G1_BUYER_PURCHASE_WINDOW_DATA"),
-    "offer-refusal": (41, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
+    "offer-refusal": (44, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
     "expired-funding-history": "qualification/expired-funding-history.behavior.mjs",
@@ -230,6 +230,9 @@ REQUIRED = {
     },
     "offer-refusal": {
         "linux-rpc-observations-reproduce-all-four-routes-and-their-pins",
+        "linux-rpc-planned-polls-reproduce-the-original-lookup-without-copying-the-block",
+        "linux-rpc-planned-polls-preserve-order-and-count-the-last-confirmation-in-the-route-limit",
+        "linux-rpc-planned-polls-refuse-mixed-results-and-inconsistent-confirmation",
         "linux-rpc-observations-preserve-pending-polls-up-to-the-route-limit",
         "linux-rpc-observations-require-matching-frontiers-balances-and-inclusion",
         "linux-rpc-observations-reject-mixed-inputs-and-oversized-expansion",

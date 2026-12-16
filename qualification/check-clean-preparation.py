@@ -186,6 +186,16 @@ def example_funding_plan(inputs, encode):
     return encode(spec)[:-1].decode()
 
 
+def example_poll_cycle(cycle_text, encode):
+    """Keep the final observation independent. Do not copy the transaction into the new input."""
+    cycle = json.loads(cycle_text)
+    final, = cycle["provider"].pop("polls")
+    cycle["version"] = 3
+    cycle["provider"]["pollPlan"] = dict(beforeConfirmation=[], basePlasma=final["basePlasma"],
+                                         confirmationDetail=final["confirmationDetail"])
+    return encode(cycle)[:-1].decode()
+
+
 def example_observer_pages(selection, encode):
     """Select only the starting checkpoint and ordered lists from an independent DATA example."""
     replies = [json.loads(text) for text in json.loads(selection["observerInput"]["replies"])]
@@ -219,7 +229,8 @@ def check_candidate():
     request = example_request_selection(selection, encode, channel=True)
     reference = request["channelInput"]
     request["channelInput"] = dict(fundingPlan=example_funding_plan(reference, encode),
-                                   originalPayment=reference["originalPayment"], rpcCycle=reference["rpcCycle"],
+                                   originalPayment=reference["originalPayment"],
+                                   rpcCycle=example_poll_cycle(reference["rpcCycle"], encode),
                                    observerPages=example_observer_pages(selection, encode))
     templates = request["bundleInput"]
     request["bundleInput"] = example_scenario_input(templates)
@@ -267,6 +278,9 @@ def check_candidate():
     require(projected["originalRequests"] == [row["originalRequestJson"] for row in originals])
     observer = json.loads(data["observerPreparation"])
     observer_replies = [item["reply"] for item in observer["observations"]]
+    final_poll = json.loads(data["rpcFixture"])["transcript"]["/"][-1]["result"]
+    require(encode(final_poll) == encode(json.loads(reference["rpcCycle"])["provider"]["polls"][-1]))
+    require(encode(json.loads(observer_replies[-1])["accountBlock"]) == encode(final_poll))
     require(pin(encode(observer_replies)[:-1]) == projected["observerRepliesPin"])
     revisions = [item["expectedRevision"] for item in observer["observations"]]
     revisions.append(observer["attestation"]["observerRevision"])

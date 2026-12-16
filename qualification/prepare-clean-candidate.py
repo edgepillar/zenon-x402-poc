@@ -297,8 +297,8 @@ def channel_summary(commands, replies, rpc, service=None):
                 expectedRpcCalls=rpc["expectedRpcCalls"], minimumProviderJournalBytes=rpc["minimumProviderJournalBytes"])
 
 
-def project_channel(inputs, projection, cycle, mark_stage):
-    """Retain only pins, limits and counts from the two private preparations."""
+def _project_channel(inputs, projection, cycle, mark_stage):
+    """Keep the expanded transcript private while checking the channel summary."""
     require(projection["expectationsOnly"] is True)
     buyer, provider = decode(inputs["runProfile"]), decode(inputs["providerProfile"])
     line_cap = buyer["limits"].get("maxLineBytes", 262144)
@@ -327,7 +327,7 @@ def project_channel(inputs, projection, cycle, mark_stage):
         minimumProviderJournalBytes=minimum)))
     summary = channel_summary(commands, replies, rpc, projection["buyerServiceBytes"])
     require(encode(summary["buyerChannelBytes"]) == encode(projection["buyerChannelBytes"]))
-    return summary
+    return summary, fixture
 
 
 def request_templates(bundle, mark_stage):
@@ -343,8 +343,8 @@ def task_profile_pins(inputs):
     return {name: pin(inputs[name].encode()) for name in ("runProfile", "providerProfile")}
 
 
-def expand_observer_pages(channel, inclusion):
-    """Build synthetic replies from contiguous pages and the final v2 provider poll."""
+def expand_observer_pages(channel, inclusion, *, fixture=None):
+    """Build synthetic replies from contiguous pages and the final provider poll."""
     raw = text_bytes(channel["observerPages"], OBSERVER_LIMIT)
     selection = decode(raw)
     require(type(selection) is dict and set(selection) == {"version", "checkpoint", "pages"}
@@ -352,10 +352,23 @@ def expand_observer_pages(channel, inclusion):
     pages, cursor = selection["pages"], selection["checkpoint"]
     require(type(pages) is list and 1 <= len(pages) <= 4 and type(cursor) is dict and type(cursor["height"]) is int)
     cycle = decode(text_bytes(channel["rpcCycle"], 1024 * 1024))
-    require(type(cycle["version"]) is int and cycle["version"] == 2)
-    polls = cycle["provider"]["polls"]
-    require(type(polls) is list and polls and type(polls[-1]) is dict)
-    block = polls[-1]
+    require(type(cycle["version"]) is int)
+    if fixture is None:
+        require(cycle["version"] == 2)
+        polls = cycle["provider"]["polls"]
+        require(type(polls) is list and polls and type(polls[-1]) is dict)
+        block = polls[-1]
+    else:
+        # Only the RPC producer restores the retained transaction. Use its
+        # checked lookup result, never a second block supplied to the observer.
+        require(cycle["version"] == 3)
+        lookup = decode(fixture)["transcript"]["/"][-1]
+        require(lookup["method"] == "ledger.getAccountBlockByHash"
+                and lookup["params"] == [cycle["originalTransactionHash"]])
+        block = lookup["result"]
+        poll = cycle["provider"]["pollPlan"]
+        require(encode(block["confirmationDetail"]) == encode(poll["confirmationDetail"])
+                and encode(block["basePlasma"]) == encode(poll["basePlasma"]))
     detail = block["confirmationDetail"]
     require(type(detail) is dict and type(detail["numConfirmations"]) is int)
     position = dict(transactionHash=block["hash"], momentumHeight=detail["momentumHeight"],
@@ -392,7 +405,14 @@ def expand_observer_pages(channel, inclusion):
 
 
 def project_service_requests(selected, selection_sha256, mark_stage, task_scratch=None, *, channel=False):
+    report, _ = _project_service_requests(selected, selection_sha256, mark_stage, task_scratch, channel=channel)
+    return report
+
+
+def _project_service_requests(selected, selection_sha256, mark_stage, task_scratch, *, channel):
+    """Return the public shape of the private plan and any separate observer replay material."""
     names = {"version", "hostSelection", "hostReceipt", "sourcePinsSha256", "bundleInput", "workload"}
+    extra = {}
     if channel:
         names.add("channelInput")
         extra = selected["channelInput"]
@@ -406,8 +426,8 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
     _, inputs, _ = bind_host(dict(selected, bundleInput=templates), task_scratch, planning_requests=True)
     check_source(selected, mark_stage)
 
-    def project(flag, status, **additional):
-        payload = encode(dict(inputs, **additional))
+    def project(flag, status, source):
+        payload = encode(source)
         require(len(payload) <= LIMIT)
         result = decode(node_line((RUNNER["PREFLIGHT"], flag), payload, LIMIT))
         require(type(result) is dict and result["status"] == status and type(result["version"]) is int
@@ -416,16 +436,12 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
                 and result["grantActivation"] == "NOT_ESTABLISHED")
         return result
 
+    grant_inputs = dict(inputs)
     observer_plan = {}
-    if channel and ("observerReplies" in extra or "observerPages" in extra):
-        if "observerPages" in extra:
-            mark_stage("OBSERVER_PAGES")
-            replies = expand_observer_pages(extra, inputs["inclusion"])
-            observer_plan["observerRepliesPin"] = pin(replies.encode())
-        else:
-            replies = extra["observerReplies"]
+
+    def project_observer(replies):
         mark_stage("OBSERVER_REQUEST")
-        projected = project("--plan-observer-request", "OBSERVER_REQUEST_PLANNED", replies=replies)
+        projected = project("--plan-observer-request", "OBSERVER_REQUEST_PLANNED", dict(grant_inputs, replies=replies))
         request = projected["observerRequest"]
         text_bytes(request, OBSERVER_LIMIT)
         record = decode(request)
@@ -438,9 +454,25 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
                 and encode({k: position[k] for k in ("transactionHash", "momentumHeight", "momentumHash")})[:-1].decode()
                 == inputs["inclusion"])
         observer_plan.update(observerRequest=request, observerRevision=revision, attestationVerification="NOT_ESTABLISHED")
+        return projected
+
+    # V2 supplies the final poll up front. V3 requires the funding frames
+    # and RPC producer first, then an independent observer projection.
+    pages = "observerPages" in extra
+    pages_from_fixture = False
+    replies = None
+    if pages:
+        mark_stage("OBSERVER_PAGES")
+        pages_from_fixture = decode(text_bytes(extra["rpcCycle"], 1024 * 1024))["version"] == 3
+        if not pages_from_fixture:
+            replies = expand_observer_pages(extra, inputs["inclusion"])
+    elif "observerReplies" in extra:
+        replies = extra["observerReplies"]
+    if replies is not None:
+        projected = project_observer(replies)
     else:
         mark_stage("GRANT_PROJECTION")
-        projected = project("--plan-clean-grant", "CLEAN_GRANT_PROJECTED")
+        projected = project("--plan-clean-grant", "CLEAN_GRANT_PROJECTED", inputs)
     grant = projected["predictedGrantId"]
     require(type(grant) is str and re.fullmatch(r"grant_[0-9a-f]{64}", grant))
     plan = encode(dict(selectedGrantId=grant, originals=originals))[:-1].decode()
@@ -448,10 +480,10 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
     if channel:
         mark_stage("FUNDING_FRAMES")
         inputs.update({key: extra[key] for key in required - {"rpcCycle"}})
-        projection = project("--prepare-funding-frames", "FUNDING_FRAMES_PREPARED")
+        projection = project("--prepare-funding-frames", "FUNDING_FRAMES_PREPARED", inputs)
     else:
         mark_stage("REQUEST_PROJECTION")
-        projection = project("--plan-clean-requests", "CLEAN_REQUESTS_PLANNED")
+        projection = project("--plan-clean-requests", "CLEAN_REQUESTS_PLANNED", inputs)
     requests = projection["originalRequests"]
     require(projection["predictedGrantId"] == grant and type(requests) is list and len(requests) == 100)
     for item, text in zip(originals, requests):
@@ -472,10 +504,16 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
     if "scenario" in selected["bundleInput"]:
         report["taskProfilePins"] = task_profile_pins(inputs)
     if channel:
-        report.update(status="TASK_CHANNEL_PLANNED", expectationsOnly=True, **observer_plan,
-                      **project_channel(inputs, projection, extra["rpcCycle"], mark_stage))
+        summary, fixture = _project_channel(inputs, projection, extra["rpcCycle"], mark_stage)
+        if pages_from_fixture:
+            mark_stage("OBSERVER_PAGES")
+            replies = expand_observer_pages(extra, inputs["inclusion"], fixture=fixture)
+            require(project_observer(replies)["predictedGrantId"] == grant)
+        if pages:
+            observer_plan["observerRepliesPin"] = pin(replies.encode())
+        report.update(status="TASK_CHANNEL_PLANNED", expectationsOnly=True, **observer_plan, **summary)
     check_source(selected, mark_stage)
-    return report
+    return report, replies
 
 
 def bind_service_plan(selected, task_scratch, mark_stage):
@@ -495,7 +533,7 @@ def bind_service_plan(selected, task_scratch, mark_stage):
     extra = selected["bundleInput"]
     names = {"profilePlan"} if channel else {"profilePlan", *channel_fields(extra)}
     require(type(extra) is dict and set(extra) == names and all(type(v) is str for v in extra.values()))
-    report = project_service_requests(request, digest, mark_stage, task_scratch, channel=channel)
+    report, replies = _project_service_requests(request, digest, mark_stage, task_scratch, channel=channel)
     mark_stage("SERVICE_PLAN")
     require(pin(encode(report))["sha256"] == expected)
     plan = report["requestPlan"]
@@ -511,7 +549,6 @@ def bind_service_plan(selected, task_scratch, mark_stage):
             require(retained["request"] == report["observerRequest"])
             if "observerPages" in fields:
                 require(set(retained) == {"request", "envelope"})
-                replies = expand_observer_pages(fields, base["inclusion"])
                 require(pin(replies.encode()) == report["observerRepliesPin"])
                 retained = dict(retained, replies=replies)
             else:
