@@ -2219,7 +2219,11 @@ def validate_manifest(manifest):
 def read_manifest(scratch, manifest_path, expected_digest):
     require(scratch.is_absolute() and scratch.is_dir() and scratch.stat().st_uid == os.getuid() and scratch.stat().st_mode & 0o077 == 0)
     require(manifest_path.parent == scratch)
-    raw = checked(manifest_path, MANIFEST_CAP, True)
+    return decode_manifest(checked(manifest_path, MANIFEST_CAP, True), expected_digest)
+
+
+def decode_manifest(raw, expected_digest):
+    require(type(raw) is bytes and 0 < len(raw) <= MANIFEST_CAP)
     manifest_pin = pin(raw)
     require(manifest_pin["sha256"] == expected_digest)
     manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members)
@@ -2562,11 +2566,17 @@ def prepared_fixture_bytes(profiles, receipt, pins, total_ms, observer_preparati
     return data, buyer
 
 
-def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_preparation):
-    """Write only the complete clean texts inside an existing managed task."""
+def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_preparation, new_manifest=None):
+    """Stage the clean texts with either a registered manifest or a reviewed new one."""
     require(type(manifest_sha256) is str and re.fullmatch(r"[a-f0-9]{64}", manifest_sha256))
     scratch = task.scratch
-    manifest, manifest_pin = read_manifest(scratch, scratch / "manifest.private.json", manifest_sha256)
+    manifest_path = scratch / "manifest.private.json"
+    if new_manifest is None:
+        manifest, manifest_pin = read_manifest(scratch, manifest_path, manifest_sha256)
+    else:
+        require(scratch.is_absolute() and ".." not in scratch.parts)
+        manifest, manifest_pin = decode_manifest(new_manifest, manifest_sha256)
+        require(canonical_line(manifest) == new_manifest)
     pins = manifest["fixturePins"]
     require_fixture_pins(pins)
     require(manifest["version"] == MANIFEST_VERSION and SPV_FIXTURE not in pins)
@@ -2578,20 +2588,29 @@ def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_
     fixture_paths(scratch, data)
     total = sum(map(len, data.values()))
     spending = buyer["spendingFile"]
+    if new_manifest is not None:
+        require(str(private_store_directory(scratch).st_dev) == spending["filePolicy"]["expectedDevice"])
+        require(optional_lstat(manifest_path) is None)
+        total += len(new_manifest)
     required = spending_required_bytes(spending["filePolicy"])
     require(spending_available_bytes(spending) >= required + total)
     require(optional_lstat(scratch / "linux-cli-acceptance") is None)
     require(all(optional_lstat(scratch / FILES[name]) is None for name in data))
 
     # Let the task manager enforce exclusive writes and quota. Preserve partial output on error.
+    if new_manifest is not None:
+        require(task.write(manifest_path.name, new_manifest, disposable=False) == manifest_path)
+        read_manifest(scratch, manifest_path, manifest_sha256)
     for name, raw in data.items():
         target = task.write(FILES[name], raw, disposable=False)
         require(target == scratch / FILES[name])
     for name in data:
         require(pin(checked(scratch / FILES[name], CAPS[name], True)) == pins[name])
+    read_manifest(scratch, manifest_path, manifest_sha256)
     require(spending_available_bytes(spending) >= required)
-    return dict(version=1, status="CLEAN_TEXT_INPUTS_STAGED", manifestPin=manifest_pin,
-                files=len(data), bytes=total, applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
+    status = "CLEAN_TEXT_INPUTS_STAGED" if new_manifest is None else "CLEAN_CANDIDATE_STAGED"
+    return dict(version=1, status=status, manifestPin=manifest_pin, files=len(data) + int(new_manifest is not None),
+                bytes=total, applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
 
 
 def read_fixture_inputs(scratch, pins):
