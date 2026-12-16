@@ -128,8 +128,8 @@ def example_selection(runner, *, task_host=None):
                 bootstrapMs=5000, totalMs=15000)
 
 
-def example_request_selection(selection, encode):
-    """Take only the two templates, public funding identity and the example's declared inclusion."""
+def example_request_selection(selection, encode, *, channel=False):
+    """Keep the templates and declared inclusion separate from optional funding and RPC inputs."""
     inputs = selection["bundleInput"]
     cycle = json.loads(inputs["rpcCycle"])
     detail = cycle["provider"]["polls"][0]["confirmationDetail"]
@@ -137,8 +137,11 @@ def example_request_selection(selection, encode):
                      momentumHash=detail["momentumHash"])
     templates = {key: inputs[key] for key in ("runProfile", "providerProfile", "originalFunding")}
     common = {key: selection[key] for key in ("version", "hostSelection", "hostReceipt", "sourcePinsSha256")}
-    return dict(common, bundleInput=dict(templates, inclusion=encode(inclusion)[:-1].decode()),
-                workload=dict(firstRequestId="request.1", remainingIdPrefix="item.", maxCostUnits=1))
+    request = dict(common, bundleInput=dict(templates, inclusion=encode(inclusion)[:-1].decode()),
+                   workload=dict(firstRequestId="request.1", remainingIdPrefix="item.", maxCostUnits=1))
+    if channel:
+        request["channelInput"] = {k: inputs[k] for k in ("prepareInput", "commitInput", "originalPayment", "rpcCycle")}
+    return request
 
 
 def example_planned_candidate(selection, request_input, projected, candidate):
@@ -147,8 +150,9 @@ def example_planned_candidate(selection, request_input, projected, candidate):
     headers = json.loads(inputs["serviceAuthorizations"])
     ids = [item["requestId"] for item in json.loads(inputs["requestPlan"])["originals"]]
     by_id = dict(zip(ids, headers, strict=True))
-    supplemental = {key: inputs[key] for key in ("prepareInput", "commitInput", "originalPayment",
-                                                  "profilePlan", "rpcCycle")}
+    supplemental = dict(profilePlan=inputs["profilePlan"])
+    if projected["status"] == "TASK_SERVICE_REQUESTS_PLANNED":
+        supplemental.update({k: inputs[k] for k in candidate["CHANNEL_FIELDS"]})
     remaining = {key: selection[key] for key in ("privatePins", "bootstrapMs", "totalMs", "observerInput")}
     return dict(version=4, requestInput=request_input.decode(),
                 servicePlanSha256=candidate["pin"](candidate["encode"](projected))["sha256"],
@@ -161,8 +165,9 @@ def check_candidate():
     encode, pin, require = runner["canonical_line"], runner["pin"], runner["require"]
     task_host = partial(candidate["task_host_selection"], Path("/simulated/new-task"))
     selection = example_selection(runner, task_host=task_host)
-    request_input = encode(example_request_selection(selection, encode))
-    projected = candidate["plan_service_requests"](io.BytesIO(request_input), pin(request_input)["sha256"])
+    request_input = encode(example_request_selection(selection, encode, channel=True))
+    projected = candidate["plan_service_requests"](io.BytesIO(request_input), pin(request_input)["sha256"], channel=True)
+    require(projected["status"] == "TASK_CHANNEL_PLANNED" and projected["expectationsOnly"] is True)
     require(projected["requestPlan"] == selection["bundleInput"]["requestPlan"])
     planned = example_planned_candidate(selection, request_input, projected, candidate)
     raw = encode(planned)

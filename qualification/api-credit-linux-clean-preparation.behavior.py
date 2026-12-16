@@ -80,6 +80,10 @@ class CleanPreparation(unittest.TestCase):
         raw = encode(cls.request_input)
         cls.projected = CANDIDATE["plan_service_requests"](io.BytesIO(raw), pin(raw)["sha256"])
         cls.planned = example["example_planned_candidate"](cls.template, raw, cls.projected, CANDIDATE)
+        cls.channel_input = example["example_request_selection"](cls.template, encode, channel=True)
+        raw = encode(cls.channel_input)
+        cls.channel = CANDIDATE["plan_service_requests"](io.BytesIO(raw), pin(raw)["sha256"], channel=True)
+        cls.channel_candidate = example["example_planned_candidate"](cls.template, raw, cls.channel, CANDIDATE)
         cls.parts = example["example_binary_parts"]()
         source = dict(cls.recorded["observerInput"], providerProfile=cls.recorded["bundleInput"]["providerProfile"])
         cls.report = json.loads(example["node_line"]((RUNNER["PREFLIGHT"], "--prepare-observer-fixture"),
@@ -368,6 +372,100 @@ class CleanPreparation(unittest.TestCase):
             self.assertEqual(item["authorizationHeader"], self.planned["serviceHeadersById"][key])
         self.assertEqual([call["input"] for call in calls if call["operation"] == "replayService"], originals[:1])
         self.assertEqual(report["predictedGrantId"], calls[3]["input"]["selectedGrantId"])
+
+    def test_task_channel_matches_staged_funding_and_rpc_before_headers(self):
+        raw = encode(self.channel_input)
+        report = self.plan_cli(raw, "--plan-task-channel")
+        self.assertEqual(report, self.channel)
+        self.assertEqual(report["status"], "TASK_CHANNEL_PLANNED")
+        self.assertIs(report["expectationsOnly"], True)
+        self.assertEqual(report["selectionSha256"], pin(raw)["sha256"])
+        self.assertEqual((report["authority"], report["grantActivation"], report["nativeExecutions"]),
+                         ("NONE", "NOT_ESTABLISHED", 0))
+        self.assertEqual(report["originalRequests"], self.projected["originalRequests"])
+        self.assertEqual(set(report["providerHeaderBytes"]), {"funding", "grantLookup", "largestService"})
+        self.assertEqual(set(report) - set(self.projected), {"expectationsOnly", "buyerChannelBytes",
+            "fundingCommandsPin", "fundingRepliesPin", "rpcFixturePin", "expectedRpcCalls", "minimumProviderJournalBytes"})
+        for field in (b"serializedCheckpoint", b"originalGrantQueryProfile", b"/synthetic", b"authorizationHeader",
+                      b"originalTransactionHash"):
+            self.assertNotIn(field, encode(report))
+        self.assertEqual(set(self.channel_candidate["bundleInput"]), {"profilePlan"})
+        texts, _ = self.stage_and_read_candidate(self.channel_candidate)
+        channel = report["buyerChannelBytes"]
+        for role, name, direction in (("commands", "fundingCommandsPin", "input"),
+                                      ("runReplies", "fundingRepliesPin", "output")):
+            prefix = b"".join(texts[role].splitlines(keepends=True)[:4])
+            self.assertEqual(pin(prefix), report[name])
+            self.assertEqual(channel[direction], len(prefix) + report["buyerServiceBytes"][direction])
+        self.assertEqual(len(texts["runReplies"]), channel["output"])
+        self.assertLess(len(texts["commands"]), channel["input"])  # Inert headers.
+        self.assertEqual(pin(texts["rpcFixture"]), report["rpcFixturePin"])
+        routes = json.loads(texts["rpcFixture"])["transcript"]
+        self.assertEqual({k: len(rows) for k, rows in routes.items()}, report["expectedRpcCalls"])
+
+    def test_task_channel_rejects_short_output_before_collecting_headers(self):
+        def selection(original, limit):
+            fields = original["bundleInput"]
+            profile = json.loads(fields["runProfile"])
+            profile["limits"] = dict(maxLineBytes=8192, maxOutputBytes=limit)
+            return encode(dict(original, bundleInput=dict(fields, runProfile=encode(profile)[:-1].decode())))
+
+        exact = self.channel["buyerChannelBytes"]["output"]
+        self.assertEqual(exact, 65627)
+        self.plan_cli(selection(self.request_input, 65536), "--plan-service-requests")
+        for limit in (65536, exact - 1):
+            self.plan_cli(selection(self.channel_input, limit), "--plan-task-channel", failure="FUNDING_FRAMES")
+        result = self.plan_cli(selection(self.channel_input, exact), "--plan-task-channel")
+        self.assertEqual(result["buyerChannelBytes"]["output"], exact)
+        self.task.write.assert_not_called()
+
+    def test_task_channel_rejects_ambiguous_and_duplicated_sources(self):
+        request = self.channel_input
+        fields = request["channelInput"]
+        selected = self.channel_candidate
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            self.plan_cli(encode(request), "--plan-service-requests", failure="SELECTION")
+            self.plan_cli(encode(self.request_input), "--plan-task-channel", failure="SELECTION")
+            for change in (dict(serviceAuthorizations="[]"), dict(rpcFixture="{}"), dict(prepareInput=None)):
+                bad = dict(request, channelInput={**fields, **change})
+                self.plan_cli(encode(bad), "--plan-task-channel", failure="SELECTION")
+            for key, value in fields.items():
+                duplicate = {**selected["bundleInput"], key: value}
+                self.plan_cli(encode(dict(selected, bundleInput=duplicate)), "--staging-plan", failure="SERVICE_PLAN")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_task_channel_rejects_broken_funding_cycle_or_different_review(self):
+        for key, stage in (("originalPayment", "FUNDING_FRAMES"), ("rpcCycle", "RPC_CYCLE")):
+            fields = {**self.channel_input["channelInput"], key: "{}"}
+            self.plan_cli(encode(dict(self.channel_input, channelInput=fields)), "--plan-task-channel", failure=stage)
+        fields = dict(self.channel_input["channelInput"])
+        cycle = json.loads(fields["rpcCycle"])
+        cycle["provider"]["polls"][0]["confirmationDetail"]["momentumHeight"] += 1
+        fields["rpcCycle"] = encode(cycle)[:-1].decode()
+        self.plan_cli(encode(dict(self.channel_input, channelInput=fields)), "--plan-task-channel", failure="RPC_CYCLE")
+        selected = dict(self.channel_candidate, servicePlanSha256=self.planned["servicePlanSha256"])
+        self.plan_cli(encode(selected), "--staging-plan", failure="SERVICE_PLAN")
+        self.task.write.assert_not_called()
+
+    def test_task_channel_matches_v3_and_rechecks_emitted_bytes(self):
+        def prepare(selected):
+            raw = encode(selected)
+            return CANDIDATE["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"])
+
+        manifest, frames = prepare(self.channel_candidate)
+        self.assertEqual(prepare(self.template), (manifest, frames))
+        headers = self.channel_candidate["serviceHeadersById"]
+        calls = [(text, headers[json.loads(text)["requestId"]]) for text in self.channel["originalRequests"]]
+        bundle = frames.splitlines(keepends=True)[1]
+        for name in ("fundingCommandsPin", "fundingRepliesPin", "rpcFixturePin", "expectedRpcCalls",
+                     "minimumProviderJournalBytes"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                CANDIDATE["check_planned_calls"](bundle, calls, {**self.channel, name: None})
+        for key in ("input", "output", "longestLine"):
+            budget = {**self.channel["buyerChannelBytes"], key: 1}
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                CANDIDATE["check_planned_calls"](bundle, calls, dict(self.channel, buyerChannelBytes=budget))
 
     def test_reviewed_plan_preserves_v3_frames_regardless_of_header_order(self):
         def prepare(raw):
