@@ -402,14 +402,14 @@ needed for the offline checks.
 | [Shared module guard with local Node imports](API_CREDIT_MODULE_ADMISSION.md#evidence-boundary) | 1 | 4 |
 | Close, pilot quarantine and rejected funding and grant reads under tracing | 2 | 14 |
 | Database open state | 1 | 3 |
-| Payer history and recovery | 5 | 134 |
+| Payer history and recovery | 5 | 143 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
-| Service ledger, provider admission and execution recovery | 4 | 141 |
+| Service ledger, provider admission and execution recovery | 4 | 150 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge and isolated project inputs | 2 | 7 |
+| Issued funding POST bridge, isolated project and full package selection | 2 | 11 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
-| Funding intake, spending and buyer outcomes | 3 | 85 |
+| Funding intake, spending and buyer outcomes | 3 | 90 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
 | Durable test reporter with synthetic events | 1 | 8 |
 
@@ -628,6 +628,35 @@ directory as `SPV_TASK_SCRATCH`.
 This is a hosted fixture path with no local task-storage lease. Some suites
 create link fixtures. Keep them out of local managed scratch.
 No hosted execution of this proposal or Linux G1 result is established.
+
+### Check the full package selection before G1
+
+The [source plan](../qualification/full-package-smoke.mjs) checks the
+reviewed lock digest, both catalog pins and every selected local source.
+It requires the same ordered 404 package rows in both catalogs, including
+77 package manifests. This command reads no installed files.
+
+```sh
+node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs --plan
+```
+
+The [separate manual proposal](../qualification/full-package-smoke.workflow.diff)
+is inactive. It does not change the three integration patches. It would
+use a fresh hosted main checkout and a full `npm ci --ignore-scripts`.
+Each CLI admission runs once in its own process because both install
+process-lifetime hooks. Both the opening and the subsequent state must be
+`READY`. A third process checks SDK and core exports outside either hook.
+An import check does not exercise a CLI, a wallet or a funding flow.
+The catalogs pin selected modules, not every file installed by npm.
+
+The optional `official_interop` input defaults to false. It adds four
+official suites with 4, 3, 6 and 4 tests respectively. These use mock
+signatures and include loopback HTTP. Each needs an exact success
+summary and a zero exit. A disabled selection has no test outcome.
+The four larger Zenon funding suites that use private fixtures, SQLite,
+child processes or TLS are excluded. Hosted installation, installed code
+and these optional tests require separate execution scope. None of these
+steps establishes Linux G1 acceptance.
 
 ### Issued funding POST and installed x402 core
 

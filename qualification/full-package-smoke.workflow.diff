@@ -1,0 +1,89 @@
+diff --git a/.github/workflows/package-smoke.yml b/.github/workflows/package-smoke.yml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/package-smoke.yml
+@@ -0,0 +1,84 @@
++name: Installed package smoke
++
++on:
++  workflow_dispatch:
++    inputs:
++      official_interop:
++        description: Also run four official suites with synthetic signatures and loopback HTTP
++        required: true
++        type: boolean
++        default: false
++
++permissions:
++  contents: read
++
++jobs:
++  packages:
++    if: github.ref == 'refs/heads/main'
++    runs-on: ubuntu-24.04
++    timeout-minutes: 15
++    defaults:
++      run:
++        shell: bash
++    env:
++      SOURCE_REVISION: ${{ github.sha }}
++      VERIFY_PR_PARENTS: 'false'
++    steps:
++      - name: Check out the selected main revision
++        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
++        with:
++          ref: ${{ github.sha }}
++          persist-credentials: false
++
++      - name: Set up the selected Node runtime
++        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
++        with:
++          node-version: '24.19.0'
++          check-latest: false
++          package-manager-cache: false
++
++      - name: Verify both source catalogs before a fresh install
++        run: |
++          set -euo pipefail
++          test "${RUNNER_ENVIRONMENT:?}" = github-hosted
++          test "$(node --version)" = v24.19.0
++          bash scripts/test-offline-integration.sh source-tree
++          node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs --plan
++          umask 077
++          cache=$(mktemp -d "${RUNNER_TEMP:?}/package-cache.XXXXXXXX")
++          npm ci --ignore-scripts --no-audit --no-fund --cache "$cache"
++          test -d node_modules && test ! -L node_modules
++
++      - name: Require both independent admissions and the SDK and core exports
++        run: |
++          set -euo pipefail
++          for mode in buyer provider exports; do
++            env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted \
++              node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs "$mode" \
++              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS %s\n' "$mode")
++            printf 'Verified %s\n' "$mode"
++          done
++
++      - name: Check the four official mock interop suites
++        if: inputs.official_interop
++        run: |
++          set -euo pipefail
++          for suite in client client-resource-server http resource-server; do
++            file="test/official-x402-$suite-interop.test.js"
++            env -i PATH="$PATH" LANG=C node --no-addons --no-experimental-sqlite \
++              --test-reporter=./scripts/recovery-data-reporter.mjs "$file" \
++              | env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted \
++                node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs receipt "$file" \
++              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS receipt\n')
++            printf 'Verified %s\n' "$file"
++          done
++
++      - name: Verify the revision and checkout outside the fresh install
++        if: always()
++        run: |
++          set -euo pipefail
++          export GIT_NO_REPLACE_OBJECTS=1
++          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
++          git diff --exit-code --quiet HEAD --
++          changes=$(git status --porcelain=v1 --untracked-files=all --ignored=matching -- . ':(exclude)node_modules/')
++          test -z "$changes"
