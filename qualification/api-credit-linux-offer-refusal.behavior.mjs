@@ -286,6 +286,116 @@ export async function rpcPreparationFixture() {
  return { ...data, compact };
 }
 
+// Take only the declared replies from the independent DATA example.
+// Neither its method arguments nor its routing table reach the generator.
+export function rpcObservationsExample(rpcCycle) {
+ const { originalTransactionHash, transcript } = JSON.parse(rpcCycle);
+ const first = transcript['/rpc/first'], account = transcript['/rpc/account'], provider = transcript['/'];
+ const get = (rows, method) => rows.find(row => row.method === method).result;
+ const polls = provider.slice(provider.findIndex(row => row.method === 'ledger.publishRawTransaction') + 1);
+ return canonicalJson({
+  version: 2, originalTransactionHash,
+  frontierMomentum: get(first, 'ledger.getFrontierMomentum'),
+  frontierAccountBlock: get(account, 'ledger.getFrontierAccountBlock'),
+  buyer: {
+   heightTwo: get(first, 'ledger.getMomentumsByHeight'), sporks: get(first, 'embedded.spork.getAll'),
+   plasma: get(first, 'embedded.plasma.getRequiredPoWForAccountBlock'), accountInfo: get(account, 'ledger.getAccountInfoByAddress'),
+  },
+  provider: {
+   networkInfo: get(provider, 'stats.networkInfo'), syncInfo: get(provider, 'stats.syncInfo'),
+   heightTwo: get(provider, 'ledger.getMomentumsByHeight'), accountInfo: get(provider, 'ledger.getAccountInfoByAddress'),
+   unconfirmed: get(provider, 'ledger.getUnconfirmedBlocksByAddress'), polls: polls.map(row => row.result),
+  },
+ });
+}
+
+check('linux-rpc-observations-reproduce-all-four-routes-and-their-pins', async () => {
+ const { selected, compact } = await rpcPreparationFixture();
+ const rpcCycle = rpcObservationsExample(compact.rpcCycle);
+ const prepared = await prepareLinuxRpcFixture({ ...compact, rpcCycle });
+ assert.equal(prepared.rpcFixture, canonicalJson(selected));
+ assert.deepEqual(prepared, await prepareLinuxRpcFixture(compact));
+ assert.ok(Buffer.byteLength(rpcCycle) < Buffer.byteLength(compact.rpcCycle));
+ // The runtime parser must continue to accept only complete v1 transcripts.
+ const hash = createHash('sha256').update(rpcCycle).digest('hex');
+ assert.throws(() => createApiCreditLinuxRpcFixture(rpcCycle, hash), /API_CREDIT_LINUX_RPC_FIXTURE_REFUSED/u);
+ const moved = { ...compact, rpcCycle };
+ edit(moved, 'runProfile', b => { b.loopbackRead.port = 4571; });
+ edit(moved, 'providerProfile', p => { p.chain.rpcUrl = 'ws://127.0.0.1:4572/'; });
+ const revised = await prepareLinuxRpcFixture(moved);
+ assert.equal(revised.rpcFixture, canonicalJson({ ...selected, buyerPort: 4571, providerPort: 4572 }));
+ assert.notDeepEqual(revised.fixturePins, prepared.fixturePins);
+});
+
+check('linux-rpc-observations-preserve-pending-polls-up-to-the-route-limit', async () => {
+ const { compact, selected } = await rpcPreparationFixture();
+ const input = { ...compact, rpcCycle: rpcObservationsExample(compact.rpcCycle) };
+ const rows = selected.transcript['/'];
+ const included = rows.pop();
+ const pending = { ...included.result, confirmationDetail: null };
+ const replies = [...Array(126 - rows.length).fill(null), pending, included.result];
+ rows.push(...replies.map(result => ({ ...included, result })));
+ edit(input, 'rpcCycle', plan => { plan.provider.polls = replies; });
+ const result = await prepareLinuxRpcFixture(input);
+ assert.equal(result.rpcFixture, canonicalJson(selected));
+ assert.equal(result.expectedRpcCalls['/'], 128);
+ edit(input, 'rpcCycle', plan => { plan.provider.polls.unshift(null); });
+ await assert.rejects(prepareLinuxRpcFixture(input));
+});
+
+check('linux-rpc-observations-require-matching-frontiers-balances-and-inclusion', async () => {
+ const { compact } = await rpcPreparationFixture();
+ for (const change of [
+  r => { r.originalTransactionHash = '1'.repeat(64); },
+  r => { r.frontierAccountBlock.height++; },
+  r => { r.frontierMomentum.hash = '4'.repeat(64); },
+  r => { r.buyer.heightTwo.list[0].previousHash = '5'.repeat(64); },
+  r => { r.buyer.plasma.requiredDifficulty = 1; },
+  r => { r.provider.heightTwo.list[0].hash = '6'.repeat(64); },
+  r => { r.provider.syncInfo.state = 1; },
+  r => { r.provider.unconfirmed.more = true; },
+  r => { Object.values(r.provider.accountInfo.balanceInfoMap)[0].balance = '0'; },
+  r => { r.provider.polls[0].amount = '0'; },
+  r => { r.provider.polls[0].confirmationDetail.momentumHeight++; },
+  r => { r.provider.polls.push(null); },
+  r => { r.provider.polls = [null]; },
+  r => { r.provider.polls = []; },
+ ]) {
+  const input = { ...compact, rpcCycle: rpcObservationsExample(compact.rpcCycle) };
+  edit(input, 'rpcCycle', change);
+  await assert.rejects(prepareLinuxRpcFixture(input), change.toString());
+ }
+});
+
+check('linux-rpc-observations-reject-mixed-inputs-and-oversized-expansion', async () => {
+ const { compact } = await rpcPreparationFixture();
+ const rpcCycle = rpcObservationsExample(compact.rpcCycle);
+ for (const change of [
+  r => { r.version = 1; },
+  r => { r.buyerPort = 4444; },
+  r => { r.transcript = {}; },
+  r => { r.provider.token = {}; },
+  r => { r.buyer.quoteRequest = {}; },
+  r => { delete r.provider.heightTwo; },
+ ]) {
+  const input = { ...compact, rpcCycle };
+  edit(input, 'rpcCycle', change);
+  await assert.rejects(prepareLinuxRpcFixture(input));
+ }
+ await assert.rejects(prepareLinuxRpcFixture({ ...compact, rpcCycle: rpcCycle + '\n' }));
+ const limit = { ...compact, rpcCycle };
+ edit(limit, 'rpcCycle', r => { r.provider.polls[0].padding = ''; });
+ const room = 1024 * 1024 - Buffer.byteLength(limit.rpcCycle);
+ edit(limit, 'rpcCycle', r => { r.provider.polls[0].padding = 'x'.repeat(room); });
+ assert.equal(Buffer.byteLength(limit.rpcCycle), 1024 * 1024);
+ assert.equal((await prepareLinuxRpcFixture(limit)).expectedRpcCalls['/'], 20);
+ edit(limit, 'rpcCycle', r => { r.provider.polls[0].padding += 'x'; });
+ await assert.rejects(prepareLinuxRpcFixture(limit), /API_CREDIT_LINUX_RPC_FIXTURE_REFUSED/u);
+ const expanded = { ...compact, rpcCycle };
+ edit(expanded, 'rpcCycle', r => { r.frontierMomentum.data = 'x'.repeat(210000); });
+ await assert.rejects(prepareLinuxRpcFixture(expanded), /RPC_CYCLE/u);
+});
+
 // Independent expectation from the declared observer fixture at height 104.
 // Keep the invalid DATA signature bytes unchanged. No proof is generated.
 const CLEAN_GRANT = 'grant_49c00713996b80a09b0a9f427eb98cf3e877d6449c531d1bc84e88a5d7296d70';

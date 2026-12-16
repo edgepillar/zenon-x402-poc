@@ -52,7 +52,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Service negatives | 36 |
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
-| Public offer refusal and fixture preparation | 37 |
+| Public offer refusal and fixture preparation | 41 |
 | Simulated exchange | 112 |
 
 The ledger cases compare 100 distinct receipts and a replay with a stopped
@@ -2606,7 +2606,7 @@ Supply a canonical JSON object with exactly five string fields.
 | `providerProfile` | The V3 FRESH provider bootstrap with JOURNAL_ONLY for the same run |
 | `fundingCommands` | The same four LF-terminated funding frames, in order |
 | `inclusion` | Canonical JSON containing only `transactionHash`, `momentumHeight` and `momentumHash` from the independent observer selection |
-| `rpcCycle` | Canonical version 1 RPC fixture text with one cycle each on `/rpc/first`, `/rpc/second` and `/rpc/account`, plus every provider row on `/` |
+| `rpcCycle` | Canonical version 1 RPC fixture text with one cycle each on `/rpc/first`, `/rpc/second` and `/rpc/account`, plus every provider row on `/`, or [version 2 observations](#prepare-a-stable-rpc-cycle-from-observations) |
 
 The buyer and RPC preparations check the same original request, context,
 funding URL, checkpoint and grant query. The query deadline includes
@@ -2632,6 +2632,40 @@ with the independent review. Check `minimumProviderJournalBytes` against
 the selected journal limit. The outer result is a preparation receipt.
 Full preflight must still check the profiles, proofs and observer together.
 The preparation command never starts the buyer, provider or RPC server.
+
+### Prepare a stable RPC cycle from observations
+
+When both buyer reads agree and the frontiers stay fixed, supply
+`rpcCycle` as a canonical JSON string of at most 1 MiB with the following
+fields. The same input works with `--prepare-rpc-fixture`,
+`--prepare-clean-fixtures` and `--prepare-clean-bundle`. Use the reviewed
+result values directly, without JSON-RPC envelopes or method arguments.
+
+| Field | Value |
+| --- | --- |
+| `version` | Integer `2` |
+| `originalTransactionHash` | The hash shared by the retained transaction and independent inclusion |
+| `frontierMomentum`, `frontierAccountBlock` | Shared results of `getFrontierMomentum` and `getFrontierAccountBlock` |
+| `buyer.heightTwo`, `provider.heightTwo` | Separately selected `getMomentumsByHeight(2, 1)` replies |
+| `buyer.accountInfo`, `provider.accountInfo` | Separately selected payer account replies |
+| `buyer.sporks`, `buyer.plasma` | One spork page at offset 0 with limit 128 and the matching required-work quote |
+| `provider.networkInfo`, `provider.syncInfo` | The two node readiness replies |
+| `provider.token` | Required only for assets other than ZNN and QSR. Omit for either native asset. |
+| `provider.unconfirmed` | One complete empty page with `count` 0, `list` empty and `more` false |
+| `provider.polls` | Ordered post-publication lookup results. End with the original block and its matching confirmation. Earlier results may be `null` or the same block awaiting confirmation. |
+
+Preparation takes the ports from the profiles, derives the quote parameters
+from the funding intent and copies the original block from its checkpoint.
+The synthetic provider sequence includes two lookup misses, one unavailable
+subscription and one expected publication. No request is sent. The provider
+route allows at most 128 rows including the polls. The server still requires
+the expanded version 1 fixture. Its 4 MiB limit and independent checks apply
+to both input formats.
+
+For a worked DATA example, see `rpcObservationsExample` in the
+[fixture preparation tests](../qualification/api-credit-linux-offer-refusal.behavior.mjs).
+The [clean preparation test](../qualification/api-credit-linux-clean-preparation.behavior.py)
+compares the resulting manifest and staging inputs with the full example.
 
 ## Prepare buyer and RPC files together
 
