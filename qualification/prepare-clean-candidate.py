@@ -18,6 +18,7 @@ node_line = runpy.run_path(str(HERE / "check-clean-preparation.py"))["node_line"
 require, pin, encode = RUNNER["require"], RUNNER["pin"], RUNNER["canonical_line"]
 LIMIT = RUNNER["PREFLIGHT_INPUT_CAP"]
 OBSERVER_LIMIT = RUNNER["CAPS"]["observerPreparation"]
+CHANNEL_FIELDS = frozenset(("prepareInput", "commitInput", "originalPayment", "rpcCycle"))
 
 
 def decode(text):
@@ -196,15 +197,67 @@ def service_workload(spec):
     return [dict(requestId=key, maxCostUnits=ceiling) for key in ids]
 
 
-def plan_service_requests(stream, selection_sha256, mark_stage=lambda _stage: None):
+def plan_service_requests(stream, selection_sha256, mark_stage=lambda _stage: None, *, channel=False):
     """Project exact original bytes from the task templates before collecting any service headers."""
     selected = read_selection(stream, selection_sha256, mark_stage)
-    return project_service_requests(selected, selection_sha256, mark_stage)
+    return project_service_requests(selected, selection_sha256, mark_stage, channel=channel)
 
 
-def project_service_requests(selected, selection_sha256, mark_stage, task_scratch=None):
-    require(selected["version"] == 3 and set(selected) == {
-        "version", "hostSelection", "hostReceipt", "sourcePinsSha256", "bundleInput", "workload"})
+def channel_summary(commands, replies, rpc, service=None):
+    """Measure a funding prefix plus projected service bytes, or the entire emitted channel."""
+    n = RUNNER["FIRST_SERVICE_REPLY"]
+    size = dict(input=sum(map(len, commands)), output=sum(map(len, replies)),
+                longestLine=max(map(len, commands + replies)) - 1)
+    if service is not None:
+        size["input"] += service["input"]
+        size["output"] += service["output"]
+        size["longestLine"] = max(size["longestLine"], service["longestLine"])
+    return dict(buyerChannelBytes=size, fundingCommandsPin=pin(b"".join(commands[:n])),
+                fundingRepliesPin=pin(b"".join(replies[:n])),
+                rpcFixturePin=pin(text_bytes(rpc["rpcFixture"], RUNNER["CAPS"]["rpcFixture"])),
+                expectedRpcCalls=rpc["expectedRpcCalls"], minimumProviderJournalBytes=rpc["minimumProviderJournalBytes"])
+
+
+def project_channel(inputs, projection, cycle, mark_stage):
+    """Retain only pins, limits and counts from the two private preparations."""
+    require(projection["expectationsOnly"] is True)
+    buyer, provider = decode(inputs["runProfile"]), decode(inputs["providerProfile"])
+    line_cap = buyer["limits"].get("maxLineBytes", 262144)
+    n = RUNNER["FIRST_SERVICE_REPLY"]
+
+    def frames(key, cap):
+        data = text_bytes(projection[key], RUNNER["CAPS"][cap])
+        return RUNNER["capture_jsonl_object_frames"](data, n, line_cap)
+
+    commands = frames("fundingCommands", "commands")
+    replies = frames("fundingReplies", "runReplies")
+    original = RUNNER["declared_original_payment"]([decode(line) for line in commands], replies, buyer)
+    require(encode(original)[:-1].decode() == inputs["originalPayment"])
+
+    mark_stage("RPC_CYCLE")
+    fields = {key: inputs[key] for key in ("runProfile", "providerProfile", "inclusion")}
+    payload = encode(dict(fields, fundingCommands=projection["fundingCommands"], rpcCycle=cycle))
+    require(len(payload) <= LIMIT)
+    rpc = decode(node_line((RUNNER["PREFLIGHT"], "--prepare-rpc-fixture"), payload, LIMIT))
+    fixture = text_bytes(rpc["rpcFixture"], RUNNER["CAPS"]["rpcFixture"])
+    counts = RUNNER["fixture_rpc_counts"](fixture, original["expectedPins"]["binding"]["paymentHash"], buyer, provider)
+    minimum = rpc["minimumProviderJournalBytes"]
+    require(type(minimum) is int and 0 < minimum <= provider["journal"]["maxFileBytes"])
+    require(encode(rpc) == encode(dict(version=1, status="RPC_FIXTURE_PREPARED", nativeExecutions=0,
+        rpcFixture=fixture.decode(), fixturePins=dict(rpcFixture=pin(fixture)), expectedRpcCalls=counts,
+        minimumProviderJournalBytes=minimum)))
+    summary = channel_summary(commands, replies, rpc, projection["buyerServiceBytes"])
+    require(encode(summary["buyerChannelBytes"]) == encode(projection["buyerChannelBytes"]))
+    return summary
+
+
+def project_service_requests(selected, selection_sha256, mark_stage, task_scratch=None, *, channel=False):
+    names = {"version", "hostSelection", "hostReceipt", "sourcePinsSha256", "bundleInput", "workload"}
+    if channel:
+        names.add("channelInput")
+        extra = selected["channelInput"]
+        require(type(extra) is dict and set(extra) == CHANNEL_FIELDS and all(type(v) is str for v in extra.values()))
+    require(selected["version"] == 3 and set(selected) == names)
     originals = service_workload(selected["workload"])
     mark_stage("HOST_INPUTS")
     _, inputs, _ = bind_host(selected, task_scratch, planning_requests=True)
@@ -225,25 +278,35 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
     require(type(grant) is str and re.fullmatch(r"grant_[0-9a-f]{64}", grant))
     plan = encode(dict(selectedGrantId=grant, originals=originals))[:-1].decode()
     inputs["requestPlan"] = plan
-    mark_stage("REQUEST_PROJECTION")
-    projection = project("--plan-clean-requests", "CLEAN_REQUESTS_PLANNED")
+    if channel:
+        mark_stage("FUNDING_FRAMES")
+        inputs.update({key: extra[key] for key in CHANNEL_FIELDS - {"rpcCycle"}})
+        projection = project("--prepare-funding-frames", "FUNDING_FRAMES_PREPARED")
+    else:
+        mark_stage("REQUEST_PROJECTION")
+        projection = project("--plan-clean-requests", "CLEAN_REQUESTS_PLANNED")
     requests = projection["originalRequests"]
     require(projection["predictedGrantId"] == grant and type(requests) is list and len(requests) == 100)
     for item, text in zip(originals, requests):
         require(text == RUNNER["service_request_text"](grant, item["requestId"], item["maxCostUnits"]))
+    header_keys = {"funding", "grantLookup"} if channel else {"fundingMinimum", "grantLookupMinimum"}
     for name, keys in (("buyerServiceBytes", {"input", "output", "longestLine"}),
-                       ("providerHeaderBytes", {"fundingMinimum", "grantLookupMinimum", "largestService"})):
+                       ("providerHeaderBytes", {*header_keys, "largestService"})):
         sizes = projection[name]
         require(type(sizes) is dict and set(sizes) == keys
                 and all(type(size) is int and 0 < size <= 2**53 - 1 for size in sizes.values()))
     minimum = projection["minimumProviderStateBytes"]
     require(type(minimum) is int and 0 < minimum <= 2**53 - 1)
+    report = dict(version=1, status="TASK_SERVICE_REQUESTS_PLANNED", selectionSha256=selection_sha256,
+                  requestPlan=plan, originalRequests=requests, predictedGrantId=grant,
+                  minimumProviderStateBytes=minimum, buyerServiceBytes=projection["buyerServiceBytes"],
+                  providerHeaderBytes=projection["providerHeaderBytes"],
+                  authority="NONE", grantActivation="NOT_ESTABLISHED", nativeExecutions=0)
+    if channel:
+        report.update(status="TASK_CHANNEL_PLANNED", expectationsOnly=True,
+                      **project_channel(inputs, projection, extra["rpcCycle"], mark_stage))
     check_source(selected, mark_stage)
-    return dict(version=1, status="TASK_SERVICE_REQUESTS_PLANNED", selectionSha256=selection_sha256,
-                requestPlan=plan, originalRequests=requests, predictedGrantId=grant,
-                minimumProviderStateBytes=minimum,
-                buyerServiceBytes=projection["buyerServiceBytes"], providerHeaderBytes=projection["providerHeaderBytes"],
-                authority="NONE", grantActivation="NOT_ESTABLISHED", nativeExecutions=0)
+    return report
 
 
 def bind_service_plan(selected, task_scratch, mark_stage):
@@ -251,10 +314,6 @@ def bind_service_plan(selected, task_scratch, mark_stage):
     mark_stage("SERVICE_PLAN")
     expected = selected["servicePlanSha256"]
     require(type(expected) is str and re.fullmatch(r"[0-9a-f]{64}", expected))
-    extra = selected["bundleInput"]
-    require(type(extra) is dict and set(extra) == {
-        "prepareInput", "commitInput", "originalPayment", "rpcCycle", "profilePlan"}
-        and all(type(v) is str for v in extra.values()))
     headers = selected["serviceHeadersById"]
     require(type(headers) is dict and len(headers) == 100)
     for header in headers.values():
@@ -262,7 +321,12 @@ def bind_service_plan(selected, task_scratch, mark_stage):
     raw = text_bytes(selected["requestInput"], LIMIT)
     digest = pin(raw)["sha256"]
     request = read_selection(io.BytesIO(raw), digest, mark_stage)
-    report = project_service_requests(request, digest, mark_stage, task_scratch)
+    mark_stage("SERVICE_PLAN")
+    channel = "channelInput" in request
+    extra = selected["bundleInput"]
+    names = {"profilePlan"} if channel else {"profilePlan", *CHANNEL_FIELDS}
+    require(type(extra) is dict and set(extra) == names and all(type(v) is str for v in extra.values()))
+    report = project_service_requests(request, digest, mark_stage, task_scratch, channel=channel)
     mark_stage("SERVICE_PLAN")
     require(pin(encode(report))["sha256"] == expected)
     plan = report["requestPlan"]
@@ -270,23 +334,35 @@ def bind_service_plan(selected, task_scratch, mark_stage):
     require(set(ids) == set(headers))
     ordered = [headers[key] for key in ids]
     base = dict(request["bundleInput"])
+    if channel:
+        base.update(request["channelInput"])
     inclusion = base.pop("inclusion")
     inputs = dict(base, **extra, requestPlan=plan, serviceAuthorizations=encode(ordered)[:-1].decode())
     common = {key: request[key] for key in ("version", "hostSelection", "hostReceipt", "sourcePinsSha256")}
     remaining = {key: selected[key] for key in ("privatePins", "bootstrapMs", "totalMs", "observerInput")}
     calls = list(zip(report["originalRequests"], ordered, strict=True))
-    return dict(common, **remaining, bundleInput=inputs), inclusion, calls
+    return dict(common, **remaining, bundleInput=inputs), inclusion, calls, report if channel else None
 
 
-def check_planned_calls(bundle, expected):
+def check_planned_calls(bundle, expected, channel_plan=None):
     """Compare the emitted originals, not just the inputs to the bundle producer."""
     _, prepared = BUILDER["read_bundle"](bundle, RUNNER)
-    commands = RUNNER["read_clean_receipt"](prepared)["commands"]
-    lines = text_bytes(commands, RUNNER["CAPS"]["commands"]).splitlines(keepends=True)
+    receipt = RUNNER["read_clean_receipt"](prepared)
+    lines = text_bytes(receipt["commands"], RUNNER["CAPS"]["commands"]).splitlines(keepends=True)
     calls = RUNNER["capture_buyer_commands"](lines)
     originals = [call["input"] for call in calls if call["operation"] == "submitService"]
     # The manifest reader separately requires one exact replay of the entire first input.
     require([(item["originalRequestJson"], item["authorizationHeader"]) for item in originals] == expected)
+    if channel_plan is not None:
+        replies = text_bytes(receipt["runReplies"], RUNNER["CAPS"]["runReplies"]).splitlines(keepends=True)
+        measured = channel_summary(lines, replies, receipt)
+        # Inert DATA headers can be shorter than the projected full-width proofs.
+        # Only input and the longest line depend on those headers.
+        size = measured.pop("buyerChannelBytes")
+        budget = channel_plan["buyerChannelBytes"]
+        require(size["input"] <= budget["input"] and size["longestLine"] <= budget["longestLine"]
+                and size["output"] == budget["output"])
+        require(encode(measured) == encode({key: channel_plan[key] for key in measured}))
 
 
 def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, *,
@@ -310,7 +386,7 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
     for name, (low, high) in RUNNER["PRIVATE_FIXTURE_SIZES"].items():
         RUNNER["require_pin"](private[name], low, high)
     if planned:
-        selected, planned_inclusion, planned_calls = bind_service_plan(selected, task_scratch, mark_stage)
+        selected, planned_inclusion, planned_calls, channel_plan = bind_service_plan(selected, task_scratch, mark_stage)
     mark_stage("HOST_INPUTS")
     runtime, inputs, room = bind_host(selected, task_scratch)
     # Check this checkout before invoking Node. The manifest builder repeats
@@ -336,7 +412,7 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
         require(pins[name] == pin(inputs[name].encode("utf-8")))
     if planned:
         mark_stage("PLANNED_REQUESTS")
-        check_planned_calls(bundle, planned_calls)
+        check_planned_calls(bundle, planned_calls, channel_plan)
     mark_stage("STAGING_CAPACITY")
     require(not include_private or include_manifest)
     names = RUNNER["FILES"] if include_private else RUNNER["CAPS"]
@@ -392,9 +468,11 @@ def main():
 
     try:
         require(len(sys.argv) >= 3 and sys.argv[1] == "--selection-sha256"
-                and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"], ["--plan-service-requests"]))
-        if sys.argv[3:] == ["--plan-service-requests"]:
-            output = encode(plan_service_requests(sys.stdin.buffer, sys.argv[2], mark_stage))
+                and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"],
+                                    ["--plan-service-requests"], ["--plan-task-channel"]))
+        if sys.argv[3:] in (["--plan-service-requests"], ["--plan-task-channel"]):
+            output = encode(plan_service_requests(sys.stdin.buffer, sys.argv[2], mark_stage,
+                                                  channel=sys.argv[3] == "--plan-task-channel"))
             require(len(output) <= LIMIT)
         elif sys.argv[3:]:
             output = encode(staging_plan(sys.stdin.buffer, sys.argv[2], mark_stage,

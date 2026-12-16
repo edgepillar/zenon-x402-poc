@@ -2939,8 +2939,9 @@ python3 -I -S -B qualification/check-clean-preparation.py --candidate
 
 The example uses the same original purchase for two observer replies,
 the RPC transcript and 100 service requests. It builds synthetic inputs,
-projects the grant and the 100 originals, then runs the observer and
-bundle producers. It compares every planned request string with the
+projects the grant and the 100 originals, checks the full buyer channel
+and RPC cycle, then runs the observer and bundle producers.
+It compares every planned request string with the
 corresponding buyer command and checks the first request's exact replay.
 The Python reader checks the fourteen texts, exact replay and recovery
 history against the manifest and reports `CLEAN_CANDIDATE_DATA_MATCHED`
@@ -3081,6 +3082,44 @@ Review `predictedGrantId` independently. Inspect `minimumProviderStateBytes`,
 Preserve the strings in `originalRequests` in order without sorting their
 inner keys. The output carries no authorization and establishes no grant.
 
+### Plan the task channel before collecting headers
+
+Use this path when the funding inputs and RPC cycle are already available.
+It checks the full buyer budget before the owner collects 100 headers.
+The example needs 59,270 service reply bytes plus 6,357 funding reply
+bytes. A 65,536-byte output limit passes the service-only projection
+and falls 91 bytes short here.
+
+Keep the six request input fields above. Add one top-level `channelInput`
+object with exactly four canonical JSON strings. Use `prepareInput`,
+`commitInput` and `originalPayment` from the
+[funding selection](#generate-the-four-funding-exchanges-from-the-request-plan)
+and the single `rpcCycle` from the bundle selection. Keep the independent
+`inclusion` in `bundleInput`. Pin the entire private input within 16 MiB.
+Leave out headers, binary pins, observer replies and expanded transcripts.
+
+```sh
+python3 -I -S -B qualification/prepare-clean-candidate.py \
+  --selection-sha256 "$REVIEWED_CHANNEL_INPUT_SHA256" --plan-task-channel \
+  < "$SPV_TASK_SCRATCH/channel-input.private.json"
+```
+
+Require exit zero, a single `TASK_CHANNEL_PLANNED` line, the reviewed
+`selectionSha256` and `expectationsOnly` equal to true. Check these
+additional values before continuing.
+
+- `buyerChannelBytes` covers 106 commands and 105 replies including LF.
+  The longest line excludes LF. Input reserves full-width service proofs.
+  `providerHeaderBytes` reports `funding`, `grantLookup` and `largestService`.
+- `fundingCommandsPin` and `fundingRepliesPin` each cover four complete
+  lines including their final LF. The raw checkpoint and query stay private.
+- `rpcFixturePin` covers the expanded fixture. Review `expectedRpcCalls`
+  by route and `minimumProviderJournalBytes` against the selected limits.
+
+A funding or budget refusal at `FUNDING_FRAMES` or a cycle refusal at
+`RPC_CYCLE` emits no plan. The planner sends no RPCs and executes no
+buyer commands. Keep the planning output private.
+
 ### Assemble a candidate from a reviewed service plan
 
 Keep the exact input bytes and review the entire planning output before
@@ -3093,10 +3132,10 @@ Supply these fields in one private version-4 selection within 16 MiB.
 | Field | Contents |
 | --- | --- |
 | `version` | Integer 4 |
-| `requestInput` | Exact UTF-8 text passed to `--plan-service-requests`, preserving any final LF |
-| `servicePlanSha256` | Reviewed lowercase SHA-256 of the complete `TASK_SERVICE_REQUESTS_PLANNED` line |
+| `requestInput` | Exact UTF-8 text passed to `--plan-service-requests` or `--plan-task-channel`, preserving any final LF |
+| `servicePlanSha256` | Reviewed lowercase SHA-256 of the complete `TASK_SERVICE_REQUESTS_PLANNED` or `TASK_CHANNEL_PLANNED` line |
 | `serviceHeadersById` | Object mapping each of the 100 planned request IDs to its exact service authorization string. No extra entry for replay |
-| `bundleInput` | Only the five bundle strings `prepareInput`, `commitInput`, `originalPayment`, `rpcCycle` and `profilePlan`. Omit `observerRecordKey` from the profile plan |
+| `bundleInput` | For a channel plan supply only `profilePlan`. For a service-only plan also supply `prepareInput`, `commitInput`, `originalPayment` and `rpcCycle`. Omit `observerRecordKey` from the profile plan |
 | `observerInput`, `privatePins`, `bootstrapMs`, `totalMs` | Same independent observations, three binary pins and time budgets as version 3 |
 
 Review the complete candidate selection and use its own digest with
@@ -3106,6 +3145,12 @@ and funding identity from `requestInput`. It runs both projections again
 and matches the entire reviewed line. It joins headers by ID in planned
 order, regardless of JSON member order. Version 3 remains available for
 callers that supply their own `requestPlan` and ordered `serviceAuthorizations`.
+
+If the request includes `channelInput`, all four fields come from those
+reviewed bytes. Even identical copies in the outer selection are refused.
+The final funding pins, RPC pin, route counts, journal requirement and
+output length must match the projection. The input and longest line must
+fit the projected budgets. Inert example headers can be shorter.
 
 The observer independently supplies the transaction hash, Momentum
 height and Momentum hash. All three must match the planned position.
