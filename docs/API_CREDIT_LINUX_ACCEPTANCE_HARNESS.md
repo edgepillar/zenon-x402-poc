@@ -3138,6 +3138,8 @@ with that input and retain the original receipt. The owner must provision
 the private `budget`, `funding`, `provider` and `provider/observers` directories
 under the same scratch root. Keep `budget` and `provider/observers` empty.
 The helper neither creates directories nor probes the host.
+For an empty managed task, the [installed preparation path](#prepare-a-candidate-on-the-selected-installation)
+can register all four directories before obtaining the host receipt.
 
 Omit the following fields from the two canonical profile strings. Keep
 their enclosing objects and all other fields. The producer joins these
@@ -3440,14 +3442,17 @@ already registered manifest use the existing three-frame path below.
 An authorized Linux task owner can use the following three Python calls
 with one fresh managed task. They produce ordinary version-3 planning
 bytes, a version-4 candidate and a version-11 manifest. Keep both returned
-byte strings from each planning call private. Only the last call writes
-files. Propagate any failure to the task manager. A `mark_stage` callback
+byte strings from each planning call private. Only the last call stages
+fixtures. The first call can optionally register the store directories.
+Propagate any failure to the task manager. A `mark_stage` callback
 can retain the last stage name without recording private data.
 
 First review the [source plan](#check-the-full-package-selection-before-g1)
 before installation and independently select the target Node binary's
-`bytes` and `sha256`. Use the [task directory layout](#derive-storage-paths-for-a-fresh-task)
-with private `funding`, `budget`, `provider` and `provider/observers` directories.
+`bytes` and `sha256`. The example starts with an exclusively held, empty
+scratch directory. Omit `provision_layout=True` if the task already has
+the [private store directories](#derive-storage-paths-for-a-fresh-task).
+That default keeps both planning calls read-only.
 The owner supplies the scratch path through `task.scratch`. If the process
 also has `SPV_TASK_SCRATCH`, it must match. The DATA producers use Node
 on the preparation process's `PATH`. No target path from the selection
@@ -3461,9 +3466,28 @@ request_bytes, channel_line = candidate["plan_installed_channel"](
     task, node_path=str(target_node), runtime_pin=reviewed_node_pin,
     source_pins_sha256=reviewed_source_pins_sha256, reserved_bytes=reserved_bytes,
     max_database_bytes=max_database_bytes, bundle_input=templates,
-    channel_input=funding_and_cycle, workload=workload,
+    channel_input=funding_and_cycle, workload=workload, provision_layout=True,
 )
 ```
+
+With provisioning enabled, the owner checks the source and installed
+packages, Linux host, empty private scratch and reviewed ELF pin before
+the first write. The task's `write` registers the missing parents of
+`budget/layout.json`, `funding/layout.json` and `provider/observers/layout.json`
+in order. Each file contains the same 81-byte inventory of relative directory
+names. The task's `preserve` consumes each verified file before the next
+write. The three promotions share one retained object with SHA-256
+`e6a26c4e568f037b3674f52d0827399606ffd37bf03394bed8cb774465c9a93f`.
+The inventory contains no host values and stays outside the 18 staging entries.
+
+Allow for 162 logical bytes during registration and 81 retained bytes
+alongside the staged files, plus directory, allocation and metadata overhead.
+The free-space check retains the spending floor and reservations before
+each write. The manager enforces its own limits. The owner verifies private
+directory identities, device and contents throughout registration and again
+after host observation. Only `observers` may remain under `provider`. All
+three leaf directories must be empty. On any failure preserve the task
+for review, including any partial inventory. Never retry provisioning in place.
 
 Use the same `bundleInput`, `channelInput` and `workload` objects as the
 [task channel](#plan-the-task-channel-before-collecting-headers).
