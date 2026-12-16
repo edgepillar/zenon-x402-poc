@@ -565,6 +565,15 @@ def check_installed_packages(repo, expected, retained_funding, mark_stage):
                 applicationProgramsExecuted=0, moduleAdmission="NOT_ESTABLISHED")
 
 
+def private_store_directory(root):
+    for ancestor in reversed(root.parents):
+        require(stat.S_ISDIR(ancestor.lstat().st_mode))
+    info = optional_lstat(root)
+    require(info is not None and stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o700)
+    return info
+
+
 def fixture_paths(scratch, data):
     # A future approved synthetic fixture may only select databases inside
     # this task's own scratch, never an existing operator/user data directory.
@@ -613,14 +622,7 @@ def fixture_paths(scratch, data):
     journal_root = Path(provider["journal"]["allowedRoot"])
     # The spending owner refuses any foreign entry, including a later store or journal.
     require(roots.count(spending_root) == 1 and observer_root != spending_root)
-    directories = {}
-    for root in sorted(set(roots) | {observer_root}):
-        info = optional_lstat(root)
-        require(info is not None and stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
-                and info.st_mode & 0o7777 == 0o700)
-        for ancestor in root.parents:
-            require(stat.S_ISDIR(ancestor.lstat().st_mode))
-        directories[root] = info
+    directories = {root: private_store_directory(root) for root in sorted(set(roots) | {observer_root})}
     require(str(directories[spending_root].st_dev) == spending["filePolicy"]["expectedDevice"]
             == journal["expectedDevice"] == str(directories[journal_root].st_dev))
     require(all(next(root.iterdir(), None) is None for root in (spending_root, observer_root)))
@@ -650,7 +652,7 @@ def spending_required_bytes(policy):
 
 
 def spending_available_bytes(spending):
-    # fixture_paths has already confined this directory to the selected task.
+    # The caller has already confined this directory to the selected task.
     root = Path(spending["allowedRoot"])
     info = root.lstat()
     require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
@@ -661,6 +663,52 @@ def spending_available_bytes(spending):
     require(space.f_frsize > 0 and space.f_bsize > 0 and space.f_bavail >= 0)
     require(space.f_bavail * space.f_bsize <= 2**63 - 1)
     return space.f_bavail * min(space.f_frsize, space.f_bsize)
+
+
+def prepare_host_inputs(selection, digest, mark_stage):
+    """Collect the machine-dependent fields before building profiles or a manifest."""
+    require(sys.platform == "linux" and type(selection) is dict
+            and set(selection) == {"version", "nodePath", "spendingRoot", "journalRoot",
+                                   "reservedBytes", "maxDatabaseBytes"}
+            and type(selection["version"]) is int and selection["version"] == 1)
+
+    def absolute(text):
+        require(type(text) is str and "\0" not in text)
+        path = Path(text)
+        require(path.anchor == "/" and ".." not in path.parts and str(path) == text)
+        return path
+
+    node = absolute(selection["nodePath"])
+    scratch = absolute(os.environ["SPV_TASK_SCRATCH"])
+    spending = absolute(selection["spendingRoot"])
+    journal = absolute(selection["journalRoot"])
+    require(scratch in spending.parents and scratch in journal.parents and spending != journal)
+    policy = {key: selection[key] for key in ("reservedBytes", "maxDatabaseBytes")}
+    required = spending_required_bytes(policy)
+
+    def observe():
+        mark_stage("HOST_DIRECTORIES")
+        task = private_store_directory(scratch)
+        store = private_store_directory(spending)
+        ledger = private_store_directory(journal)
+        require(next(spending.iterdir(), None) is None)
+        mark_stage("HOST_DEVICE")
+        require(0 <= store.st_dev <= 2**63 - 1 and store.st_dev == ledger.st_dev)
+        return tuple((info.st_dev, info.st_ino) for info in (task, store, ledger))
+
+    before = observe()
+    policy["expectedDevice"] = str(before[1][0])
+    mark_stage("RUNTIME_PIN")
+    runtime = binary_pin(node)
+    mark_stage("SPENDING_CAPACITY")
+    available = spending_available_bytes({"allowedRoot": str(spending), "filePolicy": policy})
+    require(available >= required)
+    after = observe()
+    mark_stage("HOST_IDENTITY")
+    require(before == after)
+    return dict(version=1, status="HOST_INPUTS_PREPARED", selectionSha256=digest, runtimeBinaryPin=runtime,
+                filePolicy=policy, requiredFreeBytes=str(required), availableBytes=str(available),
+                applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
 
 
 def spending_device_observation(path, cap, expected_device):
@@ -2614,12 +2662,19 @@ def main(mark_stage=lambda _stage: None):
         report = check_installed_packages(Path(__file__).resolve().parents[1], args[2], len(args) == 4, mark_stage)
         print(canonical_line(report).decode("utf-8"), end="")
         return
-    if len(args) == 3 and args[:2] == ["--prepare-candidate-manifest", "--selection-sha256"]:
-        mark_stage("MANIFEST_PREPARATION")
+    if (len(args) == 3 and args[0] in ("--prepare-candidate-manifest", "--prepare-host-inputs")
+            and args[1] == "--selection-sha256"):
+        host = args[0] == "--prepare-host-inputs"
+        mark_stage("HOST_SELECTION" if host else "MANIFEST_PREPARATION")
         require(re.fullmatch(r"[a-f0-9]{64}", args[2]) is not None)
         raw = sys.stdin.buffer.read(MANIFEST_CAP + 1)
         require(0 < len(raw) <= MANIFEST_CAP and pin(raw)["sha256"] == args[2])
         selection = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+        if host:
+            report = prepare_host_inputs(selection, args[2], mark_stage)
+            mark_stage("HOST_REPORT")
+            write_json(sys.stdout.buffer, report)
+            return
         manifest = prepare_candidate_manifest(Path(__file__).resolve().parents[1], selection)
         require(sys.stdout.buffer.write(manifest) == len(manifest))
         return

@@ -679,6 +679,83 @@ class ExchangeTests(unittest.TestCase):
                 ports[name].assert_not_called()
             mkdir.assert_not_called()
 
+    def host_example(self, *, error=None, change=None, platform="linux", device=7, replacement=False,
+                     occupied=False, mode=0o700, room=10737618944, machine=62, wrong_digest=False):
+        scope = runpy.run_path(str(HARNESS))
+        cli = scope["cli"]
+        selection = dict(version=1, nodePath="/runtime/node", spendingRoot="/task/spending",
+                         journalRoot="/task/journal", reservedBytes="4096", maxDatabaseBytes=65536)
+        raw = scope["canonical_line"]({**selection, **(change or {})})
+        digest = scope["pin"](raw)["sha256"]
+        argv = ["runner", "--prepare-host-inputs", "--selection-sha256", "0" * 64 if wrong_digest else digest]
+        output, diagnostic = io.BytesIO(), io.StringIO()
+        system = SimpleNamespace(argv=argv, platform=platform, stdin=SimpleNamespace(buffer=io.BytesIO(raw)),
+                                 stdout=SimpleNamespace(buffer=output), stderr=diagnostic)
+        # As in the ELF reader test, only a header and a zero-filled table exist.
+        header = b"\x7fELF\x02\x01\x01\x00" + bytes(8)
+        data = header + struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 4096, 64, 0, 0, 64, 56, 1, 0, 0, 0) + bytes(56)
+        runtime = SimpleNamespace(st_mode=stat.S_IFREG | 0o700, st_uid=12, st_nlink=1, st_size=len(data),
+                                  st_dev=3, st_ino=4, st_mtime_ns=5)
+        stream = io.BytesIO(data)
+        stream.fileno = lambda: 99
+        space = SimpleNamespace(f_bavail=room, f_frsize=1, f_bsize=2)
+        port = SimpleNamespace(environ={"SPV_TASK_SCRATCH": "/task"}, getuid=lambda: 12,
+                               uname=lambda: SimpleNamespace(machine="x86_64"), statvfs=Mock(return_value=space),
+                               open=Mock(return_value=99), fdopen=lambda *_: stream, fstat=lambda _: runtime,
+                               O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)
+
+        def metadata(path):
+            if path == Path("/runtime/node"):
+                return runtime
+            if path == Path("/task/journal"):
+                return SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=12, st_dev=device,
+                                       st_ino=6 if replacement and stream.closed else 5)
+            return SimpleNamespace(st_mode=stat.S_IFDIR | (mode if path == Path("/task/spending") else 0o700),
+                                   st_uid=12, st_dev=7, st_ino=2 if path == Path("/task/spending") else 1)
+
+        with (patch.dict(cli.__globals__, {"sys": system, "os": port, "subprocess": SimpleNamespace()}),
+              patch.object(Path, "lstat", metadata),
+              patch.object(Path, "iterdir", side_effect=lambda: iter([1] if occupied else []))):
+            code = cli()
+        if error:
+            self.assertEqual(code, 1)
+            self.assertEqual(output.getvalue(), b"")
+            self.assertEqual(diagnostic.getvalue(), "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage=" + error + "\n")
+            if error in ("HOST_SELECTION", "HOST_DIRECTORIES", "HOST_DEVICE"):
+                port.open.assert_not_called()
+            return
+        self.assertEqual((code, diagnostic.getvalue()), (0, ""))
+        port.open.assert_called_once_with(Path("/runtime/node"), 3)
+        port.statvfs.assert_called_once_with(Path("/task/spending"))
+        expected = dict(version=1, status="HOST_INPUTS_PREPARED", selectionSha256=digest,
+                        runtimeBinaryPin=scope["pin"](data), applicationProgramsExecuted=0,
+                        filePolicy=dict(expectedDevice="7", reservedBytes="4096", maxDatabaseBytes=65536),
+                        requiredFreeBytes="10737618944", availableBytes=str(room), nativeAcceptance="NOT_ESTABLISHED")
+        self.assertEqual(output.getvalue(), scope["canonical_line"](expected))
+
+    def test_host_preparation_reuses_the_runtime_reader_without_launch_or_path_output(self):
+        self.host_example()
+        self.host_example(machine=183, error="RUNTIME_PIN")
+
+    def test_host_preparation_requires_the_selected_task_and_explicit_budgets(self):
+        self.host_example(wrong_digest=True, error="HOST_SELECTION")
+        self.host_example(platform="darwin", error="HOST_SELECTION")
+        for change in (dict(version=True), dict(extra=True), dict(nodePath="node"), dict(nodePath="/runtime/../node"),
+                       dict(spendingRoot="/task"), dict(journalRoot="/task/spending"), dict(journalRoot="/other/journal"),
+                       dict(spendingRoot="/task//nested"), dict(reservedBytes="01"), dict(maxDatabaseBytes=65535)):
+            with self.subTest(change=change):
+                self.host_example(change=change, error="HOST_SELECTION")
+
+    def test_host_preparation_requires_empty_private_spending_and_stable_roots(self):
+        self.host_example(mode=0o755, error="HOST_DIRECTORIES")
+        self.host_example(occupied=True, error="HOST_DIRECTORIES")
+        self.host_example(device=8, error="HOST_DEVICE")
+        self.host_example(replacement=True, error="HOST_IDENTITY")
+
+    def test_host_preparation_requires_the_entire_spending_floor_and_reservation(self):
+        self.host_example(room=10737618943, error="SPENDING_CAPACITY")
+        self.host_example(room=10737618945)
+
     def test_spending_capacity_accounts_for_the_selected_reservation_and_database_limit(self):
         scope = runpy.run_path(str(HARNESS))
         project = scope["spending_required_bytes"]
