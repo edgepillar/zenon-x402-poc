@@ -25,7 +25,10 @@ CAPS = {"runProfile": 262144, "commands": 2097152, "runReplies": 2097152,
         "providerProfile": 262144, "providerJournalProfile": 8192, "providerActivation": 1024,
         "negativeProfile": 8192, "offerRefusalProfile": 8192, "observerPreparation": 262144,
         "rpcFixture": 4194304}
-PRIVATE_FIXTURE_SIZES = {"credential": (32, 32), "providerTls": (1, 131080), "rpcTls": (1, 131080)}
+TLS_LENGTHS = struct.Struct(">II")
+TLS_PART_LIMIT = 65536
+TLS_FRAME_SIZE = (TLS_LENGTHS.size + 2, TLS_LENGTHS.size + 2 * TLS_PART_LIMIT)
+PRIVATE_FIXTURE_SIZES = {"credential": (32, 32), "providerTls": TLS_FRAME_SIZE, "rpcTls": TLS_FRAME_SIZE}
 RPC_DESCRIPTOR_CAPS = {"rpcFixture": CAPS["rpcFixture"], "rpcTls": PRIVATE_FIXTURE_SIZES["rpcTls"][1]}
 FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
          "runReplies": "run-replies.jsonl", "recoveryProfile": "recovery-profile.json",
@@ -2566,8 +2569,30 @@ def prepared_fixture_bytes(profiles, receipt, pins, total_ms, observer_preparati
     return data, buyer
 
 
-def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_preparation, new_manifest=None):
-    """Stage the clean texts with either a registered manifest or a reviewed new one."""
+def _synthetic_binary_inputs(parts):
+    """Frame only caller-supplied synthetic bytes. Both peers use captureIssuedProviderTlsFrame."""
+    require(type(parts) is dict and set(parts) == set(PRIVATE_FIXTURE_SIZES))
+    credential = parts["credential"]
+    require(type(credential) is bytes and len(credential) == 32)
+    binaries = {}
+    for role in ("providerTls", "rpcTls"):
+        pair = parts[role]
+        require(type(pair) is dict and set(pair) == {"key", "cert"})
+        key, cert = pair["key"], pair["cert"]
+        require(all(type(value) is bytes and 1 <= len(value) <= TLS_PART_LIMIT for value in (key, cert)))
+        binaries[role] = TLS_LENGTHS.pack(len(key), len(cert)) + key + cert
+    binaries["credential"] = credential
+    return binaries
+
+
+def synthetic_fixture_pins(parts):
+    """Only these pins may enter the compact selection. No key generation or TLS validation."""
+    return {role: pin(raw) for role, raw in _synthetic_binary_inputs(parts).items()}
+
+
+def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_preparation,
+                         new_manifest=None, synthetic_parts=None):
+    """Stage reviewed clean inputs. Adding synthetic binaries requires a fresh manifest."""
     require(type(manifest_sha256) is str and re.fullmatch(r"[a-f0-9]{64}", manifest_sha256))
     scratch = task.scratch
     manifest_path = scratch / "manifest.private.json"
@@ -2580,13 +2605,19 @@ def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_
     pins = manifest["fixturePins"]
     require_fixture_pins(pins)
     require(manifest["version"] == MANIFEST_VERSION and SPV_FIXTURE not in pins)
+    binaries = {}
+    if synthetic_parts is not None:
+        require(new_manifest is not None)
+        binaries = _synthetic_binary_inputs(synthetic_parts)
+        require(all(pin(raw) == pins[role] for role, raw in binaries.items()))
     repo = Path(__file__).resolve().parents[1]
     require(manifest["repository"] == str(repo))
     require(canonical_line(manifest["sourcePins"]) == canonical_line(source_pin_plan(repo)))
     receipt = read_clean_receipt(prepared)
     data, buyer = prepared_fixture_bytes(profiles, receipt, pins, manifest["totalMs"], observer_preparation)
     fixture_paths(scratch, data)
-    total = sum(map(len, data.values()))
+    binary_size = sum(map(len, binaries.values()))
+    total = sum(map(len, data.values())) + binary_size
     spending = buyer["spendingFile"]
     if new_manifest is not None:
         require(str(private_store_directory(scratch).st_dev) == spending["filePolicy"]["expectedDevice"])
@@ -2595,7 +2626,7 @@ def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_
     required = spending_required_bytes(spending["filePolicy"])
     require(spending_available_bytes(spending) >= required + total)
     require(optional_lstat(scratch / "linux-cli-acceptance") is None)
-    require(all(optional_lstat(scratch / FILES[name]) is None for name in data))
+    require(all(optional_lstat(scratch / FILES[name]) is None for name in (*data, *binaries)))
 
     # Let the task manager enforce exclusive writes and quota. Preserve partial output on error.
     if new_manifest is not None:
@@ -2607,9 +2638,21 @@ def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_
     for name in data:
         require(pin(checked(scratch / FILES[name], CAPS[name], True)) == pins[name])
     read_manifest(scratch, manifest_path, manifest_sha256)
-    require(spending_available_bytes(spending) >= required)
     status = "CLEAN_TEXT_INPUTS_STAGED" if new_manifest is None else "CLEAN_CANDIDATE_STAGED"
-    return dict(version=1, status=status, manifestPin=manifest_pin, files=len(data) + int(new_manifest is not None),
+    if binaries:
+        # Keep the credential last. Never reopen binary contents during staging or file-only checks.
+        require(spending_available_bytes(spending) >= required + binary_size)
+        for role, raw in binaries.items():
+            path = scratch / FILES[role]
+            require(task.write(path.name, raw, disposable=False) == path)
+            info = checked_stat(path, PRIVATE_FIXTURE_SIZES[role][1], True)
+            require(info.st_size == len(raw) and stat.S_IMODE(info.st_mode) == 0o600
+                    and str(info.st_dev) == spending["filePolicy"]["expectedDevice"])
+        read_manifest(scratch, manifest_path, manifest_sha256)
+        status = "SYNTHETIC_CANDIDATE_STAGED"
+    require(spending_available_bytes(spending) >= required)
+    return dict(version=1, status=status, manifestPin=manifest_pin,
+                files=len(data) + len(binaries) + int(new_manifest is not None),
                 bytes=total, applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
 
 

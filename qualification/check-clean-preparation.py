@@ -87,6 +87,12 @@ def check():
                 replies=len(replies), originals=len(rows), nativeExecutions=0, G1="OPEN")
 
 
+def example_binary_parts():
+    """Deliberately invalid TLS material and an inert 32-byte stand-in. No key generation."""
+    return dict(credential=bytes(32), providerTls=dict(key=b"provider", cert=b"provider placeholder"),
+                rpcTls=dict(key=b"rpc", cert=b"rpc placeholder"))
+
+
 def example_selection(runner):
     """Use declarations for the host and private file pins. No files are staged."""
     encode, pin = runner["canonical_line"], runner["pin"]
@@ -108,7 +114,7 @@ def example_selection(runner):
                           nativeAcceptance="NOT_ESTABLISHED"))
     return dict(version=2, **source, hostSelection=host.decode(), hostReceipt=receipt.decode(),
                 sourcePinsSha256=pin(encode(runner["source_pin_plan"](ROOT)))["sha256"],
-                privatePins={name: pin(bytes(low)) for name, (low, _) in runner["PRIVATE_FIXTURE_SIZES"].items()},
+                privatePins=runner["synthetic_fixture_pins"](example_binary_parts()),
                 bootstrapMs=5000, totalMs=15000)
 
 

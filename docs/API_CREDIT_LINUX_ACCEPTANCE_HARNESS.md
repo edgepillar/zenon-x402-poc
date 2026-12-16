@@ -3012,9 +3012,75 @@ manifest pin and the planned byte count. Registration is sequential.
 Propagate failures out of the task context and preserve partial output.
 Never retry over it.
 
-The credential and both TLS inputs remain separate. Staging establishes
-neither proof validity nor native acceptance. For an already registered
-manifest use the existing three-frame path below.
+This path leaves the credential and both TLS inputs separate. For an
+already registered manifest use the existing three-frame path below.
+
+### Assemble all seventeen synthetic inputs and the manifest
+
+Use this alternative only in a fresh managed task for disposable test
+identities. Its owner supplies independently prepared synthetic bytes in
+memory. Never supply a wallet, production key or existing user credential.
+The helper cannot distinguish test material from production material. It
+does not generate keys, validate certificates or establish proof validity.
+Registered files can be retained as private evidence on failure.
+
+First derive the three pins for the compact selection. The two TLS pairs
+use the same [frame format](../src/issued-provider-operator-bootstrap.js)
+consumed by both peers. Each frame starts with the key and certificate
+lengths as two unsigned big-endian 32-bit integers, followed by the key
+then the certificate. Each part must contain 1 through 65,536 bytes.
+The credential must contain exactly 32 bytes. Use immutable Python
+`bytes` for each value.
+
+```python
+import runpy
+
+candidate = runpy.run_path(str(repo / "qualification/prepare-clean-candidate.py"))
+parts = dict(credential=synthetic_credential,
+             providerTls=dict(key=provider_key, cert=provider_certificate),
+             rpcTls=dict(key=rpc_key, cert=rpc_certificate))
+private_pins = candidate["RUNNER"]["synthetic_fixture_pins"](parts)
+```
+
+Put only `private_pins` in the `privatePins` field. Keep `parts` out of
+the selection, command line, environment, reports and logs. The owner
+controls its lifetime. No memory erasure guarantee is made. Review the
+selection, generated header including LF and manifest as above.
+
+```sh
+python3 -I -S -B qualification/prepare-clean-candidate.py \
+  --selection-sha256 "$REVIEWED_CANDIDATE_INPUT_SHA256" --synthetic-staging-plan \
+  < "$SPV_TASK_SCRATCH/candidate-selection.private.json"
+```
+
+Require exit zero, `SYNTHETIC_STAGING_PLANNED`, the three reviewed digests,
+`stagingFiles` equal to 18 and `separateFiles` equal to zero. The plan
+includes all three binary sizes in `stagingBytes`. It accepts no binary
+contents and writes no task files. Keep the spending floor and other
+reservations in addition to this logical size.
+
+For a separately authorized task the owner can then supply the same
+synthetic parts and a fresh stream of the reviewed compact selection.
+
+```python
+receipt = candidate["stage_synthetic_candidate"](
+    task, stream, parts=parts, selection_sha256=reviewed_candidate_input_sha256,
+    header_sha256=reviewed_header_sha256, manifest_sha256=reviewed_manifest_sha256,
+)
+```
+
+The owner compares all three binary digests and lengths with the reviewed
+manifest and checks every destination before writing. After the manifest
+and texts pass readback, it checks space again for the three binaries.
+It registers provider TLS, RPC TLS and the credential in that order and
+checks the resulting paths, private modes, sizes and device. Any failure
+must escape the task context. Preserve the partial set without retrying.
+
+Require `SYNTHETIC_CANDIDATE_STAGED`, 18 files, the planned byte count
+and the reviewed manifest pin. Both staging and the later file-only check
+leave on-disk binary contents unopened. The execution path still has to
+verify the actual bytes at the respective points of use. A staged set
+does not qualify a TLS connection, a credential or Linux acceptance.
 
 ### Assemble and stage the fourteen clean text files
 
@@ -3277,11 +3343,11 @@ Both variants require these seventeen `fixturePins` in the owned scratch directo
 | `providerActivation` | `provider-activation.json` | 1024 |
 | `negativeProfile` | `negative-profile.json` | 8192 |
 | `offerRefusalProfile` | `offer-refusal-profile.json` | 8192 |
-| `providerTls` | `provider-tls.bin` | 131080 |
+| `providerTls` | `provider-tls.bin` | 131080 (minimum 10) |
 | `credential` | `credential.bin` | exactly 32 |
 | `observerPreparation` | `observer-preparation.json` | 262144 |
 | `rpcFixture` | `rpc-fixture.json` | 4194304 |
-| `rpcTls` | `rpc-tls.bin` | 131080 |
+| `rpcTls` | `rpc-tls.bin` | 131080 (minimum 10) |
 
 The RPC fixture is canonical JSON without a trailing LF. Its version 1
 record binds `buyerPort`, `providerPort`, `originalTransactionHash` and
