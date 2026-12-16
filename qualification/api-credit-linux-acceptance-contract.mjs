@@ -18,6 +18,8 @@ import { captureApiCreditPurchasedGrantQuery } from '../src/api-credit-purchased
 import { captureOriginalFundingServiceHandoffRequest } from '../src/zenon/dynamic-plasma-original-funding-service-handoff-request.js';
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { captureNonDpOriginalFundingSignerPreparation } from '../src/original-funding-signer-context-custody.js';
+import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
+import { decodeB64Json } from '../src/x402-wire.js';
 
 const F = Object.freeze;
 const FUNDING_FLOORS = new WeakMap();
@@ -330,22 +332,68 @@ function fundingPrefix(bootstrap, profile, fundingCommands, fundingReplies) {
 }
 
 const COMMAND_INPUT_CAP = 262144, PAYMENT_CAP = 65536;
-const FUNDING_FIELDS = [...GRANT_FIELDS, 'requestPlan', 'prepareInput', 'commitInput', 'originalPayment'];
-const FUNDING_CAPS = [...GRANT_CAPS, REQUEST_PLAN_CAP, COMMAND_INPUT_CAP, COMMAND_INPUT_CAP, PAYMENT_CAP];
+
+function captureFundingTexts(input, extraNames = [], extraCaps = []) {
+  if (input === null || typeof input !== 'object' || types.isProxy(input)) fail();
+  const commands = Object.hasOwn(input, 'fundingPlan') ? ['fundingPlan'] : ['prepareInput', 'commitInput'];
+  return captureTexts(input,
+    [...GRANT_FIELDS, 'requestPlan', ...commands, 'originalPayment', ...extraNames],
+    [...GRANT_CAPS, REQUEST_PLAN_CAP, ...commands.map(() => COMMAND_INPUT_CAP), PAYMENT_CAP, ...extraCaps]);
+}
+
+// Reuse the selected challenge and original payment. The owner still supplies
+// the original request, independent commit pins and existing lookup proof.
+function plannedFundingInputs(text, buyer, originalFunding, payment) {
+  const plan = json(text, COMMAND_INPUT_CAP);
+  shape(plan, ['version', 'originalRequest', 'compiledSporkIds', 'policy', 'runtimeContextDigest',
+    'expectedPins', 'query', 'transport']);
+  if (plan.version !== 1) fail();
+  shape(plan.query, ['requestId', 'proof']);
+  shape(plan.transport, ['handshakeDeadlineMs', 'requestDeadlineMs', 'closeGraceMs']);
+  same(plan.expectedPins, payment.expectedPins);
+  const { paymentRequiredHeader, configuration, publicCaPem } = buyer;
+  const paymentRequired = decodeB64Json(paymentRequiredHeader, { maxDecodedBytes: 4096, maxEncodedBytes: 5464 });
+  if (!Array.isArray(paymentRequired.accepts) || paymentRequired.accepts.length !== 1) fail();
+  const readInput = {
+    observedUserSendReadVersion: 3, phase: 'UNSIGNED', paymentRequired, accepted: paymentRequired.accepts[0],
+    payerAddress: configuration.fundingOptions.expectedAddress, compiledSporkIds: plan.compiledSporkIds,
+    policy: plan.policy, runtimeContextDigest: plan.runtimeContextDigest,
+  };
+  const prepare = {
+    originalRequest: plan.originalRequest, plannerContext: { plannerContextVersion: 7, readInput },
+    challenge: { status: 'PAYMENT_REQUIRED', resourceUrl: configuration.storeOptions.resourceUrl,
+      paymentRequiredHeader, paymentRequired },
+  };
+  const identity = json(originalFunding, GRANT_CAPS[2]);
+  const { request } = captureServiceCreditOriginalFundingGrantQuery({
+    queryVersion: 1, requestId: plan.query.requestId, originalFunding: identity,
+  });
+  const originalGrantQueryProfile = canonicalJson({
+    originalGrantQueryVersion: 1, originalFunding: identity, originalPayment: payment,
+    query: { ...plan.query, expectedQueryDigest: request.canonicalBodyDigest },
+    transport: { ...plan.transport, caBase64: Buffer.from(publicCaPem, 'ascii').toString('base64') },
+  });
+  return { prepareInput: canonicalJson(prepare), commitInput: canonicalJson({
+    expectedPins: plan.expectedPins, originalGrantQueryProfile,
+  }) };
+}
 
 // Assemble a candidate for the channel planner. Keep the independently
 // selected commit pins separate from the checkpoint's candidate pins.
 export function buildLinuxFundingFrameSelection(input) {
   if (arguments.length !== 1) fail();
-  const { prepareInput, commitInput, originalPayment, ...selection } = captureTexts(input, FUNDING_FIELDS, FUNDING_CAPS);
+  const { prepareInput, commitInput, fundingPlan, originalPayment, ...selection } = captureFundingTexts(input);
   try {
-    const { paymentRequiredHeader } = json(selection.runProfile, CAPS[0]);
+    const buyer = json(selection.runProfile, CAPS[0]);
+    const { paymentRequiredHeader } = buyer;
     const { selectedGrantId } = json(selection.requestPlan, REQUEST_PLAN_CAP);
-    const prepare = json(prepareInput, COMMAND_INPUT_CAP);
-    const commit = json(commitInput, COMMAND_INPUT_CAP);
     const payment = json(originalPayment, PAYMENT_CAP);
-    shape(commit, ['expectedPins', 'originalGrantQueryProfile']);
     shape(payment, ['resourceUrl', 'serializedCheckpoint', 'expectedPins']);
+    const fields = fundingPlan === undefined ? { prepareInput, commitInput }
+      : plannedFundingInputs(fundingPlan, buyer, selection.originalFunding, payment);
+    const prepare = json(fields.prepareInput, COMMAND_INPUT_CAP);
+    const commit = json(fields.commitInput, COMMAND_INPUT_CAP);
+    shape(commit, ['expectedPins', 'originalGrantQueryProfile']);
     const transactionHash = payment.expectedPins.binding.paymentHash;
     const inputs = [prepare, commit, { expectedPins: commit.expectedPins },
       { originalPayment: payment, selectedGrantId, paymentRequiredHeader }];
@@ -372,9 +420,8 @@ export function buildLinuxFundingFrameSelection(input) {
 export function captureLinuxBundleInputs(input) {
   if (arguments.length !== 1) fail();
   const maxHeaders = 100 * (1024 + 3) + 1;
-  const { profilePlan, serviceAuthorizations, rpcCycle, ...funding } = captureTexts(input,
-    [...FUNDING_FIELDS, 'rpcCycle', 'serviceAuthorizations', 'profilePlan'],
-    [...FUNDING_CAPS, 4 * 1024 * 1024, maxHeaders, 8192]);
+  const { profilePlan, serviceAuthorizations, rpcCycle, ...funding } = captureFundingTexts(input,
+    ['rpcCycle', 'serviceAuthorizations', 'profilePlan'], [4 * 1024 * 1024, maxHeaders, 8192]);
   const options = json(profilePlan, 8192);
   shape(options, ['version', 'recoveryDeadlineMs', 'expectedCostUnits', 'maximumUnresolvedAgeDays',
     'journalOperationBudgetMs', 'observerRecordKey', 'foreignGrantId', 'changedRequestId',
