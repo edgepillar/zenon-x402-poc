@@ -27,12 +27,16 @@ import { captureApiCreditOfferRefusalAcceptanceSelection as capture,apiCreditOff
 
 const F=Object.freeze,checks=[];let saved=null;
 function check(id,fn){checks.push(F({id,fn}));}
-async function fixture(){
- if(saved===null){
-  const input=(await createApiCreditLinuxProviderDataFixture()).input,run=JSON.parse(input.runProfile),request=JSON.parse(JSON.parse(input.commands.split('\n')[4]).input.originalRequestJson);
+function loopbackBuyer(input) {
+  const run = JSON.parse(input.runProfile);
   run.operatorBootstrapVersion=3;run.productProfileVersion=3;run.loopbackRead={profile:'LOOPBACK_QUALIFICATION_V1',port:4444};
   const endpoint=path=>({route:{hostname:'localhost',ipv4Address:'127.0.0.1',path},timeoutMs:200,closeGraceMs:100});
   run.configuration.fundingOptions.readSessionOptions={endpoints:[endpoint('/rpc/first'),endpoint('/rpc/second')],accountEndpoint:endpoint('/rpc/account')};
+  return run;
+}
+async function fixture(){
+ if(saved===null){
+  const input=(await createApiCreditLinuxProviderDataFixture()).input,run=loopbackBuyer(input),request=JSON.parse(JSON.parse(input.commands.split('\n')[4]).input.originalRequestJson);
   saved={...input,runProfile:canonicalJson(run),negativeProfile:canonicalJson({negativeAcceptanceVersion:1,foreignGrantId:'acceptance.foreign',changedRequestId:'acceptance.tampered',changedMaxCostUnits:request.maxCostUnits+1}),
    offerRefusalProfile:canonicalJson({offerRefusalVersion:1,offerVersion:JSON.parse(run.purchaseExpectationJson).offer.offerVersion+1})};
  }
@@ -411,13 +415,7 @@ export async function cleanFixtureInputs(compact) {
  const frames = buyer.fundingCommands.trimEnd().split('\n').map(JSON.parse);
  frames[3].input.selectedGrantId = CLEAN_GRANT;
  selection.fundingCommands = frames.map(frame => canonicalJson(frame) + '\n').join('');
- const originals = JSON.parse(buyer.serviceOriginals);
- for (const original of originals) {
-  const proof = JSON.parse(Buffer.from(original.authorizationHeader.slice('ServiceCredit '.length), 'base64url'));
-  proof.grantId = CLEAN_GRANT;
-  original.authorizationHeader = 'ServiceCredit ' + Buffer.from(JSON.stringify(proof)).toString('base64url');
-  original.originalRequestJson = JSON.stringify({ ...JSON.parse(original.originalRequestJson), grantId: CLEAN_GRANT });
- }
+ const originals = exampleOriginals(buyer.serviceOriginals, CLEAN_GRANT);
  selection.serviceOriginals = canonicalJson(originals);
  edit(selection, 'recoveryProfile', recovery => {
   recovery.selection = frames[3].input;
@@ -427,6 +425,17 @@ export async function cleanFixtureInputs(compact) {
  });
  selection.recoveryReply = canonicalJson({ ...JSON.parse(buyer.recoveryReply), grantId: CLEAN_GRANT }) + '\n';
  return selection;
+}
+
+function exampleOriginals(serviceOriginals, grantId) {
+ const originals = JSON.parse(serviceOriginals);
+ for (const original of originals) {
+  const proof = JSON.parse(Buffer.from(original.authorizationHeader.slice('ServiceCredit '.length), 'base64url'));
+  proof.grantId = grantId;
+  original.authorizationHeader = 'ServiceCredit ' + Buffer.from(JSON.stringify(proof)).toString('base64url');
+  original.originalRequestJson = JSON.stringify({ ...JSON.parse(original.originalRequestJson), grantId });
+ }
+ return originals;
 }
 
 function expectedHistoryPin({ recoveryProfile, serviceOriginals }) {
@@ -530,13 +539,41 @@ check('linux-funding-frames-check-buyer-and-provider-limits-before-returning-byt
 export async function cleanBundleFixture() {
  const { input, clean } = await fundingFrameFixture();
  const headers = JSON.parse(clean.serviceOriginals).map(row => row.authorizationHeader);
- const profilePlan = canonicalJson({
+ const profilePlan = canonicalJson({ ...exampleProfilePlan(), observerRecordKey: 'sha256:' + 'b'.repeat(64) });
+ return { input: { ...input, serviceAuthorizations: canonicalJson(headers), profilePlan, rpcCycle: clean.rpcCycle }, clean };
+}
+
+function exampleProfilePlan() {
+ return {
   version: 1, recoveryDeadlineMs: 500, expectedCostUnits: 1, maximumUnresolvedAgeDays: 1,
-  journalOperationBudgetMs: 1000, observerRecordKey: 'sha256:' + 'b'.repeat(64),
+  journalOperationBudgetMs: 1000,
   foreignGrantId: 'acceptance.foreign', changedRequestId: 'acceptance.tampered',
   changedMaxCostUnits: 2, refusedOfferVersion: 2,
- });
- return { input: { ...input, serviceAuthorizations: canonicalJson(headers), profilePlan, rpcCycle: clean.rpcCycle }, clean };
+ };
+}
+
+// Use the same synthetic original for the proof-shaped DATA, the RPC poll
+// and the two observer replies. The candidate must derive the record key.
+export async function observedBundleExample({ input, observerInput }) {
+ const buyer = loopbackBuyer(input);
+ const { fundingCommands, serviceOriginals } = buyerTranscriptSelection(input);
+ const [prepare, commit, , handoff] = fundingCommands.trimEnd().split('\n').map(JSON.parse);
+ const { originalFunding } = JSON.parse(commit.input.originalGrantQueryProfile);
+ const rpc = JSON.parse(rpcObservationsExample(canonicalJson(buyerReadTranscript(input, 1))));
+ const { accountBlock } = JSON.parse(JSON.parse(observerInput.replies).at(-1));
+ assert.equal(rpc.originalTransactionHash, accountBlock.hash);
+ rpc.provider.polls[0].confirmationDetail = accountBlock.confirmationDetail;
+ const { momentumHeight, momentumHash } = accountBlock.confirmationDetail;
+ const base = { runProfile: canonicalJson(buyer), providerProfile: input.providerProfile,
+  originalFunding: canonicalJson(originalFunding) };
+ const { predictedGrantId } = await planLinuxCleanGrant({ ...base,
+  inclusion: canonicalJson({ transactionHash: accountBlock.hash, momentumHeight, momentumHash }) });
+ const headers = exampleOriginals(serviceOriginals, predictedGrantId).map(row => row.authorizationHeader);
+ const requestPlan = requestPlanFor(serviceOriginals, predictedGrantId);
+ return { observerInput, bundleInput: { ...base, prepareInput: canonicalJson(prepare.input),
+  commitInput: canonicalJson(commit.input), originalPayment: canonicalJson(handoff.input.originalPayment),
+  rpcCycle: canonicalJson(rpc), requestPlan: canonicalJson(requestPlan), serviceAuthorizations: canonicalJson(headers),
+  profilePlan: canonicalJson(exampleProfilePlan()) } };
 }
 
 check('linux-clean-bundle-reproduces-ten-profiles-and-the-complete-v2-receipt', async () => {
@@ -612,12 +649,12 @@ check('linux-clean-bundle-never-adopts-supplied-derived-texts', async () => {
  assert.equal(profiles.recoveryProfile, clean.recoveryProfile);
 });
 
-function requestPlanFor(serviceOriginals) {
+function requestPlanFor(serviceOriginals, selectedGrantId = CLEAN_GRANT) {
  const originals = JSON.parse(serviceOriginals).map(({ originalRequestJson }) => {
   const { requestId, maxCostUnits } = JSON.parse(originalRequestJson);
   return { requestId, maxCostUnits };
  });
- return { selectedGrantId: CLEAN_GRANT, originals };
+ return { selectedGrantId, originals };
 }
 
 async function checkRequestPlan(initial, serviceOriginals, built) {

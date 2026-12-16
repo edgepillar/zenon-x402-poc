@@ -71,6 +71,11 @@ class CleanPreparation(unittest.TestCase):
         cls.line = encode(cls.selection)
         cls.frames = cls.line + cls.prepared + cls.observer
         cls.manifest = BUILDER["build_manifest"](io.BytesIO(cls.frames), pin(cls.line)["sha256"], RUNNER)
+        example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+        cls.recorded = example["example_selection"](RUNNER)
+        source = dict(cls.recorded["observerInput"], providerProfile=cls.recorded["bundleInput"]["providerProfile"])
+        cls.report = json.loads(example["node_line"]((RUNNER["PREFLIGHT"], "--prepare-observer-fixture"),
+                                                      encode(source), RUNNER["PREFLIGHT_INPUT_CAP"]))
 
     def setUp(self):
         self.task = SimpleNamespace(scratch=Path("/synthetic"), write=Mock(side_effect=self.write))
@@ -276,6 +281,89 @@ class CleanPreparation(unittest.TestCase):
         producer.assert_called_once()
         sent = json.loads(producer.call_args.args[1])
         self.assertEqual(json.loads(sent["runProfile"])["spendingFile"]["filePolicy"], host["filePolicy"])
+        self.task.write.assert_not_called()
+
+    def test_recorded_replies_match_independent_selection_and_all_fourteen_staged_files(self):
+        # Construct version 1 explicitly from the separate observer CLI output.
+        manual = dict(self.recorded, version=1, observerPreparation=self.report["observerPreparation"])
+        del manual["observerInput"]
+        bundle = manual["bundleInput"]
+        plan = dict(json.loads(bundle["profilePlan"]), observerRecordKey=self.report["observerRecordKey"])
+        manual["bundleInput"] = dict(bundle, inclusion=self.report["inclusion"], profilePlan=encode(plan)[:-1].decode())
+        raw = encode(manual)
+        expected = CANDIDATE["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"])
+        raw = encode(self.recorded)
+        self.manifest, self.frames = CANDIDATE["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"])
+        self.assertEqual((self.manifest, self.frames), expected)
+        self.line, self.digest = self.frames.splitlines(keepends=True)[0], pin(self.manifest)["sha256"]
+        self.assertEqual(self.stage()["files"], 14)
+        retained = self.files[RUNNER["FILES"]["observerPreparation"]]
+        self.assertEqual(pin(retained), self.report["observerPreparationPin"])
+        self.assertEqual([item["reply"] for item in json.loads(retained)["observations"]],
+                         json.loads(self.recorded["observerInput"]["replies"]))
+        self.assertEqual(RUNNER["read_fixture_attestation"](retained)["observerRevision"], 5)
+        self.ports["binary_pin"].assert_not_called()
+        self.ports["bounded_stage"].assert_not_called()
+
+    def test_recorded_replies_require_one_source_and_no_manual_overrides(self):
+        selected = self.recorded
+        inputs, source = selected["bundleInput"], selected["observerInput"]
+        for change in (dict(version=1), dict(version=2.0), dict(observerPreparation=self.report["observerPreparation"])):
+            self.candidate_cli(encode({**selected, **change}))
+        self.candidate_cli(encode(dict(selected, sourcePinsSha256="0" * 64)), stage="SOURCE_PLAN")
+        self.candidate_cli(encode(dict(selected, bundleInput=dict(inputs, inclusion=self.report["inclusion"]))),
+                           stage="HOST_INPUTS")
+        plan = dict(json.loads(inputs["profilePlan"]), observerRecordKey=self.report["observerRecordKey"])
+        for text in (encode(plan)[:-1].decode(), inputs["profilePlan"] + " "):
+            self.candidate_cli(encode(dict(selected, bundleInput=dict(inputs, profilePlan=text))), stage="OBSERVER_REPLIES")
+        for replacement in (dict(source, providerProfile=inputs["providerProfile"]), dict(source, replies=[]),
+                            dict(source, replies="x" * (CANDIDATE["OBSERVER_LIMIT"] + 1))):
+            self.candidate_cli(encode(dict(selected, observerInput=replacement)), stage="OBSERVER_REPLIES")
+
+    def test_recorded_replies_require_the_exact_observer_receipt(self):
+        source, inputs = self.recorded["observerInput"], self.recorded["bundleInput"]
+        observer = json.loads(self.report["observerPreparation"])
+        observer["observations"].reverse()
+        # Preserve a valid revision sequence while replacing both raw replies.
+        for row, revision in zip(observer["observations"], (0, 3)):
+            row["expectedRevision"] = revision
+        swapped = encode(observer)
+        for change in (dict(status="UNKNOWN"), dict(nativeExecutions=False), dict(attestationVerification="PASS"),
+                       dict(inclusion="{}"), dict(observerRecordKey="sha256:" + "0" * 64),
+                       dict(observerPreparationPin=pin(self.observer)),
+                       dict(observerPreparation=swapped.decode(), observerPreparationPin=pin(swapped))):
+            producer = Mock(return_value=encode({**self.report, **change}))
+            operation = CANDIDATE["prepare_observer"]
+            with patch.dict(operation.__globals__, node_line=producer), self.assertRaises(ValueError):
+                operation(inputs, source)
+            producer.assert_called_once()
+
+    def test_recorded_replies_stop_before_bundle_on_inconsistent_original_or_page_order(self):
+        source, inputs = self.recorded["observerInput"], self.recorded["bundleInput"]
+        reversed_rows = encode(json.loads(source["replies"])[::-1])[:-1].decode()
+        original = dict(json.loads(inputs["originalFunding"]), transactionId="zenontx:" + "0" * 64)
+        for change in (dict(observerInput=dict(source, replies=reversed_rows)),
+                       dict(bundleInput=dict(inputs, originalFunding=encode(original)[:-1].decode()))):
+            payload = encode({**self.recorded, **change})
+            operation = CANDIDATE["prepare_candidate"]
+            producer = Mock(wraps=CANDIDATE["node_line"])
+            stages = []
+            with patch.dict(operation.__globals__, node_line=producer), self.assertRaises(ValueError):
+                operation(io.BytesIO(payload), pin(payload)["sha256"], stages.append)
+            self.assertEqual(stages[-1], "OBSERVER_REPLIES")
+            producer.assert_called_once()
+            self.assertEqual(producer.call_args.args[0], (RUNNER["PREFLIGHT"], "--prepare-observer-fixture"))
+        self.task.write.assert_not_called()
+
+    def test_recorded_candidate_requires_the_same_rpc_inclusion(self):
+        inputs = self.recorded["bundleInput"]
+        cycle = json.loads(inputs["rpcCycle"])
+        cycle["provider"]["polls"][0]["confirmationDetail"]["momentumHeight"] += 1
+        payload = encode(dict(self.recorded, bundleInput=dict(inputs, rpcCycle=encode(cycle)[:-1].decode())))
+        stages = []
+        with self.assertRaises(ValueError):
+            CANDIDATE["prepare_candidate"](io.BytesIO(payload), pin(payload)["sha256"], stages.append)
+        self.assertEqual(stages[-2:], ["OBSERVER_REPLIES", "BUNDLE"])
         self.task.write.assert_not_called()
 
     def test_bundle_input_has_one_format_and_no_fallback(self):

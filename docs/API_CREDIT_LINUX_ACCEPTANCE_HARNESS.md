@@ -2899,21 +2899,39 @@ It emits the same ordinary version-11 manifest as the three-frame builder.
 Use it before staging. Keep the input, output and intermediate frames private.
 
 Use Python 3.10 or later and an independently selected Node 24 on `PATH`.
-The command uses one local Node DATA process with the same restrictions as
-the offline example. It never executes the target path supplied in the
-selection. It does not measure the machine again or read installed packages,
-credential bytes or TLS files.
+The command runs the local Node DATA producers sequentially with the same
+restrictions as the offline example. It never executes the target path
+supplied in the selection. It does not measure the machine again or read
+installed packages, credential bytes or TLS files.
 
-Supply one UTF-8 JSON object of at most 16 MiB. Review the exact bytes
-including any final newline and supply their SHA-256 separately.
+Try the complete preparation in memory first.
+
+```sh
+python3 -I -S -B qualification/check-clean-preparation.py --candidate
+```
+
+The example uses the same original purchase for two observer replies,
+the RPC transcript and 100 service requests. One Node process builds
+the synthetic inputs. The observer and bundle producers each run once.
+The Python reader checks the fourteen texts, exact replay and recovery
+history against the manifest and reports `CLEAN_CANDIDATE_DATA_MATCHED`
+with counts and observer revisions. It emits no staging bytes or paths.
+The host is simulated. The three binary pins are placeholders and the
+proofs are invalid by design. This example cannot qualify a native run.
+
+For a private candidate, supply one UTF-8 JSON object of at most 16 MiB.
+Review the exact bytes including any final newline and supply their
+SHA-256 separately. Use version 1 for a prepared observer line and
+version 2 for retained replies.
 
 | Field | Value |
 | --- | --- |
-| `version` | Integer 1 |
+| `version` | Integer 1 or 2 |
 | `hostSelection` | Exact original JSON text passed to `--prepare-host-inputs`, preserving the original line ending |
 | `hostReceipt` | Complete `HOST_INPUTS_PREPARED` line including LF |
-| `bundleInput` | The eleven-string [bundle object](#build-the-clean-files-from-two-base-profiles) with only `spendingFile.filePolicy` omitted from the canonical `runProfile` text |
-| `observerPreparation` | Independently reviewed canonical version-2 observer line including LF |
+| `bundleInput` | The [bundle object](#build-the-clean-files-from-two-base-profiles) with `spendingFile.filePolicy` omitted from the canonical `runProfile` text. Version 2 also omits `inclusion` and `profilePlan.observerRecordKey` |
+| `observerPreparation` | Version 1 only. Independently reviewed canonical version-2 observer line including LF |
+| `observerInput` | Version 2 only. Object containing exactly the three [observer strings](#prepare-the-observer-from-retained-replies) `replies`, `request` and `envelope` |
 | `privatePins` | Only the three independent `credential`, `providerTls` and `rpcTls` byte counts and SHA-256 digests |
 | `sourcePinsSha256` | Digest of the reviewed ordinary `--source-pin-plan` output including LF |
 | `bootstrapMs`, `totalMs` | The two reviewed integer time budgets for the ordinary manifest |
@@ -2923,6 +2941,15 @@ python3 -I -S -B qualification/prepare-clean-candidate.py \
   --selection-sha256 "$REVIEWED_CANDIDATE_INPUT_SHA256" \
   < "$SPV_TASK_SCRATCH/candidate-selection.private.json"
 ```
+
+Version 1 runs only the bundle producer. Version 2 first replays the raw
+replies with the same `bundleInput.providerProfile`. The command compares
+the request, envelope and ordered raw replies with the retained line,
+checks its digest, then derives the inclusion and observer record key.
+The transaction must match `originalFunding`. Supplying either derived
+field is an error even if its value matches. A failed replay stops before
+bundle preparation with `OBSERVER_REPLIES`. There is no fallback to a
+prebuilt line.
 
 The two base profiles must select the spending and journal roots from the
 host selection. A second spending policy is refused. The command checks
