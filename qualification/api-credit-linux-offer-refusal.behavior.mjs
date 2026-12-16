@@ -13,7 +13,8 @@ import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operato
 import { buyerTranscriptSelection } from './api-credit-linux-acceptance.behavior.mjs';
 import { buildApiCreditLinuxBuyerTranscript, projectLinuxBuyerServiceBytes } from './api-credit-linux-acceptance-contract.mjs';
 import { prepareLinuxHandoffRefusal, linuxCleanPurchaseWindowFits, planLinuxCleanGrant, planLinuxCleanRequests,
-  planLinuxCleanChannel, prepareLinuxCleanFixtures, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
+  planLinuxCleanChannel, prepareLinuxCleanFixtures, prepareLinuxFundingFrames,
+  prepareLinuxCleanBundle, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
 import { readApiCreditOperatorByteFloors, decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
@@ -345,6 +346,160 @@ check('linux-clean-history-binds-all-100-originals-in-reader-order', async () =>
  const { summary } = capture({ ...profiles, commands: changed.commands, runReplies: changed.runReplies });
  assert.deepEqual(summary.recordedHistoryInputPin, changed.recordedHistoryInputPin);
  assert.equal(JSON.stringify(summary).includes('ServiceCredit '), false);
+});
+
+async function fundingFrameFixture() {
+ const { compact } = await rpcPreparationFixture();
+ const clean = await cleanFixtureInputs(compact);
+ const { runProfile, providerProfile, inclusion, serviceOriginals, fundingCommands, fundingReplies } = clean;
+ const [prepare, commit, , handoff] = fundingCommands.trimEnd().split('\n').map(JSON.parse);
+ const originalFunding = canonicalJson(JSON.parse(commit.input.originalGrantQueryProfile).originalFunding);
+ const requestPlan = canonicalJson(requestPlanFor(serviceOriginals));
+ const selection = { runProfile, providerProfile, originalFunding, inclusion, requestPlan };
+ const input = { ...selection, prepareInput: canonicalJson(prepare.input), commitInput: canonicalJson(commit.input),
+  originalPayment: canonicalJson(handoff.input.originalPayment) };
+ return { input, selection, fundingCommands, fundingReplies, clean };
+}
+
+check('linux-funding-frames-match-all-four-reviewed-exchanges-and-channel-totals', async () => {
+ const { input, selection, fundingCommands, fundingReplies } = await fundingFrameFixture();
+ const before = { ...input };
+ const projection = await planLinuxCleanChannel({ ...selection, fundingCommands, fundingReplies });
+ const prepared = await prepareLinuxFundingFrames(input);
+ assert.deepEqual(prepared, { ...projection, expectationsOnly: true, fundingCommands, fundingReplies });
+ assert.equal(prepared.originalRequests.length, 100);
+ assert.equal(prepared.authority, 'NONE');
+ assert.equal(prepared.grantActivation, 'NOT_ESTABLISHED');
+ assert.deepEqual(input, before);
+});
+
+check('linux-funding-frames-preserve-independent-pins-request-and-inclusion', async () => {
+ const { input, fundingReplies } = await fundingFrameFixture();
+ for (const [field, change] of [
+  ['originalPayment', payment => { payment.expectedPins.binding.paymentHash = '0'.repeat(64); }],
+  ['commitInput', commit => { commit.expectedPins.binding.paymentHash = '0'.repeat(64); }],
+  ['commitInput', commit => { delete commit.originalGrantQueryProfile; }],
+  ['prepareInput', prepare => { prepare.originalRequest.requestId += 'X'; }],
+  ['inclusion', position => { position.transactionHash = '0'.repeat(64); }],
+  ['requestPlan', plan => { plan.selectedGrantId = 'grant_' + '0'.repeat(64); }],
+  ['requestPlan', plan => { plan.originals.pop(); }],
+ ]) {
+  const changed = { ...input };
+  edit(changed, field, change);
+  await assert.rejects(prepareLinuxFundingFrames(changed));
+ }
+ await assert.rejects(prepareLinuxFundingFrames({ ...input, fundingReplies }));
+ await assert.rejects(prepareLinuxFundingFrames({ ...input, credential: 'unused' }));
+ await assert.rejects(prepareLinuxFundingFrames({ ...input, originalPayment: input.originalPayment + ' ' }));
+ await assert.rejects(prepareLinuxFundingFrames(input, {}));
+});
+
+check('linux-funding-frames-check-buyer-and-provider-limits-before-returning-bytes', async () => {
+ const { input } = await fundingFrameFixture();
+ const { buyerChannelBytes: sizes } = await prepareLinuxFundingFrames(input);
+ const withLimits = overrides => {
+  const selected = { ...input };
+  edit(selected, 'runProfile', buyer => {
+   buyer.limits = { maxCommands: 106, maxLineBytes: sizes.longestLine,
+    maxInputBytes: sizes.input, maxOutputBytes: sizes.output, ...overrides };
+  });
+  return selected;
+ };
+ assert.deepEqual((await prepareLinuxFundingFrames(withLimits({}))).buyerChannelBytes, sizes);
+ for (const change of [{ maxInputBytes: sizes.input - 1 }, { maxOutputBytes: sizes.output - 1 }]) {
+  await assert.rejects(prepareLinuxFundingFrames(withLimits(change)), /FIXTURE_BUYER_CHANNEL_CAPACITY/u);
+ }
+ await assert.rejects(prepareLinuxFundingFrames(withLimits({ maxLineBytes: sizes.longestLine - 1 })));
+ const short = { ...input };
+ edit(short, 'providerProfile', provider => { provider.transport.limits.maxHeaderBytes = 2174; });
+ await assert.rejects(prepareLinuxFundingFrames(short), { stage: 'PROVIDER_WIRE_LIMITS' });
+});
+
+// Keep the ten independent profiles in the old example as the comparison.
+// Only the two base profiles and the explicit choices below reach the builder.
+export async function cleanBundleFixture() {
+ const { input, clean } = await fundingFrameFixture();
+ const headers = JSON.parse(clean.serviceOriginals).map(row => row.authorizationHeader);
+ const profilePlan = canonicalJson({
+  version: 1, recoveryDeadlineMs: 500, expectedCostUnits: 1, maximumUnresolvedAgeDays: 1,
+  journalOperationBudgetMs: 1000, observerRecordKey: 'sha256:' + 'b'.repeat(64),
+  foreignGrantId: 'acceptance.foreign', changedRequestId: 'acceptance.tampered',
+  changedMaxCostUnits: 2, refusedOfferVersion: 2,
+ });
+ return { input: { ...input, serviceAuthorizations: canonicalJson(headers), profilePlan, rpcCycle: clean.rpcCycle }, clean };
+}
+
+check('linux-clean-bundle-reproduces-ten-profiles-and-the-complete-v2-receipt', async () => {
+ const { input, clean } = await cleanBundleFixture();
+ const { fundingCommands, fundingReplies, serviceOriginals, inclusion, rpcCycle, ...profiles } = clean;
+ const expected = await prepareLinuxCleanFixtures(clean);
+ const actual = await prepareLinuxCleanBundle(input);
+ assert.deepEqual(actual.profiles, profiles);
+ assert.equal(actual.prepared, JSON.stringify({ version: 2, status: 'CLEAN_FIXTURES_PREPARED',
+  nativeExecutions: 0, ...expected }) + '\n');
+});
+
+check('linux-clean-bundle-binds-declared-budgets-storage-and-observer', async () => {
+ const { input } = await cleanBundleFixture();
+ edit(input, 'profilePlan', plan => Object.assign(plan, {
+  recoveryDeadlineMs: 750, journalOperationBudgetMs: 700, maximumUnresolvedAgeDays: 2,
+  observerRecordKey: 'sha256:' + 'c'.repeat(64), changedMaxCostUnits: 3, refusedOfferVersion: 4,
+ }));
+ edit(input, 'runProfile', run => { run.spendingFile.filePolicy.expectedDevice = '321'; });
+ const { profiles } = await prepareLinuxCleanBundle(input);
+ const signer = JSON.parse(profiles.signerProfile);
+ assert.equal(signer.uncertaintyAgeLimits.maximumUnresolvedAgeDays, 2);
+ assert.equal(signer.spendingFile.filePolicy.expectedDevice, '321');
+ assert.equal(signer.spendingFile.storageProfile.mode, 'OPEN_EXISTING');
+ const journal = JSON.parse(profiles.providerJournalProfile);
+ assert.equal(journal.expectedDevice, '321');
+ assert.equal(journal.operationBudgetMs, 700);
+ assert.equal(JSON.parse(profiles.recoveryProfile).payerOptions.deadlineMs, 750);
+ assert.equal(JSON.parse(profiles.providerActivation).argument.recordKey, 'sha256:' + 'c'.repeat(64));
+ assert.equal(JSON.parse(profiles.negativeProfile).changedMaxCostUnits, 3);
+ assert.equal(JSON.parse(profiles.offerRefusalProfile).offerVersion, 4);
+});
+
+check('linux-clean-bundle-requires-one-plan-and-100-ordered-headers', async () => {
+ const { input } = await cleanBundleFixture();
+ for (const [field, change] of [
+  ['serviceAuthorizations', headers => headers.pop()],
+  ['serviceAuthorizations', headers => headers.push(headers[0])],
+  ['serviceAuthorizations', headers => headers.reverse()],
+  ['serviceAuthorizations', headers => { headers[99] = headers[98]; }],
+  ['serviceAuthorizations', headers => { headers[42] = 'x'.repeat(1025); }],
+  ['profilePlan', p => { p.expectedCostUnits = 2; }],
+  ['profilePlan', p => { p.recoveryDeadlineMs = 0; }],
+  ['profilePlan', p => { p.observerRecordKey = 'invalid'; }],
+  ['profilePlan', p => { p.refusedOfferVersion = 1; }],
+  ['profilePlan', p => { p.changedRequestId = 'request.1'; }],
+  ['profilePlan', p => { delete p.maximumUnresolvedAgeDays; }],
+  ['profilePlan', p => { p.extra = 'unexpected'; }],
+  ['requestPlan', p => { p.originals[99].maxCostUnits++; }],
+  ['inclusion', p => { p.transactionHash = '0'.repeat(64); }],
+ ]) {
+  const changed = { ...input };
+  edit(changed, field, change);
+  await assert.rejects(prepareLinuxCleanBundle(changed), field);
+ }
+});
+
+check('linux-clean-bundle-never-adopts-supplied-derived-texts', async () => {
+ const { input, clean } = await cleanBundleFixture();
+ for (const name of ['commands', 'fundingCommands', 'fundingReplies', 'prepared', 'ledgerProfile',
+  'recoveryProfile', 'signerProfile', 'providerActivation', 'rpcFixture', 'serviceOriginals']) {
+  await assert.rejects(prepareLinuxCleanBundle({ ...input, [name]: clean[name] ?? 'unused' }));
+ }
+ let read = false;
+ const accessor = Object.defineProperty({ ...input }, 'profilePlan', { get() { read = true; } });
+ await assert.rejects(prepareLinuxCleanBundle(accessor));
+ await assert.rejects(prepareLinuxCleanBundle(input, {}));
+ assert.equal(read, false);
+ const pending = prepareLinuxCleanBundle(input);
+ input.profilePlan = '{}';
+ input.serviceAuthorizations = '[]';
+ const { profiles } = await pending;
+ assert.equal(profiles.recoveryProfile, clean.recoveryProfile);
 });
 
 function requestPlanFor(serviceOriginals) {

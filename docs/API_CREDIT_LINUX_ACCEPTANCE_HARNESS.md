@@ -2330,6 +2330,35 @@ The complete transcript still checks the funding
 frames and actual proof headers. This step accepts no proofs or credentials.
 It cannot issue a grant, authorize service or measure physical storage.
 
+### Generate the four funding exchanges from the request plan
+
+The eight-field selection keeps the buyer's independent commit pins and
+the original payment separate. Start with the five canonical JSON strings
+from `--plan-clean-requests` and add three more strings.
+
+| Field | Selected contents |
+| --- | --- |
+| `runProfile`, `providerProfile` | Original buyer and provider profiles |
+| `originalFunding`, `inclusion`, `requestPlan` | Original funding identity, independent inclusion and 100 ordered request IDs and ceilings for the selected grant |
+| `prepareInput` | Complete input to the first command |
+| `commitInput` | Independently reviewed `expectedPins` and the exact `originalGrantQueryProfile` string |
+| `originalPayment` | Selected `resourceUrl`, `serializedCheckpoint` and `expectedPins` |
+
+Use a canonical JSON object with only those strings. Keep the input and
+all output in the private task. Require exit zero and a complete result.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src --allow-fs-read=qualification \
+  qualification/api-credit-linux-acceptance-preflight.mjs --prepare-funding-frames \
+  < "$REVIEWED_FUNDING_INPUT"
+```
+
+The `FUNDING_FRAMES_PREPARED` result includes the full channel projection
+and four LF-terminated commands and replies. Review the request order and
+channel limits before collecting the separate service headers. The reply
+templates include an expected `BOUND` state. No transaction is submitted,
+no service is invoked and no grant is issued.
+
 ### Size the full buyer channel before collecting service proofs
 
 When the four reviewed funding command and reply pairs are available,
@@ -2617,6 +2646,40 @@ files. The ordinary manifest also needs independent pins for
 Keep those four files outside this command. Proof verification and
 observer matching remain separate preflight steps.
 
+### Build the clean files from two base profiles
+
+Use `--prepare-clean-bundle` to generate eight derived profile texts
+without copying the commands, replies or original requests. Keep the
+same eight input strings used for [funding frame preparation](#generate-the-four-funding-exchanges-from-the-request-plan).
+Add exactly three strings to that original object.
+
+- `rpcCycle` supplies the reviewed single cycle described above.
+- `serviceAuthorizations` encodes a canonical array of exactly 100 existing
+  header strings in request plan order. Each header has a 1,024-byte limit.
+- `profilePlan` encodes a canonical object with the ten fields below.
+
+| Fields | Selection |
+| --- | --- |
+| `version`, `expectedCostUnits` | Both must be the number 1 |
+| `recoveryDeadlineMs`, `journalOperationBudgetMs`, `maximumUnresolvedAgeDays` | Recovery, journal and unresolved-history limits |
+| `observerRecordKey` | Independent observer record key, checked again against the separate observer during manifest assembly |
+| `foreignGrantId`, `changedRequestId`, `changedMaxCostUnits`, `refusedOfferVersion` | Explicit alternative values for the refusal checks |
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src --allow-fs-read=qualification \
+  qualification/api-credit-linux-acceptance-preflight.mjs --prepare-clean-bundle \
+  < "$REVIEWED_BUNDLE_INPUT"
+```
+
+Review the complete `CLEAN_BUNDLE_PREPARED` line including LF. Its
+`profiles` object contains the two base texts plus the recovery profile and
+reply template, ledger, signer inspection, journal setup, activation,
+negative and offer refusal selections. Its `prepared` string is the same
+version-2 receipt produced by the fifteen-field method. The generator
+uses the original spending codec and the first request for recovery.
+It preserves each original header in place. No proof is created or
+verified in this step. Keep the 16 MiB input and output limits separate.
+
 ### Try the clean preparation example offline
 
 ```sh
@@ -2690,6 +2753,13 @@ stdin in order, with no extra bytes.
    `rpcTls` pins in `privatePins`. Keep binary contents separate.
 2. The exact `CLEAN_FIXTURES_PREPARED` stdout, including LF.
 3. The independent canonical version-2 observer preparation, including LF.
+
+For the bundle path use selection version 2. Replace both `profiles` and
+`preparedPin` in the first line with a single `bundlePin`. Supply the
+complete `CLEAN_BUNDLE_PREPARED` line as the second frame. Keep the third
+frame, three independent binary pins and other selections unchanged.
+Mixing formats is refused. Both paths produce the same ordinary v11
+manifest for the same inputs. Both require a separate manifest review.
 
 Review the digest of the first line including LF. Capture the following
 command's complete stdout privately. Require a zero exit, then review

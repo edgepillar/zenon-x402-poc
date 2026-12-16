@@ -314,6 +314,63 @@ function fundingPrefix(bootstrap, profile, fundingCommands, fundingReplies) {
   return { rows, output, commands, retained, transactionHash: prepared.transactionHash };
 }
 
+const COMMAND_INPUT_CAP = 262144, PAYMENT_CAP = 65536;
+const FUNDING_FIELDS = [...GRANT_FIELDS, 'requestPlan', 'prepareInput', 'commitInput', 'originalPayment'];
+const FUNDING_CAPS = [...GRANT_CAPS, REQUEST_PLAN_CAP, COMMAND_INPUT_CAP, COMMAND_INPUT_CAP, PAYMENT_CAP];
+
+// Assemble a candidate for the channel planner. Keep the independently
+// selected commit pins separate from the checkpoint's candidate pins.
+export function buildLinuxFundingFrameSelection(input) {
+  if (arguments.length !== 1) fail();
+  const { prepareInput, commitInput, originalPayment, ...selection } = captureTexts(input, FUNDING_FIELDS, FUNDING_CAPS);
+  try {
+    const { paymentRequiredHeader } = json(selection.runProfile, CAPS[0]);
+    const { selectedGrantId } = json(selection.requestPlan, REQUEST_PLAN_CAP);
+    const prepare = json(prepareInput, COMMAND_INPUT_CAP);
+    const commit = json(commitInput, COMMAND_INPUT_CAP);
+    const payment = json(originalPayment, PAYMENT_CAP);
+    shape(commit, ['expectedPins', 'originalGrantQueryProfile']);
+    shape(payment, ['resourceUrl', 'serializedCheckpoint', 'expectedPins']);
+    const transactionHash = payment.expectedPins.binding.paymentHash;
+    const inputs = [prepare, commit, { expectedPins: commit.expectedPins },
+      { originalPayment: payment, selectedGrantId, paymentRequiredHeader }];
+    const ids = ['prepare', 'commit', 'funding', 'handoff'];
+    const commands = FUNDING_OPERATIONS.map((operation, i) => ({
+      version: 1, id: ids[i], operation, input: inputs[i],
+    }));
+    const results = freeze([
+      { phase: EXPECTED_PHASES[0], packet: { transactionHash, serializedCheckpoint: payment.serializedCheckpoint,
+        expectedPins: payment.expectedPins, pair: { challenge: { paymentRequiredHeader } } } },
+      { phase: EXPECTED_PHASES[1], transactionHash },
+      { phase: EXPECTED_PHASES[2], transactionHash, fundingIntakeStatus: 'BOUND' },
+      { phase: EXPECTED_PHASES[3] },
+    ]);
+    return F({ ...selection,
+      fundingCommands: commands.map(command => encodeBuyerApiCreditCommand(command)).join(''),
+      fundingReplies: commands.map((command, i) => encodeBuyerApiCreditCommandResult(command, results[i])).join(''),
+    });
+  } catch { fail(); }
+}
+
+// Select only the independent inputs. No caller-supplied derived profile,
+// transcript or reply can replace a field during the asynchronous projection.
+export function captureLinuxBundleInputs(input) {
+  if (arguments.length !== 1) fail();
+  const maxHeaders = 100 * (1024 + 3) + 1;
+  const { profilePlan, serviceAuthorizations, rpcCycle, ...funding } = captureTexts(input,
+    [...FUNDING_FIELDS, 'rpcCycle', 'serviceAuthorizations', 'profilePlan'],
+    [...FUNDING_CAPS, 4 * 1024 * 1024, maxHeaders, 8192]);
+  const options = json(profilePlan, 8192);
+  shape(options, ['version', 'recoveryDeadlineMs', 'expectedCostUnits', 'maximumUnresolvedAgeDays',
+    'journalOperationBudgetMs', 'observerRecordKey', 'foreignGrantId', 'changedRequestId',
+    'changedMaxCostUnits', 'refusedOfferVersion']);
+  if (options.version !== 1 || options.expectedCostUnits !== 1) fail();
+  const headers = json(serviceAuthorizations, maxHeaders);
+  if (!Array.isArray(headers) || headers.length !== 100
+      || headers.some(header => typeof header !== 'string' || Buffer.byteLength(header) > 1024)) fail();
+  return F({ options, headers, rpcCycle, selection: buildLinuxFundingFrameSelection(funding) });
+}
+
 // The original four exchanges are available before the 100 service proofs.
 // Validate them against the independent selection and reserve the IDs used
 // by the transcript builder, including its unanswered close.
