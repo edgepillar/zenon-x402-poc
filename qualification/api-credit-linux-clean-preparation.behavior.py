@@ -172,6 +172,86 @@ class CleanPreparation(unittest.TestCase):
         for key, other in (("fundingCommands", "commands"), ("fundingReplies", "runReplies")):
             self.assertEqual(result[key], "".join(expected[other].splitlines(keepends=True)[:4]))
 
+    def with_funding_plan(self, inputs):
+        example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+        plan = example["example_funding_plan"](inputs, encode)
+        return dict({k: v for k, v in inputs.items() if k not in ("prepareInput", "commitInput")}, fundingPlan=plan)
+
+    def test_funding_plan_matches_the_independent_frames_and_complete_bundle(self):
+        node = CANDIDATE["node_line"]
+        inputs = self.with_funding_plan(self.compact)
+        limit = RUNNER["PREFLIGHT_INPUT_CAP"]
+        result = node((RUNNER["PREFLIGHT"], "--prepare-clean-bundle"), encode(inputs), limit)
+        self.assertEqual(result, self.bundle)
+        extras = {"serviceAuthorizations", "rpcCycle", "profilePlan"}
+        def project(fields):
+            selected = {k: v for k, v in fields.items() if k not in extras}
+            return node((RUNNER["PREFLIGHT"], "--prepare-funding-frames"), encode(selected), limit)
+
+        self.assertEqual(project(inputs), project(self.compact))
+        for key in ("prepareInput", "commitInput"):
+            mixed = {**inputs, key: self.compact[key]}
+            with self.assertRaises(ValueError):
+                project(mixed)
+            with self.assertRaises(ValueError):
+                node((RUNNER["PREFLIGHT"], "--prepare-clean-bundle"), encode(mixed), limit)
+
+    def test_funding_plan_rebuilds_the_exact_candidate_and_requires_a_new_review(self):
+        def build(selection):
+            data = encode(selection)
+            return CANDIDATE["prepare_candidate"](io.BytesIO(data), pin(data)["sha256"])
+
+        fields = self.with_funding_plan(self.channel_input["channelInput"])
+        raw = encode(dict(self.channel_input, channelInput=fields))
+        plan = self.plan_cli(raw, "--plan-task-channel")
+        self.assertEqual(plan, dict(self.channel, selectionSha256=pin(raw)["sha256"]))
+        for key in (b"serializedCheckpoint", b"fundingPlan", b"originalGrantQueryProfile", b"expectedPins"):
+            self.assertNotIn(key, encode(plan))
+        old = dict(self.channel_candidate, requestInput=raw.decode())
+        self.plan_cli(encode(old), "--staging-plan", failure="SERVICE_PLAN")
+        selected = dict(old, servicePlanSha256=pin(encode(plan))["sha256"])
+        reference = build(self.template)
+        self.assertEqual(build(selected), reference)
+        self.assertEqual(build(dict(self.planned, bundleInput=self.with_funding_plan(self.planned["bundleInput"]))),
+                         reference)
+        texts, _ = self.stage_and_read_candidate(selected)
+        self.assertEqual(pin(b"".join(texts["commands"].splitlines(keepends=True)[:4])), plan["fundingCommandsPin"])
+
+    def test_funding_plan_rejects_conflicting_fields_before_projection(self):
+        original = self.channel_input["channelInput"]
+        fields = self.with_funding_plan(original)
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            for key in ("prepareInput", "commitInput"):
+                mixed = {**fields, key: original[key]}
+                self.plan_cli(encode(dict(self.channel_input, channelInput=mixed)), "--plan-task-channel",
+                              failure="SELECTION")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_funding_plan_checks_pins_request_lookup_and_policy_before_returning_frames(self):
+        fields = self.with_funding_plan(self.channel_input["channelInput"])
+        for path, value in (
+            ("version", True), ("expectedPins", None), ("expectedPins.binding.paymentHash", "0" * 64),
+            ("expectedPins.digests.paymentPayload", "0" * 64), ("originalRequest.requestId", "different"),
+            ("originalRequest.contextBase64", "YQ=="), ("query.proof", None), ("query.requestId", "different"),
+            ("query.expectedQueryDigest", "sha256:" + "0" * 64), ("transport.caBase64", "YQ=="),
+            ("transport.requestDeadlineMs", 60000), ("policy.maxFusedPlasma", -1), ("runtimeContextDigest", ""),
+        ):
+            with self.subTest(path=path):
+                plan = json.loads(fields["fundingPlan"])
+                target = plan
+                *parents, name = path.split(".")
+                for key in parents:
+                    target = target[key]
+                target[name] = value
+                changed = dict(fields, fundingPlan=encode(plan)[:-1].decode())
+                self.plan_cli(encode(dict(self.channel_input, channelInput=changed)), "--plan-task-channel",
+                              failure="FUNDING_FRAMES")
+        for text in (fields["fundingPlan"] + " ", " " * 262145):
+            self.plan_cli(encode(dict(self.channel_input, channelInput=dict(fields, fundingPlan=text))),
+                          "--plan-task-channel", failure="FUNDING_FRAMES")
+        self.task.write.assert_not_called()
+
     def test_bundle_recreates_the_same_reviewed_manifest_and_staging_inputs(self):
         self.assertEqual(json.loads(self.compact["rpcCycle"])["version"], 2)
         self.assertEqual(json.loads(json.loads(self.prepared)["rpcFixture"])["version"], 1)

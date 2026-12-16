@@ -20,6 +20,12 @@ require, pin, encode = RUNNER["require"], RUNNER["pin"], RUNNER["canonical_line"
 LIMIT = RUNNER["PREFLIGHT_INPUT_CAP"]
 OBSERVER_LIMIT = RUNNER["CAPS"]["observerPreparation"]
 CHANNEL_FIELDS = frozenset(("prepareInput", "commitInput", "originalPayment", "rpcCycle"))
+PLANNED_CHANNEL_FIELDS = frozenset(("fundingPlan", "originalPayment", "rpcCycle"))
+
+
+def channel_fields(inputs):
+    require(type(inputs) is dict)
+    return PLANNED_CHANNEL_FIELDS if "fundingPlan" in inputs else CHANNEL_FIELDS
 
 
 def decode(text):
@@ -192,8 +198,7 @@ def bind_host(selection, task_scratch=None, *, planning_requests=False):
     inputs = selection["bundleInput"]
     names = {"runProfile", "providerProfile", "originalFunding"}
     if not planning_requests:
-        names.update(("requestPlan", "prepareInput", "commitInput", "originalPayment", "rpcCycle",
-                      "serviceAuthorizations", "profilePlan"))
+        names.update(("requestPlan", *channel_fields(inputs), "serviceAuthorizations", "profilePlan"))
     if planning_requests or selection["version"] == 1:
         names.add("inclusion")
     require(type(inputs) is dict and set(inputs) == names and all(type(v) is str for v in inputs.values()))
@@ -391,8 +396,8 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
     if channel:
         names.add("channelInput")
         extra = selected["channelInput"]
-        require(type(extra) is dict and set(extra) in (CHANNEL_FIELDS, CHANNEL_FIELDS | {"observerReplies"},
-                                                      CHANNEL_FIELDS | {"observerPages"})
+        required = channel_fields(extra)
+        require(set(extra) in (required, required | {"observerReplies"}, required | {"observerPages"})
                 and all(type(v) is str for v in extra.values()))
     require(selected["version"] == 3 and set(selected) == names)
     originals = service_workload(selected["workload"])
@@ -442,7 +447,7 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
     inputs["requestPlan"] = plan
     if channel:
         mark_stage("FUNDING_FRAMES")
-        inputs.update({key: extra[key] for key in CHANNEL_FIELDS - {"rpcCycle"}})
+        inputs.update({key: extra[key] for key in required - {"rpcCycle"}})
         projection = project("--prepare-funding-frames", "FUNDING_FRAMES_PREPARED")
     else:
         mark_stage("REQUEST_PROJECTION")
@@ -488,7 +493,7 @@ def bind_service_plan(selected, task_scratch, mark_stage):
     mark_stage("SERVICE_PLAN")
     channel = "channelInput" in request
     extra = selected["bundleInput"]
-    names = {"profilePlan"} if channel else {"profilePlan", *CHANNEL_FIELDS}
+    names = {"profilePlan"} if channel else {"profilePlan", *channel_fields(extra)}
     require(type(extra) is dict and set(extra) == names and all(type(v) is str for v in extra.values()))
     report = project_service_requests(request, digest, mark_stage, task_scratch, channel=channel)
     mark_stage("SERVICE_PLAN")
@@ -511,7 +516,7 @@ def bind_service_plan(selected, task_scratch, mark_stage):
                 retained = dict(retained, replies=replies)
             else:
                 require(retained["replies"] == fields["observerReplies"])
-        base.update({key: fields[key] for key in CHANNEL_FIELDS})
+        base.update({key: fields[key] for key in channel_fields(fields)})
     inclusion = base.pop("inclusion")
     inputs = dict(base, **extra, requestPlan=plan, serviceAuthorizations=encode(ordered)[:-1].decode())
     common = {key: request[key] for key in ("version", "hostSelection", "hostReceipt", "sourcePinsSha256")}

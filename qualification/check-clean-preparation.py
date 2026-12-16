@@ -171,6 +171,21 @@ def example_scenario_input(templates):
     return dict(scenario=scenario, originalFunding=templates["originalFunding"], inclusion=templates["inclusion"])
 
 
+def example_funding_plan(inputs, encode):
+    """Select only the independent inputs from the example's reference commands."""
+    prepare = json.loads(inputs["prepareInput"])
+    read = prepare["plannerContext"]["readInput"]
+    commit = json.loads(inputs["commitInput"])
+    lookup = json.loads(commit["originalGrantQueryProfile"])
+    spec = dict(version=1, originalRequest=prepare["originalRequest"], expectedPins=commit["expectedPins"],
+                compiledSporkIds=read["compiledSporkIds"], policy=read["policy"],
+                runtimeContextDigest=read["runtimeContextDigest"],
+                query={key: lookup["query"][key] for key in ("requestId", "proof")},
+                transport={key: lookup["transport"][key] for key in
+                           ("handshakeDeadlineMs", "requestDeadlineMs", "closeGraceMs")})
+    return encode(spec)[:-1].decode()
+
+
 def example_observer_pages(selection, encode):
     """Select only the starting checkpoint and ordered lists from an independent DATA example."""
     replies = [json.loads(text) for text in json.loads(selection["observerInput"]["replies"])]
@@ -202,7 +217,10 @@ def check_candidate():
     task_host = partial(candidate["task_host_selection"], Path("/simulated/new-task"))
     selection = example_selection(runner, task_host=task_host)
     request = example_request_selection(selection, encode, channel=True)
-    request["channelInput"]["observerPages"] = example_observer_pages(selection, encode)
+    reference = request["channelInput"]
+    request["channelInput"] = dict(fundingPlan=example_funding_plan(reference, encode),
+                                   originalPayment=reference["originalPayment"], rpcCycle=reference["rpcCycle"],
+                                   observerPages=example_observer_pages(selection, encode))
     templates = request["bundleInput"]
     request["bundleInput"] = example_scenario_input(templates)
     pair = candidate["task_profile_templates"](request["bundleInput"]["scenario"])
@@ -230,6 +248,8 @@ def check_candidate():
     commands, replies = runner["capture_buyer_transcript"](data, buyer["limits"])
     _, history = runner["recorded_history_plan"](data, commands)
     calls = runner["capture_buyer_commands"](commands)
+    for call, key in zip(calls[:2], ("prepareInput", "commitInput"), strict=True):
+        require(encode(call["input"])[:-1].decode() == reference[key])
     originals = [call["input"] for call in calls if call["operation"] == "submitService"]
     replays = [call["input"] for call in calls if call["operation"] == "replayService"]
     require(len(originals) == 100 and encode(replays) == encode(originals[:1]))

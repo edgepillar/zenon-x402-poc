@@ -2412,9 +2412,10 @@ It cannot issue a grant, authorize service or measure physical storage.
 
 ### Generate the four funding exchanges from the request plan
 
-The eight-field selection keeps the buyer's independent commit pins and
-the original payment separate. Start with the five canonical JSON strings
-from `--plan-clean-requests` and add three more strings.
+Keep the buyer's independent commit pins and the original payment
+separate. Start with the five canonical JSON strings from
+`--plan-clean-requests` and add `originalPayment`. Supply either the two
+command inputs below or [one funding plan](#derive-the-prepare-and-commit-inputs).
 
 | Field | Selected contents |
 | --- | --- |
@@ -2438,6 +2439,47 @@ and four LF-terminated commands and replies. Review the request order and
 channel limits before collecting the separate service headers. The reply
 templates include an expected `BOUND` state. No transaction is submitted,
 no service is invoked and no grant is issued.
+
+### Derive the prepare and commit inputs
+
+Use `fundingPlan` in place of both `prepareInput` and `commitInput` for a
+clean non-DP purchase. This works in the funding frame command, clean
+bundle and task channel. Supply one canonical JSON string without a final
+LF, at most 262,144 UTF-8 bytes. Keep this selection private. It carries
+an existing proof. The builder accepts only the following fields.
+
+| Field | Reviewed value |
+| --- | --- |
+| `version` | Integer 1 |
+| `originalRequest` | Exact `requestId`, `contextId`, `contextBase64` and `requestBodyBase64` for the original funding POST |
+| `compiledSporkIds`, `policy`, `runtimeContextDigest` | The selected unsigned read context, including the non-DP fused resource policy |
+| `expectedPins` | Independently selected commit binding and digests. The caller must supply them even though the original payment also contains pins |
+| `query` | Grant lookup `requestId` and its existing `proof` |
+| `transport` | Lookup `handshakeDeadlineMs`, `requestDeadlineMs` and `closeGraceMs` |
+
+For example, the owner can use the preparation module's canonical encoder.
+
+```python
+funding_plan = dict(
+    version=1, originalRequest=original_request, compiledSporkIds=spork_ids,
+    policy=read_policy, runtimeContextDigest=runtime_digest, expectedPins=reviewed_pins,
+    query=dict(requestId=lookup_id, proof=lookup_proof), transport=lookup_deadlines,
+)
+channel_input = dict(fundingPlan=candidate["encode"](funding_plan)[:-1].decode(),
+                     originalPayment=original_payment_json, rpcCycle=rpc_cycle_json)
+```
+
+The builder decodes the buyer's exact payment header and requires one
+accepted requirement. It reuses the selected resource URL, payer and
+public CA, and computes the lookup body digest with the original grant
+query codec. The original checkpoint text stays intact. The ordinary
+buyer checks still compare the independent pins, request and context,
+lookup profile, purchase and channel limits. The planner creates no
+signature and cannot authenticate the supplied proof.
+
+Supplying a second command source, an explicit query digest or a CA in
+`transport` fails. Review a new channel plan whenever the input changes,
+even when the complete emitted command and reply bytes are identical.
 
 ### Size the full buyer channel before collecting service proofs
 
@@ -2764,7 +2806,7 @@ observer matching remain separate preflight steps.
 
 Use `--prepare-clean-bundle` to generate eight derived profile texts
 without copying the commands, replies or original requests. Keep the
-same eight input strings used for [funding frame preparation](#generate-the-four-funding-exchanges-from-the-request-plan).
+same seven or eight input strings used for [funding frame preparation](#generate-the-four-funding-exchanges-from-the-request-plan).
 Add exactly three strings to that original object.
 
 - `rpcCycle` supplies the reviewed single cycle described above.
@@ -2974,7 +3016,9 @@ python3 -I -S -B qualification/check-clean-preparation.py --candidate
 The example takes a checkpoint and two lists from an independent DATA
 fixture. It [builds the two observer replies](#build-synthetic-observer-pages)
 using the final provider poll, compares the unsigned request with the
-independent example and checks the reply pin after assembly. It generates both task
+independent example and checks the reply pin after assembly. It also
+[builds both funding inputs](#derive-the-prepare-and-commit-inputs) and
+compares them with the original example commands. It generates both task
 templates from [one scenario](#generate-both-task-profiles-from-one-scenario),
 compares them byte for byte with the independently written DATA profiles,
 projects the grant and the 100 originals, checks the full buyer channel
@@ -3176,10 +3220,10 @@ bytes. A 65,536-byte output limit passes the service-only projection
 and falls 91 bytes short here.
 
 Keep the six request input fields above. Add one top-level `channelInput`
-object with four required canonical JSON strings. Use `prepareInput`,
-`commitInput` and `originalPayment` from the
-[funding selection](#generate-the-four-funding-exchanges-from-the-request-plan)
-and the single `rpcCycle` from the bundle selection. Keep the independent
+object with `originalPayment` and `rpcCycle` plus either
+[`fundingPlan`](#derive-the-prepare-and-commit-inputs) or both
+[`prepareInput` and `commitInput`](#generate-the-four-funding-exchanges-from-the-request-plan).
+Encode each field as a canonical JSON string. Keep the independent
 `inclusion` in `bundleInput`. Pin the entire private input within 16 MiB.
 Leave out service headers, binary pins and expanded transcripts.
 
@@ -3262,7 +3306,7 @@ Supply these fields in one private version-4 selection within 16 MiB.
 | `requestInput` | Exact UTF-8 text passed to `--plan-service-requests` or `--plan-task-channel`, preserving any final LF |
 | `servicePlanSha256` | Reviewed lowercase SHA-256 of the complete `TASK_SERVICE_REQUESTS_PLANNED` or `TASK_CHANNEL_PLANNED` line |
 | `serviceHeadersById` | Object mapping each of the 100 planned request IDs to its exact service authorization string. No extra entry for replay |
-| `bundleInput` | For a channel plan supply only `profilePlan`. For a service-only plan also supply `prepareInput`, `commitInput`, `originalPayment` and `rpcCycle`. Omit `observerRecordKey` from the profile plan |
+| `bundleInput` | For a channel plan supply only `profilePlan`. For a service-only plan also supply `originalPayment`, `rpcCycle` and either `fundingPlan` or both `prepareInput` and `commitInput`. Omit `observerRecordKey` from the profile plan |
 | `observerInput`, `privatePins`, `bootstrapMs`, `totalMs` | Same independent observations, three binary pins and time budgets as version 3 |
 
 Review the complete candidate selection and use its own digest with
@@ -3273,7 +3317,7 @@ and matches the entire reviewed line. It joins headers by ID in planned
 order, regardless of JSON member order. Version 3 remains available for
 callers that supply their own `requestPlan` and ordered `serviceAuthorizations`.
 
-If the request includes `channelInput`, all four required fields come from those
+If the request includes `channelInput`, all funding and RPC fields come from those
 reviewed bytes. Even identical copies in the outer selection are refused.
 The final funding pins, RPC pin, route counts, journal requirement and
 output length must match the projection. The input and longest line must
