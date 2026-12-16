@@ -171,6 +171,13 @@ def example_scenario_input(templates):
     return dict(scenario=scenario, originalFunding=templates["originalFunding"], inclusion=templates["inclusion"])
 
 
+def example_observer_pages(selection, encode):
+    """Select only the starting checkpoint and ordered lists from an independent DATA example."""
+    replies = [json.loads(text) for text in json.loads(selection["observerInput"]["replies"])]
+    return encode(dict(version=1, checkpoint=replies[0]["checkpoint"],
+                       pages=[reply["momentums"]["list"] for reply in replies]))[:-1].decode()
+
+
 def example_planned_candidate(selection, request_input, projected, candidate):
     """Pair the example's inert headers by ID. JSON key order carries no request order."""
     inputs = selection["bundleInput"]
@@ -181,6 +188,8 @@ def example_planned_candidate(selection, request_input, projected, candidate):
     if projected["status"] == "TASK_SERVICE_REQUESTS_PLANNED":
         supplemental.update({k: inputs[k] for k in candidate["CHANNEL_FIELDS"]})
     remaining = {key: selection[key] for key in ("privatePins", "bootstrapMs", "totalMs", "observerInput")}
+    if "observerRepliesPin" in projected:
+        remaining["observerInput"] = {key: selection["observerInput"][key] for key in ("request", "envelope")}
     return dict(version=4, requestInput=request_input.decode(),
                 servicePlanSha256=candidate["pin"](candidate["encode"](projected))["sha256"],
                 serviceHeadersById=by_id, bundleInput=supplemental, **remaining)
@@ -193,7 +202,7 @@ def check_candidate():
     task_host = partial(candidate["task_host_selection"], Path("/simulated/new-task"))
     selection = example_selection(runner, task_host=task_host)
     request = example_request_selection(selection, encode, channel=True)
-    request["channelInput"]["observerReplies"] = selection["observerInput"]["replies"]
+    request["channelInput"]["observerPages"] = example_observer_pages(selection, encode)
     templates = request["bundleInput"]
     request["bundleInput"] = example_scenario_input(templates)
     pair = candidate["task_profile_templates"](request["bundleInput"]["scenario"])
@@ -226,6 +235,8 @@ def check_candidate():
     require(len(originals) == 100 and encode(replays) == encode(originals[:1]))
     require(projected["originalRequests"] == [row["originalRequestJson"] for row in originals])
     observer = json.loads(data["observerPreparation"])
+    observer_replies = [item["reply"] for item in observer["observations"]]
+    require(pin(encode(observer_replies)[:-1]) == projected["observerRepliesPin"])
     revisions = [item["expectedRevision"] for item in observer["observations"]]
     revisions.append(observer["attestation"]["observerRevision"])
     require(projected["observerRevision"] == revisions[-1])

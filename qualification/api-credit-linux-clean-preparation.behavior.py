@@ -512,6 +512,98 @@ class CleanPreparation(unittest.TestCase):
         channel = dict(self.channel_input["channelInput"], observerReplies=self.template["observerInput"]["replies"])
         return dict(self.channel_input, channelInput=channel, bundleInput=self.scenario_input)
 
+    def page_channel(self):
+        example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+        pages = example["example_observer_pages"](self.template, encode)
+        channel = dict(self.channel_input["channelInput"], observerPages=pages)
+        return dict(self.channel_input, channelInput=channel, bundleInput=self.scenario_input)
+
+    def test_observer_pages_rebuild_and_stage_the_selected_poll_without_copying_replies(self):
+        request = self.page_channel()
+        raw = encode(request)
+        plan = self.plan_cli(raw, "--plan-task-channel")
+        original = self.template["observerInput"]
+        self.assertEqual(plan["observerRequest"], original["request"])
+        self.assertEqual((plan["observerRevision"], plan["attestationVerification"]), (5, "NOT_ESTABLISHED"))
+        self.assertTrue(set(plan).isdisjoint(("observerPages", "observerReplies", "accountBlock", "envelope")))
+        selected = dict(self.channel_candidate, requestInput=raw.decode(), servicePlanSha256=pin(encode(plan))["sha256"],
+                        observerInput={key: original[key] for key in ("request", "envelope")})
+        texts, _ = self.stage_and_read_candidate(selected)
+        observer = json.loads(texts["observerPreparation"])
+        replies = [item["reply"] for item in observer["observations"]]
+        self.assertEqual(pin(encode(replies)[:-1]), plan["observerRepliesPin"])
+        self.assertEqual([item["expectedRevision"] for item in observer["observations"]], [0, 3])
+        poll = json.loads(texts["rpcFixture"])["transcript"]["/"][-1]["result"]
+        self.assertEqual(json.loads(replies[-1])["accountBlock"], poll)
+        for raw_reply, reference in zip(replies, json.loads(original["replies"]), strict=True):
+            expected = json.loads(reference)
+            expected["accountBlock"] = dict(poll, confirmationDetail=expected["accountBlock"]["confirmationDetail"])
+            self.assertEqual(raw_reply, encode(expected)[:-1].decode())
+
+    def test_observer_pages_do_not_expose_the_poll_before_inclusion(self):
+        channel = self.page_channel()["channelInput"]
+        fields = json.loads(channel["observerPages"])
+        first = fields["checkpoint"]
+        fields["pages"].insert(0, [first])
+        fields["checkpoint"] = dict(first, height=first["height"] - 1, hash=first["previousHash"])
+        channel["observerPages"] = encode(fields)[:-1].decode()
+        replies = CANDIDATE["expand_observer_pages"](channel, self.scenario_input["inclusion"])
+        before, included, end = map(json.loads, json.loads(replies))
+        self.assertIsNone(before["accountBlock"])
+        self.assertIsNone(before["inclusionMomentum"])
+        self.assertEqual(included["checkpoint"], before["frontier"])
+        self.assertEqual([item["accountBlock"]["confirmationDetail"]["numConfirmations"]
+                          for item in (included, end)], [1, 2])
+
+    def test_observer_pages_refuse_ambiguous_or_inconsistent_history_before_projection(self):
+        request = self.page_channel()
+        channel = request["channelInput"]
+        fields = json.loads(channel["observerPages"])
+        first, end = fields["pages"]
+        invalid = [dict(fields, pages=pages) for pages in (
+            [], [[]], [first], [end], [end, first], [first, first], [first] * 5,
+            [first, [dict(end[0], previousHash="ab" * 32)]], [[dict(first[0], timestamp=1)], end],
+            [[dict(first[0], data="x" * 100000)], end])]
+        invalid.extend([dict(fields, version=True), dict(fields, accountBlock={})])
+        with patch.dict(CANDIDATE["expand_observer_pages"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            for value in [encode(item)[:-1].decode() for item in invalid] + [channel["observerPages"] + " "]:
+                changed = dict(channel, observerPages=value)
+                self.plan_cli(encode(dict(request, channelInput=changed)), "--plan-task-channel", failure="OBSERVER_PAGES")
+            for change in (dict(numConfirmations=3), dict(numConfirmations=2.0), dict(momentumHash="0" * 64)):
+                cycle = json.loads(channel["rpcCycle"])
+                cycle["provider"]["polls"][-1]["confirmationDetail"].update(change)
+                changed = dict(channel, rpcCycle=encode(cycle)[:-1].decode())
+                self.plan_cli(encode(dict(request, channelInput=changed)), "--plan-task-channel", failure="OBSERVER_PAGES")
+            duplicated = dict(channel, observerReplies=self.template["observerInput"]["replies"])
+            self.plan_cli(encode(dict(request, channelInput=duplicated)), "--plan-task-channel", failure="SELECTION")
+            for change in (dict(version=1), dict(provider=dict(polls=[])), dict(originalTransactionHash="0" * 64)):
+                cycle = dict(json.loads(channel["rpcCycle"]), **change)
+                changed = dict(channel, rpcCycle=encode(cycle)[:-1].decode())
+                self.plan_cli(encode(dict(request, channelInput=changed)), "--plan-task-channel", failure="OBSERVER_PAGES")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_observer_pages_recheck_membership_poll_and_independent_envelope(self):
+        request = self.page_channel()
+        channel = request["channelInput"]
+        fields = json.loads(channel["observerPages"])
+        fields["pages"][0][0]["content"] = []
+        changed = dict(channel, observerPages=encode(fields)[:-1].decode())
+        self.plan_cli(encode(dict(request, channelInput=changed)), "--plan-task-channel", failure="OBSERVER_REQUEST")
+        cycle = json.loads(channel["rpcCycle"])
+        cycle["provider"]["polls"][-1]["signature"] = "AAAA"
+        changed = dict(channel, rpcCycle=encode(cycle)[:-1].decode())
+        self.plan_cli(encode(dict(request, channelInput=changed)), "--plan-task-channel", failure="RPC_CYCLE")
+        raw = encode(request)
+        plan = self.plan_cli(raw, "--plan-task-channel")
+        selected = dict(self.channel_candidate, requestInput=raw.decode(), servicePlanSha256=pin(encode(plan))["sha256"])
+        retained = selected["observerInput"]
+        for data in (retained, dict(request=retained["request"]), dict(request="{}", envelope=retained["envelope"])):
+            self.plan_cli(encode(dict(selected, observerInput=data)), "--staging-plan", failure="PLANNED_OBSERVER")
+        invalid = dict(request=retained["request"], envelope="{}")
+        self.plan_cli(encode(dict(selected, observerInput=invalid)), "--staging-plan", failure="OBSERVER_REPLIES")
+        self.task.write.assert_not_called()
+
     def test_unsigned_observer_request_matches_independent_data_for_both_page_shapes(self):
         example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
         source = """
@@ -528,6 +620,15 @@ try {
         _, grant, _ = CANDIDATE["bind_host"](self.request_input, planning_requests=True)
         split = self.recorded["observerInput"]
         self.assertNotEqual(single["request"], split["request"])
+        channel = self.page_channel()["channelInput"]
+        fields = json.loads(channel["observerPages"])
+        fields["pages"] = [fields["pages"][0] + fields["pages"][1]]
+        channel["observerPages"] = encode(fields)[:-1].decode()
+        generated = CANDIDATE["expand_observer_pages"](channel, grant["inclusion"])
+        self.assertEqual(len(json.loads(generated)), 1)
+        generated_plan = json.loads(node((RUNNER["PREFLIGHT"], "--plan-observer-request"),
+                                         encode(dict(grant, replies=generated)), limit))
+        self.assertEqual((generated_plan["observerRequest"], generated_plan["observerRevision"]), (single["request"], 3))
         for observed, revision in ((single, 3), (split, 5)):
             raw = encode(dict(grant, replies=observed["replies"]))
             plan = json.loads(node((RUNNER["PREFLIGHT"], "--plan-observer-request"), raw, limit))
