@@ -183,6 +183,7 @@ export async function prepareLinuxCleanFixtures(input) {
   if (grantId !== frames[3].input.selectedGrantId) throw new TypeError('SELECTED_GRANT_MISMATCH');
   return {
     commands, runReplies, rpcFixture: rpc.rpcFixture, expectedRpcCalls: rpc.expectedRpcCalls,
+    recordedHistoryInputPin: summary.recordedHistoryInputPin,
     minimumProviderJournalBytes: rpc.minimumProviderJournalBytes,
     fixturePins: { ...summary.inputPins, ...rpc.fixturePins },
   };
@@ -196,7 +197,7 @@ const preparations = new Map([
   ['--plan-handoff-refusal', ['HANDOFF_REFUSAL_PLANNED', planLinuxHandoffRefusal]],
   ['--prepare-buyer-transcript', ['BUYER_TRANSCRIPT_PREPARED', buildApiCreditLinuxBuyerTranscript]],
   ['--prepare-rpc-fixture', ['RPC_FIXTURE_PREPARED', prepareLinuxRpcFixture]],
-  ['--prepare-clean-fixtures', ['CLEAN_FIXTURES_PREPARED', prepareLinuxCleanFixtures]],
+  ['--prepare-clean-fixtures', ['CLEAN_FIXTURES_PREPARED', prepareLinuxCleanFixtures, 2]],
 ]);
 
 async function run() {
@@ -224,9 +225,9 @@ async function run() {
         || Object.values(input).some(value => typeof value !== 'string')) throw new TypeError('SELECTION');
     const canonical = canonicalJson(input);
     if (text !== canonical && text !== canonical + '\n') throw new TypeError('SELECTION');
-    const [status, prepare] = preparation;
+    const [status, prepare, version = 1] = preparation;
     const prepared = await prepare(input);
-    process.stdout.write(JSON.stringify({ version: 1, status,
+    process.stdout.write(JSON.stringify({ version, status,
       nativeExecutions: 0, ...prepared }) + '\n');
     return;
   }

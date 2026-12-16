@@ -52,7 +52,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Service negatives | 36 |
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
-| Public offer refusal | 29 |
+| Public offer refusal and fixture preparation | 30 |
 | Simulated exchange | 109 |
 
 The ledger cases compare 100 distinct receipts and a replay with a stopped
@@ -2591,15 +2591,41 @@ Supply one canonical JSON object with fifteen string fields.
 - Add the exact `ledgerProfile`, `signerProfile`, `providerJournalProfile`,
   `providerActivation`, `negativeProfile` and `offerRefusalProfile` strings.
 
-A `CLEAN_FIXTURES_PREPARED` result contains the three generated strings
-`commands`, `runReplies` and `rpcFixture`, the expected RPC counts and
-`minimumProviderJournalBytes`.
+A version-2 `CLEAN_FIXTURES_PREPARED` result contains the three generated
+strings `commands`, `runReplies` and `rpcFixture`, the expected RPC counts,
+`minimumProviderJournalBytes` and `recordedHistoryInputPin`. The last field
+covers the byte length and SHA-256 of the recovery line, including its LF.
+It adds no file to the manifest. Preserve older receipts with their original
+revision. Version 1 lacks this field.
+
+Preparation uses the recorded history decoder to check all 100 original
+requests in order. It excludes the replay. Compare this pin with the one
+derived independently by the Python candidate check. For clean and retained
+funding runs the harness also requires the Node preflight to match before
+starting the provider or the buyer. The refusal mode has no history read.
 Preserve the exact strings, including the LF endings of both buyer files.
 Compare all thirteen `fixturePins` with the selected inputs and generated
 files. The ordinary manifest also needs independent pins for
 `observerPreparation`, `credential`, `providerTls` and `rpcTls`.
 Keep those four files outside this command. Proof verification and
 observer matching remain separate preflight steps.
+
+### Try the clean preparation example offline
+
+```sh
+python3 -I -S -B qualification/check-clean-preparation.py
+```
+
+The [example](../qualification/check-clean-preparation.py) uses two local
+Node processes. The first builds a synthetic fifteen-field selection in
+memory. The second runs the same `--prepare-clean-fixtures` command shown
+above. Python recomputes all thirteen file pins and the ordered history
+input from the 106 commands and 105 reply templates. A successful run
+prints `CLEAN_PREPARATION_DATA_MATCHED` with counts only.
+
+The synthetic proofs are invalid by design. The example opens no database
+or listener and supplies no observer, credential or TLS files. Keep it
+separate from the private inputs for a real acceptance run.
 
 ## Assemble the clean candidate manifest
 

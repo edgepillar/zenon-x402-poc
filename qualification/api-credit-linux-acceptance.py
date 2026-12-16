@@ -1519,6 +1519,11 @@ def recorded_history_plan(data, commands):
     return profile, templates
 
 
+def require_history_input_pin(observed, expected):
+    require_pin(observed, 1, HISTORY_LINE_BYTES + 1)
+    require(observed == expected)
+
+
 def recorded_history_reply(templates, receipts):
     require(len(templates) == len(receipts) == len(set(receipts)) == DISTINCT_SERVICE_REQUESTS)
     return b"[" + b",".join(receipt_reply(receipt_parts(t, history=True), c)
@@ -2280,6 +2285,7 @@ def main(mark_stage=lambda _stage: None):
     commands, expected = capture_buyer_transcript(data, run_profile.get("limits"))
     if not refusal:
         history_profile, history_templates = recorded_history_plan(data, commands)
+        history_input_pin = pin(history_profile)
     preflight_data = {key: value for key, value in data.items() if key != SPV_FIXTURE}
     payload = encode_preflight_payload(preflight_data)
     probes, maximum_probe_bytes = prepare_probe_inputs(data, manifest["totalMs"])
@@ -2300,10 +2306,12 @@ def main(mark_stage=lambda _stage: None):
         fixture_device = spending_device_observation(scratch / FILES["runProfile"], CAPS["runProfile"], expected_device)
         mark_stage("OUTPUT_RESERVATION")
         require(optional_lstat(outdir) is None)
-        observer_report = ({"executionMode": execution_mode, "retainedFundingReservedMs": reserved_ms}
-                           if retained_funding else {})
+        selection_report = ({"executionMode": execution_mode, "retainedFundingReservedMs": reserved_ms}
+                            if retained_funding else {})
+        if not refusal:
+            selection_report["recordedHistoryInputPin"] = history_input_pin
         now_ms = time.time_ns() // 1000000
-        print(canonical_line({**input_selection, **observer_report, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
+        print(canonical_line({**input_selection, **selection_report, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
                               "spendingRequiredFreeBytes": str(required_bytes),
                               "spendingAvailableFreeBytes": str(available_bytes),
                               "spendingShortfallBytes": str(max(0, required_bytes - available_bytes)),
@@ -2408,6 +2416,7 @@ def main(mark_stage=lambda _stage: None):
                 "expectedGrantQueryRecordSha256", "expectedSignerHistoryDigest"):
         require(type(preflight.get(key)) is str and re.fullmatch(r"[a-f0-9]{64}", preflight[key]) is not None)
     if not refusal:
+        require_history_input_pin(preflight.get("recordedHistoryInputPin"), history_input_pin)
         require(preflight.get("negativeRequestKinds") == SERVICE_REFUSAL_KINDS
                 and type(preflight.get("negativeSelectionDigest")) is str
                 and re.fullmatch(r"[a-f0-9]{64}", preflight["negativeSelectionDigest"]) is not None)
