@@ -1,0 +1,149 @@
+"""Build an ordinary v11 candidate from one reviewed private DATA selection.
+
+The target executable path is manifest data only. The sole child is the
+fixed offline bundle producer using the preparation environment's Node.
+"""
+import io
+import json
+from pathlib import Path
+import re
+import runpy
+import sys
+
+
+HERE = Path(__file__).resolve().parent
+RUNNER = runpy.run_path(str(HERE / "api-credit-linux-acceptance.py"))
+BUILDER = runpy.run_path(str(HERE / "prepare-clean-manifest.py"))
+node_line = runpy.run_path(str(HERE / "check-clean-preparation.py"))["node_line"]
+require, pin, encode = RUNNER["require"], RUNNER["pin"], RUNNER["canonical_line"]
+LIMIT = RUNNER["PREFLIGHT_INPUT_CAP"]
+
+
+def decode(text):
+    return json.loads(text, object_pairs_hook=RUNNER["unique_json_members"],
+                      parse_constant=RUNNER["reject_json_constant"])
+
+
+def text_bytes(text, limit):
+    require(type(text) is str and 0 < len(text) <= limit)
+    raw = text.encode("utf-8")
+    require(len(raw) <= limit)
+    return raw
+
+
+def decimal(text):
+    require(type(text) is str and re.fullmatch(r"0|[1-9][0-9]{0,18}", text))
+    value = int(text)
+    require(value <= 2**63 - 1)
+    return value
+
+
+def bind_host(selection):
+    raw = text_bytes(selection["hostSelection"], RUNNER["MANIFEST_CAP"])
+    host = decode(raw.decode("utf-8"))
+    require(type(host) is dict and set(host) == {"version", "nodePath", "spendingRoot", "journalRoot",
+                                                "reservedBytes", "maxDatabaseBytes"})
+    require(type(host["version"]) is int and host["version"] == 1)
+    for name in ("nodePath", "spendingRoot", "journalRoot"):
+        text = host[name]
+        require(type(text) is str and "\0" not in text)
+        path = Path(text)
+        require(path.anchor == "/" and ".." not in path.parts and str(path) == text)
+    require(host["spendingRoot"] != host["journalRoot"])
+
+    receipt = text_bytes(selection["hostReceipt"], 65536)
+    observed = decode(receipt.decode("utf-8"))
+    require(type(observed) is dict)
+    runtime = observed["runtimeBinaryPin"]
+    # The host reader requires the ELF64 header and at least one program header.
+    RUNNER["require_pin"](runtime, 64 + 56, 268435456)
+    device = observed["filePolicy"]["expectedDevice"]
+    decimal(device)
+    policy = dict(expectedDevice=device, reservedBytes=host["reservedBytes"],
+                  maxDatabaseBytes=host["maxDatabaseBytes"])
+    required = RUNNER["spending_required_bytes"](policy)
+    available = decimal(observed["availableBytes"])
+    require(available >= required)
+    # Compare the exact host record, including integer types and the final LF.
+    require(receipt == encode(dict(version=1, status="HOST_INPUTS_PREPARED",
+                                   selectionSha256=pin(raw)["sha256"], runtimeBinaryPin=runtime,
+                                   filePolicy=policy, requiredFreeBytes=str(required), availableBytes=str(available),
+                                   applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")))
+
+    inputs = selection["bundleInput"]
+    names = {"runProfile", "providerProfile", "originalFunding", "inclusion", "requestPlan", "prepareInput",
+             "commitInput", "originalPayment", "rpcCycle", "serviceAuthorizations", "profilePlan"}
+    require(type(inputs) is dict and set(inputs) == names and all(type(v) is str for v in inputs.values()))
+    buyer = decode(inputs["runProfile"])
+    require(encode(buyer)[:-1].decode("utf-8") == inputs["runProfile"])
+    spending = buyer["spendingFile"]
+    require(spending["allowedRoot"] == host["spendingRoot"] and "filePolicy" not in spending)
+    require(decode(inputs["providerProfile"])["journal"]["allowedRoot"] == host["journalRoot"])
+    spending["filePolicy"] = policy
+    return (dict(path=host["nodePath"], **runtime),
+            {**inputs, "runProfile": encode(buyer)[:-1].decode("utf-8")}, available - required)
+
+
+def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None):
+    """Return the manifest and three v2 frames for separate review and staging."""
+    mark_stage("SELECTION")
+    require(type(selection_sha256) is str and re.fullmatch(r"[0-9a-f]{64}", selection_sha256))
+    raw = stream.read(LIMIT + 1)
+    require(0 < len(raw) <= LIMIT and pin(raw)["sha256"] == selection_sha256)
+    selected = decode(raw.decode("utf-8"))
+    fields = {"version", "hostSelection", "hostReceipt", "bundleInput", "observerPreparation",
+              "privatePins", "sourcePinsSha256", "bootstrapMs", "totalMs"}
+    require(type(selected) is dict and set(selected) == fields
+            and type(selected["version"]) is int and selected["version"] == 1)
+    mark_stage("OBSERVER")
+    observer = text_bytes(selected["observerPreparation"], RUNNER["CAPS"]["observerPreparation"])
+    RUNNER["read_fixture_attestation"](observer)
+    mark_stage("PRIVATE_PINS")
+    private = selected["privatePins"]
+    require(type(private) is dict and set(private) == set(RUNNER["PRIVATE_FIXTURE_SIZES"]))
+    for name, (low, high) in RUNNER["PRIVATE_FIXTURE_SIZES"].items():
+        RUNNER["require_pin"](private[name], low, high)
+    mark_stage("HOST_INPUTS")
+    runtime, inputs, room = bind_host(selected)
+    # Check this checkout before invoking Node. The manifest builder repeats
+    # the comparison after the projection, before exposing any output.
+    mark_stage("SOURCE_PLAN")
+    require(pin(encode(RUNNER["source_pin_plan"](HERE.parent)))["sha256"] == selected["sourcePinsSha256"])
+    mark_stage("BUNDLE")
+    payload = encode(inputs)
+    require(len(payload) <= LIMIT)
+    bundle = node_line((RUNNER["PREFLIGHT"], "--prepare-clean-bundle"), payload, LIMIT)
+    mark_stage("MANIFEST")
+    options = {key: selected[key] for key in ("sourcePinsSha256", "bootstrapMs", "totalMs", "privatePins")}
+    line = encode(dict(version=2, node=runtime, bundlePin=pin(bundle), observerPin=pin(observer), **options))
+    frames = line + bundle + observer
+    manifest = BUILDER["build_manifest"](io.BytesIO(frames), pin(line)["sha256"], RUNNER)
+    pins = decode(manifest)["fixturePins"]
+    for name in ("runProfile", "providerProfile"):
+        require(pins[name] == pin(inputs[name].encode("utf-8")))
+    mark_stage("STAGING_CAPACITY")
+    require(sum(pins[name]["bytes"] for name in RUNNER["CAPS"]) <= room)
+    return manifest, frames
+
+
+def main():
+    stage = "ARGUMENTS"
+
+    def mark_stage(name):
+        nonlocal stage
+        stage = name
+
+    try:
+        require(len(sys.argv) == 3 and sys.argv[1] == "--selection-sha256")
+        manifest, _ = prepare_candidate(sys.stdin.buffer, sys.argv[2], mark_stage)
+        stage = "OUTPUT"
+        require(sys.stdout.buffer.write(manifest) == len(manifest))
+        sys.stdout.buffer.flush()
+    except Exception:
+        print(f"CLEAN_CANDIDATE_PREPARATION_UNKNOWN\nstage={stage}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

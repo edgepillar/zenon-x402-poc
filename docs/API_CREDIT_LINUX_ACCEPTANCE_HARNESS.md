@@ -2848,6 +2848,61 @@ source plan before emitting the version-11 manifest. It leaves the runtime and
 fixture files unopened. Review the emitted manifest digest for the separate
 candidate file check and later execution.
 
+### Build a clean candidate from one private selection
+
+The [candidate command](../qualification/prepare-clean-candidate.py)
+combines the host receipt, compact bundle input and independent observer
+without copying the device, runtime digest or generated file pins by hand.
+It emits the same ordinary version-11 manifest as the three-frame builder.
+Use it before staging. Keep the input, output and intermediate frames private.
+
+Use Python 3.10 or later and an independently selected Node 24 on `PATH`.
+The command uses one local Node DATA process with the same restrictions as
+the offline example. It never executes the target path supplied in the
+selection. It does not measure the machine again or read installed packages,
+credential bytes or TLS files.
+
+Supply one UTF-8 JSON object of at most 16 MiB. Review the exact bytes
+including any final newline and supply their SHA-256 separately.
+
+| Field | Value |
+| --- | --- |
+| `version` | Integer 1 |
+| `hostSelection` | Exact original JSON text passed to `--prepare-host-inputs`, preserving the original line ending |
+| `hostReceipt` | Complete `HOST_INPUTS_PREPARED` line including LF |
+| `bundleInput` | The eleven-string [bundle object](#build-the-clean-files-from-two-base-profiles) with only `spendingFile.filePolicy` omitted from the canonical `runProfile` text |
+| `observerPreparation` | Independently reviewed canonical version-2 observer line including LF |
+| `privatePins` | Only the three independent `credential`, `providerTls` and `rpcTls` byte counts and SHA-256 digests |
+| `sourcePinsSha256` | Digest of the reviewed ordinary `--source-pin-plan` output including LF |
+| `bootstrapMs`, `totalMs` | The two reviewed integer time budgets for the ordinary manifest |
+
+```sh
+python3 -I -S -B qualification/prepare-clean-candidate.py \
+  --selection-sha256 "$REVIEWED_CANDIDATE_INPUT_SHA256" \
+  < "$SPV_TASK_SCRATCH/candidate-selection.private.json"
+```
+
+The two base profiles must select the spending and journal roots from the
+host selection. A second spending policy is refused. The command checks
+the source plan before and after bundle preparation and checks that the
+host observation covered all fourteen text files above the spending floor.
+This calculation reserves no space. Account separately for the manifest,
+private binaries, captures and other task allocations.
+
+Require a zero exit and review the entire manifest and its digest.
+On failure, discard the output as a candidate and retain the failure
+record. Diagnostics name the last stage without echoing the input.
+`HOST_INPUTS` covers the receipt and profile bindings. `STAGING_CAPACITY`
+indicates that the declared headroom cannot hold all fourteen texts.
+
+An owner preparing the same candidate in memory can use the module's
+`prepare_candidate(stream, selection_sha256)` to retain both the manifest
+and the exact version-2 stream. Review its first line including LF and the
+manifest independently before passing the stream to
+[`reviewed_staging_inputs`](#assemble-and-stage-the-fourteen-clean-text-files).
+The command never writes task files. The later checks still need the actual
+runtime, device, capacity, installed files, proof verification and private inputs.
+
 ### Assemble and stage the fourteen clean text files
 
 The [clean manifest builder](../qualification/prepare-clean-manifest.py)
