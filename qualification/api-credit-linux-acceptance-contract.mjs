@@ -89,6 +89,13 @@ const GRANT_FIELDS = ['runProfile', 'providerProfile', 'originalFunding', 'inclu
 const GRANT_CAPS = [CAPS[0], 256 * 1024, 65536, 4096];
 const REQUEST_PLAN_CAP = 32768;
 
+export function captureLinuxObserverPlan(input) {
+  if (arguments.length !== 1) fail();
+  const cap = 256 * 1024;
+  const { replies, ...selection } = captureTexts(input, [...GRANT_FIELDS, 'replies'], [...GRANT_CAPS, cap]);
+  return F({ selection: F(selection), replies: json(replies, cap) });
+}
+
 // The original funding identity is available before handoff or service proofs.
 export function captureApiCreditLinuxGrantInputs(input) {
   if (arguments.length !== 1) fail();
