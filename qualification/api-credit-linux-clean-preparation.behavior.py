@@ -45,7 +45,7 @@ def declared_example():
     selection = dict(version=1, profiles={name: inputs[name] for name in RUNNER["PREPARED_PROFILES"]},
                      sourcePinsSha256=pin(encode(plan))["sha256"], node=dict(path="/declared/node", **pin(b"node")),
                      bootstrapMs=5000, totalMs=15000, preparedPin=pin(prepared), observerPin=pin(observer),
-                     privatePins={name: pin(bytes(low)) for name, (low, _) in RUNNER["PRIVATE_FIXTURE_SIZES"].items()})
+                     privatePins=RUNNER["synthetic_fixture_pins"](example["example_binary_parts"]()))
     fixture = """
 import { cleanBundleFixture, rpcObservationsExample } from './qualification/api-credit-linux-offer-refusal.behavior.mjs';
 import { closeApiCreditOperatorDataFixtures } from './qualification/api-credit-operator.behavior.mjs';
@@ -73,6 +73,7 @@ class CleanPreparation(unittest.TestCase):
         cls.manifest = BUILDER["build_manifest"](io.BytesIO(cls.frames), pin(cls.line)["sha256"], RUNNER)
         example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
         cls.recorded = example["example_selection"](RUNNER)
+        cls.parts = example["example_binary_parts"]()
         source = dict(cls.recorded["observerInput"], providerProfile=cls.recorded["bundleInput"]["providerProfile"])
         cls.report = json.loads(example["node_line"]((RUNNER["PREFLIGHT"], "--prepare-observer-fixture"),
                                                       encode(source), RUNNER["PREFLIGHT_INPUT_CAP"]))
@@ -81,7 +82,8 @@ class CleanPreparation(unittest.TestCase):
         self.task = SimpleNamespace(scratch=Path("/synthetic"), write=Mock(side_effect=self.write))
         self.files = {}
         self.info = SimpleNamespace(st_uid=os.getuid(), st_mode=stat.S_IFDIR | 0o700, st_dev=123)
-        self.ports = dict(checked=Mock(side_effect=self.read), optional_lstat=Mock(side_effect=self.lookup),
+        self.ports = dict(checked=Mock(side_effect=self.read), checked_stat=Mock(side_effect=self.binary_stat),
+                          optional_lstat=Mock(side_effect=self.lookup),
                           spending_available_bytes=Mock(return_value=2**40), source_pin_plan=Mock(return_value=self.plan),
                           binary_pin=Mock(), bounded_stage=Mock())
         self.digest = pin(self.manifest)["sha256"]
@@ -99,12 +101,20 @@ class CleanPreparation(unittest.TestCase):
     def read(self, path, limit, private):
         self.assertTrue(private)
         self.assertEqual(path.parent, self.task.scratch)
+        self.assertNotIn(path.name, {RUNNER["FILES"][role] for role in RUNNER["PRIVATE_FIXTURE_SIZES"]})
         if path.name == "manifest.private.json" and path.name not in self.files:
             raw = self.manifest
         else:
             raw = self.files[path.name]
         self.assertLessEqual(len(raw), limit)
         return raw
+
+    def binary_stat(self, path, limit, private):
+        self.assertTrue(private)
+        self.assertEqual(path.parent, self.task.scratch)
+        size = len(self.files[path.name])
+        self.assertLessEqual(size, limit)
+        return SimpleNamespace(st_dev=self.info.st_dev, st_size=size, st_mode=stat.S_IFREG | 0o600)
 
     def stage(self, **changes):
         inputs = BUILDER["reviewed_staging_inputs"](io.BytesIO(self.frames), runner=RUNNER,
@@ -311,13 +321,9 @@ class CleanPreparation(unittest.TestCase):
         self.ports["binary_pin"].assert_not_called()
         self.ports["bounded_stage"].assert_not_called()
 
-    def test_reviewed_compact_selection_stages_manifest_and_texts_at_exact_capacity(self):
-        raw = encode(self.recorded)
-        digest = pin(raw)["sha256"]
-        manifest, frames = CANDIDATE["prepare_candidate"](io.BytesIO(raw), digest)
-        header = io.BytesIO(frames).readline()
+    def plan_cli(self, raw, flag):
         output, errors = io.BytesIO(), io.StringIO()
-        system = SimpleNamespace(argv=["prepare-clean-candidate.py", "--selection-sha256", digest, "--staging-plan"],
+        system = SimpleNamespace(argv=["prepare-clean-candidate.py", "--selection-sha256", pin(raw)["sha256"], flag],
                                  stdin=SimpleNamespace(buffer=io.BytesIO(raw)), stdout=SimpleNamespace(buffer=output),
                                  stderr=errors)
         main = CANDIDATE["main"]
@@ -326,6 +332,14 @@ class CleanPreparation(unittest.TestCase):
         self.assertEqual(errors.getvalue(), "")
         plan = json.loads(output.getvalue())
         self.assertEqual(encode(plan), output.getvalue())
+        return plan
+
+    def test_reviewed_compact_selection_stages_manifest_and_texts_at_exact_capacity(self):
+        raw = encode(self.recorded)
+        digest = pin(raw)["sha256"]
+        manifest, frames = CANDIDATE["prepare_candidate"](io.BytesIO(raw), digest)
+        header = io.BytesIO(frames).readline()
+        plan = self.plan_cli(raw, "--staging-plan")
         floor = int(json.loads(self.recorded["hostReceipt"])["requiredFreeBytes"])
         inputs = CANDIDATE["reviewed_candidate_inputs"](io.BytesIO(raw), selection_sha256=digest,
             header_sha256=pin(header)["sha256"], manifest_sha256=pin(manifest)["sha256"])
@@ -360,6 +374,137 @@ class CleanPreparation(unittest.TestCase):
                 with self.subTest(field=field), self.assertRaises(ValueError):
                     operation(io.BytesIO(raw), **{**pins, field: "0" * 64})
         self.task.write.assert_not_called()
+
+    def test_full_synthetic_selection_stages_all_seventeen_inputs_and_manifest(self):
+        raw = encode(self.recorded)
+        digest = pin(raw)["sha256"]
+        plan = self.plan_cli(raw, "--synthetic-staging-plan")
+        self.assertEqual(plan["status"], "SYNTHETIC_STAGING_PLANNED")
+        self.assertEqual((plan["stagingFiles"], plan["separateFiles"], plan["separateBytes"]), (18, 0, 0))
+        floor = int(json.loads(self.recorded["hostReceipt"])["requiredFreeBytes"])
+        private_bytes = sum(p["bytes"] for p in self.recorded["privatePins"].values())
+        self.ports["spending_available_bytes"].side_effect = (floor + plan["stagingBytes"], floor + private_bytes, floor)
+
+        def stage(task, **inputs):
+            self.assertIs(task, self.task)
+            return self.stage_inputs(inputs)
+
+        with patch.dict(CANDIDATE["RUNNER"], stage_clean_fixtures=stage):
+            summary = CANDIDATE["stage_synthetic_candidate"](self.task, io.BytesIO(raw), parts=self.parts,
+                selection_sha256=digest, header_sha256=plan["headerPin"]["sha256"],
+                manifest_sha256=plan["manifestPin"]["sha256"])
+        self.assertEqual(summary, dict(version=1, status="SYNTHETIC_CANDIDATE_STAGED", files=18,
+            bytes=plan["stagingBytes"], manifestPin=plan["manifestPin"], applicationProgramsExecuted=0,
+            nativeAcceptance="NOT_ESTABLISHED"))
+        self.assertEqual(set(self.files), {"manifest.private.json", *RUNNER["FILES"].values()})
+        self.assertEqual(list(self.files)[-3:], ["provider-tls.bin", "rpc-tls.bin", "credential.bin"])
+        self.assertEqual(sum(map(len, self.files.values())), summary["bytes"])
+        manifest = self.files["manifest.private.json"]
+        self.assertEqual(pin(manifest), plan["manifestPin"])
+        for role, row in json.loads(manifest)["fixturePins"].items():
+            self.assertEqual(pin(self.files[RUNNER["FILES"][role]]), row)
+        self.assertEqual(self.ports["checked_stat"].call_count, 3)
+        reader = RUNNER["read_fixture_inputs"]
+        with patch.dict(reader.__globals__, self.ports), patch.object(Path, "lstat", return_value=self.info), \
+                patch.object(Path, "iterdir", side_effect=lambda: iter(())):
+            texts, databases = reader(self.task.scratch, json.loads(manifest)["fixturePins"])
+        self.assertEqual(texts, {k: self.files[RUNNER["FILES"][k]] for k in RUNNER["CAPS"]})
+        self.assertEqual(len(databases), 5)
+        self.ports["binary_pin"].assert_not_called()
+        self.ports["bounded_stage"].assert_not_called()
+
+    def test_synthetic_frames_match_the_shared_node_decoder_at_both_limits(self):
+        # Only inert test bytes enter the DATA decoder. No TLS context is constructed.
+        decoder = """
+import assert from 'node:assert/strict';
+import { captureIssuedProviderTlsFrame } from './src/issued-provider-operator-bootstrap.js';
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const raw = Buffer.concat(chunks);
+const part = captureIssuedProviderTlsFrame(raw);
+try {
+  assert.ok(part.material.key.every(b => b === 0xff) && part.material.cert.every(b => b === 0));
+  console.log(JSON.stringify([part.material.key.length, part.material.cert.length]));
+} finally { part.release(); }
+"""
+        for key, cert in ((1, 1), (257, 129), (65536, 65536)):
+            parts = dict(self.parts, providerTls=dict(key=b"\xff" * key, cert=bytes(cert)))
+            frame = RUNNER["_synthetic_binary_inputs"](parts)["providerTls"]
+            self.assertEqual(len(frame), 8 + key + cert)
+            sizes = CANDIDATE["node_line"](("--input-type=module", "--eval", decoder), frame, 64)
+            self.assertEqual(json.loads(sizes), [key, cert])
+
+    def test_synthetic_parts_are_bounded_and_never_accepted_as_selection_fields(self):
+        for change in (dict(extra=b""), dict(credential=b"x" * 31), dict(credential=b"x" * 33),
+                       dict(credential=bytearray(32)), dict(providerTls={}), dict(rpcTls="path")):
+            with self.assertRaises(ValueError):
+                RUNNER["synthetic_fixture_pins"]({**self.parts, **change})
+        for role in ("providerTls", "rpcTls"):
+            for name in ("key", "cert"):
+                for value in (b"", bytes(65537), "text"):
+                    pair = {**self.parts[role], name: value}
+                    with self.assertRaises(ValueError):
+                        RUNNER["synthetic_fixture_pins"]({**self.parts, role: pair})
+            pins = {**self.recorded["privatePins"], role: pin(bytes(9))}
+            self.candidate_cli(encode(dict(self.recorded, privatePins=pins)), stage="PRIVATE_PINS")
+        self.candidate_cli(encode(dict(self.recorded, parts={})))
+
+    def test_synthetic_registration_checks_role_pins_and_every_destination_before_writes(self):
+        swapped = dict(self.parts, providerTls=self.parts["rpcTls"], rpcTls=self.parts["providerTls"])
+        for parts in (swapped, dict(self.parts, credential=b"x" * 32), dict(self.parts, rpcTls=dict(key=b"", cert=b"x"))):
+            with self.assertRaises(ValueError):
+                self.stage(new_manifest=self.manifest, synthetic_parts=parts)
+        with self.assertRaises(ValueError):
+            self.stage(synthetic_parts=self.parts)
+        for name in ("provider-tls.bin", "rpc-tls.bin", "credential.bin"):
+            self.ports["optional_lstat"].side_effect = lambda path: self.info if path.name == name else self.lookup(path)
+            with self.assertRaises(ValueError):
+                self.stage(new_manifest=self.manifest, synthetic_parts=self.parts)
+        self.task.write.assert_not_called()
+
+    def test_synthetic_capacity_charges_all_inputs_and_rechecks_before_binary_writes(self):
+        pins = json.loads(self.manifest)["fixturePins"]
+        floor = int(json.loads(self.candidate_selection()["hostReceipt"])["requiredFreeBytes"])
+        room = floor + len(self.manifest) + sum(row["bytes"] for row in pins.values())
+        balance = floor + sum(pins[k]["bytes"] for k in RUNNER["PRIVATE_FIXTURE_SIZES"])
+        self.ports["spending_available_bytes"].side_effect = (room - 1, room, balance - 1)
+        with self.assertRaises(ValueError):
+            self.stage(new_manifest=self.manifest, synthetic_parts=self.parts)
+        self.task.write.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.stage(new_manifest=self.manifest, synthetic_parts=self.parts)
+        self.assertEqual(len(self.files), 15)
+        self.ports["checked_stat"].assert_not_called()
+
+    def test_full_plan_refuses_a_host_receipt_short_by_one_binary_byte(self):
+        candidate = self.candidate_selection()
+        receipt = json.loads(candidate["hostReceipt"])
+        expected = dict(json.loads(self.manifest), node=dict(self.selection["node"], **pin(bytes(120))))
+        private = sum(p["bytes"] for p in candidate["privatePins"].values())
+        receipt["availableBytes"] = str(int(receipt["availableBytes"]) + len(encode(expected)) + private - 1)
+        raw = encode(dict(candidate, hostReceipt=encode(receipt).decode()))
+        stages = []
+        operation = CANDIDATE["staging_plan"]
+        with patch.dict(operation.__globals__, node_line=Mock(return_value=self.bundle)):
+            plan = operation(io.BytesIO(raw), pin(raw)["sha256"])
+            self.assertEqual((plan["stagingFiles"], plan["separateBytes"]), (15, private))
+            with self.assertRaises(ValueError):
+                operation(io.BytesIO(raw), pin(raw)["sha256"], stages.append, complete=True)
+        self.assertEqual(stages[-1], "STAGING_CAPACITY")
+        self.task.write.assert_not_called()
+
+    def test_partial_binary_registration_preserves_files_and_stops_before_credential(self):
+        def changed(path, *args):
+            info = self.binary_stat(path, *args)
+            if path.name == "rpc-tls.bin":
+                info.st_size -= 1
+            return info
+
+        self.ports["checked_stat"].side_effect = changed
+        with self.assertRaises(ValueError):
+            self.stage(new_manifest=self.manifest, synthetic_parts=self.parts)
+        self.assertEqual((len(self.files), self.task.write.call_count), (17, 17))
+        self.assertNotIn("credential.bin", self.files)
 
     def test_staging_plan_requires_space_for_the_manifest_before_output(self):
         raw = encode(self.candidate_selection())  # Space for exactly fourteen texts.

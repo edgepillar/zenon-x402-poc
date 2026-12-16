@@ -120,7 +120,8 @@ def prepare_observer(inputs, source):
     return observer, dict(inputs, inclusion=inclusion, profilePlan=encode(plan)[:-1].decode())
 
 
-def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, *, include_manifest=False):
+def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, *,
+                      include_manifest=False, include_private=False):
     """Return the manifest and three v2 frames for separate review and staging."""
     mark_stage("SELECTION")
     require(type(selection_sha256) is str and re.fullmatch(r"[0-9a-f]{64}", selection_sha256))
@@ -163,35 +164,47 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
     for name in ("runProfile", "providerProfile"):
         require(pins[name] == pin(inputs[name].encode("utf-8")))
     mark_stage("STAGING_CAPACITY")
-    needed = sum(pins[name]["bytes"] for name in RUNNER["CAPS"])
+    require(not include_private or include_manifest)
+    names = RUNNER["FILES"] if include_private else RUNNER["CAPS"]
+    needed = sum(pins[name]["bytes"] for name in names)
     if include_manifest:
         needed += len(manifest)
     require(needed <= room)
     return manifest, frames
 
 
-def staging_plan(stream, selection_sha256, mark_stage=lambda _stage: None):
+def staging_plan(stream, selection_sha256, mark_stage=lambda _stage: None, *, complete=False):
     """Report logical input sizes and review pins without emitting the private frames."""
-    manifest, frames = prepare_candidate(stream, selection_sha256, mark_stage, include_manifest=True)
+    manifest, frames = prepare_candidate(stream, selection_sha256, mark_stage,
+                                         include_manifest=True, include_private=complete)
     pins = decode(manifest)["fixturePins"]
-    texts = RUNNER["CAPS"]
-    private = RUNNER["PRIVATE_FIXTURE_SIZES"]
-    return dict(version=1, status="CLEAN_STAGING_PLANNED", selectionSha256=selection_sha256,
+    staged = RUNNER["FILES"] if complete else RUNNER["CAPS"]
+    separate = set(pins) - set(staged)
+    status = "SYNTHETIC_STAGING_PLANNED" if complete else "CLEAN_STAGING_PLANNED"
+    return dict(version=1, status=status, selectionSha256=selection_sha256,
                 headerPin=pin(io.BytesIO(frames).readline()), manifestPin=pin(manifest),
-                stagingFiles=1 + len(texts), stagingBytes=len(manifest) + sum(pins[k]["bytes"] for k in texts),
-                separateFiles=len(private), separateBytes=sum(pins[k]["bytes"] for k in private),
+                stagingFiles=1 + len(staged), stagingBytes=len(manifest) + sum(pins[k]["bytes"] for k in staged),
+                separateFiles=len(separate), separateBytes=sum(pins[k]["bytes"] for k in separate),
                 applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
 
 
-def reviewed_candidate_inputs(stream, *, selection_sha256, header_sha256, manifest_sha256):
+def reviewed_candidate_inputs(stream, *, selection_sha256, header_sha256, manifest_sha256, complete=False):
     """Rebuild a reviewed compact selection for one fresh managed staging operation."""
     require(all(type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value)
                 for value in (header_sha256, manifest_sha256)))
-    manifest, frames = prepare_candidate(stream, selection_sha256, include_manifest=True)
+    manifest, frames = prepare_candidate(stream, selection_sha256, include_manifest=True, include_private=complete)
     require(pin(manifest)["sha256"] == manifest_sha256)
     inputs = BUILDER["reviewed_staging_inputs"](
         io.BytesIO(frames), selection_sha256=header_sha256, manifest_sha256=manifest_sha256, runner=RUNNER)
     return dict(new_manifest=manifest, **inputs)
+
+
+def stage_synthetic_candidate(task, stream, *, selection_sha256, header_sha256, manifest_sha256, parts):
+    """Only a managed task owner supplies the separate synthetic bytes. Never exposed as a CLI mode."""
+    require(type(parts) is dict)
+    inputs = reviewed_candidate_inputs(stream, selection_sha256=selection_sha256, header_sha256=header_sha256,
+                                       manifest_sha256=manifest_sha256, complete=True)
+    return RUNNER["stage_clean_fixtures"](task, synthetic_parts=parts, **inputs)
 
 
 def main():
@@ -203,9 +216,10 @@ def main():
 
     try:
         require(len(sys.argv) >= 3 and sys.argv[1] == "--selection-sha256"
-                and sys.argv[3:] in ([], ["--staging-plan"]))
+                and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"]))
         if sys.argv[3:]:
-            output = encode(staging_plan(sys.stdin.buffer, sys.argv[2], mark_stage))
+            output = encode(staging_plan(sys.stdin.buffer, sys.argv[2], mark_stage,
+                                         complete=sys.argv[3] == "--synthetic-staging-plan"))
         else:
             output, _ = prepare_candidate(sys.stdin.buffer, sys.argv[2], mark_stage)
         stage = "OUTPUT"
