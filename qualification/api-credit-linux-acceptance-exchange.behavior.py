@@ -90,6 +90,14 @@ def history_fixture(scope, checkpoint=None):
             "recoveryProfile": encode(original)[:-1], "recoveryReply": encode(reply)}
 
 
+def expected_history_line(encode, data):
+    first = json.loads(data["recoveryProfile"])
+    return encode(dict(recordedHistoryVersion=1, selection=first["selection"], payerOptions=first["payerOptions"],
+                       backendOptions=first["backendOptions"], requests=[
+                           dict(requestId=f"call.{i}", authorizationHeader=f"ServiceCredit declared.{i}")
+                           for i in range(100)]))
+
+
 def timing_fixture_data(encode, budget_ms, window=FUNDING_WINDOW):
     authority = {name: window[name] for name in ("maximumInitialAgeSeconds", "maximumFutureSkewSeconds")}
     envelope = {"issuedAt": window["issuedAtSeconds"], "validUntil": window["validUntilSeconds"]}
@@ -758,6 +766,7 @@ class ExchangeTests(unittest.TestCase):
             report = json.loads(stdout.getvalue())
             self.assertEqual(report["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
             self.assertEqual(report["manifestPin"], pin(raw))
+            self.assertEqual(report["recordedHistoryInputPin"], pin(expected_history_line(encode, text_inputs)))
             self.assertIs(report["fundingWindowFitsAtCheck"], True)
             self.assertEqual(report["fundingStartWindowMs"], {"opensIn": "-3000", "closesIn": "2900"})
             self.assertEqual(report["startupDeadlineAllowanceMs"], 2849)
@@ -2371,6 +2380,8 @@ class ExchangeTests(unittest.TestCase):
                  (1010000, 0, "PREFLIGHT", "late-expiry-drift"),
                  (1010000, 0, "PREFLIGHT", "late-transaction-drift"),
                  (1010000, 0, "PREFLIGHT", "missing-query-digest"),
+                 (1010000, 0, "PREFLIGHT", "missing-reader-pin"),
+                 (1010000, 0, "PREFLIGHT", "retained-reader-mismatch"),
                  (1010000, 0, "PREFLIGHT", "invalid-history-digest"),
                  (1010000, 0, "PREFLIGHT", "duplicate-history-digest")]
         for event in self.STARTUP_EVENTS:
@@ -2530,7 +2541,8 @@ class ExchangeTests(unittest.TestCase):
             with self.subTest(expires_at=expires_at, pin_seconds=pin_seconds, drift=drift, stage=expected_stage):
                 clock.now = 10
                 fixture_window = {**FUNDING_WINDOW, "purchaseExpiresAtMs": expires_at}
-                retained = drift in ("retained", "bad-receipt", "observer-delay", "retained-complete")
+                retained = drift in ("retained", "bad-receipt", "observer-delay", "retained-complete",
+                                     "retained-reader-mismatch")
                 complete = drift in ("complete", "retained-complete", "late-ledger", "changed-payer-after-close",
                                      "usage-unavailable", "usage-no-baseline", "usage-regressed",
                                      "journal-size-change", "changed-service-after-close",
@@ -2559,6 +2571,7 @@ class ExchangeTests(unittest.TestCase):
                             "bootstrapMs": 2000, "totalMs": 7000 if retained else 5000}
                 receipt = {
                     "status": "PREFLIGHT_PASS", "version": 7,
+                    "recordedHistoryInputPin": pin(expected_history_line(encode, data)),
                     "spendingRequiredFreeBytes": "10737623039" if drift == "capacity" else "10737623040",
                     "inputPins": {key: pin(value) for key, value in data.items()
                                   if key not in ("observerPreparation", "rpcFixture")},
@@ -2701,6 +2714,7 @@ class ExchangeTests(unittest.TestCase):
                         history_pins.append(pin(_args[1][0]))
                         rows = json.loads(_args[1][0])
                         self.assertEqual(len(rows), 100)
+                        self.assertEqual(pin(_profile), receipt["recordedHistoryInputPin"])
                         self.assertEqual(json.loads(_profile)["requests"], [
                             dict(requestId=f"call.{i}", authorizationHeader=f"ServiceCredit declared.{i}")
                             for i in range(100)])
@@ -2724,6 +2738,10 @@ class ExchangeTests(unittest.TestCase):
                     if path.name == "preflight.stdout.private.json":
                         if drift == "missing-query-digest":
                             del receipt["expectedGrantQueryRecordSha256"]
+                        elif drift == "missing-reader-pin":
+                            del receipt["recordedHistoryInputPin"]
+                        elif drift == "retained-reader-mismatch":
+                            receipt["recordedHistoryInputPin"]["sha256"] = "0" * 64
                         elif drift == "invalid-history-digest":
                             receipt["expectedSignerHistoryDigest"] = "invalid"
                         elif drift == "duplicate-history-digest":
@@ -3017,6 +3035,11 @@ class ExchangeTests(unittest.TestCase):
                         expected_events = [events[0], "observation", *events[1:]] if retained else events
                         self.assertEqual(trace, [*expected_events, "run"])
                         self.assertEqual(buyer_credentials, [bytearray(32)])
+                    elif expected_stage == "PREFLIGHT":
+                        self.assertEqual(trace, [])
+                        self.assertEqual(buyer_credentials, [])
+                        rpc.start.assert_not_called()
+                        provider.start.assert_not_called()
                     elif retained:
                         self.assertEqual(trace, ["offer-refusal", "observation"])
                         rpc.start.assert_not_called()
@@ -3036,7 +3059,9 @@ class ExchangeTests(unittest.TestCase):
                     if "rpc-pins" in trace:
                         for peer in (provider, rpc):
                             peer.dispose.assert_called_once()
-                    self.assertEqual(preflight.call_count, 1 + int(retained) + int(complete) + int("payer-setup" in trace) + int("stopped" in trace))
+                    observe_retained = retained and expected_stage != "PREFLIGHT"
+                    self.assertEqual(preflight.call_count, 1 + int(observe_retained) + int(complete)
+                                     + int("payer-setup" in trace) + int("stopped" in trace))
 
     def test_funding_window_checks_purchase_expiry_and_attestation_boundaries(self):
         capture = self.harness.__globals__["capture_funding_window"]

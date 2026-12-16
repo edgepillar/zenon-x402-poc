@@ -11,7 +11,8 @@ import { readApiCreditOperatorByteFloors, decodeNonDpApiCreditOperatorBootstrap,
 import { snapshotOriginalServiceRequestCustodyKey } from '../src/service-credit-original-request-custody-contract.js';
 import { captureApiCreditServiceCommand, captureApiCreditServiceReplayCommand, decodeApiCreditServiceCommandResult } from '../src/api-credit-service-command.js';
 import { decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
-  releaseApiCreditRecoveryInspectionProfile } from '../src/api-credit-recovery-inspection-profile.js';
+  releaseApiCreditRecoveryInspectionProfile, decodeApiCreditRecordedHistoryProfile,
+  consumeApiCreditRecordedHistoryProfile } from '../src/api-credit-recovery-inspection-profile.js';
 import { captureApiCreditRecordedResultInspectionOutput } from '../src/api-credit-recorded-result-inspection.js';
 import { captureApiCreditPurchasedGrantQuery } from '../src/api-credit-purchased-grant-handoff.js';
 import { captureOriginalFundingServiceHandoffRequest } from '../src/zenon/dynamic-plasma-original-funding-service-handoff-request.js';
@@ -375,6 +376,28 @@ export function planLinuxHandoffRefusal(input) {
   }
 }
 
+// Exercise the same batch decoder and selection that the stopped reader
+// will consume. The runner builds its own line from the pinned originals.
+function recordedHistoryInputPin({ selection, payerOptions, backendOptions }, commands) {
+  const originals = commands.filter(command => command.operation === 'submitService');
+  const requests = originals.map(({ input: { requestId, authorizationHeader } }) =>
+    ({ requestId, authorizationHeader }));
+  const text = canonicalJson({ recordedHistoryVersion: 1, selection, payerOptions, backendOptions, requests });
+  const token = decodeApiCreditRecordedHistoryProfile(text);
+  try {
+    const items = consumeApiCreditRecordedHistoryProfile(token);
+    if (items.length !== 100) fail();
+    for (const [index, { manifest, authorizationHeader }] of items.entries()) {
+      const { input } = originals[index];
+      if (manifest.requestKey.grantId !== input.grantId || manifest.requestKey.requestId !== input.requestId
+          || authorizationHeader !== input.authorizationHeader) fail();
+    }
+    return textPin(text + '\n');
+  } finally {
+    token.release();
+  }
+}
+
 /** All expectations are supplied BEFORE launch. In particular, a prepare
  * response cannot become independent pins, a grant, a proof or a retry plan.
  * The returned digests are private fixture bindings, not authenticity proof. */
@@ -438,6 +461,7 @@ export function captureApiCreditLinuxAcceptanceFixture(input) {
     const inputs = {};
     for (const name of NAMES) inputs[name] = textPin(texts[name]);
     return F({ version: 1, status: 'PREFLIGHT_PASS', inputPins: F(inputs), commandFrames: 106, runReplyFrames: 105,
+      recordedHistoryInputPin: recordedHistoryInputPin(rawRecovery, commands),
       distinctRequests: 100, exactReplays: 1, freshReadProcesses: 1, credentialProcesses: 1,
       receiptCodesDeferred: receiptTemplates === service.length,
       candidatePinsAutomaticallyAdopted: false, authority: 'NONE', G1Acceptance: 'NOT_ESTABLISHED', G2Acceptance: 'NOT_ESTABLISHED' });

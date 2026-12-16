@@ -68,7 +68,7 @@ SUITES = {
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (87, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (38, "G1_BUYER_PURCHASE_WINDOW_DATA"),
-    "offer-refusal": (29, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
+    "offer-refusal": (30, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
     "expired-funding-history": "qualification/expired-funding-history.behavior.mjs",
@@ -229,6 +229,7 @@ REQUIRED = {
         "operator-byte-budget-selected-limits-drive-the-actual-100-call-and-replay-data-session",
     },
     "offer-refusal": {
+        "linux-clean-history-binds-all-100-originals-in-reader-order",
         "linux-issued-buyer-refuses-short-service-channel-before-credentials",
         "linux-clean-rpc-requires-room-for-the-included-settlement-journal",
         "linux-handoff-selection-binds-four-frames-and-the-same-stopped-provider",

@@ -289,7 +289,7 @@ export async function rpcPreparationFixture() {
 // Keep the invalid DATA signature bytes unchanged. No proof is generated.
 const CLEAN_GRANT = 'grant_49c00713996b80a09b0a9f427eb98cf3e877d6449c531d1bc84e88a5d7296d70';
 
-async function cleanFixtureInputs(compact) {
+export async function cleanFixtureInputs(compact) {
  const full = await fixture();
  const { commands, runReplies, ...profiles } = full;
  const buyer = buyerTranscriptSelection(full);
@@ -317,6 +317,35 @@ async function cleanFixtureInputs(compact) {
  selection.recoveryReply = canonicalJson({ ...JSON.parse(buyer.recoveryReply), grantId: CLEAN_GRANT }) + '\n';
  return selection;
 }
+
+function expectedHistoryPin({ recoveryProfile, serviceOriginals }) {
+ const { selection, payerOptions, backendOptions } = JSON.parse(recoveryProfile);
+ const requests = JSON.parse(serviceOriginals).map(({ originalRequestJson, authorizationHeader }) =>
+  ({ requestId: JSON.parse(originalRequestJson).requestId, authorizationHeader }));
+ const line = canonicalJson({ recordedHistoryVersion: 1, selection, payerOptions, backendOptions, requests }) + '\n';
+ return { bytes: Buffer.byteLength(line), sha256: createHash('sha256').update(line).digest('hex') };
+}
+
+check('linux-clean-history-binds-all-100-originals-in-reader-order', async () => {
+ const { compact } = await rpcPreparationFixture();
+ const clean = await cleanFixtureInputs(compact);
+ const initial = await prepareLinuxCleanFixtures(clean);
+ const expected = expectedHistoryPin(clean);
+ assert.deepEqual(initial.recordedHistoryInputPin, expected);
+ assert.equal(Object.hasOwn(initial.fixturePins, 'recordedHistoryInputPin'), false);
+ // Keep the first request and replay unchanged while swapping the last two.
+ const originals = JSON.parse(clean.serviceOriginals);
+ [originals[98], originals[99]] = [originals[99], originals[98]];
+ const reordered = { ...clean, serviceOriginals: canonicalJson(originals) };
+ const changed = await prepareLinuxCleanFixtures(reordered);
+ assert.equal(changed.recordedHistoryInputPin.bytes, expected.bytes);
+ assert.notEqual(changed.recordedHistoryInputPin.sha256, expected.sha256);
+ assert.deepEqual(changed.recordedHistoryInputPin, expectedHistoryPin(reordered));
+ const { fundingCommands, fundingReplies, serviceOriginals, rpcCycle, inclusion, ...profiles } = clean;
+ const { summary } = capture({ ...profiles, commands: changed.commands, runReplies: changed.runReplies });
+ assert.deepEqual(summary.recordedHistoryInputPin, changed.recordedHistoryInputPin);
+ assert.equal(JSON.stringify(summary).includes('ServiceCredit '), false);
+});
 
 function requestPlanFor(serviceOriginals) {
  const originals = JSON.parse(serviceOriginals).map(({ originalRequestJson }) => {
@@ -544,6 +573,7 @@ check('linux-clean-rpc-selection-replays-the-real-read-codecs-and-matches-the-re
  }
  assert.equal(Object.keys(fixturePins).length, 13);
  assert.deepEqual(assembled, { commands: built.commands, runReplies: built.runReplies, rpcFixture: rpc,
+  recordedHistoryInputPin: expectedHistoryPin(inputs),
   fixturePins, expectedRpcCalls: observed.expectedRpcCalls, minimumProviderJournalBytes: observed.minimumProviderJournalBytes });
 });
 
