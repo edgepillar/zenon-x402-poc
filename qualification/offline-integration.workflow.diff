@@ -2,7 +2,7 @@ diff --git a/.github/workflows/integration.yml b/.github/workflows/integration.y
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/integration.yml
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,80 @@
 +name: Offline integration
 +
 +on:
@@ -23,7 +23,7 @@ new file mode 100644
 +  offline:
 +    name: Source, recovery and Linux DATA
 +    runs-on: ubuntu-24.04
-+    timeout-minutes: 10
++    timeout-minutes: 15
 +    defaults:
 +      run:
 +        shell: bash
@@ -52,7 +52,7 @@ new file mode 100644
 +      - name: Verify runtime versions
 +        run: |
 +          set -euo pipefail
-+          test "$(node --version)" = v24.19.0
++          bash scripts/test-offline-integration.sh node-version
 +          python3 -I -S -B -c 'import sys; sys.exit(sys.version_info < (3, 10))'
 +
 +      - name: Verify checkout and merge parents
@@ -66,6 +66,13 @@ new file mode 100644
 +
 +      - name: Verify the source observation and run both offline groups
 +        run: bash scripts/test-offline-integration.sh all
++
++      - name: Check clean preparation and receipt handling in memory
++        run: |
++          set -euo pipefail
++          python3 -I -S -B test/linux-data-receipts.test.py
++          python3 -I -S -B qualification/check-clean-preparation.py
++          python3 -I -S -B qualification/api-credit-linux-clean-preparation.behavior.py
 +
 +      - name: Verify the same clean checkout
 +        if: ${{ !cancelled() && steps.source.outcome == 'success' }}

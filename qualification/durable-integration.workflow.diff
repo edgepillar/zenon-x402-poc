@@ -16,9 +16,9 @@ diff --git a/.github/workflows/integration.yml b/.github/workflows/integration.y
 +    outputs:
 +      tree: ${{ steps.source.outputs.tree }}
      runs-on: ubuntu-24.04
-     timeout-minutes: 10
+     timeout-minutes: 15
      defaults:
-@@ -71,3 +73,86 @@
+@@ -78,3 +80,86 @@
            tree=$(bash scripts/test-offline-integration.sh source-tree)
            test -n "$EXPECTED_TREE"
            test "$tree" = "$EXPECTED_TREE"
@@ -56,7 +56,7 @@ diff --git a/.github/workflows/integration.yml b/.github/workflows/integration.y
 +        run: |
 +          set -euo pipefail
 +          test "${RUNNER_ENVIRONMENT:?}" = github-hosted
-+          test "$(node --version)" = v24.19.0
++          bash scripts/test-offline-integration.sh node-version
 +          tree=$(bash scripts/test-offline-integration.sh source-tree)
 +          [[ $tree =~ ^[0-9a-f]{40}$ && $tree == "$EXPECTED_TREE" ]]
 +          test ! -e node_modules

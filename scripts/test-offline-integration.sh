@@ -4,15 +4,17 @@ set -euo pipefail
 export GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0
 
 usage() {
-  printf '%s\n' 'Usage: bash scripts/test-offline-integration.sh {all|source-tree|recovery-contracts|linux-behavior}' >&2
+  printf '%s\n' 'Usage: bash scripts/test-offline-integration.sh {all|node-version|source-tree|recovery-contracts|linux-behavior}' >&2
   exit 2
 }
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 verify_source_tree() {
-  local parents worktree
-  if [[ ! ${SOURCE_REVISION:-} =~ ^[0-9a-f]{40}$ || $(git rev-parse HEAD) != "${SOURCE_REVISION:-}" ]]; then
+  local revision parents worktree tree
+  # A matching line alone does not establish a successful Git invocation.
+  revision=$(git rev-parse HEAD) || return 1
+  if [[ ! ${SOURCE_REVISION:-} =~ ^[0-9a-f]{40}$ || $revision != "$SOURCE_REVISION" ]]; then
     printf '%s\n' 'The checkout does not match the selected integration revision.' >&2
     return 1
   fi
@@ -36,12 +38,17 @@ verify_source_tree() {
     printf '%s\n' 'Integration checks require a clean checkout.' >&2
     return 1
   fi
-  git rev-parse "$SOURCE_REVISION^{tree}"
+  tree=$(git rev-parse "$SOURCE_REVISION^{tree}") || return 1
+  [[ $tree =~ ^[0-9a-f]{40}$ ]] || return 1
+  printf '%s\n' "$tree"
 }
 
 [[ $# == 1 ]] || usage
 case $1 in
-  source-tree) verify_source_tree; exit 0 ;;
+  node-version)
+    node --version | cmp -s - <(printf 'v24.19.0\n') || exit 1
+    exit 0 ;;
+  source-tree) verify_source_tree || exit 1; exit 0 ;;
   all) exec python3 -I -S -B scripts/test-linux-data.py --integration ;;
   recovery-contracts|linux-behavior) ;;
   *) usage ;;
