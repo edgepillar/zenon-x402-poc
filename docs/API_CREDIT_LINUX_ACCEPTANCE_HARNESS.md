@@ -2916,22 +2916,24 @@ the synthetic inputs. The observer and bundle producers each run once.
 The Python reader checks the fourteen texts, exact replay and recovery
 history against the manifest and reports `CLEAN_CANDIDATE_DATA_MATCHED`
 with counts and observer revisions. It emits no staging bytes or paths.
-The host is simulated. The three binary pins are placeholders and the
+The example uses version 3 with a simulated host and a new task path.
+The three binary pins are placeholders and the
 proofs are invalid by design. This example cannot qualify a native run.
 
 For a private candidate, supply one UTF-8 JSON object of at most 16 MiB.
 Review the exact bytes including any final newline and supply their
 SHA-256 separately. Use version 1 for a prepared observer line and
-version 2 for retained replies.
+version 2 for retained replies with explicit paths. Version 3 uses the
+same retained replies with [task-relative storage](#derive-storage-paths-for-a-fresh-task).
 
 | Field | Value |
 | --- | --- |
-| `version` | Integer 1 or 2 |
+| `version` | Integer 1, 2 or 3 |
 | `hostSelection` | Exact original JSON text passed to `--prepare-host-inputs`, preserving the original line ending |
 | `hostReceipt` | Complete `HOST_INPUTS_PREPARED` line including LF |
-| `bundleInput` | The [bundle object](#build-the-clean-files-from-two-base-profiles) with `spendingFile.filePolicy` omitted from the canonical `runProfile` text. Version 2 also omits `inclusion` and `profilePlan.observerRecordKey` |
+| `bundleInput` | The [bundle object](#build-the-clean-files-from-two-base-profiles) with `spendingFile.filePolicy` omitted from the canonical `runProfile` text. Versions 2 and 3 also omit `inclusion` and `profilePlan.observerRecordKey`. Version 3 omits the eleven paths below |
 | `observerPreparation` | Version 1 only. Independently reviewed canonical version-2 observer line including LF |
-| `observerInput` | Version 2 only. Object containing exactly the three [observer strings](#prepare-the-observer-from-retained-replies) `replies`, `request` and `envelope` |
+| `observerInput` | Versions 2 and 3 only. Object containing exactly the three [observer strings](#prepare-the-observer-from-retained-replies) `replies`, `request` and `envelope` |
 | `privatePins` | Only the three independent `credential`, `providerTls` and `rpcTls` byte counts and SHA-256 digests |
 | `sourcePinsSha256` | Copy `sourcePinsSha256` from the reviewed ordinary `--source-pin-plan` report. It hashes the canonical `sourcePins` array including LF |
 | `bootstrapMs`, `totalMs` | The two reviewed integer time budgets for the ordinary manifest |
@@ -2942,8 +2944,8 @@ python3 -I -S -B qualification/prepare-clean-candidate.py \
   < "$SPV_TASK_SCRATCH/candidate-selection.private.json"
 ```
 
-Version 1 runs only the bundle producer. Version 2 first replays the raw
-replies with the same `bundleInput.providerProfile`. The command compares
+Version 1 runs only the bundle producer. Versions 2 and 3 first replay the raw
+replies with the same bound provider profile used by the bundle. The command compares
 the request, envelope and ordered raw replies with the retained line,
 checks its digest, then derives the inclusion and observer record key.
 The transaction must match `originalFunding`. Supplying either derived
@@ -2951,7 +2953,7 @@ field is an error even if its value matches. A failed replay stops before
 bundle preparation with `OBSERVER_REPLIES`. There is no fallback to a
 prebuilt line.
 
-The two base profiles must select the spending and journal roots from the
+The final profiles must select the spending and journal roots from the
 host selection. A second spending policy is refused. The command checks
 the source plan before and after bundle preparation and checks that the
 host observation covered all fourteen text files above the spending floor.
@@ -2963,6 +2965,47 @@ On failure, discard the output as a candidate and retain the failure
 record. Diagnostics name the last stage without echoing the input.
 `HOST_INPUTS` covers the receipt and profile bindings. `STAGING_CAPACITY`
 indicates that the declared headroom cannot hold all fourteen texts.
+
+### Derive storage paths for a fresh task
+
+For a version-3 selection the managed owner can build the ordinary host
+input in memory before requesting a Linux host observation.
+
+```python
+import runpy
+
+candidate = runpy.run_path(str(repo / "qualification/prepare-clean-candidate.py"))
+host = candidate["task_host_selection"](
+    task.scratch, node_path=str(reviewed_node_path), reserved_bytes=reviewed_reservation,
+    max_database_bytes=reviewed_database_limit)
+```
+
+Review and pin the exact returned bytes. Follow the
+[host preparation procedure](#prepare-linux-host-values-before-building-the-profiles)
+with that input and retain the original receipt. The owner must provision
+the private `budget`, `funding`, `provider` and `provider/observers` directories
+under the same scratch root. Keep `budget` and `provider/observers` empty.
+The helper neither creates directories nor probes the host.
+
+Omit the following fields from the two canonical profile strings. Keep
+their enclosing objects and all other fields. The producer joins these
+fixed names to the common parent of the reviewed `budget` and `provider`
+roots before replaying the observer.
+
+| Profile section | Omitted fields | Paths below task scratch, in field order |
+| --- | --- | --- |
+| Buyer `configuration.storeOptions` | `allowedRoot`, `databasePath` | `funding`, `funding/checkpoint.sqlite` |
+| Buyer `spendingFile` | `allowedRoot`, `storageProfile.databasePath` | `budget`, `budget/account.sqlite` |
+| Provider `serviceStore` | `allowedRoot`, `databasePath` | `funding`, `funding/backend.sqlite` |
+| Provider `intakeStore` | `allowedRoot`, `databasePath` | `provider`, `provider/intake.sqlite` |
+| Provider `journal` | `allowedRoot`, `directory` | `provider`, `provider/journal` |
+| Provider `funding` | `observerRoot` | `provider/observers` |
+
+Supplying even a matching path fails at `HOST_INPUTS`. The synthetic
+staging helper also requires that common parent to equal `task.scratch`.
+For another task obtain a fresh host receipt and review the new selection,
+header and manifest digests. The generated header remains version 2 and
+the manifest remains version 11.
 
 ### Stage the reviewed manifest and fourteen texts together
 
@@ -2997,7 +3040,7 @@ import runpy
 
 candidate = runpy.run_path(str(repo / "qualification/prepare-clean-candidate.py"))
 inputs = candidate["reviewed_candidate_inputs"](
-    stream, selection_sha256=reviewed_candidate_input_sha256,
+    stream, task_scratch=task.scratch, selection_sha256=reviewed_candidate_input_sha256,
     header_sha256=reviewed_header_sha256, manifest_sha256=reviewed_manifest_sha256,
 )
 receipt = candidate["RUNNER"]["stage_clean_fixtures"](task, **inputs)

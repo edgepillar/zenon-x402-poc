@@ -1,5 +1,6 @@
 """Exercise the real DATA producer, manifest builder and owner with a memory-only task."""
 import io
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -73,6 +74,8 @@ class CleanPreparation(unittest.TestCase):
         cls.manifest = BUILDER["build_manifest"](io.BytesIO(cls.frames), pin(cls.line)["sha256"], RUNNER)
         example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
         cls.recorded = example["example_selection"](RUNNER)
+        cls.template = example["example_selection"](RUNNER,
+            task_host=partial(CANDIDATE["task_host_selection"], Path("/synthetic")))
         cls.parts = example["example_binary_parts"]()
         source = dict(cls.recorded["observerInput"], providerProfile=cls.recorded["bundleInput"]["providerProfile"])
         cls.report = json.loads(example["node_line"]((RUNNER["PREFLIGHT"], "--prepare-observer-fixture"),
@@ -376,13 +379,16 @@ class CleanPreparation(unittest.TestCase):
         self.task.write.assert_not_called()
 
     def test_full_synthetic_selection_stages_all_seventeen_inputs_and_manifest(self):
-        raw = encode(self.recorded)
+        self.stage_and_read_candidate(self.recorded)
+
+    def stage_and_read_candidate(self, selection):
+        raw = encode(selection)
         digest = pin(raw)["sha256"]
         plan = self.plan_cli(raw, "--synthetic-staging-plan")
         self.assertEqual(plan["status"], "SYNTHETIC_STAGING_PLANNED")
         self.assertEqual((plan["stagingFiles"], plan["separateFiles"], plan["separateBytes"]), (18, 0, 0))
-        floor = int(json.loads(self.recorded["hostReceipt"])["requiredFreeBytes"])
-        private_bytes = sum(p["bytes"] for p in self.recorded["privatePins"].values())
+        floor = int(json.loads(selection["hostReceipt"])["requiredFreeBytes"])
+        private_bytes = sum(p["bytes"] for p in selection["privatePins"].values())
         self.ports["spending_available_bytes"].side_effect = (floor + plan["stagingBytes"], floor + private_bytes, floor)
 
         def stage(task, **inputs):
@@ -412,6 +418,94 @@ class CleanPreparation(unittest.TestCase):
         self.assertEqual(len(databases), 5)
         self.ports["binary_pin"].assert_not_called()
         self.ports["bounded_stage"].assert_not_called()
+        return texts, databases
+
+    def test_task_layout_matches_explicit_profiles_byte_for_byte(self):
+        self.assertEqual(self.template["version"], 3)
+        self.assertNotIn(b"/synthetic", encode(self.template["bundleInput"]))
+        self.assertEqual(self.template["hostSelection"], self.recorded["hostSelection"])
+
+        def project(selection):
+            raw = encode(selection)
+            return CANDIDATE["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"])
+
+        self.assertEqual(project(self.template), project(self.recorded))
+
+    def test_task_layout_relocates_all_stores_and_journal_before_staging(self):
+        root = self.task.scratch = Path("/simulated/other task/slot-03")
+        make_host = partial(CANDIDATE["task_host_selection"], root)
+        example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+        selected = example["example_selection"](RUNNER, task_host=make_host)
+        self.assertEqual(selected["bundleInput"], self.template["bundleInput"])
+        texts, databases = self.stage_and_read_candidate(selected)
+        self.assertFalse(any(b"/synthetic" in raw for raw in self.files.values()))
+        observer = json.loads(texts["providerActivation"])["argument"]["observerFileName"]
+        self.assertEqual(databases, (root / "funding/checkpoint.sqlite", root / "budget/account.sqlite",
+            root / "funding/backend.sqlite", root / "provider/intake.sqlite", root / "provider/observers" / observer))
+        journal = json.loads(texts["providerJournalProfile"])["journal"]
+        self.assertEqual(journal["directory"], str(root / "provider/journal"))
+        self.assertEqual(json.loads(texts["recoveryProfile"])["backendOptions"]["databasePath"], str(databases[2]))
+        self.assertEqual(json.loads(texts["signerProfile"])["spendingFile"]["filePolicy"],
+                         json.loads(selected["hostReceipt"])["filePolicy"])
+
+    def test_task_host_selection_round_trips_through_host_reader_with_simulated_ports(self):
+        root = Path("/simulated/unrelated-task")
+        host = CANDIDATE["task_host_selection"](root, node_path="/declared/node",
+            reserved_bytes="321", max_database_bytes=131072)
+        read = RUNNER["prepare_host_inputs"]
+        directories = {path: SimpleNamespace(st_dev=456, st_ino=i)
+                       for i, path in enumerate((root, root / "budget", root / "provider"), 1)}
+        ports = dict(sys=SimpleNamespace(platform="linux"), os=SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(root)}),
+                     private_store_directory=directories.__getitem__, binary_pin=Mock(return_value=pin(bytes(121))),
+                     spending_available_bytes=Mock(return_value=2**40))
+        with patch.dict(read.__globals__, ports), patch.object(Path, "iterdir", side_effect=lambda: iter(())):
+            receipt = read(json.loads(host), pin(host)["sha256"], lambda _: None)
+        selected = dict(self.template, hostSelection=host.decode(), hostReceipt=encode(receipt).decode())
+        runtime, inputs, room = CANDIDATE["bind_host"](selected, root)
+        self.assertEqual(runtime, dict(path="/declared/node", **pin(bytes(121))))
+        self.assertEqual(room, 2**40 - int(receipt["requiredFreeBytes"]))
+        spending = json.loads(inputs["runProfile"])["spendingFile"]
+        self.assertEqual(spending["filePolicy"], dict(expectedDevice="456", reservedBytes="321", maxDatabaseBytes=131072))
+        self.assertEqual(spending["allowedRoot"], str(root / "budget"))
+        self.assertEqual(json.loads(inputs["providerProfile"])["journal"]["allowedRoot"], str(root / "provider"))
+        self.candidate_cli(encode(dict(self.template, hostReceipt=selected["hostReceipt"])), stage="HOST_INPUTS")
+
+    def test_task_layout_rejects_every_path_override_before_node(self):
+        templates = self.template["bundleInput"]
+        count = 0
+        sections = dict(runProfile=["configuration.storeOptions", "spendingFile", "spendingFile.storageProfile"],
+                        providerProfile=["serviceStore", "intakeStore", "journal", "funding"])
+        for field, paths in sections.items():
+            explicit = json.loads(self.recorded["bundleInput"][field])
+            profile = json.loads(templates[field])
+            for path in paths:
+                original, target = explicit, profile
+                for part in path.split("."):
+                    original, target = original[part], target[part]
+                for name in original.keys() - target.keys():
+                    with self.subTest(section=path, name=name), patch.dict(target, {name: original[name]}):
+                        inputs = {**templates, field: encode(profile)[:-1].decode()}
+                        self.candidate_cli(encode(dict(self.template, bundleInput=inputs)), stage="HOST_INPUTS")
+                        count += 1
+            self.candidate_cli(encode(dict(self.template, bundleInput={**templates, field: templates[field] + " "})),
+                               stage="HOST_INPUTS")
+        self.assertEqual(count, 11)
+
+    def test_task_layout_requires_the_exact_host_and_staging_task(self):
+        selected = self.template
+        for edits in (dict(spendingRoot="/synthetic/other"), dict(journalRoot="/another/provider"),
+                      dict(spendingRoot="/budget", journalRoot="/provider"), dict(journalRoot="/synthetic//provider")):
+            host = encode({**json.loads(selected["hostSelection"]), **edits})
+            observed = encode(dict(json.loads(selected["hostReceipt"]), selectionSha256=pin(host)["sha256"]))
+            self.candidate_cli(encode(dict(selected, hostSelection=host.decode(), hostReceipt=observed.decode())),
+                               stage="HOST_INPUTS")
+        raw = encode(selected)
+        self.task.scratch = Path("/another")
+        op = CANDIDATE["stage_synthetic_candidate"]
+        with patch.dict(op.__globals__, node_line=Mock(side_effect=AssertionError)), self.assertRaises(ValueError):
+            op(self.task, io.BytesIO(raw), parts=self.parts, selection_sha256=pin(raw)["sha256"],
+               header_sha256="0" * 64, manifest_sha256="0" * 64)
+        self.task.write.assert_not_called()
 
     def test_synthetic_frames_match_the_shared_node_decoder_at_both_limits(self):
         # Only inert test bytes enter the DATA decoder. No TLS context is constructed.
