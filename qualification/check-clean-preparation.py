@@ -141,6 +141,20 @@ def example_request_selection(selection, encode):
                 workload=dict(firstRequestId="request.1", remainingIdPrefix="item.", maxCostUnits=1))
 
 
+def example_planned_candidate(selection, request_input, projected, candidate):
+    """Pair the example's inert headers by ID. JSON key order carries no request order."""
+    inputs = selection["bundleInput"]
+    headers = json.loads(inputs["serviceAuthorizations"])
+    ids = [item["requestId"] for item in json.loads(inputs["requestPlan"])["originals"]]
+    by_id = dict(zip(ids, headers, strict=True))
+    supplemental = {key: inputs[key] for key in ("prepareInput", "commitInput", "originalPayment",
+                                                  "profilePlan", "rpcCycle")}
+    remaining = {key: selection[key] for key in ("privatePins", "bootstrapMs", "totalMs", "observerInput")}
+    return dict(version=4, requestInput=request_input.decode(),
+                servicePlanSha256=candidate["pin"](candidate["encode"](projected))["sha256"],
+                serviceHeadersById=by_id, bundleInput=supplemental, **remaining)
+
+
 def check_candidate():
     candidate = runpy.run_path(str(ROOT / "qualification/prepare-clean-candidate.py"))
     runner = candidate["RUNNER"]
@@ -150,8 +164,8 @@ def check_candidate():
     request_input = encode(example_request_selection(selection, encode))
     projected = candidate["plan_service_requests"](io.BytesIO(request_input), pin(request_input)["sha256"])
     require(projected["requestPlan"] == selection["bundleInput"]["requestPlan"])
-    selection["bundleInput"]["requestPlan"] = projected["requestPlan"]
-    raw = encode(selection)
+    planned = example_planned_candidate(selection, request_input, projected, candidate)
+    raw = encode(planned)
     manifest, frames = candidate["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"])
     first = io.BytesIO(frames).readline()
     inputs = candidate["BUILDER"]["reviewed_staging_inputs"](
