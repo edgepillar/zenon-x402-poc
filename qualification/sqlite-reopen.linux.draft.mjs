@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readdirSync, realpathSync, statfsSync } from 'nod
 import { isAbsolute, join } from 'node:path';
 import process from 'node:process';
 import {
-  checkIntakeReopens, checkLedgerReopens, checkPayerReopens, checkSpendingReopens, spendingOptions,
+  checkIntakeReopens, checkLedgerReopens, checkPayerReopens, checkSpendingReopens, checkSpendingStorage, spendingOptions,
 } from './sqlite-reopen.fixture.mjs';
 
 let stage = 'PREFLIGHT';
@@ -43,18 +43,13 @@ async function run() {
 
   stage = 'SPENDING_IMPORT';
   const owners = await import('../src/original-funding-spending-file-owner.js');
-  const { requireOriginalFundingSpendingFileCapacity } = await import('../src/original-funding-spending-file-profile.js');
   stage = 'SPENDING_PROFILE';
   const spending = storage('spending');
   const { createOptions, existing, profile } = spendingOptions(spending, info.dev);
-  stage = 'SPENDING_STATFS';
-  const { bavail, bsize } = statfsSync(spending.allowedRoot, { bigint: true });
-  const available = bavail * bsize;
-  stage = 'SPENDING_CAPACITY';
-  if (available < BigInt(profile.requiredFreeBytes)) {
-    process.stderr.write(`spending-available-bytes=${available} spending-required-bytes=${profile.requiredFreeBytes}\n`);
-  }
-  requireOriginalFundingSpendingFileCapacity(profile, String(available));
+  checkSpendingStorage(profile, {
+    device: path => lstatSync(path, { bigint: true }).dev, statfs: statfsSync,
+    mark: name => { stage = name; }, warn: line => process.stderr.write(line),
+  });
   // The owner repeats the check against current storage during creation.
   stage = 'SPENDING_CREATE';
   const writer = owners.openOriginalFundingSpendingGrantRecoveryFileOwner(createOptions);

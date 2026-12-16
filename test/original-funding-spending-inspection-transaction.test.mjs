@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { checkSpendingReopens, spendingOptions } from '../qualification/sqlite-reopen.fixture.mjs';
+import { checkSpendingReopens, checkSpendingStorage, spendingOptions } from '../qualification/sqlite-reopen.fixture.mjs';
 import { test } from 'node:test';
 import { exerciseSpendingOwner, exerciseSpendingWorker, readSpendingBarrier, runSpendingRace, spendingCases } from '../qualification/spending-reservation-race.fixture.mjs';
-import { requireOriginalFundingSpendingFileCapacity } from '../src/original-funding-spending-file-profile.js';
+import {
+  captureOriginalFundingSpendingFileProfile, requireOriginalFundingSpendingFileCapacity,
+} from '../src/original-funding-spending-file-profile.js';
 import { inspectOriginalFundingUncertaintyAge } from '../src/original-funding-uncertainty-age.js';
 import {
   createOriginalFundingSpendingReservations, inspectOriginalFundingSpendingState,
@@ -11,6 +13,50 @@ import {
 import {
   spendingInspectionFixture as fixture, spendingBudgetFixture, files, spendingStore, spendingFileOwner,
 } from '../qualification/original-funding-spending-inspection.fixture.mjs';
+
+test('storage preflight separates device, statfs and capacity failures without reporting paths', () => {
+  const options = spendingOptions({ databasePath: '/declared/state.sqlite', allowedRoot: '/declared' }, 7n);
+  const minimum = 10n * 1024n ** 3n + 3n * 65536n;
+  for (const fault of ['device', 'statfs', 'invalid', 'low', 'exact']) {
+    const stages = [], warnings = [];
+    const run = () => checkSpendingStorage(options.profile, {
+      mark: name => stages.push(name), warn: line => warnings.push(line),
+      device: path => {
+        assert.equal(path, '/declared');
+        return fault === 'device' ? 8n : 7n;
+      },
+      statfs: (path, flags) => {
+        assert.equal(path, '/declared');
+        assert.deepEqual(flags, { bigint: true });
+        if (fault === 'statfs') throw new Error('unavailable');
+        if (fault === 'invalid') return { bavail: 1n, bsize: 0n };
+        return { bavail: minimum / 4096n - BigInt(fault === 'low'), bsize: 4096n, bfree: minimum };
+      },
+    });
+    if (fault === 'exact') assert.deepEqual(run(), { requiredFreeBytes: String(minimum), authority: 'NONE' });
+    else assert.throws(run);
+    const count = fault === 'device' ? 1 : ['statfs', 'invalid'].includes(fault) ? 2 : 3;
+    assert.deepEqual(stages, ['SPENDING_DEVICE', 'SPENDING_STATFS', 'SPENDING_CAPACITY'].slice(0, count));
+    assert.deepEqual(warnings, fault === 'low'
+      ? [`spending-available-bytes=${minimum - 4096n} spending-required-bytes=${minimum}\n`] : []);
+  }
+});
+
+test('a reopened store preserves reserved bytes and rejects a one-byte shortfall', () => {
+  const { existing } = spendingOptions({ databasePath: '/declared/state.sqlite', allowedRoot: '/declared' }, 7n);
+  const profile = captureOriginalFundingSpendingFileProfile({
+    ...existing, filePolicy: { ...existing.filePolicy, reservedBytes: '4097' },
+  });
+  const minimum = 10n * 1024n ** 3n + 3n * 65536n + 4097n;
+  const warnings = [];
+  const run = available => checkSpendingStorage(profile, {
+    device: () => 7n, statfs: () => ({ bavail: available, bsize: 1n }),
+    mark() {}, warn: line => warnings.push(line),
+  });
+  assert.throws(() => run(minimum - 1n), { message: 'ORIGINAL_SPENDING_FILE_PROFILE' });
+  assert.deepEqual(run(minimum), { requiredFreeBytes: String(minimum), authority: 'NONE' });
+  assert.deepEqual(warnings, [`spending-available-bytes=${minimum - 1n} spending-required-bytes=${minimum}\n`]);
+});
 
 for (const writable of [false, true]) {
   test('grant recovery opens and closes the same spending store twice with writable=' + writable, () => {

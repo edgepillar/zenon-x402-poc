@@ -409,7 +409,7 @@ needed for the offline checks.
 | Issued funding POST bridge, isolated project and full package selection | 2 | 11 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
-| Funding intake, spending and buyer outcomes | 3 | 90 |
+| Funding intake, spending and buyer outcomes | 3 | 92 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
 | Durable test reporter with synthetic events | 1 | 8 |
 
@@ -512,6 +512,12 @@ Only a complete ready line permits the second to start. The coordinator
 requires matching receipts, EOF and successful exits before restart.
 It checks the original directory and file identities throughout. Each
 worker checks for absent signer and grant records and a returned close.
+Before opening storage, each worker checks the selected directory device
+and available blocks against the same file policy as the reopen smoke.
+An insufficient observation reports available and required bytes on stderr.
+The worker's failure stage distinguishes a device mismatch, an unavailable
+filesystem observation and insufficient space. A later coordinator failure
+does not supersede that diagnostic. The owner still rechecks storage.
 This is a controlled overlap of writer lifetimes, without simultaneous
 SQLite transactions, process termination or a change of owner epoch.
 It exercises no signer or funding dispatch. Linux execution is pending.

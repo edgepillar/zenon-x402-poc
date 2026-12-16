@@ -1,7 +1,25 @@
 // Shared assertions for two successive opens after the initial writer closes.
 // The caller selects memory ports or the file adapter pending native qualification.
 import assert from 'node:assert/strict';
-import { captureOriginalFundingSpendingFileProfile } from '../src/original-funding-spending-file-profile.js';
+import {
+  captureOriginalFundingSpendingFileProfile, requireOriginalFundingSpendingFileCapacity,
+} from '../src/original-funding-spending-file-profile.js';
+
+// Observe the selected directory immediately before opening an owner.
+// The owner still performs its own device and capacity checks.
+export function checkSpendingStorage(profile, { device, statfs, mark, warn }) {
+  mark('SPENDING_DEVICE');
+  assert.equal(String(device(profile.allowedRoot)), profile.filePolicy.expectedDevice);
+  mark('SPENDING_STATFS');
+  const { bavail, bsize } = statfs(profile.allowedRoot, { bigint: true });
+  assert.ok(typeof bavail === 'bigint' && bavail >= 0n && typeof bsize === 'bigint' && bsize > 0n);
+  const available = bavail * bsize;
+  mark('SPENDING_CAPACITY');
+  if (available < BigInt(profile.requiredFreeBytes)) {
+    warn(`spending-available-bytes=${available} spending-required-bytes=${profile.requiredFreeBytes}\n`);
+  }
+  return requireOriginalFundingSpendingFileCapacity(profile, String(available));
+}
 
 export function spendingOptions(spending, device) {
   const policy = { version: 1, policyId: 'synthetic.policy', accountId: 'synthetic.account',
