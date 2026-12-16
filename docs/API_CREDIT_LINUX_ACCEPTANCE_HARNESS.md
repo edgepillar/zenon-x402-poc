@@ -2652,6 +2652,78 @@ source plan before emitting the version-11 manifest. It leaves the runtime and
 fixture files unopened. Review the emitted manifest digest for the separate
 candidate file check and later execution.
 
+### Assemble and stage the fourteen clean text files
+
+The [clean manifest builder](../qualification/prepare-clean-manifest.py)
+uses the ordinary version-11 manifest format. It accepts the complete
+version-2 preparation receipt. This removes the manual transcription of
+thirteen text pins. It also requires the independently selected observer
+and three binary pins. It never opens a credential or TLS file.
+
+First try the in-memory example from the checkout.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-clean-preparation.behavior.py
+```
+
+This exercises the Node DATA producer, Python builder and staging owner.
+It supplies synthetic timing and observer declarations and substitutes a
+memory writer, directory observations and capacity. It cannot qualify
+proofs, a filesystem, a task manager or the application.
+
+For a separately authorized clean task, supply three private frames on
+stdin in order, with no extra bytes.
+
+1. A reviewed UTF-8 JSON line of at most 4 MiB including LF. Use exactly
+   `version` 1, `node`, `bootstrapMs`, `totalMs`, `sourcePinsSha256`,
+   `profiles`, `preparedPin`, `observerPin` and `privatePins`.
+   Copy the ten `PREPARED_PROFILES` strings from the original fifteen-field
+   selection into `profiles`. Use byte counts and SHA-256 digests for both
+   following frames. Supply only the `credential`, `providerTls` and
+   `rpcTls` pins in `privatePins`. Keep binary contents separate.
+2. The exact `CLEAN_FIXTURES_PREPARED` stdout, including LF.
+3. The independent canonical version-2 observer preparation, including LF.
+
+Review the digest of the first line including LF. Capture the following
+command's complete stdout privately. Require a zero exit, then review
+the resulting manifest and its digest independently.
+
+```sh
+python3 -I -S -B qualification/prepare-clean-manifest.py \
+  --selection-sha256 "$REVIEWED_SELECTION_SHA256"
+```
+
+The builder matches the ordered funding and service replies, exact replay,
+history input, RPC routes and counts, observer declarations, timing budget
+and encoded input sizes. It checks the selected source plan. Device
+observations, installed package bytes and runtime identity still require
+the separate candidate check.
+
+The owner of an open managed task must already have registered the
+reviewed `manifest.private.json` and prepared the selected private store
+directories. Supply a fresh binary stream over the same three frames.
+
+```python
+import runpy
+
+runner = runpy.run_path(str(repo / "qualification/api-credit-linux-acceptance.py"))
+builder = runpy.run_path(str(repo / "qualification/prepare-clean-manifest.py"))
+inputs = builder["reviewed_staging_inputs"](
+    frames, runner=runner, selection_sha256=reviewed_selection_sha256,
+    manifest_sha256=reviewed_manifest_sha256,
+)
+receipt = runner["stage_clean_fixtures"](task, **inputs)
+```
+
+Before the first write the owner rechecks the registered manifest, source
+plan, file pins, paths, device, available space and every destination.
+Reserve all fourteen texts in addition to the normal spending floor and
+task budget. The task writer enforces its own limits. After full readback
+and a second space check, require `CLEAN_TEXT_INPUTS_STAGED` with 14 files.
+Propagate failures out of the task context to preserve any partial set.
+Do not retry over it. Retained funding and handoff refusal use separate
+selections outside this helper.
+
 ### Clean acceptance with retained funding SPV
 
 Use this optional variant only when an independently reviewed local SPV
