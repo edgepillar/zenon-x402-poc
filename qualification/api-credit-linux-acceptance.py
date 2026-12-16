@@ -125,6 +125,11 @@ EXECUTION_RECEIPT_TEMPLATE = b"sha256:" + b"0" * 64
 BASE_INPUT = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile")
 PROVIDER_INPUT = BASE_INPUT + ("providerProfile", "providerJournalProfile", "providerActivation")
 SERVICE_REFUSAL_KINDS = ["FOREIGN_GRANT", "CHANGED_REQUEST_ID", "CHANGED_COST_CEILING"]
+PREPARED_PROFILES = ("runProfile", "recoveryProfile", "recoveryReply", "ledgerProfile", "signerProfile",
+                     "providerProfile", "providerJournalProfile", "providerActivation",
+                     "negativeProfile", "offerRefusalProfile")
+PREPARED_OUTPUTS = ("commands", "runReplies", "rpcFixture")
+RPC_ROUTE_LIMITS = {"/rpc/first": 78, "/rpc/second": 78, "/rpc/account": 18, "/": 128}
 OBSERVER_INPUT = ("providerProfile", "providerActivation", "observerPreparation")
 
 
@@ -2161,6 +2166,328 @@ def prepare_candidate_manifest(repo, selection):
     raw = canonical_line(manifest)
     require(len(raw) <= MANIFEST_CAP)
     return raw
+
+
+def capture_buyer_commands(frames):
+    commands = []
+    ids = set()
+    for frame in frames:
+        command = json.loads(frame.decode("utf-8"), object_pairs_hook=unique_json_members,
+                             parse_constant=reject_json_constant)
+        require(type(command) is dict and canonical_line(command) == frame)
+        identifier = command.get("id")
+        require(set(command) == {"version", "id", "operation", "input"}
+                and type(command["version"]) is int and command["version"] == 1
+                and type(command["input"]) is dict
+                and type(identifier) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}", identifier)
+                and identifier not in ids)
+        ids.add(identifier)
+        commands.append(command)
+    require(commands[-1]["input"] == {})
+    return commands
+
+
+def require_expected_reply(command, line, result):
+    # Compare canonical bytes, including the final LF. Python object equality
+    # would accept numeric substitutes for the declared booleans.
+    expected = dict(version=1, id=command["id"], operation=command["operation"],
+                    outcome="CALLBACK_RETURNED", result=result)
+    require(line == canonical_line(expected))
+
+
+def checked_service_resource(buyer, recovery_bytes, handoff, first):
+    config = buyer["configuration"]
+    store = config["storeOptions"]
+    service = config.get("serviceOptions")
+    require(type(service) is dict and type(service.get("transportOptions")) is dict)
+    origin = service["transportOptions"].get("origin")
+    policy = store.get("custodyPolicy")
+    require(type(origin) is str and type(policy) is dict
+            and policy.get("serviceResourceUrl") == origin + "/service-credit/v1/execute")
+    recovery = json.loads(recovery_bytes, object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+    require(type(recovery) is dict and canonical_line(recovery.get("selection")) == canonical_line(handoff)
+            and recovery.get("requestKey") == dict(grantId=handoff["selectedGrantId"], requestId=first.get("requestId"))
+            and recovery.get("authorizationHeader") == first.get("authorizationHeader"))
+    payer = recovery.get("payerOptions")
+    require(type(payer) is dict and payer.get("selectedGrantId") == handoff["selectedGrantId"]
+            and payer.get("fundingResourceUrl") == store["resourceUrl"]
+            and canonical_line(payer.get("custodyPolicy")) == canonical_line(policy))
+    return policy["serviceResourceUrl"]
+
+
+def require_service_proof_text(proof):
+    # Only the envelope bounds belong here. Node verifies the actual proof.
+    require(type(proof) is str and proof.startswith("ServiceCredit ")
+            and 14 < len(proof.encode()) <= 1024 and not any(c in proof for c in "\r\n\0"))
+
+
+def require_service_original(call, resource):
+    require(set(call) == {"grantId", "requestId", "originalRequestJson", "originalBodyBase64",
+                          "serviceResourceUrl", "authorizationHeader"}
+            and call["serviceResourceUrl"] == resource and call["originalBodyBase64"] == "")
+    require_service_proof_text(call["authorizationHeader"])
+    text = call["originalRequestJson"]
+    require(type(text) is str and 0 < len(text.encode()) <= 4096)
+    request = json.loads(text, object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+    require(type(request) is dict)
+    ceiling = request.get("maxCostUnits")
+    require(type(ceiling) is int and 1 <= ceiling <= 2**53 - 1)
+    # The inner text follows the dispatcher's wire order, unlike the sorted
+    # outer command. IDs are ASCII and the ceiling is selected per request.
+    expected = dict(modelVersion=1, grantId=call["grantId"], requestId=call["requestId"],
+                    method="POST", routeId="service-credit.execute.v1",
+                    canonicalBodyDigest="sha256:" + hashlib.sha256(b"").hexdigest(),
+                    selectedContentType="application/json", maxCostUnits=ceiling)
+    require(text == json.dumps(expected, separators=(",", ":")))
+
+
+def require_service_correlations(commands, replies, buyer, recovery_bytes):
+    """Bind the ordered receipt slots to their original calls before any launch."""
+    first = commands[FIRST_SERVICE_REPLY]["input"]
+    handoff = commands[FIRST_SERVICE_REPLY - 1]["input"]
+    require(type(handoff.get("selectedGrantId")) is str
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", handoff["selectedGrantId"]))
+    resource = checked_service_resource(buyer, recovery_bytes, handoff, first)
+    marker = EXECUTION_RECEIPT_TEMPLATE.decode("ascii")
+    response = canonical_line(dict(ok=True, resultCode=marker))[:-1].decode("ascii")
+    originals = set()
+    for index in range(FIRST_SERVICE_REPLY, BUYER_REPLY_FRAMES):
+        command = commands[index]
+        replay = index == BUYER_REPLY_FRAMES - 1
+        operation = "replayService" if replay else "submitService"
+        call = command["input"]
+        require(command["operation"] == operation and call.get("grantId") == handoff["selectedGrantId"]
+                and type(call.get("requestId")) is str
+                and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", call["requestId"]))
+        require_expected_reply(command, replies[index], dict(
+            apiCreditServiceResultVersion=1, grantId=call["grantId"], requestId=call["requestId"],
+            resultCode=marker, responseJson=response, replayed=replay, newDispatchRequested=not replay,
+            source="LOCAL_RECORDED_RESPONSE", authority="NONE", serviceDelivery="NOT_ESTABLISHED"))
+        if replay:
+            require(canonical_line(call) == canonical_line(first))
+        else:
+            require_service_original(call, resource)
+            require(call["requestId"] not in originals)
+            originals.add(call["requestId"])
+
+
+def declared_original_payment(commands, replies, buyer):
+    """Reconstruct all four positive funding replies from command and profile inputs."""
+    initial = commands[:FIRST_SERVICE_REPLY]
+    require(tuple(command.get("operation") for command in initial) == BUYER_INITIAL_COMMANDS)
+    prepare, commit, submit, handoff = initial
+    original = handoff["input"].get("originalPayment")
+    header = buyer.get("paymentRequiredHeader")
+    challenge = prepare["input"].get("challenge")
+    require(type(header) is str and 0 < len(header.encode()) <= 5464
+            and type(challenge) is dict and challenge.get("paymentRequiredHeader") == header
+            and handoff["input"].get("paymentRequiredHeader") == header)
+    require(type(original) is dict and set(original) == {"resourceUrl", "expectedPins", "serializedCheckpoint"}
+            and original["resourceUrl"] == buyer["configuration"]["storeOptions"]["resourceUrl"]
+            and type(original["serializedCheckpoint"]) is str and 0 < len(original["serializedCheckpoint"].encode()) <= 32768)
+    pins = original["expectedPins"]
+    require(type(pins) is dict and type(pins.get("binding")) is dict)
+    # Python equality alone would allow true and 1 to name the same pin.
+    require(canonical_line(commit["input"].get("expectedPins")) == canonical_line(submit["input"].get("expectedPins"))
+            == canonical_line(pins))
+    transaction = pins["binding"].get("paymentHash")
+    require(type(transaction) is str and re.fullmatch(r"[0-9a-f]{64}", transaction))
+    common = dict(authority="NONE", serviceDelivery="NOT_ESTABLISHED")
+    require_expected_reply(prepare, replies[0], dict(
+        **common, phase="AWAITING_INDEPENDENT_PINS", transactionHash=transaction,
+        paymentRequiredHeader=header, serializedCheckpoint=original["serializedCheckpoint"],
+        candidatePins=pins, independentPinsRequired=True, persistence="NOT_PERFORMED"))
+    require_expected_reply(commit, replies[1], dict(
+        **common, phase="LOCAL_STORE_READBACK_MATCHED", transactionHash=transaction, publication="NOT_PERFORMED"))
+    require_expected_reply(submit, replies[2], dict(
+        **common, phase="FUNDING_INTAKE_BOUND", transactionHash=transaction, fundingIntakeStatus="BOUND",
+        chainPublication="NOT_ESTABLISHED", inclusion="NOT_ESTABLISHED", grant="NOT_ESTABLISHED"))
+    require_expected_reply(handoff, replies[3], dict(
+        **common, phase="SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED", grantActivation="NOT_ESTABLISHED"))
+    return original
+
+
+def require_fixture_endpoints(fixture, buyer, provider):
+    # Match the three declarations without opening listeners or selecting replacement ports.
+    try:
+        read = buyer["loopbackRead"]
+        config = buyer["configuration"]
+        transport = provider["transport"]
+        bind = transport["bind"]
+        buyer_port, provider_port, service_port = fixture["buyerPort"], fixture["providerPort"], bind["port"]
+        ports = (buyer_port, provider_port, service_port)
+        require(all(type(port) is int and 1024 <= port <= 65535 for port in ports) and len(set(ports)) == 3)
+        require(all(type(buyer[key]) is int and buyer[key] == 3
+                    for key in ("operatorBootstrapVersion", "productProfileVersion")))
+        require(read["profile"] == "LOOPBACK_QUALIFICATION_V1"
+                and type(read["port"]) is int and read["port"] == buyer_port
+                and provider["chain"]["rpcUrl"] == f"ws://127.0.0.1:{provider_port}/")
+        origin = f"https://127.0.0.1:{service_port}"
+        require(bind["host"] == "127.0.0.1" and transport["origin"] == origin
+                and config["serviceOptions"]["transportOptions"]["origin"] == origin)
+        funding = origin + "/funding"
+        require(provider["funding"]["resourceUrl"] == funding and config["storeOptions"]["resourceUrl"] == funding
+                and config["fundingOptions"]["fundingTransportOptions"]["resourceUrl"] == funding)
+    except (KeyError, TypeError):
+        raise ValueError("API_CREDIT_LINUX_ACCEPTANCE_REFUSED") from None
+
+
+def fixture_rpc_counts(data, transaction, buyer, provider):
+    # Check the same selection before staging and again on independently read files.
+    require(b"\n" not in data and b"\r" not in data)
+    fixture = json.loads(data, object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+    require(type(fixture) is dict and set(fixture) == {"version", "buyerPort", "providerPort",
+                                                       "originalTransactionHash", "transcript"})
+    require(type(fixture["version"]) is int and fixture["version"] == 1
+            and fixture["originalTransactionHash"] == transaction)
+    require_fixture_endpoints(fixture, buyer, provider)
+    routes = fixture["transcript"]
+    require(type(routes) is dict and routes.keys() == RPC_ROUTE_LIMITS.keys()
+            and all(type(rows) is list and 1 <= len(rows) <= RPC_ROUTE_LIMITS[route]
+                    for route, rows in routes.items()))
+    return {route: len(rows) for route, rows in routes.items()}
+
+
+def read_fixture_attestation(raw):
+    """Read the canonical v2 observer selection shared by the clean and retained paths."""
+    observer = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members,
+                          parse_constant=reject_json_constant)
+    require(type(observer) is dict and set(observer) == {"version", "observations", "attestation"}
+            and type(observer["version"]) is int and observer["version"] == 2
+            and canonical_line(observer) == raw)
+    observations = observer["observations"]
+    require(type(observations) is list and 1 <= len(observations) <= 4)
+    previous = -1
+    for row in observations:
+        require(type(row) is dict and set(row) == {"expectedRevision", "reply"}
+                and type(row["expectedRevision"]) is int
+                and previous < row["expectedRevision"] <= 9007199254740991
+                and type(row["reply"]) is str and row["reply"])
+        previous = row["expectedRevision"]
+    require(observations[0]["expectedRevision"] == 0)
+    attestation = observer["attestation"]
+    require(type(attestation) is dict
+            and set(attestation) == {"observerRevision", "outboxRevision", "request", "envelope"}
+            and type(attestation["observerRevision"]) is int
+            and previous < attestation["observerRevision"] <= 9007199254740991
+            and type(attestation["outboxRevision"]) is int and attestation["outboxRevision"] == 1)
+    return attestation
+
+
+def match_fixture_observer(data, original, terms):
+    """Compare independent declarations. Node still replays the observations
+    and verifies the envelope and proofs before any application can start.
+    """
+    attestation = read_fixture_attestation(data["observerPreparation"])
+    request, envelope = attestation["request"], attestation["envelope"]
+    activation = json.loads(data["providerActivation"], object_pairs_hook=unique_json_members,
+                            parse_constant=reject_json_constant)
+    require(type(activation) is dict and type(activation.get("argument")) is dict)
+    argument = activation["argument"]
+    transaction = original["expectedPins"]["binding"]["paymentHash"]
+    require(type(request) is dict and type(envelope) is dict)
+    require(argument.get("observerFileName") == "funding-observer-" + transaction + ".sqlite")
+    for field, other in (("recordKey", argument), ("attestationId", envelope)):
+        value = request.get(field)
+        require(type(value) is str and re.fullmatch(r"sha256:[0-9a-f]{64}", value) and value == other.get(field))
+    record = request.get("unsignedFundingEvidence")
+    require(type(record) is dict and record.get("transactionId") == "zenontx:" + transaction
+            and type(record.get("inclusionEvidence")) is dict
+            and record["inclusionEvidence"].get("transactionHash") == transaction
+            and type(record.get("expiresAt")) is int and record["expiresAt"] == terms["expiresAt"])
+    return attestation
+
+
+def read_clean_receipt(prepared):
+    require(type(prepared) is bytes and 0 < len(prepared) <= PREFLIGHT_INPUT_CAP
+            and prepared.endswith(b"\n") and prepared.count(b"\n") == 1 and b"\r" not in prepared)
+    receipt = json.loads(prepared.decode("utf-8"), object_pairs_hook=unique_json_members,
+                         parse_constant=reject_json_constant)
+    require(type(receipt) is dict and set(receipt) == {
+        "version", "status", "nativeExecutions", "fixturePins", "expectedRpcCalls",
+        "minimumProviderJournalBytes", "recordedHistoryInputPin", *PREPARED_OUTPUTS,
+    })
+    require(type(receipt["version"]) is int and receipt["version"] == 2
+            and receipt["status"] == "CLEAN_FIXTURES_PREPARED"
+            and type(receipt["nativeExecutions"]) is int and receipt["nativeExecutions"] == 0)
+    declared = receipt["fixturePins"]
+    require(type(declared) is dict and set(declared) == {*PREPARED_PROFILES, *PREPARED_OUTPUTS})
+    for name, row in declared.items():
+        require_pin(row, 1, CAPS[name])
+    return receipt
+
+
+def prepared_fixture_bytes(profiles, receipt, pins, total_ms, observer_preparation):
+    """Verify the complete clean selection before manifest assembly and again before staging."""
+    require(type(profiles) is dict and set(profiles) == set(PREPARED_PROFILES))
+    data = {}
+    for name in (*PREPARED_PROFILES, *PREPARED_OUTPUTS):
+        text = profiles[name] if name in profiles else receipt[name]
+        require(type(text) is str and len(text) <= CAPS[name])
+        raw = text.encode("utf-8")
+        require(pin(raw) == receipt["fixturePins"][name] == pins[name])
+        data[name] = raw
+    require(type(observer_preparation) is bytes and len(observer_preparation) == pins["observerPreparation"]["bytes"]
+            and pin(observer_preparation) == pins["observerPreparation"])
+    data["observerPreparation"] = observer_preparation
+    require(set(data) == set(CAPS))
+
+    buyer = json.loads(data["runProfile"], object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+    provider = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+    commands, replies = capture_buyer_transcript(data, buyer["limits"])
+    calls = capture_buyer_commands(commands)
+    original = declared_original_payment(calls, replies, buyer)
+    require_service_correlations(calls, replies, buyer, data["recoveryProfile"])
+    history_profile, _ = recorded_history_plan(data, commands)
+    require_history_input_pin(receipt["recordedHistoryInputPin"], pin(history_profile))
+    counts = fixture_rpc_counts(data["rpcFixture"], original["expectedPins"]["binding"]["paymentHash"], buyer, provider)
+    require(canonical_line(counts) == canonical_line(receipt["expectedRpcCalls"]))
+    required, limit = receipt["minimumProviderJournalBytes"], provider["journal"]["maxFileBytes"]
+    require(type(required) is int and type(limit) is int and 0 < required <= limit)
+
+    terms = read_fixture_purchase_terms(buyer)
+    match_fixture_observer(data, original, terms)
+    window = read_fixture_funding_window(terms, provider, observer_preparation)
+    funding_ms = buyer["configuration"]["fundingOptions"]["deadlineMs"]
+    require(type(funding_ms) is int and 1 <= funding_ms <= 60000)
+    require(type(total_ms) is int and funding_ms + BUYER_SERVICE_PAUSE_MS + HISTORY_PAUSE_MS < total_ms <= 120000)
+    opens, closes = funding_start_window(window, funding_ms, BUYER_SERVICE_PAUSE_MS)
+    require(opens < closes)
+    encode_preflight_payload(data)
+    prepare_probe_inputs(data, total_ms)
+    return data, buyer
+
+
+def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_preparation):
+    """Write only the complete clean texts inside an existing managed task."""
+    require(type(manifest_sha256) is str and re.fullmatch(r"[a-f0-9]{64}", manifest_sha256))
+    scratch = task.scratch
+    manifest, manifest_pin = read_manifest(scratch, scratch / "manifest.private.json", manifest_sha256)
+    pins = manifest["fixturePins"]
+    require_fixture_pins(pins)
+    require(manifest["version"] == MANIFEST_VERSION and SPV_FIXTURE not in pins)
+    repo = Path(__file__).resolve().parents[1]
+    require(manifest["repository"] == str(repo))
+    require(canonical_line(manifest["sourcePins"]) == canonical_line(source_pin_plan(repo)))
+    receipt = read_clean_receipt(prepared)
+    data, buyer = prepared_fixture_bytes(profiles, receipt, pins, manifest["totalMs"], observer_preparation)
+    fixture_paths(scratch, data)
+    total = sum(map(len, data.values()))
+    spending = buyer["spendingFile"]
+    required = spending_required_bytes(spending["filePolicy"])
+    require(spending_available_bytes(spending) >= required + total)
+    require(optional_lstat(scratch / "linux-cli-acceptance") is None)
+    require(all(optional_lstat(scratch / FILES[name]) is None for name in data))
+
+    # Let the task manager enforce exclusive writes and quota. Preserve partial output on error.
+    for name, raw in data.items():
+        target = task.write(FILES[name], raw, disposable=False)
+        require(target == scratch / FILES[name])
+    for name in data:
+        require(pin(checked(scratch / FILES[name], CAPS[name], True)) == pins[name])
+    require(spending_available_bytes(spending) >= required)
+    return dict(version=1, status="CLEAN_TEXT_INPUTS_STAGED", manifestPin=manifest_pin,
+                files=len(data), bytes=total, applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
 
 
 def read_fixture_inputs(scratch, pins):
