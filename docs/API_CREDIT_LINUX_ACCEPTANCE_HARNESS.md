@@ -2924,6 +2924,8 @@ combines the host receipt, compact bundle input and independent observer
 without copying the device, runtime digest or generated file pins by hand.
 It emits the same ordinary version-11 manifest as the three-frame builder.
 Use it before staging. Keep the input, output and intermediate frames private.
+On an installed Linux host the [managed task example](#prepare-a-candidate-on-the-selected-installation)
+connects the package and host checks directly to planning and staging.
 
 Use Python 3.10 or later and an independently selected Node 24 on `PATH`.
 The command runs the local Node DATA producers sequentially with the same
@@ -3212,6 +3214,80 @@ Never retry over it.
 
 This path leaves the credential and both TLS inputs separate. For an
 already registered manifest use the existing three-frame path below.
+
+### Prepare a candidate on the selected installation
+
+An authorized Linux task owner can use the following three Python calls
+with one fresh managed task. They produce ordinary version-3 planning
+bytes, a version-4 candidate and a version-11 manifest. Keep both returned
+byte strings from each planning call private. Only the last call writes
+files. Propagate any failure to the task manager. A `mark_stage` callback
+can retain the last stage name without recording private data.
+
+First review the [source plan](#check-the-full-package-selection-before-g1)
+before installation and independently select the target Node binary's
+`bytes` and `sha256`. Use the [task directory layout](#derive-storage-paths-for-a-fresh-task)
+with private `funding`, `budget`, `provider` and `provider/observers` directories.
+The owner supplies the scratch path through `task.scratch`. If the process
+also has `SPV_TASK_SCRATCH`, it must match. The DATA producers use Node
+on the preparation process's `PATH`. No target path from the selection
+is used as a command.
+
+```python
+import io
+import runpy
+
+candidate = runpy.run_path(str(repo / "qualification/prepare-clean-candidate.py"))
+request_bytes, channel_line = candidate["plan_installed_channel"](
+    task, node_path=str(target_node), runtime_pin=reviewed_node_pin,
+    source_pins_sha256=reviewed_source_pins_sha256, reserved_bytes=reserved_bytes,
+    max_database_bytes=max_database_bytes, bundle_input=templates,
+    channel_input=funding_and_cycle, workload=workload,
+)
+```
+
+Use the same `bundleInput`, `channelInput` and `workload` objects as the
+[task channel](#plan-the-task-channel-before-collecting-headers).
+The owner checks both catalogs and all 404 installed file pins, then
+measures the host and compares the ELF pin before projecting any requests.
+Review the `TASK_CHANNEL_PLANNED` line and retain its SHA-256 including LF.
+
+```python
+selection_bytes, staging_line = candidate["plan_installed_candidate"](
+    task, request_bytes, service_plan_sha256=reviewed_channel_sha256,
+    service_headers_by_id=headers_by_id, profile_plan=profile_plan,
+    observer_input=observations, bootstrap_ms=bootstrap_ms, total_ms=total_ms,
+    parts=parts,
+)
+```
+
+Use the [version-4 fields](#assemble-a-candidate-from-a-reviewed-service-plan)
+and the [synthetic parts](#assemble-all-seventeen-synthetic-inputs-and-the-manifest)
+below. The owner derives the three binary pins in memory. Review the
+selection and `SYNTHETIC_STAGING_PLANNED` line independently, including
+`selectionSha256`, `headerPin`, `manifestPin`, all 18 writes and their total
+size. The task quota must cover the planned files and other allocations.
+
+```python
+receipt = candidate["stage_installed_candidate"](
+    task, io.BytesIO(selection_bytes), parts=parts,
+    selection_sha256=reviewed_selection_sha256, header_sha256=reviewed_header_sha256,
+    manifest_sha256=reviewed_manifest_sha256,
+)
+```
+
+This path requires a full channel plan. After rebuilding it and matching
+the reviewed pins, the owner rechecks the installation, runtime, device
+and spending policy. Available space can change but must still cover
+the floor, reservations, database allowance and entire staged set.
+The owner refuses a closed funding start window before staging. A future
+window is allowed. Always recheck timing and files with `--check-candidate`
+before any separately authorized execution.
+
+Require `SYNTHETIC_CANDIDATE_STAGED` and compare the manifest pin and
+byte count with the plan. These calls neither install packages nor
+create keys. File matches do not establish package loading, proof
+validity, module admission or G1 acceptance.
 
 ### Assemble all seventeen synthetic inputs and the manifest
 

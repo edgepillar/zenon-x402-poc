@@ -668,7 +668,7 @@ def spending_available_bytes(spending):
     return space.f_bavail * min(space.f_frsize, space.f_bsize)
 
 
-def prepare_host_inputs(selection, digest, mark_stage):
+def prepare_host_inputs(selection, digest, mark_stage, *, task_scratch=None):
     """Collect the machine-dependent fields before building profiles or a manifest."""
     require(sys.platform == "linux" and type(selection) is dict
             and set(selection) == {"version", "nodePath", "spendingRoot", "journalRoot",
@@ -682,7 +682,13 @@ def prepare_host_inputs(selection, digest, mark_stage):
         return path
 
     node = absolute(selection["nodePath"])
-    scratch = absolute(os.environ["SPV_TASK_SCRATCH"])
+    # A managed task owner has a scratch path directly. Only a foreground
+    # command is guaranteed to receive it in the environment.
+    if task_scratch is None:
+        scratch = absolute(os.environ["SPV_TASK_SCRATCH"])
+    else:
+        scratch = absolute(str(task_scratch))
+        require(os.environ.get("SPV_TASK_SCRATCH", str(scratch)) == str(scratch))
     spending = absolute(selection["spendingRoot"])
     journal = absolute(selection["journalRoot"])
     require(scratch in spending.parents and scratch in journal.parents and spending != journal)
