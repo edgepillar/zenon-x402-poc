@@ -39,17 +39,60 @@ def decimal(text):
     return value
 
 
-def bind_host(selection):
+def absolute(text):
+    require(type(text) is str and "\0" not in text)
+    path = Path(text)
+    require(path.anchor == "/" and ".." not in path.parts and str(path) == text)
+    return path
+
+
+def task_roots(scratch):
+    root = absolute(str(scratch))
+    require(root != root.parent)
+    return root / "budget", root / "provider"
+
+
+def task_host_selection(scratch, *, node_path, reserved_bytes, max_database_bytes):
+    """Build the host reader's ordinary input. This does not create or inspect directories."""
+    budget, journal = task_roots(scratch)
+    absolute(node_path)
+    host = dict(version=1, nodePath=node_path, spendingRoot=str(budget), journalRoot=str(journal),
+                reservedBytes=reserved_bytes, maxDatabaseBytes=max_database_bytes)
+    RUNNER["spending_required_bytes"](host)
+    raw = encode(host)
+    require(len(raw) <= RUNNER["MANIFEST_CAP"])
+    return raw
+
+
+def bind_task_paths(buyer, provider, host, task_scratch):
+    """Fill only absent fields on the two decoded version-3 templates."""
+    root = Path(host["spendingRoot"]).parent
+    require(task_scratch is None or root == task_scratch)
+    budget, journal = task_roots(root)
+    require(str(budget) == host["spendingRoot"] and str(journal) == host["journalRoot"])
+
+    def put(section, **paths):
+        require(type(section) is dict and section.keys().isdisjoint(paths))
+        section.update({key: str(path) for key, path in paths.items()})
+
+    funding = root / "funding"
+    put(buyer["configuration"]["storeOptions"], allowedRoot=funding, databasePath=funding / "checkpoint.sqlite")
+    put(buyer["spendingFile"], allowedRoot=budget)
+    put(buyer["spendingFile"]["storageProfile"], databasePath=budget / "account.sqlite")
+    put(provider["serviceStore"], allowedRoot=funding, databasePath=funding / "backend.sqlite")
+    put(provider["intakeStore"], allowedRoot=journal, databasePath=journal / "intake.sqlite")
+    put(provider["journal"], allowedRoot=journal, directory=journal / "journal")
+    put(provider["funding"], observerRoot=journal / "observers")
+
+
+def bind_host(selection, task_scratch=None):
     raw = text_bytes(selection["hostSelection"], RUNNER["MANIFEST_CAP"])
     host = decode(raw.decode("utf-8"))
     require(type(host) is dict and set(host) == {"version", "nodePath", "spendingRoot", "journalRoot",
                                                 "reservedBytes", "maxDatabaseBytes"})
     require(type(host["version"]) is int and host["version"] == 1)
     for name in ("nodePath", "spendingRoot", "journalRoot"):
-        text = host[name]
-        require(type(text) is str and "\0" not in text)
-        path = Path(text)
-        require(path.anchor == "/" and ".." not in path.parts and str(path) == text)
+        absolute(host[name])
     require(host["spendingRoot"] != host["journalRoot"])
 
     receipt = text_bytes(selection["hostReceipt"], 65536)
@@ -79,9 +122,14 @@ def bind_host(selection):
     require(type(inputs) is dict and set(inputs) == names and all(type(v) is str for v in inputs.values()))
     buyer = decode(inputs["runProfile"])
     require(encode(buyer)[:-1].decode("utf-8") == inputs["runProfile"])
+    provider = decode(inputs["providerProfile"])
+    if selection["version"] == 3:
+        require(encode(provider)[:-1].decode("utf-8") == inputs["providerProfile"])
+        bind_task_paths(buyer, provider, host, task_scratch)
+        inputs = dict(inputs, providerProfile=encode(provider)[:-1].decode("utf-8"))
     spending = buyer["spendingFile"]
     require(spending["allowedRoot"] == host["spendingRoot"] and "filePolicy" not in spending)
-    require(decode(inputs["providerProfile"])["journal"]["allowedRoot"] == host["journalRoot"])
+    require(provider["journal"]["allowedRoot"] == host["journalRoot"])
     spending["filePolicy"] = policy
     return (dict(path=host["nodePath"], **runtime),
             {**inputs, "runProfile": encode(buyer)[:-1].decode("utf-8")}, available - required)
@@ -121,15 +169,15 @@ def prepare_observer(inputs, source):
 
 
 def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, *,
-                      include_manifest=False, include_private=False):
+                      include_manifest=False, include_private=False, task_scratch=None):
     """Return the manifest and three v2 frames for separate review and staging."""
     mark_stage("SELECTION")
     require(type(selection_sha256) is str and re.fullmatch(r"[0-9a-f]{64}", selection_sha256))
     raw = stream.read(LIMIT + 1)
     require(0 < len(raw) <= LIMIT and pin(raw)["sha256"] == selection_sha256)
     selected = decode(raw.decode("utf-8"))
-    require(type(selected) is dict and type(selected.get("version")) is int and selected["version"] in (1, 2))
-    recorded = selected["version"] == 2
+    require(type(selected) is dict and type(selected.get("version")) is int and selected["version"] in (1, 2, 3))
+    recorded = selected["version"] in (2, 3)
     fields = {"version", "hostSelection", "hostReceipt", "bundleInput",
               "privatePins", "sourcePinsSha256", "bootstrapMs", "totalMs"}
     require(set(selected) == fields | {"observerInput" if recorded else "observerPreparation"})
@@ -143,7 +191,7 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
     for name, (low, high) in RUNNER["PRIVATE_FIXTURE_SIZES"].items():
         RUNNER["require_pin"](private[name], low, high)
     mark_stage("HOST_INPUTS")
-    runtime, inputs, room = bind_host(selected)
+    runtime, inputs, room = bind_host(selected, task_scratch)
     # Check this checkout before invoking Node. The manifest builder repeats
     # the comparison after the projection, before exposing any output.
     mark_stage("SOURCE_PLAN")
@@ -188,11 +236,13 @@ def staging_plan(stream, selection_sha256, mark_stage=lambda _stage: None, *, co
                 applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
 
 
-def reviewed_candidate_inputs(stream, *, selection_sha256, header_sha256, manifest_sha256, complete=False):
+def reviewed_candidate_inputs(stream, *, selection_sha256, header_sha256, manifest_sha256, complete=False,
+                              task_scratch=None):
     """Rebuild a reviewed compact selection for one fresh managed staging operation."""
     require(all(type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value)
                 for value in (header_sha256, manifest_sha256)))
-    manifest, frames = prepare_candidate(stream, selection_sha256, include_manifest=True, include_private=complete)
+    manifest, frames = prepare_candidate(stream, selection_sha256, include_manifest=True, include_private=complete,
+                                         task_scratch=task_scratch)
     require(pin(manifest)["sha256"] == manifest_sha256)
     inputs = BUILDER["reviewed_staging_inputs"](
         io.BytesIO(frames), selection_sha256=header_sha256, manifest_sha256=manifest_sha256, runner=RUNNER)
@@ -203,7 +253,7 @@ def stage_synthetic_candidate(task, stream, *, selection_sha256, header_sha256, 
     """Only a managed task owner supplies the separate synthetic bytes. Never exposed as a CLI mode."""
     require(type(parts) is dict)
     inputs = reviewed_candidate_inputs(stream, selection_sha256=selection_sha256, header_sha256=header_sha256,
-                                       manifest_sha256=manifest_sha256, complete=True)
+                                       manifest_sha256=manifest_sha256, complete=True, task_scratch=task.scratch)
     return RUNNER["stage_clean_fixtures"](task, synthetic_parts=parts, **inputs)
 
 

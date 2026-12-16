@@ -1,5 +1,6 @@
 """Check the offline clean transcript or the complete synthetic candidate in memory."""
 import io
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -93,7 +94,7 @@ def example_binary_parts():
                 rpcTls=dict(key=b"rpc", cert=b"rpc placeholder"))
 
 
-def example_selection(runner):
+def example_selection(runner, *, task_host=None):
     """Use declarations for the host and private file pins. No files are staged."""
     encode, pin = runner["canonical_line"], runner["pin"]
     raw = node_line(("--input-type=module", "--eval", OBSERVED_EXAMPLE), b"", runner["PREFLIGHT_INPUT_CAP"])
@@ -102,17 +103,26 @@ def example_selection(runner):
     buyer = json.loads(inputs["runProfile"])
     spending = buyer["spendingFile"]
     policy = spending.pop("filePolicy")
+    provider = json.loads(inputs["providerProfile"])
+    if task_host is None:
+        host = encode(dict(version=1, nodePath="/declared/node", spendingRoot=spending["allowedRoot"],
+                           journalRoot=provider["journal"]["allowedRoot"], reservedBytes=policy["reservedBytes"],
+                           maxDatabaseBytes=policy["maxDatabaseBytes"]))
+    else:
+        host = task_host(node_path="/declared/node", reserved_bytes=policy["reservedBytes"],
+                         max_database_bytes=policy["maxDatabaseBytes"])
+        for store in (buyer["configuration"]["storeOptions"], provider["serviceStore"], provider["intakeStore"]):
+            del store["allowedRoot"], store["databasePath"]
+        del spending["allowedRoot"], spending["storageProfile"]["databasePath"]
+        del provider["journal"]["allowedRoot"], provider["journal"]["directory"], provider["funding"]["observerRoot"]
+        inputs["providerProfile"] = encode(provider)[:-1].decode()
     inputs["runProfile"] = encode(buyer)[:-1].decode()
-    journal = json.loads(inputs["providerProfile"])["journal"]
-    host = encode(dict(version=1, nodePath="/declared/node", spendingRoot=spending["allowedRoot"],
-                       journalRoot=journal["allowedRoot"], reservedBytes=policy["reservedBytes"],
-                       maxDatabaseBytes=policy["maxDatabaseBytes"]))
     required = runner["spending_required_bytes"](policy)
     receipt = encode(dict(version=1, status="HOST_INPUTS_PREPARED", selectionSha256=pin(host)["sha256"],
                           runtimeBinaryPin=pin(bytes(120)), filePolicy=policy, requiredFreeBytes=str(required),
                           availableBytes=str(required + runner["PREFLIGHT_INPUT_CAP"]), applicationProgramsExecuted=0,
                           nativeAcceptance="NOT_ESTABLISHED"))
-    return dict(version=2, **source, hostSelection=host.decode(), hostReceipt=receipt.decode(),
+    return dict(version=2 if task_host is None else 3, **source, hostSelection=host.decode(), hostReceipt=receipt.decode(),
                 sourcePinsSha256=pin(encode(runner["source_pin_plan"](ROOT)))["sha256"],
                 privatePins=runner["synthetic_fixture_pins"](example_binary_parts()),
                 bootstrapMs=5000, totalMs=15000)
@@ -122,7 +132,8 @@ def check_candidate():
     candidate = runpy.run_path(str(ROOT / "qualification/prepare-clean-candidate.py"))
     runner = candidate["RUNNER"]
     encode, pin, require = runner["canonical_line"], runner["pin"], runner["require"]
-    selection = example_selection(runner)
+    task_host = partial(candidate["task_host_selection"], Path("/simulated/new-task"))
+    selection = example_selection(runner, task_host=task_host)
     raw = encode(selection)
     manifest, frames = candidate["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"])
     first = io.BytesIO(frames).readline()
