@@ -12,6 +12,7 @@ import { assertAssetExists, assertNoConflictingUnconfirmedBlocks, assertZenonNod
 import { createDynamicPlasmaJsonRpcReadTransport } from '../src/zenon/dynamic-plasma-json-rpc-read-transport.js';
 import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zenon/dynamic-plasma-funding-post-preparation-input.js';
 import { createNonDpObservedOriginalReadAdapter } from '../src/zenon/non-dp-observed-user-send-read-adapter.js';
+import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
 
 export const RPC_FIXTURE_MAX_BYTES = 4 * 1024 * 1024;
 export const RPC_REQUEST_MAX_BYTES = 64 * 1024;
@@ -217,6 +218,78 @@ const SDK_READINESS_VALUES = Object.freeze({
   QSR_ZTS: 'zts1qsrxxxxxxxxxxxxxmrhjll',
 });
 
+function originalFundingPayload(commands) {
+  const { originalPayment } = commands[3].input;
+  const checkpoint = restoreOriginalPaymentCheckpoint(originalPayment.serializedCheckpoint, commands[1].input.expectedPins);
+  const payload = decodeB64Json(checkpoint.originalBytes.paymentPayload, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
+  return { checkpoint, payload };
+}
+
+// Preparation only. A stable cycle shares two frontiers, but the two
+// height-2 observations and the account replies remain independent.
+function cycleFromObservations(input, buyer, provider, commands, inclusion) {
+  fields(input, ['version', 'originalTransactionHash', 'frontierMomentum', 'frontierAccountBlock', 'buyer', 'provider']);
+  const { originalTransactionHash, frontierMomentum, frontierAccountBlock } = input;
+  const { payload } = originalFundingPayload(commands);
+  const block = payload.payload.transaction;
+  if (originalTransactionHash !== block.hash || originalTransactionHash !== inclusion.transactionHash) refuse();
+  const { phase, paymentRequired, accepted, payerAddress, compiledSporkIds } = commands[0].input.plannerContext.readInput;
+  const { quoteRequest } = createZenonUserSendObservationInput({
+    observationIntentVersion: 1, phase, paymentRequired, accepted, payerAddress, compiledSporkIds,
+  });
+  const observed = fields(input.buyer, ['heightTwo', 'sporks', 'plasma', 'accountInfo']);
+  const native = [SDK_READINESS_VALUES.ZNN_ZTS, SDK_READINESS_VALUES.QSR_ZTS].includes(block.tokenStandard);
+  const host = fields(input.provider, ['networkInfo', 'syncInfo', 'heightTwo', 'accountInfo', 'unconfirmed', 'polls',
+    ...(native ? [] : ['token'])]);
+  if (host.unconfirmed?.count !== 0 || !Array.isArray(host.unconfirmed.list) || host.unconfirmed.list.length !== 0
+      || host.unconfirmed.more !== false || !Array.isArray(host.polls) || !host.polls.length) refuse();
+
+  const row = (method, params, result) => ({ method, params, result });
+  const momentum = row('ledger.getFrontierMomentum', [], frontierMomentum);
+  const heightTwo = result => row('ledger.getMomentumsByHeight', [2, 1], result);
+  const account = result => row('ledger.getAccountInfoByAddress', [payerAddress], result);
+  const frontier = row('ledger.getFrontierAccountBlock', [payerAddress], frontierAccountBlock);
+  const buyerCycle = [momentum, heightTwo(observed.heightTwo),
+    row('embedded.spork.getAll', [0, 128], observed.sporks),
+    row('embedded.plasma.getRequiredPoWForAccountBlock', [quoteRequest], observed.plasma), momentum];
+  const ready = [row('stats.networkInfo', [], host.networkInfo), row('stats.syncInfo', [], host.syncInfo),
+    momentum, heightTwo(host.heightTwo)];
+  if (!native) ready.push(row('embedded.token.getByZts', [block.tokenStandard], host.token));
+  const page = row('ledger.getUnconfirmedBlocksByAddress', [payerAddress, 0, 50], host.unconfirmed);
+  const checkFrontier = [frontier, page, page];
+  const lookup = result => row('ledger.getAccountBlockByHash', [originalTransactionHash], result);
+  // These are expected requests and synthetic replies, never RPC calls.
+  // Both pre-publication lookups must miss in this clean scenario.
+  const beforePolls = [...ready, ...checkFrontier, ...ready,
+    lookup(null), account(host.accountInfo), lookup(null), ...checkFrontier,
+    { method: 'ledger.subscribe', params: ['accountBlocksByAddress', payerAddress], error: 'METHOD_UNAVAILABLE' },
+    row('ledger.publishRawTransaction', [block], null)];
+  if (host.polls.length > ROUTES['/'].maximum - beforePolls.length) refuse();
+  return {
+    version: 1, buyerPort: buyer.loopbackRead.port, providerPort: Number(new URL(provider.chain.rpcUrl).port),
+    originalTransactionHash,
+    transcript: {
+      '/rpc/first': buyerCycle, '/rpc/second': buyerCycle,
+      '/rpc/account': [frontier, account(observed.accountInfo), frontier],
+      '/': [...beforePolls, ...host.polls.map(lookup)],
+    },
+  };
+}
+
+// Only the preparation input has a second format. The loopback server
+// and the final preflight continue to receive a complete v1 transcript.
+export function captureLinuxRpcCycle({ rpcCycle, buyer, provider, commands, inclusion }) {
+  let cycle = parse(rpcCycle, RPC_FIXTURE_MAX_BYTES);
+  let text = rpcCycle;
+  if (cycle?.version === 2) {
+    if (Buffer.byteLength(text) > 1024 * 1024 || canonicalJson(cycle) !== text) refuse();
+    cycle = cycleFromObservations(cycle, buyer, provider, commands, inclusion);
+    text = canonicalJson(cycle);
+  }
+  createApiCreditLinuxRpcFixture(text, sha256Hex(text));
+  return { cycle, bytes: Buffer.byteLength(text) };
+}
+
 function requireProviderBalance(account, original) {
   const entry = account?.balanceInfoMap?.[original.tokenStandard];
   const token = entry?.token;
@@ -323,9 +396,7 @@ export async function checkCleanFundingRpcSelection(text, buyer, provider, comma
   const fixture = createApiCreditLinuxRpcFixture(text, sha256Hex(text));
   const runPort = provider.transport.bind.port;
   const providerRpc = new URL(provider.chain.rpcUrl);
-  const { originalPayment } = commands[3].input;
-  const checkpoint = restoreOriginalPaymentCheckpoint(originalPayment.serializedCheckpoint, commands[1].input.expectedPins);
-  const payload = decodeB64Json(checkpoint.originalBytes.paymentPayload, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
+  const { checkpoint, payload } = originalFundingPayload(commands);
   const original = payload.payload.transaction;
   const providerConnection = captureIssuedProviderChainSelection(provider.chain, payload.accepted);
   const { fundingOptions } = buyer.configuration;

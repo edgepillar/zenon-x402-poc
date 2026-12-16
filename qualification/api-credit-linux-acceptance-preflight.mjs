@@ -11,7 +11,7 @@ import { buildApiCreditLinuxBuyerTranscript, buildLinuxFundingFrameSelection, ca
 import { apiCreditNegativeAcceptanceProviderSelection } from './api-credit-linux-negative-contract.mjs';
 import { apiCreditProviderStartupPins, captureLinuxChannelSelection, captureLinuxGrantSelection, captureLinuxRequestSelection,
   captureLinuxRpcSelection } from './api-credit-linux-provider-contract.mjs';
-import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, RPC_FIXTURE_MAX_BYTES } from './api-credit-linux-rpc-fixture.mjs';
+import { captureLinuxRpcCycle, checkCleanFundingRpcSelection, RPC_FIXTURE_MAX_BYTES } from './api-credit-linux-rpc-fixture.mjs';
 import { verifyServiceCreditCapability } from '../src/service-credit-capability.js';
 import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { apiCreditOfferRefusalNegativeSelection, captureApiCreditOfferRefusalAcceptanceSelection,
@@ -90,11 +90,11 @@ export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs, h
 // reads and custody. Repeat the reviewed cycle independently on each route.
 export async function prepareLinuxRpcFixture(input) {
   if (arguments.length !== 1) throw new TypeError('RPC_SELECTION');
-  const { buyer, provider, commands, inclusion, rpcCycle } = captureLinuxRpcSelection(input);
-  createApiCreditLinuxRpcFixture(rpcCycle, sha256Hex(rpcCycle));
-  const cycle = JSON.parse(rpcCycle);
+  const selection = captureLinuxRpcSelection(input);
+  const { buyer, provider, commands, inclusion } = selection;
+  const { cycle, bytes: cycleBytes } = captureLinuxRpcCycle(selection);
   const cycles = 5;
-  let bytes = Buffer.byteLength(rpcCycle);
+  let bytes = cycleBytes;
   for (const route of ['/rpc/first', '/rpc/second', '/rpc/account']) {
     const rows = cycle.transcript[route];
     if (!rows.length) throw new TypeError('RPC_CYCLE');

@@ -46,10 +46,11 @@ def declared_example():
                      bootstrapMs=5000, totalMs=15000, preparedPin=pin(prepared), observerPin=pin(observer),
                      privatePins={name: pin(bytes(low)) for name, (low, _) in RUNNER["PRIVATE_FIXTURE_SIZES"].items()})
     fixture = """
-import { cleanBundleFixture } from './qualification/api-credit-linux-offer-refusal.behavior.mjs';
+import { cleanBundleFixture, rpcObservationsExample } from './qualification/api-credit-linux-offer-refusal.behavior.mjs';
 import { closeApiCreditOperatorDataFixtures } from './qualification/api-credit-operator.behavior.mjs';
 try {
   const { input } = await cleanBundleFixture();
+  input.rpcCycle = rpcObservationsExample(input.rpcCycle);
   process.stdout.write(JSON.stringify(input) + '\\n');
 } finally {
   await closeApiCreditOperatorDataFixtures();
@@ -137,6 +138,8 @@ class CleanPreparation(unittest.TestCase):
             self.assertEqual(result[key], "".join(expected[other].splitlines(keepends=True)[:4]))
 
     def test_bundle_recreates_the_same_reviewed_manifest_and_staging_inputs(self):
+        self.assertEqual(json.loads(self.compact["rpcCycle"])["version"], 2)
+        self.assertEqual(json.loads(json.loads(self.prepared)["rpcFixture"])["version"], 1)
         selection = self.bundle_selection()
         line = encode(selection)
         frames = line + self.bundle + self.observer
