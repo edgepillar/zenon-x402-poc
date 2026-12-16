@@ -1,7 +1,7 @@
 """Build an ordinary v11 candidate from one reviewed private DATA selection.
 
 The target executable path is manifest data only. The preparation environment's
-Node runs the offline bundle producer, optionally preceded by the observer.
+Node runs the offline request planners or the observer and bundle producers.
 """
 import io
 import json
@@ -85,7 +85,7 @@ def bind_task_paths(buyer, provider, host, task_scratch):
     put(provider["funding"], observerRoot=journal / "observers")
 
 
-def bind_host(selection, task_scratch=None):
+def bind_host(selection, task_scratch=None, *, planning_requests=False):
     raw = text_bytes(selection["hostSelection"], RUNNER["MANIFEST_CAP"])
     host = decode(raw.decode("utf-8"))
     require(type(host) is dict and set(host) == {"version", "nodePath", "spendingRoot", "journalRoot",
@@ -115,9 +115,11 @@ def bind_host(selection, task_scratch=None):
                                    applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")))
 
     inputs = selection["bundleInput"]
-    names = {"runProfile", "providerProfile", "originalFunding", "requestPlan", "prepareInput",
-             "commitInput", "originalPayment", "rpcCycle", "serviceAuthorizations", "profilePlan"}
-    if selection["version"] == 1:
+    names = {"runProfile", "providerProfile", "originalFunding"}
+    if not planning_requests:
+        names.update(("requestPlan", "prepareInput", "commitInput", "originalPayment", "rpcCycle",
+                      "serviceAuthorizations", "profilePlan"))
+    if planning_requests or selection["version"] == 1:
         names.add("inclusion")
     require(type(inputs) is dict and set(inputs) == names and all(type(v) is str for v in inputs.values()))
     buyer = decode(inputs["runProfile"])
@@ -168,15 +170,82 @@ def prepare_observer(inputs, source):
     return observer, dict(inputs, inclusion=inclusion, profilePlan=encode(plan)[:-1].decode())
 
 
-def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, *,
-                      include_manifest=False, include_private=False, task_scratch=None):
-    """Return the manifest and three v2 frames for separate review and staging."""
+def read_selection(stream, selection_sha256, mark_stage):
     mark_stage("SELECTION")
     require(type(selection_sha256) is str and re.fullmatch(r"[0-9a-f]{64}", selection_sha256))
     raw = stream.read(LIMIT + 1)
     require(0 < len(raw) <= LIMIT and pin(raw)["sha256"] == selection_sha256)
     selected = decode(raw.decode("utf-8"))
     require(type(selected) is dict and type(selected.get("version")) is int and selected["version"] in (1, 2, 3))
+    return selected
+
+
+def check_source(selected, mark_stage):
+    mark_stage("SOURCE_PLAN")
+    require(pin(encode(RUNNER["source_pin_plan"](HERE.parent)))["sha256"] == selected["sourcePinsSha256"])
+
+
+def service_workload(spec):
+    """The first ID also selects the replay and stopped recovery. Number the other 99 once."""
+    require(type(spec) is dict and set(spec) == {"firstRequestId", "remainingIdPrefix", "maxCostUnits"})
+    first, prefix, ceiling = spec["firstRequestId"], spec["remainingIdPrefix"], spec["maxCostUnits"]
+    require(type(first) is str and type(prefix) is str and 1 <= len(prefix) <= 126)
+    require(type(ceiling) is int and 1 <= ceiling <= 2**53 - 1)
+    ids = [first, *(prefix + str(i) for i in range(1, 100))]
+    require(len(set(ids)) == 100 and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", key) for key in ids))
+    return [dict(requestId=key, maxCostUnits=ceiling) for key in ids]
+
+
+def plan_service_requests(stream, selection_sha256, mark_stage=lambda _stage: None):
+    """Project exact original bytes from the task templates before collecting any service headers."""
+    selected = read_selection(stream, selection_sha256, mark_stage)
+    require(selected["version"] == 3 and set(selected) == {
+        "version", "hostSelection", "hostReceipt", "sourcePinsSha256", "bundleInput", "workload"})
+    originals = service_workload(selected["workload"])
+    mark_stage("HOST_INPUTS")
+    _, inputs, _ = bind_host(selected, planning_requests=True)
+    check_source(selected, mark_stage)
+
+    def project(flag, status):
+        payload = encode(inputs)
+        require(len(payload) <= LIMIT)
+        result = decode(node_line((RUNNER["PREFLIGHT"], flag), payload, LIMIT))
+        require(type(result) is dict and result["status"] == status and type(result["version"]) is int
+                and result["version"] == 1 and type(result["nativeExecutions"]) is int
+                and result["nativeExecutions"] == 0 and result["authority"] == "NONE"
+                and result["grantActivation"] == "NOT_ESTABLISHED")
+        return result
+
+    mark_stage("GRANT_PROJECTION")
+    grant = project("--plan-clean-grant", "CLEAN_GRANT_PROJECTED")["predictedGrantId"]
+    require(type(grant) is str and re.fullmatch(r"grant_[0-9a-f]{64}", grant))
+    plan = encode(dict(selectedGrantId=grant, originals=originals))[:-1].decode()
+    inputs["requestPlan"] = plan
+    mark_stage("REQUEST_PROJECTION")
+    projection = project("--plan-clean-requests", "CLEAN_REQUESTS_PLANNED")
+    requests = projection["originalRequests"]
+    require(projection["predictedGrantId"] == grant and type(requests) is list and len(requests) == 100)
+    for item, text in zip(originals, requests):
+        require(text == RUNNER["service_request_text"](grant, item["requestId"], item["maxCostUnits"]))
+    for name, keys in (("buyerServiceBytes", {"input", "output", "longestLine"}),
+                       ("providerHeaderBytes", {"fundingMinimum", "grantLookupMinimum", "largestService"})):
+        sizes = projection[name]
+        require(type(sizes) is dict and set(sizes) == keys
+                and all(type(size) is int and 0 < size <= 2**53 - 1 for size in sizes.values()))
+    minimum = projection["minimumProviderStateBytes"]
+    require(type(minimum) is int and 0 < minimum <= 2**53 - 1)
+    check_source(selected, mark_stage)
+    return dict(version=1, status="TASK_SERVICE_REQUESTS_PLANNED", selectionSha256=selection_sha256,
+                requestPlan=plan, originalRequests=requests, predictedGrantId=grant,
+                minimumProviderStateBytes=minimum,
+                buyerServiceBytes=projection["buyerServiceBytes"], providerHeaderBytes=projection["providerHeaderBytes"],
+                authority="NONE", grantActivation="NOT_ESTABLISHED", nativeExecutions=0)
+
+
+def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, *,
+                      include_manifest=False, include_private=False, task_scratch=None):
+    """Return the manifest and three v2 frames for separate review and staging."""
+    selected = read_selection(stream, selection_sha256, mark_stage)
     recorded = selected["version"] in (2, 3)
     fields = {"version", "hostSelection", "hostReceipt", "bundleInput",
               "privatePins", "sourcePinsSha256", "bootstrapMs", "totalMs"}
@@ -194,8 +263,7 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
     runtime, inputs, room = bind_host(selected, task_scratch)
     # Check this checkout before invoking Node. The manifest builder repeats
     # the comparison after the projection, before exposing any output.
-    mark_stage("SOURCE_PLAN")
-    require(pin(encode(RUNNER["source_pin_plan"](HERE.parent)))["sha256"] == selected["sourcePinsSha256"])
+    check_source(selected, mark_stage)
     if recorded:
         mark_stage("OBSERVER_REPLIES")
         observer, inputs = prepare_observer(inputs, selected["observerInput"])
@@ -266,8 +334,11 @@ def main():
 
     try:
         require(len(sys.argv) >= 3 and sys.argv[1] == "--selection-sha256"
-                and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"]))
-        if sys.argv[3:]:
+                and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"], ["--plan-service-requests"]))
+        if sys.argv[3:] == ["--plan-service-requests"]:
+            output = encode(plan_service_requests(sys.stdin.buffer, sys.argv[2], mark_stage))
+            require(len(output) <= LIMIT)
+        elif sys.argv[3:]:
             output = encode(staging_plan(sys.stdin.buffer, sys.argv[2], mark_stage,
                                          complete=sys.argv[3] == "--synthetic-staging-plan"))
         else:

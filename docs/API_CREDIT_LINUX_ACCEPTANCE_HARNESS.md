@@ -2337,6 +2337,11 @@ unchanged. Never substitute a projected value into a signed request.
 
 ## Plan the 100 original service requests
 
+For the fixed 100-request workload with one common ceiling, the
+[task planner](#plan-service-requests-from-the-task-templates) builds the
+grant and request selections together from version-3 templates. Use the
+individual planner below for custom IDs or different per-request ceilings.
+
 Before collecting the service proofs, check the selected grant, request
 order and provider capacity together. This optional step runs the same
 in-memory execution and storage projection used by combined preparation.
@@ -2911,8 +2916,10 @@ python3 -I -S -B qualification/check-clean-preparation.py --candidate
 ```
 
 The example uses the same original purchase for two observer replies,
-the RPC transcript and 100 service requests. One Node process builds
-the synthetic inputs. The observer and bundle producers each run once.
+the RPC transcript and 100 service requests. It builds synthetic inputs,
+projects the grant and the 100 originals, then runs the observer and
+bundle producers. It compares every planned request string with the
+corresponding buyer command and checks the first request's exact replay.
 The Python reader checks the fourteen texts, exact replay and recovery
 history against the manifest and reports `CLEAN_CANDIDATE_DATA_MATCHED`
 with counts and observer revisions. It emits no staging bytes or paths.
@@ -3006,6 +3013,55 @@ staging helper also requires that common parent to equal `task.scratch`.
 For another task obtain a fresh host receipt and review the new selection,
 header and manifest digests. The generated header remains version 2 and
 the manifest remains version 11.
+
+### Plan service requests from the task templates
+
+Run this step before collecting service headers. The input contains
+neither a payment checkpoint nor the later observer and binary material.
+Review and pin the exact private UTF-8 JSON bytes, including any final LF.
+Use these six fields only, within the same 16 MiB input limit.
+
+| Field | Contents |
+| --- | --- |
+| `version` | Integer 3 |
+| `hostSelection`, `hostReceipt` | The original host input and the complete host receipt as strings |
+| `sourcePinsSha256` | The ordinary source plan digest |
+| `bundleInput` | Exactly four canonical JSON strings. Use the path-free `runProfile` and `providerProfile` templates above, the reviewed `originalFunding` identity and the independent `inclusion` position from [grant planning](#plan-the-clean-grant-before-preparing-service-requests) |
+| `workload` | An object containing `firstRequestId`, `remainingIdPrefix` and `maxCostUnits` |
+
+For example, `{"firstRequestId":"request.1","remainingIdPrefix":"item.","maxCostUnits":1}`
+selects `request.1` for the first call, replay and recovery. The other
+originals run from `item.1` through `item.99` in numeric order. The prefix
+must contain 1 to 126 characters. Each resulting ID must be unique and
+match `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`. The ceiling must be an integer
+from 1 through 9,007,199,254,740,991. The charge remains one unit.
+
+```sh
+python3 -I -S -B qualification/prepare-clean-candidate.py \
+  --selection-sha256 "$REVIEWED_REQUEST_INPUT_SHA256" --plan-service-requests \
+  < "$SPV_TASK_SCRATCH/request-input.private.json"
+```
+
+Require exit zero, one `TASK_SERVICE_REQUESTS_PLANNED` line and the exact
+`selectionSha256`. The grant projection runs before the provider and
+buyer sizing checks for the actual workload. A failure at either
+`GRANT_PROJECTION` or `REQUEST_PROJECTION` releases no partial plan.
+The command compares all 100 strings with the reader's wire encoding
+and rechecks the selected source plan before returning the result.
+
+Review `predictedGrantId` independently. Inspect `minimumProviderStateBytes`,
+`providerHeaderBytes` and `buyerServiceBytes` under the same limits as the
+[individual request planner](#plan-the-100-original-service-requests).
+Preserve the strings in `originalRequests` in order without sorting their
+inner keys. The output carries no authorization and establishes no grant.
+
+For the full version-3 candidate keep the same host inputs, source
+digest, two profile templates and funding identity. Remove `workload`
+and `bundleInput.inclusion`. Copy the exact returned `requestPlan` string
+into `bundleInput` and complete the other candidate fields. The retained
+observer supplies inclusion independently during assembly. Compare the
+100 `submitService` descriptors with the reviewed strings and the replay
+with the first original. Do not add a 101st original or service header.
 
 ### Stage the reviewed manifest and fourteen texts together
 

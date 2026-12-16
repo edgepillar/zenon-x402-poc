@@ -2332,6 +2332,16 @@ def require_service_proof_text(proof):
             and 14 < len(proof.encode()) <= 1024 and not any(c in proof for c in "\r\n\0"))
 
 
+def service_request_text(grant_id, request_id, ceiling):
+    """The inner descriptor uses dispatcher field order, unlike the sorted outer command."""
+    require(type(ceiling) is int and 1 <= ceiling <= 2**53 - 1)
+    expected = dict(modelVersion=1, grantId=grant_id, requestId=request_id,
+                    method="POST", routeId="service-credit.execute.v1",
+                    canonicalBodyDigest="sha256:" + hashlib.sha256(b"").hexdigest(),
+                    selectedContentType="application/json", maxCostUnits=ceiling)
+    return json.dumps(expected, separators=(",", ":"))
+
+
 def require_service_original(call, resource):
     require(set(call) == {"grantId", "requestId", "originalRequestJson", "originalBodyBase64",
                           "serviceResourceUrl", "authorizationHeader"}
@@ -2341,15 +2351,7 @@ def require_service_original(call, resource):
     require(type(text) is str and 0 < len(text.encode()) <= 4096)
     request = json.loads(text, object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     require(type(request) is dict)
-    ceiling = request.get("maxCostUnits")
-    require(type(ceiling) is int and 1 <= ceiling <= 2**53 - 1)
-    # The inner text follows the dispatcher's wire order, unlike the sorted
-    # outer command. IDs are ASCII and the ceiling is selected per request.
-    expected = dict(modelVersion=1, grantId=call["grantId"], requestId=call["requestId"],
-                    method="POST", routeId="service-credit.execute.v1",
-                    canonicalBodyDigest="sha256:" + hashlib.sha256(b"").hexdigest(),
-                    selectedContentType="application/json", maxCostUnits=ceiling)
-    require(text == json.dumps(expected, separators=(",", ":")))
+    require(text == service_request_text(call["grantId"], call["requestId"], request.get("maxCostUnits")))
 
 
 def require_service_correlations(commands, replies, buyer, recovery_bytes):

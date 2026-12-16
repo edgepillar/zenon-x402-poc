@@ -128,12 +128,29 @@ def example_selection(runner, *, task_host=None):
                 bootstrapMs=5000, totalMs=15000)
 
 
+def example_request_selection(selection, encode):
+    """Take only the two templates, public funding identity and the example's declared inclusion."""
+    inputs = selection["bundleInput"]
+    cycle = json.loads(inputs["rpcCycle"])
+    detail = cycle["provider"]["polls"][0]["confirmationDetail"]
+    inclusion = dict(transactionHash=cycle["originalTransactionHash"], momentumHeight=detail["momentumHeight"],
+                     momentumHash=detail["momentumHash"])
+    templates = {key: inputs[key] for key in ("runProfile", "providerProfile", "originalFunding")}
+    common = {key: selection[key] for key in ("version", "hostSelection", "hostReceipt", "sourcePinsSha256")}
+    return dict(common, bundleInput=dict(templates, inclusion=encode(inclusion)[:-1].decode()),
+                workload=dict(firstRequestId="request.1", remainingIdPrefix="item.", maxCostUnits=1))
+
+
 def check_candidate():
     candidate = runpy.run_path(str(ROOT / "qualification/prepare-clean-candidate.py"))
     runner = candidate["RUNNER"]
     encode, pin, require = runner["canonical_line"], runner["pin"], runner["require"]
     task_host = partial(candidate["task_host_selection"], Path("/simulated/new-task"))
     selection = example_selection(runner, task_host=task_host)
+    request_input = encode(example_request_selection(selection, encode))
+    projected = candidate["plan_service_requests"](io.BytesIO(request_input), pin(request_input)["sha256"])
+    require(projected["requestPlan"] == selection["bundleInput"]["requestPlan"])
+    selection["bundleInput"]["requestPlan"] = projected["requestPlan"]
     raw = encode(selection)
     manifest, frames = candidate["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"])
     first = io.BytesIO(frames).readline()
@@ -153,6 +170,7 @@ def check_candidate():
     originals = [call["input"] for call in calls if call["operation"] == "submitService"]
     replays = [call["input"] for call in calls if call["operation"] == "replayService"]
     require(len(originals) == 100 and encode(replays) == encode(originals[:1]))
+    require(projected["originalRequests"] == [row["originalRequestJson"] for row in originals])
     observer = json.loads(data["observerPreparation"])
     revisions = [item["expectedRevision"] for item in observer["observations"]]
     revisions.append(observer["attestation"]["observerRevision"])
