@@ -53,7 +53,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 41 |
-| Simulated exchange | 112 |
+| Simulated exchange | 116 |
 
 The ledger cases compare 100 distinct receipts and a replay with a stopped
 [provider grant read](API_CREDIT_FUNDING_INSPECTION.md#compare-stopped-receipts-using-a-local-provider-read).
@@ -2783,6 +2783,45 @@ prints `CLEAN_PREPARATION_DATA_MATCHED` with counts only.
 The synthetic proofs are invalid by design. The example opens no database
 or listener and supplies no observer, credential or TLS files. Keep it
 separate from the private inputs for a real acceptance run.
+
+## Prepare Linux host values before building the profiles
+
+Use the read-only host command inside the selected private Linux task.
+It can collect the two values that depend on the machine before any
+fixture, credential, TLS material or installed package is needed.
+The task owner must first create the private spending and journal roots
+under `SPV_TASK_SCRATCH`. Keep the spending directory empty.
+
+Supply one reviewed JSON object on stdin. Pin its exact bytes, including
+any trailing LF, before invoking the command. The limit is 262,144 bytes.
+
+| Field | Selection |
+| --- | --- |
+| `version` | Integer `1` |
+| `nodePath` | Absolute physical path to the selected, user-owned Linux Node executable |
+| `spendingRoot`, `journalRoot` | Distinct absolute paths for the buyer spending and provider journal `allowedRoot` values |
+| `reservedBytes` | Decimal string for the independently reviewed reservation |
+| `maxDatabaseBytes` | Integer from 65,536 through 4,194,304 in multiples of 4,096 |
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --prepare-host-inputs --selection-sha256 "$REVIEWED_HOST_SELECTION_SHA256" \
+  < "$SPV_TASK_SCRATCH/host-selection.private.json"
+```
+
+Require exit zero and one `HOST_INPUTS_PREPARED` record with the selected
+digest. Copy `filePolicy` into the buyer spending profile before deriving
+the signer and journal profiles. Combine `runtimeBinaryPin` with the
+original `nodePath` as `path` in the manifest selection's `node` object.
+The receipt omits paths. Keep both the input and the receipt private.
+
+The command checks task ownership, matching spending and journal devices
+and stable directory identities around the ELF digest and space check.
+The required capacity includes 10 GiB, the declared reservation, twice
+the database limit and 65,536 bytes. This observation reserves no space.
+Allow additional room for staging. Recheck the binary against the
+independently selected distribution. Reading its header and digest cannot
+establish a Node version. The candidate check still reads the actual files.
 
 ## Assemble the clean candidate manifest
 
