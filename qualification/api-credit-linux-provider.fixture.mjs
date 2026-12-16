@@ -50,7 +50,7 @@ export function createApiCreditLinuxProviderProfile(purchaseExpectationJson, ser
   return { provider, expectation, chain, origin, url };
 }
 
-export async function createApiCreditLinuxProviderDataFixture(){
+export async function createApiCreditLinuxProviderDataFixture(authorityData){
   const old=await createApiCreditLinuxAcceptanceDataFixture(),run=JSON.parse(old.runProfile);
   const recovery=JSON.parse(old.recoveryProfile);
   recovery.backendOptions.limits.maxOffers=1;recovery.backendOptions.limits.maxGrants=1;recovery.backendOptions.limits.maxStateBytes=1048576;
@@ -58,6 +58,13 @@ export async function createApiCreditLinuxProviderDataFixture(){
   const {provider,expectation,chain,origin,url}=createApiCreditLinuxProviderProfile(run.purchaseExpectationJson,{
     ...recovery.backendOptions.limits,databasePath:recovery.backendOptions.databasePath,allowedRoot:ledger.allowedRoot,
   });
+  if (authorityData !== undefined) {
+    const text = canonicalJson(authorityData(expectation.authorityProfile));
+    provider.funding.authorityRecord = text;
+    provider.funding.observerCatchUp = { maximumPageEntries: 2, maximumBackfillSpan: 2, maximumMembersPerMomentum: 1 };
+    expectation.authorityProfile.recordDigest = 'sha256:' + createHash('sha256')
+      .update('zenon-x402:funding-provider-attestation-authority-v1\0').update(text).digest('hex');
+  }
   const deriveFundingTerms=createFixedZenonFundingPolicy({offer:expectation.offer,selection:expectation.selection,terms:expectation.terms});
   const resource=captureZenonFundingResourceConfiguration({offer:expectation.offer,selection:expectation.selection,resourceUrl:url,
     deriveFundingTerms,authorityProfile:expectation.authorityProfile});

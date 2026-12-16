@@ -71,6 +71,14 @@ function captureTexts(input, names, caps) {
   return texts;
 }
 
+export function captureLinuxObserverInputs(input) {
+  if (arguments.length !== 1) fail();
+  const cap = 256 * 1024;
+  const { providerProfile, request, envelope, replies } = captureTexts(input,
+    ['providerProfile', 'request', 'envelope', 'replies'], [cap, cap, cap, cap]);
+  return F({ providerProfile, request: json(request, cap), envelope: json(envelope, cap), replies: json(replies, cap) });
+}
+
 function captureInclusion(text) {
   const position = json(text, 4096);
   shape(position, ['transactionHash', 'momentumHeight', 'momentumHash']);

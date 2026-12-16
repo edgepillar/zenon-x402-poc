@@ -48,7 +48,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer response provenance | 108 |
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 139 |
 | Signer history | 39 |
-| Provider | 68 |
+| Provider | 72 |
 | Service negatives | 36 |
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
@@ -818,7 +818,7 @@ An independently reviewed synthetic fixture supplies all bytes before launch:
     proof-bound DATA without generating a cryptographic signature.
 13. A canonical `offerRefusalProfile` with `offerRefusalVersion: 1` and one
     explicit different positive safe-integer `offerVersion`.
-14. A pinned `observerPreparation` fixture with at most four retained
+14. A pinned [observer fixture](#prepare-the-observer-from-retained-replies) with at most four retained
     synthetic observations and an independently signed attestation for the
     same original. Before funding, preflight derives the initial observer
     state from the provider configuration and transaction, then compares the
@@ -2783,6 +2783,48 @@ prints `CLEAN_PREPARATION_DATA_MATCHED` with counts only.
 The synthetic proofs are invalid by design. The example opens no database
 or listener and supplies no observer, credential or TLS files. Keep it
 separate from the private inputs for a real acceptance run.
+
+## Prepare the observer from retained replies
+
+Use this DATA command when the original synthetic observation replies,
+provider request and corresponding envelope are available. Keep the
+input and output private. The result includes the retained replies.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src --allow-fs-read=qualification \
+  qualification/api-credit-linux-acceptance-preflight.mjs --prepare-observer-fixture \
+  < "$SPV_TASK_SCRATCH/observer-selection.private.json"
+```
+
+Supply a canonical JSON object with exactly four string fields. Each
+string contains canonical JSON without a final newline, up to 262,144
+UTF-8 bytes.
+
+| Field | Reviewed input |
+| --- | --- |
+| `providerProfile` | Same version-3 `FRESH` profile in `JOURNAL_ONLY` mode used for the bundle |
+| `replies` | Array of one to four raw reply strings in observation order. Preserve their exact text, including field order |
+| `request` | Independently retained provider attestation request for this original |
+| `envelope` | Corresponding public attestation envelope |
+
+The producer replays the replies in memory and uses the revision before
+each applied reply. A single reply can advance the lineage, page and
+inclusion state. Do not count replies to calculate revisions. Changing
+the page boundaries can change the first confirmation receipt even when
+the transaction and final Momentum are unchanged.
+
+On `OBSERVER_FIXTURE_PREPARED`, copy `inclusion` into the clean bundle
+input and put `observerRecordKey` in its `profilePlan`.
+Review the `observerPreparationPin` byte count and SHA-256. Pass
+`observerPreparation` unchanged to the [candidate command](#build-a-clean-candidate-from-one-private-selection).
+The version-2 line including its final LF must fit in 262,144 bytes.
+
+Preparation checks the public commitments, request contents, envelope
+encoding and validity interval length. It never imports a key or signs
+anything. Attestation verification remains `NOT_ESTABLISHED`. The
+separate acceptance preflight still checks the actual signature and
+time window. The provider must independently reproduce the prepared
+request in its store.
 
 ## Prepare Linux host values before building the profiles
 
