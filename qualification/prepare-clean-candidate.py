@@ -176,7 +176,7 @@ def read_selection(stream, selection_sha256, mark_stage):
     raw = stream.read(LIMIT + 1)
     require(0 < len(raw) <= LIMIT and pin(raw)["sha256"] == selection_sha256)
     selected = decode(raw.decode("utf-8"))
-    require(type(selected) is dict and type(selected.get("version")) is int and selected["version"] in (1, 2, 3))
+    require(type(selected) is dict and type(selected.get("version")) is int and selected["version"] in (1, 2, 3, 4))
     return selected
 
 
@@ -199,11 +199,15 @@ def service_workload(spec):
 def plan_service_requests(stream, selection_sha256, mark_stage=lambda _stage: None):
     """Project exact original bytes from the task templates before collecting any service headers."""
     selected = read_selection(stream, selection_sha256, mark_stage)
+    return project_service_requests(selected, selection_sha256, mark_stage)
+
+
+def project_service_requests(selected, selection_sha256, mark_stage, task_scratch=None):
     require(selected["version"] == 3 and set(selected) == {
         "version", "hostSelection", "hostReceipt", "sourcePinsSha256", "bundleInput", "workload"})
     originals = service_workload(selected["workload"])
     mark_stage("HOST_INPUTS")
-    _, inputs, _ = bind_host(selected, planning_requests=True)
+    _, inputs, _ = bind_host(selected, task_scratch, planning_requests=True)
     check_source(selected, mark_stage)
 
     def project(flag, status):
@@ -242,14 +246,60 @@ def plan_service_requests(stream, selection_sha256, mark_stage=lambda _stage: No
                 authority="NONE", grantActivation="NOT_ESTABLISHED", nativeExecutions=0)
 
 
+def bind_service_plan(selected, task_scratch, mark_stage):
+    """Rebuild the reviewed plan from its exact input. No profile or request list is copied by the owner."""
+    mark_stage("SERVICE_PLAN")
+    expected = selected["servicePlanSha256"]
+    require(type(expected) is str and re.fullmatch(r"[0-9a-f]{64}", expected))
+    extra = selected["bundleInput"]
+    require(type(extra) is dict and set(extra) == {
+        "prepareInput", "commitInput", "originalPayment", "rpcCycle", "profilePlan"}
+        and all(type(v) is str for v in extra.values()))
+    headers = selected["serviceHeadersById"]
+    require(type(headers) is dict and len(headers) == 100)
+    for header in headers.values():
+        RUNNER["require_service_proof_text"](header)
+    raw = text_bytes(selected["requestInput"], LIMIT)
+    digest = pin(raw)["sha256"]
+    request = read_selection(io.BytesIO(raw), digest, mark_stage)
+    report = project_service_requests(request, digest, mark_stage, task_scratch)
+    mark_stage("SERVICE_PLAN")
+    require(pin(encode(report))["sha256"] == expected)
+    plan = report["requestPlan"]
+    ids = [item["requestId"] for item in decode(plan)["originals"]]
+    require(set(ids) == set(headers))
+    ordered = [headers[key] for key in ids]
+    base = dict(request["bundleInput"])
+    inclusion = base.pop("inclusion")
+    inputs = dict(base, **extra, requestPlan=plan, serviceAuthorizations=encode(ordered)[:-1].decode())
+    common = {key: request[key] for key in ("version", "hostSelection", "hostReceipt", "sourcePinsSha256")}
+    remaining = {key: selected[key] for key in ("privatePins", "bootstrapMs", "totalMs", "observerInput")}
+    calls = list(zip(report["originalRequests"], ordered, strict=True))
+    return dict(common, **remaining, bundleInput=inputs), inclusion, calls
+
+
+def check_planned_calls(bundle, expected):
+    """Compare the emitted originals, not just the inputs to the bundle producer."""
+    _, prepared = BUILDER["read_bundle"](bundle, RUNNER)
+    commands = RUNNER["read_clean_receipt"](prepared)["commands"]
+    lines = text_bytes(commands, RUNNER["CAPS"]["commands"]).splitlines(keepends=True)
+    calls = RUNNER["capture_buyer_commands"](lines)
+    originals = [call["input"] for call in calls if call["operation"] == "submitService"]
+    # The manifest reader separately requires one exact replay of the entire first input.
+    require([(item["originalRequestJson"], item["authorizationHeader"]) for item in originals] == expected)
+
+
 def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, *,
                       include_manifest=False, include_private=False, task_scratch=None):
     """Return the manifest and three v2 frames for separate review and staging."""
     selected = read_selection(stream, selection_sha256, mark_stage)
-    recorded = selected["version"] in (2, 3)
-    fields = {"version", "hostSelection", "hostReceipt", "bundleInput",
-              "privatePins", "sourcePinsSha256", "bootstrapMs", "totalMs"}
-    require(set(selected) == fields | {"observerInput" if recorded else "observerPreparation"})
+    recorded = selected["version"] != 1
+    planned = selected["version"] == 4
+    fields = {"version", "bundleInput", "privatePins", "bootstrapMs", "totalMs",
+              "observerInput" if recorded else "observerPreparation"}
+    fields.update(("requestInput", "servicePlanSha256", "serviceHeadersById") if planned else
+                  ("hostSelection", "hostReceipt", "sourcePinsSha256"))
+    require(set(selected) == fields)
     if not recorded:
         mark_stage("OBSERVER")
         observer = text_bytes(selected["observerPreparation"], OBSERVER_LIMIT)
@@ -259,6 +309,8 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
     require(type(private) is dict and set(private) == set(RUNNER["PRIVATE_FIXTURE_SIZES"]))
     for name, (low, high) in RUNNER["PRIVATE_FIXTURE_SIZES"].items():
         RUNNER["require_pin"](private[name], low, high)
+    if planned:
+        selected, planned_inclusion, planned_calls = bind_service_plan(selected, task_scratch, mark_stage)
     mark_stage("HOST_INPUTS")
     runtime, inputs, room = bind_host(selected, task_scratch)
     # Check this checkout before invoking Node. The manifest builder repeats
@@ -267,6 +319,9 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
     if recorded:
         mark_stage("OBSERVER_REPLIES")
         observer, inputs = prepare_observer(inputs, selected["observerInput"])
+        if planned:
+            mark_stage("PLANNED_INCLUSION")
+            require(inputs["inclusion"] == planned_inclusion)
     mark_stage("BUNDLE")
     payload = encode(inputs)
     require(len(payload) <= LIMIT)
@@ -279,6 +334,9 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
     pins = decode(manifest)["fixturePins"]
     for name in ("runProfile", "providerProfile"):
         require(pins[name] == pin(inputs[name].encode("utf-8")))
+    if planned:
+        mark_stage("PLANNED_REQUESTS")
+        check_planned_calls(bundle, planned_calls)
     mark_stage("STAGING_CAPACITY")
     require(not include_private or include_manifest)
     names = RUNNER["FILES"] if include_private else RUNNER["CAPS"]

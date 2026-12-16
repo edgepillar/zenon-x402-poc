@@ -2923,7 +2923,8 @@ corresponding buyer command and checks the first request's exact replay.
 The Python reader checks the fourteen texts, exact replay and recovery
 history against the manifest and reports `CLEAN_CANDIDATE_DATA_MATCHED`
 with counts and observer revisions. It emits no staging bytes or paths.
-The example uses version 3 with a simulated host and a new task path.
+The example uses a version-4 selection, a version-3 request input,
+a simulated host and a new task path.
 The three binary pins are placeholders and the
 proofs are invalid by design. This example cannot qualify a native run.
 
@@ -2932,6 +2933,9 @@ Review the exact bytes including any final newline and supply their
 SHA-256 separately. Use version 1 for a prepared observer line and
 version 2 for retained replies with explicit paths. Version 3 uses the
 same retained replies with [task-relative storage](#derive-storage-paths-for-a-fresh-task).
+Use [version 4](#assemble-a-candidate-from-a-reviewed-service-plan)
+to carry a reviewed request plan through assembly and staging.
+The following input table covers versions 1 through 3.
 
 | Field | Value |
 | --- | --- |
@@ -3055,13 +3059,41 @@ Review `predictedGrantId` independently. Inspect `minimumProviderStateBytes`,
 Preserve the strings in `originalRequests` in order without sorting their
 inner keys. The output carries no authorization and establishes no grant.
 
-For the full version-3 candidate keep the same host inputs, source
-digest, two profile templates and funding identity. Remove `workload`
-and `bundleInput.inclusion`. Copy the exact returned `requestPlan` string
-into `bundleInput` and complete the other candidate fields. The retained
-observer supplies inclusion independently during assembly. Compare the
-100 `submitService` descriptors with the reviewed strings and the replay
-with the first original. Do not add a 101st original or service header.
+### Assemble a candidate from a reviewed service plan
+
+Keep the exact input bytes and review the entire planning output before
+collecting headers. Take the SHA-256 of the single output line including
+its final LF. This binds the exact input digest, projected grant, ordered
+requests and size estimates. The hash of just `requestPlan` will fail.
+
+Supply these fields in one private version-4 selection within 16 MiB.
+
+| Field | Contents |
+| --- | --- |
+| `version` | Integer 4 |
+| `requestInput` | Exact UTF-8 text passed to `--plan-service-requests`, preserving any final LF |
+| `servicePlanSha256` | Reviewed lowercase SHA-256 of the complete `TASK_SERVICE_REQUESTS_PLANNED` line |
+| `serviceHeadersById` | Object mapping each of the 100 planned request IDs to its exact service authorization string. No extra entry for replay |
+| `bundleInput` | Only the five bundle strings `prepareInput`, `commitInput`, `originalPayment`, `rpcCycle` and `profilePlan`. Omit `observerRecordKey` from the profile plan |
+| `observerInput`, `privatePins`, `bootstrapMs`, `totalMs` | Same independent observations, three binary pins and time budgets as version 3 |
+
+Review the complete candidate selection and use its own digest with
+`--selection-sha256` for manifest preparation and either staging plan.
+Every rebuild uses the host receipt, source digest, profile templates
+and funding identity from `requestInput`. It runs both projections again
+and matches the entire reviewed line. It joins headers by ID in planned
+order, regardless of JSON member order. Version 3 remains available for
+callers that supply their own `requestPlan` and ordered `serviceAuthorizations`.
+
+The observer independently supplies the transaction hash, Momentum
+height and Momentum hash. All three must match the planned position.
+After building the version-11 manifest the tool compares every emitted
+request string and header with the planned pair. The reader also requires
+an exact replay of the first input. A plan digest or ID set mismatch
+stops at `SERVICE_PLAN`, a different observed position at `PLANNED_INCLUSION`
+and a final pair mismatch at `PLANNED_REQUESTS`. No partial candidate is
+emitted. Preparation checks the header structure and request bindings.
+Proof verification and execution remain separate.
 
 ### Stage the reviewed manifest and fourteen texts together
 

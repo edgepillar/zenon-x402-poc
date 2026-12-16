@@ -77,6 +77,9 @@ class CleanPreparation(unittest.TestCase):
         cls.template = example["example_selection"](RUNNER,
             task_host=partial(CANDIDATE["task_host_selection"], Path("/synthetic")))
         cls.request_input = example["example_request_selection"](cls.template, encode)
+        raw = encode(cls.request_input)
+        cls.projected = CANDIDATE["plan_service_requests"](io.BytesIO(raw), pin(raw)["sha256"])
+        cls.planned = example["example_planned_candidate"](cls.template, raw, cls.projected, CANDIDATE)
         cls.parts = example["example_binary_parts"]()
         source = dict(cls.recorded["observerInput"], providerProfile=cls.recorded["bundleInput"]["providerProfile"])
         cls.report = json.loads(example["node_line"]((RUNNER["PREFLIGHT"], "--prepare-observer-fixture"),
@@ -354,15 +357,85 @@ class CleanPreparation(unittest.TestCase):
         self.assertEqual(report["requestPlan"], self.template["bundleInput"]["requestPlan"])
         self.assertNotIn(b"/synthetic", encode(report))
         self.assertNotIn(b"authorizationHeader", encode(report))
-        selected = dict(self.template, bundleInput=dict(self.template["bundleInput"], requestPlan=report["requestPlan"]))
-        texts, _ = self.stage_and_read_candidate(selected)
+        self.assertEqual(pin(encode(report))["sha256"], self.planned["servicePlanSha256"])
+        texts, _ = self.stage_and_read_candidate(self.planned)
         calls = [json.loads(line) for line in texts["commands"].splitlines()]
-        expected = [call["input"]["originalRequestJson"] for call in calls if call["operation"] == "submitService"]
-        self.assertEqual(report["originalRequests"], expected)
-        self.assertEqual(len(expected), 100)
-        self.assertEqual([call["input"]["originalRequestJson"] for call in calls if call["operation"] == "replayService"],
-                         expected[:1])
+        originals = [call["input"] for call in calls if call["operation"] == "submitService"]
+        self.assertEqual(len(originals), 100)
+        self.assertEqual(report["originalRequests"], [item["originalRequestJson"] for item in originals])
+        for item in originals:
+            key = json.loads(item["originalRequestJson"])["requestId"]
+            self.assertEqual(item["authorizationHeader"], self.planned["serviceHeadersById"][key])
+        self.assertEqual([call["input"] for call in calls if call["operation"] == "replayService"], originals[:1])
         self.assertEqual(report["predictedGrantId"], calls[3]["input"]["selectedGrantId"])
+
+    def test_reviewed_plan_preserves_v3_frames_regardless_of_header_order(self):
+        def prepare(raw):
+            return CANDIDATE["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"])
+
+        headers = self.planned["serviceHeadersById"]
+        reverse = dict(self.planned, serviceHeadersById=dict(reversed(headers.items())))
+        raw = json.dumps(reverse).encode()
+        manifest, frames = prepare(encode(self.template))
+        self.assertEqual(prepare(raw), (manifest, frames))
+        calls = [(text, headers[json.loads(text)["requestId"]]) for text in self.projected["originalRequests"]]
+        bundle = frames.splitlines(keepends=True)[1]
+        CANDIDATE["check_planned_calls"](bundle, calls)
+        for index in (0, 1):
+            changed = list(calls)
+            pair = list(changed[-1])
+            pair[index] = calls[0][index]
+            changed[-1] = tuple(pair)
+            with self.assertRaises(ValueError):
+                CANDIDATE["check_planned_calls"](bundle, changed)
+
+    def test_reviewed_plan_rejects_duplicate_or_override_inputs_before_projection(self):
+        selected = self.planned
+        raw = encode(selected)
+        headers = dict(selected["serviceHeadersById"])
+        headers.pop("request.1")
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            self.plan_cli(b'{"serviceHeadersById":{},' + raw[1:], "--staging-plan", failure="SELECTION")
+            duplicate = raw.replace(b'"serviceHeadersById":{', b'"serviceHeadersById":{"item.1":"extra",', 1)
+            self.plan_cli(duplicate, "--staging-plan", failure="SELECTION")
+            self.plan_cli(encode(dict(selected, hostSelection="extra")), "--staging-plan", failure="SELECTION")
+            for key in ("runProfile", "providerProfile", "originalFunding", "requestPlan", "inclusion",
+                        "serviceAuthorizations"):
+                extra = {**selected["bundleInput"], key: "extra"}
+                self.plan_cli(encode(dict(selected, bundleInput=extra)), "--staging-plan", failure="SERVICE_PLAN")
+            for change in (dict(serviceHeadersById=headers), dict(servicePlanSha256=None),
+                           dict(serviceHeadersById={**headers, "request.1": "invalid"})):
+                self.plan_cli(encode({**selected, **change}), "--staging-plan", failure="SERVICE_PLAN")
+            self.task.scratch = Path("/other")
+            with self.assertRaises(ValueError):
+                CANDIDATE["stage_synthetic_candidate"](self.task, io.BytesIO(raw), parts=self.parts,
+                    selection_sha256=pin(raw)["sha256"], header_sha256="0" * 64, manifest_sha256="0" * 64)
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_reviewed_plan_requires_exact_input_digest_and_header_bindings(self):
+        selected = self.planned
+        headers = dict(selected["serviceHeadersById"])
+        headers["foreign"] = headers.pop("item.99")
+        workload = dict(self.request_input["workload"], maxCostUnits=2)
+        updated = encode(dict(self.request_input, workload=workload)).decode()
+        for change in (dict(servicePlanSha256="0" * 64), dict(requestInput=selected["requestInput"] + " "),
+                       dict(requestInput=updated), dict(serviceHeadersById=headers)):
+            self.plan_cli(encode({**selected, **change}), "--synthetic-staging-plan", failure="SERVICE_PLAN")
+        headers["item.99"] = headers.pop("foreign")
+        headers["item.99"], headers["request.1"] = headers["request.1"], headers["item.99"]
+        self.plan_cli(encode(dict(selected, serviceHeadersById=headers)), "--staging-plan", failure="BUNDLE")
+
+    def test_reviewed_inclusion_must_match_independent_observation(self):
+        request = json.loads(self.planned["requestInput"])
+        inputs = request["bundleInput"]
+        position = json.loads(inputs["inclusion"])
+        position["momentumHeight"] += 1
+        inputs["inclusion"] = encode(position)[:-1].decode()
+        raw = encode(request)
+        report = self.plan_cli(raw, "--plan-service-requests")
+        selected = dict(self.planned, requestInput=raw.decode(), servicePlanSha256=pin(encode(report))["sha256"])
+        self.plan_cli(encode(selected), "--staging-plan", failure="PLANNED_INCLUSION")
 
     def test_plan_service_requests_uses_the_selected_ids_and_ceiling(self):
         workload = dict(firstRequestId="start", remainingIdPrefix="order-", maxCostUnits=17)
@@ -489,7 +562,8 @@ class CleanPreparation(unittest.TestCase):
         plan = self.plan_cli(raw, "--synthetic-staging-plan")
         self.assertEqual(plan["status"], "SYNTHETIC_STAGING_PLANNED")
         self.assertEqual((plan["stagingFiles"], plan["separateFiles"], plan["separateBytes"]), (18, 0, 0))
-        floor = int(json.loads(selection["hostReceipt"])["requiredFreeBytes"])
+        source = json.loads(selection["requestInput"]) if selection["version"] == 4 else selection
+        floor = int(json.loads(source["hostReceipt"])["requiredFreeBytes"])
         private_bytes = sum(p["bytes"] for p in selection["privatePins"].values())
         self.ports["spending_available_bytes"].side_effect = (floor + plan["stagingBytes"], floor + private_bytes, floor)
 
