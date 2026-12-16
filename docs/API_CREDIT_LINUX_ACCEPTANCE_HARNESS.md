@@ -2940,7 +2940,9 @@ python3 -I -S -B qualification/check-clean-preparation.py --candidate
 ```
 
 The example uses the same original purchase for two observer replies,
-the RPC transcript and 100 service requests. It builds synthetic inputs,
+the RPC transcript and 100 service requests. It generates both task
+templates from [one scenario](#generate-both-task-profiles-from-one-scenario),
+compares them byte for byte with the independently written DATA profiles,
 projects the grant and the 100 originals, checks the full buyer channel
 and RPC cycle, then runs the observer and bundle producers.
 It compares every planned request string with the
@@ -3043,6 +3045,53 @@ For another task obtain a fresh host receipt and review the new selection,
 header and manifest digests. The generated header remains version 2 and
 the manifest remains version 11.
 
+### Generate both task profiles from one scenario
+
+For either version-3 request planner, including `plan_installed_channel`,
+the task owner can supply a single scenario in place of the two profile
+strings. Keep the original funding identity and inclusion position as
+separately selected canonical strings. The following Python object is
+the entire `bundleInput` of the request selection.
+
+```python
+templates = dict(
+    originalFunding=original_funding_json, inclusion=inclusion_json,
+    scenario=dict(
+        version=1, ports=dict(https=https_port, buyerRpc=buyer_rpc_port, providerRpc=provider_rpc_port),
+        buyer=buyer_inputs, provider=provider_inputs, timing=timing,
+    ),
+)
+```
+
+The [runnable example](../qualification/check-clean-preparation.py)
+shows the exact fields in `example_scenario_input`. Keep the two parties'
+inputs independent. No policy, chain acknowledgement, payment or proof
+is derived from the other party's declaration.
+
+| Object | Required fields |
+| --- | --- |
+| `buyer` | `paymentRequiredHeader`, `purchaseExpectationJson`, `publicCaPem`, `expectedPublicKey`, `expectedAddress`, `assetInfo`, `paymentId`, `storeId`, `ownerId`, `policy` (the complete spending policy) |
+| `provider` | `offer`, `selection`, `terms`, `authorityRecord`, `observerCatchUp`, `chainSelection` (including explicit acknowledgements), `generation`, `ledgerDomain`, `executionSetup` |
+| `timing` | `fundingDeadlineMs`, `serviceDeadlineMs`, `readTimeoutMs`, `rpcTimeoutMs`, `busyTimeoutMs`, `selectedDurationMs`, `operationBudgetMs`, `closeWaitMs`, `client`, `ingress` |
+| `timing.client` | `handshakeDeadlineMs`, `requestDeadlineMs`, `closeGraceMs`. Both buyer transports share these values. All three read routes also use the close grace. |
+| `timing.ingress` | `tlsHandshakeDeadlineMs`, `headerDeadlineMs`, `requestResponseDeadlineMs`, `idleSocketDeadlineMs`, `startDeadlineMs`, `closeGraceMs` |
+
+Choose three distinct integer ports from 1024 through 65535. The builder
+derives the loopback endpoints, the buyer's single funding start and
+the provider's fresh journal-only configuration. It selects space for
+one offer, one grant, 100 requests and 1 MiB of encoded service state.
+The journal has one record and a 4 MiB file limit. Account for actual
+storage separately. For other limits use explicit templates.
+
+The planners apply the task paths and host policy before running the
+ordinary buyer and provider decoders. They return `taskProfilePins` for
+the resulting `runProfile` and `providerProfile` bytes. Check both against
+the final manifest's `fixturePins`. Changing the input format requires
+reviewing a new plan even if the resulting profiles are identical.
+Mixed or invalid scenario fields stop at `TASK_PROFILES`. An inconsistent
+purchase can fail at `GRANT_PROJECTION`. A profile change during reassembly
+stops at `PLANNED_PROFILES` before observer replay. No port is opened.
+
 ### Plan service requests from the task templates
 
 Run this step before collecting service headers. The input contains
@@ -3055,7 +3104,7 @@ Use these six fields only, within the same 16 MiB input limit.
 | `version` | Integer 3 |
 | `hostSelection`, `hostReceipt` | The original host input and the complete host receipt as strings |
 | `sourcePinsSha256` | The ordinary source plan digest |
-| `bundleInput` | Exactly four canonical JSON strings. Use the path-free `runProfile` and `providerProfile` templates above, the reviewed `originalFunding` identity and the independent `inclusion` position from [grant planning](#plan-the-clean-grant-before-preparing-service-requests) |
+| `bundleInput` | Use the [scenario object](#generate-both-task-profiles-from-one-scenario) above or four canonical JSON strings. The strings are the path-free `runProfile` and `providerProfile` templates, the reviewed `originalFunding` identity and the independent `inclusion` position from [grant planning](#plan-the-clean-grant-before-preparing-service-requests) |
 | `workload` | An object containing `firstRequestId`, `remainingIdPrefix` and `maxCostUnits` |
 
 For example, `{"firstRequestId":"request.1","remainingIdPrefix":"item.","maxCostUnits":1}`

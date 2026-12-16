@@ -82,6 +82,7 @@ class CleanPreparation(unittest.TestCase):
         cls.projected = CANDIDATE["plan_service_requests"](io.BytesIO(raw), pin(raw)["sha256"])
         cls.planned = example["example_planned_candidate"](cls.template, raw, cls.projected, CANDIDATE)
         cls.channel_input = example["example_request_selection"](cls.template, encode, channel=True)
+        cls.scenario_input = example["example_scenario_input"](cls.channel_input["bundleInput"])
         raw = encode(cls.channel_input)
         cls.channel = CANDIDATE["plan_service_requests"](io.BytesIO(raw), pin(raw)["sha256"], channel=True)
         cls.channel_candidate = example["example_planned_candidate"](cls.template, raw, cls.channel, CANDIDATE)
@@ -418,6 +419,93 @@ class CleanPreparation(unittest.TestCase):
             self.plan_cli(selection(self.channel_input, limit), "--plan-task-channel", failure="FUNDING_FRAMES")
         result = self.plan_cli(selection(self.channel_input, exact), "--plan-task-channel")
         self.assertEqual(result["buyerChannelBytes"]["output"], exact)
+        self.task.write.assert_not_called()
+
+    def test_scenario_matches_both_profiles_and_plans_before_proofs(self):
+        templates = CANDIDATE["task_profile_templates"](self.scenario_input["scenario"])
+        self.assertEqual(templates, {k: self.request_input["bundleInput"][k] for k in ("runProfile", "providerProfile")})
+        _, profiles, _ = CANDIDATE["bind_host"](self.request_input, planning_requests=True)
+        for request, flag, expected in ((self.request_input, "--plan-service-requests", self.projected),
+                                        (self.channel_input, "--plan-task-channel", self.channel)):
+            raw = encode(dict(request, bundleInput=self.scenario_input))
+            report = self.plan_cli(raw, flag)
+            pins = report.pop("taskProfilePins")
+            self.assertEqual(report, dict(expected, selectionSha256=pin(raw)["sha256"]))
+            self.assertEqual(pins, {k: pin(profiles[k].encode()) for k in templates})
+            for value in (b"/synthetic", b"purchaseExpectationJson", b"publicCaPem", b"authorityRecord"):
+                self.assertNotIn(value, encode(report))
+        self.task.write.assert_not_called()
+
+    def test_scenario_rechecks_expanded_profiles_before_the_observer(self):
+        raw = encode(dict(self.request_input, bundleInput=self.scenario_input))
+        report = self.plan_cli(raw, "--plan-service-requests")
+        selected = dict(self.planned, requestInput=raw.decode(), servicePlanSha256=pin(encode(report))["sha256"])
+        make = CANDIDATE["task_profile_templates"]
+        original = self.scenario_input["scenario"]
+        changed = dict(original, ports=dict(original["ports"], buyerRpc=5444))
+        with patch.dict(make.__globals__, task_profile_templates=Mock(side_effect=[make(original), make(changed)]),
+                        prepare_observer=Mock(side_effect=AssertionError)) as ports:
+            self.plan_cli(encode(selected), "--synthetic-staging-plan", failure="PLANNED_PROFILES")
+            ports["prepare_observer"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_scenario_uses_only_the_three_reviewed_ports_and_independent_selections(self):
+        fields = json.loads(encode(self.scenario_input))
+        scenario = fields["scenario"]
+        scenario["ports"].update(buyerRpc=1024, providerRpc=65535)
+        scenario["timing"]["client"]["closeGraceMs"] = 101
+        raw = encode(dict(self.channel_input, bundleInput=fields))
+        report = self.plan_cli(raw, "--plan-task-channel")
+        self.assertEqual(report["originalRequests"], self.channel["originalRequests"])
+        self.assertNotEqual(report["rpcFixturePin"], self.channel["rpcFixturePin"])
+        original = self.channel_candidate
+        reviewed = dict(original, requestInput=raw.decode(), servicePlanSha256=pin(encode(report))["sha256"])
+        self.plan_cli(encode(dict(reviewed, servicePlanSha256=original["servicePlanSha256"])),
+                      "--staging-plan", failure="SERVICE_PLAN")
+        texts, _ = self.stage_and_read_candidate(reviewed)
+        buyer = json.loads(texts["runProfile"])
+        provider = json.loads(texts["providerProfile"])
+        self.assertEqual(buyer["loopbackRead"]["port"], 1024)
+        self.assertEqual(provider["chain"]["rpcUrl"], "ws://127.0.0.1:65535/")
+        self.assertEqual(provider["transport"]["origin"], "https://127.0.0.1:4443")
+        reads = buyer["configuration"]["fundingOptions"]["readSessionOptions"]
+        for endpoint in [*reads["endpoints"], reads["accountEndpoint"]]:
+            self.assertEqual(endpoint["closeGraceMs"], 101)
+        self.assertEqual(report["taskProfilePins"], {k: pin(texts[k]) for k in ("runProfile", "providerProfile")})
+
+    def test_scenario_refuses_mixed_templates_overrides_or_invalid_ports_before_node(self):
+        fields = self.scenario_input
+        scenario = fields["scenario"]
+        variants = [dict(fields, **{k: v}) for k, v in self.channel_input["bundleInput"].items()
+                    if k in ("runProfile", "providerProfile")]
+        for key, change in (("ports", dict(https=4444)), ("ports", dict(buyerRpc=35997)),
+                            ("ports", dict(buyerRpc=1023)), ("ports", dict(providerRpc=65536)),
+                            ("ports", dict(https=4443.0)), ("ports", dict(host="localhost")),
+                            ("buyer", dict(credential="unused")), ("provider", dict(journal={})),
+                            ("timing", dict(closeWaitMs=True)), ("timing", dict(client={"origin": "other"}))):
+            variants.append(dict(fields, scenario={**scenario, key: {**scenario[key], **change}}))
+        variants.append(dict(fields, scenario=dict(scenario, version=True)))
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            for variant in variants:
+                self.plan_cli(encode(dict(self.channel_input, bundleInput=variant)),
+                              "--plan-task-channel", failure="TASK_PROFILES")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_scenario_does_not_rewrite_the_purchase_spending_or_chain_selection(self):
+        for path, value in ((("provider", "terms", "totalUnits"), 101),
+                            (("buyer", "policy", "maxPayment"), "1"),
+                            (("ports", "https"), 8443),
+                            (("provider", "chainSelection", "operatorTrustAcknowledgement"), ""),
+                            (("timing", "busyTimeoutMs"), 5001)):
+            fields = json.loads(encode(self.scenario_input))
+            target = fields["scenario"]
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            with self.subTest(path=path):
+                self.plan_cli(encode(dict(self.request_input, bundleInput=fields)),
+                              "--plan-service-requests", failure="GRANT_PROJECTION")
         self.task.write.assert_not_called()
 
     def test_task_channel_rejects_ambiguous_and_duplicated_sources(self):
@@ -830,6 +918,28 @@ class CleanPreparation(unittest.TestCase):
                          (18, 0, "NOT_ESTABLISHED"))
         self.assertEqual(len(self.files), 18)
         self.assertEqual(pin(self.files["manifest.private.json"]), plan["manifestPin"])
+
+    def test_installed_scenario_reproduces_the_complete_reviewed_manifest(self):
+        original = self.channel_candidate
+        expected = self.plan_cli(encode(original), "--synthetic-staging-plan")
+        with self.installed_task() as obs:
+            self.channel_args["bundle_input"] = self.scenario_input
+            request, line = CANDIDATE["plan_installed_channel"](self.task, **self.channel_args)
+            self.assertEqual(json.loads(request)["bundleInput"], self.scenario_input)
+            raw, plan = CANDIDATE["plan_installed_candidate"](
+                self.task, request, service_plan_sha256=pin(line)["sha256"],
+                service_headers_by_id=original["serviceHeadersById"], profile_plan=original["bundleInput"]["profilePlan"],
+                observer_input=original["observerInput"], bootstrap_ms=original["bootstrapMs"],
+                total_ms=original["totalMs"], parts=self.parts)
+            plan = json.loads(plan)
+            self.assertNotEqual(plan["selectionSha256"], expected["selectionSha256"])
+            self.assertEqual(plan, dict(expected, selectionSha256=pin(raw)["sha256"]))
+            self.task.write.assert_not_called()
+            result = self.installed_stage(raw, plan)
+        self.assertEqual((result["files"], len(obs.packages)), (18, 808))
+        self.assertEqual(pin(self.files["manifest.private.json"]), expected["manifestPin"])
+        for role, digest in json.loads(line)["taskProfilePins"].items():
+            self.assertEqual(pin(self.files[RUNNER["FILES"][role]]), digest)
 
     def test_installed_task_refuses_before_projection(self):
         with self.installed_task() as obs, patch.dict(CANDIDATE["main"].__globals__,
