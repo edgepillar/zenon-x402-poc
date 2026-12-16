@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import runpy
 import sys
+import time
 
 
 HERE = Path(__file__).resolve().parent
@@ -366,7 +367,7 @@ def check_planned_calls(bundle, expected, channel_plan=None):
 
 
 def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, *,
-                      include_manifest=False, include_private=False, task_scratch=None):
+                      include_manifest=False, include_private=False, task_scratch=None, require_channel=False):
     """Return the manifest and three v2 frames for separate review and staging."""
     selected = read_selection(stream, selection_sha256, mark_stage)
     recorded = selected["version"] != 1
@@ -376,6 +377,9 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
     fields.update(("requestInput", "servicePlanSha256", "serviceHeadersById") if planned else
                   ("hostSelection", "hostReceipt", "sourcePinsSha256"))
     require(set(selected) == fields)
+    if require_channel:
+        # Only a reviewed full channel leaves the profile plan as the sole supplement.
+        require(planned and type(selected["bundleInput"]) is dict and set(selected["bundleInput"]) == {"profilePlan"})
     if not recorded:
         mark_stage("OBSERVER")
         observer = text_bytes(selected["observerPreparation"], OBSERVER_LIMIT)
@@ -423,10 +427,10 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None, 
     return manifest, frames
 
 
-def staging_plan(stream, selection_sha256, mark_stage=lambda _stage: None, *, complete=False):
+def staging_plan(stream, selection_sha256, mark_stage=lambda _stage: None, *, complete=False, task_scratch=None):
     """Report logical input sizes and review pins without emitting the private frames."""
     manifest, frames = prepare_candidate(stream, selection_sha256, mark_stage,
-                                         include_manifest=True, include_private=complete)
+                                         include_manifest=True, include_private=complete, task_scratch=task_scratch)
     pins = decode(manifest)["fixturePins"]
     staged = RUNNER["FILES"] if complete else RUNNER["CAPS"]
     separate = set(pins) - set(staged)
@@ -439,12 +443,14 @@ def staging_plan(stream, selection_sha256, mark_stage=lambda _stage: None, *, co
 
 
 def reviewed_candidate_inputs(stream, *, selection_sha256, header_sha256, manifest_sha256, complete=False,
-                              task_scratch=None):
+                              task_scratch=None, mark_stage=lambda _stage: None, require_channel=False):
     """Rebuild a reviewed compact selection for one fresh managed staging operation."""
     require(all(type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value)
                 for value in (header_sha256, manifest_sha256)))
-    manifest, frames = prepare_candidate(stream, selection_sha256, include_manifest=True, include_private=complete,
-                                         task_scratch=task_scratch)
+    manifest, frames = prepare_candidate(stream, selection_sha256, mark_stage, include_manifest=True,
+                                         include_private=complete, task_scratch=task_scratch,
+                                         require_channel=require_channel)
+    mark_stage("REVIEWED_PINS")
     require(pin(manifest)["sha256"] == manifest_sha256)
     inputs = BUILDER["reviewed_staging_inputs"](
         io.BytesIO(frames), selection_sha256=header_sha256, manifest_sha256=manifest_sha256, runner=RUNNER)
@@ -456,6 +462,94 @@ def stage_synthetic_candidate(task, stream, *, selection_sha256, header_sha256, 
     require(type(parts) is dict)
     inputs = reviewed_candidate_inputs(stream, selection_sha256=selection_sha256, header_sha256=header_sha256,
                                        manifest_sha256=manifest_sha256, complete=True, task_scratch=task.scratch)
+    return RUNNER["stage_clean_fixtures"](task, synthetic_parts=parts, **inputs)
+
+
+def installed_task_host(scratch, host, runtime_pin, source_sha256, mark_stage):
+    """Read the selected installation and task without invoking the target executable."""
+    mark_stage("HOST_SELECTION")
+    RUNNER["require_pin"](runtime_pin, 120, 268435456)
+    RUNNER["check_installed_packages"](HERE.parent, source_sha256, False, mark_stage)
+    mark_stage("HOST_SELECTION")
+    receipt = RUNNER["prepare_host_inputs"](decode(host), pin(host)["sha256"], mark_stage, task_scratch=scratch)
+    mark_stage("RUNTIME_MATCH")
+    require(receipt["runtimeBinaryPin"] == runtime_pin)
+    mark_stage("TASK_LAYOUT")
+    observers = scratch / "provider" / "observers"
+    RUNNER["private_store_directory"](scratch / "funding")
+    RUNNER["private_store_directory"](observers)
+    require(next(observers.iterdir(), None) is None)
+    return receipt
+
+
+def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes,
+                           max_database_bytes, bundle_input, channel_input, workload, mark_stage=lambda _stage: None):
+    """Return the exact private request bytes and the channel plan line for independent review."""
+    mark_stage("HOST_SELECTION")
+    scratch = task.scratch
+    host = task_host_selection(scratch, node_path=node_path, reserved_bytes=reserved_bytes,
+                               max_database_bytes=max_database_bytes)
+    observed = installed_task_host(scratch, host, runtime_pin, source_pins_sha256, mark_stage)
+    mark_stage("SELECTION")
+    raw = encode(dict(version=3, hostSelection=host.decode(), hostReceipt=encode(observed).decode(),
+                      sourcePinsSha256=source_pins_sha256, bundleInput=bundle_input,
+                      channelInput=channel_input, workload=workload))
+    report = plan_service_requests(io.BytesIO(raw), pin(raw)["sha256"], mark_stage, channel=True)
+    return raw, encode(report)
+
+
+def plan_installed_candidate(task, request_input, *, service_plan_sha256, service_headers_by_id,
+                             profile_plan, observer_input, bootstrap_ms, total_ms, parts, mark_stage=lambda _stage: None):
+    """Keep binary contents in the owner process. Only their pins enter the version 4 selection."""
+    mark_stage("SERVICE_PLAN")
+    require(type(request_input) is bytes and 0 < len(request_input) <= LIMIT)
+    mark_stage("PRIVATE_PINS")
+    private = RUNNER["synthetic_fixture_pins"](parts)
+    mark_stage("SELECTION")
+    raw = encode(dict(version=4, requestInput=request_input.decode(), servicePlanSha256=service_plan_sha256,
+                      serviceHeadersById=service_headers_by_id, bundleInput=dict(profilePlan=profile_plan),
+                      observerInput=observer_input, privatePins=private, bootstrapMs=bootstrap_ms, totalMs=total_ms))
+    report = staging_plan(io.BytesIO(raw), pin(raw)["sha256"], mark_stage, complete=True, task_scratch=task.scratch)
+    return raw, encode(report)
+
+
+def stage_installed_candidate(task, stream, *, selection_sha256, header_sha256, manifest_sha256,
+                              parts, mark_stage=lambda _stage: None):
+    """Repeat the installation and live host checks after assembly and before the first managed write."""
+    mark_stage("PRIVATE_PINS")
+    require(type(parts) is dict)
+    scratch = task.scratch
+    inputs = reviewed_candidate_inputs(stream, selection_sha256=selection_sha256, header_sha256=header_sha256,
+                                       manifest_sha256=manifest_sha256, complete=True, task_scratch=scratch,
+                                       mark_stage=mark_stage, require_channel=True)
+    manifest = decode(inputs["new_manifest"])
+    mark_stage("PRIVATE_PINS")
+    require(all(manifest["fixturePins"][key] == value
+                for key, value in RUNNER["synthetic_fixture_pins"](parts).items()))
+    buyer = decode(inputs["profiles"]["runProfile"])
+    provider = decode(inputs["profiles"]["providerProfile"])
+    policy = buyer["spendingFile"]["filePolicy"]
+    runtime = manifest["node"]
+    host = task_host_selection(scratch, node_path=runtime["path"], reserved_bytes=policy["reservedBytes"],
+                               max_database_bytes=policy["maxDatabaseBytes"])
+    observed = installed_task_host(scratch, host, {k: runtime[k] for k in ("bytes", "sha256")},
+                                   pin(encode(manifest["sourcePins"]))["sha256"], mark_stage)
+    require(observed["filePolicy"] == policy and task.scratch == scratch)
+    roots = decode(host)
+    require(buyer["spendingFile"]["allowedRoot"] == roots["spendingRoot"]
+            and provider["journal"]["allowedRoot"] == roots["journalRoot"])
+    mark_stage("STAGING_CAPACITY")
+    total = len(inputs["new_manifest"]) + sum(row["bytes"] for row in manifest["fixturePins"].values())
+    require(int(observed["availableBytes"]) >= int(observed["requiredFreeBytes"]) + total)
+    # A future start is still useful. Once the last permitted start has
+    # passed, preserve the empty task instead of staging expired material.
+    mark_stage("FUNDING_WINDOW")
+    terms = RUNNER["read_fixture_purchase_terms"](buyer)
+    window = RUNNER["read_fixture_funding_window"](terms, provider, inputs["observer_preparation"])
+    budget = buyer["configuration"]["fundingOptions"]["deadlineMs"]
+    _, closes = RUNNER["funding_start_window"](window, budget, RUNNER["BUYER_SERVICE_PAUSE_MS"])
+    require(time.time_ns() // 1000000 < closes)
+    mark_stage("STAGING")
     return RUNNER["stage_clean_fixtures"](task, synthetic_parts=parts, **inputs)
 
 

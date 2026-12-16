@@ -1,4 +1,5 @@
 """Exercise the real DATA producer, manifest builder and owner with a memory-only task."""
+from contextlib import contextmanager
 import io
 from functools import partial
 import json
@@ -734,6 +735,12 @@ class CleanPreparation(unittest.TestCase):
                      spending_available_bytes=Mock(return_value=2**40))
         with patch.dict(read.__globals__, ports), patch.object(Path, "iterdir", side_effect=lambda: iter(())):
             receipt = read(json.loads(host), pin(host)["sha256"], lambda _: None)
+            with self.assertRaises(ValueError):
+                read(json.loads(host), pin(host)["sha256"], lambda _: None, task_scratch=Path("/simulated"))
+            ports["os"].environ.clear()
+            self.assertEqual(read(json.loads(host), pin(host)["sha256"], lambda _: None, task_scratch=root), receipt)
+            with self.assertRaises(KeyError):
+                read(json.loads(host), pin(host)["sha256"], lambda _: None)
         selected = dict(self.template, hostSelection=host.decode(), hostReceipt=encode(receipt).decode())
         runtime, inputs, room = CANDIDATE["bind_host"](selected, root)
         self.assertEqual(runtime, dict(path="/declared/node", **pin(bytes(121))))
@@ -743,6 +750,133 @@ class CleanPreparation(unittest.TestCase):
         self.assertEqual(spending["allowedRoot"], str(root / "budget"))
         self.assertEqual(json.loads(inputs["providerProfile"])["journal"]["allowedRoot"], str(root / "provider"))
         self.candidate_cli(encode(dict(self.template, hostReceipt=selected["hostReceipt"])), stage="HOST_INPUTS")
+
+    @contextmanager
+    def installed_task(self):
+        # Simulate the machine-specific reads only. Both application catalogs
+        # and all non-package sources still come from this checkout.
+        runner = CANDIDATE["RUNNER"]
+        env = runner["prepare_host_inputs"].__globals__
+        host, receipt = (json.loads(self.template[k]) for k in ("hostSelection", "hostReceipt"))
+        read = runner["read_pinned_source"]
+        packages = []
+        self.observed = SimpleNamespace(available=int(receipt["availableBytes"]), device=123,
+            runtime=receipt["runtimeBinaryPin"], missing=None, packages=packages, stages=[], now=0, occupied=False)
+        obs = self.observed
+        self.channel_args = dict(node_path=host["nodePath"], runtime_pin=receipt["runtimeBinaryPin"],
+            reserved_bytes=host["reservedBytes"], max_database_bytes=host["maxDatabaseBytes"],
+            source_pins_sha256=self.template["sourcePinsSha256"], workload=self.channel_input["workload"],
+            bundle_input=self.channel_input["bundleInput"], channel_input=self.channel_input["channelInput"],
+            mark_stage=obs.stages.append)
+
+        def source(repo, name, details, index, mark):
+            if index is None:
+                return read(repo, name, details, index, mark)
+            packages.append(name)
+            if index == obs.missing:
+                mark(f"PACKAGE_{index:03d}_MISSING")
+                raise FileNotFoundError()
+            return bytes(details["bytes"])
+
+        def stage(task, **inputs):
+            self.assertIs(task, self.task)
+            return self.stage_inputs(inputs)
+
+        def directory(root):
+            self.assertIsNotNone(self.lookup(root))
+            return SimpleNamespace(st_dev=obs.device, st_ino=len(root.parts))
+
+        clock = SimpleNamespace(time_ns=lambda: obs.now * 1000000)
+        with patch.dict(env, sys=SimpleNamespace(platform="linux"), read_pinned_source=source,
+                        private_store_directory=directory, binary_pin=lambda path: obs.runtime,
+                        spending_available_bytes=lambda spending: obs.available), \
+                patch.dict(os.environ, SPV_TASK_SCRATCH=str(self.task.scratch)), \
+                patch.object(Path, "iterdir", lambda p: iter(["busy"] if obs.occupied and p.name == "observers" else [])), \
+                patch.dict(runner, stage_clean_fixtures=stage, private_store_directory=directory), \
+                patch.dict(CANDIDATE["stage_installed_candidate"].__globals__, time=clock):
+            yield obs
+
+    def installed_plan(self):
+        request, line = CANDIDATE["plan_installed_channel"](self.task, **self.channel_args)
+        self.assertEqual((request, line), (encode(self.channel_input), encode(self.channel)))
+        selected = self.channel_candidate
+        raw, plan = CANDIDATE["plan_installed_candidate"](self.task, request, service_plan_sha256=pin(line)["sha256"],
+            service_headers_by_id=selected["serviceHeadersById"], profile_plan=selected["bundleInput"]["profilePlan"],
+            observer_input=selected["observerInput"], bootstrap_ms=selected["bootstrapMs"],
+            total_ms=selected["totalMs"], parts=self.parts)
+        self.assertEqual(raw, encode(selected))
+        self.assertNotIn(b"provider placeholder", raw)
+        self.task.write.assert_not_called()
+        return raw, json.loads(plan)
+
+    def installed_stage(self, raw, plan, **changes):
+        args = dict(selection_sha256=plan["selectionSha256"], header_sha256=plan["headerPin"]["sha256"],
+                    manifest_sha256=plan["manifestPin"]["sha256"], parts=self.parts,
+                    mark_stage=self.observed.stages.append)
+        return CANDIDATE["stage_installed_candidate"](self.task, io.BytesIO(raw), **{**args, **changes})
+
+    def test_installed_task_rebuilds_the_reviewed_candidate_after_two_package_checks(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            self.assertEqual(len(obs.packages), 404)
+            obs.available = int(json.loads(self.template["hostReceipt"])["requiredFreeBytes"]) + plan["stagingBytes"]
+            result = self.installed_stage(raw, plan)
+        expected = [row["path"] for row in self.plan if row["path"].startswith("node_modules/")]
+        self.assertEqual(obs.packages, expected * 2)
+        self.assertEqual(obs.stages.count("RUNTIME_MATCH"), 2)
+        self.assertEqual(result["manifestPin"], plan["manifestPin"])
+        self.assertEqual(result["bytes"], plan["stagingBytes"])
+        self.assertEqual((result["files"], result["applicationProgramsExecuted"], result["nativeAcceptance"]),
+                         (18, 0, "NOT_ESTABLISHED"))
+        self.assertEqual(len(self.files), 18)
+        self.assertEqual(pin(self.files["manifest.private.json"]), plan["manifestPin"])
+
+    def test_installed_task_refuses_before_projection(self):
+        with self.installed_task() as obs, patch.dict(CANDIDATE["main"].__globals__,
+                node_line=Mock(side_effect=AssertionError)) as ports:
+            for change, stage in ((dict(source_pins_sha256="0" * 64), "SOURCE_PLAN"),
+                                  (dict(runtime_pin=pin(bytes(122))), "RUNTIME_MATCH")):
+                with self.assertRaises(ValueError):
+                    CANDIDATE["plan_installed_channel"](self.task, **{**self.channel_args, **change})
+                self.assertEqual(obs.stages[-1], stage)
+            obs.missing = 404
+            with self.assertRaises(FileNotFoundError):
+                CANDIDATE["plan_installed_channel"](self.task, **self.channel_args)
+            self.assertEqual(obs.stages[-1], "PACKAGE_404_MISSING")
+            obs.missing = None
+            obs.occupied = True
+            with self.assertRaises(ValueError):
+                CANDIDATE["plan_installed_channel"](self.task, **self.channel_args)
+            self.assertEqual(obs.stages[-1], "TASK_LAYOUT")
+            for selection in (self.template, self.planned):
+                raw = encode(selection)
+                with self.assertRaises(ValueError):
+                    CANDIDATE["stage_installed_candidate"](self.task, io.BytesIO(raw), parts=self.parts,
+                        selection_sha256=pin(raw)["sha256"], header_sha256="0" * 64, manifest_sha256="0" * 64,
+                        mark_stage=obs.stages.append)
+                self.assertEqual(obs.stages[-1], "SELECTION")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_installed_task_stops_before_writes_when_the_host_or_selection_changes(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            floor = int(json.loads(self.template["hostReceipt"])["requiredFreeBytes"])
+            for changed, stage in ((dict(missing=404), "PACKAGE_404_MISSING"), (dict(device=456), "TASK_LAYOUT"),
+                                   (dict(runtime=pin(bytes(121))), "RUNTIME_MATCH"),
+                                   (dict(available=floor + plan["stagingBytes"] - 1), "STAGING_CAPACITY"),
+                                   (dict(now=2**53), "FUNDING_WINDOW")):
+                with self.subTest(stage=stage), patch.dict(vars(obs), changed):
+                    with self.assertRaises((FileNotFoundError, ValueError)):
+                        self.installed_stage(raw, plan)
+                    self.assertEqual(obs.stages[-1], stage)
+            for change, stage in ((dict(parts=None), "PRIVATE_PINS"),
+                                  (dict(parts=dict(self.parts, credential=b"x" * 32)), "PRIVATE_PINS"),
+                                  (dict(header_sha256="0" * 64), "REVIEWED_PINS")):
+                with self.assertRaises(ValueError):
+                    self.installed_stage(raw, plan, **change)
+                self.assertEqual(obs.stages[-1], stage)
+        self.task.write.assert_not_called()
 
     def test_task_layout_rejects_every_path_override_before_node(self):
         templates = self.template["bundleInput"]
