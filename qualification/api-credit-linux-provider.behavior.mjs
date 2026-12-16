@@ -31,7 +31,7 @@ import { captureOfficialFundingPostCustodyContext, createOfficialFundingPostEnte
   createOfficialFundingPostExpiredRecord, createOfficialFundingPostObservationRecord,
   createOfficialFundingPostOutcomeRecord, inspectOfficialFundingPostCustodyRecord } from '../src/official-funding-post-custody-record.js';
 import { captureLinuxFixtureProofInputs, predictFixtureGrantIdentity,
-  prepareSelectedObserver, replaySelectedObserver } from './api-credit-linux-observer-preparation.mjs';
+  prepareLinuxObserverFixture, prepareSelectedObserver, replaySelectedObserver } from './api-credit-linux-observer-preparation.mjs';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
 import { createApiCreditLinuxProviderDataFixture } from './api-credit-linux-provider.fixture.mjs';
 import { issuedProviderCliDataFixture } from './issued-provider-cli.behavior.mjs';
@@ -119,8 +119,8 @@ check('fixture-proof-selection-covers-the-exact-originals-and-the-grant-query-sc
     /FIXTURE_QUERY_COMMITMENT_MISMATCH/u);
 });
 
-async function observerFundingFixture() {
-  const input = await fixture();
+async function observerFundingFixture(source) {
+  const input = source ?? await fixture();
   const run = JSON.parse(input.runProfile);
   const purchase = JSON.parse(run.purchaseExpectationJson);
   const { offer, terms, selection, authorityProfile } = purchase;
@@ -980,8 +980,8 @@ check('provider-control-limits-fit-the-complete-start-activate-close-transcript'
   }
 });
 
-check('linux-provider-replays-the-original-buyer-block-at-the-first-confirmation-threshold', async () => {
-  const { commands, originalFunding, selected, target } = await observerFundingFixture();
+async function observerExample(source, generationCommitment = 'sha256:' + 'a'.repeat(64), split = false) {
+  const { commands, originalFunding, selected, target } = await observerFundingFixture(source);
   const { serializedCheckpoint, expectedPins } = commands[3].input.originalPayment;
   const { originalBytes } = restoreOriginalPaymentCheckpoint(serializedCheckpoint, expectedPins);
   const { transaction } = decodeB64Json(originalBytes.paymentPayload,
@@ -996,7 +996,7 @@ check('linux-provider-replays-the-original-buyer-block-at-the-first-confirmation
   const initialState = createZenonFundingObserverState({
     observerPolicy: { policyId: 'zenon.injected-observer', policyVersion: 1, verifierVersion: 1 },
     authorityGeneration: { generationId: 'generation.fixture', generationVersion: 1,
-      generationCommitment: 'sha256:' + 'a'.repeat(64) },
+      generationCommitment },
     chainProfile, confirmationPolicy, target, checkpoint: bootstrapCheckpoint,
     catchUp: { maximumPageEntries: 2, maximumBackfillSpan: 2, maximumMembersPerMomentum: 1 },
   });
@@ -1019,25 +1019,31 @@ check('linux-provider-replays-the-original-buyer-block-at-the-first-confirmation
     { ...frontier, previousHash: momentumHash, members: [] },
   ];
   const context = { observerRecordId, targetBindingDigest, authorityGeneration, chainProfile };
-  const { state: lineage } = applyZenonFundingMomentumVersionLineage({
-    state: initialState, expectedRevision: 0, maxV1Height: 105, minV2Height: null,
-  });
-  const { plan: page } = planZenonFundingObserverBackfill({
-    state: lineage, expectedRevision: 1, ...context, source: {
-      status: 'AVAILABLE', frontier, checkpointHash: bootstrapCheckpoint.hash,
-    },
-  });
-  const { state: paged } = applyZenonFundingObserverPage({
-    state: lineage, expectedRevision: 1, plan: page, page: {
-      pageVersion: 1, ...context, planId: page.planId, startCheckpoint: bootstrapCheckpoint, frontier, entries: momentums,
-    },
-  });
+  function observePage(state, entries) {
+    const { height, hash } = entries.at(-1);
+    const frontier = { height, hash };
+    const { state: lineage } = applyZenonFundingMomentumVersionLineage({
+      state, expectedRevision: state.revision, maxV1Height: height, minV2Height: null,
+    });
+    const expectedRevision = lineage.revision;
+    const { plan } = planZenonFundingObserverBackfill({
+      state: lineage, expectedRevision, ...context, source: {
+        status: 'AVAILABLE', frontier, checkpointHash: state.checkpoint.hash,
+      },
+    });
+    return applyZenonFundingObserverPage({
+      state: lineage, expectedRevision, plan, page: {
+        pageVersion: 1, ...context, planId: plan.planId, startCheckpoint: state.checkpoint, frontier, entries,
+      },
+    }).state;
+  }
+  const paged = observePage(initialState, split ? [momentums[0]] : momentums);
   const { state: included } = applyZenonFundingInclusionObservation({
     state: paged, expectedRevision: 2, ...context, observation: { status: 'FOUND',
       transactionId: target.transactionId, targetBindingDigest, momentumHeight: 104, momentumHash,
       pageDigest: paged.catchUp.lastAppliedPage.pageDigest },
   });
-  const candidate = projectZenonFundingObservationCandidate(included);
+  const candidate = projectZenonFundingObservationCandidate(split ? observePage(included, [momentums[1]]) : included);
   const commit = (kind, value) => 'sha256:' + sha256Hex('zenon-x402:funding-provider-attestation-' + kind + '-v1\0'
     + canonicalJson(value));
   const request = { authorityRecordDigest, unsignedFundingEvidence,
@@ -1056,13 +1062,22 @@ check('linux-provider-replays-the-original-buyer-block-at-the-first-confirmation
   } };
   const reply = { checkpoint, frontier: end, momentums: { count: 2, list: [inclusionMomentum, end] },
     inclusionMomentum, accountBlock };
-  function replay(block, evidence = unsignedFundingEvidence) {
+  return { initialState, sourceBinding, expectedRecordKey, authorityRecord, request, reply, accountBlock,
+    unsignedFundingEvidence, end };
+}
+
+check('linux-provider-replays-the-original-buyer-block-at-the-first-confirmation-threshold', async () => {
+  const { initialState, sourceBinding, expectedRecordKey, authorityRecord, request, reply, accountBlock,
+    unsignedFundingEvidence, end } = await observerExample();
+  function replay(block, evidence = unsignedFundingEvidence, observerRevision = 3, expectedRevision = 0) {
     return replaySelectedObserver({ initialState, sourceBinding, database: { expectedRecordKey },
-      observations: [{ expectedRevision: 0, reply: JSON.stringify({ ...reply, accountBlock: block }) }],
-      attestation: { authorityRecord, observerRevision: 3, outboxRevision: 1,
+      observations: [{ expectedRevision, reply: JSON.stringify({ ...reply, accountBlock: block }) }],
+      attestation: { authorityRecord, observerRevision, outboxRevision: 1,
         request: { ...request, unsignedFundingEvidence: evidence } } });
   }
   assert.equal(replay(accountBlock), undefined);
+  assert.throws(() => replay(accountBlock, unsignedFundingEvidence, 4));
+  assert.throws(() => replay(accountBlock, unsignedFundingEvidence, 3, 1));
   for (const changed of [{ hash: 'ef'.repeat(32) }, { amount: '6' }, { data: Buffer.alloc(32).toString('base64') }]) {
     assert.throws(() => replay({ ...accountBlock, ...changed }), /OBSERVATION_PRODUCER_TARGET_MISMATCH/u);
   }
@@ -1072,6 +1087,114 @@ check('linux-provider-replays-the-original-buyer-block-at-the-first-confirmation
     /FIXTURE_OBSERVER_CANDIDATE_MISMATCH/u);
   }
   assert.equal(initialState.revision, 0);
+});
+
+function dataCommitment(kind, value) {
+  return 'sha256:' + sha256Hex('zenon-x402:funding-provider-attestation-' + kind + '-v1\0' + canonicalJson(value));
+}
+
+function requestData({ unsignedFundingEvidence, attestationId, ...base }) {
+  const identity = { ...base, unsignedFundingEvidenceDigest: dataCommitment('evidence', unsignedFundingEvidence) };
+  return { ...identity, unsignedFundingEvidence, attestationId: dataCommitment('id', identity) };
+}
+
+export async function observerPreparationExample(split = false) {
+  let generation;
+  const { input } = await createApiCreditLinuxProviderDataFixture(profile => {
+    generation = { providerAuthorityId: 'provider.fixed', generationId: 'generation.fixture', generationVersion: 1,
+      keyId: 'declared.public', algorithm: 'Ed25519', publicKey: Buffer.alloc(32, 7).toString('base64url'),
+      network: profile.network, chainProfile: profile.chainProfile, confirmationPolicy: profile.confirmationPolicy,
+      observerPolicy: { policyId: 'zenon.injected-observer', policyVersion: 1, verifierVersion: 1 },
+      bootstrapCheckpoint: { height: 103, hash: '37'.repeat(32) }, sourcePolicyCommitment: 'sha256:' + 'b'.repeat(64) };
+    return { ...generation, authorityRecordVersion: 1, authorityProfileId: profile.profileId,
+      authorityProfileVersion: profile.profileVersion, verifierVersion: profile.verifierVersion,
+      maximumAttestationBytes: 4096, maximumCanonicalBytes: 8192, maximumInitialAgeSeconds: 60,
+      maximumFutureSkewSeconds: 5, maximumValiditySeconds: 300 };
+  });
+  const generationCommitment = dataCommitment('generation', generation);
+  const example = await observerExample(input, generationCommitment, split);
+  const { keyId, bootstrapCheckpoint, sourcePolicyCommitment } = generation;
+  const { observerRecordId, targetBindingDigest } = example.initialState;
+  const request = requestData({ ...example.request, requestVersion: 1,
+    requestType: 'zenon-funding-provider-attestation-request', recordKey: example.expectedRecordKey,
+    generationCommitment, observerRecordId, targetBindingDigest, keyId, bootstrapCheckpoint, sourcePolicyCommitment });
+  const envelope = { envelopeVersion: 1, attestationId: request.attestationId, keyId, issuedAt: 15, validUntil: 75,
+    signature: 'A'.repeat(86) };
+  const { reply } = example;
+  const first = { ...reply, frontier: reply.inclusionMomentum, momentums: { count: 1, list: [reply.inclusionMomentum] },
+    accountBlock: { ...reply.accountBlock, confirmationDetail: { ...reply.accountBlock.confirmationDetail, numConfirmations: 1 } } };
+  const second = { ...reply, checkpoint: reply.inclusionMomentum, momentums: { count: 1, list: [reply.frontier] } };
+  return { providerProfile: input.providerProfile, request: canonicalJson(request), envelope: canonicalJson(envelope),
+    replies: canonicalJson((split ? [first, second] : [reply]).map(item => JSON.stringify(item))) };
+}
+
+check('linux-observer-prepares-exact-replies-and-pins-without-attesting', async () => {
+  const input = await observerPreparationExample();
+  const result = prepareLinuxObserverFixture(input);
+  const request = JSON.parse(input.request);
+  const { transactionHash, momentumHeight, momentumHash } = request.unsignedFundingEvidence.inclusionEvidence;
+  assert.equal(result.observerRecordKey, request.recordKey);
+  assert.equal(result.inclusion, canonicalJson({ transactionHash, momentumHeight, momentumHash }));
+  assert.equal(result.authority, 'NONE');
+  assert.equal(result.attestationVerification, 'NOT_ESTABLISHED');
+  const expected = canonicalJson({ version: 2, observations: [{ expectedRevision: 0, reply: JSON.parse(input.replies)[0] }],
+    attestation: { observerRevision: 3, outboxRevision: 1, request, envelope: JSON.parse(input.envelope) } }) + '\n';
+  assert.equal(result.observerPreparation, expected);
+  assert.deepEqual(result.observerPreparationPin, { bytes: Buffer.byteLength(expected), sha256: sha256Hex(expected) });
+});
+
+check('linux-observer-derives-revisions-from-each-applied-reply', async () => {
+  const input = await observerPreparationExample(true);
+  const replies = JSON.parse(input.replies);
+  const result = prepareLinuxObserverFixture(input);
+  const fixture = JSON.parse(result.observerPreparation);
+  assert.deepEqual(fixture.observations.map(item => item.reply), replies);
+  assert.deepEqual(fixture.observations.map(item => item.expectedRevision), [0, 3]);
+  assert.equal(fixture.attestation.observerRevision, 5);
+  const single = await observerPreparationExample();
+  assert.throws(() => prepareLinuxObserverFixture({ ...input, replies: single.replies }), /FIXTURE_OBSERVER_CANDIDATE_MISMATCH/u);
+  for (const invalid of [[replies[0]], replies.toReversed(), [replies[0], ...replies]]) {
+    assert.throws(() => prepareLinuxObserverFixture({ ...input, replies: canonicalJson(invalid) }));
+  }
+});
+
+check('linux-observer-refuses-drift-even-with-recomputed-request-digests', async () => {
+  const input = await observerPreparationExample();
+  const original = JSON.parse(input.request);
+  const changed = 'sha256:' + 'e'.repeat(64);
+  for (const patch of [{ generationCommitment: changed }, { recordKey: changed }, { candidateDigest: changed },
+    { targetBindingDigest: changed }, { authorityRecordDigest: changed }, { sourcePolicyCommitment: changed },
+    { unsignedFundingEvidence: { ...original.unsignedFundingEvidence, amount: '6' } }]) {
+    const request = requestData({ ...original, ...patch });
+    const envelope = { ...JSON.parse(input.envelope), attestationId: request.attestationId };
+    assert.throws(() => prepareLinuxObserverFixture({ ...input, request: canonicalJson(request), envelope: canonicalJson(envelope) }));
+  }
+  const reply = JSON.parse(JSON.parse(input.replies)[0]);
+  reply.accountBlock.amount = '6';
+  assert.throws(() => prepareLinuxObserverFixture({ ...input, replies: canonicalJson([JSON.stringify(reply)]) }),
+    /OBSERVATION_PRODUCER_TARGET_MISMATCH/u);
+});
+
+check('linux-observer-requires-bounded-canonical-data-and-the-independent-envelope', async () => {
+  const input = await observerPreparationExample();
+  const envelope = JSON.parse(input.envelope);
+  for (const change of [{ attestationId: 'sha256:' + 'e'.repeat(64) }, { keyId: 'other' }, { validUntil: 15 },
+    { validUntil: 316 }, { signature: '' }, { signature: 'A'.repeat(85) + 'B' }, { extra: 1 }]) {
+    assert.throws(() => prepareLinuxObserverFixture({ ...input, envelope: canonicalJson({ ...envelope, ...change }) }));
+  }
+  for (const replies of [[], [null], [''], [{}], ['\ud800'], [' '.repeat(262144)], Array(5).fill(JSON.parse(input.replies)[0])]) {
+    assert.throws(() => prepareLinuxObserverFixture({ ...input, replies: canonicalJson(replies) }));
+  }
+  for (const key of Object.keys(input)) {
+    assert.throws(() => prepareLinuxObserverFixture({ ...input, [key]: input[key] + '\n' }));
+  }
+  let calls = 0;
+  assert.throws(() => prepareLinuxObserverFixture({ ...input, get request() { calls++; return input.request; } }));
+  assert.equal(calls, 0);
+  const provider = JSON.parse(input.providerProfile);
+  provider.funding.pendingObservationMode = 'ORIGINAL_RPC';
+  assert.throws(() => prepareLinuxObserverFixture({ ...input, providerProfile: canonicalJson(provider) }));
+  assert.throws(() => prepareLinuxObserverFixture({ ...input, revision: '0' }));
 });
 
 check('linux-observer-preparation-requires-the-exact-request-and-known-close', () => {

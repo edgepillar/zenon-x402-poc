@@ -5,21 +5,23 @@ import { join, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { performance } from 'node:perf_hooks';
 import { TextDecoder } from 'node:util';
-import { canonicalJson } from '../src/canonical.js';
+import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } from '../src/issued-provider-operator-bootstrap.js';
 import { commitServiceCreditExecutionResult, completeServiceCreditExecution, createServiceCreditExecutionContract,
   fenceServiceCreditExecution, prepareServiceCreditExecution } from '../src/service-credit-execution-contract.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { captureVerifiedZenonIssuedFunding, captureZenonFundingResourceConfiguration,
   createZenonFundingEvidenceActivation, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
-import { parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest } from '../src/service-credit-zenon-funding-provider-attestation.js';
+import { parseZenonFundingProviderAttestationAuthorityRecord, parseZenonFundingProviderAttestationRequest,
+  projectStoredZenonFundingAuthorityProfile } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { applyZenonFundingInclusionObservation, applyZenonFundingMomentumVersionLineage, applyZenonFundingObserverPage,
   createZenonFundingObserverState, deriveZenonFundingObserverCandidateDigests, deriveZenonFundingObserverStoreRecordKey,
   planZenonFundingObserverBackfill, projectZenonFundingObservationCandidate,
   projectZenonFundingObserverStoreMaxStateBytes } from '../src/service-credit-zenon-funding-observer-state.js';
 import { createZenonFundingObservationProducerCore } from '../src/service-credit-zenon-funding-observation-producer-core.js';
-import { EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
+import { captureLinuxObserverInputs, EXECUTION_RECEIPT_TEMPLATE } from './api-credit-linux-acceptance-contract.mjs';
 
 const MAX_FIXTURE_BYTES = 256 * 1024;
 const MAX_INPUT_BYTES = 2 * 1024 * 1024;
@@ -108,18 +110,22 @@ export async function projectCleanGrant(purchase, resourceUrl, nowMs, originalFu
     offer, challenge: context.challenge, authorityProfile, resourceUrl,
     transactionHash: inclusion.transactionHash, payer: selection.holderId,
   });
+  const record = declaredEvidence(target, authorityProfile, inclusion, authorityProfile.confirmationPolicy.minimumConfirmations);
+  return modelGrant({ purchase, resourceUrl, nowMs, originalFunding, workload,
+    context, transactionId: target.transactionId, record });
+}
+
+function declaredEvidence(target, authorityProfile, inclusion, observedConfirmations) {
   const { providerId, serviceId, resourceId, scheme, paymentFlow, settlement, ...payment } = target;
   const { chainProfile, confirmationPolicy, verifierVersion } = authorityProfile;
-  const record = {
+  return {
     ...payment, evidenceVersion: 1, evidenceType: 'zenon-authenticated-funding-evidence',
     authorityProfileId: authorityProfile.profileId, authorityProfileVersion: authorityProfile.profileVersion,
     authorityRecordDigest: authorityProfile.recordDigest, verifierVersion, chainProfile, confirmationPolicy,
     inclusionEvidence: { state: 'MOMENTUM_INCLUDED', transactionHash: inclusion.transactionHash,
       momentumHeight: inclusion.momentumHeight, momentumHash: inclusion.momentumHash,
-      observedConfirmations: confirmationPolicy.minimumConfirmations },
+      observedConfirmations },
   };
-  return modelGrant({ purchase, resourceUrl, nowMs, originalFunding, workload,
-    context, transactionId: target.transactionId, record });
 }
 
 export async function predictFixtureGrantIdentity(selection, purchase, resourceUrl, nowMs, originalFunding, workload) {
@@ -200,13 +206,31 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
   requireThat(revision(attestation.observerRevision) && attestation.observerRevision > previous
     && revision(attestation.outboxRevision) && attestation.outboxRevision > 0);
   const { envelope } = attestation;
-  exact(envelope, ['envelopeVersion', 'attestationId', 'issuedAt', 'keyId', 'signature', 'validUntil']);
   const authority = parseZenonFundingProviderAttestationAuthorityRecord(funding.authorityRecord);
   const request = parseZenonFundingProviderAttestationRequest({ authorityRecord: authority, request: attestation.request });
   const transactionHash = observerFileName.slice('funding-observer-'.length, -'.sqlite'.length);
   const transactionId = 'zenontx:' + transactionHash;
-  requireThat(request.recordKey === recordKey && request.unsignedFundingEvidence.transactionId === transactionId
-    && envelope.attestationId === request.attestationId);
+  requireThat(request.recordKey === recordKey && request.unsignedFundingEvidence.transactionId === transactionId);
+  const initial = initialObserver(offer, funding, authority, transactionHash, request);
+  checkEnvelope(envelope, request, authority);
+  requireThat(revision(nowEpochSeconds) && envelope.validUntil > nowEpochSeconds
+    && envelope.issuedAt - nowEpochSeconds <= authority.maximumFutureSkewSeconds
+    && nowEpochSeconds - envelope.issuedAt <= authority.maximumInitialAgeSeconds);
+  return {
+    database: { databasePath: join(observerRoot, observerFileName), allowedRoot: observerRoot,
+      expectedRecordKey: recordKey, authorityRecord: funding.authorityRecord,
+      busyTimeoutMs: serviceStore.busyTimeoutMs,
+      maxStateBytes: projectZenonFundingObserverStoreMaxStateBytes(serviceStore.maxStateBytes) },
+    transactionId,
+    ...initial,
+    observations: fixture.observations,
+    attestation: { ...attestation, authorityRecord: authority, request },
+    attestationWindow: Object.freeze({ issuedAtSeconds: envelope.issuedAt, validUntilSeconds: envelope.validUntil,
+      maximumFutureSkewSeconds: authority.maximumFutureSkewSeconds, maximumInitialAgeSeconds: authority.maximumInitialAgeSeconds }),
+  };
+}
+
+function initialObserver(offer, funding, authority, transactionHash, request) {
   // Recreate the initial observer that funding intake will provision.
   const { selection: fundingSelection, terms, resourceUrl, observerCatchUp } = funding;
   const { authorityProfile, observerPolicy, authorityGeneration, chainProfile, confirmationPolicy, bootstrapCheckpoint } = authority;
@@ -223,39 +247,35 @@ export function selectObserverPreparation(selection, scratch, nowEpochSeconds) {
   });
   const { observerRecordId, targetBindingDigest } = initialState;
   if (request.observerRecordId !== observerRecordId || request.targetBindingDigest !== targetBindingDigest
-      || recordKey !== deriveZenonFundingObserverStoreRecordKey(observerRecordId, targetBindingDigest, authority.authorityRecordDigest)) {
+      || request.recordKey !== deriveZenonFundingObserverStoreRecordKey(observerRecordId, targetBindingDigest, authority.authorityRecordDigest)) {
     throw new TypeError('FIXTURE_OBSERVER_IDENTITY_MISMATCH');
   }
+  return { initialState, authorityProfile,
+    sourceBinding: Object.freeze({ sourcePolicyCommitment: authority.sourcePolicyCommitment,
+      authorityGeneration: initialState.authorityGeneration, chainProfile: initialState.chainProfile,
+      bootstrapCheckpoint: initialState.checkpoint }) };
+}
+
+function checkEnvelope(envelope, request, authority) {
+  exact(envelope, ['envelopeVersion', 'attestationId', 'issuedAt', 'keyId', 'signature', 'validUntil']);
   requireThat(envelope.envelopeVersion === 1 && typeof envelope.attestationId === 'string' && DIGEST.test(envelope.attestationId)
+    && envelope.attestationId === request.attestationId
     && envelope.keyId === authority.keyId && revision(envelope.issuedAt) && revision(envelope.validUntil)
     && envelope.validUntil > envelope.issuedAt && typeof envelope.signature === 'string'
     && /^[A-Za-z0-9_-]{86}$/u.test(envelope.signature));
-  requireThat(revision(nowEpochSeconds) && envelope.validUntil > nowEpochSeconds
-    && envelope.issuedAt - nowEpochSeconds <= authority.maximumFutureSkewSeconds
-    && nowEpochSeconds - envelope.issuedAt <= authority.maximumInitialAgeSeconds
-    && envelope.validUntil - envelope.issuedAt <= authority.maximumValiditySeconds);
-  return {
-    database: { databasePath: join(observerRoot, observerFileName), allowedRoot: observerRoot,
-      expectedRecordKey: recordKey, authorityRecord: funding.authorityRecord,
-      busyTimeoutMs: serviceStore.busyTimeoutMs,
-      maxStateBytes: projectZenonFundingObserverStoreMaxStateBytes(serviceStore.maxStateBytes) },
-    transactionId,
-    initialState,
-    authorityProfile,
-    sourceBinding: Object.freeze({ sourcePolicyCommitment: authority.sourcePolicyCommitment,
-      authorityGeneration, chainProfile, bootstrapCheckpoint }),
-    observations: fixture.observations,
-    attestation: { ...attestation, authorityRecord: authority, request },
-    attestationWindow: Object.freeze({ issuedAtSeconds: envelope.issuedAt, validUntilSeconds: envelope.validUntil,
-      maximumFutureSkewSeconds: authority.maximumFutureSkewSeconds, maximumInitialAgeSeconds: authority.maximumInitialAgeSeconds }),
-  };
+  requireThat(envelope.validUntil - envelope.issuedAt <= authority.maximumValiditySeconds);
 }
 
 // Use the same raw reply admission and ordering as the native producer.
 // This port projects observer transitions in memory and owns no outbox.
 export function replaySelectedObserver(selection) {
+  const trace = traceObserver(selection);
+  requireThat(trace.observerRevision === selection.attestation.observerRevision);
+}
+
+function traceObserver(selection, replies) {
   let state = selection.initialState;
-  const { request, observerRevision, outboxRevision } = selection.attestation;
+  const { request, outboxRevision } = selection.attestation;
   const store = Object.freeze({
     load() {
       return { state, recordKey: selection.database.expectedRecordKey,
@@ -289,19 +309,24 @@ export function replaySelectedObserver(selection) {
     state = outcome.state;
     return outcome;
   }
-  // selectObserverPreparation has parsed the immutable authority and bound
-  // the request to it. Replay uses that exact selection without decoding it twice.
+  // Only the native selector imports the authority key. Neither DATA port
+  // can write the store, issue an attestation or authenticate a payment.
   const producer = createZenonFundingObservationProducerCore(Object.freeze({
     fundingObserverStore: store, authorityRecord: selection.attestation.authorityRecord,
     sourceBinding: selection.sourceBinding,
     limits: Object.freeze({ maximumReplyBytes: MAX_FIXTURE_BYTES, maximumContentHeaders: 1024 }),
   }), (selected, authority) => ({ store: selected, authority }));
-  for (const observation of selection.observations) {
+  const observations = [];
+  for (const item of replies ?? selection.observations) {
+    const observation = replies === undefined ? item : { expectedRevision: state.revision, reply: item };
+    requireThat(observation.expectedRevision === state.revision);
     requireThat(producer.apply({ ...observation, sourceBinding: selection.sourceBinding }).status === 'APPLIED');
+    requireThat(state.revision > observation.expectedRevision);
+    observations.push(observation);
   }
   const candidate = projectZenonFundingObservationCandidate(state);
   const inclusion = request.unsignedFundingEvidence.inclusionEvidence;
-  requireThat(candidate !== null && state.revision === observerRevision && outboxRevision === 1);
+  requireThat(candidate !== null && outboxRevision === 1);
   const { audienceDigest, candidateDigest } = deriveZenonFundingObserverCandidateDigests(state.target, candidate);
   if (request.audienceDigest !== audienceDigest || request.candidateDigest !== candidateDigest
       || request.inclusionAuthorizationId !== candidate.inclusionAuthorizationId
@@ -309,6 +334,69 @@ export function replaySelectedObserver(selection) {
       || inclusion.observedConfirmations !== candidate.firstThreshold.confirmations) {
     throw new TypeError('FIXTURE_OBSERVER_CANDIDATE_MISMATCH');
   }
+  return { observations, observerRevision: state.revision };
+}
+
+function commitment(kind, value) {
+  return 'sha256:' + sha256Hex('zenon-x402:funding-provider-attestation-' + kind + '-v1\0' + canonicalJson(value));
+}
+
+// Compare the public DATA to the recorded generation without importing a
+// key. This projection stays private and is never a native authority.
+function declaredAuthority(text, request) {
+  const authorityProfile = projectStoredZenonFundingAuthorityProfile(text, request.authorityRecordDigest);
+  const fields = JSON.parse(text);
+  const { providerAuthorityId, generationId, generationVersion, keyId, algorithm, publicKey, network,
+    chainProfile, observerPolicy, confirmationPolicy, bootstrapCheckpoint, sourcePolicyCommitment } = fields;
+  const generationCommitment = commitment('generation', { providerAuthorityId, generationId, generationVersion,
+    keyId, algorithm, publicKey, network, chainProfile, observerPolicy, confirmationPolicy,
+    bootstrapCheckpoint, sourcePolicyCommitment });
+  requireThat(request.generationCommitment === generationCommitment && request.keyId === keyId
+    && request.sourcePolicyCommitment === sourcePolicyCommitment
+    && canonicalJson(request.bootstrapCheckpoint) === canonicalJson(bootstrapCheckpoint));
+  return Object.freeze({ ...fields, authorityProfile, authorityRecordDigest: authorityProfile.recordDigest,
+    chainProfile: authorityProfile.chainProfile, bootstrapCheckpoint: Object.freeze(bootstrapCheckpoint),
+    authorityGeneration: Object.freeze({ generationId, generationVersion, generationCommitment }) });
+}
+
+// Raw reply text is retained byte for byte. Only observer bookkeeping is
+// derived here. The caller must already have the independent request and envelope.
+export function prepareLinuxObserverFixture(input) {
+  requireThat(arguments.length === 1);
+  const { providerProfile, request, envelope, replies } = captureLinuxObserverInputs(input);
+  const { providerBootstrapVersion, applicationMode, offer, funding } =
+    readIssuedProviderOperatorBootstrap(decodeIssuedProviderOperatorBootstrap(providerProfile));
+  requireThat(providerBootstrapVersion === 3 && applicationMode === 'FRESH' && funding.pendingObservationMode === 'JOURNAL_ONLY');
+  requireThat(Array.isArray(replies) && replies.length >= 1 && replies.length <= 4
+    && replies.every(reply => typeof reply === 'string' && reply.length > 0 && Buffer.from(reply).toString('utf8') === reply));
+  exact(request, ['requestVersion', 'requestType', 'attestationId', 'recordKey', 'authorityRecordDigest',
+    'generationCommitment', 'keyId', 'audienceDigest', 'observerRecordId', 'targetBindingDigest', 'candidateDigest',
+    'inclusionAuthorizationId', 'bootstrapCheckpoint', 'sourcePolicyCommitment', 'unsignedFundingEvidenceDigest',
+    'unsignedFundingEvidence']);
+  const authority = declaredAuthority(funding.authorityRecord, request);
+  const { attestationId, unsignedFundingEvidence, ...identity } = request;
+  requireThat(request.requestVersion === 1 && request.requestType === 'zenon-funding-provider-attestation-request'
+    && Buffer.byteLength(canonicalJson(request)) <= authority.maximumCanonicalBytes
+    && commitment('evidence', unsignedFundingEvidence) === request.unsignedFundingEvidenceDigest
+    && commitment('id', identity) === attestationId);
+  checkEnvelope(envelope, request, authority);
+  requireThat(Buffer.byteLength(canonicalJson(envelope)) <= authority.maximumAttestationBytes
+    && Buffer.from(envelope.signature, 'base64url').toString('base64url') === envelope.signature);
+  const { transactionHash, momentumHeight, momentumHash, observedConfirmations } = unsignedFundingEvidence.inclusionEvidence;
+  const inclusion = { transactionHash, momentumHeight, momentumHash };
+  const initial = initialObserver(offer, funding, authority, transactionHash, request);
+  const evidence = declaredEvidence(initial.initialState.target, initial.authorityProfile, inclusion, observedConfirmations);
+  requireThat(canonicalJson(evidence) === canonicalJson(unsignedFundingEvidence));
+  const outboxRevision = 1;
+  const { observations, observerRevision } = traceObserver({ ...initial, database: { expectedRecordKey: request.recordKey },
+    attestation: { authorityRecord: authority, request, outboxRevision } }, replies);
+  const observerPreparation = canonicalJson({ version: 2, observations,
+    attestation: { observerRevision, outboxRevision, request, envelope } }) + '\n';
+  const bytes = Buffer.byteLength(observerPreparation);
+  requireThat(bytes <= MAX_FIXTURE_BYTES);
+  return { observerPreparation, observerPreparationPin: { bytes, sha256: sha256Hex(observerPreparation) },
+    observerRecordKey: request.recordKey, inclusion: canonicalJson(inclusion), authority: 'NONE',
+    attestationVerification: 'NOT_ESTABLISHED' };
 }
 
 // The fixed CLI is the only caller supplying native ports. An unknown attempt

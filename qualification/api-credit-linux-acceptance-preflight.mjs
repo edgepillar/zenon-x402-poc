@@ -16,7 +16,8 @@ import { verifyServiceCreditCapability } from '../src/service-credit-capability.
 import { verifyZenonFundingProviderAttestationEnvelope } from '../src/service-credit-zenon-funding-provider-attestation.js';
 import { apiCreditOfferRefusalNegativeSelection, captureApiCreditOfferRefusalAcceptanceSelection,
   captureCleanFixtureInputs } from './api-credit-linux-offer-refusal-contract.mjs';
-import { captureLinuxFixtureProofInputs, predictFixtureGrantIdentity, projectCleanGrant, replaySelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
+import { captureLinuxFixtureProofInputs, predictFixtureGrantIdentity, prepareLinuxObserverFixture, projectCleanGrant,
+  replaySelectedObserver, selectObserverPreparation } from './api-credit-linux-observer-preparation.mjs';
 
 function grantWorkload({ serviceStore, executionSetup, service }, requests) {
   return { serviceStore, executionSetup, service, requests };
@@ -292,6 +293,7 @@ function preparationLine(status, version, result) {
 }
 
 const preparations = new Map([
+  ['--prepare-observer-fixture', ['OBSERVER_FIXTURE_PREPARED', prepareLinuxObserverFixture]],
   ['--prepare-funding-frames', ['FUNDING_FRAMES_PREPARED', prepareLinuxFundingFrames]],
   ['--prepare-clean-bundle', ['CLEAN_BUNDLE_PREPARED', prepareLinuxCleanBundle]],
   ['--prepare-handoff-refusal', ['HANDOFF_REFUSAL_SELECTED', prepareLinuxHandoffRefusal]],
