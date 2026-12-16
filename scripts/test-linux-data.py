@@ -68,7 +68,7 @@ SUITES = {
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (87, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (38, "G1_BUYER_PURCHASE_WINDOW_DATA"),
-    "offer-refusal": (30, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
+    "offer-refusal": (37, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
     "expired-funding-history": "qualification/expired-funding-history.behavior.mjs",
@@ -229,6 +229,13 @@ REQUIRED = {
         "operator-byte-budget-selected-limits-drive-the-actual-100-call-and-replay-data-session",
     },
     "offer-refusal": {
+        "linux-funding-frames-match-all-four-reviewed-exchanges-and-channel-totals",
+        "linux-funding-frames-preserve-independent-pins-request-and-inclusion",
+        "linux-funding-frames-check-buyer-and-provider-limits-before-returning-bytes",
+        "linux-clean-bundle-reproduces-ten-profiles-and-the-complete-v2-receipt",
+        "linux-clean-bundle-binds-declared-budgets-storage-and-observer",
+        "linux-clean-bundle-requires-one-plan-and-100-ordered-headers",
+        "linux-clean-bundle-never-adopts-supplied-derived-texts",
         "linux-clean-history-binds-all-100-originals-in-reader-order",
         "linux-issued-buyer-refuses-short-service-channel-before-credentials",
         "linux-clean-rpc-requires-room-for-the-included-settlement-journal",

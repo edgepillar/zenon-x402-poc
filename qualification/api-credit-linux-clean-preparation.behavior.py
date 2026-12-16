@@ -45,13 +45,27 @@ def declared_example():
                      sourcePinsSha256=pin(encode(plan))["sha256"], node=dict(path="/declared/node", **pin(b"node")),
                      bootstrapMs=5000, totalMs=15000, preparedPin=pin(prepared), observerPin=pin(observer),
                      privatePins={name: pin(bytes(low)) for name, (low, _) in RUNNER["PRIVATE_FIXTURE_SIZES"].items()})
-    return selection, prepared, observer, plan
+    fixture = """
+import { cleanBundleFixture } from './qualification/api-credit-linux-offer-refusal.behavior.mjs';
+import { closeApiCreditOperatorDataFixtures } from './qualification/api-credit-operator.behavior.mjs';
+try {
+  const { input } = await cleanBundleFixture();
+  process.stdout.write(JSON.stringify(input) + '\\n');
+} finally {
+  await closeApiCreditOperatorDataFixtures();
+}
+"""
+    compact = json.loads(node(("--input-type=module", "--eval", fixture), b"", limit))
+    compact["providerProfile"] = inputs["providerProfile"]
+    bundle = node(("qualification/api-credit-linux-acceptance-preflight.mjs", "--prepare-clean-bundle"),
+                  encode(compact), limit)
+    return selection, prepared, observer, plan, bundle, compact
 
 
 class CleanPreparation(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.selection, cls.prepared, cls.observer, cls.plan = declared_example()
+        cls.selection, cls.prepared, cls.observer, cls.plan, cls.bundle, cls.compact = declared_example()
         cls.line = encode(cls.selection)
         cls.frames = cls.line + cls.prepared + cls.observer
         cls.manifest = BUILDER["build_manifest"](io.BytesIO(cls.frames), pin(cls.line)["sha256"], RUNNER)
@@ -106,6 +120,63 @@ class CleanPreparation(unittest.TestCase):
         self.assertEqual(self.ports["checked"].call_count, 15)
         self.ports["bounded_stage"].assert_not_called()
         self.ports["binary_pin"].assert_not_called()
+
+    def test_funding_frame_cli_matches_the_four_independent_exchanges(self):
+        node = runpy.run_path(str(HERE / "check-clean-preparation.py"))["node_line"]
+        fields = {k: v for k, v in self.compact.items() if k not in ("serviceAuthorizations", "rpcCycle", "profilePlan")}
+        self.assertEqual(len(fields), 8)
+        result = json.loads(node(("qualification/api-credit-linux-acceptance-preflight.mjs", "--prepare-funding-frames"),
+                                 encode(fields), RUNNER["PREFLIGHT_INPUT_CAP"]))
+        self.assertEqual(result["status"], "FUNDING_FRAMES_PREPARED")
+        self.assertIs(result["expectationsOnly"], True)
+        self.assertEqual((result["nativeExecutions"], result["authority"], result["grantActivation"]),
+                         (0, "NONE", "NOT_ESTABLISHED"))
+        expected = json.loads(self.prepared)
+        self.assertEqual(len(result["originalRequests"]), 100)
+        for key, other in (("fundingCommands", "commands"), ("fundingReplies", "runReplies")):
+            self.assertEqual(result[key], "".join(expected[other].splitlines(keepends=True)[:4]))
+
+    def test_bundle_recreates_the_same_reviewed_manifest_and_staging_inputs(self):
+        selection = self.bundle_selection()
+        line = encode(selection)
+        frames = line + self.bundle + self.observer
+        digest = pin(line)["sha256"]
+        self.assertEqual(BUILDER["build_manifest"](io.BytesIO(frames), digest, RUNNER), self.manifest)
+        inputs = BUILDER["reviewed_staging_inputs"](io.BytesIO(frames), runner=RUNNER,
+            selection_sha256=digest, manifest_sha256=self.digest)
+        self.assertEqual(inputs, dict(profiles=self.selection["profiles"], prepared=self.prepared,
+                                     observer_preparation=self.observer, manifest_sha256=self.digest))
+        self.line, self.frames = line, frames
+        self.assertEqual(self.stage()["files"], 14)
+
+    def bundle_selection(self):
+        selection = dict(self.selection, version=2, bundlePin=pin(self.bundle))
+        del selection["profiles"], selection["preparedPin"]
+        return selection
+
+    def test_bundle_input_has_one_format_and_no_fallback(self):
+        selected = self.bundle_selection()
+        for change in (dict(version=1), dict(version=2.0), dict(profiles=self.selection["profiles"]),
+                       dict(preparedPin=pin(self.prepared)), dict(bundlePin=pin(self.prepared)),
+                       dict(bundlePin=dict(bytes=RUNNER["PREFLIGHT_INPUT_CAP"] + 1, sha256="0" * 64))):
+            line = encode({**selected, **change})
+            with self.assertRaises(ValueError):
+                BUILDER["build_manifest"](io.BytesIO(line + self.bundle + self.observer), pin(line)["sha256"], RUNNER)
+        self.task.write.assert_not_called()
+
+    def test_bundle_rechecks_nested_bytes_after_a_new_outer_pin(self):
+        data = json.loads(self.bundle)
+        profiles = data["profiles"]
+        frames = [self.bundle[:-1], self.bundle + b"\n", b'{"version":1,' + self.bundle[1:]]
+        for change in (dict(status="UNKNOWN"), dict(version=True), dict(nativeExecutions=False),
+                       dict(prepared=data["prepared"][:-1]), dict(prepared={}), dict(unexpected=True),
+                       dict(profiles={**profiles, "runProfile": profiles["runProfile"] + " "})):
+            frames.append(encode({**data, **change}))
+        for frame in frames:
+            line = encode({**self.bundle_selection(), "bundlePin": pin(frame)})
+            with self.assertRaises(ValueError):
+                BUILDER["build_manifest"](io.BytesIO(line + frame + self.observer), pin(line)["sha256"], RUNNER)
+        self.task.write.assert_not_called()
 
     def test_frame_boundaries_and_independent_review(self):
         for frames in (self.frames[:-1], self.frames + b"x", self.line + self.observer + self.prepared,

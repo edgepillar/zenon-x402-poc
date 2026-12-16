@@ -4,7 +4,10 @@ import { TextDecoder } from 'node:util';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
-import { buildApiCreditLinuxBuyerTranscript, planLinuxHandoffRefusal } from './api-credit-linux-acceptance-contract.mjs';
+import { apiCreditBudgetExpectedOriginal, apiCreditBudgetProbeOptions,
+  captureApiCreditBudgetAcceptanceSelection } from './api-credit-linux-budget-contract.mjs';
+import { buildApiCreditLinuxBuyerTranscript, buildLinuxFundingFrameSelection, captureLinuxBundleInputs,
+  EXECUTION_RECEIPT_TEMPLATE, planLinuxHandoffRefusal } from './api-credit-linux-acceptance-contract.mjs';
 import { apiCreditNegativeAcceptanceProviderSelection } from './api-credit-linux-negative-contract.mjs';
 import { apiCreditProviderStartupPins, captureLinuxChannelSelection, captureLinuxGrantSelection, captureLinuxRequestSelection,
   captureLinuxRpcSelection } from './api-credit-linux-provider-contract.mjs';
@@ -153,6 +156,16 @@ export async function planLinuxCleanChannel(input) {
   return { ...projection, buyerChannelBytes: plan.buyerChannelBytes };
 }
 
+// Only release expected bytes after the same independent checks as a
+// supplied transcript prefix, including capacity for all service requests.
+export async function prepareLinuxFundingFrames(input) {
+  if (arguments.length !== 1) throw new TypeError('SELECTION');
+  const selection = buildLinuxFundingFrameSelection(input);
+  const projection = await planLinuxCleanChannel(selection);
+  return { ...projection, expectationsOnly: true,
+    fundingCommands: selection.fundingCommands, fundingReplies: selection.fundingReplies };
+}
+
 async function projectRequests({ buyer, provider, originalFunding, inclusion, requests, buyerServiceBytes, providerHeaderBytes }) {
   const purchase = JSON.parse(buyer.purchaseExpectationJson);
   const workload = grantWorkload(provider, requests);
@@ -168,10 +181,15 @@ export async function prepareLinuxCleanFixtures(input) {
   if (arguments.length !== 1) throw new TypeError('SELECTION');
   const { fundingCommands, fundingReplies, serviceOriginals, inclusion, rpcCycle, ...profiles } =
     captureCleanFixtureInputs(input);
-  const { runProfile, providerProfile, recoveryProfile, recoveryReply } = profiles;
+  const { runProfile, recoveryProfile, recoveryReply } = profiles;
   const { commands, runReplies } = buildApiCreditLinuxBuyerTranscript({
     runProfile, recoveryProfile, recoveryReply, fundingCommands, fundingReplies, serviceOriginals,
   });
+  return completeCleanFixtures(profiles, commands, runReplies, fundingCommands, inclusion, rpcCycle);
+}
+
+async function completeCleanFixtures(profiles, commands, runReplies, fundingCommands, inclusion, rpcCycle) {
+  const { runProfile, providerProfile } = profiles;
   const { summary } = captureApiCreditOfferRefusalAcceptanceSelection({ ...profiles, commands, runReplies });
   const buyer = JSON.parse(runProfile);
   const purchase = JSON.parse(buyer.purchaseExpectationJson);
@@ -189,7 +207,93 @@ export async function prepareLinuxCleanFixtures(input) {
   };
 }
 
+// This is the expected template for a stopped reader. The measured result
+// must replace the marker later. No service or funding outcome is observed.
+function recoveryTemplate(requestKey) {
+  const resultCode = EXECUTION_RECEIPT_TEMPLATE;
+  return canonicalJson({
+    recordedResultInspectionVersion: 1, ...requestKey,
+    status: 'CLIENT_RECONCILIATION_REQUIRED', backendStatus: 'CACHED_SUCCESS',
+    resultAvailable: true, source: 'LOCAL_RESPONSE_AND_BACKEND_CACHE',
+    cachedResult: { contentType: 'application/json', resultCode, statusCode: 200 },
+    responseJson: canonicalJson({ ok: true, resultCode }),
+    originalCheckpointPinsMatched: true, localReconciliationRequired: true, authority: 'NONE',
+    mayStartPayment: false, maySignPayment: false, mayDispatchService: false, deliveryConfirmed: false,
+    currentAuthority: 'NOT_ESTABLISHED', serviceDelivery: 'NOT_ESTABLISHED',
+    sameProcessObservationOnly: true, snapshotAtomicAcrossStores: false,
+  }) + '\n';
+}
+
+function readerProfiles(selection, channel, options, headers) {
+  const { buyer, provider, requests } = channel;
+  const { databasePath, allowedRoot, custodyPolicy, resourceUrl } = buyer.configuration.storeOptions;
+  const { busyTimeoutMs, maxStateBytes, maxOffers, maxGrants, maxRequests } = provider.serviceStore;
+  const backendOptions = { databasePath: provider.serviceStore.databasePath,
+    limits: { busyTimeoutMs, maxStateBytes, maxOffers, maxGrants, maxRequests } };
+  const handoff = JSON.parse(selection.fundingCommands.split('\n')[3]).input;
+  const { grantId, requestId } = requests[0];
+  const requestKey = { grantId, requestId };
+  const recoveryProfile = canonicalJson({
+    recoveryInspectionVersion: 1, selection: handoff, requestKey, authorizationHeader: headers[0], backendOptions,
+    payerOptions: { databasePath, allowedRoot, custodyPolicy, fundingResourceUrl: resourceUrl,
+      selectedGrantId: grantId, deadlineMs: options.recoveryDeadlineMs },
+  });
+  const ledgerProfile = canonicalJson({ ledgerAcceptanceVersion: 1, allowedRoot, backendOptions,
+    expectedCostUnits: options.expectedCostUnits });
+  return { recoveryProfile, recoveryReply: recoveryTemplate(requestKey), ledgerProfile };
+}
+
+function remainingProfiles(budget, channel, options) {
+  const { buyer, provider, inclusion } = channel;
+  // Use the budget codec's original digest and epoch-one reader selection.
+  // Re-serializing the preparation in sorted order changes its digest.
+  const { paymentId, originalDigest } = apiCreditBudgetExpectedOriginal(budget);
+  const spendingFile = apiCreditBudgetProbeOptions(budget).spending;
+  const signerProfile = canonicalJson({ signerInspectionVersion: 3, spendingStoreProfile: 'GRANT_RECOVERY_V1',
+    spendingFile, expectedOriginal: { paymentId, originalDigest, fundingResourceUrl: buyer.configuration.storeOptions.resourceUrl },
+    uncertaintyAgeLimits: { version: 1, maximumUnresolvedAgeDays: options.maximumUnresolvedAgeDays } });
+  const providerJournalProfile = canonicalJson({ providerJournalSetupVersion: 1, journal: provider.journal,
+    expectedDevice: spendingFile.filePolicy.expectedDevice, operationBudgetMs: options.journalOperationBudgetMs });
+  const providerActivation = canonicalJson({ version: 1, id: 'acceptance-activate', operation: 'ACTIVATE',
+    argument: { observerFileName: 'funding-observer-' + inclusion.transactionHash + '.sqlite',
+      recordKey: options.observerRecordKey } });
+  const negativeProfile = canonicalJson({ negativeAcceptanceVersion: 1, foreignGrantId: options.foreignGrantId,
+    changedRequestId: options.changedRequestId, changedMaxCostUnits: options.changedMaxCostUnits });
+  const offerRefusalProfile = canonicalJson({ offerRefusalVersion: 1, offerVersion: options.refusedOfferVersion });
+  return { signerProfile, providerJournalProfile, providerActivation, negativeProfile, offerRefusalProfile };
+}
+
+// Rebuild the same ten profile texts and v2 receipt from the reviewed
+// funding inputs, request order and profile choices. No key or store access.
+export async function prepareLinuxCleanBundle(input) {
+  if (arguments.length !== 1) throw new TypeError('SELECTION');
+  const { selection, options, headers, rpcCycle } = captureLinuxBundleInputs(input);
+  const channel = captureLinuxChannelSelection(selection);
+  const { runProfile, providerProfile, fundingCommands, fundingReplies, inclusion } = selection;
+  const { recoveryProfile, recoveryReply, ledgerProfile } = readerProfiles(selection, channel, options, headers);
+  // Keep the product's original field order inside each nested request.
+  const serviceOriginals = canonicalJson(channel.requests.map((request, index) => ({
+    originalRequestJson: JSON.stringify(request), authorizationHeader: headers[index],
+  })));
+  const { commands, runReplies } = buildApiCreditLinuxBuyerTranscript({
+    runProfile, recoveryProfile, recoveryReply, fundingCommands, fundingReplies, serviceOriginals,
+  });
+  const budget = captureApiCreditBudgetAcceptanceSelection({
+    runProfile, commands, runReplies, recoveryProfile, recoveryReply, ledgerProfile,
+  });
+  const profiles = { runProfile, providerProfile, recoveryProfile, recoveryReply, ledgerProfile,
+    ...remainingProfiles(budget, channel, options) };
+  const result = await completeCleanFixtures(profiles, commands, runReplies, fundingCommands, inclusion, rpcCycle);
+  return { profiles, prepared: preparationLine('CLEAN_FIXTURES_PREPARED', 2, result) };
+}
+
+function preparationLine(status, version, result) {
+  return JSON.stringify({ version, status, nativeExecutions: 0, ...result }) + '\n';
+}
+
 const preparations = new Map([
+  ['--prepare-funding-frames', ['FUNDING_FRAMES_PREPARED', prepareLinuxFundingFrames]],
+  ['--prepare-clean-bundle', ['CLEAN_BUNDLE_PREPARED', prepareLinuxCleanBundle]],
   ['--prepare-handoff-refusal', ['HANDOFF_REFUSAL_SELECTED', prepareLinuxHandoffRefusal]],
   ['--plan-clean-grant', ['CLEAN_GRANT_PROJECTED', planLinuxCleanGrant]],
   ['--plan-clean-requests', ['CLEAN_REQUESTS_PLANNED', planLinuxCleanRequests]],
@@ -227,8 +331,9 @@ async function run() {
     if (text !== canonical && text !== canonical + '\n') throw new TypeError('SELECTION');
     const [status, prepare, version = 1] = preparation;
     const prepared = await prepare(input);
-    process.stdout.write(JSON.stringify({ version, status,
-      nativeExecutions: 0, ...prepared }) + '\n');
+    const line = preparationLine(status, version, prepared);
+    if (args[0] === '--prepare-clean-bundle' && Buffer.byteLength(line) > maximumBytes) throw new TypeError('BOUND');
+    process.stdout.write(line);
     return;
   }
   const summary = await summarizeLinuxAcceptancePreflight(input, process.env.SPV_TASK_SCRATCH, Date.now(), handoffRefusal);
