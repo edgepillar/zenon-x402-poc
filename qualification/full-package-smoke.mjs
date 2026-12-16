@@ -16,9 +16,10 @@ function catalog(role, source) {
   const sha256 = hash(raw);
   assert.ok(admission.includes('const CATALOG_BYTES = ' + raw.length + ';'));
   assert.ok(admission.includes("const CATALOG_SHA256 = '" + sha256 + "';"));
-  const { version, rows } = JSON.parse(raw);
+  const { version, rows, edges } = JSON.parse(raw);
   assert.equal(version, 1);
-  assert.equal(new Set(rows.map(row => row.path)).size, rows.length);
+  const paths = new Set(rows.map(row => row.path));
+  assert.equal(paths.size, rows.length);
   const packages = rows.filter(row => row.path.startsWith('node_modules/'));
   assert.equal(packages.length, 404);
   assert.equal(hash(JSON.stringify(packages) + '\n'), PACKAGES);
@@ -30,10 +31,17 @@ function catalog(role, source) {
     assert.equal(bytes.length, row.bytes);
     assert.equal(hash(bytes), row.sha256);
   }
-  return { sha256, sources: rows.length - packages.length, packages };
+  assert.ok(Array.isArray(edges));
+  assert.equal(edges.length, role === 'api-credit' ? 9 : 4);
+  assert.equal(new Set(edges.map(e => e.parent + '\n' + e.specifier)).size, edges.length);
+  for (const { parent, path } of edges) {
+    assert.ok(parent.startsWith('src/') && paths.has(parent));
+    assert.ok(path.startsWith('node_modules/') && paths.has(path));
+  }
+  return { sha256, sources: rows.length - packages.length, packages, edges };
 }
 
-export function fullPackagePlan(source = read) {
+function planInputs(source) {
   const lock = source('package-lock.json');
   assert.equal(hash(lock), LOCK);
   const { coreVersion } = inspectX402RuntimeDependencyText(source('package.json').toString(), lock.toString());
@@ -41,10 +49,16 @@ export function fullPackagePlan(source = read) {
   const buyer = catalog('api-credit', source);
   const provider = catalog('issued-provider', source);
   assert.deepEqual(buyer.packages, provider.packages);
+  return { buyer, provider, coreVersion, sdkVersion };
+}
+
+export function fullPackagePlan(source = read) {
+  const { buyer, provider, coreVersion, sdkVersion } = planInputs(source);
   return {
     status: 'SOURCE_PLAN_ONLY', coreVersion, sdkVersion, lockSha256: LOCK, packageRowsSha256: PACKAGES,
     buyerCatalog: buyer.sha256, providerCatalog: provider.sha256,
     buyerSources: buyer.sources, providerSources: provider.sources,
+    buyerImports: buyer.edges.length, providerImports: provider.edges.length,
     packageRows: buyer.packages.length, manifests: buyer.packages.filter(r => r.path.endsWith('/package.json')).length,
     installedFilesChecked: 0, applicationsExecuted: 0,
   };
@@ -58,23 +72,84 @@ export function requireReady(admit, state) {
   if (opened !== 'READY' || state() !== 'READY') throw new Error('ADMISSION_UNKNOWN');
 }
 
-async function installed(mode) {
+const smokeImports = Object.freeze({
+  sdk: 'znn-typescript-sdk', ed: '@noble/ed25519', hashes: '@noble/hashes/sha2',
+  client: '@x402/core/client', server: '@x402/core/server', http: '@x402/core/http', schemas: '@x402/core/schemas',
+});
+
+// The smoke module and the application callers can have different resolution roots.
+// Check every catalog edge, including repeated specifiers from different parents.
+export async function checkInstalledExports(resolve, load, mark = () => {}) {
+  const { buyer, provider } = planInputs(read);
+  const url = path => new URL('../' + path, import.meta.url).href;
+  mark('parent-url');
+  const probe = url('src/zenon-payment.js');
+  assert.equal(resolve('./zenon-payment.js', probe), probe);
+  const targets = new Map();
+  for (const [role, edges] of [['buyer', buyer.edges], ['provider', provider.edges]]) {
+    for (const [index, { parent, specifier, path }] of edges.entries()) {
+      mark(role + '-import-' + (index + 1));
+      const expected = url(path);
+      assert.equal(resolve(specifier, url(parent)), expected);
+      if (targets.has(specifier)) assert.equal(targets.get(specifier), expected);
+      targets.set(specifier, expected);
+    }
+  }
+  // The two additional x402 subpaths are used by the smoke step itself.
+  for (const subpath of ['http', 'schemas']) {
+    const path = 'node_modules/@x402/core/dist/esm/' + subpath + '/index.mjs';
+    assert.ok(buyer.packages.some(row => row.path === path));
+    targets.set('@x402/core/' + subpath, url(path));
+  }
+  const imports = Object.values(smokeImports);
+  assert.equal(targets.size, imports.length);
+  for (const [index, name] of imports.entries()) {
+    mark('smoke-import-' + (index + 1));
+    assert.ok(targets.has(name));
+    assert.equal(resolve(name, import.meta.url), targets.get(name));
+  }
+  const modules = {};
+  for (const [label, specifier] of Object.entries(smokeImports)) {
+    mark('load-' + label);
+    modules[label] = await load(specifier);
+  }
+  checkExportSurface(modules, mark);
+}
+
+function checkExportSurface({ sdk, ed, hashes, client, server, http, schemas }, mark) {
+  mark('exports-sdk');
+  for (const entry of [sdk.Address, sdk.KeyPair, sdk.Address?.parse, sdk.Hash?.digest, sdk.AccountBlockTemplate?.send,
+    sdk.AccountBlockTemplate?.fromJson, sdk.Zenon?.getInstance, sdk.KeyPair?.fromPrivateKey,
+    sdk.KeyPair?.prototype?.getPublicKey, sdk.KeyPair?.prototype?.getAddress, sdk.KeyPair?.prototype?.clear]) {
+    assert.equal(typeof entry, 'function');
+  }
+  mark('exports-noble');
+  for (const entry of [ed.verify, ed.etc?.concatBytes, hashes.sha512]) assert.equal(typeof entry, 'function');
+  mark('exports-x402');
+  const { x402Client: Client, x402HTTPClient: HttpClient } = client;
+  const { x402ResourceServer: Server, x402HTTPResourceServer: HttpServer } = server;
+  for (const entry of [Client, HttpClient, Server, HttpServer, Client?.prototype?.register,
+    Client?.prototype?.setSpendControls, HttpClient?.prototype?.createPaymentPayload,
+    HttpClient?.prototype?.getPaymentRequiredResponse, HttpClient?.prototype?.encodePaymentSignatureHeader,
+    Server?.prototype?.register, Server?.prototype?.onBeforeSettle, HttpServer?.prototype?.initialize,
+    HttpServer?.prototype?.processHTTPRequest, HttpServer?.prototype?.processSettlement,
+    http.decodePaymentRequiredHeader, schemas.PaymentRequiredV2Schema?.parse]) {
+    assert.equal(typeof entry, 'function');
+  }
+}
+
+async function installed(mode, mark) {
+  if (mode === 'exports') {
+    return checkInstalledExports(import.meta.resolve, name => import(name), mark);
+  }
+  fullPackagePlan();
   if (mode === 'buyer') {
     const buyer = await import('../src/api-credit-native-package-admission.js');
     requireReady(buyer.admitNativeApiCreditPackages, buyer.readNativeApiCreditPackageAdmissionState);
-  } else if (mode === 'provider') {
+  } else {
+    assert.equal(mode, 'provider');
     const provider = await import('../src/issued-provider-native-package-admission.js');
     requireReady(provider.admitNativeIssuedProviderPackages, provider.readNativeIssuedProviderPackageAdmissionState);
-  } else {
-    assert.equal(mode, 'exports');
-    const sdk = await import('znn-typescript-sdk');
-    for (const entry of [sdk.Address?.parse, sdk.Hash?.digest, sdk.AccountBlockTemplate?.send,
-      sdk.Zenon?.getInstance, sdk.KeyPair?.fromPrivateKey,
-      (await import('@x402/core/client')).x402Client, (await import('@x402/core/server')).x402ResourceServer,
-      (await import('@x402/core/http')).decodePaymentRequiredHeader,
-      (await import('@x402/core/schemas')).PaymentRequiredV2Schema?.parse]) {
-      assert.equal(typeof entry, 'function');
-    }
   }
 }
 
@@ -145,8 +220,7 @@ if (import.meta.main) {
       } else if (mode === 'funding-receipts') {
         checkFundingReceipts(await readReceipts(process.stdin, 1024 * fundingSuites.length));
       } else {
-        fullPackagePlan();
-        await installed(mode);
+        await installed(mode, name => { stage = name; });
       }
       process.stdout.write('FULL_PACKAGE_CHECK_PASS ' + mode + '\n');
     }

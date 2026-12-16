@@ -406,7 +406,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 150 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project and full package selection | 2 | 13 |
+| Issued funding POST bridge, isolated project and full package selection | 2 | 16 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -647,7 +647,9 @@ No hosted execution of this proposal or Linux G1 result is established.
 The [source plan](../qualification/full-package-smoke.mjs) checks the
 reviewed lock digest, both catalog pins and every selected local source.
 It requires the same ordered 404 package rows in both catalogs, including
-77 package manifests. This command reads no installed files.
+77 package manifests. It also counts nine buyer and four provider imports
+whose callers and targets occur in their respective catalogs. This command
+reads no installed files and performs no package resolution.
 
 ```sh
 node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs --plan
@@ -691,9 +693,29 @@ It carries the pre-install digest across steps and compares the installed
 files before loading packages and again after the selected checks succeed.
 Each CLI admission runs once in its own process because both install
 process-lifetime hooks. Both the opening and the subsequent state must be
-`READY`. A third process checks SDK and core exports outside either hook.
-An import check does not exercise a CLI, a wallet or a funding flow.
+`READY`. A third process checks SDK, Noble and core imports outside either
+hook. Only this process uses `--experimental-import-meta-resolve` for the
+[explicit parent URL](https://nodejs.org/api/esm.html#importmetaresolvespecifier).
+It first checks that Node honors the supplied caller. It then resolves all
+nine buyer and four provider imports from the original source URLs. Even
+shared package names must match their catalog targets from each caller.
+
+Before loading any package, this process also resolves its own seven
+imports against those same targets and the selected HTTP and schema files.
+It then checks the expected SDK, Noble and x402 functions, including the
+HTTP client and server prototype methods used by the adapters. It calls no
+package method and constructs no client. Package imports can run module
+initializers. This step does not run a CLI, a wallet or a funding flow.
 The catalogs pin selected modules, not every file installed by npm.
+
+The diagnostic stage `parent-url` indicates that the parent probe failed.
+`buyer-import-N` and `provider-import-N` count from one in the corresponding
+catalog's `edges` array. `smoke-import-N` uses the order of `smokeImports`
+in the [smoke tool](../qualification/full-package-smoke.mjs). A `load-`
+stage identifies the import and an `exports-` stage identifies an
+incomplete interface. The offline tests use simulated resolution and
+inert functions. Actual resolution, module loading and execution under
+the CLI hooks each require their own evidence.
 
 The optional `official_interop` input defaults to false. It adds four
 official suites with 4, 3, 6 and 4 tests respectively. These use mock

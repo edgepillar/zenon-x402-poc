@@ -2,7 +2,7 @@ diff --git a/.github/workflows/package-smoke.yml b/.github/workflows/package-smo
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/package-smoke.yml
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,128 @@
 +name: Installed package smoke
 +
 +on:
@@ -71,12 +71,14 @@ new file mode 100644
 +          test -d node_modules && test ! -L node_modules
 +          python3 -I -S -B qualification/api-credit-linux-acceptance.py --check-installed-packages --source-pins-sha256 "$PINS"
 +
-+      - name: Require both independent admissions and the SDK and core exports
++      - name: Require both admissions, catalog import targets and SDK, Noble and core exports
 +        run: |
 +          set -euo pipefail
 +          for mode in buyer provider exports; do
++            flags=()
++            if [[ $mode == exports ]]; then flags+=(--experimental-import-meta-resolve); fi
 +            env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted \
-+              node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs "$mode" \
++              node --no-addons --no-experimental-sqlite "${flags[@]}" qualification/full-package-smoke.mjs "$mode" \
 +              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS %s\n' "$mode")
 +            printf 'Verified %s\n' "$mode"
 +          done

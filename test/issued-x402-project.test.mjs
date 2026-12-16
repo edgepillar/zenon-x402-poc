@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { checkFundingReceipts, checkInteropReceipt, fullPackagePlan, requireReady } from '../qualification/full-package-smoke.mjs';
+import { checkFundingReceipts, checkInstalledExports, checkInteropReceipt, fullPackagePlan, requireReady }
+  from '../qualification/full-package-smoke.mjs';
 import recoverySummary from '../scripts/recovery-data-reporter.mjs';
 import { applicationSources, checkBytes, packageRows, projectFiles, projectInputs }
   from '../qualification/issued-x402-project.mjs';
@@ -24,6 +25,7 @@ test('the full install plan checks both catalogs without touching installed pack
   assert.deepEqual([plan.status, plan.installedFilesChecked, plan.applicationsExecuted], ['SOURCE_PLAN_ONLY', 0, 0]);
   assert.deepEqual([plan.sdkVersion, plan.coreVersion, plan.packageRows, plan.manifests], ['1.0.5', '2.23.0', 404, 77]);
   assert.deepEqual([plan.buyerSources, plan.providerSources], [182, 108]);
+  assert.deepEqual([plan.buyerImports, plan.providerImports], [9, 4]);
 });
 
 test('a changed lock, admission, catalog or selected source stops the full install plan', () => {
@@ -50,6 +52,99 @@ test('each admission needs one opening and a separate ready observation', () => 
     if (opening === 'READY' && current === 'READY') run();
     else assert.throws(run, { message: opening === 'REFUSED' ? 'ADMISSION_REFUSED' : 'ADMISSION_UNKNOWN' });
     assert.deepEqual(calls, opening === 'READY' ? ['admit', 'state'] : ['admit']);
+  }
+});
+
+function smokeExample() {
+  const url = path => new URL('../' + path, import.meta.url).href;
+  const smoke = url('qualification/full-package-smoke.mjs');
+  const targets = new Map();
+  const requests = [['./zenon-payment.js', url('src/zenon-payment.js'), url('src/zenon-payment.js')]];
+  for (const role of ['api-credit', 'issued-provider']) {
+    const file = new URL('../src/' + role + '-module-catalog.json', import.meta.url);
+    for (const { specifier, parent, path } of JSON.parse(readFileSync(file, 'utf8')).edges) {
+      requests.push([specifier, url(parent), url(path)]);
+      targets.set(specifier, url(path));
+    }
+  }
+  for (const name of ['http', 'schemas']) {
+    targets.set('@x402/core/' + name, url('node_modules/@x402/core/dist/esm/' + name + '/index.mjs'));
+  }
+  const unused = () => assert.fail('the export check must not call package methods');
+  function api(...names) {
+    function Type() { assert.fail('the export check must not construct instances'); }
+    for (const name of names) Type.prototype[name] = unused;
+    return Type;
+  }
+  const modules = {
+    'znn-typescript-sdk': {
+      Address: Object.assign(api(), { parse: unused }), Hash: { digest: unused }, Zenon: { getInstance: unused },
+      KeyPair: Object.assign(api('getPublicKey', 'getAddress', 'clear'), { fromPrivateKey: unused }),
+      AccountBlockTemplate: { send: unused, fromJson: unused },
+    },
+    '@noble/ed25519': { verify: unused, etc: { concatBytes: unused } },
+    '@noble/hashes/sha2': { sha512: unused },
+    '@x402/core/client': { x402Client: api('register', 'setSpendControls'),
+      x402HTTPClient: api('createPaymentPayload', 'getPaymentRequiredResponse', 'encodePaymentSignatureHeader') },
+    '@x402/core/server': { x402ResourceServer: api('register', 'onBeforeSettle'),
+      x402HTTPResourceServer: api('initialize', 'processHTTPRequest', 'processSettlement') },
+    '@x402/core/http': { decodePaymentRequiredHeader: unused },
+    '@x402/core/schemas': { PaymentRequiredV2Schema: { parse: unused } },
+  };
+  for (const name of Object.keys(modules)) requests.push([name, smoke, targets.get(name)]);
+  return { requests, modules };
+}
+
+test('all application and smoke targets must resolve from their own parents before imports', async () => {
+  const { requests, modules } = smokeExample();
+  const loaded = [];
+  let index = 0;
+  await checkInstalledExports((name, parent) => {
+    const [specifier, caller, result] = requests[index++];
+    assert.deepEqual([name, parent], [specifier, caller]);
+    return result;
+  }, name => {
+    assert.equal(index, 1 + 9 + 4 + 7);
+    loaded.push(name);
+    return modules[name];
+  });
+  assert.deepEqual(loaded, Object.keys(modules));
+});
+
+test('ignored parent, wrong target or failed lookup stops before any package load', async () => {
+  const { requests } = smokeExample();
+  for (const [position, expected] of [[0, 'parent-url'], [5, 'buyer-import-5'], [13, 'provider-import-4'],
+    [14, 'smoke-import-1'], [20, 'smoke-import-7']]) {
+    let stage, index = 0, loads = 0;
+    await assert.rejects(checkInstalledExports(() => {
+      const result = requests[index++][2];
+      if (index - 1 !== position) return result;
+      if (position === 13) throw Error('unavailable');
+      return result + '?other';
+    }, () => { loads++; }, value => { stage = value; }));
+    assert.deepEqual([stage, index, loads], [expected, position + 1, 0]);
+  }
+});
+
+test('failed import or incomplete SDK, Noble or x402 surface cannot satisfy the smoke check', async () => {
+  for (const [stage, change] of [
+    ['load-ed', () => {}],
+    ['exports-sdk', m => { delete m['znn-typescript-sdk'].KeyPair.prototype.clear; }],
+    ['exports-sdk', m => { m['znn-typescript-sdk'].AccountBlockTemplate.fromJson = true; }],
+    ['exports-noble', m => { delete m['@noble/ed25519'].etc.concatBytes; }],
+    ['exports-noble', m => { delete m['@noble/hashes/sha2'].sha512; }],
+    ['exports-x402', m => { delete m['@x402/core/client'].x402HTTPClient; }],
+    ['exports-x402', m => { delete m['@x402/core/server'].x402HTTPResourceServer.prototype.processSettlement; }],
+    ['exports-x402', m => { delete m['@x402/core/schemas'].PaymentRequiredV2Schema.parse; }],
+  ]) {
+    const { requests, modules } = smokeExample();
+    change(modules);
+    let last;
+    await assert.rejects(checkInstalledExports(() => requests.shift()[2], async name => {
+      if (stage === 'load-ed' && name === '@noble/ed25519') throw Error('unavailable');
+      return modules[name];
+    }, name => { last = name; }));
+    assert.equal(last, stage);
   }
 });
 
