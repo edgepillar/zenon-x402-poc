@@ -5,6 +5,7 @@ Node runs the offline request planners or the observer and bundle producers.
 """
 import io
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -723,16 +724,78 @@ def stage_synthetic_candidate(task, stream, *, selection_sha256, header_sha256, 
     return RUNNER["stage_clean_fixtures"](task, synthetic_parts=parts, **inputs)
 
 
-def installed_task_host(scratch, host, runtime_pin, source_sha256, mark_stage):
-    """Read the selected installation and task without invoking the target executable."""
+LAYOUT_STEPS = (("budget",), ("funding",), ("provider", "provider/observers"))
+LAYOUT_BYTES = encode(dict(version=1, directories=[name for step in LAYOUT_STEPS for name in step]))
+
+
+def _check_layout(task, scratch, directories, identities, marker=None):
+    """Expect only the parents just registered by the task and at most one inventory."""
+    require(task.scratch == scratch and os.environ.get("SPV_TASK_SCRATCH", str(scratch)) == str(scratch))
+    for root in directories:
+        info = RUNNER["private_store_directory"](root)
+        identity = (info.st_dev, info.st_ino)
+        require(identities.setdefault(root, identity) == identity and info.st_dev == identities[scratch][0])
+        expected = {child for child in directories if child.parent == root}
+        if marker is not None and marker.parent == root:
+            expected.add(marker)
+        for child in root.iterdir():
+            require(child in expected)
+            expected.remove(child)
+        require(not expected)
+    require(len(set(identities.values())) == len(directories))
+
+
+def _provision_layout(task, scratch, selection, runtime_pin, mark_stage):
+    """Use registered writes and promotion so empty parents stay owned by the task."""
+    mark_stage("FRESH_TASK")
+    require(sys.platform == "linux" and callable(getattr(task, "write", None))
+            and callable(getattr(task, "preserve", None)))
+    directories, identities = [scratch], {}
+    _check_layout(task, scratch, directories, identities)
+    mark_stage("RUNTIME_MATCH")
+    require(RUNNER["binary_pin"](Path(selection["nodePath"])) == runtime_pin)
+    device = identities[scratch][0]
+    require(0 <= device <= 2**63 - 1)
+    spending = dict(allowedRoot=str(scratch), filePolicy=dict(expectedDevice=str(device)))
+    required = RUNNER["spending_required_bytes"](selection)
+    inventory = pin(LAYOUT_BYTES)
+    for step in LAYOUT_STEPS:
+        mark_stage("LAYOUT_CAPACITY")
+        require(RUNNER["spending_available_bytes"](spending) >= required + 2 * len(LAYOUT_BYTES))
+        mark_stage("LAYOUT_WRITE")
+        _check_layout(task, scratch, directories, identities)
+        relative = step[-1] + "/layout.json"
+        marker = scratch / relative
+        require(task.write(relative, LAYOUT_BYTES, disposable=False) == marker)
+        directories.extend(scratch / name for name in step)
+        mark_stage("LAYOUT_PRESERVE")
+        _check_layout(task, scratch, directories, identities, marker)
+        require(RUNNER["checked"](marker, len(LAYOUT_BYTES), True) == LAYOUT_BYTES)
+        retained = task.preserve(marker, expected_sha=inventory["sha256"], expected_bytes=inventory["bytes"])
+        RUNNER["require_pin"](retained, len(LAYOUT_BYTES), len(LAYOUT_BYTES))
+        require(retained == inventory)
+        _check_layout(task, scratch, directories, identities)
+    return identities
+
+
+def installed_task_host(scratch, host, runtime_pin, source_sha256, mark_stage, *, fresh_task=None):
+    """Verify the installation and optionally provision a fresh task before observing the host."""
     mark_stage("HOST_SELECTION")
     RUNNER["require_pin"](runtime_pin, 120, 268435456)
     RUNNER["check_installed_packages"](HERE.parent, source_sha256, False, mark_stage)
+    selection = decode(host)
+    if fresh_task is not None:
+        require(host == task_host_selection(scratch, node_path=selection["nodePath"],
+                                            reserved_bytes=selection["reservedBytes"],
+                                            max_database_bytes=selection["maxDatabaseBytes"]))
+        identities = _provision_layout(fresh_task, scratch, selection, runtime_pin, mark_stage)
     mark_stage("HOST_SELECTION")
-    receipt = RUNNER["prepare_host_inputs"](decode(host), pin(host)["sha256"], mark_stage, task_scratch=scratch)
+    receipt = RUNNER["prepare_host_inputs"](selection, pin(host)["sha256"], mark_stage, task_scratch=scratch)
     mark_stage("RUNTIME_MATCH")
     require(receipt["runtimeBinaryPin"] == runtime_pin)
     mark_stage("TASK_LAYOUT")
+    if fresh_task is not None:
+        _check_layout(fresh_task, scratch, list(identities), identities)
     observers = scratch / "provider" / "observers"
     RUNNER["private_store_directory"](scratch / "funding")
     RUNNER["private_store_directory"](observers)
@@ -741,13 +804,16 @@ def installed_task_host(scratch, host, runtime_pin, source_sha256, mark_stage):
 
 
 def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes,
-                           max_database_bytes, bundle_input, channel_input, workload, mark_stage=lambda _stage: None):
+                           max_database_bytes, bundle_input, channel_input, workload, provision_layout=False,
+                           mark_stage=lambda _stage: None):
     """Return the exact private request bytes and the channel plan line for independent review."""
     mark_stage("HOST_SELECTION")
+    require(type(provision_layout) is bool)
     scratch = task.scratch
     host = task_host_selection(scratch, node_path=node_path, reserved_bytes=reserved_bytes,
                                max_database_bytes=max_database_bytes)
-    observed = installed_task_host(scratch, host, runtime_pin, source_pins_sha256, mark_stage)
+    observed = installed_task_host(scratch, host, runtime_pin, source_pins_sha256, mark_stage,
+                                   fresh_task=task if provision_layout else None)
     mark_stage("SELECTION")
     raw = encode(dict(version=3, hostSelection=host.decode(), hostReceipt=encode(observed).decode(),
                       sourcePinsSha256=source_pins_sha256, bundleInput=bundle_input,

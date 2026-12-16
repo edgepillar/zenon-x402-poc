@@ -1219,6 +1219,167 @@ try {
                 patch.dict(CANDIDATE["stage_installed_candidate"].__globals__, time=clock):
             yield obs
 
+    @contextmanager
+    def fresh_layout(self):
+        """Simulate registration and promotion without using an actual store or filesystem."""
+        runner = CANDIDATE["RUNNER"]
+        env = runner["prepare_host_inputs"].__globals__
+        root = self.task.scratch
+        layout = SimpleNamespace(dirs={root: SimpleNamespace(st_dev=123, st_ino=1)}, files={}, objects={})
+
+        def write(name, raw, *, disposable):
+            self.assertIs(disposable, False)
+            target = root / name
+            self.assertFalse(layout.files)
+            for parent in reversed(target.parents):
+                if root in parent.parents:
+                    layout.dirs.setdefault(parent, SimpleNamespace(st_dev=123, st_ino=len(layout.dirs) + 1))
+            layout.files[target] = raw
+            return target
+
+        def preserve(target, *, expected_sha, expected_bytes):
+            raw = layout.files[target]
+            self.assertEqual(pin(raw), dict(sha256=expected_sha, bytes=expected_bytes))
+            layout.objects[expected_sha] = layout.files.pop(target)
+            return pin(raw)
+
+        def children(path):
+            return (child for child in (*layout.dirs, *layout.files) if child.parent == path)
+
+        ports = dict(private_store_directory=layout.dirs.__getitem__, binary_pin=env["binary_pin"],
+                     spending_available_bytes=env["spending_available_bytes"])
+        with patch.object(self.task, "write", Mock(side_effect=write)), \
+                patch.object(self.task, "preserve", Mock(side_effect=preserve), create=True), \
+                patch.object(Path, "iterdir", children), patch.dict(env, **ports), \
+                patch.dict(runner, checked=lambda path, cap, private: layout.files[path], **ports), \
+                patch.dict(CANDIDATE["main"].__globals__, sys=env["sys"]):
+            yield layout
+
+    def fresh_channel(self, **changes):
+        args = {**self.channel_args, "provision_layout": True, **changes}
+        return CANDIDATE["plan_installed_channel"](self.task, **args)
+
+    def test_fresh_layout_preserves_one_inventory_and_stages_the_original_candidate(self):
+        with self.installed_task() as obs:
+            with self.fresh_layout() as layout:
+                request, line = self.fresh_channel()
+                self.assertEqual((request, line), (encode(self.channel_input), encode(self.channel)))
+                names = ["budget", "funding", "provider", "provider/observers"]
+                inventory = encode(dict(version=1, directories=names))
+                self.assertEqual(layout.objects, {pin(inventory)["sha256"]: inventory})
+                self.assertEqual(layout.files, {})
+                self.assertEqual(set(layout.dirs), {self.task.scratch / name for name in [".", *names]})
+                self.assertEqual([call.args[0] for call in self.task.write.call_args_list],
+                                 ["budget/layout.json", "funding/layout.json", "provider/observers/layout.json"])
+                self.assertEqual(self.task.preserve.call_count, 3)
+                self.assertEqual(len(obs.packages), 404)
+            selected = self.channel_candidate
+            raw, plan = CANDIDATE["plan_installed_candidate"](self.task, request, service_plan_sha256=pin(line)["sha256"],
+                service_headers_by_id=selected["serviceHeadersById"], profile_plan=selected["bundleInput"]["profilePlan"],
+                observer_input=selected["observerInput"], bootstrap_ms=selected["bootstrapMs"],
+                total_ms=selected["totalMs"], parts=self.parts)
+            self.assertEqual(raw, encode(selected))
+            result = CANDIDATE["stage_reviewed_installation"](
+                self.task, raw, plan, staging_sha256=pin(plan)["sha256"], parts=self.parts)
+            self.assertEqual((len(obs.packages), len(self.files), result["files"]), (808, 18, 18))
+            self.assertEqual(result["manifestPin"], json.loads(plan)["manifestPin"])
+
+    def test_fresh_layout_refuses_before_writing_to_an_unqualified_or_nonempty_task(self):
+        with self.installed_task() as obs, self.fresh_layout() as layout:
+            for changes in (dict(provision_layout=1), dict(source_pins_sha256="0" * 64),
+                            dict(runtime_pin=pin(bytes(122)))):
+                with self.assertRaises(ValueError):
+                    self.fresh_channel(**changes)
+            with patch.dict(os.environ, SPV_TASK_SCRATCH="/other"), self.assertRaises(ValueError):
+                self.fresh_channel()
+            with patch.dict(CANDIDATE["main"].__globals__, sys=SimpleNamespace(platform="other")), \
+                    self.assertRaises(ValueError):
+                self.fresh_channel()
+            with patch.object(self.task, "preserve", None), self.assertRaises(ValueError):
+                self.fresh_channel()
+            obs.missing = 404
+            with self.assertRaises(FileNotFoundError):
+                self.fresh_channel()
+            obs.missing = None
+            obs.available = int(json.loads(self.template["hostReceipt"])["requiredFreeBytes"]) + 2 * len(
+                CANDIDATE["LAYOUT_BYTES"]) - 1
+            with self.assertRaises(ValueError):
+                self.fresh_channel()
+            self.assertEqual(obs.stages[-1], "LAYOUT_CAPACITY")
+            obs.available = 2**40
+            layout.dirs[self.task.scratch / "budget"] = SimpleNamespace(st_dev=123, st_ino=2)
+            with self.assertRaises(ValueError):
+                self.fresh_channel()
+            self.assertEqual(obs.stages[-1], "FRESH_TASK")
+            self.task.write.assert_not_called()
+            self.task.preserve.assert_not_called()
+
+    def test_fresh_layout_rejects_changed_parent_device_identity_or_contents(self):
+        for fault in ("device", "alias", "replacement", "extra", "wrong_path", "bytes"):
+            with self.subTest(fault=fault), self.installed_task(), self.fresh_layout() as layout:
+                original = self.task.write.side_effect
+
+                def changed(*args, **kwargs):
+                    path = original(*args, **kwargs)
+                    if fault == "device":
+                        layout.dirs[path.parent].st_dev += 1
+                    elif fault == "alias":
+                        layout.dirs[path.parent].st_ino = 1
+                    elif fault == "replacement":
+                        layout.dirs[self.task.scratch].st_ino += 10
+                    elif fault == "extra":
+                        layout.files[path.parent / "other"] = b"other"
+                    elif fault == "wrong_path":
+                        return self.task.scratch / "other"
+                    else:
+                        layout.files[path] = b"changed"
+                    return path
+
+                self.task.write.side_effect = changed
+                with self.assertRaises(ValueError):
+                    self.fresh_channel()
+                self.task.write.assert_called_once()
+                self.task.preserve.assert_not_called()
+                self.assertTrue(layout.files)
+
+    def test_fresh_layout_rechecks_the_registered_parents_after_host_observation(self):
+        with self.installed_task() as obs, self.fresh_layout() as layout:
+            def mark(stage):
+                obs.stages.append(stage)
+                if stage == "HOST_IDENTITY":
+                    layout.dirs[self.task.scratch / "funding"].st_ino += 10
+
+            with self.assertRaises(ValueError):
+                self.fresh_channel(mark_stage=mark)
+            self.assertEqual(obs.stages[-1], "TASK_LAYOUT")
+            self.assertEqual((len(layout.objects), len(layout.files)), (1, 0))
+
+    def test_fresh_layout_never_retries_or_adopts_a_partial_promotion(self):
+        for fault in ("interrupted", "wrong_pin", "not_consumed", "capacity"):
+            with self.subTest(fault=fault), self.installed_task() as obs, self.fresh_layout() as layout:
+                original = self.task.preserve.side_effect
+
+                def changed(path, **kwargs):
+                    if fault == "interrupted":
+                        raise OSError("interrupted")
+                    if fault == "not_consumed":
+                        return pin(layout.files[path])
+                    receipt = original(path, **kwargs)
+                    if fault == "capacity":
+                        obs.available = 0
+                        return receipt
+                    return dict(receipt, sha256="0" * 64)
+
+                self.task.preserve.side_effect = changed
+                with self.assertRaises(OSError if fault == "interrupted" else ValueError):
+                    self.fresh_channel()
+                self.assertEqual(bool(layout.files), fault in ("interrupted", "not_consumed"))
+                with self.assertRaises(ValueError):
+                    self.fresh_channel()
+                self.assertEqual(obs.stages[-1], "FRESH_TASK")
+                self.task.write.assert_called_once()
+                self.task.preserve.assert_called_once()
+
     def expected_writes(self):
         roles = {name: role for role, name in RUNNER["FILES"].items()}
         roles["manifest.private.json"] = "manifest"
