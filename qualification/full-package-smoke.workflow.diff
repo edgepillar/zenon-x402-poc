@@ -2,7 +2,7 @@ diff --git a/.github/workflows/package-smoke.yml b/.github/workflows/package-smo
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/package-smoke.yml
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,101 @@
 +name: Installed package smoke
 +
 +on:
@@ -43,16 +43,28 @@ new file mode 100644
 +          package-manager-cache: false
 +
 +      - name: Verify both source catalogs before a fresh install
++        id: plan
 +        run: |
 +          set -euo pipefail
 +          test "${RUNNER_ENVIRONMENT:?}" = github-hosted
 +          bash scripts/test-offline-integration.sh node-version
 +          bash scripts/test-offline-integration.sh source-tree
 +          node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs --plan
++          pins=$(python3 -I -S -B qualification/api-credit-linux-acceptance.py --source-pin-plan |
++            python3 -I -S -B -c 'import json, sys; print(json.load(sys.stdin)["sourcePinsSha256"])')
++          [[ $pins =~ ^[0-9a-f]{64}$ ]]
++          printf 'pins=%s\n' "$pins" >> "$GITHUB_OUTPUT"
++
++      - name: Check all selected package files before importing installed code
++        env:
++          PINS: ${{ steps.plan.outputs.pins }}
++        run: |
++          set -euo pipefail
 +          umask 077
 +          cache=$(mktemp -d "${RUNNER_TEMP:?}/package-cache.XXXXXXXX")
 +          npm ci --ignore-scripts --no-audit --no-fund --cache "$cache"
 +          test -d node_modules && test ! -L node_modules
++          python3 -I -S -B qualification/api-credit-linux-acceptance.py --check-installed-packages --source-pins-sha256 "$PINS"
 +
 +      - name: Require both independent admissions and the SDK and core exports
 +        run: |
@@ -77,6 +89,11 @@ new file mode 100644
 +              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS receipt\n')
 +            printf 'Verified %s\n' "$file"
 +          done
++
++      - name: Recheck the same installed files after the selected tests
++        env:
++          PINS: ${{ steps.plan.outputs.pins }}
++        run: python3 -I -S -B qualification/api-credit-linux-acceptance.py --check-installed-packages --source-pins-sha256 "$PINS"
 +
 +      - name: Verify the revision and checkout outside the fresh install
 +        if: always()

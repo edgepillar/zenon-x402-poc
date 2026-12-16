@@ -4205,6 +4205,121 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(report["repliesMatched"], 0)
 
 
+    def installation(self, *, omit_provider_entry=False):
+        # Keep the real package names, lengths and directory layout. Replace
+        # every installed byte string and its pins in memory, in both catalogs.
+        scope = runpy.run_path(str(HARNESS))
+        root = HARNESS.resolve().parents[1]
+        files = {name: name.encode() for name in scope["REQUIRED_SOURCES"] | scope["SPV_SOURCES"]}
+        for path, (entry, admission) in scope["CATALOG_PROFILES"].items():
+            raw = scope["checked"](root / path, scope["source_cap"](path))
+            selection = scope["catalog_selection"](raw, entry)
+            self.assertLessEqual(sum(row["bytes"] for row in selection.values()), 8 * 1024 * 1024)
+            catalog = json.loads(raw)
+            for row in catalog["rows"]:
+                name = row["path"]
+                if name.startswith("node_modules/"):
+                    data = files.setdefault(name, bytes(row["bytes"]))
+                else:
+                    data = files.setdefault(name, name.encode())
+                row.update(scope["pin"](data))
+            if omit_provider_entry and entry == scope["PROVIDER_ENTRY"]:
+                catalog["rows"].remove(next(row for row in catalog["rows"]
+                                            if row["path"].startswith("node_modules/") and row["format"] != "json"))
+            files[path] = scope["canonical_line"](catalog)
+            digest = scope["pin"](files[path])
+            files[admission] = (f"const CATALOG = '{path}';\nconst CATALOG_BYTES = {digest['bytes']};\n"
+                                f"const CATALOG_SHA256 = '{digest['sha256']}';\n").encode()
+
+        reads = []
+
+        def read(path, cap):
+            name = str(path.relative_to(root))
+            if name.startswith("node_modules/"):
+                reads.append(name)
+            data = files[name]
+            if isinstance(data, Exception):
+                raise data
+            self.assertLessEqual(len(data), cap)
+            return data
+
+        scopes = []
+
+        def lookup(path):
+            name = str(path.relative_to(root))
+            if name.startswith("node_modules/"):
+                scopes.append(name)
+            return files.get(name)
+
+        ports = dict(checked=read, optional_lstat=lookup, bounded_stage=Mock(), binary_pin=Mock(),
+                     read_manifest=Mock(), fresh_file=Mock())
+        with patch.dict(scope["cli"].__globals__, ports):
+            pins = {}
+            for retained in (False, True):
+                plan = scope["source_pin_plan"](root, retained_funding=retained)
+                pins[retained] = scope["pin"](scope["canonical_line"](plan))["sha256"]
+        self.assertEqual((reads, scopes), ([], []))
+        self.assertNotEqual(pins[True], pins[False])
+
+        def run(*options, failure=None):
+            reads.clear()
+            scopes.clear()
+            stdout, stderr = io.StringIO(), io.StringIO()
+            args = ["runner", "--check-installed-packages", "--source-pins-sha256", *options]
+            ports["sys"] = SimpleNamespace(argv=args, stderr=stderr)
+            with patch.dict(scope["cli"].__globals__, ports), contextlib.redirect_stdout(stdout):
+                status = scope["cli"]()
+            for key in ("bounded_stage", "binary_pin", "read_manifest", "fresh_file"):
+                ports[key].assert_not_called()
+            if failure:
+                self.assertEqual((status, stdout.getvalue()), (1, ""))
+                self.assertRegex(stderr.getvalue(), rf"^API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={failure}\n\Z")
+                return
+            self.assertEqual((status, stderr.getvalue()), (0, ""))
+            return json.loads(stdout.getvalue())
+        return run, pins, files, reads, scopes
+
+    def test_installation_checks_both_scopes_without_a_manifest_or_runtime(self):
+        run, pins, files, reads, scopes = self.installation()
+        for retained, options in ((False, []), (True, ["--retained-funding"])):
+            result = run(pins[retained], *options)
+            self.assertEqual(reads, sorted(name for name in files if name.startswith("node_modules/")))
+            self.assertEqual(len(set(scopes)), 66)
+            self.assertEqual(scopes, sorted(set(scopes)) * 2)
+            self.assertEqual(result, dict(version=1, status="INSTALLED_PACKAGE_FILES_MATCHED",
+                sourcePinsSha256=pins[retained], retainedFunding=retained, sourceFilesChecked=278 if retained else 275,
+                packageFilesChecked=404, packageManifestsChecked=77, packageBytesChecked=2032787,
+                catalogsChecked=2, applicationProgramsExecuted=0, moduleAdmission="NOT_ESTABLISHED"))
+
+    def test_installation_requires_the_reviewed_plan_before_package_access(self):
+        run, pins, files, reads, scopes = self.installation()
+        for args in ((pins[True],), (pins[False], "--retained-funding"), ("0" * 64,), ("bad",)):
+            run(*args, failure="SOURCE_PLAN")
+            self.assertEqual((reads, scopes), ([], []))
+        run(pins[False], "--other", failure="ARGUMENTS")
+        files["package-lock.json"] += b" "
+        run(pins[False], failure="SOURCE_PLAN")
+        self.assertEqual((reads, scopes), ([], []))
+        run, pins, *_ = self.installation(omit_provider_entry=True)
+        run(pins[False], failure="CATALOGS")
+
+    def test_installation_reports_a_bounded_position_without_paths_or_partial_results(self):
+        run, pins, files, reads, scopes = self.installation()
+        names = sorted(name for name in files if name.startswith("node_modules/"))
+        target = names[-1]
+        data = files[target]
+        for fault, stage in ((FileNotFoundError("unreported"), "MISSING"),
+                             (ValueError("unreported"), "FILE_CHECK"),
+                             (OSError("unreported"), "READ"),
+                             (data + b"x", "SIZE"), (b"x" + data[1:], "DIGEST")):
+            files[target] = fault
+            run(pins[False], failure="PACKAGE_404_" + stage)
+            self.assertEqual(reads, names)
+        files[target] = data
+        files["node_modules/package.json"] = b"{}"
+        run(pins[False], failure=r"BUYER_SCOPE_[0-9]{3}")
+        self.assertIn("node_modules/package.json", scopes)
+
     def test_reviewed_sources_include_the_runner_and_dependencies_outside_both_catalogs(self):
         scope = runpy.run_path(str(HARNESS))
         names = [scope[key] for key in (
