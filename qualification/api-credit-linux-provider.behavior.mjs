@@ -1099,6 +1099,12 @@ function requestData({ unsignedFundingEvidence, attestationId, ...base }) {
 }
 
 export async function observerPreparationExample(split = false) {
+  const { input, observerInput } = await observedPurchaseExample(split);
+  return { providerProfile: input.providerProfile, ...observerInput };
+}
+
+// Share the exact original buyer command bytes with the candidate example.
+export async function observedPurchaseExample(split) {
   let generation;
   const { input } = await createApiCreditLinuxProviderDataFixture(profile => {
     generation = { providerAuthorityId: 'provider.fixed', generationId: 'generation.fixture', generationVersion: 1,
@@ -1124,8 +1130,8 @@ export async function observerPreparationExample(split = false) {
   const first = { ...reply, frontier: reply.inclusionMomentum, momentums: { count: 1, list: [reply.inclusionMomentum] },
     accountBlock: { ...reply.accountBlock, confirmationDetail: { ...reply.accountBlock.confirmationDetail, numConfirmations: 1 } } };
   const second = { ...reply, checkpoint: reply.inclusionMomentum, momentums: { count: 1, list: [reply.frontier] } };
-  return { providerProfile: input.providerProfile, request: canonicalJson(request), envelope: canonicalJson(envelope),
-    replies: canonicalJson((split ? [first, second] : [reply]).map(item => JSON.stringify(item))) };
+  return { input, observerInput: { request: canonicalJson(request), envelope: canonicalJson(envelope),
+    replies: canonicalJson((split ? [first, second] : [reply]).map(item => JSON.stringify(item))) } };
 }
 
 check('linux-observer-prepares-exact-replies-and-pins-without-attesting', async () => {

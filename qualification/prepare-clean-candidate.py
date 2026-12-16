@@ -1,7 +1,7 @@
 """Build an ordinary v11 candidate from one reviewed private DATA selection.
 
-The target executable path is manifest data only. The sole child is the
-fixed offline bundle producer using the preparation environment's Node.
+The target executable path is manifest data only. The preparation environment's
+Node runs the offline bundle producer, optionally preceded by the observer.
 """
 import io
 import json
@@ -17,6 +17,7 @@ BUILDER = runpy.run_path(str(HERE / "prepare-clean-manifest.py"))
 node_line = runpy.run_path(str(HERE / "check-clean-preparation.py"))["node_line"]
 require, pin, encode = RUNNER["require"], RUNNER["pin"], RUNNER["canonical_line"]
 LIMIT = RUNNER["PREFLIGHT_INPUT_CAP"]
+OBSERVER_LIMIT = RUNNER["CAPS"]["observerPreparation"]
 
 
 def decode(text):
@@ -71,8 +72,10 @@ def bind_host(selection):
                                    applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")))
 
     inputs = selection["bundleInput"]
-    names = {"runProfile", "providerProfile", "originalFunding", "inclusion", "requestPlan", "prepareInput",
+    names = {"runProfile", "providerProfile", "originalFunding", "requestPlan", "prepareInput",
              "commitInput", "originalPayment", "rpcCycle", "serviceAuthorizations", "profilePlan"}
+    if selection["version"] == 1:
+        names.add("inclusion")
     require(type(inputs) is dict and set(inputs) == names and all(type(v) is str for v in inputs.values()))
     buyer = decode(inputs["runProfile"])
     require(encode(buyer)[:-1].decode("utf-8") == inputs["runProfile"])
@@ -84,6 +87,39 @@ def bind_host(selection):
             {**inputs, "runProfile": encode(buyer)[:-1].decode("utf-8")}, available - required)
 
 
+def prepare_observer(inputs, source):
+    """Use the bundle's provider and retain the reviewed order and exact raw replies."""
+    require(type(source) is dict and set(source) == {"request", "envelope", "replies"})
+    for value in source.values():
+        text_bytes(value, OBSERVER_LIMIT)
+    plan = decode(inputs["profilePlan"])
+    require(type(plan) is dict and "observerRecordKey" not in plan
+            and encode(plan)[:-1].decode() == inputs["profilePlan"])
+    payload = encode(dict(source, providerProfile=inputs["providerProfile"]))
+    require(len(payload) <= LIMIT)
+    report = decode(node_line((RUNNER["PREFLIGHT"], "--prepare-observer-fixture"), payload, LIMIT))
+    observer = text_bytes(report["observerPreparation"], OBSERVER_LIMIT)
+    attestation = RUNNER["read_fixture_attestation"](observer)
+    request = attestation["request"]
+    replies = [item["reply"] for item in decode(observer)["observations"]]
+    for key, value in (("request", request), ("envelope", attestation["envelope"]), ("replies", replies)):
+        require(encode(value)[:-1].decode() == source[key])
+
+    # Derive both bundle fields from the retained request and compare the whole
+    # receipt, including integer types and the digest of the exact observer line.
+    evidence = request["unsignedFundingEvidence"]
+    position = {k: evidence["inclusionEvidence"][k] for k in ("transactionHash", "momentumHeight", "momentumHash")}
+    require(evidence["transactionId"] == "zenontx:" + position["transactionHash"]
+            == decode(inputs["originalFunding"])["transactionId"])
+    inclusion = encode(position)[:-1].decode()
+    plan["observerRecordKey"] = request["recordKey"]
+    require(encode(report) == encode(dict(
+        version=1, status="OBSERVER_FIXTURE_PREPARED", nativeExecutions=0, authority="NONE",
+        attestationVerification="NOT_ESTABLISHED", observerRecordKey=request["recordKey"], inclusion=inclusion,
+        observerPreparation=observer.decode(), observerPreparationPin=pin(observer))))
+    return observer, dict(inputs, inclusion=inclusion, profilePlan=encode(plan)[:-1].decode())
+
+
 def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None):
     """Return the manifest and three v2 frames for separate review and staging."""
     mark_stage("SELECTION")
@@ -91,13 +127,15 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None):
     raw = stream.read(LIMIT + 1)
     require(0 < len(raw) <= LIMIT and pin(raw)["sha256"] == selection_sha256)
     selected = decode(raw.decode("utf-8"))
-    fields = {"version", "hostSelection", "hostReceipt", "bundleInput", "observerPreparation",
+    require(type(selected) is dict and type(selected.get("version")) is int and selected["version"] in (1, 2))
+    recorded = selected["version"] == 2
+    fields = {"version", "hostSelection", "hostReceipt", "bundleInput",
               "privatePins", "sourcePinsSha256", "bootstrapMs", "totalMs"}
-    require(type(selected) is dict and set(selected) == fields
-            and type(selected["version"]) is int and selected["version"] == 1)
-    mark_stage("OBSERVER")
-    observer = text_bytes(selected["observerPreparation"], RUNNER["CAPS"]["observerPreparation"])
-    RUNNER["read_fixture_attestation"](observer)
+    require(set(selected) == fields | {"observerInput" if recorded else "observerPreparation"})
+    if not recorded:
+        mark_stage("OBSERVER")
+        observer = text_bytes(selected["observerPreparation"], OBSERVER_LIMIT)
+        RUNNER["read_fixture_attestation"](observer)
     mark_stage("PRIVATE_PINS")
     private = selected["privatePins"]
     require(type(private) is dict and set(private) == set(RUNNER["PRIVATE_FIXTURE_SIZES"]))
@@ -109,6 +147,9 @@ def prepare_candidate(stream, selection_sha256, mark_stage=lambda _stage: None):
     # the comparison after the projection, before exposing any output.
     mark_stage("SOURCE_PLAN")
     require(pin(encode(RUNNER["source_pin_plan"](HERE.parent)))["sha256"] == selected["sourcePinsSha256"])
+    if recorded:
+        mark_stage("OBSERVER_REPLIES")
+        observer, inputs = prepare_observer(inputs, selected["observerInput"])
     mark_stage("BUNDLE")
     payload = encode(inputs)
     require(len(payload) <= LIMIT)

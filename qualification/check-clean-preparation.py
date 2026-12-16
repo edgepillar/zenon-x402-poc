@@ -1,4 +1,5 @@
-"""Compare the offline clean preparation CLI with the Python history reader."""
+"""Check the offline clean transcript or the complete synthetic candidate in memory."""
+import io
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,20 @@ import { canonicalJson } from './src/canonical.js';
 try {
   const { compact } = await rpcPreparationFixture();
   process.stdout.write(canonicalJson(await cleanFixtureInputs(compact)) + '\\n');
+} finally {
+  await closeApiCreditOperatorDataFixtures();
+}
+"""
+
+
+OBSERVED_EXAMPLE = """
+import { observedPurchaseExample } from './qualification/api-credit-linux-provider.behavior.mjs';
+import { observedBundleExample } from './qualification/api-credit-linux-offer-refusal.behavior.mjs';
+import { closeApiCreditOperatorDataFixtures } from './qualification/api-credit-operator.behavior.mjs';
+import { canonicalJson } from './src/canonical.js';
+try {
+  const purchase = await observedPurchaseExample(true);
+  process.stdout.write(canonicalJson(await observedBundleExample(purchase)) + '\\n');
 } finally {
   await closeApiCreditOperatorDataFixtures();
 }
@@ -72,9 +87,71 @@ def check():
                 replies=len(replies), originals=len(rows), nativeExecutions=0, G1="OPEN")
 
 
+def example_selection(runner):
+    """Use declarations for the host and private file pins. No files are staged."""
+    encode, pin = runner["canonical_line"], runner["pin"]
+    raw = node_line(("--input-type=module", "--eval", OBSERVED_EXAMPLE), b"", runner["PREFLIGHT_INPUT_CAP"])
+    source = json.loads(raw)
+    inputs = source["bundleInput"]
+    buyer = json.loads(inputs["runProfile"])
+    spending = buyer["spendingFile"]
+    policy = spending.pop("filePolicy")
+    inputs["runProfile"] = encode(buyer)[:-1].decode()
+    journal = json.loads(inputs["providerProfile"])["journal"]
+    host = encode(dict(version=1, nodePath="/declared/node", spendingRoot=spending["allowedRoot"],
+                       journalRoot=journal["allowedRoot"], reservedBytes=policy["reservedBytes"],
+                       maxDatabaseBytes=policy["maxDatabaseBytes"]))
+    required = runner["spending_required_bytes"](policy)
+    receipt = encode(dict(version=1, status="HOST_INPUTS_PREPARED", selectionSha256=pin(host)["sha256"],
+                          runtimeBinaryPin=pin(bytes(120)), filePolicy=policy, requiredFreeBytes=str(required),
+                          availableBytes=str(required + runner["PREFLIGHT_INPUT_CAP"]), applicationProgramsExecuted=0,
+                          nativeAcceptance="NOT_ESTABLISHED"))
+    return dict(version=2, **source, hostSelection=host.decode(), hostReceipt=receipt.decode(),
+                sourcePinsSha256=pin(encode(runner["source_pin_plan"](ROOT)))["sha256"],
+                privatePins={name: pin(bytes(low)) for name, (low, _) in runner["PRIVATE_FIXTURE_SIZES"].items()},
+                bootstrapMs=5000, totalMs=15000)
+
+
+def check_candidate():
+    candidate = runpy.run_path(str(ROOT / "qualification/prepare-clean-candidate.py"))
+    runner = candidate["RUNNER"]
+    encode, pin, require = runner["canonical_line"], runner["pin"], runner["require"]
+    selection = example_selection(runner)
+    raw = encode(selection)
+    manifest, frames = candidate["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"])
+    first = io.BytesIO(frames).readline()
+    inputs = candidate["BUILDER"]["reviewed_staging_inputs"](
+        io.BytesIO(frames), selection_sha256=pin(first)["sha256"], manifest_sha256=pin(manifest)["sha256"],
+        runner=runner)
+    plan = json.loads(manifest)
+    pins = plan["fixturePins"]
+    require(plan["version"] == 11 and len(pins) == 17 and plan["sourcePins"] == runner["source_pin_plan"](ROOT))
+    require(all(pins[k] == value for k, value in selection["privatePins"].items()))
+    receipt = runner["read_clean_receipt"](inputs["prepared"])
+    data, buyer = runner["prepared_fixture_bytes"](inputs["profiles"], receipt, pins, plan["totalMs"],
+                                                    inputs["observer_preparation"])
+    commands, replies = runner["capture_buyer_transcript"](data, buyer["limits"])
+    _, history = runner["recorded_history_plan"](data, commands)
+    calls = runner["capture_buyer_commands"](commands)
+    originals = [call["input"] for call in calls if call["operation"] == "submitService"]
+    replays = [call["input"] for call in calls if call["operation"] == "replayService"]
+    require(len(originals) == 100 and encode(replays) == encode(originals[:1]))
+    observer = json.loads(data["observerPreparation"])
+    revisions = [item["expectedRevision"] for item in observer["observations"]]
+    revisions.append(observer["attestation"]["observerRevision"])
+    require(revisions == [0, 3, 5] and (len(data), len(commands), len(replies), len(history)) == (14, 106, 105, 100))
+    return dict(status="CLEAN_CANDIDATE_DATA_MATCHED", manifestVersion=plan["version"], textFiles=len(data),
+                placeholderPrivatePins=len(selection["privatePins"]), host="SIMULATED", commands=len(commands),
+                replies=len(replies), originals=len(history), exactReplays=len(replays), observerRevisions=revisions,
+                sourcePins=len(plan["sourcePins"]), installedPackagesChecked=0,
+                attestationVerification="NOT_ESTABLISHED", nativeExecutions=0, G1="OPEN")
+
+
 if __name__ == "__main__":
     try:
-        print(json.dumps(check()))
+        if sys.argv[1:] not in ([], ["--candidate"]):
+            raise ValueError()
+        print(json.dumps(check_candidate() if sys.argv[1:] else check()))
     except Exception:
         print("CLEAN_PREPARATION_DATA_UNKNOWN", file=sys.stderr)
         sys.exit(1)
