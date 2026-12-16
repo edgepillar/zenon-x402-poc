@@ -76,6 +76,7 @@ class CleanPreparation(unittest.TestCase):
         cls.recorded = example["example_selection"](RUNNER)
         cls.template = example["example_selection"](RUNNER,
             task_host=partial(CANDIDATE["task_host_selection"], Path("/synthetic")))
+        cls.request_input = example["example_request_selection"](cls.template, encode)
         cls.parts = example["example_binary_parts"]()
         source = dict(cls.recorded["observerInput"], providerProfile=cls.recorded["bundleInput"]["providerProfile"])
         cls.report = json.loads(example["node_line"]((RUNNER["PREFLIGHT"], "--prepare-observer-fixture"),
@@ -324,18 +325,119 @@ class CleanPreparation(unittest.TestCase):
         self.ports["binary_pin"].assert_not_called()
         self.ports["bounded_stage"].assert_not_called()
 
-    def plan_cli(self, raw, flag):
+    def plan_cli(self, raw, flag, *, failure=None):
         output, errors = io.BytesIO(), io.StringIO()
         system = SimpleNamespace(argv=["prepare-clean-candidate.py", "--selection-sha256", pin(raw)["sha256"], flag],
                                  stdin=SimpleNamespace(buffer=io.BytesIO(raw)), stdout=SimpleNamespace(buffer=output),
                                  stderr=errors)
         main = CANDIDATE["main"]
         with patch.dict(main.__globals__, sys=system):
-            self.assertEqual(main(), 0)
+            result = main()
+        if failure:
+            self.assertEqual(result, 1)
+            self.assertEqual(output.getvalue(), b"")
+            self.assertEqual(errors.getvalue(), f"CLEAN_CANDIDATE_PREPARATION_UNKNOWN\nstage={failure}\n")
+            return
+        self.assertEqual(result, 0, errors.getvalue())
         self.assertEqual(errors.getvalue(), "")
         plan = json.loads(output.getvalue())
         self.assertEqual(encode(plan), output.getvalue())
         return plan
+
+    def test_plan_task_requests_before_observation_and_match_all_staged_originals(self):
+        raw = encode(self.request_input)
+        report = self.plan_cli(raw, "--plan-service-requests")
+        self.assertEqual(report["status"], "TASK_SERVICE_REQUESTS_PLANNED")
+        self.assertEqual(report["selectionSha256"], pin(raw)["sha256"])
+        self.assertEqual((report["authority"], report["grantActivation"], report["nativeExecutions"]),
+                         ("NONE", "NOT_ESTABLISHED", 0))
+        self.assertEqual(report["requestPlan"], self.template["bundleInput"]["requestPlan"])
+        self.assertNotIn(b"/synthetic", encode(report))
+        self.assertNotIn(b"authorizationHeader", encode(report))
+        selected = dict(self.template, bundleInput=dict(self.template["bundleInput"], requestPlan=report["requestPlan"]))
+        texts, _ = self.stage_and_read_candidate(selected)
+        calls = [json.loads(line) for line in texts["commands"].splitlines()]
+        expected = [call["input"]["originalRequestJson"] for call in calls if call["operation"] == "submitService"]
+        self.assertEqual(report["originalRequests"], expected)
+        self.assertEqual(len(expected), 100)
+        self.assertEqual([call["input"]["originalRequestJson"] for call in calls if call["operation"] == "replayService"],
+                         expected[:1])
+        self.assertEqual(report["predictedGrantId"], calls[3]["input"]["selectedGrantId"])
+
+    def test_plan_service_requests_uses_the_selected_ids_and_ceiling(self):
+        workload = dict(firstRequestId="start", remainingIdPrefix="order-", maxCostUnits=17)
+        report = self.plan_cli(encode(dict(self.request_input, workload=workload)), "--plan-service-requests")
+        expected = ["start"] + [f"order-{i}" for i in range(1, 100)]
+        requests = [json.loads(text) for text in report["originalRequests"]]
+        self.assertEqual([row["requestId"] for row in requests], expected)
+        self.assertTrue(all(row["maxCostUnits"] == 17 and row["grantId"] == report["predictedGrantId"] for row in requests))
+        self.assertEqual(json.loads(report["requestPlan"])["originals"],
+                         [dict(requestId=key, maxCostUnits=17) for key in expected])
+
+    def test_request_plan_rejects_ambiguous_inputs_before_projection(self):
+        main = CANDIDATE["main"]
+        selection = self.request_input
+        fields = selection["bundleInput"]
+        with patch.dict(main.__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            for change in (dict(firstRequestId="item.99"), dict(firstRequestId=""), dict(remainingIdPrefix="bad "),
+                           dict(remainingIdPrefix="a" * 127), dict(firstRequestId="a" * 129), dict(maxCostUnits=True),
+                           dict(maxCostUnits=0), dict(maxCostUnits=2**53), dict(maxCostUnits=1.0), dict(count=99)):
+                workload = {**selection["workload"], **change}
+                self.plan_cli(encode(dict(selection, workload=workload)), "--plan-service-requests", failure="SELECTION")
+            for change in (dict(version=2), dict(privatePins={}), dict(observerInput={}), dict(credential="extra")):
+                self.plan_cli(encode({**selection, **change}), "--plan-service-requests", failure="SELECTION")
+            for name in ("originalPayment", "requestPlan", "serviceAuthorizations", "commitInput", "prepareInput"):
+                selected = dict(selection, bundleInput={**fields, name: "extra"})
+                self.plan_cli(encode(selected), "--plan-service-requests", failure="HOST_INPUTS")
+            self.plan_cli(encode(dict(selection, sourcePinsSha256="0" * 64)), "--plan-service-requests",
+                          failure="SOURCE_PLAN")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_request_planners_refuse_different_funding_or_insufficient_provider_capacity(self):
+        fields = self.request_input["bundleInput"]
+        inclusion = dict(json.loads(fields["inclusion"]), transactionHash="0" * 64)
+        provider = json.loads(fields["providerProfile"])
+        # Stay above the provider startup minimum and miss the selected workload by one byte.
+        plan = self.plan_cli(encode(self.request_input), "--plan-service-requests")
+        provider["serviceStore"]["maxStateBytes"] = plan["minimumProviderStateBytes"] - 1
+        for key, value, failure in (("inclusion", inclusion, "GRANT_PROJECTION"),
+                                    ("providerProfile", provider, "REQUEST_PROJECTION")):
+            inputs = {**fields, key: encode(value)[:-1].decode()}
+            self.plan_cli(encode(dict(self.request_input, bundleInput=inputs)), "--plan-service-requests",
+                          failure=failure)
+
+    def test_plan_rechecks_projection_order_wire_bytes_and_source_before_output(self):
+        main = CANDIDATE["main"]
+        raw = encode(self.request_input)
+        frames = []
+
+        def capture(*args):
+            frame = CANDIDATE["node_line"](*args)
+            frames.append(frame)
+            return frame
+
+        with patch.dict(main.__globals__, node_line=capture):
+            self.plan_cli(raw, "--plan-service-requests")
+        grant, requests = frames
+        for change in ("order", "wire", "grant", "authority", "count"):
+            result = json.loads(requests)
+            rows = result["originalRequests"]
+            if change == "order":
+                rows[-2:] = rows[-2:][::-1]
+            elif change == "wire":
+                rows[0] = encode(json.loads(rows[0]))[:-1].decode()
+            elif change == "grant":
+                result["predictedGrantId"] = "grant_" + "a" * 64
+            elif change == "authority":
+                result["nativeExecutions"] = False
+            else:
+                rows.pop()
+            with patch.dict(main.__globals__, node_line=Mock(side_effect=[grant, encode(result)])):
+                self.plan_cli(raw, "--plan-service-requests", failure="REQUEST_PROJECTION")
+        with patch.dict(main.__globals__, node_line=Mock(side_effect=frames)), \
+                patch.dict(CANDIDATE["RUNNER"], source_pin_plan=Mock(side_effect=[self.plan, []])):
+            self.plan_cli(raw, "--plan-service-requests", failure="SOURCE_PLAN")
 
     def test_reviewed_compact_selection_stages_manifest_and_texts_at_exact_capacity(self):
         raw = encode(self.recorded)
