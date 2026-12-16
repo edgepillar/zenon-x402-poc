@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -59,6 +60,60 @@ def transcript():
 def recovery_receipts():
     return [dict(file=path, success=True, counts=dict(
         tests=n, passed=n, failed=0, cancelled=0, skipped=0, todo=0)) for path, n in CHECKS["RECOVERY"].items()]
+
+
+class IntegrationSourceTests(unittest.TestCase):
+    # Exercise the real checkout helper with a declared commit and no Git I/O.
+    source = r"""
+git() {
+    case "$1 $2" in
+        "rev-parse HEAD") printf '%s\n' "$SOURCE_REVISION"; step=head ;;
+        "cat-file commit") printf 'tree %s\nparent %s\nparent %s\n\nmessage\n' "$STUB_TREE" "$PR_BASE_REVISION" "$PR_HEAD_REVISION"; step=parents ;;
+        "status --porcelain=v1") step=status ;;
+        "rev-parse $SOURCE_REVISION^{tree}") printf '%s\n' "$STUB_TREE"; step=tree ;;
+        *) return 2 ;;
+    esac
+    if [[ $step == "$failure" ]]; then return 17; fi
+}
+source scripts/test-offline-integration.sh source-tree
+"""
+
+    def checkout(self, tree, failure=""):
+        return subprocess.run(
+            ["/bin/bash", "--noprofile", "--norc", "-c", self.source],
+            env=dict(PATH="/usr/bin:/bin", failure=failure, STUB_TREE=tree, VERIFY_PR_PARENTS="true",
+                     SOURCE_REVISION="a" * 40, PR_BASE_REVISION="1" * 40, PR_HEAD_REVISION="2" * 40),
+            cwd=CHECKS["ROOT"], capture_output=True, text=True, timeout=10,
+        )
+
+    def test_source_tree_requires_each_git_exit_even_after_matching_output(self):
+        tree = "c" * 40
+        for failure in ("", "head", "parents", "status", "tree"):
+            with self.subTest(failure=failure):
+                result = self.checkout(tree, failure)
+                self.assertEqual(result.returncode == 0, not failure, result.stderr)
+                self.assertEqual(result.stdout, "" if failure else tree + "\n")
+
+    def test_source_tree_withholds_missing_or_malformed_tree_ids(self):
+        for tree in ("", "a" * 39, "g" * 40, "a" * 40 + "\nextra"):
+            with self.subTest(tree=tree):
+                result = self.checkout(tree)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+    def test_hosted_node_version_requires_the_exit_and_the_exact_line(self):
+        probe = r"""
+node() { printf '%s' "$line"; return "$status"; }
+source scripts/test-offline-integration.sh node-version
+"""
+        for line, status in (("v24.19.0\n", 0), ("v24.19.0\n", 17), ("v24.19.0", 0),
+                             ("v24.19.0\n\n", 0), ("v24.22.3\n", 0)):
+            result = subprocess.run(
+                ["/bin/bash", "--noprofile", "--norc", "-c", probe],
+                env=dict(PATH="/usr/bin:/bin", line=line, status=str(status)),
+                cwd=CHECKS["ROOT"], capture_output=True, timeout=10,
+            )
+            self.assertEqual(result.returncode == 0, line == "v24.19.0\n" and status == 0, (line, status))
 
 
 class ReceiptTests(unittest.TestCase):

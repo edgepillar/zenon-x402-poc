@@ -46,7 +46,7 @@ new file mode 100644
 +        run: |
 +          set -euo pipefail
 +          test "${RUNNER_ENVIRONMENT:?}" = github-hosted
-+          test "$(node --version)" = v24.19.0
++          bash scripts/test-offline-integration.sh node-version
 +          bash scripts/test-offline-integration.sh source-tree
 +          node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs --plan
 +          umask 077

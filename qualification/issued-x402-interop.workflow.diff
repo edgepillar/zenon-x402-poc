@@ -1,7 +1,7 @@
 diff --git a/.github/workflows/integration.yml b/.github/workflows/integration.yml
 --- a/.github/workflows/integration.yml
 +++ b/.github/workflows/integration.yml
-@@ -156,3 +156,67 @@
+@@ -163,3 +163,67 @@
            tree=$(bash scripts/test-offline-integration.sh source-tree)
            test -n "$EXPECTED_TREE"
            test "$tree" = "$EXPECTED_TREE"
@@ -40,7 +40,7 @@ diff --git a/.github/workflows/integration.yml b/.github/workflows/integration.y
 +          set -euo pipefail
 +          umask 077
 +          test "${RUNNER_ENVIRONMENT:?}" = github-hosted
-+          test "$(node --version)" = v24.19.0
++          bash scripts/test-offline-integration.sh node-version
 +          tree=$(bash scripts/test-offline-integration.sh source-tree)
 +          [[ $tree =~ ^[0-9a-f]{40}$ && $tree == "$EXPECTED_TREE" ]]
 +          directory=issued-$(node -p "require('node:crypto').randomBytes(5).toString('hex')")

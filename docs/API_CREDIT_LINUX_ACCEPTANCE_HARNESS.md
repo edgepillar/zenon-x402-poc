@@ -566,8 +566,15 @@ This runs the exchange once across both groups. The direct Python commands
 above keep their original grouping.
 
 The [proposed workflow](../qualification/offline-integration.workflow.diff)
-selects the combined command for both PR merges and main pushes. It is
-an inactive patch. The existing capacity workflow has its own scope.
+selects the combined command for both PR merges and main pushes. Its
+15-minute offline job follows a successful combined run with the receipt
+tests, the 100-request preparation example and the in-memory staging
+tests. These checks have separate exit results and do not add to the
+combined command's counts.
+The proposed jobs require a successful Node version probe with the exact
+selected version line. The checkout helper only prints the tree ID after
+every Git command succeeds. The workflow remains an inactive patch.
+The existing capacity workflow has its own scope.
 The offline script does not install packages or launch a native suite.
 Neither a local pass nor a clean source tree establishes hosted execution
 or Linux product acceptance.
