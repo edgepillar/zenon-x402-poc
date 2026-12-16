@@ -406,7 +406,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 150 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project and full package selection | 2 | 11 |
+| Issued funding POST bridge, isolated project and full package selection | 2 | 13 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -699,10 +699,30 @@ The optional `official_interop` input defaults to false. It adds four
 official suites with 4, 3, 6 and 4 tests respectively. These use mock
 signatures and include loopback HTTP. Each needs an exact success
 summary and a zero exit. A disabled selection has no test outcome.
-The four larger Zenon funding suites that use private fixtures, SQLite,
-child processes or TLS are excluded. Hosted installation, installed code
-and these optional tests require separate execution scope. None of these
-steps establishes Linux G1 acceptance.
+
+The independent `zenon_funding` input also defaults to false. It selects
+the following SDK suites in order, using the same installation that
+passed the package checks. Enabling either input leaves the other off
+unless it is explicitly selected too.
+
+| Test file suffix after `test/service-credit-zenon-` | Required passes | Scope |
+| --- | ---: | --- |
+| `funding-intake-http-post-v1.test.js` | 11 | Listenerless HTTP intake, durable binding and recovery |
+| `funding-post-v1-payer-recovery.test.js` | 11 | SQLite reopen, child process interruption and link fixtures |
+| `intake-to-credit-offline.test.js` | 1 | A single durable credit and replay across restart |
+| `https-funding-to-service-offline.test.js` | 4 | Test certificate generation with OpenSSL, loopback HTTPS and service replay |
+
+Each suite gets a separate Node process and private temporary directory
+on the hosted runner. The suites use synthetic keys and signatures.
+The job requires successful process exits and checks all four reporter
+summaries together. Missing files, reordered results, skipped cases or
+incorrect per-file counts fail the step. A later pass cannot replace a
+failed suite. The final package check follows all selected suites.
+
+Hosted installation, installed code and these optional suites require
+separate execution scope. The proposal is inactive. The local DATA tests
+exercise the reporter with synthetic summaries. Actual SDK behavior
+and Linux G1 acceptance remain open.
 
 ### Issued funding POST and installed x402 core
 

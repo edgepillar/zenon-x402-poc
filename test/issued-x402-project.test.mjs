@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { checkInteropReceipt, fullPackagePlan, requireReady } from '../qualification/full-package-smoke.mjs';
+import { checkFundingReceipts, checkInteropReceipt, fullPackagePlan, requireReady } from '../qualification/full-package-smoke.mjs';
+import recoverySummary from '../scripts/recovery-data-reporter.mjs';
 import { applicationSources, checkBytes, packageRows, projectFiles, projectInputs }
   from '../qualification/issued-x402-project.mjs';
 
@@ -66,6 +67,49 @@ test('one exact complete summary per official suite is required', () => {
     }
     assert.throws(() => checkInteropReceipt('other', line));
   }
+});
+
+async function fundingExamples() {
+  const events = [
+    ['funding-intake-http-post-v1', 11], ['funding-post-v1-payer-recovery', 11],
+    ['intake-to-credit-offline', 1], ['https-funding-to-service-offline', 4],
+  ].map(([suite, tests]) => ({
+    type: 'test:summary',
+    data: { file: process.cwd() + '/test/service-credit-zenon-' + suite + '.test.js', success: true,
+      counts: { tests, topLevel: tests, passed: tests, suites: 0, failed: 0, cancelled: 0, skipped: 0, todo: 0 } },
+  }));
+  return Array.fromAsync(recoverySummary(events));
+}
+
+test('Zenon funding requires all four separate SDK suite results in order', async () => {
+  const lines = await fundingExamples();
+  const [first, second, third, last] = lines;
+  const complete = lines.join('');
+  checkFundingReceipts(complete);
+  assert.throws(() => checkInteropReceipt(JSON.parse(first).file, first));
+  for (const other of ['', first, [second, first, third, last].join(''), [first, first, third, last].join(''),
+    complete + last, complete.trimEnd(), complete + '\n', complete.replaceAll('\n', '\r\n')]) {
+    assert.throws(() => checkFundingReceipts(other));
+  }
+});
+
+test('no SDK suite can compensate for missing, skipped or failed funding checks', async () => {
+  const lines = await fundingExamples();
+  for (const line of lines) {
+    const row = JSON.parse(line);
+    for (const change of [{ success: false }, { file: 'test/official-x402-client-interop.test.js' },
+      ...['skipped', 'failed', 'cancelled', 'todo', 'passed', 'tests', 'topLevel', 'suites'].map(key =>
+        ({ counts: { ...row.counts, [key]: row.counts[key] + 1 } }))]) {
+      assert.throws(() => checkFundingReceipts(lines.join('').replace(line, text({ ...row, ...change }))));
+    }
+  }
+  const changed = lines.map((line, index) => {
+    if (index > 1) return line;
+    const row = JSON.parse(line);
+    for (const key of ['tests', 'topLevel', 'passed']) row.counts[key] += index ? 1 : -1;
+    return text(row);
+  });
+  assert.throws(() => checkFundingReceipts(changed.join('')));
 });
 
 test('installed POST selects only locked core and Zod without project scripts or SDK', () => {

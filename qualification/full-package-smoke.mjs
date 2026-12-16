@@ -85,14 +85,46 @@ const suites = new Map([
   ['test/official-x402-resource-server-interop.test.js', 4],
 ]);
 
-export function checkInteropReceipt(file, line) {
-  const total = suites.get(file);
+const fundingSuites = [
+  ['test/service-credit-zenon-funding-intake-http-post-v1.test.js', 11],
+  ['test/service-credit-zenon-funding-post-v1-payer-recovery.test.js', 11],
+  ['test/service-credit-zenon-intake-to-credit-offline.test.js', 1],
+  ['test/service-credit-zenon-https-funding-to-service-offline.test.js', 4],
+];
+
+function checkSuite(file, total, line) {
   assert.ok(total);
   const expected = { file, success: true, counts: { tests: total, failed: 0, passed: total,
     cancelled: 0, skipped: 0, todo: 0, topLevel: total, suites: 0 } };
   const receipt = JSON.parse(line);
   assert.equal(line, JSON.stringify(receipt) + '\n');
   assert.deepEqual(receipt, expected);
+}
+
+export function checkInteropReceipt(file, line) {
+  checkSuite(file, suites.get(file), line);
+}
+
+// Four independent processes write one summary each. Require every result
+// in the declared order, even when two suites have identical case counts.
+export function checkFundingReceipts(text) {
+  const lines = text.split('\n');
+  assert.equal(lines.pop(), '');
+  assert.equal(lines.length, fundingSuites.length);
+  for (const [index, [file, total]] of fundingSuites.entries()) {
+    checkSuite(file, total, lines[index] + '\n');
+  }
+}
+
+async function readReceipts(stream, limit) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of stream) {
+    bytes += chunk.length;
+    assert.ok(bytes <= limit);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 if (import.meta.main) {
@@ -106,15 +138,12 @@ if (import.meta.main) {
       assert.equal(process.env.X402_PACKAGE_SMOKE, 'hosted');
       assert.equal(process.platform, 'linux');
       assert.equal(process.versions.node, '24.19.0');
-      assert.ok(['buyer', 'provider', 'exports', 'receipt'].includes(mode));
+      assert.ok(['buyer', 'provider', 'exports', 'receipt', 'funding-receipts'].includes(mode));
       stage = mode;
       if (mode === 'receipt') {
-        let line = '';
-        for await (const chunk of process.stdin) {
-          assert.ok(line.length + chunk.length <= 1024);
-          line += chunk.toString('utf8');
-        }
-        checkInteropReceipt(file, line);
+        checkInteropReceipt(file, await readReceipts(process.stdin, 1024));
+      } else if (mode === 'funding-receipts') {
+        checkFundingReceipts(await readReceipts(process.stdin, 1024 * fundingSuites.length));
       } else {
         fullPackagePlan();
         await installed(mode);

@@ -2,7 +2,7 @@ diff --git a/.github/workflows/package-smoke.yml b/.github/workflows/package-smo
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/package-smoke.yml
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,126 @@
 +name: Installed package smoke
 +
 +on:
@@ -10,6 +10,11 @@ new file mode 100644
 +    inputs:
 +      official_interop:
 +        description: Also run four official suites with synthetic signatures and loopback HTTP
++        required: true
++        type: boolean
++        default: false
++      zenon_funding:
++        description: Run four synthetic SDK suites with SQLite, signing, process recovery and loopback TLS
 +        required: true
 +        type: boolean
 +        default: false
@@ -89,6 +94,26 @@ new file mode 100644
 +              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS receipt\n')
 +            printf 'Verified %s\n' "$file"
 +          done
++
++      - name: Check the four Zenon funding suites on the selected installation
++        if: inputs.zenon_funding
++        run: |
++          set -euo pipefail
++          umask 077
++          test -x /usr/bin/openssl
++          for suite in funding-intake-http-post-v1 funding-post-v1-payer-recovery \
++              intake-to-credit-offline https-funding-to-service-offline; do
++            file="test/service-credit-zenon-$suite.test.js"
++            printf 'Checking %s\n' "$file" >&2
++            scratch=$(mktemp -d "${RUNNER_TEMP:?}/zenon-funding.XXXXXXXX") || exit 1
++            env -i PATH="$PATH" LANG=C TMPDIR="$scratch" WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 \
++              node --no-addons --test-reporter=./scripts/recovery-data-reporter.mjs "$file" \
++              2>/dev/null || exit 1
++          done \
++            | env -i PATH="$PATH" LANG=C X402_PACKAGE_SMOKE=hosted \
++                node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs funding-receipts \
++            | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS funding-receipts\n')
++          printf 'Verified all four Zenon funding suites\n'
 +
 +      - name: Recheck the same installed files after the selected tests
 +        env:
