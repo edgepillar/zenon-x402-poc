@@ -451,23 +451,51 @@ def catalog_selection(raw, entry):
     return selected
 
 
-def verify_sources(repo, rows, *, check_packages=True):
+def read_pinned_source(repo, name, details, package_index, mark_stage):
+    # Identify an installed file by position in the reviewed plan. No
+    # filesystem names, exception messages or source bytes go into diagnostics.
+    try:
+        data = checked(repo / name, source_cap(name))
+    except (OSError, ValueError) as error:
+        if mark_stage and package_index:
+            reason = "READ"
+            if isinstance(error, FileNotFoundError):
+                reason = "MISSING"
+            elif isinstance(error, ValueError):
+                reason = "FILE_CHECK"
+            mark_stage(f"PACKAGE_{package_index:03d}_{reason}")
+        raise
+    matches = pin(data) == details
+    if not matches and mark_stage and package_index:
+        reason = "SIZE" if len(data) != details["bytes"] else "DIGEST"
+        mark_stage(f"PACKAGE_{package_index:03d}_{reason}")
+    require(matches)
+    return data
+
+
+def verify_sources(repo, rows, *, check_packages=True, mark_stage=None):
     require(type(rows) is list and 3 <= len(rows) <= 1024)
     catalogs = {}
     admissions = {}
     pins = {}
+    packages = {}
+    package_index = 0
     for row in rows:
         name, details = source_pin_details(row)
         require(name not in pins)
         pins[name] = details
-        if not check_packages and name.startswith("node_modules/"):
-            continue
-        data = checked(repo / name, source_cap(name))
-        require(pin(data) == details)
+        installed = name.startswith("node_modules/")
+        if installed:
+            if not check_packages:
+                continue
+            package_index += 1
+        data = read_pinned_source(repo, name, details, package_index if installed else None, mark_stage)
         if name in CATALOG_PROFILES:
             catalogs[name] = data
         elif name in ADMISSION_PATHS:
             admissions[name] = data
+    if mark_stage:
+        mark_stage("CATALOGS")
     require(REQUIRED_SOURCES.issubset(pins))
     for path, raw in catalogs.items():
         entry, admission_path = CATALOG_PROFILES[path]
@@ -483,12 +511,19 @@ def verify_sources(repo, rows, *, check_packages=True):
                 == [expected["sha256"].encode("ascii")])
         selected = catalog_selection(raw, entry)
         require(all(pins.get(name) == details for name, details in selected.items()))
+        packages[path] = [name for name in selected if name.startswith("node_modules/")]
         # Each runtime resolves package scopes against its own catalog. The
         # source plan defers installed package and package-scope observations.
         scopes = {str(parent / "package.json") for name in selected
                   if check_packages or not name.startswith("node_modules/") for parent in PurePosixPath(name).parents}
-        for scope in sorted(scopes - selected.keys()):
+        for index, scope in enumerate(sorted(scopes - selected.keys()), 1):
+            if mark_stage:
+                role = "BUYER" if entry == ENTRY else "PROVIDER"
+                mark_stage(f"{role}_SCOPE_{index:03d}")
             require(optional_lstat(repo / scope) is None)
+        if mark_stage:
+            mark_stage("CATALOGS")
+    return packages
 
 
 def source_pin_plan(repo, *, retained_funding=False):
@@ -507,6 +542,27 @@ def source_pin_plan(repo, *, retained_funding=False):
     rows = [dict(path=name, **pins[name]) for name in sorted(pins)]
     verify_sources(repo, rows, check_packages=False)
     return rows
+
+
+def check_installed_packages(repo, expected, retained_funding, mark_stage):
+    """Compare the installation to a preselected G1 plan without loading a module."""
+    mark_stage("SOURCE_PLAN")
+    require(re.fullmatch(r"[a-f0-9]{64}", expected) is not None)
+    rows = source_pin_plan(repo, retained_funding=retained_funding)
+    require(pin(canonical_line(rows))["sha256"] == expected)
+    packages = {row["path"]: row["bytes"] for row in rows if row["path"].startswith("node_modules/")}
+    manifests = sum(name.endswith("/package.json") for name in packages)
+    require(len(packages) == 404 and manifests == 77)
+    mark_stage("SOURCE_PINS")
+    selected = verify_sources(repo, rows, mark_stage=mark_stage)
+    # A shared outer plan alone cannot prove that each role selects every package.
+    require(selected.keys() == CATALOG_PROFILES.keys() and all(names == list(packages) for names in selected.values()))
+    mark_stage("PACKAGE_REPORT")
+    return dict(version=1, status="INSTALLED_PACKAGE_FILES_MATCHED", sourcePinsSha256=expected,
+                retainedFunding=retained_funding, sourceFilesChecked=len(rows) - len(packages),
+                packageFilesChecked=len(packages), packageManifestsChecked=manifests,
+                packageBytesChecked=sum(packages.values()), catalogsChecked=len(selected),
+                applicationProgramsExecuted=0, moduleAdmission="NOT_ESTABLISHED")
 
 
 def fixture_paths(scratch, data):
@@ -2552,6 +2608,11 @@ def main(mark_stage=lambda _stage: None):
                                   sourcePinsSha256=pin(canonical_line(rows))["sha256"],
                                   sourceFilesChecked=len(rows) - packages, packagePinsDeclared=packages,
                                   packageFilesChecked=0, applicationProgramsExecuted=0)).decode("utf-8"), end="")
+        return
+    if args[:2] == ["--check-installed-packages", "--source-pins-sha256"]:
+        require(len(args) == 3 or (len(args) == 4 and args[3] == "--retained-funding"))
+        report = check_installed_packages(Path(__file__).resolve().parents[1], args[2], len(args) == 4, mark_stage)
+        print(canonical_line(report).decode("utf-8"), end="")
         return
     if len(args) == 3 and args[:2] == ["--prepare-candidate-manifest", "--selection-sha256"]:
         mark_stage("MANIFEST_PREPARATION")

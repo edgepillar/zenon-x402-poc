@@ -52,8 +52,8 @@ the target flow. The summary reports the actual platform and runtimes.
 | Service negatives | 36 |
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
-| Public offer refusal and fixture preparation | 30 |
-| Simulated exchange | 109 |
+| Public offer refusal and fixture preparation | 37 |
+| Simulated exchange | 112 |
 
 The ledger cases compare 100 distinct receipts and a replay with a stopped
 [provider grant read](API_CREDIT_FUNDING_INSPECTION.md#compare-stopped-receipts-using-a-local-provider-read).
@@ -653,9 +653,42 @@ It requires the same ordered 404 package rows in both catalogs, including
 node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs --plan
 ```
 
+Before installing anything, retain `sourcePinsSha256` from the reviewed
+[`--source-pin-plan`](#assemble-the-clean-candidate-manifest) output. On a separately
+authorized installation, check the selected files with that value before
+preparing the 17 candidate fixtures. Use `--retained-funding` at the end
+of **both** commands when selecting the retained plan.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py --source-pin-plan
+# Set REVIEWED_SOURCE_PINS_SHA256 to the digest retained before installation.
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --check-installed-packages --source-pins-sha256 "${REVIEWED_SOURCE_PINS_SHA256:?}"
+```
+
+The reader first matches the local plan to the supplied digest. It then
+uses the same file and package scope checks as `--check-candidate`. Both
+catalogs must select the same ordered 404 files, including 77 manifests.
+The current selection covers 2,032,787 package bytes. Each role also
+checks 66 places under `node_modules` where no additional `package.json`
+may be present. The command needs no runtime binary, working stores,
+TLS material or credentials. It never imports the installed modules.
+
+On success expect exit zero and one `INSTALLED_PACKAGE_FILES_MATCHED`
+record with the reviewed digest. Module admission remains
+`NOT_ESTABLISHED`. On failure, inspect the stage on stderr. For example,
+`PACKAGE_004_DIGEST` refers to the fourth `node_modules/` row in the
+reviewed source plan. Other suffixes identify missing files, read errors,
+file checks and size differences. For `BUYER_SCOPE_NNN` or
+`PROVIDER_SCOPE_NNN`, count from one in the sorted list of ancestor
+`package.json` paths absent from that role's catalog, including local
+scopes. The check stops at the first error and emits no partial receipt.
+
 The [separate manual proposal](../qualification/full-package-smoke.workflow.diff)
 is inactive. It does not change the three integration patches. It would
 use a fresh hosted main checkout and a full `npm ci --ignore-scripts`.
+It carries the pre-install digest across steps and compares the installed
+files before loading packages and again after the selected checks succeed.
 Each CLI admission runs once in its own process because both install
 process-lifetime hooks. Both the opening and the subsequent state must be
 `READY`. A third process checks SDK and core exports outside either hook.
