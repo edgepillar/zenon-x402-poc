@@ -2933,7 +2933,7 @@ version 2 for retained replies.
 | `observerPreparation` | Version 1 only. Independently reviewed canonical version-2 observer line including LF |
 | `observerInput` | Version 2 only. Object containing exactly the three [observer strings](#prepare-the-observer-from-retained-replies) `replies`, `request` and `envelope` |
 | `privatePins` | Only the three independent `credential`, `providerTls` and `rpcTls` byte counts and SHA-256 digests |
-| `sourcePinsSha256` | Digest of the reviewed ordinary `--source-pin-plan` output including LF |
+| `sourcePinsSha256` | Copy `sourcePinsSha256` from the reviewed ordinary `--source-pin-plan` report. It hashes the canonical `sourcePins` array including LF |
 | `bootstrapMs`, `totalMs` | The two reviewed integer time budgets for the ordinary manifest |
 
 ```sh
@@ -2964,13 +2964,57 @@ record. Diagnostics name the last stage without echoing the input.
 `HOST_INPUTS` covers the receipt and profile bindings. `STAGING_CAPACITY`
 indicates that the declared headroom cannot hold all fourteen texts.
 
-An owner preparing the same candidate in memory can use the module's
-`prepare_candidate(stream, selection_sha256)` to retain both the manifest
-and the exact version-2 stream. Review its first line including LF and the
-manifest independently before passing the stream to
-[`reviewed_staging_inputs`](#assemble-and-stage-the-fourteen-clean-text-files).
-The command never writes task files. The later checks still need the actual
-runtime, device, capacity, installed files, proof verification and private inputs.
+### Stage the reviewed manifest and fourteen texts together
+
+For a task with no registered manifest, use the same private selection
+to calculate the logical bytes for all fifteen writes.
+
+```sh
+python3 -I -S -B qualification/prepare-clean-candidate.py \
+  --selection-sha256 "$REVIEWED_CANDIDATE_INPUT_SHA256" --staging-plan \
+  < "$SPV_TASK_SCRATCH/candidate-selection.private.json"
+```
+
+Require a zero exit and `CLEAN_STAGING_PLANNED`. This mode includes the
+manifest in the host capacity check. `stagingBytes` covers the manifest
+and fourteen texts. `separateBytes` covers only the three declared binary
+sizes. Budget separately for those files, captures, filesystem overhead
+and other task allocations. Neither command writes files or reserves space.
+
+Review the compact selection, the first line of the generated version-2
+stream including LF and the complete manifest independently. The module's
+`prepare_candidate(stream, selection_sha256)` returns the manifest bytes
+and stream bytes in that order. Compare the three reviewed digests with
+`selectionSha256`, `headerPin.sha256` and `manifestPin.sha256`. Keep the
+reviewed values separate from the input used for staging.
+
+Only the owner of an authorized open task with the selected private store
+directories already prepared can stage the files. Supply a fresh binary
+stream over the same compact selection.
+
+```python
+import runpy
+
+candidate = runpy.run_path(str(repo / "qualification/prepare-clean-candidate.py"))
+inputs = candidate["reviewed_candidate_inputs"](
+    stream, selection_sha256=reviewed_candidate_input_sha256,
+    header_sha256=reviewed_header_sha256, manifest_sha256=reviewed_manifest_sha256,
+)
+receipt = candidate["RUNNER"]["stage_clean_fixtures"](task, **inputs)
+```
+
+The owner rebuilds the frames, checks the three digests, and rechecks the
+source plan, private directories, device, free space and destinations before
+writing. The task manager enforces exclusive writes and its own quota.
+The owner reads back the manifest immediately and again after checking
+all fourteen texts. Require `CLEAN_CANDIDATE_STAGED`, 15 files, the reviewed
+manifest pin and the planned byte count. Registration is sequential.
+Propagate failures out of the task context and preserve partial output.
+Never retry over it.
+
+The credential and both TLS inputs remain separate. Staging establishes
+neither proof validity nor native acceptance. For an already registered
+manifest use the existing three-frame path below.
 
 ### Assemble and stage the fourteen clean text files
 

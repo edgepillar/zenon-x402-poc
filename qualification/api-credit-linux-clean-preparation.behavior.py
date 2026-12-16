@@ -88,7 +88,7 @@ class CleanPreparation(unittest.TestCase):
 
     def lookup(self, path):
         return self.info if str(path.relative_to(self.task.scratch)) in (
-            "funding", "budget", "provider", "provider/observers") else None
+            ".", "funding", "budget", "provider", "provider/observers") else None
 
     def write(self, name, raw, *, disposable):
         self.assertIs(disposable, False)
@@ -99,18 +99,24 @@ class CleanPreparation(unittest.TestCase):
     def read(self, path, limit, private):
         self.assertTrue(private)
         self.assertEqual(path.parent, self.task.scratch)
-        raw = self.manifest if path.name == "manifest.private.json" else self.files[path.name]
+        if path.name == "manifest.private.json" and path.name not in self.files:
+            raw = self.manifest
+        else:
+            raw = self.files[path.name]
         self.assertLessEqual(len(raw), limit)
         return raw
 
     def stage(self, **changes):
-        operation = RUNNER["stage_clean_fixtures"]
         inputs = BUILDER["reviewed_staging_inputs"](io.BytesIO(self.frames), runner=RUNNER,
             selection_sha256=pin(self.line)["sha256"], manifest_sha256=self.digest)
+        return self.stage_inputs({**inputs, **changes})
+
+    def stage_inputs(self, inputs):
+        operation = RUNNER["stage_clean_fixtures"]
         self.task.write.assert_not_called()
         with patch.dict(operation.__globals__, self.ports), patch.object(Path, "stat", return_value=self.info), \
                 patch.object(Path, "lstat", return_value=self.info), patch.object(Path, "iterdir", side_effect=lambda: iter(())):
-            return operation(self.task, **{**inputs, **changes})
+            return operation(self.task, **inputs)
 
     def test_round_trip(self):
         manifest = json.loads(self.manifest)
@@ -124,7 +130,7 @@ class CleanPreparation(unittest.TestCase):
         self.assertEqual(set(self.files), {RUNNER["FILES"][name] for name in RUNNER["CAPS"]})
         for name in RUNNER["CAPS"]:
             self.assertEqual(pin(self.files[RUNNER["FILES"][name]]), manifest["fixturePins"][name])
-        self.assertEqual(self.ports["checked"].call_count, 15)
+        self.assertEqual(self.ports["checked"].call_count, 16)
         self.ports["bounded_stage"].assert_not_called()
         self.ports["binary_pin"].assert_not_called()
 
@@ -304,6 +310,69 @@ class CleanPreparation(unittest.TestCase):
         self.assertEqual(RUNNER["read_fixture_attestation"](retained)["observerRevision"], 5)
         self.ports["binary_pin"].assert_not_called()
         self.ports["bounded_stage"].assert_not_called()
+
+    def test_reviewed_compact_selection_stages_manifest_and_texts_at_exact_capacity(self):
+        raw = encode(self.recorded)
+        digest = pin(raw)["sha256"]
+        manifest, frames = CANDIDATE["prepare_candidate"](io.BytesIO(raw), digest)
+        header = io.BytesIO(frames).readline()
+        output, errors = io.BytesIO(), io.StringIO()
+        system = SimpleNamespace(argv=["prepare-clean-candidate.py", "--selection-sha256", digest, "--staging-plan"],
+                                 stdin=SimpleNamespace(buffer=io.BytesIO(raw)), stdout=SimpleNamespace(buffer=output),
+                                 stderr=errors)
+        main = CANDIDATE["main"]
+        with patch.dict(main.__globals__, sys=system):
+            self.assertEqual(main(), 0)
+        self.assertEqual(errors.getvalue(), "")
+        plan = json.loads(output.getvalue())
+        self.assertEqual(encode(plan), output.getvalue())
+        floor = int(json.loads(self.recorded["hostReceipt"])["requiredFreeBytes"])
+        inputs = CANDIDATE["reviewed_candidate_inputs"](io.BytesIO(raw), selection_sha256=digest,
+            header_sha256=pin(header)["sha256"], manifest_sha256=pin(manifest)["sha256"])
+        self.ports["spending_available_bytes"].side_effect = (floor + plan["stagingBytes"], floor)
+        summary = self.stage_inputs(inputs)
+        self.assertEqual(list(self.files)[0], "manifest.private.json")
+        self.assertEqual(self.files["manifest.private.json"], manifest)
+        self.assertEqual(self.ports["checked"].call_count, 16)
+        self.assertEqual(plan, dict(version=1, status="CLEAN_STAGING_PLANNED", selectionSha256=digest,
+            headerPin=pin(header), manifestPin=pin(manifest), stagingFiles=15, stagingBytes=sum(map(len, self.files.values())),
+            separateFiles=3, separateBytes=sum(v["bytes"] for v in self.recorded["privatePins"].values()),
+            applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED"))
+        self.assertEqual(summary, dict(version=1, status="CLEAN_CANDIDATE_STAGED", manifestPin=pin(manifest),
+            files=15, bytes=plan["stagingBytes"], applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED"))
+        self.assertEqual(set(self.files), {"manifest.private.json", *(RUNNER["FILES"][k] for k in RUNNER["CAPS"])})
+        self.ports["binary_pin"].assert_not_called()
+        self.ports["bounded_stage"].assert_not_called()
+
+    def test_all_three_review_digests_are_independent(self):
+        raw = encode(self.recorded)
+        digest = pin(raw)["sha256"]
+        manifest, frames = CANDIDATE["prepare_candidate"](io.BytesIO(raw), digest)
+        pins = dict(selection_sha256=digest, header_sha256=pin(io.BytesIO(frames).readline())["sha256"],
+                    manifest_sha256=pin(manifest)["sha256"])
+        operation = CANDIDATE["reviewed_candidate_inputs"]
+        with patch.dict(operation.__globals__, node_line=Mock(side_effect=AssertionError)):
+            for field in pins:
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    operation(io.BytesIO(raw), **{**pins, field: None})
+        with patch.dict(operation.__globals__, prepare_candidate=Mock(return_value=(manifest, frames))):
+            for field in ("header_sha256", "manifest_sha256"):
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    operation(io.BytesIO(raw), **{**pins, field: "0" * 64})
+        self.task.write.assert_not_called()
+
+    def test_staging_plan_requires_space_for_the_manifest_before_output(self):
+        raw = encode(self.candidate_selection())  # Space for exactly fourteen texts.
+        main = CANDIDATE["main"]
+        args = ["prepare-clean-candidate.py", "--selection-sha256", pin(raw)["sha256"], "--staging-plan"]
+        output, errors = io.BytesIO(), io.StringIO()
+        system = SimpleNamespace(argv=args, stdin=SimpleNamespace(buffer=io.BytesIO(raw)),
+                                 stdout=SimpleNamespace(buffer=output), stderr=errors)
+        with patch.dict(main.__globals__, sys=system, node_line=Mock(return_value=self.bundle)):
+            self.assertEqual(main(), 1)
+        self.assertEqual(output.getvalue(), b"")
+        self.assertEqual(errors.getvalue(), "CLEAN_CANDIDATE_PREPARATION_UNKNOWN\nstage=STAGING_CAPACITY\n")
+        self.task.write.assert_not_called()
 
     def test_recorded_replies_require_one_source_and_no_manual_overrides(self):
         selected = self.recorded
@@ -495,6 +564,54 @@ class CleanPreparation(unittest.TestCase):
         self.ports["spending_available_bytes"].side_effect = (room, floor)
         self.assertEqual(self.stage()["files"], 14)
 
+    def test_new_manifest_checks_all_destinations_device_and_full_cost_before_writing(self):
+        for name in ("manifest.private.json", "observer-preparation.json", "linux-cli-acceptance"):
+            self.ports["optional_lstat"].side_effect = lambda path: self.info if path.name == name else self.lookup(path)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.stage(new_manifest=self.manifest)
+        self.ports["optional_lstat"].side_effect = lambda path: (
+            SimpleNamespace(**{**vars(self.info), "st_dev": 999}) if path == self.task.scratch else self.lookup(path))
+        with self.assertRaises(ValueError):
+            self.stage(new_manifest=self.manifest)
+        self.ports["optional_lstat"].side_effect = self.lookup
+        policy = json.loads(self.selection["profiles"]["runProfile"])["spendingFile"]["filePolicy"]
+        pins = json.loads(self.manifest)["fixturePins"]
+        total = len(self.manifest) + sum(pins[k]["bytes"] for k in RUNNER["CAPS"])
+        self.ports["spending_available_bytes"].return_value = RUNNER["spending_required_bytes"](policy) + total - 1
+        with self.assertRaises(ValueError):
+            self.stage(new_manifest=self.manifest)
+        self.task.write.assert_not_called()
+
+    def test_new_manifest_refuses_changed_or_noncanonical_bytes_before_write(self):
+        for raw in (self.manifest[:-1], self.manifest + b" ", b'{"version":11,' + self.manifest[1:]):
+            with self.assertRaises(ValueError):
+                self.stage(new_manifest=raw, manifest_sha256=pin(raw)["sha256"])
+        with self.assertRaises(ValueError):
+            self.stage(new_manifest=self.manifest, manifest_sha256="0" * 64)
+        self.task.write.assert_not_called()
+
+    def test_new_manifest_failed_registration_holds_only_the_manifest(self):
+        self.ports["checked"].side_effect = lambda *_: b"changed"
+        with self.assertRaises(ValueError):
+            self.stage(new_manifest=self.manifest)
+        self.assertEqual(self.files, {"manifest.private.json": self.manifest})
+        self.task.write.assert_called_once()
+
+    def test_new_manifest_unexpected_writer_path_stops_before_any_text(self):
+        self.task.write.side_effect = None
+        self.task.write.return_value = self.task.scratch / "other.json"
+        with self.assertRaises(ValueError):
+            self.stage(new_manifest=self.manifest)
+        self.task.write.assert_called_once_with("manifest.private.json", self.manifest, disposable=False)
+        self.ports["checked"].assert_not_called()
+
+    def test_new_manifest_final_readback_failure_preserves_all_files(self):
+        self.ports["checked"].side_effect = lambda path, limit, private: (
+            b"changed" if path.name == "manifest.private.json" and len(self.files) == 15 else self.read(path, limit, private))
+        with self.assertRaises(ValueError):
+            self.stage(new_manifest=self.manifest)
+        self.assertEqual((len(self.files), self.task.write.call_count), (15, 15))
+
     def test_failed_write_preserves_partial_output(self):
         def fail(name, raw, *, disposable):
             if len(self.files) == 2:
@@ -518,7 +635,7 @@ class CleanPreparation(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.stage()
         self.assertEqual((len(self.files), self.task.write.call_count), (14, 14))
-        self.assertEqual(self.ports["checked"].call_count, 15)
+        self.assertEqual(self.ports["checked"].call_count, 16)
 
 
 if __name__ == "__main__":
