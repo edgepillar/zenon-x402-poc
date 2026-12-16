@@ -2971,8 +2971,10 @@ Try the complete preparation in memory first.
 python3 -I -S -B qualification/check-clean-preparation.py --candidate
 ```
 
-The example uses the same original purchase for two observer replies,
-the RPC transcript and 100 service requests. It generates both task
+The example takes a checkpoint and two lists from an independent DATA
+fixture. It [builds the two observer replies](#build-synthetic-observer-pages)
+using the final provider poll, compares the unsigned request with the
+independent example and checks the reply pin after assembly. It generates both task
 templates from [one scenario](#generate-both-task-profiles-from-one-scenario),
 compares them byte for byte with the independently written DATA profiles,
 projects the grant and the 100 originals, checks the full buyer channel
@@ -3182,11 +3184,12 @@ and the single `rpcCycle` from the bundle selection. Keep the independent
 Leave out service headers, binary pins and expanded transcripts.
 
 To [plan the unsigned observer request](#plan-the-unsigned-observer-request)
-in the same call, add only `observerReplies` to `channelInput`. Use the
-exact `replies` string described above. The result then includes
+in the same call, add either `observerReplies` with the exact retained
+`replies` string or [`observerPages`](#build-synthetic-observer-pages)
+with synthetic page inputs. Supplying both fails. The result then includes
 `observerRequest`, `observerRevision` and `attestationVerification` set to
 `NOT_ESTABLISHED`. A failed projection stops at `OBSERVER_REQUEST`.
-Omitting this input preserves the original channel format.
+Omitting both preserves the original channel format.
 
 ```sh
 python3 -I -S -B qualification/prepare-clean-candidate.py \
@@ -3209,6 +3212,40 @@ additional values before continuing.
 A funding or budget refusal at `FUNDING_FRAMES` or a cycle refusal at
 `RPC_CYCLE` emits no plan. The planner sends no RPCs and executes no
 buyer commands. Keep the planning output private.
+
+### Build synthetic observer pages
+
+For a clean synthetic version-2 RPC cycle, supply the complete bootstrap
+Momentum and one to four nonempty lists of subsequent Momentums. Keep
+the inclusion position in `bundleInput` independent. Here is the channel
+input for two consecutive pages ending at heights 104 and 105.
+
+```python
+pages = dict(version=1, checkpoint=momentum_103, pages=[[momentum_104], [momentum_105]])
+channel_input["observerPages"] = candidate["encode"](pages)[:-1].decode()
+```
+
+Use canonical JSON without a final LF. Each page starts after the previous
+checkpoint and ends at its own frontier. Preserve the original heights,
+parent hashes, timestamps and membership headers. For a single page,
+use `pages=[[momentum_104, momentum_105]]`. Changing the boundary changes
+the revision and unsigned request. Review the new plan before collecting
+an envelope.
+
+The generator uses the complete last confirmed account block from
+`rpcCycle.provider.polls`. Before inclusion both the account block and
+inclusion Momentum are null. Starting at inclusion, each page reports
+the depth at its own frontier. The last depth must equal the poll's
+confirmation count. The generator rejects inconsistent inputs and caps
+both the page selection and the expanded reply array at 262,144 bytes
+each (`OBSERVER_PAGES`). The observer and RPC planners still check the
+selected authority, membership, payment and original transaction.
+
+Review `observerRepliesPin` in the private channel plan. It covers the
+canonical JSON array of generated reply strings without LF. The plan
+omits the raw replies. These synthetic replies provide no evidence of a
+live chain observation or a verified attestation. For independently
+recorded raw replies use `observerReplies` to retain their exact bytes.
 
 ### Assemble a candidate from a reviewed service plan
 
@@ -3242,10 +3279,13 @@ The final funding pins, RPC pin, route counts, journal requirement and
 output length must match the projection. The input and longest line must
 fit the projected budgets. Inert example headers can be shorter.
 
-If the plan includes `observerReplies`, supply the complete
-`observerInput` as usual. The retained `request` must match
-`observerRequest` byte for byte. The exact `replies` string must match
-`observerReplies`, even if a change would leave the same grant ID.
+With `channelInput.observerPages`, supply only `request` and `envelope`
+in `observerInput`. Assembly regenerates the replies and checks their
+pin against the plan. Supplying another copy of the replies fails.
+With `channelInput.observerReplies`, supply the complete `observerInput`
+including the exact same `replies` string, even if a change would leave
+the same grant ID. Both paths require the retained `request` to match
+`observerRequest` byte for byte.
 The preparer also compares the replayed observer revision with the plan.
 Any mismatch stops at `PLANNED_OBSERVER`. The envelope remains independent.
 

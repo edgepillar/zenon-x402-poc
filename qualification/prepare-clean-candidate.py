@@ -338,12 +338,61 @@ def task_profile_pins(inputs):
     return {name: pin(inputs[name].encode()) for name in ("runProfile", "providerProfile")}
 
 
+def expand_observer_pages(channel, inclusion):
+    """Build synthetic replies from contiguous pages and the final v2 provider poll."""
+    raw = text_bytes(channel["observerPages"], OBSERVER_LIMIT)
+    selection = decode(raw)
+    require(type(selection) is dict and set(selection) == {"version", "checkpoint", "pages"}
+            and type(selection["version"]) is int and selection["version"] == 1 and encode(selection)[:-1] == raw)
+    pages, cursor = selection["pages"], selection["checkpoint"]
+    require(type(pages) is list and 1 <= len(pages) <= 4 and type(cursor) is dict and type(cursor["height"]) is int)
+    cycle = decode(text_bytes(channel["rpcCycle"], 1024 * 1024))
+    require(type(cycle["version"]) is int and cycle["version"] == 2)
+    polls = cycle["provider"]["polls"]
+    require(type(polls) is list and polls and type(polls[-1]) is dict)
+    block = polls[-1]
+    detail = block["confirmationDetail"]
+    require(type(detail) is dict and type(detail["numConfirmations"]) is int)
+    position = dict(transactionHash=block["hash"], momentumHeight=detail["momentumHeight"],
+                    momentumHash=detail["momentumHash"])
+    require(encode(position)[:-1].decode() == inclusion and block["hash"] == cycle["originalTransactionHash"])
+
+    included = None
+    replies = []
+    for page in pages:
+        require(type(page) is list and page)
+        checkpoint = cursor
+        for item in page:
+            require(type(item["height"]) is int and item["height"] == cursor["height"] + 1
+                    and item["previousHash"] == cursor["hash"])
+            if item["height"] == detail["momentumHeight"]:
+                require(item["hash"] == detail["momentumHash"] and item["timestamp"] == detail["momentumTimestamp"])
+                included = item
+            cursor = item
+        # The page ends at its own synthetic frontier. Do not expose the
+        # final lookup before inclusion or carry its count back in time.
+        observed = None
+        if included is not None:
+            depth = cursor["height"] - included["height"] + 1
+            observed = dict(block, confirmationDetail=dict(detail, numConfirmations=depth))
+        reply = dict(checkpoint=checkpoint, frontier=cursor, momentums=dict(count=len(page), list=page),
+                     inclusionMomentum=included, accountBlock=observed)
+        encoded = encode(reply)[:-1]
+        require(len(encoded) <= OBSERVER_LIMIT)
+        replies.append(encoded.decode())
+    require(included is not None and cursor["height"] - included["height"] + 1 == detail["numConfirmations"])
+    result = encode(replies)[:-1]
+    require(len(result) <= OBSERVER_LIMIT)
+    return result.decode()
+
+
 def project_service_requests(selected, selection_sha256, mark_stage, task_scratch=None, *, channel=False):
     names = {"version", "hostSelection", "hostReceipt", "sourcePinsSha256", "bundleInput", "workload"}
     if channel:
         names.add("channelInput")
         extra = selected["channelInput"]
-        require(type(extra) is dict and set(extra) in (CHANNEL_FIELDS, CHANNEL_FIELDS | {"observerReplies"})
+        require(type(extra) is dict and set(extra) in (CHANNEL_FIELDS, CHANNEL_FIELDS | {"observerReplies"},
+                                                      CHANNEL_FIELDS | {"observerPages"})
                 and all(type(v) is str for v in extra.values()))
     require(selected["version"] == 3 and set(selected) == names)
     originals = service_workload(selected["workload"])
@@ -363,9 +412,15 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
         return result
 
     observer_plan = {}
-    if channel and "observerReplies" in extra:
+    if channel and ("observerReplies" in extra or "observerPages" in extra):
+        if "observerPages" in extra:
+            mark_stage("OBSERVER_PAGES")
+            replies = expand_observer_pages(extra, inputs["inclusion"])
+            observer_plan["observerRepliesPin"] = pin(replies.encode())
+        else:
+            replies = extra["observerReplies"]
         mark_stage("OBSERVER_REQUEST")
-        projected = project("--plan-observer-request", "OBSERVER_REQUEST_PLANNED", replies=extra["observerReplies"])
+        projected = project("--plan-observer-request", "OBSERVER_REQUEST_PLANNED", replies=replies)
         request = projected["observerRequest"]
         text_bytes(request, OBSERVER_LIMIT)
         record = decode(request)
@@ -377,7 +432,7 @@ def project_service_requests(selected, selection_sha256, mark_stage, task_scratc
                 and evidence["transactionId"] == decode(inputs["originalFunding"])["transactionId"]
                 and encode({k: position[k] for k in ("transactionHash", "momentumHeight", "momentumHash")})[:-1].decode()
                 == inputs["inclusion"])
-        observer_plan = dict(observerRequest=request, observerRevision=revision, attestationVerification="NOT_ESTABLISHED")
+        observer_plan.update(observerRequest=request, observerRevision=revision, attestationVerification="NOT_ESTABLISHED")
     else:
         mark_stage("GRANT_PROJECTION")
         projected = project("--plan-clean-grant", "CLEAN_GRANT_PROJECTED")
@@ -443,19 +498,26 @@ def bind_service_plan(selected, task_scratch, mark_stage):
     require(set(ids) == set(headers))
     ordered = [headers[key] for key in ids]
     base = dict(request_templates(request["bundleInput"], mark_stage))
+    retained = selected["observerInput"]
     if channel:
         fields = request["channelInput"]
-        if "observerReplies" in fields:
+        if "observerRequest" in report:
             mark_stage("PLANNED_OBSERVER")
-            retained = selected["observerInput"]
-            require(retained["request"] == report["observerRequest"] and retained["replies"] == fields["observerReplies"])
+            require(retained["request"] == report["observerRequest"])
+            if "observerPages" in fields:
+                require(set(retained) == {"request", "envelope"})
+                replies = expand_observer_pages(fields, base["inclusion"])
+                require(pin(replies.encode()) == report["observerRepliesPin"])
+                retained = dict(retained, replies=replies)
+            else:
+                require(retained["replies"] == fields["observerReplies"])
         base.update({key: fields[key] for key in CHANNEL_FIELDS})
     inclusion = base.pop("inclusion")
     inputs = dict(base, **extra, requestPlan=plan, serviceAuthorizations=encode(ordered)[:-1].decode())
     common = {key: request[key] for key in ("version", "hostSelection", "hostReceipt", "sourcePinsSha256")}
-    remaining = {key: selected[key] for key in ("privatePins", "bootstrapMs", "totalMs", "observerInput")}
+    remaining = {key: selected[key] for key in ("privatePins", "bootstrapMs", "totalMs")}
     calls = list(zip(report["originalRequests"], ordered, strict=True))
-    return dict(common, **remaining, bundleInput=inputs), inclusion, calls, report
+    return dict(common, **remaining, observerInput=retained, bundleInput=inputs), inclusion, calls, report
 
 
 def check_planned_calls(bundle, expected, channel_plan=None):
