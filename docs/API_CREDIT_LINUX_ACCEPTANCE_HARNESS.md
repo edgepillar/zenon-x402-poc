@@ -2490,7 +2490,7 @@ command inputs below or [one funding plan](#derive-the-prepare-and-commit-inputs
 | `originalFunding`, `inclusion`, `requestPlan` | Original funding identity, independent inclusion and 100 ordered request IDs and ceilings for the selected grant |
 | `prepareInput` | Complete input to the first command |
 | `commitInput` | Independently reviewed `expectedPins` and the exact `originalGrantQueryProfile` string |
-| `originalPayment` | Selected `resourceUrl`, `serializedCheckpoint` and `expectedPins` |
+| `originalPayment` | Selected `resourceUrl`, `serializedCheckpoint` and `expectedPins`. For a fresh synthetic candidate, [assemble these from the retained blocks](#assemble-the-synthetic-original-payment) |
 
 Use a canonical JSON object with only those strings. Keep the input and
 all output in the private task. Require exit zero and a complete result.
@@ -3335,6 +3335,57 @@ uses no clock. It does not issue a challenge over HTTP, authenticate a
 provider, check current expiry, sign or initiate a payment, or qualify
 the host. The normal profile, funding-window and application checks
 still apply.
+
+### Assemble the synthetic original payment
+
+Use this step for a fresh clean non-DP fixture when the synthetic block
+pair and independent commit pins are already available. If the original
+checkpoint was previously retained, preserve it and use the
+[grant lookup](#prepare-the-unsigned-grant-lookup) directly.
+
+Supply a private UTF-8 JSON object with exactly the following fields.
+Never include a wallet, private key, credential or real payment.
+
+| Field | Reviewed input |
+| --- | --- |
+| `version` | Integer 1 |
+| `scenario` | The same [version-2 scenario](#prepare-the-buyer-challenge-before-funding) selected before funding |
+| `funding` | The four fields `originalRequest`, `compiledSporkIds`, `policy` and `runtimeContextDigest` from the [funding plan](#derive-the-prepare-and-commit-inputs). Supply the object before adding the lookup proof |
+| `originalUnsignedBlock` | Complete reviewed unsigned UserSend object with its existing hash, public key and empty signature field |
+| `accountBlock` | Corresponding complete synthetic block with an existing signature field. All other fields must match |
+| `expectedPins` | Independently retained commit `binding` and `digests` objects. Never derive them from the command's output |
+
+Preserve both blocks separately. The command only accepts zero
+difficulty, the clean strategy's sixteen zero nonce digits, and
+positive fused Plasma within the chosen limit. The POST request body
+must be empty. The tool uses the application's funding encoder and
+reader to reconstruct the exact challenge and payment bytes, then
+checks the resulting binding and all four digests against the selected
+pins. It never searches for work or generates or verifies a signature.
+
+Pin the complete input including any final LF. The outer selection
+limit is 16 MiB, the purchase fields must fit 128 KiB and the reduced
+builder input must fit 512 KiB. Supply a private pipe on descriptor 3.
+The output contains the full payment checkpoint and must stay private.
+
+```bash
+python3 -I -S -B qualification/prepare-clean-candidate.py \
+  --selection-sha256 "$REVIEWED_PAYMENT_SHA256" --prepare-original-payment \
+  < "$PAYMENT_SELECTION" >&3
+```
+
+Require exit zero and one LF-terminated JSON object within 128 KiB.
+Check `authority` is `NONE` and `signatureValidation` is `NOT_PERFORMED`.
+Use the returned `originalPayment` string unchanged in both the lookup
+selection and `channelInput.originalPayment`. Preserve the separate pins
+and all four funding inputs for channel planning. The checkpoint pins
+alone cannot establish the read policy, runtime context or chain state.
+The command performs no native PREPARE, storage operation or submission.
+
+The [in-memory example](../qualification/check-clean-preparation.py)
+selects both synthetic blocks from an inert fixture record, checks
+the encoded payment against the independent reference and passes it
+to both consumers. Its placeholder signature cannot qualify a native run.
 
 ### Prepare the unsigned grant lookup
 

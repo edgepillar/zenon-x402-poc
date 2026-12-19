@@ -84,6 +84,8 @@ class CleanPreparation(unittest.TestCase):
         cls.planned = example["example_planned_candidate"](cls.template, raw, cls.projected, CANDIDATE)
         cls.channel_input = example["example_request_selection"](cls.template, encode, channel=True)
         cls.scenario_input = example["example_scenario_input"](cls.channel_input["bundleInput"])
+        scenario = example["example_scenario_input"](cls.channel_input["bundleInput"], derive_purchase=True)["scenario"]
+        cls.payment_input = encode(example["example_payment_selection"](scenario, cls.channel_input["channelInput"], encode))
         raw = encode(cls.channel_input)
         cls.channel = CANDIDATE["plan_service_requests"](io.BytesIO(raw), pin(raw)["sha256"], channel=True)
         cls.channel_candidate = example["example_planned_candidate"](cls.template, raw, cls.channel, CANDIDATE)
@@ -526,6 +528,96 @@ class CleanPreparation(unittest.TestCase):
         del buyer["paymentRequiredHeader"]
         buyer["purchaseExpectation"] = json.loads(buyer.pop("purchaseExpectationJson"))
         return scenario
+
+    def test_original_payment_reproduces_the_exact_checkpoint_and_feeds_the_lookup(self):
+        selected = json.loads(self.payment_input)
+        self.assertEqual(set(selected), {"version", "scenario", "funding", "originalUnsignedBlock",
+                                         "accountBlock", "expectedPins"})
+        for field in (b'"originalPayment"', b'"serializedCheckpoint"', b'"proof"', b'"paymentRequiredHeader"'):
+            self.assertNotIn(field, self.payment_input)
+        with patch.dict(CANDIDATE["RUNNER"], prepare_host_inputs=Mock(side_effect=AssertionError)):
+            result = self.plan_cli(self.payment_input, "--prepare-original-payment")
+        self.assertEqual(result, dict(originalPayment=self.channel_input["channelInput"]["originalPayment"],
+                                      authority="NONE", signatureValidation="NOT_PERFORMED"))
+        payment = json.loads(result["originalPayment"])
+        self.assertEqual(payment["expectedPins"], selected["expectedPins"])
+        checkpoint = json.loads(payment["serializedCheckpoint"])
+        payload = json.loads(b64decode(checkpoint["originalBytes"]["paymentPayload"]))
+        self.assertEqual(payload["payload"]["transaction"], selected["accountBlock"])
+        lookup, query = self.grant_query_selection()
+        lookup["originalPayment"] = result["originalPayment"]
+        prepared = self.plan_cli(encode(lookup), "--prepare-grant-query")
+        self.assertEqual(prepared["originalFunding"], self.channel_input["bundleInput"]["originalFunding"])
+        self.assertEqual(prepared["request"]["canonicalBodyDigest"], query["expectedQueryDigest"])
+        self.task.write.assert_not_called()
+
+    def test_original_payment_preserves_independently_selected_context_bytes(self):
+        selected = json.loads(self.payment_input)
+        request = selected["funding"]["originalRequest"]
+        context = b"\x00synthetic context\n\xff"
+        request.update(requestId="alternate.post", contextId="alternate.context", contextBase64=b64encode(context).decode())
+        pins = selected["expectedPins"]
+        pins["binding"].update(requestId=request["requestId"], contextId=request["contextId"])
+        pins["digests"]["context"] = pin(context)["sha256"]
+        result = self.plan_cli(encode(selected), "--prepare-original-payment")
+        checkpoint = json.loads(json.loads(result["originalPayment"])["serializedCheckpoint"])
+        self.assertEqual(checkpoint["binding"], pins["binding"])
+        self.assertEqual(b64decode(checkpoint["originalBytes"]["context"]), context)
+        self.assertEqual(checkpoint["digests"], pins["digests"])
+        self.task.write.assert_not_called()
+
+    def test_original_payment_refuses_different_block_terms_or_commit_pins(self):
+        for path, value in (("originalUnsignedBlock.amount", "9"), ("accountBlock.height", 99),
+                            ("accountBlock.signature", ""), ("originalUnsignedBlock.difficulty", 1),
+                            ("accountBlock.nonce", "1" * 16), ("funding.policy.maxFusedPlasma", 1),
+                            ("funding.originalRequest.requestBodyBase64", "YQ=="),
+                            ("funding.originalRequest.contextId", "another-id"),
+                            ("funding.originalRequest.contextBase64", "YQ=="),
+                            ("funding.runtimeContextDigest", "unknown"), ("funding.query", {}),
+                            ("expectedPins.binding.paymentHash", "0" * 64),
+                            ("expectedPins.binding.origin", "https://127.0.0.1:4444"),
+                            ("expectedPins.digests.paymentPayload", "0" * 64),
+                            ("expectedPins.digests.paymentRequirements", "0" * 64),
+                            ("scenario.buyer.expectedPublicKey", "A" * 43 + "="),
+                            ("scenario.buyer.expectedAddress", "other"),
+                            ("scenario.provider.selection.offerVersion", 2)):
+            selected = json.loads(self.payment_input)
+            target = selected
+            *parents, key = path.split(".")
+            for name in parents:
+                target = target[name]
+            target[key] = value
+            with self.subTest(path=path):
+                self.plan_cli(encode(selected), "--prepare-original-payment", failure="ORIGINAL_PAYMENT")
+        self.task.write.assert_not_called()
+
+    def test_original_payment_refuses_unreviewed_or_mixed_input_before_node(self):
+        selected = json.loads(self.payment_input)
+        flag = "--prepare-original-payment"
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            self.plan_cli(self.payment_input, flag, tty=True, failure="PRIVATE_OUTPUT")
+            self.plan_cli(self.payment_input, flag, digest="0" * 64, failure="SELECTION")
+            self.plan_cli(b'{"version":1,' + self.payment_input[1:], flag, failure="SELECTION")
+            for change in (dict(version=2), dict(scenario=self.scenario_input["scenario"]),
+                           dict(originalPayment="{}"), dict(accountBlock="x" * 524288)):
+                self.plan_cli(encode(dict(selected, **change)), flag, failure="ORIGINAL_PAYMENT")
+            for key in ("expectedPins", "originalUnsignedBlock", "accountBlock"):
+                self.plan_cli(encode({k: v for k, v in selected.items() if k != key}), flag, failure="ORIGINAL_PAYMENT")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_original_payment_checks_retained_bytes_before_private_output(self):
+        flag = "--prepare-original-payment"
+        result = self.plan_cli(self.payment_input, flag)
+        payment = json.loads(result["originalPayment"])
+        checkpoint = json.loads(payment["serializedCheckpoint"])
+        checkpoint["originalBytes"]["paymentPayload"] = "YQ=="
+        payment["serializedCheckpoint"] = json.dumps(checkpoint, separators=(",", ":"))
+        for change in (dict(originalPayment=encode(payment)[:-1].decode()), dict(signatureValidation="VERIFIED"),
+                       dict(authority="OTHER"), dict(extra=True)):
+            with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(return_value=encode(dict(result, **change)))):
+                self.plan_cli(self.payment_input, flag, failure="ORIGINAL_PAYMENT")
+        self.task.write.assert_not_called()
 
     def grant_query_selection(self):
         inputs = self.channel_input["channelInput"]

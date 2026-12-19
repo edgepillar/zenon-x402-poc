@@ -125,21 +125,63 @@ def scenario_fields(scenario):
     return ports, buyer, provider, timing, client, ingress
 
 
-def prepare_grant_query(selected):
-    """Bind the retained synthetic original before the lookup proof exists."""
-    require(set(selected) == {"version", "scenario", "originalPayment", "expectedPins", "requestId"}
+def purchase_operation(selected, fields, *, mode, envelope, limit):
+    """Share only the reviewed purchase and the inputs of the requested operation."""
+    require(set(selected) == {"version", "scenario", "expectedPins", *fields}
             and selected["version"] == 1 and selected["scenario"]["version"] == 2)
     ports, buyer, provider, *_ = scenario_fields(selected["scenario"])
     terms = purchase_selection(buyer, provider, ports["https"])
+    inputs = {k: selected[k] for k in (*fields, "expectedPins")}
+    inputs.update(expectedAddress=buyer["expectedAddress"], expectedPublicKey=buyer["expectedPublicKey"])
+    payload = encode({**terms, envelope: inputs})
+    require(len(payload) <= 524288)
+    line = node_line(("qualification/prepare-clean-purchase.mjs", mode), payload, limit)
+    result = decode(line.decode("utf-8"))
+    require(type(result) is dict and encode(result) == line)
+    return result
+
+
+def prepare_original_payment(selected):
+    """Encode one synthetic checkpoint only after matching independent commit pins."""
+    result = purchase_operation(selected, ("funding", "originalUnsignedBlock", "accountBlock"),
+                                mode="--original-payment", envelope="candidate", limit=131072)
+    require(set(result) == {"originalPayment", "authority", "signatureValidation"}
+            and result["authority"] == "NONE" and result["signatureValidation"] == "NOT_PERFORMED")
+    text_bytes(result["originalPayment"], 65536)
+    payment = decode(result["originalPayment"])
+    origin = "https://127.0.0.1:" + str(selected["scenario"]["ports"]["https"])
+    require(set(payment) == {"resourceUrl", "serializedCheckpoint", "expectedPins"}
+            and encode(payment)[:-1].decode() == result["originalPayment"]
+            and payment["resourceUrl"] == origin + "/funding"
+            and payment["expectedPins"] == selected["expectedPins"])
+    text_bytes(payment["serializedCheckpoint"], 32768)
+    checkpoint = decode(payment["serializedCheckpoint"])
+    require(set(checkpoint) == {"version", "authorization", "binding", "originalBytes", "digests"}
+            and type(checkpoint["version"]) is int and checkpoint["version"] == 1
+            and checkpoint["authorization"] == "NONE"
+            and checkpoint["binding"] == selected["expectedPins"]["binding"]
+            and checkpoint["digests"] == selected["expectedPins"]["digests"])
+    # The checkpoint has its own wire order. Check each retained byte string
+    # against the independent pins without reserializing the checkpoint.
+    originals = checkpoint["originalBytes"]
+    require(set(originals) == {"context", "requestBody", "paymentPayload", "paymentRequirements"}
+            and originals["requestBody"] == ""
+            and originals["context"] == selected["funding"]["originalRequest"]["contextBase64"])
+    for key, text in originals.items():
+        raw = base64.b64decode(text, validate=True)
+        require(len(raw) <= 4096 and base64.b64encode(raw).decode() == text
+                and pin(raw)["sha256"] == selected["expectedPins"]["digests"][key])
+    return encode(result)
+
+
+def prepare_grant_query(selected):
+    """Bind the retained synthetic original before the lookup proof exists."""
     text_bytes(selected["originalPayment"], 65536)
     text_bytes(selected["requestId"], 128)
-    lookup = {k: selected[k] for k in ("originalPayment", "expectedPins", "requestId")}
-    lookup.update(expectedAddress=buyer["expectedAddress"], expectedPublicKey=buyer["expectedPublicKey"])
-    payload = encode(dict(terms, lookup=lookup))
-    require(len(payload) <= 524288)
-    line = node_line(("qualification/prepare-clean-purchase.mjs", "--grant-query"), payload, 16384)
-    result = decode(line.decode("utf-8"))
-    require(type(result) is dict and set(result) == {"originalFunding", "grant", "request"} and encode(result) == line)
+    result = purchase_operation(selected, ("originalPayment", "requestId"),
+                                mode="--grant-query", envelope="lookup", limit=16384)
+    require(set(result) == {"originalFunding", "grant", "request"})
+    buyer, provider = selected["scenario"]["buyer"], selected["scenario"]["provider"]
     identity = decode(result["originalFunding"])
     transaction = selected["expectedPins"]["binding"]["paymentHash"]
     require(set(identity) == {"transactionId", "network", "chainProfile", "asset", "amount", "payee", "offerId",
@@ -157,7 +199,7 @@ def prepare_grant_query(selected):
         modelVersion=1, grantId=result["grant"]["grantId"], requestId=selected["requestId"],
         method="GET", routeId="original-funding-grant-read-v1", canonicalBodyDigest=digest,
         selectedContentType="application/json", maxCostUnits=1)))
-    return line
+    return encode(result)
 
 
 def task_profile_templates(scenario):
@@ -1229,13 +1271,16 @@ def main():
         else:
             require(len(sys.argv) >= 3 and sys.argv[1] == "--selection-sha256"
                     and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"],
-                                        ["--prepare-task-profiles"], ["--prepare-grant-query"],
+                                        ["--prepare-task-profiles"], ["--prepare-original-payment"], ["--prepare-grant-query"],
                                         ["--plan-service-requests"], ["--plan-task-channel"]))
-            if sys.argv[3:] in (["--prepare-task-profiles"], ["--prepare-grant-query"]):
+            if sys.argv[3:] in (["--prepare-task-profiles"], ["--prepare-original-payment"], ["--prepare-grant-query"]):
                 stage = "PRIVATE_OUTPUT"
                 require(not sys.stdout.buffer.isatty())
                 selected = read_selection(sys.stdin.buffer, sys.argv[2], mark_stage)
-                if sys.argv[3] == "--prepare-grant-query":
+                if sys.argv[3] == "--prepare-original-payment":
+                    stage = "ORIGINAL_PAYMENT"
+                    output = prepare_original_payment(selected)
+                elif sys.argv[3] == "--prepare-grant-query":
                     stage = "GRANT_QUERY"
                     output = prepare_grant_query(selected)
                 else:
