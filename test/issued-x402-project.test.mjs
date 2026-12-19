@@ -169,13 +169,20 @@ function smokeExample() {
     for (const name of names) Type.prototype[name] = unused;
     return Type;
   }
+  const Address = Object.assign(api('getBytes', 'toString'), { parse: unused, fromPublicKey: unused, coreSize: 20, userByte: 0 });
+  const TokenStandard = Object.assign(api('getBytes', 'toString'), { parse: unused, coreSize: 10 });
+  const Hash = Object.assign(api('getBytes', 'toString'), { parse: unused, digest: unused });
   const modules = {
     'znn-typescript-sdk': {
-      Address: Object.assign(api(), { parse: unused }), Hash: { digest: unused }, Zenon: { getInstance: unused },
-      KeyPair: Object.assign(api('getPublicKey', 'getAddress', 'clear'), { fromPrivateKey: unused }),
-      AccountBlockTemplate: { send: unused, fromJson: unused },
+      Address, TokenStandard, Hash, HashHeight: api('getBytes'), AccountInfo: api(), BalanceInfoListItem: api(), Token: api(),
+      Zenon: Object.assign(api(), { getInstance: unused, setNetworkID: unused, setChainID: unused }),
+      KeyPair: Object.assign(api('getPublicKey', 'getAddress', 'sign', 'clear'), { fromPrivateKey: unused }),
+      AccountBlockTemplate: Object.assign(api('toJson'), { send: unused, fromJson: unused }),
+      EMPTY_ADDRESS: Object.create(Address.prototype), EMPTY_HASH: Object.create(Hash.prototype),
+      ZNN_ZTS: Object.create(TokenStandard.prototype), QSR_ZTS: Object.create(TokenStandard.prototype),
+      BlockTypeEnum: { UserSend: 2 }, SyncState: { SyncDone: 2 },
     },
-    '@noble/ed25519': { verify: unused, etc: { concatBytes: unused } },
+    '@noble/ed25519': { verify: unused, etc: { concatBytes: unused, sha512Sync: undefined } },
     '@noble/hashes/sha2': { sha512: unused },
     '@x402/core/client': { x402Client: api('register', 'setSpendControls'),
       x402HTTPClient: api('createPaymentPayload', 'getPaymentRequiredResponse', 'encodePaymentSignatureHeader') },
@@ -261,8 +268,8 @@ test('ignored parent, wrong target or failed lookup stops before any package loa
 test('failed import or incomplete SDK, Noble or x402 surface cannot satisfy the smoke check', async () => {
   for (const [stage, change] of [
     ['load-ed', () => {}],
-    ['exports-sdk', m => { delete m['znn-typescript-sdk'].KeyPair.prototype.clear; }],
-    ['exports-sdk', m => { m['znn-typescript-sdk'].AccountBlockTemplate.fromJson = true; }],
+    ['exports-sdk-KeyPair-clear', m => { delete m['znn-typescript-sdk'].KeyPair.prototype.clear; }],
+    ['exports-sdk-AccountBlockTemplate-fromJson', m => { m['znn-typescript-sdk'].AccountBlockTemplate.fromJson = true; }],
     ['exports-noble', m => { delete m['@noble/ed25519'].etc.concatBytes; }],
     ['exports-noble', m => { delete m['@noble/hashes/sha2'].sha512; }],
     ['exports-x402', m => { delete m['@x402/core/client'].x402HTTPClient; }],
@@ -278,6 +285,55 @@ test('failed import or incomplete SDK, Noble or x402 surface cannot satisfy the 
     }, install, name => { last = name; }));
     assert.equal(last, stage);
   }
+});
+
+async function missingInterface(change, expected) {
+  const s = smokeExample();
+  change(s.modules['znn-typescript-sdk'], s.modules['@noble/ed25519'].etc);
+  let last;
+  await assert.rejects(checkInstalledExports(() => s.requests.shift()[2], s.load, s.install, name => { last = name; }),
+    { code: 'ERR_ASSERTION' });
+  assert.equal(last, expected);
+}
+
+test('the buyer requires its SDK methods on the selected classes and their own prototypes', async () => {
+  for (const [field, change] of [
+    ['KeyPair-sign', sdk => { delete sdk.KeyPair.prototype.sign; }],
+    ['Address-toString', sdk => { delete sdk.Address.prototype.toString; }], // Object.prototype is still present.
+    ['Address-fromPublicKey', sdk => { delete sdk.Address.fromPublicKey; }],
+    ['TokenStandard-parse', sdk => { delete sdk.TokenStandard.parse; }],
+    ['Hash-parse', sdk => { sdk.Hash.parse = null; }],
+    ['HashHeight-getBytes', sdk => { delete sdk.HashHeight.prototype.getBytes; }],
+    ['AccountBlockTemplate-toJson', sdk => { delete sdk.AccountBlockTemplate.prototype.toJson; }],
+    ['Zenon-setChainID', sdk => { delete sdk.Zenon.setChainID; }],
+    ['BalanceInfoListItem', sdk => { sdk.BalanceInfoListItem = () => {}; }],
+  ]) await missingInterface(change, 'exports-sdk-' + field);
+});
+
+test('the SDK model sizes, enum values and singleton types must match the selected SDK', async () => {
+  for (const [field, change] of [
+    ['Address-coreSize', sdk => { sdk.Address.coreSize = 19; }],
+    ['Address-userByte', sdk => { sdk.Address.userByte = false; }],
+    ['TokenStandard-coreSize', sdk => { sdk.TokenStandard.coreSize = 20; }],
+    ['BlockTypeEnum-UserSend', sdk => { sdk.BlockTypeEnum.UserSend = 1; }],
+    ['SyncState-SyncDone', sdk => { sdk.SyncState.SyncDone = '2'; }],
+    ['EMPTY_HASH', sdk => { sdk.EMPTY_HASH = sdk.EMPTY_ADDRESS; }],
+    ['QSR_ZTS', sdk => { sdk.QSR_ZTS = {}; }],
+    ['ZNN_ZTS', sdk => { delete sdk.ZNN_ZTS; }],
+  ]) await missingInterface(change, 'exports-sdk-model-' + field);
+});
+
+test('the smoke check neither invokes SDK accessors nor assigns the Noble callback', async () => {
+  let calls = 0;
+  const get = () => { calls++; return () => {}; };
+  await missingInterface(sdk => Object.defineProperty(sdk.KeyPair.prototype, 'getAddress', { get }), 'exports-sdk-KeyPair-getAddress');
+  await missingInterface(sdk => Object.defineProperty(sdk.Hash, 'parse', { get }), 'exports-sdk-Hash-parse');
+  await missingInterface((_, etc) => Object.defineProperty(etc, 'sha512Sync', { get }), 'exports-noble-sha512Sync');
+  await missingInterface((_, etc) => Object.freeze(etc), 'exports-noble-sha512Sync');
+  assert.equal(calls, 0);
+  const s = smokeExample();
+  await checkInstalledExports(() => s.requests.shift()[2], s.load, s.install);
+  assert.equal(s.modules['@noble/ed25519'].etc.sha512Sync, undefined);
 });
 
 test('the bounded reader checks a repository fixture before installing any hook', () => {

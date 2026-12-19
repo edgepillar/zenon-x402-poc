@@ -738,7 +738,9 @@ for syntax only and parses 79 JSON files. It checks 414 static requests
 to ES modules, 13 to CommonJS and 25 to builtins. Each request resolves
 from its own parent. The linker checks namespace keys at seven package
 entry points and binds the six static package imports across both
-application catalogs to the selected ES modules.
+application catalogs to the selected ES modules. The SDK entry requires
+16 export names shared with the runtime probe. A missing name stops at
+`package-exports-sdk` before any package evaluation.
 
 `SELECTED_PACKAGE_SOURCES_LINKED` leaves admission at `NOT_ESTABLISHED`.
 The linker never evaluates application or package code. CommonJS boundaries
@@ -771,11 +773,27 @@ dependency counts. A cached namespace alone does not. A refusal caught by
 package code still fails the check. This process has its own reader and
 caller. It cannot establish that either CLI ran under its own hooks.
 
-The probe checks the expected SDK, Noble and x402 functions, including the
-HTTP client and server prototype methods used by the adapters. It calls no
-package method and constructs no client. Package imports can run module
-initializers. This step does not run a CLI, a wallet or a funding flow.
-The catalogs pin selected modules, not every file installed by npm.
+The runtime probe checks the interfaces used by the
+[buyer key owner](../src/zenon/native-api-credit-operator-key.js),
+[existing key lease](../src/zenon/sdk105-api-credit-existing-key-lease.js)
+and [payment module](../src/zenon-payment.js).
+
+| Stage prefix | Required observations |
+| --- | --- |
+| `exports-sdk` | Ten SDK classes expose prototypes. The selected static and instance methods must be functions on their declaring objects. This includes the key lease's four methods, address and token parsing, hash and block serialization, and network and chain configuration. An inherited generic `toString` cannot satisfy the address check. |
+| `exports-sdk-model` | Address and token core sizes are 20 and 10, the address user byte is zero and the selected SDK encodes both `UserSend` and `SyncDone` as 2. The empty address and hash and the two token constants have the expected prototypes. |
+| `exports-noble` | Verification, concatenation and SHA-512 functions exist. The callback slot assigned by the payment module is a writable data property. The probe leaves it unchanged. |
+| `exports-x402` | The HTTP client and server methods used by the adapters and the selected header and schema functions exist. |
+
+An SDK stage ends with the selected class or field, such as
+`exports-sdk-KeyPair-sign` or `exports-sdk-model-Address-coreSize`.
+`exports-noble-sha512Sync` identifies the writable slot check. The
+diagnostics use fixed names and omit values supplied by packages.
+The SDK check inspects own data properties without invoking accessor
+functions. It does not validate the contents of model instances. No probe
+calls a package method or constructs a key or client. Package imports can
+run module initializers. This step does not run a CLI, a wallet or a funding
+flow. The catalogs pin selected modules, not every file installed by npm.
 
 The diagnostic stage `parent-url` indicates that the parent probe failed.
 `buyer-import-N` and `provider-import-N` count from one in the corresponding
